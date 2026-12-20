@@ -1130,8 +1130,9 @@ records its configured `vendor` in `run.json`, so changing a provider alias late
 If a resumed run or an automatic fix cannot identify all those vendors, a read-only review can still run with
 `independent: false`. A test review returns `unknown` without starting a reviewer.
 If an older run record is missing or incomplete, saved writer summaries still exclude known vendors from the
-independent candidates. If an interrupted attempt has conflicting vendor records, ccx retains both and marks the
-history incomplete. A read-only verdict counts as independent only if ccx can identify who gave the accepted answer.
+independent candidates. If an interrupted attempt has conflicting vendor records, ccx retains both. If the agent
+name is missing, ccx still excludes the recorded vendor. In both cases the history is incomplete.
+A read-only verdict counts as independent only if ccx can identify who gave the accepted answer.
 Before running generated tests, ccx checks every vendor that contributed to them, including earlier attempts.
 If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
 
@@ -1141,11 +1142,15 @@ untracked file has no recorded baseline content, so even an unchanged timestamp 
 Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While either flag is present in the
 reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content
 differs from both HEAD and the file on disk. For example, a staged new file deleted from disk (`AD`) can still
-be restored by the next writer. For the same reason, a matching file snapshot alone cannot clear a writer
-when HEAD moved during that attempt.
-The Git commands that check visibility and the base each have a 10-second timeout. Building each full tree has a
-separate 10-second budget shared by its Git commands. A handover can therefore take longer than 10 seconds.
-Writer attribution was checked with fake CLIs.
+be restored by the next writer. A matching file snapshot alone cannot clear a writer if HEAD moved or the starting
+commit is missing from the snapshot.
+
+The parent repository can look clean while a submodule contains ignored files. At handover ccx checks each direct
+local submodule at its tracked path, even if `core.worktree` points elsewhere. It keeps possible writers if a
+submodule has hidden edits or ignored files, is uninitialized, uses a link or an unrecognized Git directory, or
+contains another submodule. Each visibility check shares a 10-second budget across its Git commands.
+Each Git command comparing the base has a 10-second timeout, and each full tree has a separate 10-second budget.
+A handover can therefore take longer than 10 seconds. Writer attribution was checked with fake CLIs.
 
 ## Tiers (`config/tiers.toml`, override in `hub/ccx/tiers.toml`)
 

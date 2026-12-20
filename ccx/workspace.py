@@ -1578,6 +1578,33 @@ def _unquote(name: str) -> str:
     return name
 
 
+def _local_submodule(repo: Path, name: str) -> bool:
+    """Only enter a real directory with its own .git or Git's local .git/modules/<path> layout."""
+    import stat
+
+    parts = name.split("/")
+    if "\\" in name or ":" in name or any(p in ("", ".", "..") for p in parts):
+        return False
+    if _blocked_parents(repo, [name + "/.git"]):  # includes the module itself, even a Windows junction
+        return False
+    marker = repo / name / ".git"
+    st = marker.lstat()
+    if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    if stat.S_ISREG(st.st_mode):
+        # Compare the pointer literally. Never resolve an arbitrary path from the file.
+        storage = ".git/modules/" + name
+        expected = ("gitdir: " + "../" * len(parts) + storage).encode()
+        if st.st_size > len(expected) + 2 or marker.read_bytes().rstrip(b"\r\n") != expected:
+            return False
+        if _blocked_parents(repo, [storage + "/HEAD"]):
+            return False
+        marker = repo / storage
+    elif not stat.S_ISDIR(st.st_mode):
+        return False
+    return not os.path.lexists(marker / "commondir")
+
+
 def handoff_visible(cwd: Path, timeout: float) -> bool:
     """Whether the trees being compared cover the hand-off. They record no ignored file, no `.ccx/` below the top
     one, and nothing uncommitted inside a submodule or another repository. Without a baseline for those, their
@@ -1596,21 +1623,67 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
             return False
         return not path.endswith(b"/") and b".ccx" not in path.split(b"/")[1:]     # "dir/": another repository
 
-    try:
+    deadline = time.monotonic() + timeout
+
+    def left() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise subprocess.TimeoutExpired("git", timeout)
+        return remaining
+
+    scope = ("--", ":(top)**", ":(exclude,top).ccx")
+
+    def listing(*args: str, module: Path | None = None) -> bytes | None:
+        git = [exe_path("git"), "--no-optional-locks"]
+        env = real_objects()
+        if module is not None:
+            # Inspect only the validated checkout, even with a redirected core.worktree or parent index.
+            git.extend(("--git-dir=.git", "--work-tree=."))
+            for key in _REPO_VARS:
+                env.pop(key, None)
+        r = _run_tree([*git, *args], cwd=module or cwd, timeout=left(), stdin=subprocess.DEVNULL, env=env)
+        return r.stdout if not r.returncode and not r.stderr else None
+
+    def index(module: Path | None = None) -> list[str] | None:
+        """Gitlinks, or None for any invisible entry. -v --stage gives 'H mode oid stage<TAB>path'."""
         # Only ordinary cached entries (H). Both status and diff can miss edits behind
         # assume-unchanged (lowercase) or skip-worktree (S), even if the next writer clears the flag.
-        tracked = _run_tree([exe_path("git"), "ls-files", "-v", "-z", "--full-name", "--",
-                             ":(top)**", ":(exclude,top).ccx"], cwd=cwd, timeout=timeout,
-                            stdin=subprocess.DEVNULL, env=real_objects())
-        if tracked.returncode != 0 or tracked.stderr or any(
-                not x.startswith(b"H ") or b"/.ccx/" in x for x in tracked.stdout.split(b"\0") if x):
+        args = ("--others", "--directory") if module is not None else scope
+        tracked = listing("ls-files", "-v", "--stage", "-z", "--full-name", "--no-recurse-submodules",
+                          *args, module=module)
+        if tracked is None:
+            return None
+        links = []
+        for entry in tracked.split(b"\0"):
+            if not entry:
+                continue
+            if not entry.startswith(b"H ") or b"/.ccx/" in entry:
+                return None
+            if entry.startswith(b"H 160000 "):
+                links.append(entry.partition(b"\t")[2].decode())
+        return links
+
+    try:
+        links = index()
+        if links is None:
             return False
-        r = _run_tree([exe_path("git"), "--no-optional-locks", "status", "--porcelain=v2", "-z", "--no-renames",
-                       "--ignored=matching", "--untracked-files=all", "--ignore-submodules=none",
-                       "--", ":(top)**", ":(exclude,top).ccx"], cwd=cwd, timeout=timeout, stdin=subprocess.DEVNULL,
-                      env=real_objects())
-        return r.returncode == 0 and not r.stderr and all(seen(x) for x in r.stdout.split(b"\0") if x)
-    except (OSError, subprocess.SubprocessError):
+        # Let the parent report changed gitlink commits, never run its own recursive status in a submodule.
+        status = ("status", "--porcelain=v2", "-z", "--no-renames", "--ignore-submodules=dirty")
+        if links:
+            rc, top = _git(cwd, "rev-parse", "--show-toplevel", timeout=left())
+            repo = Path(top)
+            if rc or not top or not cwd.absolute().is_relative_to(repo):
+                return False
+            # The module index check includes *all* other files, collapsing untracked directories.
+            # Deeper gitlinks remain unverified. Check tracked edits separately from the parent.
+            for name in links:
+                if not _local_submodule(repo, name) or index(repo / name) != []:
+                    return False
+                if listing(*status, "--untracked-files=no", module=repo / name) != b"":
+                    return False
+        out = listing(*status, "--ignored=matching", "--untracked-files=all", *scope)
+        return out is not None and all(seen(x) for x in out.split(b"\0") if x)
+    except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
 
@@ -1628,7 +1701,10 @@ def unchanged(snap: dict | None, since: float | None = None, *, timeout: float |
     no content of those). For writer attribution (`require_content`), names and mtimes cannot prove equality.
     Not seen: files .gitignore'd or outside the repo (a run that writes only those looks
     unchanged; the hint says so). None when there is no snapshot or git can't answer: then nothing is claimed."""
-    if not snap or not snap.get("base") or (require_content and not has_content_baseline(snap)):
+    if not snap or not snap.get("base"):
+        return None
+    # The base can be a snapshot of uncommitted edits, so it cannot stand in for the starting commit.
+    if require_content and (not snap.get("head") or not has_content_baseline(snap)):
         return None
     try:
         repo = Path(snap["repo"])

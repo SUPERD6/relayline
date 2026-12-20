@@ -588,7 +588,9 @@ def _writer(attempt: dict, record: dict, provider: str | None = None) -> Writer 
     name, vendor = attempt.get("agent"), attempt.get("vendor")
     if not isinstance(name, str) or not name.strip():
         record["writer_history_incomplete"] = True
-        return None
+        # Keep a known vendor out of independent candidates without guessing a provider alias.
+        # The empty key in prior_writer_vendors survives a resume even if this run is lost.
+        return Writer("", vendor) if isinstance(vendor, str) and vendor.strip() else None
     if not isinstance(vendor, str) or not vendor.strip():
         if name == provider or name not in agents.NAMES or "vendor" in attempt:
             record["writer_history_incomplete"] = True
@@ -702,7 +704,7 @@ def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> No
     for names, saved in summaries:
         for row in _prior_writer_rows(record, names, saved):
             remember(row, summary=True)
-    record["prior_writers"] = list(history)
+    record["prior_writers"] = [name for name in history if name]
 
 
 def _recorded_writers(record: dict, rows: list[dict]) -> tuple[Writer, ...]:
