@@ -2,6 +2,8 @@
 import json
 import os
 import shutil
+import stat
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -55,6 +57,148 @@ def _unchanged(repo, index_only):
     else:
         assert src.read_bytes() == WORK
     assert git(repo, "show", f":0:{NAME}").encode() == STAGED
+
+
+@pytest.mark.parametrize("error,parent,other", [(PermissionError, False, False), (OSError, False, True),
+                                               (PermissionError, True, True)])
+def test_a_failed_stat_after_preview_keeps_the_file_and_index(env, monkeypatch, error, parent, other):
+    repo, p = env
+    trash = _prepare(repo, p, False, other=other)
+    target = (repo / NAME).parent if parent else repo / NAME
+    lstat = os.lstat
+    failed = []
+
+    def once(path, *args, **kwargs):
+        if path == target and not failed:
+            failed.append(path)
+            raise error("cannot inspect working file")
+        return lstat(path, *args, **kwargs)
+
+    # Only the backup pass sees the failure. A subsequent checkout would still succeed.
+    with monkeypatch.context() as patch:
+        out = workspace._undo(p, RID, apply=True, check_plan=lambda plan: patch.setattr(os, "lstat", once))
+    assert failed == [target]
+    _unchanged(repo, False)
+    assert out["applied"] and out["not_restored"] == [NAME] and NAME in out["warning"]
+    assert json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))["not_restored"] == [NAME]
+    assert not (trash / NAME).exists()
+    if other:
+        assert out["backed_up"] == ["mine.py"] and out["moved_to"] == str(trash)
+        assert (trash / "mine.py").read_bytes() == b"another edit"
+        assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
+    else:
+        assert "backed_up" not in out and out["moved_to"] is None
+
+
+@both
+def test_stat_failure_is_not_a_deletion_in_preview_or_apply(env, monkeypatch, index_only):
+    repo, p = env
+    _prepare(repo, p, index_only)
+    lstat = os.lstat
+
+    def denied(path, *args, **kwargs):
+        if path == repo / NAME:
+            raise PermissionError("cannot inspect working file")
+        return lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "lstat", denied)
+        warning = workspace.undo(p, RID)["warning"]
+        out = workspace.undo(p, RID, apply=True)
+    _unchanged(repo, index_only)
+    assert "gone" not in warning and "cannot inspect" in warning and NAME in warning
+    assert out["not_restored"] == [NAME] and out["moved_to"] is None
+    assert json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))["not_restored"] == [NAME]
+
+
+@pytest.mark.parametrize("replacement", [None, "ordinary", "hardlink", "locked"])
+def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
+    repo, p = env
+    trash = _prepare(repo, p, False)
+    src, dst = repo / NAME, trash / NAME
+    src.chmod(stat.S_IREAD)
+    rename = os.rename
+    copies, locks = [], []
+
+    def conflict(old, new):
+        if Path(new) == dst:
+            tmp = Path(old)
+            copies.append(tmp)
+            assert tmp.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+            dst.write_bytes(b"earlier backup")
+            dst.chmod(stat.S_IREAD)
+            if replacement == "locked":
+                locks.append(tmp.open("rb"))
+            elif replacement:
+                rename(tmp, repo.parent / "saved")
+                if replacement == "hardlink":
+                    os.link(src, tmp)
+                else:
+                    tmp.write_bytes(b"not ours")
+        return rename(old, new)
+
+    monkeypatch.setattr(os, "rename", conflict)
+    try:
+        out = workspace.undo(p, RID, apply=True)
+    finally:
+        for lock in locks:
+            lock.close()
+    tmp, = copies
+    _unchanged(repo, False)
+    assert src.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    assert dst.read_bytes() == b"earlier backup" and dst.stat().st_file_attributes & stat.FILE_ATTRIBUTE_READONLY
+    assert out["not_restored"] == [NAME] and "backed_up" not in out and out["moved_to"] is None
+    if replacement is None:
+        assert list(dst.parent.iterdir()) == [dst]
+    else:
+        assert tmp.read_bytes() == (b"not ours" if replacement == "ordinary" else WORK)
+        assert tmp.parent.name in out["warning"]
+        if replacement == "hardlink":
+            assert tmp.samefile(src)
+
+
+@both
+def test_source_beyond_max_path(env, index_only):
+    repo, p = env
+    git(repo, "config", "core.longpaths", "true")
+    padding = 280 - _units(repo) - _units("//file.bin")
+    if not 1 <= padding <= 255:
+        pytest.skip("cannot construct a 280-unit source with one subfolder here")
+    rel = "x" * padding + "/file.bin"
+    src = _extended(repo / rel)
+    trash = repo / ".ccx" / "undo" / RID
+    assert _units(repo / rel) == 280 and _units(trash / rel) == 311
+    src.parent.mkdir()
+
+    def stage(data):
+        src.write_bytes(data)
+        try:
+            git(repo, "add", "--", rel)
+        except subprocess.CalledProcessError as exc:
+            if b"filename too long" in exc.stderr.lower():
+                pytest.skip("Git cannot stage the 280-unit source on this machine")
+            raise
+
+    if not index_only:
+        stage(b"base")
+        git(repo, "commit", "-qm", "long path")
+
+    def work():
+        stage(STAGED)
+        if index_only:
+            src.unlink()
+        else:
+            src.write_bytes(WORK)
+
+    run(repo, p, RID, work)
+    assert workspace.undo(p, RID)["unstage" if index_only else "restore"] == [rel]
+    out = workspace.undo(p, RID, apply=True)
+    assert out["backed_up"] == [rel] and out["moved_to"] == str(trash)
+    assert _extended(trash / rel).read_bytes() == (STAGED if index_only else WORK)
+    if index_only:
+        assert rel not in index(repo) and not src.exists()
+    else:
+        assert src.read_bytes() == b"base"
 
 
 @both
