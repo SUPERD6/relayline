@@ -122,8 +122,8 @@ def recorded_name(value: object) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def recovered_agent(attempt: dict) -> str:
-    """#1482: never charge or credit the requested agent for an unidentified recovered attempt."""
+def agent_or_unknown(attempt: dict) -> str:
+    """#1482: never infer a missing name from the request when attributing a recorded amount."""
     return recorded_name(attempt.get("agent")) or "unknown"
 
 
@@ -133,7 +133,7 @@ def record_quota(record: dict, cfg: dict) -> dict[str, float]:
     out: dict[str, float] = {}
     for a in attempts_of(record):
         if a.get("recovered"):
-            agent = recovered_agent(a)
+            agent = agent_or_unknown(a)
             model = recorded_name(a.get("model"))
         else:
             agent = a.get("agent") or record.get("to") or ""
@@ -315,7 +315,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     by: dict[str, float] = {}
     for a in atts:
         if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"]):
-            agent = recovered_agent(a) if a.get("recovered") else a["agent"]
+            agent = agent_or_unknown(a)
             by[agent] = round(by.get(agent, 0.0) + a["ae_usd"], 6)
     slim["ae_by_agent"] = by
     slim["quota_by_agent"] = record_quota(record, cfg or {})
@@ -718,7 +718,7 @@ _USAGE_CORE = ("input_tokens", "cache_write_tokens", "cached_input_tokens", "out
 
 
 def _usage_readable(rec: dict) -> bool:
-    """Whether every number `repair` and the ledger row take from this run is an ordinary finite one (#1119): the
+    """Check attribution for ordinary charges (#1111) and finite numbers for historical repair (#1119): the
     attempts' `usage` values (all keys: the row sums every one) and `codex_total`. `inf`/`NaN` would set the session's
     running total out of reach of every later run, a string or list raises a ValueError (not a run's shape error:
     a wrong config is one too). A bool is not a number; None is only taken where the sums skip it. The run's `ts`
@@ -730,6 +730,10 @@ def _usage_readable(rec: dict) -> bool:
     for a in rec.get("attempts", []):
         ae = a.get("ae_usd")                        # an integer too large for a float raised in the sums (#1151)
         if _bad_num(ae):
+            return False
+        # Recovery may book an existing amount under unknown. A historical repair must leave
+        # an unattributable ordinary charge and its original row alone (#1111).
+        if ae is not None and not a.get("recovered") and not recorded_name(a.get("agent")):
             return False
         sec = a.get("seconds")                      # the row's "seconds" would be written as Infinity / NaN (#1151)
         if _bad_num(sec):

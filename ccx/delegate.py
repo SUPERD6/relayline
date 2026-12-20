@@ -2745,7 +2745,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     last = (atts or [{}])[-1]
     if last.get("recovered"):
         # Older records may still name the previous executor at the run level.
-        agent = ledger.recovered_agent(last)
+        agent = ledger.agent_or_unknown(last)
         model = ledger.recorded_name(last.get("model"))
         effort = ledger.recorded_name(last.get("effort"))
     else:
