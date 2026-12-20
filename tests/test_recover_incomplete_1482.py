@@ -621,3 +621,42 @@ def test_session_history_before_the_interruption_window(tmp_path, monkeypatch, b
     assert ledger.repair(p, apply=True)["runs_fixed"] == 1
     assert ledger.load_run(p, rid2)["attempts"][0]["usage"] == recover.usage_dict(fresh=7)
     assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+
+
+def test_missing_old_usage_cannot_prevent_closing_a_known_attempt(tmp_path):
+    earlier = dict(agent="codex", session_id="session", seconds=1, usage={"input_tokens": None})
+    before = dict(input=10, cached=3, output=5)
+    current = dict(cli="codex", n=1, t0=5, before=before)
+    saved, _, read, _ = close(tmp_path, current, [earlier])
+    assert saved["attempts"][0] == earlier
+    read.assert_called_once_with("codex", "session", "", tmp_path, 5, before)
+
+
+@pytest.mark.parametrize("case", ["broken-history", "stale-tail", "undated-copy", "damaged-request"])
+def test_interrupted_usage_is_independent_of_rollout_order(tmp_path, monkeypatch, case):
+    import itertools
+    import json
+
+    sessions = tmp_path / "private-test-home" / "sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setattr(recover, "codex_home", lambda: sessions.parent)
+    path = sessions / "rollout-demo-sid.jsonl"
+
+    def snapshot(t, i, c, o):
+        usage = dict(input_tokens=i, cached_input_tokens=c, output_tokens=o)
+        return dict(timestamp=f"1970-01-01T00:00:0{t}Z" if t is not None else None,
+                    payload={"type": "token_count", "info": {"total_token_usage": usage}})
+
+    start, end = snapshot(1, 10, 3, 5), snapshot(5, 14, 4, 6)
+    rows, expected = {
+        "broken-history": ([snapshot(1, 10, 12, 5), end], {}),
+        "stale-tail": ([snapshot(6, 15, 3, 0), start, end], recover.usage_dict(fresh=3, cached=1, out=1)),
+        "undated-copy": ([end, snapshot(None, 14, 4, 6)], recover.usage_dict(fresh=10, cached=4, out=6)),
+        "damaged-request": ([start, end, dict(type="token_usage_record", timestamp="1970-01-01T00:00:05Z",
+                                              payload={"usage": {"input_tokens": "bad"}})],
+                            recover.usage_dict(fresh=3, cached=1, out=1)),
+    }[case]
+    for order in itertools.permutations(rows):
+        path.write_text("\n".join(map(json.dumps, order)), encoding="utf-8")
+        measured, total = recover.partial_usage("codex", "sid", since=5)
+        assert measured == expected and total == dict(input=14, cached=4, output=6)
