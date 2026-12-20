@@ -520,6 +520,54 @@ class TestArchiveFailure(ArchiveEnv):
         assert archive.archive(self.p, ["other"], apply=True)["archived"] == 1
         assert not live.exists()
 
+    def test_replaced_shared_archive_cannot_settle_another_run_in_the_batch(self):
+        live, saved = self.archived_transcript(b"original")
+        for rid in ("second", "third"):
+            self.candidate(rid, "sid", agent="claude")
+        with self.change_after_read(saved, replace=True) as aside:
+            result = archive.archive(self.p, ["second", "third"], apply=True)
+        assert not result["archived"]
+        assert [row["run_id"] for row in result["failed"]] == ["second", "third"]
+        assert not archive.archived_ids(self.p)
+        assert not live.exists() and saved.read_bytes() == b"other"
+        other = saved.rename(saved.with_suffix(".other"))
+        aside.rename(saved)
+        assert archive.archive(self.p, ["third", "second"], apply=True)["archived"] == 2
+        assert archive.restore(self.p, "third")["restored"]
+        assert live.read_bytes() == b"original" and other.read_bytes() == b"other"
+
+    def test_retry_and_restore_remember_the_original_after_a_failed_legacy_reuse(self):
+        live, saved = self.archived_transcript(b"original")
+        # A journal written before the file check only knows the location.
+        entry = self.archived()[-1]
+        old = {"run_id": entry["run_id"], "sessions": entry["sessions"]}
+        archive._log(self.p).write_text(json.dumps(old) + "\n", encoding="utf-8")
+        self.candidate("other", "sid", agent="claude")
+        with self.change_after_read(saved, replace=True) as aside:
+            assert archive.archive(self.p, ["other"], apply=True)["failed"]
+        assert archive.archive(self.p, ["other"], apply=True)["failed"]
+        assert archive.restore(self.p, "run")["failed"]
+        assert not live.exists() and saved.read_bytes() == b"other"
+        other = saved.rename(saved.with_suffix(".other"))
+        aside.rename(saved)
+        assert archive.restore(self.p, "run")["restored"]
+        assert live.read_bytes() == b"original" and other.read_bytes() == b"other"
+
+    def test_new_archive_checks_the_saved_file_across_calls_even_before_first_reuse(self):
+        live, saved = self.archived_transcript(b"original")
+        self.candidate("other", "sid", agent="claude")
+        aside = saved.rename(saved.with_suffix(".aside"))
+        saved.write_bytes(b"unrelated")
+        assert archive.restore(self.p, "run")["failed"]
+        assert archive.archive(self.p, ["other"], apply=True)["failed"]
+        assert not live.exists() and not archive.archived_ids(self.p)
+        other = saved.rename(saved.with_suffix(".other"))
+        aside.rename(saved)
+        with saved.open("ab") as stream:
+            stream.write(b" late")
+        assert archive.restore(self.p, "run")["restored"]
+        assert live.read_bytes() == b"original late" and other.read_bytes() == b"unrelated"
+
     def test_recheck_restored_path_after_reading_without_taking_the_replacement(self):
         live, saved = self.archived_transcript(b"original")
         with self.change_after_read(live, replace=True) as aside:
