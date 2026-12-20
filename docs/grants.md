@@ -123,6 +123,8 @@ confirms startup. Check the run or log before retrying. Chat `discuss` and `say`
 decisions and replies, and memory approvals remain copy-only. **This build has no verifier, so all protected
 actions still fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
 The preview lists each piece and its checks in separate fields. A newline in one undo path appears as `\n` inside a quoted name. In the system summary, `\u00b7` stands for a literal middle dot and `\\` for a backslash.
+In a chat command preview, an invisible character such as a zero-width space appears as `\u200b`. A typed backslash followed by `u200b` appears as `\\u200b`.
+The system summary shortens long project paths after accounting for escaped characters. Check the complete path on the page.
 Chat offers manual commands only for ordinary tasks, `ccx run`, `ccx discuss` and `ccx say`.
 It uses the selected project and checked options, omits `--confirmed` and never copies a `review` shorthand.
 Chat offers no command if the project is missing, a preview has expired, the command would read from standard

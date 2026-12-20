@@ -242,12 +242,24 @@ def _dialog_fields(parts):
     return " · ".join(map(field, parts))
 
 
+def _dialog_project(project: str) -> str:
+    """Keep both ends and leave room for the action, budget and count after escaping."""
+    # At most 90 characters, or 180 UTF-16 units once rendered. Measure complete fields
+    # so the omission notice counts original characters and never splits an escape.
+    for keep in range(min(len(project), 90), -1, -1):
+        left = keep // 3
+        right = len(project) - keep + left
+        text = (project if keep == len(project) else
+                f"{project[:left]}… ({len(project) - keep} characters omitted) …{project[right:]}")
+        if len(_dialog_fields([text]).encode("utf-16-le")) <= 360:
+            return text
+    raise AssertionError("the omission notice alone must fit")
+
+
 def _describe(op, target, *, ready_count=None, interrupted_count=0):
     """Keep the action, scope and cost ahead of free text. The page shows the complete list."""
     cmd, project, args = op["executor"], op["project"], op["payload"]
-    if len(project) > 90:
-        project = f"{project[:30]}… ({len(project) - 90} characters omitted) …{project[-60:]}"
-    parts = [f"ccx {cmd}", project]
+    parts = [f"ccx {cmd}", _dialog_project(project)]
     if "ok" in args:
         parts.append("accept" if args["ok"] else "reject")
     if "run_id" in args:

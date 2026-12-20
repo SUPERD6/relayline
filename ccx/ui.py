@@ -450,6 +450,12 @@ def _quota_units(rec: dict, cfg: dict) -> float:
     return round(sum(record_quota(rec, cfg).values()), 6)
 
 
+def _preview_argument(value: str) -> str:
+    """Quote an argument for display and keep literal escapes distinct from invisible characters."""
+    quoted = json.dumps(value, ensure_ascii=False)
+    return "".join(c if c.isprintable() else json.dumps(c)[1:-1] for c in quoted)
+
+
 def _q(s: str) -> str:
     """One argument of the copied command line, for bash, PowerShell and cmd: in double quotes when a shell would not
     keep it whole, with look-alikes for what is not kept between quotes (printed.inside_quotes). Only the copied text:
@@ -3813,7 +3819,7 @@ class UI:
         main = argv[1] != "show" and where == root and _has_linked_worktrees(root)
         if hint and want.get("mode"):
             hint = {**hint, "source": "explicit", "why": "--mode given", "evidence": ""}
-        return {"argv": argv, "cmd": "ccx " + " ".join(json.dumps(x, ensure_ascii=False) for x in argv[1:]),
+        return {"argv": argv, "cmd": "ccx " + " ".join(_preview_argument(x) for x in argv[1:]),
                 "estimate": "unknown" if argv[1] in ("run", "discuss") else 0,
                 **({"role": role_preview["role"], "brief": role_preview["brief"]} if role_preview else {}),
                 **({"mode_hint": hint} if hint else {}), **({"main_repo": root.name} if main else {}),
