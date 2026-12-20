@@ -1371,6 +1371,67 @@ def test_browser_index_only_conflict_removes_the_old_command(undo_page, tmp_path
         browser.close()
 
 
+@pytest.mark.parametrize("error", [ValueError, OSError, RuntimeError])
+def test_undo_recheck_unavailable_discards_the_preview(undo_page, error):
+    srv, check, _ = undo_page
+    code, draft = post(srv, "/api/act/prepare", {})
+    assert code == 200 and draft["fingerprint"]
+    with mock.patch.object(ui, "undo_preview", side_effect=error("private details")), \
+            mock.patch.object(ui, "execute") as execute:
+        assert confirm(srv, draft) == (409, {"error": "preview unavailable: preview again"})
+        execute.assert_not_called()
+    assert not check.calls and not srv.pending
+    assert [r["state"] for r in rows(srv).values()] == ["drafted"]
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+@pytest.mark.parametrize("problem", ["expired", "unreadable"])
+def test_browser_failed_undo_clears_the_command_but_keeps_the_reason(undo_page, tmp_path, lang, problem, monkeypatch):
+    srv, check, plan = undo_page
+    config.set_setting(srv.p, "ui.lang", lang)
+    table = agent_words()[lang]
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "invalid")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        label = json.dumps(table["b_undo"])
+        undo = f"[...tasks.querySelectorAll('button')].find(b => b.textContent.includes({label}))"
+        browser.wait_for(f"!!{undo} && !refresh.disabled")
+        browser.evaluate(f"{undo}.click()")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        assert "--apply" in browser.evaluate("preview.querySelector('pre').textContent")
+        if problem == "expired":
+            clock = grants.Clock()
+            monkeypatch.setattr(grants, "Clock", lambda: clock)
+            draft, = rows(srv).values()
+
+            def approved_too_late():
+                plan["unstage"] = ["new", "staged-only"]
+                clock.wall = lambda: draft["until_wall"] + 1
+                return grants.VERIFIED
+
+            check.answer = approved_too_late
+            expected = table["af_err_expired"]
+        else:
+            monkeypatch.setattr(ui, "undo_preview", mock.Mock(side_effect=ValueError("private details")))
+            expected = table["af_err_preview"]
+        with mock.patch.object(ui, "execute") as execute:
+            browser.evaluate("preview.querySelector('button').click()")
+            browser.wait_for("!refresh.disabled && !preview.querySelector('button')")
+            execute.assert_not_called()
+        assert len(check.calls) == int(problem == "expired")
+        if problem == "expired":
+            refusal, = rows(srv).values()
+            assert refusal["state"] == "refused" and refusal["why"] == "expired"
+        assert browser.evaluate("receipt.classList.contains('error')")
+        assert expected in browser.evaluate("receipt.innerText")
+        text = browser.evaluate("preview.innerText + receipt.innerText")
+        assert "--apply" not in text and "private details" not in text
+        assert not browser.evaluate("!!preview.querySelector('pre')")
+    finally:
+        browser.close()
+
+
 def test_unavailable_role_before_prompt_invalidates_the_preview(page):
     srv, root, check = page
     daily_role(root)
