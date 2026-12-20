@@ -672,6 +672,9 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool, files: dict, key: t
             return False, f"failed: {e}. {recovery} Check {dst} and retry {retry}"
     except FileExistsError:
         return False, conflict
+    except ValueError:
+        # A path in an old journal can be invalid for the host. Keep the other sessions' results.
+        return False, f"failed: invalid transcript path. Check the archive record before retrying {retry}"
     except OSError as e:
         return False, f"failed: {e}. Check {src} and {dst}, then retry {retry}"
 
