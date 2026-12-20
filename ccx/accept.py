@@ -1068,12 +1068,13 @@ def _dependency_error(q, deps, known) -> str | None:
     return None
 
 
-def _decision_view(p, root, i, known):
+def _decision_view(p, root, i, known, *, locked=False):
     """Only this piece and its prerequisites can affect this decision."""
     q = wq.load(root)
     deps = wq.prerequisites(q, i)
     relevant = deps | {i}
-    current = wq.judge_runs(p, q, relevant)
+    # Backfilling a legacy link takes the parent's verdict lock. Once locked, only read.
+    current = wq.judge_runs(p, q, relevant, dry_run=locked)
     # An unreadable record cannot prove a resume relationship. Once confirmed, never silently
     # drop it from the verdicts or locks, even if both reads around lock acquisition miss it.
     for k in sorted(relevant):
@@ -1091,32 +1092,47 @@ def _decision_view(p, root, i, known):
     return q, deps, set().union(*(run.ids for run in current.values()))
 
 
-def _decision_change(p, root, it, known, *, locked=None) -> tuple[str | None, bool]:
-    """Return the reason to stop and whether it is a dependency, not this piece (#1414)."""
-    i = it["id"]
+def _decision_change(p, root, it, known) -> tuple[str | None, bool]:
+    """Check the planned piece again before landing it."""
     try:
-        q, deps, runs = _decision_view(p, root, i, known)
-        items = q["items"]
-        if locked is not None and runs != locked:
-            return "the set of runs changed during acceptance, retry", False
-        if items.get(i) != it:
-            return f"the queue item or verdict for {i} changed during acceptance", False
-        rid = it.get("latest_run") or it["run"]
-        rec = _rec(p, rid)
-        if not rec or rec.get("run_id") != rid:
-            return f"cannot recheck run {rid}", False
-        # judged() selects the latest run but only marks done pieces as rejected.
-        verdict = rec.get("verdict") or {}
-        if verdict.get("ok") is False and not verdict.get("soft"):
-            return f"you rejected run {rid} during acceptance", False
-        if why := _dependency_error(q, deps, known):
-            return why, True
-        held = sorted(d for d in deps if d not in items or not wq.accepted(items[d], q=q))
-        if held:
-            return f"it waits on {', '.join(held)}, no longer accepted", True
+        q, deps, _ = _decision_view(p, root, it["id"], known)
+        return _decision_error(p, it, q, deps, known)
     except (OSError, ValueError) as exc:
-        return f"cannot recheck {i}: {exc}", False
+        return f"cannot recheck {it['id']}: {exc}", False
+
+
+def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
+    """Return the reason to stop and whether it is a dependency, not this piece (#1414)."""
+    i, items = it["id"], q["items"]
+    if items.get(i) != it:
+        return f"the queue item or verdict for {i} changed during acceptance", False
+    rid = it.get("latest_run") or it["run"]
+    rec = _rec(p, rid)
+    if not rec or rec.get("run_id") != rid:
+        return f"cannot recheck run {rid}", False
+    # judged() selects the latest run but only marks done pieces as rejected.
+    verdict = rec.get("verdict") or {}
+    if verdict.get("ok") is False and not verdict.get("soft"):
+        return f"you rejected run {rid} during acceptance", False
+    if why := _dependency_error(q, deps, known):
+        return why, True
+    held = sorted(d for d in deps if d not in items or not wq.accepted(items[d], q=q))
+    if held:
+        return f"it waits on {', '.join(held)}, no longer accepted", True
     return None, False
+
+
+def _same_approval(it, current, decision, merged):
+    """Allow only the exact effect of q done --ok 1 on the delivery being checked."""
+    if current == it or not current or current.get("verdict") is not True:
+        return False
+    verdict = decision.verdict
+    if not isinstance(verdict, dict) or verdict.get("ok") is not True or verdict.get("soft"):
+        return False
+    expected = {**it, **wq.verdict_fields(it, True), "updated": current.get("updated")}
+    if merged and current.get("merged"):
+        expected["merged"] = merged
+    return current == expected
 
 
 def _record_accept(p, root, it, pin, known, note, **fields):
@@ -1144,14 +1160,24 @@ def _record_accept(p, root, it, pin, known, note, **fields):
         if rid not in runs:
             return "the run changed during acceptance, retry"
         with wq.decision_lock(p, root, runs) as check:
-            why, _ = _decision_change(p, root, it, known, locked=runs)
+            q, deps, now = _decision_view(p, root, it["id"], known, locked=True)
+            if now != runs:
+                return "the set of runs changed during acceptance, retry"
+            current = q["items"].get(it["id"])
+            confirmed = _same_approval(it, current, known[it["id"]], fields.get("merged"))
+            why, _ = _decision_error(p, current if confirmed else it, q, deps, known)
             if why:
                 return why
             before = _rec(p, rid)
-            if not before:
+            if not before or before.get("run_id") != rid or before.get("verdict") != known[it["id"]].verdict:
                 return f"cannot recheck run {rid}"
             check()
             may_be_saved = True
+            if confirmed:
+                # Keep the person's note and timestamp. Only the merge may still need recording.
+                if not fields.items() <= current.items():
+                    wq._append_many(root, [{"ev": "update", "id": it["id"], **fields}], check)
+                return None
             try:
                 verdicts.verify_locked(p, rid, True, note, "")
             except Exception:

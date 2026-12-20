@@ -399,6 +399,18 @@ def awaiting_merge(it: dict) -> bool:
                 and it["verified_run"] == it.get("run"))
 
 
+def verdict_fields(it: dict, ok: bool) -> dict:
+    """The exact q done update, apart from a merge that must be checked in Git."""
+    fields = {"status": "done" if ok else "failed", "verdict": ok}
+    if it.get("why"):
+        fields["why"] = None  # your verdict settles why it was stuck (#1053)
+    if it.get("run"):
+        fields["verdict_run"] = it.get("latest_run") or it["run"]
+    if it["status"] == "unverified" and ok:
+        fields["verified_run"] = it.get("run")
+    return fields
+
+
 def record_run_verdict(record: dict, *, granted: bool = False) -> None:
     """Persist an explicit verify on the exact unverified piece, including later changes of verdict."""
     from .workspace import worktree_repo
@@ -502,16 +514,22 @@ def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
     return runs
 
 
-def note_resume(p, parent: str, child: str) -> None:
-    """Keep the link on the parent, independently of the child's run.json and eventual ledger row."""
+def note_resume(p, parent: str, child: str, *, publish=None) -> None:
+    """Publish a queue resume and its parent link together, or backfill a confirmed older link."""
+    from . import verdicts
     from .autonomy import _is_run_id
 
     if not _is_run_id(parent) or not _is_run_id(child):
         raise ValueError("cannot record an invalid resume identifier")
-    try:
-        (p.runs / parent / f"q-resume.{child}").touch(exist_ok=False)
-    except FileExistsError:
-        pass  # immutable, including when two readers identify a previously unbooked resume
+    # A decision can lock the parent before it knows the child exists. Take that same
+    # lock before sessionguard.start takes the archive lock, as verify_locked does.
+    with verdicts.verdict_lock(p, parent):
+        if publish is not None:
+            publish()
+        try:
+            (p.runs / parent / f"q-resume.{child}").touch(exist_ok=False)
+        except FileExistsError:
+            pass  # immutable, including when two readers identify the same older resume
 
 
 @contextmanager
@@ -620,11 +638,12 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None
                     if child not in ids or parent_run(rec(child)) != parent:
                         return child or parent
                     linked.add(child)
-        # Older runs can lack both a row and a link. Preserve a confirmed edge across preview,
-        # lock acquisition and a later command without changing the queue or either run record.
+        # Only a row with this piece's label AND cwd can flag a missing record in redos().
+        # Preserve every other confirmed edge across a preview, lock acquisition and a later command.
         if not dry_run:
-            for child in ids - {first} - linked:
-                if child not in labels:
+            cwd = rec(first).get("cwd")
+            for child in sorted(ids - {first} - linked):
+                if not cwd or locations.get(child) != cwd:
                     note_resume(p, parent_run(rec(child)), child)
         return None
 

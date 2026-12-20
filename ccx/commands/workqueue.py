@@ -173,7 +173,8 @@ def _record_done(p, root, it, decision, note, fields):
     i = it["id"]
     with wq.decision_lock(p, root, decision.ids if decision else ()) as check:
         q = wq.load(root)
-        current = wq.judge_runs(p, q, [i]).get(i)
+        # Discovery already saved any missing links. Do not take another parent lock here.
+        current = wq.judge_runs(p, q, [i], dry_run=True).get(i)
         if current != decision or q["items"].get(i) != it:
             raise ValueError(f"the queue item, run or verdict for {i} changed. Check it and retry.")
         check()
@@ -184,11 +185,7 @@ def _record_done(p, root, it, decision, note, fields):
 
 def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
     i = it["id"]
-    settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
-    if it.get("run"):
-        settled["verdict_run"] = it.get("latest_run") or it["run"]
-    if it["status"] == "unverified" and ok:
-        settled["verified_run"] = it.get("run")
+    settled = wq.verdict_fields(it, ok)
     if ok and it.get("worktree") and not it.get("merged"):
         from ..accept import branch_landed, landed_head
         if it["status"] == "unverified" or wq.awaiting_merge(it):
@@ -199,7 +196,7 @@ def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
                 loose.append(i)
         elif not branch_landed(root, it):
             loose.append(i)
-    return {"status": "done" if ok else "failed", "verdict": ok, **settled}
+    return settled
 
 
 def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
