@@ -1929,8 +1929,27 @@ def _discard_windows_copy(api, tmp: Path, created: os.stat_result) -> None:
         api.CloseHandle(handle)
 
 
+def _check_backup_bytes(tmp: Path, src: Path | None, index_data: bytes | None) -> None:
+    """Compare a pinned ordinary file with the worktree bytes or the blob read from the index."""
+    import io
+    import stat
+
+    if src is None and index_data is None:
+        raise OSError("missing backup source")
+    if src is not None and not stat.S_ISREG(os.lstat(_undo_path(src)).st_mode):
+        raise OSError("backup source changed type")
+    with (io.BytesIO(index_data) if src is None else _undo_path(src).open("rb")) as original, tmp.open("rb") as copy:
+        while True:
+            data = original.read(1024 * 1024)
+            if copy.read(len(data) or 1) != data:
+                raise OSError("incomplete recovery copy")
+            if not data:
+                return
+
+
 @contextmanager
-def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_leftovers: list[str] | None = None):
+def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_leftovers: list[str] | None = None,
+                         index_data: bytes | None = None):
     """Hold the parent folders through the write and rename. An index-only copy has no source on disk."""
     import ctypes
     import secrets
@@ -2009,17 +2028,30 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
                 created = os.lstat(tmp)
                 if not created.st_ino or not stat.S_ISLNK(created.st_mode) or os.readlink(tmp) != link_text:
                     raise OSError("could not verify the temporary link")
-            os.rename(tmp, target)
+            with ExitStack() as publication:
+                if not link:
+                    # FILE_SHARE_READ | FILE_SHARE_DELETE permits the no-replace rename but no writes.
+                    # After our writer closes, compare the actual contents under this new read handle.
+                    handle = api.CreateFileW(str(tmp), 0x80000000, 1 | 4, None, open_existing, flags, None)
+                    if handle == w.HANDLE(-1).value:
+                        raise ctypes.WinError(ctypes.get_last_error())
+                    publication.callback(api.CloseHandle, handle)
+                    ready = os.lstat(tmp)
+                    if (created is None or not created.st_ino or not stat.S_ISREG(ready.st_mode)
+                            or not os.path.samestat(ready, created)):
+                        raise OSError("could not verify the temporary file")
+                    _check_backup_bytes(tmp, src, index_data)
+                os.rename(tmp, target)
+                # Windows can report success for two names of the same old backup.
+                published = os.lstat(target)
+                if (created is None or not created.st_ino or not os.path.samestat(created, published)
+                        or (link and (not stat.S_ISLNK(published.st_mode) or os.readlink(target) != link_text))):
+                    raise OSError("could not verify the published backup")
         except OSError:
             if not link and created is not None:
                 with suppress(OSError):           # remove_empty reports any remaining scratch folder
                     _discard_windows_copy(api, tmp, created)
             raise
-        # Windows can report success for two names of the same old backup. Verify before allowing checkout.
-        published = os.lstat(target)
-        if (created is None or not created.st_ino or not os.path.samestat(created, published)
-                or (link and (not stat.S_ISLNK(published.st_mode) or os.readlink(target) != link_text))):
-            raise OSError("could not verify the published backup")
 
 
 def _move_new_windows(repo: Path, src: Path, dst: Path) -> None:
@@ -2246,7 +2278,7 @@ def _index_conflicts(restore: list[str], kept: set[str]) -> list[str]:
     return [r for r in restore if r in folders or not kept.isdisjoint(parents(r))]
 
 
-def _save_index_entry(repo: Path, rel: str, target: AbstractContextManager[Path]) -> bool:
+def _save_index_entry(repo: Path, rel: str, dst: Path, leftovers: list[str]) -> bool:
     """Save the only copy of a staged file gone from disk. False for a gitlink, OSError on failure."""
     if _index_gitlink(repo, rel):
         return False                             # a nested repository: the entry is a commit id, no content to save
@@ -2254,7 +2286,7 @@ def _save_index_entry(repo: Path, rel: str, target: AbstractContextManager[Path]
                        stdin=subprocess.DEVNULL, env=real_objects())
     if r.returncode != 0:
         raise OSError(f"git cannot read the index entry of {rel}")
-    with target as tmp:
+    with _backup_path(repo, dst, leftovers=leftovers, index_data=r.stdout) as tmp:
         if tmp.write_bytes(r.stdout) != len(r.stdout):
             raise OSError("incomplete index backup")
     return True
@@ -2317,10 +2349,11 @@ def _free_root(trash: Path, rels: list[str]) -> Path:
 
 
 @contextmanager
-def _backup_path(repo: Path, dst: Path, src: Path | None = None, *, leftovers: list[str]):
+def _backup_path(repo: Path, dst: Path, src: Path | None = None, *, leftovers: list[str],
+                 index_data: bytes | None = None):
     """Publish only a complete copy. On Windows, hold both directory chains until the no-replace rename."""
     if os.name == "nt":
-        with _windows_undo_target(repo, src, dst, backup_leftovers=leftovers) as tmp:
+        with _windows_undo_target(repo, src, dst, backup_leftovers=leftovers, index_data=index_data) as tmp:
             yield tmp
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
@@ -2748,7 +2781,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 not_restored.append(rel)
                 continue
             try:
-                if _save_index_entry(repo, rel, _backup_path(repo, trash / rel, leftovers=leftovers)):
+                if _save_index_entry(repo, rel, trash / rel, leftovers):
                     backed_up.append(rel)
             except OSError:
                 not_restored.append(rel)
@@ -2780,6 +2813,15 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             kept_as_is = [x for x in kept_as_is if x not in changed_kind]
             new_files = [x for x in new_files if x not in changed_kind]
             out["move_aside"] = new_files
+        # A case-only rename relied on the tracked spelling for its backup. Recheck after copying:
+        # a missing working file can leave the index as the only remaining copy.
+        saved = set(backed_up)
+        for new, old in staged_pairs.items():
+            if new not in planned:
+                continue
+            uncertain = set()
+            if old not in saved or not _one_file(repo, new, old, uncertain) or uncertain:
+                not_restored.extend(x for x in (new, old) if x not in not_restored)
         # A failed index backup must stop the conflicting checkout itself, not just update-index below.
         todo = [x for x in candidates if x not in not_restored]
         conflicts.extend(_index_conflicts(todo, set(planned).intersection(not_restored)))
