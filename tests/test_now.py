@@ -1101,7 +1101,7 @@ def hook(project, monkeypatch):
         r = subprocess.run([sys.executable, str(cli), *args], cwd=project / "src", env={**os.environ, **env},
                            input=json.dumps(data).encode(), capture_output=True, timeout=15)
         assert r.returncode == 0, (r.stdout, r.stderr)
-        return r.stdout if raw else r.stdout.decode("utf-8").replace("\r\n", "\n")
+        return r.stdout if raw else r.stdout.decode("utf-8")
 
     return run
 
@@ -1218,13 +1218,107 @@ def test_now_hook_excludes_reader_before_shortening(project, hook, use_env, monk
     assert len(now(project, "--offline", "--json")["items"]) == 3
 
 
+def test_now_hook_session_prefix_grows_and_shrinks(project, hook):
+    set_setting(paths(), "lead.now_inject", "true")
+    first, second = "abcdefgh01-private", "abcdefgh02-private"
+    _codex(project, first)
+    start = hook("mem", "delta")
+    assert "codex session abcdefgh ·" in start
+    _codex(project, second)
+    added = hook("turn")
+    assert "codex session abcdefgh02 ·" in added
+    assert added.count("codex session") == 1 and "no longer listed" not in added
+    card = now(project, "--offline", "--json")
+    assert {row["session_id"] for row in card["items"]} == {"abcdefgh01", "abcdefgh02"}
+    for row in card["items"]:
+        assert set(row) == {"source", "group", "worker", "session_id", "status", "title", "at",
+                            "facts", "run_id", "queue_id", "next"}
+    cursor, = (paths().state / "now-readers").glob("*.json")
+    cache = cursor.read_text(encoding="utf-8")
+    _codex(project, second, age=25 * 3600)
+    removed = hook("turn")
+    assert "codex session abcdefgh02 no longer listed" in removed and removed.count("codex session") == 1
+    for text in (json.dumps(card), start, added, cache, removed):
+        assert first not in text and second not in text
+    assert hook("turn") == ""
+    _codex(project, first, {"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch"}})
+    assert "codex session abcdefgh · signs of file edits" in hook("turn")
+
+
+def test_now_hook_replacement_with_same_display_name(project, hook):
+    set_setting(paths(), "lead.now_inject", "true")
+    _codex(project, "abcdefgh-old")
+    assert "codex session abcdefgh ·" in hook("turn")
+    _codex(project, "abcdefgh-old", age=25 * 3600)
+    _codex(project, "abcdefgh-new")
+    text = hook("turn")
+    assert "active · codex session abcdefgh ·" in text and "codex session abcdefgh no longer listed" in text
+    assert hook("turn") == ""
+
+
+def test_now_hook_unchanged_reader_survives_upkeep(project, hook):
+    from ccx import startup_maintenance
+    p = paths()
+    set_setting(p, "lead.now_inject", "true")
+    _codex(project, "abcdef01-private")
+    assert "codex session abcdef01" in hook("turn")
+    cursor, = (p.state / "now-readers").glob("*.json")
+    old = int(time.time()) - 8 * 86400
+    os.utime(cursor, (old, old))
+    hook("mem", "delta", "--peek")
+    assert cursor.stat().st_mtime == old
+    assert hook("turn") == ""
+    startup_maintenance._prune_now_readers(p)
+    assert cursor.exists() and hook("turn") == ""
+
+
+def test_now_hook_overlapping_turns_announce_once(project, hook, monkeypatch):
+    from ccx import now_hook, relay_state
+    p = paths()
+    set_setting(p, "lead.now_inject", "true")
+    _codex(project, "abcdef01-private")
+    save = relay_state.atomic_json
+    first, overlapping = [], []
+
+    def before_save(*args, **kwargs):
+        # Run a second hook process between the first hook's read and its atomic replacement.
+        overlapping.append(hook("turn"))
+        save(*args, **kwargs)
+
+    monkeypatch.setattr(relay_state, "atomic_json", before_save)
+    now_hook.append(first, p, "codex", {"session_id": "reader", "cwd": str(project / "src")})
+    assert "codex session abcdef01" in "".join(first)
+    assert overlapping == [""] and hook("turn") == ""
+    assert "codex session abcdef01" in hook("turn", sid="another")
+
+
+@pytest.mark.parametrize("start", [True, False])
+def test_now_hook_counts_printed_newlines_at_limit(project, hook, start):
+    from ccx.now import NOTICE
+    p = paths()
+    set_setting(p, "lead.now_inject", "true")
+    # These cards fit exactly with LF. With CRLF the last item must give way to the overflow line.
+    widths = [22] + [23] * 9 if start else [14, 11]
+    for n, width in enumerate(widths):
+        _run(p, project, f"r{n}", label="X" * width)
+    data = hook("mem", "delta", "--peek", raw=True) if start else hook("turn", raw=True)
+    text = data.decode("utf-8")
+    text = text[text.index("ccx now · "):]
+    limit = 1200 if start else 300
+    assert text.endswith(NOTICE + os.linesep) and len(text) <= limit
+    if os.linesep == "\r\n":
+        assert text.count("delivered · run") == len(widths) - 1 and "1 more · ccx now --all\r\n" in text
+    else:
+        assert text.count("delivered · run") == len(widths) and len(text) == limit
+
+
 def test_now_hook_turn_overflow_points_to_all(project, hook):
     set_setting(paths(), "lead.now_inject", "true")
     for i in range(4):
         _run(paths(), project, f"pending{i}", label="Check this")
     text = hook("turn")
     omitted = 4 - text.count("Check this")
-    assert 0 < omitted < 4 and f"{omitted} more · ccx now --all\n" in text and len(text) <= 300
+    assert 0 < omitted < 4 and f"{omitted} more · ccx now --all{os.linesep}" in text and len(text) <= 300
 
 
 def test_now_hook_bad_setting_stays_quiet():
@@ -1291,7 +1385,7 @@ def test_now_hook_overflow_and_first_turn(project, hook):
     start = start[start.index("ccx now · "):]
     for text, limit, suffix in [(start, 1200, " --all"), (hook("turn"), 300, " --all")]:
         more = 16 - text.count("Review ")
-        assert 0 < more < 16 and f"{more} more · ccx now{suffix}\n{NOTICE}\n" in text
+        assert 0 < more < 16 and f"{more} more · ccx now{suffix}{os.linesep}{NOTICE}{os.linesep}" in text
         assert len(text) <= limit
     assert hook("turn") == ""
 
