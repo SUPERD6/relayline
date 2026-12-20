@@ -12,16 +12,15 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources
+from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
 from ..assessment import assess
-from ..verdicts import unverified_write
 from ..config import load_config, paths
-from ..delegate import Request, compact, run, verify
+from ..delegate import Request, compact, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import _no_price, cost_unknown
 from ..modes import resolve_mode
 from ..stop import DispatchStopped, queue_runner
-from ..verdicts import receipt_matches
+from ..verdicts import receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve
 from ..runners import exe_path
@@ -96,16 +95,18 @@ def cmd_q(a) -> int:
             return 1
         _out({"budget_usd": a.usd})
     elif a.q_cmd == "done":
-        q = wq.load(root)
+        p, q = paths(), wq.load(root)
         ids = list(dict.fromkeys(wq.norm_id(x, q["items"]) for x in a.id))
-        wq.judged(paths(), q, also=ids)      # #1224: your verdict goes to the newest run of a piece once rejected
-        notes = done_notes(paths(), q, ids, bool(a.ok), a.note or [])
+        known = wq.judge_runs(p, q, ids)
+        notes = done_notes(p, q, ids, bool(a.ok), a.note or [])
+        for decision in known.values():
+            if decision.error:
+                raise ValueError(decision.error)
         loose = []
         for i in ids:
             it = q["items"][i]
-            if it.get("run"):
-                verify(paths(), it.get("latest_run") or it["run"], bool(a.ok), notes[i])
-            wq.update(root, i, **settlement(root, it, bool(a.ok), loose))
+            fields = settlement(root, it, bool(a.ok), loose)  # do the Git checks outside the locks
+            _record_done(p, root, it, known.get(i), notes[i], fields)
         out = finish_done(root, ids, loose)
         _out(out)
     elif a.q_cmd == "accept":
@@ -165,6 +166,20 @@ def _refused_batch(a, root, refusal, bg):
     if bg:
         _tell_lead(a, root, {"stopped": refusal["why"], "kind": "refused"})
     return 0
+
+
+def _record_done(p, root, it, decision, note, fields):
+    """Never redirect a manual verdict if a resume appeared or disappeared while we were looking."""
+    i = it["id"]
+    with wq.decision_lock(p, root, decision.ids if decision else ()) as check:
+        q = wq.load(root)
+        current = wq.judge_runs(p, q, [i]).get(i)
+        if current != decision or q["items"].get(i) != it:
+            raise ValueError(f"the queue item, run or verdict for {i} changed. Check it and retry.")
+        check()
+        if decision:
+            verdicts.verify_locked(p, decision.target, fields["verdict"], note, "")
+        wq._append_many(root, [{"ev": "update", "id": i, **fields}], check)
 
 
 def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:

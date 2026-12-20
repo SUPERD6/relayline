@@ -1581,7 +1581,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   session is separate. If ccx loses access to a run record it matched to the piece or a prerequisite
   during this command, it stops that piece. Restore access to the named record before retrying.
   A rejection saved only in a run record still counts. A later repair can pass without overwriting it.
-  After such a rejection, `q done` and its preview also target the latest repair.
+  After such a rejection, `q done` and its preview also target the latest repair. Before saving your verdict,
+  `q done` rechecks the queue item and its runs under lock. If the target changed or ccx cannot confirm it,
+  check the run records and retry. The command leaves the earlier run's verdict alone.
+  A dependency must still refer to the same delivery after the joint check. A passing repair needs its own
+  approval to replace a previously accepted run. Check the repair and use `ccx q done <id> --ok 1` to approve it.
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.
   If another command cannot acquire a verdict lock, it reports

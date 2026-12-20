@@ -20,7 +20,6 @@ from __future__ import annotations
 import json
 import os
 import time
-from contextlib import ExitStack
 from pathlib import Path
 
 from . import autonomy, ledger, plan_check, queue as wq, unfinished
@@ -143,7 +142,9 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return "already accepted (its branch is already in the checked-out branch)"
     if rec is None:
         return f"its run record ({it.get('run')}) is missing"
-    now = (_rec(p, said_run) or rec) if said_run else rec     # whose verdict and evidence speak for the work now
+    now = _rec(p, said_run) if said_run else rec
+    if not now or now.get("run_id") != (said_run or it["run"]):
+        return f"cannot confirm run {said_run or it['run']}, check its record and retry"
     v = now.get("verdict") or {}
     if v.get("ok") is False and not v.get("soft"):
         return (f"you rejected this run (`ccx verify {now['run_id']} --ok 0`): send it back "
@@ -585,7 +586,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         relevant = {i for i in asked if items.get(i, {}).get("status") in ("done", "unverified")}
         for i in list(relevant):
             relevant.update(wq.prerequisites(q, i))
-        known = _judge_runs(p, q, relevant)
+        known = wq.judge_runs(p, q, relevant)
     else:
         known = None
         wq.judged(p, q)  # match the grant's preview
@@ -612,7 +613,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     ok_ids: list[str] = []
     for i in asked:
         tree = pinned["pieces"][i].get("tree") if pinned is not None else None
-        why = why_not(p, q, items.get(i), bool(check), root, cut_off=bool(cut and cut["id"] == i), tree=tree)
+        why = known[i].error if known and i in known else None
+        if not why:
+            why = why_not(p, q, items.get(i), bool(check), root, cut_off=bool(cut and cut["id"] == i), tree=tree)
         if why:
             out["refused"].append({"id": i, "why": why, **_assessment(p, items.get(i))})
         else:
@@ -620,12 +623,14 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     # a piece waiting on another that is not accepted, and not landing here before it, cannot land first
     order = _order(q, ok_ids)
     for i in list(order):
-        missing = [d for d in _upstream(q, i) if d in items and not wq.accepted(items[d], q=q) and d not in order]
-        if missing:
+        waiting = [d for d in _upstream(q, i) if d in items and d not in order]
+        missing = [d for d in waiting if not wq.accepted(items[d], q=q)]
+        why = _dependency_error(q, waiting, known)
+        if why or missing:
             order.remove(i)
-            out["refused"].append({"id": i, "why": f"it waits on {', '.join(sorted(missing))}, not accepted yet: "
-                                                  f"accept {'it' if len(missing) == 1 else 'them'} first "
-                                                  f"(`ccx q accept {' '.join(sorted(missing))} {i}`)"})
+            out["refused"].append({"id": i, "why": why or (
+                f"it waits on {', '.join(sorted(missing))}, not accepted yet: "
+                f"accept {'it' if len(missing) == 1 else 'them'} first (`ccx q accept {' '.join(sorted(missing))} {i}`)")})
     out["into"] = target
     stop = None
     merging = any(items[i].get("worktree") for i in order)
@@ -1043,13 +1048,21 @@ def _take_out(root: Path, target: str, tip: str, mixed: set[str]) -> str:
     return "; then ".join(say) + f"; then `{g} commit -m \"Take the piece out again\"` (把混进去的文件放回原样，再提交一次)"
 
 
-def _judge_runs(p, q, ids) -> dict[str, set[str]]:
-    """Annotate just these queue items and return their confirmed runs, grouped by piece."""
-    items = q["items"]
-    relevant = {k: items[k] for k in ids if k in items}
-    runs: dict[str, set[str]] = {}
-    wq.judged(p, {"items": relevant}, also=relevant, decision_runs=runs)
-    return runs
+def _dependency_error(q, deps, known) -> str | None:
+    """A prior queue yes alone cannot approve a repair, including after an interrupted q done."""
+    for i in sorted(deps):
+        decision = known.get(i) if known else None
+        if not decision:
+            continue
+        if decision.error:
+            return decision.error
+        it = q["items"].get(i, {})
+        if it.get("verdict") is True and decision.target != it.get("run"):
+            verdict = decision.verdict
+            if not isinstance(verdict, dict) or verdict.get("ok") is not True or verdict.get("soft"):
+                return (f"it waits on {i}: check the repair {decision.target} and confirm it "
+                        f"with `ccx q done {i} --ok 1` if it is right")
+    return None
 
 
 def _decision_view(p, root, i, known):
@@ -1057,18 +1070,22 @@ def _decision_view(p, root, i, known):
     q = wq.load(root)
     deps = wq.prerequisites(q, i)
     relevant = deps | {i}
-    current = _judge_runs(p, q, relevant)
+    current = wq.judge_runs(p, q, relevant)
     # An unreadable record cannot prove a resume relationship. Once confirmed, never silently
     # drop it from the verdicts or locks, even if both reads around lock acquisition miss it.
     for k in sorted(relevant):
-        required = known.get(k, set())
-        if first := q["items"].get(k, {}).get("run"):
-            required = required | {first}
-        if missing := required - current.get(k, set()):
+        before, now = known.get(k), current.get(k)
+        if before and before.error:
+            raise ValueError(before.error)
+        if now and now.error:
+            raise ValueError(now.error)
+        if before and (not now or before.target != now.target):
+            raise ValueError(f"the run for {k} changed during acceptance, retry")
+        if before and (missing := before.ids - now.ids):
             raise ValueError(f"run {min(missing)} for {k} could not be confirmed again. "
                              "Check its record before retrying.")
     known.update(current)
-    return q, deps, set().union(*current.values())
+    return q, deps, set().union(*(run.ids for run in current.values()))
 
 
 def _decision_change(p, root, it, known, *, locked=None) -> tuple[str | None, bool]:
@@ -1089,6 +1106,8 @@ def _decision_change(p, root, it, known, *, locked=None) -> tuple[str | None, bo
         verdict = rec.get("verdict") or {}
         if verdict.get("ok") is False and not verdict.get("soft"):
             return f"you rejected run {rid} during acceptance", False
+        if why := _dependency_error(q, deps, known):
+            return why, True
         held = sorted(d for d in deps if d not in items or not wq.accepted(items[d], q=q))
         if held:
             return f"it waits on {', '.join(held)}, no longer accepted", True
@@ -1114,23 +1133,14 @@ def _record_accept(p, root, it, pin, known, note, **fields):
             return f"cannot recheck the run under its verdict lock: {exc}"
         return None
 
-    def check():
-        if not held():
-            raise RuntimeError("queue lock lost")
-
     # Read once to discover the locks. Acquire them in a fixed order before the queue lock,
     # then re-read under all locks. Never take an extra verdict lock out of order.
     may_be_saved = False
     try:
-        with ExitStack() as stack:
-            _, _, runs = _decision_view(p, root, it["id"], known)
-            if rid not in runs:
-                return "the run changed during acceptance, retry"
-            for run in sorted(runs):
-                if not autonomy._is_run_id(run):
-                    return "cannot recheck an invalid run identifier"
-                stack.enter_context(verdicts.verdict_lock(p, run, required=True))
-            held = stack.enter_context(wq._lock(root))
+        _, _, runs = _decision_view(p, root, it["id"], known)
+        if rid not in runs:
+            return "the run changed during acceptance, retry"
+        with wq.decision_lock(p, root, runs) as check:
             why, _ = _decision_change(p, root, it, known, locked=runs)
             if why:
                 return why

@@ -24,7 +24,8 @@ import random
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN, localcontext
 from pathlib import Path
 
@@ -480,7 +481,42 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     return out
 
 
-def judged(p, q: dict, also=(), *, decision_runs: dict[str, set[str]] | None = None) -> dict:
+@dataclass(frozen=True)
+class DecisionRuns:
+    """The runs to lock, and the particular run whose verdict the piece uses (#1414)."""
+    ids: frozenset[str]
+    target: str
+    verdict: dict | None
+    error: str | None
+
+
+def judge_runs(p, q: dict, ids) -> dict[str, DecisionRuns]:
+    """Annotate only the named items, using the same rule for q done and ordinary q accept."""
+    relevant = {i: q["items"][i] for i in ids if i in q["items"]}
+    runs: dict[str, DecisionRuns] = {}
+    judged(p, {"items": relevant}, also=relevant, decision_runs=runs)
+    return runs
+
+
+@contextmanager
+def decision_lock(p, root: Path, runs):
+    """Take verdict locks in a fixed order, then the queue lock, for the last read and write only."""
+    from . import autonomy, verdicts
+
+    def check():
+        if not held():
+            raise RuntimeError("queue lock lost")
+
+    with ExitStack() as stack:
+        for rid in sorted(runs):
+            if not autonomy._is_run_id(rid):
+                raise ValueError("cannot recheck an invalid run identifier")
+            stack.enter_context(verdicts.verdict_lock(p, rid))
+        held = stack.enter_context(_lock(root))
+        yield check
+
+
+def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None = None) -> dict:
     """#1224: read what was said about each done item's run and mark q (from load(); in memory only, never written).
 
     `rejected` (a done item): why nothing may build on it, with what to do. The newest run of the piece (the item's
@@ -493,7 +529,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, set[str]] | None = N
     Normally reads the ledger and each done item's run record, looking for redos only after a rejection.
     Explicit decisions (also) include unfinished pieces and look for rejections in the run records
     even if the ledger append failed. Ordinary accept, q done and its preview must agree on the latest run.
-    For an ordinary accept, report the runs we could confirm per piece, even before a rejection. This lets the
+    For a decision, report the runs we could confirm per piece, even before a rejection. This lets the
     caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
     records too: a verdict can be saved before its ledger entry (#1414)."""
     from .assessment import assess, why_stop
@@ -502,20 +538,25 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, set[str]] | None = N
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
     if not items:
         return q
-    rec = _records(p)
-    said, labels = _ledger_says(p)
+    deciding = bool(also) or decision_runs is not None
+    rec = _records(p, confirm=deciding)
+    locations = {} if deciding else None
+    said, labels = _ledger_says(p, locations)
 
     def parent_run(r):
         """The run this one redoes: not one it only shares a session with for a new piece (`continued`)."""
         up = (r or {}).get("resumed_from")
         return up if isinstance(up, str) and not r.get("continued") else None
 
-    def redoes(run_id, first):
+    def redoes(run_id, first, missing=None):
         """Is run_id a redo of `first`, directly or through other redos?"""
         seen: set = set()
         while run_id and run_id not in seen and len(seen) < 50:
             seen.add(run_id)
-            run_id = parent_run(rec(run_id))
+            record = rec(run_id)
+            if record is None and missing is not None and _not_older(run_id, first):
+                missing.add(run_id)
+            run_id = parent_run(record)
             if run_id == first:
                 return True
         return False
@@ -527,13 +568,22 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, set[str]] | None = N
         if unbooked is None:
             unbooked = [d.name for d in (p.runs.iterdir() if p.runs.exists() else [])
                         if d.name not in labels and not (d / "final.row").exists()]
-        mine = [r for r, label in labels.items() if label == f"q:{item_id}"]
-        found = []
+        label = f"q:{item_id}"
+        mine = [r for r in labels if labels[r] == label]
+        found, missing = [], set()
+        cwd = (rec(first) or {}).get("cwd")
         for r in {*mine, *unbooked}:
-            if r != first and _not_older(r, first) and redoes(r, first):
-                ts = rec(r).get("ts")
+            if r == first or not _not_older(r, first):
+                continue
+            # A resume keeps the label and cwd. Either its row or a readable child can
+            # identify an unreadable link. A q1 in a different project cannot.
+            record = rec(r) or {}
+            same = cwd and locations is not None and (
+                locations.get(r) == cwd or (record.get("label") == label and record.get("cwd") == cwd))
+            if redoes(r, first, missing if same else None):
+                ts = record.get("ts")
                 found.append((float(ts) if isinstance(ts, (int, float)) else 0.0, r))
-        return found
+        return found, min(missing, default=None)
 
     def latest(first, found):
         if not found:
@@ -547,14 +597,20 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, set[str]] | None = N
                     or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first)))
         if not rejected and decision_runs is None and item_id not in also:
             continue
-        found = redos(item_id, first)
-        if decision_runs is not None:
-            decision_runs[item_id] = {r for _, r in found}
-            if (rec(first) or {}).get("run_id") == first:
-                decision_runs[item_id].add(first)
-        if not rejected and not any(assess(rec(r))["decision"] == "rejected" for _, r in found):
+        found, missing = redos(item_id, first)
+        rejected = rejected or any(assess(rec(r))["decision"] == "rejected" for _, r in found)
+        new = latest(first, found) if rejected else first
+        if decision_runs is not None or item_id in also:
+            if not rec(first):
+                missing = first
+            error = f"cannot confirm run {missing} for {item_id}, check its record and retry" if missing else None
+            if decision_runs is not None:
+                ids = frozenset(r for _, r in found) | {first}
+                decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error)
+            elif error:  # q done preview
+                raise ValueError(error)
+        if not rejected:
             continue
-        new = latest(first, found)
         if new != first:
             it["latest_run"] = new
         if it["status"] != "done":
@@ -573,7 +629,7 @@ def judged(p, q: dict, also=(), *, decision_runs: dict[str, set[str]] | None = N
     return q
 
 
-def _records(p):
+def _records(p, *, confirm=False):
     """run id -> its record (None when missing or unreadable), each read once."""
     from . import ledger
     cache: dict = {}
@@ -582,15 +638,17 @@ def _records(p):
         if run_id not in cache:
             try:
                 got = ledger.load_run(p, run_id)
-                cache[run_id] = got if isinstance(got, dict) else None
+                if not isinstance(got, dict) or (confirm and got.get("run_id") != run_id):
+                    got = None
+                cache[run_id] = got
             except (OSError, ValueError):
                 cache[run_id] = None
         return cache[run_id]
     return rec
 
 
-def _ledger_says(p) -> tuple[dict, dict]:
-    """({run id: the ok of its last verdict that is not soft}, {run id: its row's label}) from one ledger read."""
+def _ledger_says(p, locations=None) -> tuple[dict, dict]:
+    """Last explicit verdicts and run labels by ID. For decisions, collect working directories in the same read."""
     from . import ledger
     said: dict = {}
     labels: dict = {}
@@ -602,6 +660,8 @@ def _ledger_says(p) -> tuple[dict, dict]:
             said[run_id] = row.get("ok")
         elif not row.get("type"):
             labels[run_id] = str(row.get("label") or "")
+            if locations is not None and labels[run_id].startswith("q:"):
+                locations[run_id] = row.get("cwd")
     return said, labels
 
 
