@@ -411,7 +411,7 @@ def test_repair_can_read_a_session_total_without_rewriting_the_middle_run(tmp_pa
 
 
 @pytest.mark.parametrize("agent", [None, "provider", "codex"])
-@pytest.mark.parametrize("total", [20, None, -1, "bad"])
+@pytest.mark.parametrize("total", [20, 5, 0, None, -1, "bad"])
 def test_recovered_usage_is_never_a_session_total_but_a_recorded_baseline_is(tmp_path, agent, total):
     from ccx.agents.codex import _codex_seen
 
@@ -433,3 +433,31 @@ def test_recovered_usage_is_never_a_session_total_but_a_recorded_baseline_is(tmp
     assert ledger.load_run(p, "r3")["attempts"][0]["usage"]["input_tokens"] == 30 - expected
     assert _codex_seen({"attempts": [first, middle]}) == {"s": {"input": expected, "cached": 0, "output": 0}}
     assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+
+
+@pytest.mark.parametrize("stale", [
+    {"input": 15, "cached": 2, "output": 7},
+    {"input": 15, "cached": 4, "output": 0},
+    {"input": 15},
+])
+def test_recovery_keeps_the_last_complete_total_when_one_counter_regresses(tmp_path, stale):
+    from ccx.agents.codex import _codex_seen
+
+    old = {"input": 10, "cached": 3, "output": 5}
+    first = dict(agent="codex", seconds=1, session_id="s", usage={"input_tokens": 10}, codex_total=old)
+    middle = dict(recovered=True, seconds=1, session_id="s", usage={"input_tokens": 4}, codex_total=stale)
+    last = dict(agent="codex", seconds=1, session_id="s",
+                usage={"input_tokens": 27, "cached_input_tokens": 5, "output_tokens": 9})
+    p, _ = _session_records(tmp_path, [[first], [middle], [last]])
+    assert _codex_seen({"attempts": [first, middle]}) == {"s": old}
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    assert ledger.load_run(p, "r3")["attempts"][0]["usage"]["input_tokens"] == 20
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+
+
+def test_repair_does_not_count_an_unrelated_incomplete_attempt_as_skipped(tmp_path):
+    p, rows = _session_records(tmp_path, [[{"agent": "claude", "usage": {"input_tokens": 4}}]])
+    for apply in (False, True):
+        out = ledger.repair(p, apply=apply)
+        assert out["runs_fixed"] == 0 and "skipped_runs" not in out
+    assert p.ledger.read_text(encoding="utf-8").splitlines() == rows
