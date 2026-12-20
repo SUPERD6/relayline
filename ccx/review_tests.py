@@ -252,6 +252,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     from . import learn
     from .delegate import Request, run
     from .ledger import attempts_of
+    from .rungs import split_rung
     from .review import UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, reviewer_receipt, writer_vendor
     run_agent = run_agent or run
     record["review_test_mode"] = "tests"
@@ -317,8 +318,9 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 result = rev.get("result") or {}
                 status = result.get("status")
                 identity = reviewer_receipt(requested, rev)
-                out["reviewer_calls"].append({"model": model, "effort": effort, "mode": permission,
-                                              **identity, "status": status,
+                _, actual_model, actual_effort = split_rung(identity["by"])
+                out["reviewer_calls"].append({"model": actual_model, "effort": actual_effort,
+                                              "mode": permission, **identity, "status": status,
                                               "run_id": rev.get("run_id"), "ok": bool(rev.get("ok")),
                                               "error": rev.get("error"), "native_usd": native})
                 out.pop("requested_by", None)

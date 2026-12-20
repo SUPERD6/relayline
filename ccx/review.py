@@ -625,6 +625,15 @@ def _checked_reset(source: dict, incomplete_base: bool) -> bool:
             and source.get("writer_base_reset_check") == BASE_CONTENT_CHECK)
 
 
+def _failed_launch(a: dict) -> bool:
+    # #392: a launch failure omits started_at. Old records can also lose that timestamp even
+    # though the CLI ran. Retain the possible author if anything else records execution.
+    return (a.get("contributed") is False and a.get("kind") in (None, "error")
+            and not any(k in a for k in ("started_at", "first_event_at", "startup_seconds"))
+            and not any(a.get(k) for k in ("recovered", "ok", "usage", "usage_partial", "codex_total",
+                                           "quota_units", "session_id", "cost_usd", "ae_usd", "stalled")))
+
+
 def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool = False) -> list[dict]:
     """Latest first. An interrupted attempt can duplicate a saved one only if their identities agree."""
     from .ledger import attempts_of
@@ -647,11 +656,9 @@ def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool 
     reset = _checked_reset(source, incomplete_base)
     for a in reversed(attempts):
         if a.get("contributed") is False and a is not disputed:
-            # #392: a failed launch omits started_at. A recovered attempt can lack it too.
-            not_started = "started_at" not in a and not (a.get("recovered") or a.get("first_event_at") or a.get("ok"))
             check = a.get("contribution_check")
             # Comparing the full tree before and after this attempt does not need the original base.
-            if not_started or check == HANDOFF_CONTENT_CHECK or (reset and check == BASE_CONTENT_CHECK):
+            if _failed_launch(a) or check == HANDOFF_CONTENT_CHECK or (reset and check == BASE_CONTENT_CHECK):
                 continue
         rows.append(a)
     return rows
@@ -749,6 +756,8 @@ def _returning_reviewer(result: dict) -> dict | None:
     last = attempts[-1] if attempts else {}
     if not isinstance(last, dict):
         return None
+    if result.get("ok") and (last.get("ok") is False or _failed_launch(last)):
+        return None  # a reported success cannot identify this unsuccessful attempt as the answer
     actual = result.get("agent") or last.get("agent")
     if not isinstance(actual, str) or not actual.strip() or last.get("agent", actual) != actual:
         return None
@@ -784,19 +793,18 @@ def writer_vendor(agent: str, writers: tuple[Writer, ...], cfg: dict, result: di
     last = _returning_reviewer(result)
     if last is None or evidence.get("writer_history_incomplete"):
         return None
-    if wrote_tests:
-        # The files can survive a failed attempt. A legacy receipt may have only the returning agent.
-        if "attempts" not in result:
-            rows = [last]
-        reviewers = _recorded_writers(evidence, rows)
-    else:
-        # A read-only verdict belongs to the attempt whose answer was adopted.
-        reviewer = _writer(last, evidence, result.get("provider"))
-        reviewers = (reviewer,) if reviewer else ()
-    if not reviewers or evidence.get("writer_history_incomplete"):
+    reviewer = _writer(last, evidence, result.get("provider"))
+    if not reviewer or evidence.get("writer_history_incomplete"):
         return None
+    authors = ()
+    if wrote_tests:
+        # Tests can survive a failed attempt. The person returning the verdict matters even if
+        # they made no edits. A legacy receipt may have only that agent and no attempts field.
+        authors = _recorded_writers(evidence, rows if "attempts" in result else [last])
+        if not authors or evidence.get("writer_history_incomplete"):
+            return None
     vendors = {w.vendor for w in writers}
-    return any(r.vendor in vendors for r in reviewers)
+    return reviewer.vendor in vendors or any(w.vendor in vendors for w in authors)
 
 
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,
