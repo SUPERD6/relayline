@@ -2059,6 +2059,7 @@ def run_detail(p: Paths, run_id: str) -> dict:
 RUN_TEXT_MAX, RUN_EVENTS_MAX = 120_000, 1200
 CHAT_TTL_S = 60
 CHAT_COMMANDS = ("run", "say", "review", "discuss", "show")
+CHAT_COPY_COMMANDS = ("run", "say", "discuss")
 
 
 def _activity_ts(value) -> float | None:
@@ -2751,21 +2752,24 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
 
 
 # ------------------------------------------------------------------ P2-11: deterministic dialogue commands, never a shell
+def _chat_words(text: str) -> list[str]:
+    """Identify the original operation before expanding any UI shorthand."""
+    import shlex
+    if not isinstance(text, str) or not text.strip() or len(text) > SAY_MAX or "\0" in text:
+        raise ValueError(f"text: 1..{SAY_MAX} characters, no NUL")
+    text = text.strip()
+    return shlex.split(text)[1:] if text.startswith("ccx ") else ["run", text]
+
+
 def chat_argv(text: str, root: Path, rd: Reader, *, copy_only=False) -> list[str]:
     """A deliberately small UI grammar. Text becomes ONE task argument; flags have explicit allowlists.
 
     No arbitrary cwd, file-input, check/shell command, autonomy override, stop/undo/resume, or CLI abbreviation.
     The installed CLI has no `review` verb: that UI shorthand previews an ordinary read-only run instead.
     """
-    import shlex
-    if not isinstance(text, str) or not text.strip() or len(text) > SAY_MAX or "\0" in text:
-        raise ValueError(f"text: 1..{SAY_MAX} characters, no NUL")
-    text = text.strip()
-    words = shlex.split(text) if text.startswith("ccx ") else ["run", text]
-    if words and words[0] == "ccx":
-        words.pop(0)
+    words = _chat_words(text)
     # The review shorthand writes a brief file. Refuse it before building any arguments.
-    if copy_only and (not words or words[0] not in ("run", "discuss", "say")):
+    if copy_only and words[0] not in CHAT_COPY_COMMANDS:
         raise ValueError("no manual command for this request")
     return _chat_words_argv(words, root, rd)
 
@@ -3516,13 +3520,15 @@ class UI:
         why = "copy_only" if status.get("available") is True else status.get("why") or "unavailable"
         self._refuse_person(route, kind, why, copy, argv, given)
 
-    def _refuse_person(self, route, kind, why, copy=None, argv=None, given=None):
+    def _refuse_person(self, route, kind, why, copy=None, argv=None, given=None, *, chat=None):
         try:
             ledger.append_event(self.p, {"type": "person_check_refused", "route": route, "kind": kind,
                                          "why": why, "ts": time.time()})
         except Exception:  # A failed audit write must never let the operation through.
             _log_failure(route)
-        if argv is not None:
+        if chat is not None:
+            copy = self._prepared_chat_copy(chat)
+        elif argv is not None:
             try:
                 args = fill(argv, given) if given is not None else argv
                 copy = " ".join(_q(x) for x in args)
@@ -3533,12 +3539,14 @@ class UI:
     def _chat_copy(self, root: Path, argv: list[str]) -> str | None:
         """Render a validated chat command. Terminal discussions and messages carry no UI approval."""
         op = argv[1]
+        if not argv[-1].strip() or not root.is_dir():
+            return None
+        if op in ("run", "say") and argv[-1] == "-":
+            return None  # A lone dash reads stdin instead of the previewed task or message.
         if op in ("say", "discuss"):
-            if not argv[-1].strip() or not root.is_dir():
-                return None
             if op == "say":
-                # A lone dash would read stdin. An empty thread would silently start a new one.
-                if argv[-1] == "-" or ("--thread" in argv[2:-2] and not argv[argv.index("--thread") + 1].strip()):
+                # An empty thread would silently start a new one.
+                if "--thread" in argv[2:-2] and not argv[argv.index("--thread") + 1].strip():
                     return None
                 argv = [*argv[:2], "--cwd", str(root), *argv[2:]]
             else:
@@ -3554,10 +3562,21 @@ class UI:
                     except (OSError, ValueError, TypeError, LookupError):
                         return None  # Even a previously prepared discussion may no longer be valid.
                 argv = [*argv[:2], *options, *argv[-2:]]
-            # Never silently change the project, destination or message to make it printable.
-            if any(printed.inside_quotes(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
-                return None
+        # Never silently change the project, destination or task to make it printable.
+        if any(printed.inside_quotes(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
+            return None
         return " ".join(_q(x) for x in argv)
+
+    def _prepared_chat_copy(self, job):
+        """Use the original verb: review expands to a run with a generated brief file."""
+        if job.get("source_op") not in CHAT_COPY_COMMANDS:
+            return None
+        self._check_chat_role(job)
+        copy = self._chat_copy(job["root"], job["argv"])
+        # Draft failures have no deadline yet. A recheck or verifier startup can outlast a saved preview.
+        if "until" in job and job["until"] <= time.time():
+            return None
+        return copy
 
     def _chat_gate(self, nonce):
         try:
@@ -3566,18 +3585,20 @@ class UI:
             with self.lock:
                 job = self.chats.pop(nonce, None)
             if job and job["until"] > time.time():
-                copy = self._chat_copy(job["root"], job["argv"])
+                copy = self._prepared_chat_copy(job)
                 if copy:
                     exc.body["copy"] = copy
             raise
 
-    def _draft(self, argv, ttl, undo_hash=None):
+    def _draft(self, kind, job, ttl):
+        argv, undo_hash = job["argv"], job.get("undo_hash")
         try:
             return ui_grants.draft(self.p, argv, ttl, undo_hash=undo_hash)
         except (grants.Refused, OSError, ValueError, LookupError) as exc:
             if undo_hash is not None and isinstance(exc, grants.Refused) and exc.code == "changed":
                 raise LookupError(f"{exc.info.get('detail', 'undo plan changed')}: preview again") from exc
-            raise _PersonCheckRefused(person_kind(argv), str(exc), " ".join(_q(x) for x in argv)) from exc
+            copy = self._prepared_chat_copy(job) if kind == "chat" else " ".join(_q(x) for x in argv)
+            raise _PersonCheckRefused(person_kind(argv), str(exc), copy) from exc
 
     def _save_preview(self, kind, job, verify):
         """Reserve capacity before drafting. Neither git nor ledger I/O holds the dashboard lock."""
@@ -3593,7 +3614,7 @@ class UI:
             self.preparing[kind] += 1
         nonce = None
         try:
-            grant, details = self._draft(job["argv"], ttl, job.get("undo_hash")) if verify else ({}, {})
+            grant, details = self._draft(kind, job, ttl) if verify else ({}, {})
             job.update(gid=grant["id"] if verify else None, until=details.get("expires", time.time() + ttl))
             if verify and job.get("role_preview"):
                 job["grant_hash"] = grant["hash"]
@@ -3624,8 +3645,10 @@ class UI:
                 self.prompts.approve(self.p, gid)
         except grants.Refused as exc:
             if exc.code == "person_check_unavailable":
-                kind = "spend" if route == "/api/chat/run" else person_kind(job["argv"])
-                self._refuse_person(route, kind, "unavailable", argv=job["argv"])
+                if route == "/api/chat/run":
+                    self._refuse_person(route, "spend", "unavailable", chat=job)
+                else:
+                    self._refuse_person(route, person_kind(job["argv"]), "unavailable", argv=job["argv"])
             raise
         except Exception as exc:
             raise grants.Refused("verification_error") from exc
@@ -3713,13 +3736,12 @@ class UI:
         return roots[pid]
 
     def prepare_chat(self, want: dict, *, preview=False) -> dict:
-        import shlex
         try:
             gate = self._person_gate("/api/chat/prepare", "spend", allow_grant=preview)
-            if gate == "verify" and "task" not in want:
-                text = str(want.get("text") or "").strip()
-                if text.startswith("ccx ") and shlex.split(text)[1:2] != ["run"]:
-                    self._refuse_person("/api/chat/prepare", "spend", "copy_only")
+            words = None if "task" in want else _chat_words(want.get("text"))
+            source_op = "run" if words is None else words[0]
+            if gate == "verify" and source_op != "run":
+                self._refuse_person("/api/chat/prepare", "spend", "copy_only")
         except _PersonCheckRefused as exc:
             try:
                 root = self.chat_root(str(want.get("project") or ""))
@@ -3735,13 +3757,14 @@ class UI:
         if not root.is_dir():
             raise ValueError("the selected project no longer exists")
         with self.lock:
-            argv = (role_chat_argv(want, root, self.reader) if "task" in want else
-                    chat_argv(want.get("text"), root, self.reader))
+            argv = (role_chat_argv(want, root, self.reader) if words is None else
+                    _chat_words_argv(words, root, self.reader))
             role_preview = self.role_preview(root, argv)
         verify = gate == "verify" and not self.demo
         if verify and argv[1] != "run":
             raise _PersonCheckRefused("spend", "copy_only", None)
-        job = {"argv": argv, "root": root, **({"role_preview": role_preview} if role_preview else {})}
+        job = {"argv": argv, "root": root, "source_op": source_op,
+               **({"role_preview": role_preview} if role_preview else {})}
         details = self._save_preview("chat", job, verify)
         hint = role_preview["mode_hint"] if role_preview else None
         # one entry stands for the repository and its worktrees: say which of them a command goes to (#1174)
@@ -3772,6 +3795,15 @@ class UI:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
 
+    def _check_chat_role(self, job):
+        if job.get("role_preview"):
+            try:
+                current = self.role_preview(job["root"], job["argv"]) == job["role_preview"]
+            except Exception:
+                current = False  # An unreadable role invalidates the preview before a prompt or copy.
+            if not current:
+                raise LookupError("role configuration or template changed: preview again")
+
     def run_chat(self, nonce: str, gate) -> dict:
         from . import ledger
         with self.lock:
@@ -3780,14 +3812,8 @@ class UI:
             raise LookupError("this confirmation has expired or was used: preview again")
         argv, root = job["argv"], job["root"]
         if gate == "verify" and not job.get("gid"):
-            self._refuse_person("/api/chat/run", "spend", "copy_only", copy=self._chat_copy(root, argv))
-        if job.get("role_preview"):
-            try:
-                current = self.role_preview(root, argv) == job["role_preview"]
-            except Exception:
-                current = False  # An unreadable role invalidates the preview before any prompt.
-            if not current:
-                raise LookupError("role configuration or template changed: preview again")
+            self._refuse_person("/api/chat/run", "spend", "copy_only", chat=job)
+        self._check_chat_role(job)
         op = argv[1]
         if self.demo and op in ("run", "discuss"):
             return {"ok": True, "demo": True, "executed": False, "href": "/runs/demo-r-ok"}

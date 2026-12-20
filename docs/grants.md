@@ -122,8 +122,10 @@ fingerprint in the system dialog, then verify. The child command spends the gran
 confirms startup. Check the run or log before retrying. Chat `discuss` and `say`, board replies, workbench
 decisions and replies, and memory approvals remain copy-only. **This build has no verifier, so all protected
 actions still fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
-When chat offers a `discuss` or `say` command to copy, it uses the selected project and checked options.
-It omits `--confirmed` and offers no command if it cannot quote the arguments faithfully.
+Chat offers manual commands only for ordinary tasks, `ccx run`, `ccx discuss` and `ccx say`.
+It uses the selected project and checked options, omits `--confirmed` and never copies a `review` shorthand.
+Chat offers no command if the project is missing, a preview has expired, the command would read from standard
+input or the arguments cannot be quoted faithfully.
 Each `ccx ui` server allows one prompt at a time, so two servers can show two prompts.
 
 Protected previews, including chat, allow 120 seconds for review and verification. Buttons and chat each
@@ -149,9 +151,11 @@ when it can identify the equivalent command. Review it in a terminal before runn
 
 The server checks each request, including direct API calls and confirmations from an earlier preview.
 If the verifier is unavailable or fails to load at confirmation, or the server cannot check its availability,
-the page offers the prepared command to copy. The one-time confirmation code expires immediately.
-An unavailable person check returns HTTP 403 and records `person_check_refused` in `ledger.jsonl` with the route, action kind,
-reason and time. A failed log write still leaves the action blocked.
+the confirmation code expires immediately. Before offering a prepared chat command to copy, the server
+rechecks the role and template, even after a mode switch. If either changed or the check fails, the server
+requests a new preview (HTTP 409) and offers no command. Otherwise an unavailable person check returns HTTP 403.
+The server records `person_check_refused` in `ledger.jsonl` with the route, action kind, reason and time.
+A failed log write still leaves the action blocked.
 
 If the server cannot read or parse the settings, it still serves the ordinary home page and reports the mode
 as off in `GET /api/agent-friendly`. For writes it applies the desktop agent restrictions until it can read
