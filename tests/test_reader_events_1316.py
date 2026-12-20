@@ -82,6 +82,19 @@ def test_following_the_page_hint_after_marking_never_skips_news(tmp_path, hub, c
     assert "--offset 0" in result["note"] and "--offset 2" not in result["note"]
 
 
+def test_personal_empty_page_with_news_keeps_the_existing_baseline(tmp_path, hub, capsys):
+    for i in range(3):
+        _run(hub, tmp_path / "work", f"run{i}", ts=1000 - i)
+    assert poll(capsys, "--limit", "1", "--seen", reader=None)["marked"]
+    before = _files(tmp_path)
+    empty = poll(capsys, "--offset", "10", "--seen", reader=None)
+    assert empty["baseline"] == "ok" and empty["changes"] == [] and empty["total"] == 2
+    assert not empty["marked"] and empty["next_offset"] == 0 and "--offset 0" in empty["note"]
+    assert before == _files(tmp_path)
+    again = poll(capsys, "--offset", str(empty["next_offset"]), reader=None)
+    assert set(by_id(again)) == {"run1", "run2"}
+
+
 def test_partial_pages_retries_and_other_scopes_are_independent(tmp_path, hub, monkeypatch, capsys):
     for i in range(12):
         _run(hub, tmp_path / "a", f"run{i}", ts=1000 - i)
@@ -277,6 +290,46 @@ def test_new_period_of_inactivity_does_not_reuse_old_receipt(tmp_path, hub, monk
     later = by_id(poll(capsys))["live"]
     assert later["state"] == "stuck" and first["event_id"] != later["event_id"]
     assert not poll(capsys, "--ack", first["event_id"], code=1)["marked"]
+
+
+@pytest.mark.parametrize("mark_initial", [False, True])
+def test_late_running_ack_cannot_hide_recovery_after_confirmed_stall(tmp_path, hub, monkeypatch, capsys, mark_initial):
+    now = 1_800_000_000
+    collect = workbench.collect
+    monkeypatch.setattr(workbench, "collect", lambda *a, **kw: collect(*a, **kw, now=now))
+    _run(hub, tmp_path / "work", "job", ts=now, state="running", result=None)
+    folder = hub.runs / "job"
+    os.utime(folder / "run.json", (now, now))
+    initial = by_id(poll(capsys))["job"]["event_id"]
+    if mark_initial:
+        assert poll(capsys, "--ack", initial)["marked"]
+    for reader in (None, "other"):
+        assert poll(capsys, "--seen", reader=reader)["marked"]
+    now += ui.STALE_MIN * 60 + 1
+    stalled = by_id(poll(capsys))["job"]
+    assert stalled["state"] == "stuck"
+    assert poll(capsys, "--ack", stalled["event_id"])["marked"]
+    assert poll(capsys, "--ack", stalled["event_id"])["marked"]
+    assert poll(capsys, reader="other")["total"] == 1  # reading the stall alone records nothing
+    beat = folder / "beat"
+    beat.write_text("1", encoding="utf-8")
+    os.utime(beat, (now, now))
+    recovery = by_id(poll(capsys))["job"]
+    before = _files(tmp_path)
+    assert poll(capsys, "--ack", initial, code=1)["mark_error"] == "UnknownEvent"
+    assert recovery["state"] == "running" and recovery["event_id"] != initial
+    assert _files(tmp_path) == before
+    now += 5
+    os.utime(beat, (now, now))
+    assert by_id(poll(capsys))["job"]["event_id"] == recovery["event_id"]
+    for reader in (None, "other"):
+        assert poll(capsys, reader=reader)["total"] == 0
+    assert poll(capsys, "--ack", recovery["event_id"])["marked"]
+    now += 5
+    os.utime(beat, (now, now))
+    before = _files(tmp_path)
+    assert poll(capsys, "--ack", recovery["event_id"])["marked"]
+    assert poll(capsys)["total"] == 0 and _files(tmp_path) == before
 
 
 def test_unreadable_record_never_hides_news_or_overwrites_a_busy_file(tmp_path, hub, capsys, monkeypatch):
