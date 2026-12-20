@@ -842,8 +842,8 @@ def test_protected_chat_reports_its_grant_lifetime(page, monkeypatch):
 
 
 @pytest.mark.parametrize("route,kind", [("act", "verify"), ("chat", "spend")])
-@pytest.mark.parametrize("step,error", [("status", OSError), ("status", ImportError),
-                                         ("verifier", OSError), ("verifier", ImportError)])
+@pytest.mark.parametrize("step", ["status", "verifier"])
+@pytest.mark.parametrize("error", [OSError, ImportError, ValueError, RuntimeError])
 def test_verifier_setup_error_keeps_copy_and_refusal(page, route, kind, step, error):
     srv, _, check = page
     r = preview(srv) if route == "act" else post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
@@ -861,6 +861,14 @@ def test_verifier_setup_error_keeps_copy_and_refusal(page, route, kind, step, er
     event, = [row for row in ledger.rows(srv.p) if row["type"] == "person_check_refused"]
     assert (event["route"], event["kind"], event["why"]) == (f"/api/{route}/run", kind, out["why"])
     assert not check.calls and not srv.prompts.retry_at
+
+
+def test_person_check_probe_failure_shows_copy_only(page):
+    srv, _, check = page
+    with mock.patch.object(personcheck, "status", side_effect=ValueError("private details")):
+        assert request(srv, "/api/person-check") == (200, {"available": False, "why": "unavailable"})
+    assert not check.calls and not srv.prompts.retry_at
+    assert not any(row["type"] == "person_check_refused" for row in ledger.rows(srv.p))
 
 
 def test_undo_preview_includes_the_index_changes(undo_page):
@@ -910,16 +918,22 @@ def test_chat_cancel_does_not_start_or_post(page):
     assert check.calls == [r["summary"]] and not ui.board.entries(root)
 
 
-@pytest.mark.parametrize("change", ["defaults", "removed"])
+@pytest.mark.parametrize("change", ["defaults", "removed", "template"])
 def test_chat_role_change_in_the_prompt_requires_another_preview(page, change):
     srv, root, check = page
+    template = root / ".ccx" / "briefs" / "templates" / "build.md"
+    if change == "template":
+        template.parent.mkdir(parents=True, exist_ok=True)
+        template.write_text("First instructions: {task}", encoding="utf-8")
     path = daily_role(root, '[roles.defaults.build]\nmode="read"\n')
     r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
     gid, = rows(srv)
     original = grant_actions.op_for(srv.p, r["argv"])
 
     def change_role():
-        if change == "removed":
+        if change == "template":
+            template.write_text("Other instructions: {task}", encoding="utf-8")
+        elif change == "removed":
             path.write_text("[roles]\n", encoding="utf-8")
         else:
             daily_role(root, '[roles.defaults.build]\nmode="write"\n')
@@ -934,6 +948,8 @@ def test_chat_role_change_in_the_prompt_requires_another_preview(page, change):
     assert check.calls == [r["summary"]] and not ui.board.entries(root)
     final = rows(srv)[gid]
     assert (final["state"], final.get("why")) == ("refused", "changed")
+    if change == "template":
+        template.write_text("First instructions: {task}", encoding="utf-8")
     daily_role(root, '[roles.defaults.build]\nmode="read"\n')
     with pytest.raises(grants.Refused, match="not_approved"):
         grant_actions.guard(srv.p).peek(gid, expect=original)
