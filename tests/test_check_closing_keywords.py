@@ -201,6 +201,13 @@ def test_run_blocks_stop_at_the_next_key():
     assert _run_blocks(yml) == [" |\n          echo hi"]
 
 
+def test_hygiene_groups_main_by_commit_and_cancels_only_on_other_refs():
+    block = _workflow().split("\nconcurrency:\n", 1)[1].split("\njobs:", 1)[0]
+    settings = [line.partition("#")[0].rstrip() for line in block.splitlines()]
+    assert "  group: hygiene-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}" in settings
+    assert "  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}" in settings
+
+
 def test_workflow_passes_pr_text_through_the_environment():
     text = _workflow()
     assert "PR_TITLE: ${{ github.event.pull_request.title }}" in text
