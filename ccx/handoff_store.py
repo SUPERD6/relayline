@@ -80,7 +80,8 @@ def checkpoints(root, state):
             return {"status": "unavailable", "scope": "checkpoints", "counts": None}
         reader = now._Reader(Paths(state))
         counts = Counter(item["group"] for item in now._checkpoints(root, [], reader))
-        if reader.bad and not counts:
+        # A finished plan proves we read part of the source even if there are no active tasks.
+        if reader.bad and not counts and not reader.finished_checkpoints:
             return {"status": "unavailable", "scope": "checkpoints", "counts": None}
         return {"status": "partial" if reader.bad else "complete", "scope": "checkpoints",
                 "counts": {g: counts[g] for g in ("running", "stuck", "queued", "delivered")}}
