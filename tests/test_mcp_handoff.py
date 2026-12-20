@@ -127,8 +127,11 @@ def test_two_writers(project):
         lost = "b" if won[0] == "a" else "a"
         refused = next(r["result"] for r in claims if r["result"]["isError"])
         assert refused["structuredContent"]["error"] == "already_claimed"
+        original = next(r["result"]["structuredContent"] for r in claims if not r["result"]["isError"])
         assert len(first.call("inbox")["items"]) == 1
     with Client(project, "beta") as again:
+        assert again.call("claim", ticket=ticket, claim_id=won[0]) == original
+        assert again.call("claim", ticket=ticket, claim_id=lost, fail=True)["error"] == "already_claimed"
         error = again.call("reply", ticket=ticket, claim_id=lost, message="wrong owner", fail=True)
         assert error["error"] == "claim_required"
         reply = again.call("reply", ticket=ticket, claim_id=won[0], message="winner")
@@ -239,6 +242,25 @@ def test_only_pinned_project_checkpoint_counts(project):
         assert before == path.read_bytes()
         path.write_bytes(b"{")
         assert a.call("progress")["counts"] is None
+
+
+def test_finished_checkpoint_is_readable_but_not_active(project):
+    _, work = project
+    tasks = work / ".ccx" / "tasks"
+    finished = tasks / "closed"
+    finished.mkdir(parents=True)
+    plan = {"id": "closed", "title": "PRIVATE", "finished": True,
+            "steps": [{"n": 1, "title": "DONE", "status": "done"}]}
+    path = finished / "plan.json"
+    path.write_text(json.dumps(plan), encoding="utf8")
+    expected = {"scope": "checkpoints", "status": "complete",
+                "counts": {"queued": 0, "stuck": 0, "running": 0, "delivered": 0}}
+    with Client(project, "alpha", write=False) as reader:
+        assert reader.call("progress") == expected
+        (tasks / "damaged").mkdir()
+        assert reader.call("progress") == dict(expected, status="partial")
+        path.write_bytes(b"{")
+        assert reader.call("progress") == {"scope": "checkpoints", "status": "unavailable", "counts": None}
 
 
 def test_launch_boundaries(project):
