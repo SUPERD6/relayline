@@ -168,8 +168,9 @@ Codex 或 DeepSeek 日志），`incomplete_sessions` 会列出受影响的工具
 其余草稿和仍在等检查结果的 PR 归入“进行中”。
 
 `ccx now` 只认仓库本地 Git 配置里为 `origin` 或唯一远端直接声明的第一个拉取地址。关联工作树使用仓库的公共配置。
-遇到 `include` 或 `includeIf`、启用了 `extensions.worktreeConfig`、拉取地址匹配 `url.<base>.insteadOf`
-改写规则，或无法可靠解析配置时，卡片跳过 GitHub 查询和缓存，来源显示为 `not applicable`。只影响推送的规则
+选中远端的空 `url` 可能清空之前的地址。即使后面又写了新地址，卡片也会跳过 GitHub 查询和缓存，来源显示为
+`not applicable`。遇到 `include` 或 `includeIf`、启用了 `extensions.worktreeConfig`、拉取地址匹配
+`url.<base>.insteadOf` 改写规则，或无法可靠解析配置时，卡片也会跳过查询和缓存。只影响推送的规则
 不改变拉取地址。识别远端时，卡片不运行 Git，不读取引用文件、`config.worktree`、用户或系统配置，
 因此无法识别仓库配置之外的地址改写。
 
@@ -179,7 +180,8 @@ PR 正文的 `Fixes #N` 或 `Refs #N` 与本地事项提到的 issue 编号一�
 JSON 顶层的 `github` 字段用 `live` 表示刚查询成功，`cached` 表示命中 hub 缓存，`not applicable` 表示没有识别到
 本项目的 GitHub 远端。另有三种状态会让 `incomplete` 增加 1。`limited` 表示开放 PR 达到 100 条上限或已合并列表查询失败，
 仍会显示已查到的开放 PR。已合并列表有意只取 30 条，按创建时间从新到旧（GitHub 搜索不能按合并时间排序）；这不算不完整，`github_merged_capped: true` 表示更早的合并可能没列出。`stale` 表示刷新失败时沿用旧快照，或离线时使用已过期的快照。`unavailable` 表示没有
-可显示的快照。`--offline` 只读缓存。`--refresh` 跳过 5 分钟缓存和失败后的等待时间，立即重查。
+可显示的快照。缓存快照必须是 JSON 对象，其中的 `pulls` 必须是数组。`--offline` 只读缓存。
+即使原缓存已损坏，查询失败后也会等 5 分钟再重试。`--refresh` 跳过 5 分钟缓存和失败后的等待时间，立即重查。
 
 短卡约 1200 字符，`ccx now --all` 列出全部事项，`ccx now --json` 输出全部事项（已合并 PR 受上面的条数限制）、分组和证据（留言没有运行证据）。
 不调用模型、不标记已读。用虚构项目和模拟的 `gh` 做过离线测试；两条 `gh pr list` 查询也用 gh 2.106.1 对真实仓库只读跑过（2026-12-19）。

@@ -194,9 +194,10 @@ four-second timeout. Only `--all` and `--json` show merged PRs. Among open PRs, 
 **Stuck or failed**. Ready PRs with passing CI or no checks (`facts.ci: "none"`) go to **Delivered,
 awaiting acceptance**. Other drafts and PRs with pending checks go to **Running**.
 
-`ccx now` uses only the first fetch URL declared directly in the repository's Git config for `origin`
-or the sole remote. It reads the common config for linked worktrees. It skips the GitHub lookup and cache
-(`not applicable`) for `include` or `includeIf`, enabled `extensions.worktreeConfig`, a matching
+`ccx now` uses the first fetch URL declared directly in the repository's Git config for `origin`
+or the sole remote. It reads the common config for linked worktrees. An empty `url` on the selected remote
+can reset the list, so the card skips the GitHub lookup and cache (`not applicable`) even if another URL follows.
+It also skips both for `include` or `includeIf`, enabled `extensions.worktreeConfig`, a matching
 `url.<base>.insteadOf` prefix, or syntax it cannot interpret safely. Push-only rules do not change the fetch
 URL. It does not run Git or read included files, `config.worktree`, user or system settings to resolve the
 remote. Rewrites outside the repository's config are therefore invisible to the card.
@@ -209,8 +210,9 @@ The top-level JSON field `github` reports `live` for fresh results, `cached` for
 `not applicable` when no GitHub remote can be identified. Three states add one to `incomplete`:
 `limited` when the open-PR limit (100) is reached or the merged query fails (open PRs stay visible). The merged list is capped at 30 by design, the most recently created first (GitHub search has no sort by merge time); that does not count as incomplete, and `github_merged_capped: true` says older merges may be missing, `stale` when
 showing a previous snapshot after a failed refresh or an expired snapshot offline, and `unavailable`
-when no snapshot can be shown. `--offline` reads only the cache. `--refresh` bypasses the five-minute
-cache, including the wait before retrying a failed request.
+when no snapshot can be shown. A cached snapshot must be a JSON object with a `pulls` array.
+`--offline` reads only the cache. A failed lookup delays retries for five minutes even if the cache was damaged.
+`--refresh` bypasses both the five-minute cache and the retry delay.
 
 `ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items (merged PRs within the cap above)
 with their group and evidence (board messages have no run evidence). No model or read receipts.

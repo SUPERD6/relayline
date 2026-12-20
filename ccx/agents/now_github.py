@@ -52,7 +52,7 @@ def _direct_url(lines):
             if section == "remote":
                 if dot or not name:  # only [remote "name"] unambiguously supplies the name here
                     return None
-                remotes.setdefault(name, None)
+                remotes.setdefault(name, [])
             continue
 
         option = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)\s*(?:=(.*)|[#;].*)?", line)
@@ -64,16 +64,17 @@ def _direct_url(lines):
                 return None  # config.worktree could add origin. Never open it.
         elif section == "url" and key == "insteadof":
             rewrites.append(_literal(value))
-        elif section == "remote" and key == "url" and remotes[name] is None:
-            remotes[name] = value or ""
+        elif section == "remote" and key == "url":
+            remotes[name].append(value)
 
     target = "origin"
     if target not in remotes:
         if len(remotes) != 1:
             return None
         target = next(iter(remotes))
-    url = _literal(remotes[target])
-    return None if url.startswith(tuple(rewrites)) else url
+    # An empty url can reset the list. Require a nonempty literal at every position.
+    urls = [_literal(value) for value in remotes[target]]
+    return urls[0] if urls and not urls[0].startswith(tuple(rewrites)) else None
 
 
 def _repo(root):
@@ -208,7 +209,10 @@ def collect(p, root, items, now, *, offline, refresh):
         path = p.state / f"now-github-{key}.json"
         cached, fresh = {}, False
         try:
-            cached = json.loads(path.read_text(encoding="utf-8"))
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(record, dict) and isinstance(record.get("pulls"), list):
+                cached = record
+            # A failed request without a usable snapshot still starts the retry delay.
             fresh = 0 <= now - path.stat().st_mtime < TTL
         except (OSError, ValueError, RecursionError):
             pass
