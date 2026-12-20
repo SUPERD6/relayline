@@ -350,6 +350,29 @@ def test_broken_chain_still_excludes_saved_writers(tmp_path, monkeypatch, saved)
     assert {w.vendor for w in review.implementation_writers(req, rec, cfg)} == {"openai", "anthropic"}
 
 
+def test_ancestor_without_attempts_does_not_erase_a_saved_vendor():
+    p = paths()
+    (p.runs / "old").mkdir(parents=True)
+    ledger.write_record(p.runs / "old", {"run_id": "old", "attempts": []})
+    prev = {"run_id": "next", "resumed_from": "old", "attempts": [{"agent": "builder", "vendor": "openai"}],
+            "prior_writers": ["builder"], "prior_writer_vendors": {"builder": ["anthropic"]}}
+    rec = {}
+    review.inherit_writers(p, rec, prev, {"chain_from": "old"})
+    assert rec["writer_history_incomplete"] is True
+    assert set(rec["prior_writer_vendors"]["builder"]) == {"anthropic", "openai"}
+
+
+@pytest.mark.parametrize("damaged", [{"prior_writers": [None]},
+                                     {"prior_writers": ["claude"], "prior_writer_vendors": {"claude": True}}])
+def test_damaged_writer_summary_cannot_certify_a_test_review(tmp_path, damaged):
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}], **damaged}
+    review_tests.run_review(Request(to="codex", brief="set x to 2"), paths(), {}, rec, tmp_path, tmp_path,
+                            [("gemini", "other", "low")], "asked",
+                            run_agent=lambda *args: pytest.fail("unknown history"))
+    assert rec["review"]["verdict"] == "unknown" and rec["review"]["independent"] is False
+    assert not rec["review"]["reviewer_calls"]
+
+
 @pytest.mark.parametrize("candidate", ["claude", "codex"])
 def test_old_and_new_records_can_name_the_same_agent_with_two_vendors(tmp_path, candidate):
     p = paths()
