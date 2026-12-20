@@ -174,6 +174,8 @@ def test_same_actor_other_project_and_quota_survive_restart(project):
     with Client(project, "alpha", room="two") as other:
         assert request(other, "k0", fail=True)["error"] == "limit_reached"
     with Client(project, "alpha") as a:
+        # A ticket lookup is independent of the first page, even after the original client closed.
+        assert a.call("inbox", ticket=first["ticket"]) == {"items": [first], "next_before": None}
         assert request(a, "k0") == first
 
 
@@ -192,7 +194,9 @@ def test_quotas_and_expiry_use_the_durable_store(project, monkeypatch):
             with pytest.raises(store.Rejected, match="limit_reached"):
                 b.call("ccx_request", dict(to="alpha", request_id="2", message="ok"))
         monkeypatch.setattr(store, "time", SimpleNamespace(time=lambda: 1061))
-        b.call("ccx_request", dict(to="alpha", request_id="2", message="ok"))
+        second = b.call("ccx_request", dict(to="alpha", request_id="2", message="ok"))
+        key = dict(ticket=second["ticket"], claim_id="on-time")
+        claim = a.call("ccx_claim", key)
         with pytest.raises(store.Rejected, match="limit_reached"):
             b.call("ccx_request", dict(to="alpha", request_id="3", message="ok"))
         # The one-minute rate window has cleared. Both outstanding requests still count.
@@ -204,6 +208,14 @@ def test_quotas_and_expiry_use_the_durable_store(project, monkeypatch):
             b.call("ccx_claim", dict(ticket=ref, claim_id="expired"))
         assert a.call("ccx_inbox", {"ticket": ref})["items"][0]["state"] == "expired"
         assert a.call("ccx_request", dict(to="beta", request_id="1", message="ok"))["state"] == "expired"
+        a.db.close()
+        a = store.Mailbox(root, "one", "alpha", write=True)
+        assert a.call("ccx_inbox", {"ticket": second["ticket"]})["items"] == [claim]
+        monkeypatch.setattr(store, "time", SimpleNamespace(time=lambda: second["expires"]))
+        with pytest.raises(store.Rejected, match="expired"):
+            a.call("ccx_reply", {**key, "message": "too late"})
+        received, = b.call("ccx_inbox", {"ticket": second["ticket"]})["items"]
+        assert received["state"] == "expired" and received["reply"] is None
     finally:
         a.db.close()
         b.db.close()

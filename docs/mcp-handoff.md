@@ -74,7 +74,8 @@ There is no network listener, sign-in, polling service or automatic model call.
 
 The implementation supports a small subset of [MCP over stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio).
 It exposes tools only, with per-request discovery for 2026-07-28 and an initialize handshake for 2025-11-25,
-2025-06-18, 2025-03-26 and 2024-11-05. The framing limit is 64 KiB including the final newline.
+2025-06-18, 2025-03-26 and 2024-11-05. Each incoming request is limited to 64 KiB including the final newline.
+Responses can be larger, especially a full inbox page. Read the entire response line.
 This is not a claim of full protocol conformance.
 
 | Client | Observed scope |

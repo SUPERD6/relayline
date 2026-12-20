@@ -65,7 +65,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room demo -
 
 实现 [MCP 本机标准输入输出协议](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) 的一部分。
 仅提供工具。支持 2026-07-28 的逐请求发现，以及 2025-11-25、2025-06-18、2025-03-26、2024-11-05 的初始化握手。
-每条请求连结尾换行最多 64 KiB。未做完整协议一致性认证。
+每条请求连结尾换行最多 64 KiB。响应可能更大，特别是整页收件箱。客户端要读到行尾。未做完整协议一致性认证。
 
 | 客户端 | 实测范围 |
 |---|---|
