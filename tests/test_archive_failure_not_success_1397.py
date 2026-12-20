@@ -261,6 +261,35 @@ class TestArchiveFailure(ArchiveEnv):
             assert archive.archive(self.p, ["other"], apply=True, startup=True)["archived"] == 1
             assert self.codex_calls("archive") == ["x", "x"]
 
+    def test_restore_retry_excludes_a_session_archived_after_the_request(self):
+        self.candidate("mixed", "x", "y", "w", "z")
+        blocked = {"z"}
+
+        def fake(verb, sid):
+            return sid not in blocked, "busy"
+
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(archive, "_codex", side_effect=fake) as cli:
+            assert archive.archive(self.p, ["mixed"], apply=True)["failed"]
+            blocked = {"y", "w"}
+            first = archive.restore(self.p, "mixed")
+            assert [item["session"] for item in first["restored"]] == ["x"]
+            assert [item["session"] for item in first["failed"]] == ["y", "w"]
+            cli.reset_mock()
+            assert archive.auto(self.p) == 0
+            assert cli.call_args_list == [mock.call("archive", "z")]
+            assert not archive.archived_ids(self.p)
+            blocked = {"w"}
+            cli.reset_mock()
+            retry = archive.restore(self.p, "mixed")
+            assert cli.call_args_list == [mock.call("unarchive", "y"), mock.call("unarchive", "w")]
+            assert [row["session"] for row in retry["failed"]] == ["w"]
+            blocked.clear()
+            assert [row["session"] for row in archive.restore(self.p, "mixed")["restored"]] == ["w"]
+            assert archive.bring_back(self.p, "x") is None
+            assert archive.bring_back(self.p, "w") is None
+            assert [row["session"] for row in archive.restore(self.p, "mixed")["restored"]] == ["z"]
+            assert archive.bring_back(self.p, "z") is None
+
     def test_startup_retries_unrelated_sessions_but_waits_for_a_pending_restore(self):
         self.candidate("first", "x")
         self.candidate("shared", "x", "z")

@@ -97,6 +97,18 @@ def clean_unit(work: Path, key="1-t-ccx2") -> Path:
     return hub
 
 
+def test_startup_deferral_does_not_complete_a_partial_archive(tmp_path):
+    key = "1-t-ccx2"
+    hub = tmp_path / f"h-{key}"
+    make_run(hub, "run", cwd=tmp_path / key)
+    log = hub / "ccx" / "archived.jsonl"
+    deferred = {"run_id": "run", "sessions": [["codex", "z", None]], "archive_deferred": [["codex", "x"]]}
+    _w(log, [deferred])
+    assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.FAIL
+    _w(log, [deferred, {"run_id": "run", "sessions": [["codex", "x", None], ["codex", "z", None]]}])
+    assert H.c_archive(H.load_unit(tmp_path, key, "test")).status == H.PASS
+
+
 def test_restore_events_do_not_complete_a_partial_archive(tmp_path):
     key = "1-t-ccx2"
     hub = tmp_path / f"h-{key}"
