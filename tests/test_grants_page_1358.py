@@ -334,6 +334,18 @@ def test_exception_after_verification_is_unknown(page, kind):
     assert len(check.calls) == 1 and not out["ok"] and out["reason"] == "outcome_unknown"
 
 
+def test_lost_verifier_keeps_manual_fallback_and_records_refusal(page):
+    srv, _, check = page
+    r = preview(srv)
+    with mock.patch.object(personcheck, "verifier", return_value=None):
+        code, out = confirm(srv, r)
+    assert code == 403 and out["error"] == "person_check_unavailable"
+    assert out.get("copy", "").startswith("ccx verify one")
+    assert any(row.get("type") == "person_check_refused" and row.get("route") == "/api/act/run"
+               for row in ledger.rows(srv.p))
+    assert not check.calls and not ledger.load_run(srv.p, "one").get("verdict")
+
+
 def test_expired_preview_and_pre_prompt_errors_do_not_cool_down(page):
     srv, _, check = page
     r = preview(srv)
