@@ -536,6 +536,7 @@ def test_env_failure_reads_only_failed_results_and_receipts():
 
 @pytest.mark.parametrize("path, line", [
     ("work/quota-example/fake.py", 14),
+    ('work/a"b/quota-example/fake.py', 14),
     (r"work\401-example\fake.py", 14),
     ("work/429-example/fake.py", 14),
     ("work/fake.py", 401),

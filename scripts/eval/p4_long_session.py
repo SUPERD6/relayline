@@ -532,7 +532,7 @@ _AUTH_TEXT = ("failed to authenticate", "oauth session expired", "could not be r
 _QUOTA_TEXT = ("usage limit", "quota", "rate limit reached", "rate_limit_error", "limit reached", "429")
 # A checkout named "quota" or a Python source line numbered 401 says nothing about the service (#1451).
 # Exception groups indent with " | ". Syntax errors use four spaces instead of the usual two.
-_TRACE_LOCATION = re.compile(r'(?m)^(?: +\| )?  (?:  )?File "[^"\r\n]+", line [0-9]+(?=, in |[ \t]*\r?$)')
+_TRACE_LOCATION = re.compile(r'(?m)^(?: +\| )?  (?:  )?File "[^\r\n]+?", line [0-9]+(?=, in |[ \t]*\r?$)')
 
 
 def login_problem(a, timeout: float = 60) -> str | None:
