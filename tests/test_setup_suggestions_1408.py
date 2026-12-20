@@ -45,6 +45,7 @@ def test_write_error_is_not_reported_as_read_error(scan, monkeypatch):
     monkeypatch.setattr(memsuggest, "_save", fail)
     output = run()
     assert output.count(store.name) == 1 and "write" in output
+    assert "could not read" not in output
     assert "nothing found" not in output and "private" not in output
 
 
