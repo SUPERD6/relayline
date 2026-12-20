@@ -39,6 +39,9 @@ def _config_lines(lines):
             continue
         if line.endswith("\\"):
             raise ValueError("continued Git configuration")
+        # An included file could supply origin or the first fetch URL. Never open it.
+        if re.match(r"(?i)\[\s*include(?:if)?\b", line):
+            raise ValueError("indirect Git configuration")
         if re.match(r"(?i)\[remote\b", line):
             # A missed origin would turn an unrelated remote into the sole candidate.
             match = re.fullmatch(r'(?i)\[remote\s+"([^"\\]+)"\]\s*(?:[#;].*)?', line)
@@ -117,7 +120,7 @@ def _list_prs(repo, state, limit, *filters):
             continue
         merged = pr["state"] == "MERGED"
         stamp = pr["mergedAt"] if merged else pr.get("updatedAt")
-        if type(pr["number"]) is not int or (merged and not stamp):
+        if type(pr["number"]) is not int or type(pr["isDraft"]) is not bool or (merged and not stamp):
             raise ValueError
         pulls.append({"number": pr["number"], "title": pr["title"], "branch": pr["headRefName"],
                       "draft": pr["isDraft"], "merged": merged,
@@ -213,7 +216,12 @@ def collect(p, root, items, now, *, offline, refresh):
         elif data["limited"] and source != "stale":  # old data is said first
             source = "limited"
         references = list(_references(items))
-        rows = [_row(pr, references) for pr in data["pulls"] if not pr["merged"] or pr["at"] >= now - WEEK]
+        rows = []
+        for pr in data["pulls"]:
+            if type(pr["merged"]) is not bool or type(pr["draft"]) is not bool:
+                raise ValueError
+            if not pr["merged"] or pr["at"] >= now - WEEK:
+                rows.append(_row(pr, references))
         return rows, source, data.get("merged_capped") is True
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError, configparser.Error):
         return [], "unavailable", False

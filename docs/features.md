@@ -194,6 +194,9 @@ four-second timeout. Only `--all` and `--json` show merged PRs. Among open PRs, 
 **Stuck or failed**. Ready PRs with passing CI or no checks (`facts.ci: "none"`) go to **Delivered,
 awaiting acceptance**. Other drafts and PRs with pending checks go to **Running**.
 
+If the repository's Git config contains `[include]` or `[includeIf …]`, `ccx now` skips both the GitHub
+lookup and its cache (`not applicable`). It never opens the referenced files, which could change the remote.
+
 A PR links to local work when its body says `Fixes #N` or `Refs #N` for an issue the item names, or its
 branch contains a run or queue ID. Even `release/q1-report` links to queue item `q1`. “External, not
 linked” means no explicit reference matched. Similar titles never count.
