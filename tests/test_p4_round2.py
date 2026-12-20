@@ -547,6 +547,20 @@ def test_env_failure_ignores_python_traceback_locations(path, line):
     assert P.env_failure({}, err, 1, []) is None
 
 
+@pytest.mark.parametrize("frame", [
+    '  |   File "test data/quota demo/fake.py", line 13, in <module>\r\n',
+    '    |   File "work/fake.py", line 401, in test\n',
+    '      |   File "work/429 example/fake.py", line 8, in check\n',
+    '    File "test data/quota demo/example.py", line 10\n',
+    '  File "test data/quota demo/example.py", line 15\r\n',
+    '  File "test data/quota demo/example.py", line 15',
+])
+def test_env_failure_ignores_grouped_and_syntax_error_locations(frame):
+    assert P.env_failure({}, frame, 1, []) is None
+    assert P.env_failure({}, frame + "\n    | RuntimeError: HTTP 401", 1, []) == "auth"
+    assert P.env_failure({}, frame + "\n    | RuntimeError: quota exceeded", 1, []) == "quota"
+
+
 @pytest.mark.parametrize("message, kind", [("HTTP 401", "auth"), ("quota exceeded", "quota"),
                                           ("HTTP 429", "quota"), ("not logged in", "auth")])
 def test_env_failure_keeps_diagnostics_beside_python_frames(message, kind):
