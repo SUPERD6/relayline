@@ -257,6 +257,76 @@ class TestConcurrentDecision(RejectEnv):
     def done(self, i, ok):
         return cli.main(["q", "done", i, "--ok", str(ok), "--cwd", str(self.work)])
 
+    def preview_unbooked_repair(self):
+        from ccx import grant_actions
+
+        i = self.piece("base", {"a": "a"})
+        first = self.item(i)["run"]
+        rejected = self.redo(first, "20990101-000000-redo")
+        ledger.append(self.p, self.rec(rejected))
+        verdicts.verify(self.p, rejected, False)
+        fixed = self.redo(rejected, "20990101-000001-fixed")
+        _, preview = grant_actions._items(self.p, self.work, [i], merge=False)
+        self.assertEqual(preview[i]["latest_run"], fixed)
+        return i, rejected, fixed
+
+    def test_done_keeps_the_no_when_an_unbooked_repair_stays_unreadable(self):
+        i, rejected, fixed = self.preview_unbooked_repair()
+        before, no = self.item(i), self.rec(rejected)
+        read = ledger.read_record
+
+        def deny(path):
+            if path.parent.name == fixed:
+                raise PermissionError("repair busy")
+            return read(path)
+
+        with mock.patch.object(ledger, "read_record", deny):
+            code = self.done(i, 1)
+        self.assertEqual(self.rec(rejected), no)
+        self.assertEqual(self.item(i), before)
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("verdict", self.rec(fixed))
+        self.assertEqual(self.done(i, 1), 0)
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], True)
+        self.assertEqual(self.rec(rejected), no)
+
+    def test_new_process_remembers_an_unbooked_repair_only_for_its_piece(self):
+        i, rejected, fixed = self.preview_unbooked_repair()
+        other = self.piece("independent", {"b": "b"})
+        self.reject(other)
+        before, no = self.item(i), self.rec(rejected)
+        path = self.p.runs / fixed / "run.json"
+        hidden = path.rename(path.with_name("unavailable.json"))
+        self.q("done", other, "--ok", "1")
+        result = self.ccx("q", "done", i, "--ok", "1")
+        self.assertEqual(self.rec(rejected), no)
+        self.assertEqual(self.item(i), before)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(fixed, result.stdout + result.stderr)
+        hidden.rename(path)
+        self.q("done", i, "--ok", "1")
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], True)
+        self.assertEqual(self.rec(rejected), no)
+
+    def test_unbooked_repair_is_protected_even_before_a_preview(self):
+        i, _, first = self.first_done_second_waiting("--mode", "read")
+        self.reject(i)
+        no = self.rec(first)
+        # Run the normal resume path with the fake CLI, stopping short of its ledger row.
+        with mock.patch.dict("os.environ", self.env), mock.patch.object(ledger, "append") as append:
+            self.assertEqual(cli.main(["resume", first, "repair", "--review", "off"]), 0)
+        fixed = append.call_args.args[1]["run_id"]
+        self.assertEqual(self.rec(fixed)["resumed_from"], first)
+        path = self.p.runs / fixed / "run.json"
+        hidden = path.rename(path.with_name("unavailable.json"))
+        result = self.ccx("q", "done", i, "--ok", "1")
+        self.assertEqual(self.rec(first), no)
+        self.assertNotEqual(result.returncode, 0)
+        hidden.rename(path)
+        self.q("done", i, "--ok", "1")
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], True)
+        self.assertEqual(self.rec(first), no)
+
     def test_done_cannot_fall_back_to_a_rejected_run_on_one_failed_read(self):
         from ccx import grant_actions
 
@@ -403,6 +473,55 @@ class TestConcurrentDecision(RejectEnv):
         self.assertIs(self.rec(redo)["verdict"]["ok"], True)
         self.assertIs(self.rec(first)["verdict"]["ok"], False)
         self.assertEqual([r["id"] for r in self.accept(b)["accepted"]], [b])
+
+    def test_fresh_accept_cannot_combine_queue_approval_with_an_old_yes_on_another_run(self):
+        a = self.piece("base", {"a": "a"})
+        first = self.item(a)["run"]
+        redo = self.redo(first, "20990101-000000-redo")
+        ledger.append(self.p, self.rec(redo))
+        verdicts.verify(self.p, redo, True)
+        earlier = self.rec(redo)
+        self.accept(a)
+        prior = self.item(a)
+        self.assertIs(self.rec(first)["verdict"]["ok"], True)
+        self.assertEqual(self.rec(redo), earlier)
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+
+        with mock.patch.object(wq, "_append_many", side_effect=RuntimeError("queue append paused")):
+            self.assertNotEqual(self.done(a, 0), 0)
+        self.assertEqual(self.item(a), prior)
+        self.assertIs(self.rec(first)["verdict"]["ok"], False)
+        self.assertEqual(self.accept(b, code=2)["accepted"], [])
+        self.assertFalse((self.work / "b").exists())
+        self.assertNotIn("verdict", self.rec(self.item(b)["run"]))
+        self.q("done", a, "--ok", "1")
+        self.assertIs(self.rec(first)["verdict"]["ok"], False)
+        self.assertEqual([r["id"] for r in self.accept(b)["accepted"]], [b])
+
+    def test_legacy_queue_yes_needs_confirmation_only_when_the_run_changes(self):
+        a = self.piece("base", {})
+        first = self.item(a)["run"]
+        verdicts.verify(self.p, first, True)
+        wq.update(self.work, a, status="done", worktree=None, branch=None, verdict=True)
+        redo = self.redo(first, "20990101-000000-redo")
+        verdicts.verify(self.p, redo, True)
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+        self.assertEqual([r["id"] for r in self.accept(b, "--dry-run")["plan"]], [b])
+        self.reject(a)
+        self.assertEqual(self.accept(b, "--dry-run", code=2)["plan"], [])
+        self.q("done", a, "--ok", "1")
+        self.assertEqual([r["id"] for r in self.accept(b)["accepted"]], [b])
+
+    def test_reapproving_the_only_rejected_resume_keeps_it_as_the_target(self):
+        i = self.piece("base", {"a": "a"})
+        first = self.item(i)["run"]
+        redo = self.redo(first, "20990101-000000-redo")
+        verdicts.verify(self.p, redo, False)
+        self.q("done", i, "--ok", "1")
+        self.assertIs(self.rec(redo)["verdict"]["ok"], True)
+        self.q("done", i, "--ok", "0")
+        self.assertNotIn("verdict", self.rec(first))
+        self.assertIs(self.rec(redo)["verdict"]["ok"], False)
 
     def test_dependency_must_not_switch_runs_even_if_both_had_a_yes(self):
         a = self.piece("base", {"a": "a"})
