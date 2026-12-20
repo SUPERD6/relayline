@@ -660,3 +660,49 @@ def test_interrupted_usage_is_independent_of_rollout_order(tmp_path, monkeypatch
         path.write_text("\n".join(map(json.dumps, order)), encoding="utf-8")
         measured, total = recover.partial_usage("codex", "sid", since=5)
         assert measured == expected and total == dict(input=14, cached=4, output=6)
+
+
+@pytest.mark.parametrize("evidence", ["old-attempt", "last-request-only", "prior-request", "mixed-clocks"])
+def test_missing_totals_never_prove_a_fresh_session(tmp_path, monkeypatch, evidence):
+    import json
+    from ccx.agents.codex import _codex_seen
+
+    sessions = tmp_path / "private-test-home" / "sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setattr(recover, "codex_home", lambda: sessions.parent)
+    attempts, rows = [], []
+    now, past = "1970-01-01T00:00:05Z", "1970-01-01T00:00:01Z"
+
+    def reading(t, i):
+        return dict(timestamp=t, payload={"type": "token_count", "info": {"total_token_usage": {"input_tokens": i}}})
+
+    if evidence == "old-attempt":
+        attempts.append(dict(agent="codex", session_id="sid", usage={"input_tokens": 10, "output_tokens": None},
+                             seconds=1))
+    elif evidence == "last-request-only":
+        rows.append(dict(timestamp=past, payload={"type": "token_count", "info": {"last_token_usage": {"input_tokens": 2}}}))
+    elif evidence == "prior-request":
+        rows.append(dict(timestamp=past, type="token_usage_record", payload={"usage": {"input_tokens": 2}}))
+    else:
+        rows.extend([reading(now, 10),
+                     dict(timestamp=now, type="token_usage_record", payload={"usage": {"input_tokens": 5}})])
+    mixed = evidence == "mixed-clocks"
+    rows.append(reading(None if mixed else now, 15))
+    (sessions / "rollout-demo-sid.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    p = Paths(tmp_path)
+    rid = ledger.new_run_id(p)
+    current = dict(cli="codex", n=len(attempts), t0=5)
+    if mixed:
+        current["before"] = {"input": 10}
+    ledger.write_record(p.runs / rid, dict(run_id=rid, state="running", ts=5, session_id="sid", to="codex",
+                                           current=current, attempts=attempts))
+    closed = recover.close_dead(p, rid, "interrupted", "interrupted", "gone", "sweep")
+    assert closed["attempts"][-1]["usage"] == (recover.usage_dict(fresh=5) if mixed else {})
+    assert _codex_seen(closed) == {"sid": dict(input=15, cached=0, output=0)}
+    if mixed:
+        rid2 = ledger.new_run_id(p)
+        later = dict(agent="codex", seconds=1, session_id="sid", usage={"input_tokens": 30})
+        ledger.write_record(p.runs / rid2, dict(run_id=rid2, ts=6, to="codex", attempts=[later]))
+        assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+        assert ledger.load_run(p, rid2)["attempts"][0]["usage"] == recover.usage_dict(fresh=15)
+        assert ledger.repair(p, apply=True)["runs_fixed"] == 0
