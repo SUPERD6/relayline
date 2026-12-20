@@ -1,12 +1,26 @@
 """Failed archive/restore operations remain retryable, including within one run (#1397)."""
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
 from test_archive_after_run import ArchiveEnv
 from ccx import archive, ledger
 from ccx.config import Paths
+
+
+@contextmanager
+def interrupted_copy():
+    def breaks_off(src, dst, **kwargs):
+        Path(dst).write_bytes(Path(src).read_bytes()[:6])
+        raise OSError("disk full")
+
+    # Force move's copy fallback. Its default argument holds the original copy2, which calls copyfile.
+    with (mock.patch.object(os, "rename", side_effect=OSError("cross-device move")),
+          mock.patch.object(archive.shutil, "copyfile", breaks_off),
+          mock.patch.object(archive.shutil, "copy2", breaks_off)):
+        yield
 
 
 class TestArchiveFailure(ArchiveEnv):
@@ -70,6 +84,38 @@ class TestArchiveFailure(ArchiveEnv):
         assert not any(e.get("restored") for e in self.archived())
         self.go("archive", "--restore", "run", code=0)
         assert self.codex_calls("unarchive") == ["sid"]
+
+    def test_failed_rearchive_keeps_the_pending_restore(self):
+        self.candidate("run", "sid")
+        self.go("archive", "--apply", code=0)
+        self.go("archive", "--restore", "run", env=self.no_cli, code=1)
+        retry = self.go("archive", "run", "--apply", env=self.no_cli, code=1)
+        assert not retry["archived"] and not archive.archived_ids(self.p)
+        assert self.archived()[-1]["archive_failed"] == ["sid"]
+        self.go("archive", "--restore", "run", code=0)
+        assert self.codex_calls("unarchive") == ["sid"]
+        assert not archive.archived_ids(self.p)
+
+    def test_failed_rearchive_does_not_make_new_failures_restorable(self):
+        self.candidate("run", "pending", "never-archived")
+        self.go("archive", "--apply", env={"FAIL_SESSION": "never-archived"}, code=1)
+        self.go("archive", "--restore", "run", env=self.no_cli, code=1)
+        for _ in range(2):
+            self.go("archive", "run", "--apply", env=self.no_cli, code=1)
+        with mock.patch.dict(os.environ, self.env):
+            assert archive.bring_back(self.p, "never-archived") is None
+            result = archive.bring_back(self.p, "pending")
+            assert result and result["restored"]
+        assert self.codex_calls("unarchive") == ["pending"]
+
+    def test_confirmed_rearchive_clears_the_failed_unarchive_for_shared_runs(self):
+        self.candidate("a", "shared")
+        self.candidate("b", "shared")
+        self.go("archive", "--apply", code=0)
+        self.go("archive", "--restore", "a", env=self.no_cli, code=1)
+        self.go("archive", "b", "--apply", code=0)
+        self.go("archive", "a", "--apply", code=0)
+        assert self.codex_calls("archive") == ["shared", "shared"]
 
     def test_restore_retries_only_failed_sessions(self):
         self.candidate("run", "first", "retry")
@@ -261,13 +307,34 @@ class TestArchiveFailure(ArchiveEnv):
         original.write_text("the whole conversation\n", encoding="utf-8")
         self.go("archive", "--apply", code=0)
 
-        def breaks_off(src, dst):
-            Path(dst).write_text("the wh", encoding="utf-8")
-            raise OSError("disk full")
-        with mock.patch.dict(os.environ, self.env), mock.patch.object(archive.shutil, "move", breaks_off):
+        # Even an undeletable fragment must never become the live transcript.
+        with interrupted_copy(), mock.patch.object(Path, "unlink", side_effect=PermissionError("locked")):
             assert archive.restore(self.p, "run")["failed"]
+        assert not original.exists()
+        assert not self.archived()[-1].get("restored")
+        saved = self.home_claude / "ccx-archive" / "project" / original.name
+        assert saved.read_text(encoding="utf-8") == "the whole conversation\n"
         self.go("archive", "--restore", "run", code=0)
         assert original.read_text(encoding="utf-8") == "the whole conversation\n"
+        self.go("archive", "run", "--apply", code=0)
+        assert saved.read_text(encoding="utf-8") == "the whole conversation\n"
+
+    def test_interrupted_archive_keeps_both_the_live_file_and_the_previous_copy(self):
+        self.candidate("run", "sid", agent="claude")
+        original = self.home_claude / "projects" / "project" / "sid.jsonl"
+        saved = self.home_claude / "ccx-archive" / "project" / original.name
+        original.parent.mkdir(parents=True)
+        saved.parent.mkdir(parents=True)
+        original.write_bytes(b"continued")
+        saved.write_bytes(b"previous")
+
+        with interrupted_copy():
+            assert archive.archive(self.p, ["run"], apply=True)["failed"]
+        assert not archive.archived_ids(self.p)
+        assert original.read_bytes() == b"continued" and saved.read_bytes() == b"previous"
+        with mock.patch.object(os, "rename", side_effect=OSError("cross-device move")):
+            assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
+        assert not original.exists() and saved.read_bytes() == b"continued"
 
     def test_continued_after_a_failed_unarchive_is_archived_again(self):
         """unarchive also fails when the person already brought the session back in Codex."""
