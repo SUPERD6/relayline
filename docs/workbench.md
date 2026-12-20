@@ -79,6 +79,7 @@ The third command confirms **the page it lists now**, which can differ from a pr
 displayed list, acknowledge each ID separately. For the person and named readers, a read-only page uses
 `next_offset` to continue. After a successful `--seen` or `--ack`, remaining rows can shift. When there are still
 unread rows, `next_offset` is zero. Read again with `--offset 0` and without `--seen` or `--ack`.
+If `--seen` skips all available rows, the empty page returns `marked: false` and `next_offset: 0` without writing.
 
 Names are case-sensitive. Use 1–64 ASCII letters, digits, dots, dashes or underscores, starting with a letter or digit.
 Polling alone writes nothing. Each machine and name has its own file under `<hub>/ccx/desk-readers/`, named by hash.
@@ -94,8 +95,11 @@ An explicit acknowledgement can replace a corrupt file, but never a file tempora
 `incomplete` counts gaps the workbench detected.
 
 Each change also has `agent`, a short Chinese `summary` (up to 40 characters, no paths or IDs), `event_id` and `state`.
-The ID covers the work item and recorded evidence, including state, checks and review. A fresh heartbeat alone
-does not change it. Identical evidence with no recorded transition can produce the same ID again.
+Use an ID with the same reader that returned it. The ID covers the work item and recorded evidence, including
+state, checks and review. For a named reader it also depends on that reader's last receipt for the item. After
+acknowledging a stall, the reader gets a new ID when work resumes. A delayed acknowledgement from before the
+stall cannot hide the recovery. Further heartbeats keep the ID stable. A reader that never acknowledged the
+stall has no record of that transition and may see the original ID again.
 
 | State | Evidence |
 |---|---|

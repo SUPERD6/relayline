@@ -17,10 +17,10 @@ def _store(p, name):
 
 
 def _valid(row):
-    if not isinstance(row, dict) or set(row) != {"event_id", "state", "marks"}:
+    if not isinstance(row, dict) or set(row) - {"evidence"} != {"event_id", "state", "marks"}:
         return False
     marks = row["marks"]
-    return (isinstance(row["event_id"], str) and EVENT.fullmatch(row["event_id"])
+    return (all(isinstance(row[k], str) and EVENT.fullmatch(row[k]) for k in ("event_id", "evidence") if k in row)
             and row["state"] in ("running", "said_done", "checked", "needs_you", "stuck", "unknown")
             and isinstance(marks, dict) and (not marks or set(marks) == set(desk_seen.FIELDS))
             and all(isinstance(v, str) and v.isascii() for v in marks.values()))
@@ -65,6 +65,23 @@ def _difference(row, prior):
     return what or ["event"], before, after
 
 
+def _receipt(row, prior):
+    """Bind a change to the last event this reader acknowledged for this row.
+
+    Running -> stalled -> running can have exactly the original running evidence. After acknowledging
+    the stall, an old running ID must no longer work. Reuse the stored ID while the evidence is unchanged,
+    including on retries. The first receipt (and older records) uses the evidence itself as its ID.
+    """
+    event = row["event"]
+    evidence = event["event_id"]
+    if not prior:
+        return {"event_id": evidence, "state": event["state"], "marks": row["marks"]}
+    if prior.get("evidence", prior["event_id"]) == evidence:
+        return prior
+    event_id = hashlib.sha256(f"{prior['event_id']}:{evidence}".encode("ascii")).hexdigest()[:32]
+    return {"event_id": event_id, "evidence": evidence, "state": event["state"], "marks": row["marks"]}
+
+
 def report(p, project, days, *, reader, seen, ack, offset, limit):
     # Read the position *before* scanning. Otherwise a slow scan can overwrite a newer receipt already on disk.
     path = _store(p, reader)
@@ -76,11 +93,15 @@ def report(p, project, days, *, reader, seen, ack, offset, limit):
     index = desk_events.collect(p, project, days)
     hits, notes, target = [], [], None
     for row in index["tasks"]:
-        event_id = row["event"]["event_id"]
+        prior = receipts.get(row["key"])
+        receipt = _receipt(row, prior)
+        event_id = receipt["event_id"]
+        if prior == receipt and event_id != ack:
+            continue
+        row = {**row, "receipt": receipt, "event": {**row["event"], "event_id": event_id}}
         if event_id == ack:
             target = row
-        prior = receipts.get(row["key"])
-        if not prior or prior["event_id"] != event_id:
+        if prior != receipt:
             hits.append((row, _difference(row, prior) if status == "ok" else None))
     if status != "ok":
         notes.append(("No receipts before this query." if status == "none" else "Reader receipts could not be read.")
@@ -104,9 +125,8 @@ def report(p, project, days, *, reader, seen, ack, offset, limit):
     else:
         selected = [row for row, _ in hits[offset:offset + len(out["changes"])]]
         if not selected:
-            return out
-    updates = {r["key"]: {"event_id": r["event"]["event_id"], "marks": r["marks"], "state": r["event"]["state"]}
-               for r in selected}
+            return desk_seen.empty_page(out) if hits else out
+    updates = {r["key"]: r["receipt"] for r in selected}
     changed = sum(receipts.get(k) != v for k, v in updates.items())
     try:
         if changed:

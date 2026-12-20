@@ -210,10 +210,18 @@ def page(hits, names, status, since, days, offset, limit, notes) -> dict:
     return out
 
 
+def empty_page(out):
+    """The offset skipped every unread item. There is nothing on this page to acknowledge."""
+    hint = "nothing was listed, so nothing was written. Read again from `--offset 0` without marking."
+    out["note"] = (out.get("note", "") + " " + hint).strip()
+    out["next_offset"] = 0
+    return out
+
+
 def marked(out, notes, count):
     """Keep the page and counts as listed. A successful write can shift even the first unread item."""
     out["marked"] = True
-    if count < out["total"] and (count or out.get("acknowledged")):
+    if count < out["total"]:
         out["next_offset"] = 0
         left = out["remaining"]
         prefix = f"{left} more are not listed. " if left else ""
@@ -254,11 +262,10 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
                        f"{days:g} days (it only looks at most {days:g} days back, `--days`). After showing it to them, run "
                        "the same command with `--seen` added; until then the same items are listed again.")
     if seen:
-        groups, at_by = groups_of(index["projects"], index["tasks"]), {}
         listed = {r["key"] for r, _ in hits[offset:offset + len(out["changes"])]}
-        if status != "ok" and hits and not listed:    # no usable record, items exist, none listed: nothing is seen, nothing is written
-            out["note"] = (out.get("note", "") + " " if out.get("note") else "") + "nothing was listed, so nothing was written."
-            return out
+        if hits and not listed:
+            return empty_page(out)
+        groups, at_by = groups_of(index["projects"], index["tasks"]), {}
         if status == "ok":
             for r, _ in hits:                   # not listed by this call (before the page, after it, or an empty page)
                 if r["key"] in listed:
