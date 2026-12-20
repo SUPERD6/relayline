@@ -131,15 +131,17 @@ def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: fl
         u, lines = _claude_partial(sid, cwd, since, home)
         return (u if any(u.values()) else {}), None, lines
     if cli == "codex" and sid:
-        from .agents.codex import _codex_growth
-        spent, total = _codex_attempt(sid, since)
-        if total and before and total["input"] < before.get("input", 0):
-            total = None                   # an older reading than what is counted already: keep the baseline
+        from .agents.codex import _checked_total, _codex_growth
+        spent, reading = _codex_attempt(sid, since)
+        before = _checked_total(before)
+        total = _checked_total(reading, before)
         if spent:
             return usage_dict(fresh=max(0, spent["input"] - spent["cached"]), cached=spent["cached"],
                               out=spent["output"]), total or before, []
         if total:
             return _codex_growth(total, before or {}), total, []
+        # No new usage can be inferred. A later resume still needs the last reliable total.
+        return {}, before, []
     return {}, None, []
 
 
@@ -158,7 +160,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     usage read back (kind `attempt_kind`, else `kind`), then the final state and its one ledger row. None if
     someone else closed it."""
     from . import learn
-    from .agents.codex import _codex_seen
+    from .agents.codex import _checked_total, _codex_seen
     run_dir = p.runs / run_id
     taken_over = False
     # --abandon serializes the claim with live writes. Once final.lock exists the
@@ -196,7 +198,11 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
         u, total, lines = {}, None, []
         if cli and sid and since is not None:  # a zero start would count the whole resumed session
             cwd = Path(rec["cwd"]) if rec.get("cwd") else None
-            before = cur.get("before") or _codex_seen({**rec, "attempts": atts}).get(sid)
+            before = _codex_seen({**rec, "attempts": atts}).get(sid)
+            if cli == "codex":
+                before = _checked_total(cur.get("before"), before) or before
+            else:
+                before = cur.get("before") or before
             u, total, lines = _partial(cli, sid, "", cwd, since, before)
         req_usages = None
         if cli == "claude" and u:

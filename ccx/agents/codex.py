@@ -195,6 +195,11 @@ def _session_total(a: dict, previous: dict | None = None) -> dict | None:
         if a.get("recovered") or a.get("agent") != "codex" or not isinstance(usage, dict) or not usage:
             return None
         total = _codex_total(usage)
+    return _checked_total(total, previous)
+
+
+def _checked_total(total: object, previous: dict | None = None) -> dict | None:
+    """Use one cumulative reading in recovery, repair and resume, or none of it."""
     if not isinstance(total, dict) or "input" not in total:
         return None
     counts = {key: total.get(key, 0) for key in ("input", "cached", "output")}
