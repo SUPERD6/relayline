@@ -2743,11 +2743,11 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
     tok = ledger.sum_usage(atts)
     last = (atts or [{}])[-1]
-    if last.get("recovered"):
+    identity = ledger.interrupted_identity(record, last)
+    if identity is not None:
         # Older records may still name the previous executor at the run level.
-        agent = ledger.agent_or_unknown(last)
-        model = ledger.recorded_name(last.get("model"))
-        effort = ledger.recorded_name(last.get("effort"))
+        agent = ledger.agent_or_unknown(identity)
+        model, effort = identity["model"], identity["effort"]
     else:
         agent = last.get("agent") or record.get("agent") or record["to"]
         model = last.get("model", record.get("model"))

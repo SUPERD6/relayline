@@ -219,9 +219,10 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             **({"codex_total": total} if total else {})})
     last = (ledger.attempts_of(rec) or [{}])[-1]
     # Older recovered attempts may omit the keys entirely. Clear stale run fields without rewriting history.
+    identity = ledger.interrupted_identity(rec, last)
     for key in ("agent", "model", "effort"):
-        if last.get("recovered"):
-            rec[key] = recorded_name(last.get(key))
+        if identity is not None:
+            rec[key] = identity[key]
         elif key in last:
             rec[key] = last[key]
     rec.update(state=state, kind=kind, ok=False, error=why)

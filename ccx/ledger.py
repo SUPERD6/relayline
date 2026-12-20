@@ -127,14 +127,32 @@ def agent_or_unknown(attempt: dict) -> str:
     return recorded_name(attempt.get("agent")) or "unknown"
 
 
+def interrupted_identity(record: dict, attempt: dict) -> dict | None:
+    """A closer can find the last attempt already saved, without a recovery marker (#1482).
+    current.n counts all raw entries. Use current only for that exact slot, never a previous executor."""
+    current, raw = record.get("current"), record.get("attempts")
+    matched = (isinstance(current, dict) and type(current.get("n")) is int
+               and isinstance(raw, list) and raw and current["n"] == len(raw) - 1 and raw[-1] is attempt)
+    if not matched and not attempt.get("recovered"):
+        return None
+    fields = {key: recorded_name(attempt.get(key)) for key in ("agent", "model", "effort")}
+    if matched:
+        # A contradictory launch record cannot fill in even the fields that happen to be blank.
+        planned = {key: recorded_name(current.get(key)) for key in fields}
+        if all(not value or not planned[key] or value == planned[key] for key, value in fields.items()):
+            return {key: value or planned[key] for key, value in fields.items()}
+    return fields
+
+
 def record_quota(record: dict, cfg: dict) -> dict[str, float]:
     """Each attempt uses its own provider/model, including cross-provider fallback."""
     billing_config(cfg)
     out: dict[str, float] = {}
     for a in attempts_of(record):
-        if a.get("recovered"):
-            agent = agent_or_unknown(a)
-            model = recorded_name(a.get("model"))
+        identity = interrupted_identity(record, a)
+        if identity is not None:
+            agent = agent_or_unknown(identity)
+            model = identity["model"]
         else:
             agent = a.get("agent") or record.get("to") or ""
             model = a.get("model")
@@ -315,7 +333,7 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     by: dict[str, float] = {}
     for a in atts:
         if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"]):
-            agent = agent_or_unknown(a)
+            agent = agent_or_unknown(interrupted_identity(record, a) or a)
             by[agent] = round(by.get(agent, 0.0) + a["ae_usd"], 6)
     slim["ae_by_agent"] = by
     slim["quota_by_agent"] = record_quota(record, cfg or {})
@@ -327,7 +345,10 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         for k, v in (a.get("usage") or {}).items():
             u4[k] = u4.get(k, 0) + _count(v)
     slim["usage4"] = u4
-    slim["seconds"] = round(sum(_ok_num(a["seconds"]) for a in atts), 1)
+    elapsed = [a["seconds"] for a in atts if _is_finite_num(a.get("seconds"))]
+    slim["seconds"] = round(sum(elapsed), 1)
+    if len(elapsed) < len(atts):
+        slim["seconds_unknown"] = len(atts) - len(elapsed)
     if "check_baseline_seconds" in record:
         slim["check_baseline_seconds"] = record["check_baseline_seconds"]
     slim.update(timing_fields(record))
@@ -736,7 +757,7 @@ def _usage_readable(rec: dict) -> bool:
         if ae is not None and not a.get("recovered") and not recorded_name(a.get("agent")):
             return False
         sec = a.get("seconds")                      # the row's "seconds" would be written as Infinity / NaN (#1151)
-        if _bad_num(sec):
+        if not _is_finite_num(sec):
             return False
         for key in ("usage", "codex_total"):
             v = a.get(key)

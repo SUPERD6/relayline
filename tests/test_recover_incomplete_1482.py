@@ -304,3 +304,12 @@ def test_missing_elapsed_time_in_saved_attempt_still_closes(tmp_path):
     assert saved["attempts"] == attempts
     assert row["quota_by_agent"] == {"previous": 7, "unknown": 14}
     assert row["seconds"] == 2 and row["seconds_unknown"] == 1
+
+
+def test_a_different_saved_model_does_not_inherit_the_planned_agent(tmp_path):
+    current = {"n": 0, "agent": "configured", "model": "different", "effort": "high"}
+    attempts = [{"model": "actual", "seconds": 1, "quota_units": 9, "ae_usd": 0.03}]
+    saved, row, _, _ = close(tmp_path, current, attempts)
+    assert saved["attempts"] == attempts
+    assert (saved["agent"], saved["model"], saved["effort"]) == (None, "actual", None)
+    assert row["quota_by_agent"] == {"unknown": 9} and row["ae_by_agent"] == {"unknown": 0.03}
