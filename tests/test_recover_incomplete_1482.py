@@ -245,6 +245,23 @@ def test_receipt_of_an_old_record_only_inherits_identity_for_ordinary_attempts(t
     assert (result["agent"], result["model"], result["effort"]) == expected
 
 
+def _deferred_row(tmp_path, current, attempts):
+    p = Paths(tmp_path)
+    rid = ledger.new_run_id(p)
+    folder = p.runs / rid
+    ledger.write_record(folder, dict(run_id=rid, state="interrupted", kind="interrupted", to="requested",
+                                     agent="previous", model="old", effort="high", current=current,
+                                     attempts=attempts))
+    lock = folder / "final.lock"
+    lock.write_text('{"by":"sweep","host":"elsewhere"}', encoding="utf-8")
+    os.utime(lock, (1, 1))
+    assert recover.sweep(p) == [rid]
+    assert recover.sweep(p) == []
+    saved = ledger.load_run(p, rid)
+    row, = ledger.rows(p)
+    return saved, row
+
+
 @pytest.mark.parametrize("agent", [None, "actual"])
 @pytest.mark.parametrize("owed", [False, True])
 def test_saved_current_attempt_uses_its_own_identity_even_before_recovery_marker(tmp_path, agent, owed):
@@ -256,19 +273,7 @@ def test_saved_current_attempt_uses_its_own_identity_even_before_recovery_marker
     # n indexes the original list, including unreadable entries. Only this last entry belongs to current.
     attempts = [PREVIOUS, "unreadable", dict(seconds=1, quota_units=14, ae_usd=0.02)]
     if owed:
-        p = Paths(tmp_path)
-        rid = ledger.new_run_id(p)
-        folder = p.runs / rid
-        ledger.write_record(folder, dict(run_id=rid, state="interrupted", kind="interrupted", to="requested",
-                                         agent="previous", model="old", effort="high", current=current,
-                                         attempts=attempts))
-        lock = folder / "final.lock"
-        lock.write_text('{"by":"sweep","host":"elsewhere"}', encoding="utf-8")
-        os.utime(lock, (1, 1))
-        assert recover.sweep(p) == [rid]
-        assert recover.sweep(p) == []
-        saved = ledger.load_run(p, rid)
-        row, = ledger.rows(p)
+        saved, row = _deferred_row(tmp_path, current, attempts)
     else:
         saved, row, read, price = close(tmp_path, current, attempts)
         assert (saved["agent"], saved["model"], saved["effort"]) == (agent, "new", "low")
@@ -313,3 +318,43 @@ def test_a_different_saved_model_does_not_inherit_the_planned_agent(tmp_path):
     assert saved["attempts"] == attempts
     assert (saved["agent"], saved["model"], saved["effort"]) == (None, "actual", None)
     assert row["quota_by_agent"] == {"unknown": 9} and row["ae_by_agent"] == {"unknown": 0.03}
+
+
+@pytest.mark.parametrize("owed", [False, True])
+@pytest.mark.parametrize("actual,known", [
+    ({"vendor": "different"}, False),
+    ({"vendor": "expected", "cli": "alternate"}, False),
+    ({"vendor": "expected", "cli": "same"}, True),
+])
+def test_saved_provider_identity_must_agree_before_inheriting_fields(tmp_path, actual, known, owed):
+    from ccx.delegate import compact
+
+    current = dict(n=0, agent="planned", vendor="expected", cli="same", model="new", effort="low")
+    attempts = [dict(actual, seconds=1, quota_units=14, ae_usd=0.02)]
+    if owed:
+        saved, row = _deferred_row(tmp_path, current, attempts)
+    else:
+        saved, row, read, price = close(tmp_path, current, attempts)
+        expected = ("planned", "new", "low") if known else (None, None, None)
+        assert (saved["agent"], saved["model"], saved["effort"]) == expected
+        read.assert_not_called()
+        price.assert_not_called()
+    assert saved["attempts"] == attempts
+    who = "planned" if known else "unknown"
+    assert row["ae_by_agent"] == {who: 0.02}
+    assert row["quota_by_agent"] == {who: 14}
+    receipt = compact({**saved, "cwd": str(tmp_path), "tier": "T1", "ok": False}, {})
+    assert receipt["agent"] == who
+    assert receipt["model"] == ("new/low" if known else "None/None")
+    assert receipt["effort"] == ("low" if known else None)
+
+
+@pytest.mark.parametrize("start", [None, 0, "invalid", 1_750_000_000])
+def test_recovery_distinguishes_an_unknown_duration_from_a_measured_zero(tmp_path, start):
+    current = dict(n=1, agent="second", model="new", t0=start)
+    with patch("ccx.recover.time.time", return_value=1_750_000_000):
+        saved, row, _, _ = close(tmp_path, current, [PREVIOUS], usage={})
+    last = saved["attempts"][-1]
+    assert last["seconds"] == 0.0 and row["seconds"] == 2
+    assert last.get("seconds_unknown", False) is (start != 1_750_000_000)
+    assert row.get("seconds_unknown", 0) == int(start != 1_750_000_000)
