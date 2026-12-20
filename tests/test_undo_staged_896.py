@@ -211,6 +211,32 @@ def test_a_directory_is_not_a_copy_of_a_staged_file(env, original):
         assert f"Kept in the git index: {name}" in out["warning"]
 
 
+@pytest.mark.parametrize("existed", [True, False], ids=["untracked", "new"])
+def test_a_directory_replacing_a_staged_file_after_preview_keeps_the_index(env, existed):
+    from ccx import workspace
+    repo, p, run_dir = env
+    name = "notes"
+    if existed:
+        write(repo / name, "untracked")
+    start(repo, run_dir)
+    write(repo / name, "staged")
+    git(repo, "add", "--", name)
+    write(repo / "mine.py", "independent")
+    end(repo, p, run_dir, [name, "mine.py"])
+
+    def replace(plan):
+        assert plan["unstage"] == [name] and plan["move_aside"] == ([] if existed else [name])
+        (repo / name).unlink()
+        (repo / name).mkdir()
+
+    out = workspace._undo(p, RID, apply=True, check_plan=replace)
+    assert name in index(repo) and git(repo, "show", f":0:{name}") == "staged"
+    assert (repo / name).is_dir() and out["move_aside"] == [] and read(repo / "mine.py") == "orig\n"
+    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
+    assert done["not_restored"] == out["not_restored"] == [name] and "left_untracked" not in done
+    assert f"Kept in the git index: {name}" in out["warning"]
+
+
 def test_the_page_sends_a_file_only_taken_out_of_the_index_to_the_terminal(env):
     repo, p, run_dir = env
     write(repo / "notes.txt", "mine\n")
@@ -426,8 +452,10 @@ def test_a_case_only_git_mv_whose_copy_fails_stays_as_it_is_in_the_index_too(env
     assert "Mine.py" in index(repo) and "mine.py" not in index(repo)
 
 
-@pytest.mark.parametrize("unreadable", ["Mine.py", "mine.py"], ids=["new-name", "old-name"])
-@pytest.mark.parametrize("when", ["from-start", "first-only", "after-pairing"])
+@pytest.mark.parametrize("unreadable,when", [
+    ("Mine.py", "from-start"), ("mine.py", "from-start"), ("Mine.py", "first-only"), ("mine.py", "first-only"),
+    ("Mine.py", "after-pairing"), ("mine.py", "after-pairing"), (".", "listing"),
+])
 def test_a_failed_inspection_keeps_both_spellings(env, monkeypatch, unreadable, when):
     from ccx import workspace
     repo, p, run_dir = env
@@ -442,7 +470,8 @@ def test_a_failed_inspection_keeps_both_spellings(env, monkeypatch, unreadable, 
     write(repo / "new.txt", "new")
     git(repo, "add", "new.txt")
     end(repo, p, run_dir, ["Mine.py", "other.txt", "new.txt"])
-    same_files, lstat = workspace._same_files, os.lstat
+    same_files = workspace._same_files
+    inspect = os.listdir if when == "listing" else os.lstat
     failed = []
 
     def denied(path, *args, **kwargs):
@@ -450,7 +479,7 @@ def test_a_failed_inspection_keeps_both_spellings(env, monkeypatch, unreadable, 
         if str(path) == str(repo / unreadable) and (when == "from-start" or not failed):
             failed.append(unreadable)
             raise PermissionError("cannot inspect this spelling")
-        return lstat(path, *args, **kwargs)
+        return inspect(path, *args, **kwargs)
 
     def pair(*args):
         pairs = same_files(*args)
@@ -459,7 +488,9 @@ def test_a_failed_inspection_keeps_both_spellings(env, monkeypatch, unreadable, 
         return pairs
 
     with monkeypatch.context() as patch:
-        if when != "after-pairing":
+        if when == "listing":
+            patch.setattr(os, "listdir", denied)
+        elif when != "after-pairing":
             patch.setattr(os, "lstat", denied)
         else:
             patch.setattr(workspace, "_same_files", pair)
