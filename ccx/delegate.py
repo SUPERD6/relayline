@@ -2743,8 +2743,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
     tok = ledger.sum_usage(atts)
     last = (atts or [{}])[-1]
+    # A recovered attempt may identify only its vendor. The requested agent need not have run it.
+    agent = last.get("agent") or ("unknown" if last.get("recovered") else record.get("agent") or record["to"])
     out = {
-        "run_id": record["run_id"], "agent": last.get("agent") or record.get("agent") or record["to"],
+        "run_id": record["run_id"], "agent": agent,
         "tier": record["tier"],
         "model": f"{last.get('model', record.get('model'))}/{last.get('effort', record.get('effort'))}",
         "effort": last.get("effort", record.get("effort")),
