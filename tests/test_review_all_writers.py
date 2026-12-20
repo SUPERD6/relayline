@@ -204,13 +204,17 @@ def test_resumed_provider_keeps_the_vendor_at_each_attempt(checkout, monkeypatch
     assert rec["attempts"][0]["vendor"] == "openai"
 
 
-@pytest.mark.parametrize("mode", ["read", "confirm", "tests", "legacy", "redirected", "unknown_reviewer"])
+@pytest.mark.parametrize("mode", ["read", "confirm", "tests", "legacy", "redirected", "unknown_reviewer",
+                                  "legacy_writer_named_codex", "legacy_reviewer_named_gemini"])
 def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, monkeypatch, mode):
     from ccx import runners
     p = paths()
     prev = {"run_id": "first", "attempts": [{"agent": "builder", "vendor": "anthropic"}]}
     if mode == "legacy":
         prev["attempts"][0].pop("vendor")
+    elif mode == "legacy_writer_named_codex":
+        # A configured provider can share a name with a built-in adapter.
+        prev.update(provider="codex", attempts=[{"agent": "codex"}])
     rec = {"run_id": "next", "attempts": [{"agent": "codex"}], "check": {"cmd": "python a.py", "passed": True}}
     review.inherit_writers(p, rec, prev, {"chain_from": "first"})
     rc = {"by": {"codex": "gemini:other:low" if mode == "confirm" else "claude:haiku:low"},
@@ -226,7 +230,8 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
         result = {"summary": "REVIEW: issues" if issues else "REVIEW: pass",
                   "open_questions": ["[must] a.py:1 — wrong value"] if issues else []}
         actual = {"redirected": "claude", "unknown_reviewer": "retired_alias"}.get(mode, req.to)
-        return {"run_id": "review", "ok": True, "agent": actual, "result": result}
+        return {"run_id": "review", "ok": True, "agent": actual, "result": result,
+                **({"provider": "gemini"} if mode == "legacy_reviewer_named_gemini" else {})}
 
     monkeypatch.setattr(runners, "find_bin", lambda a: a in ("codex", "gemini", "claude"))
     monkeypatch.setattr(delegate, "run", answer)
@@ -238,9 +243,9 @@ def test_historical_provider_is_excluded_even_after_reconfiguration(tmp_path, mo
         assert asked == [] and rv["independent"] is False and rv["verdict"] == "unknown"
     elif mode == "redirected":
         assert asked == ["gemini"] and rv["independent"] is False and rv["verdict"] == "unknown"
-    elif mode == "unknown_reviewer":
+    elif mode in ("unknown_reviewer", "legacy_reviewer_named_gemini"):
         assert asked == ["gemini"] and rv["verdict"] == "pass" and rv.get("independent") is False
-    elif mode == "legacy":
+    elif mode in ("legacy", "legacy_writer_named_codex"):
         assert rv["verdict"] == "pass" and rv.get("independent") is False
         assert rec.get("writer_history_incomplete") is True
     else:
