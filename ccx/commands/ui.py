@@ -40,11 +40,21 @@ def _serve(p, project, days: float, a) -> int:
 
 
 def _changes(p, project, days: float, a) -> int:
-    """#1257: what is news since this machine's last look, as JSON; reads only, unless --seen says the list was shown."""
-    from .. import ui as page, workbench
-    index, _ = workbench.collect(page.Reader(p, keep_last=False), project, days)
-    out = desk_seen.report(p, index, days, seen=a.seen, offset=a.offset, limit=a.limit)
-    _out(out)
+    """A named reader never reads or advances the person's last-look position."""
+    from .. import desk_events, desk_reader
+    if a.reader:
+        out = desk_reader.report(p, project, days, reader=a.reader, seen=a.seen, ack=a.ack, offset=a.offset, limit=a.limit)
+    else:
+        index = desk_events.collect(p, project, days)
+        out = desk_seen.report(p, index, days, seen=a.seen, offset=a.offset, limit=a.limit)
+    try:
+        _out(out)
+    except UnicodeEncodeError:  # Unpaired surrogates can occur in the text of a question.
+        import json
+        print(json.dumps(out, indent=2))
+    if out.get("mark_error") == "UnknownEvent":
+        print("ccx ui: event_id is stale or outside this query; nothing was marked", file=sys.stderr)
+        return 1
     if out.get("mark_error"):
         print(f"ccx ui: could not write the position of what was last seen ({out['mark_error']}); nothing was marked",
               file=sys.stderr)
@@ -53,7 +63,16 @@ def _changes(p, project, days: float, a) -> int:
 
 
 def cmd_ui(a) -> int:
+    from .. import desk_reader
     changes, seen = getattr(a, "changes", False), getattr(a, "seen", False)
+    a.reader, a.ack = getattr(a, "reader", None), getattr(a, "ack", None)
+    if a.reader is not None and (not changes or not desk_reader.NAME.fullmatch(a.reader)):
+        print("--reader needs --changes and a name of 1-64 ASCII letters, digits, dots, dashes or underscores "
+              "starting with a letter or digit", file=sys.stderr)
+        return 2
+    if a.ack is not None and (not a.reader or seen or not desk_reader.EVENT.fullmatch(a.ack)):
+        print("--ack needs --changes --reader NAME and one event_id, without --seen", file=sys.stderr)
+        return 2
     if seen and not changes:
         print("--seen goes with --changes", file=sys.stderr)
         return 2
@@ -144,8 +163,12 @@ def register(sub) -> None:
                    "output says which --offset follows)")
     u.add_argument("--limit", type=int, default=None, help="with --changes: items per page (0 = all; "
                    f"default {desk_seen.SHOWN})")
+    u.add_argument("--reader", metavar="NAME", help="experimental: with --changes, read this name's own feed on this "
+                   "machine, separate from the person and other names. Only --seen or --ack writes receipts.")
+    u.add_argument("--ack", metavar="EVENT_ID", help="with --changes --reader NAME: acknowledge just this current event "
+                   "in the selected projects and days, even if on another page")
     u.add_argument("--seen", action="store_true", help="with --changes: after the list was shown to the person, move "
-                   "this machine's last-look position to now for the items listed by this call (the ones not listed stay new)")
+                   "this machine's last-look position for the items listed by this call (with --reader, only for that name)")
     u.add_argument("--demo", action="store_true", help="the page on made-up data (same as `ccx demo`)")
     u.add_argument("--keep", action="store_true", help="with --demo: keep the demo folder after the page closes")
     u.set_defaults(fn=cmd_ui)
