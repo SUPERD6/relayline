@@ -1,6 +1,7 @@
 """No model calls, vendor CLIs, network, global settings or external MCP dependency."""
 import json
 import os
+import runpy
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -121,8 +122,38 @@ def test_two_writers(project):
             return client.rpc("tools/call", name="ccx_claim", arguments=dict(ticket=ticket, claim_id=key))
         with ThreadPoolExecutor(2) as pool:
             claims = list(pool.map(race, [first, second], ["a", "b"]))
-        assert sorted(r["result"]["isError"] for r in claims) == [False, True]
+        won = [key for key, r in zip(("a", "b"), claims) if not r["result"]["isError"]]
+        assert len(won) == 1
+        lost = "b" if won[0] == "a" else "a"
+        refused = next(r["result"] for r in claims if r["result"]["isError"])
+        assert refused["structuredContent"]["error"] == "already_claimed"
         assert len(first.call("inbox")["items"]) == 1
+    with Client(project, "beta") as again:
+        error = again.call("reply", ticket=ticket, claim_id=lost, message="wrong owner", fail=True)
+        assert error["error"] == "claim_required"
+        reply = again.call("reply", ticket=ticket, claim_id=won[0], message="winner")
+        assert reply["ticket"] == ticket and reply["reply"] == "winner"
+    with Client(project, "alpha") as sender:
+        assert sender.call("inbox")["items"] == [reply]
+
+
+@pytest.mark.parametrize("corruption", ["claim_ticket", "reply_ticket", "reply_text"])
+def test_demo_rejects_consistent_but_wrong_receipts(tmp_path, monkeypatch, corruption):
+    demo = runpy.run_path(str(ENTRY.parents[1] / "scripts" / "demo" / "mcp_handoff.py"))["demo"]
+    sent = {"ticket": "original", "message": "Which check failed?"}
+    claim = dict(sent, state="claimed")
+    reply = dict(sent, state="replied", reply="Check B failed.", accepted=False, untrusted=True)
+    if corruption == "claim_ticket":
+        claim["ticket"] = "wrong"
+    elif corruption == "reply_ticket":
+        reply["ticket"] = "wrong"
+    else:
+        reply["reply"] = "A different answer"
+    visits = iter([[sent], [{"items": [sent]}], [claim, reply], [reply, {"items": [reply]}]])
+    monkeypatch.setitem(demo.__globals__, "run", lambda *_: [])
+    monkeypatch.setitem(demo.__globals__, "client", lambda *_: next(visits))
+    with pytest.raises(RuntimeError, match="claim or reply"):
+        demo(tmp_path)
 
 
 def test_same_actor_other_project_and_quota_survive_restart(project):
