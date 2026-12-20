@@ -647,3 +647,89 @@ def test_a_staged_file_lost_during_checkout_stays_in_the_index(env, monkeypatch)
     assert (repo.parent / "moved-out").read_bytes() == STAGED
     assert path.name in index(repo) and git(repo, "show", f":0:{path.name}").encode() == STAGED
     assert out["not_restored"] == [path.name] and not out["move_aside"]
+
+
+def test_missing_tracked_file_with_distinct_staged_data_is_preserved(env):
+    repo, p = env
+
+    def work():
+        _edit(repo, "helpers.py", True)
+        (repo / "mine.py").write_bytes(WORK)
+
+    run(repo, p, RID, work)
+    out = workspace.undo(p, RID, apply=True)
+    assert "helpers.py" in out["not_restored"]
+    assert not (repo / "helpers.py").exists()
+    assert git(repo, "show", ":0:helpers.py").encode() == STAGED
+    assert (repo / "mine.py").read_text() == "orig\n"
+
+
+def test_an_in_place_change_to_a_staged_file_during_checkout_preserves_both_versions(env, monkeypatch):
+    repo, p = env
+    path = repo / "staged.txt"
+
+    def work():
+        path.write_bytes(STAGED)
+        git(repo, "add", "--", path.name)
+        (repo / "mine.py").write_bytes(WORK)
+
+    run(repo, p, RID, work)
+    act = workspace._git_said
+
+    def during_checkout(*args):
+        result = act(*args)
+        if "checkout" in args:
+            old = path.stat()
+            path.write_bytes(b"x" * len(STAGED))
+            os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+        return result
+
+    monkeypatch.setattr(workspace, "_git_said", during_checkout)
+    out = workspace.undo(p, RID, apply=True)
+    assert path.read_bytes() == b"x" * len(STAGED)
+    assert git(repo, "show", f":0:{path.name}").encode() == STAGED
+    assert out["not_restored"] == [path.name] and not out["move_aside"]
+
+
+@pytest.mark.parametrize("base,added", [("d/a", "d"), ("d", "d/a")])
+def test_a_new_parent_or_child_index_entry_is_left_alone(env, monkeypatch, base, added):
+    repo, p = env
+    (repo / base).parent.mkdir(exist_ok=True)
+    commit(repo, base, "base")
+
+    def work():
+        git(repo, "rm", "-q", "--", base)
+        (repo / "mine.py").write_bytes(WORK)
+
+    run(repo, p, RID, work)
+    copy = workspace._copy_aside
+
+    def during_backup(src, target):
+        copy(src, target)
+        (repo / added).parent.mkdir(exist_ok=True)
+        _edit(repo, added, True)
+        if added == "d/a":
+            (repo / "d").rmdir()
+
+    monkeypatch.setattr(workspace, "_copy_aside", during_backup)
+    out = workspace.undo(p, RID, apply=True)
+    assert out["not_restored"] == [base]
+    assert git(repo, "show", f":0:{added}").encode() == STAGED
+    assert not (repo / "d").exists() and (repo / "mine.py").read_text() == "orig\n"
+
+
+def test_an_entry_already_unstaged_is_not_reported_as_kept(env, monkeypatch):
+    repo, p = env
+    trash = _prepare(repo, p, True)
+    save = workspace._save_index_entry
+
+    def unstage(*args):
+        ok = save(*args)
+        git(repo, "restore", "--staged", "--", NAME)
+        return ok
+
+    monkeypatch.setattr(workspace, "_save_index_entry", unstage)
+    out = workspace.undo(p, RID, apply=True)
+    assert NAME not in index(repo) and (trash / NAME).read_bytes() == STAGED
+    assert "Kept in the git index" not in out["warning"]
+    assert NAME in out["warning"]
