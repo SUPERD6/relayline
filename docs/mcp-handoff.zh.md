@@ -71,7 +71,9 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room demo -
 |---|---|
 | 脚本扮演的两端 | 发现、读写、重启、去重、错误参数及隔离。 |
 | Windows Codex CLI 0.177.3 | 隔离配置下用 app-server 发现工具、查询断点、交换合成问题和回复、重连找回。未发起模型对话。 |
+| Windows Python MCP SDK 1.30.0 | 与 Codex app-server 交换提问和回答的角色。两次试验重试后都找回原编号，各有一条未验收的回复。未发起模型对话。 |
 | Windows Claude Code 2.1.316 | 隔离配置下的本机健康检查显示 Connected。未验证工具调用。 |
+| Windows Antigravity CLI 1.6.1 | 在临时配置里列出只读服务。连接和工具调用均未验证。 |
 | 其他客户端 | 未验证。 |
 
 开发环境执行 `python -m pytest -q tests/test_mcp_handoff.py`。自动测试不会启动外部客户端。

@@ -54,14 +54,16 @@ def demo(root):
     if inbox["items"] != [sent]:
         raise RuntimeError("missing receipt after disconnect")
     key = {"ticket": ticket, "claim_id": "worker-1"}
-    claim, reply = client(base, "beta", [("claim", key), ("reply", {**key, "message": "Check B failed."})])
-    if claim["state"] != "claimed" or reply["state"] != "replied":
-        raise RuntimeError("missing claim or reply")
-    print(f"beta   -> {ticket[:8]}  claimed and replied  [recipient closed]")
+    answer = "Check B failed."
+    claim, reply = client(base, "beta", [("claim", key), ("reply", {**key, "message": answer})])
+    if (claim["state"] != "claimed" or reply["state"] != "replied" or claim["ticket"] != ticket
+            or reply["ticket"] != ticket or reply["reply"] != answer):
+        raise RuntimeError("unexpected claim or reply")
+    print(f"beta   -> {claim['ticket'][:8]}  claimed and replied  [recipient closed]")
     replay, inbox = client(base, "alpha", [ask, ("inbox", {})])
     if replay != reply or inbox["items"] != [reply] or reply["accepted"] or not reply["untrusted"]:
         raise RuntimeError("inconsistent or duplicate result")
-    print(f"alpha  <- {ticket[:8]}  {reply['reply']}  [reconnected, 1 receipt, not accepted]")
+    print(f"alpha  <- {replay['ticket'][:8]}  {replay['reply']}  [reconnected, 1 receipt, not accepted]")
 
 
 if __name__ == "__main__":

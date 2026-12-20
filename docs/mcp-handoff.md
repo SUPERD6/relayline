@@ -81,7 +81,9 @@ This is not a claim of full protocol conformance.
 |---|---|
 | Scripted peers | Discovery, read, write, re-open, duplicate suppression, invalid arguments and isolation. |
 | Codex CLI 0.177.3 on Windows | Isolated app-server with temporary settings discovered the tools, queried checkpoints, exchanged a synthetic request and reply, and reopened the ticket. No model turn. |
+| Python MCP SDK 1.30.0 on Windows | Swapped requester and responder roles with the Codex app-server. Each retry returned the same ticket with one unaccepted reply. No model turn. |
 | Claude Code 2.1.316 on Windows | Local health check reported Connected in an isolated configuration. No tool call verified. |
+| Antigravity CLI 1.6.1 on Windows | Listed the read-only server configuration in a temporary profile. Connection and tool calls unverified. |
 | Other clients | Not tested. |
 
 Run `python -m pytest -q tests/test_mcp_handoff.py` in the development environment. No external client is
