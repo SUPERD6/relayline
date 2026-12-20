@@ -1851,21 +1851,21 @@ def _later_runs(p: Paths, run_id: str, snap: dict, repo: Path, broken: dict, lef
 
 
 def _kinds(repo: Path, rels: list[str]) -> dict[str, str]:
-    """What each path is on disk now: file, dir, other (a link, ...) or gone. Below something that is not a real
-    folder (#895) a path is gone: lstat only leaves the last part unfollowed, so it would show what is behind a link,
-    and such a file would pass for one that changed since the run (left alone, so never checked for what is in the
-    way)."""
+    """Only a missing path is gone. An unreadable path needs its working file and index entry left intact.
+    Don't look below a blocked parent (#895): lstat would follow the link above the last component."""
     import stat
     kind: dict[str, str] = {}
     for rel in rels:
-        if _blocked_parents(repo, [rel]):
-            kind[rel] = "gone"
-            continue
         try:
+            if _blocked_parents(repo, [rel], strict=True):
+                kind[rel] = "blocked"
+                continue
             mode = os.lstat(_undo_path(repo / rel)).st_mode
             kind[rel] = "file" if stat.S_ISREG(mode) else "dir" if stat.S_ISDIR(mode) else "other"
-        except OSError:
+        except FileNotFoundError:
             kind[rel] = "gone"
+        except OSError:
+            kind[rel] = "unknown"
     return kind
 
 
@@ -1896,11 +1896,45 @@ def _real_folder(st: os.stat_result) -> bool:
     return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_reparse_tag", 0) & name_surrogate
 
 
+def _delete_on_close(api, handle, *, readonly: bool = False) -> bool:
+    """Mark this handle's entry for deletion. Windows refuses nonempty folders."""
+    import ctypes
+    from ctypes import wintypes as w
+
+    # FileDispositionInfoEx supports DELETE | IGNORE_READONLY_ATTRIBUTE without changing attributes.
+    # For writable files and empty folders, FileDispositionInfo also works on older systems.
+    info, value = (21, w.DWORD(0x11)) if readonly else (4, w.BOOL(True))
+    api.SetFileInformationByHandle.argtypes = (w.HANDLE, w.DWORD, w.LPVOID, w.DWORD)
+    api.SetFileInformationByHandle.restype = w.BOOL
+    return bool(api.SetFileInformationByHandle(handle, info, ctypes.byref(value), ctypes.sizeof(value)))
+
+
+def _discard_windows_copy(api, tmp: Path, created: os.stat_result) -> None:
+    """Delete only the file we created, by handle. Never chmod a name that might now refer to another file."""
+    import stat
+    from ctypes import wintypes as w
+
+    # Open the entry itself for DELETE, sharing only reads. It cannot be swapped during the identity check.
+    delete, share_read, open_existing, open_reparse_point = 0x10000, 1, 3, 0x00200000
+    handle = api.CreateFileW(str(tmp), delete, share_read, None, open_existing, open_reparse_point, None)
+    if handle == w.HANDLE(-1).value:
+        return
+    try:
+        current = os.lstat(tmp)
+        if (not current.st_ino or not os.path.samestat(created, current) or current.st_nlink != 1
+                or not stat.S_ISREG(current.st_mode) or current.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            return
+        _delete_on_close(api, handle, readonly=bool(current.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY))
+    finally:
+        api.CloseHandle(handle)
+
+
 @contextmanager
-def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup: bool = False):
+def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_leftovers: list[str] | None = None):
     """Hold the parent folders through the write and rename. An index-only copy has no source on disk."""
     import ctypes
     import secrets
+    import stat
     from ctypes import wintypes as w
 
     api = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -1914,13 +1948,14 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup: boo
     flags = 0x02000000 | 0x00200000  # BACKUP_SEMANTICS (directory) | OPEN_REPARSE_POINT (no follow)
 
     with ExitStack() as handles:
-        def hold(path: Path) -> None:
-            handle = api.CreateFileW(str(path), list_directory, share_read_write, None, open_existing, flags, None)
+        def hold(path: Path, access: int = list_directory) -> int:
+            handle = api.CreateFileW(str(path), access, share_read_write, None, open_existing, flags, None)
             if handle == w.HANDLE(-1).value:
                 raise ctypes.WinError(ctypes.get_last_error())
             handles.callback(api.CloseHandle, handle)
             if not _real_folder(os.lstat(path)):
                 raise NotADirectoryError(str(path))
+            return handle
 
         hold(_undo_path(repo))
         for leaf, create in ((src, False), (dst, True)):
@@ -1935,25 +1970,49 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup: boo
                     except FileExistsError:
                         pass
                 hold(parent)
-        if not backup:
+        if backup_leftovers is None:             # a move needs no temporary copy
             yield _undo_path(dst)
             return
 
         # A fresh folder gives copy2 a free name even for a symlink. A sibling named <file>.ccx-tmp
-        # may itself be a recovery copy. Release the scratch folder before removing it, its parents after.
-        scratch = _undo_path(dst.with_name(".ccx-" + secrets.token_hex(12)))
+        # may itself be a recovery copy. Never remove a folder by name after releasing its handle.
+        folder = dst.with_name(".ccx-" + secrets.token_hex(12))
+        scratch = _undo_path(folder)
         scratch.mkdir()
 
+        try:
+            scratch_handle = hold(scratch, list_directory | 0x10000)  # DELETE on this new folder only
+        except OSError:
+            backup_leftovers.append(str(folder))
+            raise
+
         def remove_empty() -> None:
-            with suppress(OSError):
-                scratch.rmdir()
+            if not _delete_on_close(api, scratch_handle):
+                backup_leftovers.append(str(folder))
 
         handles.callback(remove_empty)
-        hold(scratch)
         tmp = _undo_path(scratch / "copy")
         if os.path.lexists(tmp):
             raise FileExistsError(str(tmp))
-        yield tmp
+        # copy2 creates a link itself. For ordinary data, reserve the name exclusively and pin that file
+        # through the write. Release it for rename, which never replaces a Windows destination.
+        link = src is not None and stat.S_ISLNK(os.lstat(_undo_path(src)).st_mode)
+        target = _undo_path(dst)
+        created = None
+        try:
+            with (nullcontext() if link else tmp.open("xb")) as owned:
+                if owned is not None:
+                    created = os.fstat(owned.fileno())
+                yield tmp
+            os.rename(tmp, target)
+        except OSError:
+            if created is not None:
+                with suppress(OSError):           # remove_empty reports any remaining scratch folder
+                    _discard_windows_copy(api, tmp, created)
+            raise
+        # Windows can report success for two names of the same old backup. Verify before allowing checkout.
+        if created is not None and (not created.st_ino or not os.path.samestat(created, os.lstat(target))):
+            raise OSError("could not verify the published backup")
 
 
 def _move_new_windows(repo: Path, src: Path, dst: Path) -> None:
@@ -1962,7 +2021,7 @@ def _move_new_windows(repo: Path, src: Path, dst: Path) -> None:
         os.rename(_undo_path(src), target)
 
 
-def _blocked_parents(repo: Path, rels: list[str]) -> list[str]:
+def _blocked_parents(repo: Path, rels: list[str], *, strict: bool = False) -> list[str]:
     """#895: what is in the way above these paths: folders that exist but are not real folders now (a file, a
     symlink, a Windows junction or other link-like reparse point). `git checkout` would delete such a file without a
     copy, or write through the link, outside the repository. Every level from the repository down, with lstat, so no
@@ -1974,7 +2033,9 @@ def _blocked_parents(repo: Path, rels: list[str]) -> list[str]:
             above = "/".join(parts[:i])
             try:
                 st = os.lstat(_undo_path(repo / above))
-            except OSError:
+            except OSError as exc:
+                if strict and not isinstance(exc, FileNotFoundError):
+                    raise
                 break
             if not _real_folder(st):
                 blocked.add(above)
@@ -2051,16 +2112,13 @@ def _same_files(repo: Path, restore: list[str], new_files: list[str]) -> dict[st
     return pairs
 
 
-def _copyable(repo: Path, rels: list[str]) -> tuple[list[str], list[str]]:
-    """Of the tracked paths to put back: (what is copied first: regular files and links, the link itself; what is
-    there but is neither, so it cannot be copied and is not checked out). Folders and gone paths are in neither."""
-    kind = _kinds(repo, rels)
-    copy = [r for r in rels if kind[r] == "file" or (kind[r] == "other" and os.path.islink(_undo_path(repo / r)))]
-    return copy, [r for r in rels if kind[r] == "other" and r not in copy]
+def _copyable(repo: Path, rels: list[str], kind: dict[str, str]) -> list[str]:
+    """Only regular files and links (the link itself) can be copied before checkout."""
+    return [r for r in rels if kind[r] == "file" or (kind[r] == "other" and os.path.islink(_undo_path(repo / r)))]
 
 
 def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str],
-               new_files: list[str], off_index: set[str] = frozenset()) -> tuple[list, list, str, list]:
+               new_files: list[str], kind: dict[str, str], off_index: set[str]) -> tuple[list, list, str, list]:
     """#833: what appeared or changed since the run ended: (tracked files, new files, what could be told: "all",
     "new" files only, or "", and which of those tracked files the run itself had changed: that change stays too).
     undo leaves these as they are, in a shared folder they may be another session's. A tracked file counts when it
@@ -2069,7 +2127,6 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
     index, so it lists them as deleted whatever is on disk; their content is compared with the end tree's (#898)."""
     if ends is None:
         return [], [], "", []
-    kind = _kinds(repo, restore)
     dirs = [r for r in restore if kind[r] == "dir"]
     ended = {_unquote(n) for e in ends for n in e["untracked"]}
     new = [n for n in new_files if n not in ended and not _inside(n, dirs)]
@@ -2091,13 +2148,12 @@ def _undo_late(repo: Path, base: str, ends: list[dict] | None, restore: list[str
 
 
 def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[str], new_files: list[str],
-                  piece: str | None, also: tuple = ()) -> dict:
+                  piece: str | None, kind: dict[str, str], also: tuple = ()) -> dict:
     """#833: what the preview can say about the files undo does touch. `unnamed`: not among the files the agent said
     it changed (only a hint: the agent may under-report). What another session wrote *during* the run looks like the
     run's own work and cannot be told apart, which is why every tracked file put back is copied first (`copyable`).
     `deleted`: tracked files gone now, which undo just restores. `dirs`: tracked paths that are folders now (#870):
     --apply refuses."""
-    kind = _kinds(repo, restore)
     dirs = [r for r in restore if kind[r] == "dir"]
     unnamed: list[str] = []
     if piece is None and not snap.get("chain_from"):
@@ -2123,7 +2179,7 @@ def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[s
                     names.append(x)
             declared = {_norm(x) for x in names}
             unnamed = [n for n in [*restore, *new_files] if not _inside(n, dirs) and not _under(_norm(n), declared)]
-    return {"unnamed": unnamed, "dirs": dirs, "copyable": _copyable(repo, restore)[0],
+    return {"unnamed": unnamed, "dirs": dirs, "copyable": _copyable(repo, restore, kind),
             "deleted": [r for r in restore if kind[r] == "gone"]}
 
 
@@ -2150,7 +2206,7 @@ def _late_staged_gone(p: Paths, runs: list[str], ends: list[dict] | None, gone: 
     return [x for x in gone if x not in held]
 
 
-def _save_index_entry(repo: Path, rel: str, dst: Path) -> bool:
+def _save_index_entry(repo: Path, rel: str, target: AbstractContextManager[Path]) -> bool:
     """Save the only copy of a staged file gone from disk. False for a gitlink, OSError on failure."""
     rc, row = _git_z(repo, "ls-files", "-s", "--", f":(literal){rel}")
     if rc == 0 and row and row[0].startswith("160000 "):
@@ -2159,7 +2215,7 @@ def _save_index_entry(repo: Path, rel: str, dst: Path) -> bool:
                        stdin=subprocess.DEVNULL, env=real_objects())
     if r.returncode != 0:
         raise OSError(f"git cannot read the index entry of {rel}")
-    with _backup_path(repo, dst) as tmp:
+    with target as tmp:
         if tmp.write_bytes(r.stdout) != len(r.stdout):
             raise OSError("incomplete index backup")
     return True
@@ -2222,24 +2278,21 @@ def _free_root(trash: Path, rels: list[str]) -> Path:
 
 
 @contextmanager
-def _backup_path(repo: Path, dst: Path, src: Path | None = None):
+def _backup_path(repo: Path, dst: Path, src: Path | None = None, *, leftovers: list[str]):
     """Publish only a complete copy. On Windows, hold both directory chains until the no-replace rename."""
     if os.name == "nt":
-        target = _windows_undo_target(repo, src, dst, backup=True)
-    else:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        target = nullcontext(dst.with_name(dst.name + ".ccx-tmp"))
-    with target as tmp:
-        try:
+        with _windows_undo_target(repo, src, dst, backup_leftovers=leftovers) as tmp:
             yield tmp
-            if os.name == "nt":
-                os.rename(tmp, _undo_path(dst))
-            else:
-                os.replace(tmp, dst)
-        except OSError:
-            with suppress(OSError):
-                tmp.unlink()
-            raise
+        return
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + ".ccx-tmp")
+    try:
+        yield tmp
+        os.replace(tmp, dst)
+    except OSError:
+        with suppress(OSError):
+            tmp.unlink()
+        raise
 
 
 def _copy_aside(src: Path, target: AbstractContextManager[Path]) -> None:
@@ -2402,13 +2455,15 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     # #896: likewise a path the run added to the index that is the same file as a tracked one to put back (`git mv
     # a.txt A.txt` where case does not count): the tracked name is out of the index, but the file is on disk
     staged_pairs = _same_files(repo, [x for x in restore if x not in added], [x for x in restore if x in added])
+    # One inspection for the whole plan. A transient read failure must not turn into a deletion or an unstage.
+    kind = _kinds(repo, restore)
     late_tracked, late_new, told, carried = [], [], "", []
     if not git_failed:
-        late_tracked, late_new, told, carried = _undo_late(repo, base, ends, restore, new_files,
+        late_tracked, late_new, told, carried = _undo_late(repo, base, ends, restore, new_files, kind,
                                                            {*pairs.values(), *staged_pairs.values()})
         # #1210: an entry staged and deleted after the run ended is no different from a file that appeared after it
         late_new = sorted({*late_new, *_late_staged_gone(
-            p, ended_by, ends, [x for x in restore if x in added and not os.path.lexists(_undo_path(repo / x))], repo)})
+            p, ended_by, ends, [x for x in restore if x in added and kind[x] == "gone"], repo)})
     # late on either side: the whole file is left, under its tracked name (and a staged other name: its index entry)
     held = {r for n, r in pairs.items() if r in late_tracked or n in late_new}
     held |= {r for n, r in staged_pairs.items() if r in late_tracked or n in late_tracked}
@@ -2439,16 +2494,16 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     # check out. Each is taken out of the index; then a file from before the run (untracked then) stays as it is, a
     # second spelling of a tracked file put back is that file (#880's rule), and any other is the run's new file and
     # is moved aside with the others
+    unknown = [x for x in restore if kind[x] == "unknown"]
     unstage = [x for x in restore if x in added]
     restore = [x for x in restore if x not in added]
     staged_pairs = {n: r for n, r in staged_pairs.items() if n in unstage and r in restore}
     pairs.update(staged_pairs)
     # #1210: and one the run also deleted from the disk: no file to move, only the index entry goes
-    gone = [x for x in unstage if x not in staged_pairs and not os.path.lexists(_undo_path(repo / x))]
-    kept_as_is = _maybe_there_before(repo, [x for x in unstage if x not in staged_pairs and x not in gone],
-                                     before_untracked, at_start)
-    new_files = sorted({*new_files, *(x for x in unstage if x not in staged_pairs and x not in kept_as_is
-                                      and x not in gone)})
+    gone = [x for x in unstage if x not in staged_pairs and kind[x] == "gone"]
+    present = [x for x in unstage if x not in staged_pairs and x not in gone and x not in unknown]
+    kept_as_is = _maybe_there_before(repo, present, before_untracked, at_start)
+    new_files = sorted({*new_files, *(x for x in present if x not in kept_as_is)})
     aliases = {n: r for n, r in pairs.items() if n != r}
     back = sorted(set(pairs.values()) & set(restore))          # out of the index now: the checkout re-adds them
     # what --apply still takes although nobody can say it is the run's own
@@ -2490,7 +2545,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         if wrong:
             out["wrong_scope"] = (out.get("wrong_scope") or f"only {run_id} is recorded as wrong") + (
                 "; the runs undone with it are recorded as undone, not as wrong")
-    foreign = (_undo_foreign(p, run_id, snap, repo, restore, new_files, piece, tuple(sorted(joined)))
+    foreign = (_undo_foreign(p, run_id, snap, repo, restore, new_files, piece, kind, tuple(sorted(joined)))
                if not git_failed else None)
     blocked = _blocked_parents(repo, restore)
     aside = _aside_blocked(repo, new_files, blocked)              # #900: moving them goes through their folders too
@@ -2508,10 +2563,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if back:
         out["warning"] += (". --apply's checkout also puts back into the git index what was removed from it (the file "
                            f"is still on disk): {_names(back)}")
-    if unstage:                                   # #896: what --apply does with each of them
-        moved_new = [x for x in unstage if x in new_files]
+    if planned := [x for x in unstage if x not in unknown]:
+        moved_new = [x for x in planned if x in new_files]
         said = [f"in the git index now but not before the run, so there is nothing to put back: --apply takes them "
-                f"out of the index: {_names(unstage)}"]
+                f"out of the index: {_names(planned)}"]
         if moved_new:
             said.append(f"new from the run, also moved aside with the other new files: {_names(moved_new)}")
         if gone:                                  # #1210
@@ -2532,7 +2587,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                            f"{_names(ignored_then)}. The run changed a .gitignore, so they look new now; they were "
                            "probably there before the run, and undo cannot tell them from the run's own files (delete "
                            "or move them yourself if they are)")
-    odd = _copyable(repo, restore)[1]
+    if unknown:
+        out["warning"] += (". --apply cannot inspect these paths and leaves the working files and git index entries "
+                           f"as they are: {_names(unknown)}")
+    odd = [r for r in restore if kind[r] == "other" and foreign and r not in foreign["copyable"]]
     if odd:
         out["warning"] += (". There is something at these tracked paths that is neither a file nor a link, so it cannot "
                            f"be copied first and --apply does not put back: {_names(odd)}")
@@ -2602,8 +2660,14 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         return out
     if apply:
         backed_up: list[str] = []
-        copyable, odd = _copyable(repo, restore)
-        not_restored: list[str] = list(odd)
+        leftovers: list[str] = []
+        # Recheck at backup time. Only confirmed deletions can go to checkout without a copy.
+        candidates = [r for r in restore if kind[r] != "unknown"]
+        current = _kinds(repo, [*candidates, *gone])
+        copyable = _copyable(repo, candidates, current)
+        can_copy = set(copyable)
+        not_restored = list(unknown)
+        not_restored.extend(r for r in candidates if r not in can_copy and current[r] != "gone")
         # #833: a tracked file put back loses what is in it now, and nothing tells which of that is the run's own
         # work (another session may have written there during the run): every such file is copied first, next to
         # the files moved aside. A file whose copy fails is not put back.
@@ -2611,16 +2675,21 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         for rel in copyable:
             try:
                 src = repo / rel
-                _copy_aside(src, _backup_path(repo, trash / rel, src))
+                _copy_aside(src, _backup_path(repo, trash / rel, src, leftovers=leftovers))
                 backed_up.append(rel)
             except OSError:
                 not_restored.append(rel)
         for rel in gone:                         # #1210: the index holds the only copy: keep it before the entry goes
+            if current[rel] != "gone":
+                not_restored.append(rel)
+                continue
             try:
-                if _save_index_entry(repo, rel, trash / rel):
+                if _save_index_entry(repo, rel, _backup_path(repo, trash / rel, leftovers=leftovers)):
                     backed_up.append(rel)
             except OSError:
                 not_restored.append(rel)
+        if leftovers:
+            out["warning"] += f". Could not remove temporary backup folders: {_names(leftovers)}"
         # #895: the copies can take seconds: look again right before the checkout. All of `restore`, not only what
         # was copied: a blocker that made a copy fail refuses the whole apply too. #900: the new files as well.
         # Only copies exist so far. #902: and the folder the files are moved into
