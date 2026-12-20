@@ -64,6 +64,8 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
     from .usage import _ts, walk
     root = (home or codex_home()) / "sessions"
     spent, total = None, None
+    start = _checked_total(before)
+    timed = False
     for f in walk(root, f"rollout-*{sid}.jsonl") if sid else []:
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -77,24 +79,37 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
                     continue
                 if not isinstance(e, dict):
                     continue
-                pl = e.get("payload") or {}
+                pl = e.get("payload")
+                if not isinstance(pl, dict):
+                    continue
+                stamp = e.get("timestamp")
+                t = _ts(stamp) if isinstance(stamp, str) else None
                 if e.get("type") == "token_usage_record":
-                    t = _ts(e.get("timestamp"))
                     u = pl.get("usage") or {}
                     if t is not None and t >= since and u:
                         spent = spent or {"input": 0, "cached": 0, "output": 0}
                         spent["input"] += int(u.get("input_tokens", 0) or 0)
                         spent["cached"] += int(u.get("cached_input_tokens", 0) or 0)
                         spent["output"] += int(u.get("output_tokens", 0) or 0)
-                elif pl.get("type") == "token_count":
-                    tot = (pl.get("info") or {}).get("total_token_usage")
+                elif pl.get("type") == "token_count" and isinstance(pl.get("info"), dict):
+                    tot = pl["info"].get("total_token_usage")
                     if isinstance(tot, dict):
                         # Request records can include unfinished work. Only a session reading can advance
                         # the baseline. A stale tail must not erase an earlier, confirmed increase.
                         counts = {"input": tot.get("input_tokens"), "cached": tot.get("cached_input_tokens", 0),
                                   "output": tot.get("output_tokens", 0)}
-                        total = _checked_total(counts, total or before) or total
-    return spent, total
+                        # Session files can be read out of time order. A pre-launch reading is
+                        # evidence about the start, never a charge for this attempt.
+                        if t is not None and t < since:
+                            start = _checked_total(counts, start) or start
+                        elif current := _checked_total(counts, total or start):
+                            total, timed = current, t is not None
+    total = _checked_total(total, start)
+    # Older CLI versions have only cumulative counts. With no launch reading, only a dated
+    # observation in a new session can stand on its own. A damaged start does not mean zero.
+    if spent is None and total and total != start and (start or (before is None and (timed or not since))):
+        spent = {k: v - (start or {}).get(k, 0) for k, v in total.items()}
+    return spent, total or start
 
 
 def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
@@ -135,17 +150,13 @@ def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: fl
         u, lines = _claude_partial(sid, cwd, since, home)
         return (u if any(u.values()) else {}), None, lines
     if cli == "codex" and sid:
-        from .agents.codex import _checked_total, _codex_growth
+        from .agents.codex import _checked_total
         start = _checked_total(before)
-        spent, reading = _codex_attempt(sid, since, before=start)
+        spent, reading = _codex_attempt(sid, since, before=before)
         total = _checked_total(reading, start)
         if spent:
             return usage_dict(fresh=max(0, spent["input"] - spent["cached"]), cached=spent["cached"],
                               out=spent["output"]), total or start, []
-        # A damaged starting reading is not a new session. Keep a valid end for later resumes,
-        # but never charge this attempt for the entire session.
-        if total and total != start and (before is None or start is not None):
-            return _codex_growth(total, start or {}), total, []
         return {}, total or start, []
     return {}, None, []
 
