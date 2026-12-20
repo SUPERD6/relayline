@@ -3,6 +3,8 @@ import json
 import os
 import time
 from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -56,9 +58,36 @@ def test_claude_live_scope_and_saved_rows_keep_only_usable_windows(monkeypatch):
     assert [r["window"] for r in quota.claude_readings(p)] == ["seven_day"]
 
 
+def test_backfill_writes_only_logs_with_in_range_seconds(monkeypatch):
+    p = paths()
+    event = {"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {
+        "five_hour": {"utilization": 0.25},
+        "seven_day": {"utilization": 0.99, "resetsAt": NOW * 1000}}}}
+    times = {}
+    for i, ts in enumerate([-1, 0, 9_999_999_999.5, 10_000_000_000, NOW * 1000]):
+        log = p.runs / f"run{i}" / "events.1.log"
+        log.parent.mkdir(parents=True)
+        log.write_text(json.dumps(event), encoding="utf-8")
+        times[log] = ts
+
+    # Filesystems differ in which modification times they can store.
+    stat = Path.stat
+
+    def log_stat(path, *args, **kwargs):
+        if path in times:
+            return SimpleNamespace(st_mtime=times[path])
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", log_stat)
+    assert quota.backfill(p) == 2
+    saved = (p.state / "quota.jsonl").read_text(encoding="utf-8").splitlines()
+    rows = [json.loads(line) for line in saved]
+    assert [(r["ts"], r["window"]) for r in rows] == [(0, "five_hour"), (9_999_999_999.5, "five_hour")]
+
+
 def test_pace_preserves_real_seconds_and_skips_impossible_times():
     good = {"window": "primary", "ts": NOW - 60.5, "used": 0.4, "resets_at": 4_102_444_800}
-    rows = [good, dict(good, ts=NOW, resets_at=-1), dict(good, ts=NOW * 1000, used=0.99)]
+    rows = [good, dict(good, ts=NOW, used=0.85, resets_at=-1), dict(good, ts=NOW * 1000, used=0.99)]
     assert quota.pace(rows, now=NOW)["primary"]["used"] == 0.4
 
 
