@@ -2583,16 +2583,27 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                                    f"{_names(todo)}{copies}: " + (msg or f"exit {rc}, git said nothing"))
         moved: list[str] = []
         not_moved: list[str] = []
+        recovery = trash.relative_to(repo).as_posix()
         for rel in new_files:
             src = repo / rel
             dst = _undo_path(trash / rel)
+            # Checkout and index updates can take time. Check both sides again for each move.
+            # A trailing slash marks an untracked directory. Its leaf may itself be the link being moved.
+            name = rel.rstrip("/")
+            parents = [name, f"{recovery}/{name}"]
+            if check_recovery and _blocked_parents(repo, parents):
+                not_moved.append(rel)
+                continue
             if os.path.lexists(dst):         # #880: a last guard: never over a copy made above or an earlier move
                 not_moved.append(rel)
                 continue
-            dst.parent.mkdir(parents=True, exist_ok=True)
             try:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if check_recovery and _blocked_parents(repo, parents):
+                    not_moved.append(rel)
+                    continue
                 os.rename(src, dst)          # on Windows, refuse a collision even after the last check
-            except FileExistsError:
+            except (FileExistsError, NotADirectoryError):
                 not_moved.append(rel)
                 continue
             moved.append(rel)
@@ -2600,8 +2611,8 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         if not_moved:
             out.update(move_aside=moved, not_moved=not_moved)
             out["warning"] = (out.get("warning", "") + ". " if out.get("warning") else "") + (
-                f"NOT moved aside, because something is already where it would go under {trash} (nothing there is "
-                f"overwritten): {_names(not_moved)}")
+                f"NOT moved aside, because a parent path changed or the destination under {trash} is occupied "
+                f"(nothing there is overwritten): {_names(not_moved)}")
             put = [x for x in not_moved if x in backed_up]         # in both lists: checked out above, only not moved
             if put:
                 out["warning"] += (f". Of these, put back all the same: {_names(put)} (what is there now is from before "
