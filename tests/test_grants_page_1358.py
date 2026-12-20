@@ -47,6 +47,8 @@ class Check:
 def page(server, tmp_path, monkeypatch):
     root = tmp_path / "project"
     root.mkdir()
+    # Seed existing runs as already seen before the live watcher can announce them.
+    server.run_seen["one"] = "finished"
     put_run(server.p.hub, "one", root)
     config.set_setting(server.p, "ui.agent_friendly", "on")
     for name in ("codex", "claude", "gemini"):
@@ -383,6 +385,7 @@ def test_chat_copy_uses_checked_options_and_the_selected_project(page, send, ava
     check.available = available
     other = root.parent / "other project"
     other.mkdir()
+    srv.run_seen["two"] = "finished"
     put_run(srv.p.hub, "two", other)
 
     def copied(text):
@@ -408,6 +411,7 @@ def test_chat_copy_uses_checked_options_and_the_selected_project(page, send, ava
         assert copied("ccx say hello").to == "all"
         execute.assert_not_called()
     assert not srv.chats and not rows(srv) and not check.calls
+    srv.observe_runs()  # include the same lifecycle scan a slower request can encounter
     assert not ui.board.entries(root) and not ui.board.entries(other)
 
 
