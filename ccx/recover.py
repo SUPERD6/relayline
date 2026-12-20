@@ -151,6 +151,19 @@ def partial_usage(cli: str, sid: str | None, stdout: str = "", cwd: Path | None 
     return _partial(cli, sid, stdout, cwd, since, before, home)[:2]
 
 
+def _recorded_name(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _for_ledger(rec: dict) -> dict:
+    """ledger.record_quota falls back to the requested agent. Use an unknown quota bucket for a recovered
+    attempt with no agent, including on a later sweep. Keep the actual agent null in run.json."""
+    atts = ledger.attempts_of(rec)
+    if atts and atts[-1].get("recovered") and atts[-1].get("agent") is None:
+        return {**rec, "attempts": [*atts[:-1], {**atts[-1], "agent": "unknown"}]}
+    return rec
+
+
 def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
                attempt_kind: str | None = None, *, claim_guard=None) -> dict | None:
     """Close a run whose own ccx process is gone: the attempt it was in the middle of becomes one attempt with the
@@ -182,12 +195,21 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     # began, items that are not objects included: compared with the list's own length (another shape: 0)
     atts = ledger.attempts_of(rec)
     raw = rec.get("attempts")
-    if cur and (len(raw) if isinstance(raw, list) else 0) <= int(cur.get("n", 0)):
-        cli, sid = cur.get("cli") or cur.get("agent"), rec.get("session_id")
-        cwd = Path(rec["cwd"]) if rec.get("cwd") else None
-        since = float(cur.get("t0") or 0)         # time.time() when delegate started this attempt (wall clock)
-        before = cur.get("before") or _codex_seen({**rec, "attempts": atts}).get(sid)
-        u, total, lines = _partial(cli, sid, "", cwd, since, before)
+    if isinstance(cur, dict) and cur and (len(raw) if isinstance(raw, list) else 0) <= int(cur.get("n", 0)):
+        # #1482: a provider can use another agent's CLI, and the run's target or last agent may have changed.
+        # Keep the vendor separately. Explicit nulls below also clear stale executor fields on the run.
+        agent, model = _recorded_name(cur.get("agent")), _recorded_name(cur.get("model"))
+        vendor = _recorded_name(cur.get("vendor"))
+        cli = _recorded_name(cur.get("cli")) or agent
+        sid = _recorded_name(rec.get("session_id"))
+        since = cur.get("t0")
+        if not ledger._is_finite_num(since) or since <= 0:
+            since = None
+        u, total, lines = {}, None, []
+        if cli and sid and since is not None:  # a zero start would count the whole resumed session
+            cwd = Path(rec["cwd"]) if rec.get("cwd") else None
+            before = cur.get("before") or _codex_seen({**rec, "attempts": atts}).get(sid)
+            u, total, lines = _partial(cli, sid, "", cwd, since, before)
         req_usages = None
         if cli == "claude" and u:
             try:           # a request over the model's long-prompt threshold is priced higher (#759, #794)
@@ -195,13 +217,14 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
                 req_usages = reqstats.claude_request_usages(lines)
             except Exception:  # noqa: BLE001 — only refines the estimate; without it the flat price stays
                 req_usages = None
-        ae = learn.price_usd(p, cur["agent"], cur["model"], u, ts=cur.get("t0"), requests=req_usages) if u else None
+        ae = learn.price_usd(p, agent, model, u, ts=since, requests=req_usages) if u and agent and model else None
         if not isinstance(rec.get("attempts"), list):
             rec["attempts"] = []        # #1140: a value of another shape (no attempt in it) gives way to this attempt
         rec["attempts"].append({
-            "agent": cur["agent"], "tier": cur.get("tier"), "rung": cur.get("rung"), "model": cur.get("model"),
-            "effort": cur.get("effort"), "ok": False, "kind": attempt_kind or kind,
-            "seconds": round(max(0.0, time.time() - float(cur.get("t0") or time.time())), 1), "usage": u,
+            "agent": agent, "tier": cur.get("tier"), "rung": cur.get("rung"), "model": model,
+            **({"vendor": vendor} if vendor else {}),
+            "effort": _recorded_name(cur.get("effort")), "ok": False, "kind": attempt_kind or kind,
+            "seconds": round(max(0.0, time.time() - since), 1) if since is not None else 0.0, "usage": u,
             "cost_usd": None, "ae_usd": round(ae, 6) if ae is not None else None, "error": why,
             "auth_problem": False, "retry_after": None, "session_id": sid, "recovered": True,
             **{k: cur[k] for k in ("credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note") if k in cur},
@@ -210,11 +233,13 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     rec.update({key: last[key] for key in ("agent", "model", "effort") if key in last})
     rec.update(state=state, kind=kind, ok=False, error=why)
     ledger.write_record(run_dir, rec)
+    row_source = _for_ledger(rec)
     if taken_over or (run_dir / "final.lock.1").exists():
-        ledger.append_once(p, rec)     # a holder taken for gone that was not must not make it two rows (nor one whose
-        #                                final.lock was deleted by hand while its takeovers stayed)
+        # A holder taken for gone must not make it two rows (nor one whose final.lock was deleted by hand
+        # while its takeovers stayed).
+        ledger.append_once(p, row_source)
     else:
-        ledger.append(p, rec)
+        ledger.append(p, row_source)
     return rec
 
 
@@ -473,7 +498,7 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
             if rec.get("state") != "running":
                 # #1132: closed, but its closer died before the ledger row: write that row, once
                 if not ledger_busy and _row_owed(d, now):
-                    wrote = _guarded(ledger.append_once, p, rec)
+                    wrote = _guarded(ledger.append_once, p, _for_ledger(rec))
                     ledger_busy = wrote is None        # waited for it once: the other owed rows wait for the next sweep
                     if wrote:
                         out.append(d.name)
