@@ -360,20 +360,30 @@ def test_recovery_distinguishes_an_unknown_duration_from_a_measured_zero(tmp_pat
     assert row.get("seconds_unknown", 0) == int(start != 1_750_000_000)
 
 
-@pytest.mark.parametrize("problem,stored", [
-    ("no_duration", True), ("no_duration", False), ("no_agent", True), ("no_agent", False),
-    ("invalid_total", True),
-])
-def test_repair_can_read_a_session_total_without_rewriting_the_middle_run(tmp_path, problem, stored):
+def _session_records(tmp_path, groups):
     import json
 
     p = Paths(tmp_path)
     p.state.mkdir(parents=True, exist_ok=True)
     rows = []
-    for n in (1, 2, 3):
+    for n, attempts in enumerate(groups, 1):
         rid = f"r{n}"
         folder = p.runs / rid
         folder.mkdir(parents=True)
+        ledger.write_record(folder, dict(run_id=rid, ts=n, to="codex", attempts=attempts))
+        count = attempts[0]["usage"]["input_tokens"]
+        rows.append(json.dumps({"run_id": rid, "to": "codex", "usage": {"input": count}}))
+    p.ledger.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="")
+    return p, rows
+
+
+@pytest.mark.parametrize("problem,stored", [
+    ("no_duration", True), ("no_duration", False), ("no_agent", True), ("no_agent", False),
+    ("invalid_total", True),
+])
+def test_repair_can_read_a_session_total_without_rewriting_the_middle_run(tmp_path, problem, stored):
+    groups = []
+    for n in (1, 2, 3):
         attempt = dict(agent="codex", session_id="s", model="example", seconds=1, usage={"input_tokens": 10 * n})
         if n == 1 or (n == 2 and stored):
             attempt["codex_total"] = {"input": n * 10, "cached": 0, "output": 0}
@@ -386,9 +396,8 @@ def test_repair_can_read_a_session_total_without_rewriting_the_middle_run(tmp_pa
                 attempts.append({"seconds": 1, "ae_usd": 0.05})
             else:
                 attempt["codex_total"]["input"] = "bad"
-        ledger.write_record(folder, dict(run_id=rid, ts=n, to="codex", attempts=attempts))
-        rows.append(json.dumps({"run_id": rid, "to": "codex", "usage": {"input": n * 10}}))
-    p.ledger.write_text("\n".join(rows) + "\n", encoding="utf-8", newline="")
+        groups.append(attempts)
+    p, rows = _session_records(tmp_path, groups)
     middle = p.runs / "r2" / "run.json"
     original = middle.read_bytes()
     assert ledger.repair(p)["runs_fixed"] == 1
@@ -398,4 +407,29 @@ def test_repair_can_read_a_session_total_without_rewriting_the_middle_run(tmp_pa
     last, = ledger.load_run(p, "r3")["attempts"]
     assert last["usage"]["input_tokens"] == (20 if problem == "invalid_total" else 10)
     assert last["codex_total"]["input"] == 30
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+
+
+@pytest.mark.parametrize("agent", [None, "provider", "codex"])
+@pytest.mark.parametrize("total", [20, None, -1, "bad"])
+def test_recovered_usage_is_never_a_session_total_but_a_recorded_baseline_is(tmp_path, agent, total):
+    from ccx.agents.codex import _codex_seen
+
+    # A recovered attempt reports its own usage, never a cumulative turn. The reader can also
+    # have found a separate token_count for the same session, with or without an agent name.
+    first = dict(agent="codex", seconds=1, usage={"input_tokens": 10}, session_id="s",
+                 codex_total={"input": 10, "cached": 0, "output": 0})
+    middle = dict(recovered=True, agent=agent, seconds=1, session_id="s", ae_usd=None,
+                  usage={"input_tokens": 4})
+    if total is not None:
+        middle["codex_total"] = {"input": total, "cached": 0, "output": 0}
+    last = dict(agent="codex", seconds=1, usage={"input_tokens": 30}, session_id="s")
+    p, rows = _session_records(tmp_path, ([first], [middle], [last]))
+    saved = (p.runs / "r2" / "run.json").read_bytes()
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    assert (p.runs / "r2" / "run.json").read_bytes() == saved
+    assert p.ledger.read_text(encoding="utf-8").splitlines()[1] == rows[1]
+    expected = 20 if total == 20 else 10
+    assert ledger.load_run(p, "r3")["attempts"][0]["usage"]["input_tokens"] == 30 - expected
+    assert _codex_seen({"attempts": [first, middle]}) == {"s": {"input": expected, "cached": 0, "output": 0}}
     assert ledger.repair(p, apply=True)["runs_fixed"] == 0
