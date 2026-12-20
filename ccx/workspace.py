@@ -1633,7 +1633,9 @@ def handoff_content_matches(cwd: Path, tree: str, timeout: float, *, module: boo
         with tempfile.TemporaryDirectory(prefix="ccx-handoff-") as d:
             env["GIT_INDEX_FILE"] = str(Path(d) / "index")
             git.extend(("-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.ignoreStat=false",
-                        "-c", "submodule.recurse=false", "-c", f"core.hooksPath={d}"))
+                        # Compare Git-normalized bytes without a conversion warning on this read-only
+                        # temporary index. Keep actual conversion rules and reject other diagnostics.
+                        "-c", "core.safecrlf=false", "-c", "submodule.recurse=false", "-c", f"core.hooksPath={d}"))
             scope = () if module else _HANDOFF_SCOPE
             for args in (("read-tree", "--no-sparse-checkout", tree),
                          ("diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", *scope)):
