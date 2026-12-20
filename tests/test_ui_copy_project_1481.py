@@ -58,6 +58,49 @@ def test_only_shown_projects_and_their_own_messages(server, project, tmp_path, m
     assert request(server, route) == (200, {})
 
 
+@pytest.mark.parametrize("change", ["sender", "tail", "ambiguous"])
+def test_same_number_and_thread_do_not_prove_message_identity(server, project, change):
+    board = project / ".ccx" / "board.jsonl"
+    data = request(server, "/api/data")[1]
+    shown, = data["conversations"]
+    route = "/api/copy-project/" + shown["id"] + "/7"
+    assert request(server, route)[1]["thread"] == "db"
+    entries = [json.loads(board.read_text(encoding="utf-8"))]
+    if change == "ambiguous":
+        entries.append(dict(entries[0], text="@person New message"))
+    elif change == "sender":
+        entries[0]["from"] = "claude"
+    else:
+        entries[0]["text"] += "\nDifferent details after the same first line"
+    board.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    assert request(server, route) == (200, {})
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+def test_refreshed_board_does_not_transfer_a_reply_to_a_new_question(page, project, server, lang):
+    evaluate = page.evaluate
+    evaluate("fill('#decisions textarea', 'First draft')")
+    page.wait_for("commands().length === 1")
+    board = project / ".ccx" / "board.jsonl"
+    msg = json.loads(board.read_text(encoding="utf-8"))
+    msg["text"] += "\nAnother question after the same title"
+    board.write_text(json.dumps(msg) + "\n", encoding="utf-8")
+    # A second page refreshes the server's lookup first. The old page must still check its own message.
+    data = request(server, "/api/data")[1]
+    assert "Another question" not in json.dumps(data["conversations"])
+    evaluate("fill('#decisions textarea', 'Edited first draft')")
+    page.wait_for("document.querySelector('#decisions article div > :is(p,pre)') !== null")
+    assert evaluate("commands()") == []
+    evaluate("refresh.click()")
+    page.wait_for("!refresh.disabled && document.querySelectorAll('#decisions textarea').length === 2")
+    assert evaluate("[...document.querySelectorAll('#decisions textarea')].map(x => x.value)") == [
+        "", "Edited first draft"]
+    evaluate("fill('#decisions textarea', 'New answer')")
+    page.wait_for("commands().length === 1")
+    assert "New answer" in evaluate("commands()[0]") and "first draft" not in evaluate("commands()[0]")
+
+
 def test_scoped_task_never_falls_back_to_the_main_checkout(server, project):
     linked = linked_worktree(project, "topic")
     put_run(server.p.hub, "topic", linked)

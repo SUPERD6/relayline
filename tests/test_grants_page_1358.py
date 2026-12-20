@@ -537,6 +537,37 @@ def test_manual_chat_preserves_the_role_and_arguments_or_omits_the_copy(page, av
     assert not srv.chats and not check.calls and not ui.board.entries(root)
 
 
+@pytest.mark.parametrize("available", [True, False])
+@pytest.mark.parametrize("change", ["redirect", "new_folder"])
+def test_chat_copy_requires_the_same_directory_as_the_preview(page, available, change):
+    srv, root, check = page
+    check.available = available
+    config.set_setting(srv.p, "ui.agent_friendly", "off")
+    drafts = [post(srv, "/api/chat/prepare", {"text": text})[1] for text in
+              ("inspect alpha", "ccx discuss what next", "ccx say --to codex hello")]
+    config.set_setting(srv.p, "ui.agent_friendly", "on")
+    root.rename(root.with_name("original"))
+    if change == "redirect":
+        other = root.with_name("other")
+        other.mkdir()
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(other), str(root))
+        else:
+            root.symlink_to(other, target_is_directory=True)
+        assert root.resolve(strict=True) == other.resolve(strict=True)
+    else:
+        root.mkdir()
+    with mock.patch.object(ui, "execute_chat") as execute, mock.patch.object(ui.board, "post") as send:
+        for draft in drafts:
+            code, out = confirm(srv, draft, "chat")
+            assert code in (403, 409) and "copy" not in out
+            assert draft["nonce"] not in srv.chats
+        execute.assert_not_called()
+        send.assert_not_called()
+    assert not check.calls and not rows(srv)
+
+
 @pytest.mark.parametrize("loss", ["project", "expiry"])
 def test_manual_chat_requires_a_live_preview_and_project(page, loss):
     srv, root, check = page
