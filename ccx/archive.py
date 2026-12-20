@@ -39,6 +39,7 @@ from .sessionguard import guarded, running_sessions
 
 COMMAND_TIMEOUT_S = 30
 AUTO_TRIES = 3                # failed attempts per run before the session-start clean-up leaves it alone
+DSH_LIST = "dsh-list"         # the session's location in the archive journal
 NO_DSH_WORKSPACE = "not applicable: no desktop workspace file (the desktop app was never opened here)"
 
 
@@ -65,6 +66,8 @@ class _ArchiveState:
     def __init__(self, p: Paths):
         self.runs = {}
         self.sessions = {}
+        self.attempted = set()
+        self.legacy_failures = {}
         self.unsure = set()      # Codex sessions whose unarchive failed: it also fails when already brought back by hand
         for e in _entries(p):
             if not isinstance(e, dict) or not isinstance(e.get("run_id"), str):
@@ -96,9 +99,11 @@ class _ArchiveState:
                 for agent, sid, original in sessions:
                     self.sessions[agent, sid] = (rid, original)
                     self.unsure.discard((agent, sid))
+                recorded = {(agent, sid) for agent, sid, _ in sessions}
+                self.attempted.update(recorded)
+                self._remember_failures(e)
                 # A retry can omit previously archived sessions (even all of them in old logs).
                 # Only a restore releases them. Keep the association without clearing archive_failed.
-                recorded = {(agent, sid) for agent, sid, _ in sessions}
                 sessions = sessions + [s for s in self.active(previous) if (s[0], s[1]) not in recorded]
             self.runs[rid] = {**e, "sessions": sessions}
 
@@ -106,6 +111,52 @@ class _ArchiveState:
         """Resolve paths from the latest archive, including archives made by another run."""
         return [[agent, sid, self.sessions[agent, sid][1]] for agent, sid, _ in entry.get("sessions", [])
                 if (agent, sid) in self.sessions]
+
+    def _remember_failures(self, entry: dict) -> None:
+        failures = entry.get("archive_failed")
+        if not isinstance(failures, list):
+            return
+        agents = entry.get("failed_agents")
+        for sid in failures:
+            if not isinstance(sid, str):
+                continue
+            agent = agents.get(sid) if isinstance(agents, dict) else None
+            if isinstance(agent, str) and agent:
+                self.attempted.add((agent, sid))
+            else:
+                self.legacy_failures.setdefault(sid, set()).add(entry["run_id"])
+
+    def tried(self, p: Paths, key: tuple[str, str]) -> bool:
+        """A missing workspace is normal only before this session has used it in any run."""
+        if key in self.attempted:
+            return True
+        # Old failures record only the id. Check just the matching runs and keep
+        # the retry if the record can no longer tell us which tool failed.
+        agent, sid = key
+        for rid in self.legacy_failures.get(sid, ()):
+            try:
+                run = ledger.load_run(p, rid)
+            except (OSError, ValueError, RecursionError):
+                return True
+            owners = [a.get("agent") or run.get("to") for a in ledger.attempts_of(run)
+                      if a.get("session_id") == sid]
+            if not owners or agent in owners or not all(isinstance(owner, str) and owner for owner in owners):
+                return True
+        return False
+
+    def unlisted_dsh(self) -> set[tuple[str, str]]:
+        """Check the desktop list once per batch. Keep restore associations even when it is missing."""
+        keys = {key for key, (_, original) in self.sessions.items() if original == DSH_LIST}
+        if not keys:
+            return set()
+        f, pend = _dsh_files()
+        try:
+            _, _, ids = _dsh_workspace(f)
+            pending = _dsh_pending(pend) or {}
+        except (OSError, ValueError, RecursionError):
+            return keys
+        listed = (set(ids) | set(pending.get("add", []))) - set(pending.get("remove", []))
+        return {key for key in keys if key[1] not in listed}
 
 
 def _record(p: Paths, entry: dict) -> None:
@@ -118,7 +169,8 @@ def archived_ids(p: Paths, after_run: bool = True) -> set[str]:
     """Runs whose sessions are archived now. after_run=False leaves out those archived by `after_run` (they come
     back by themselves when continued, so they still count as continuable)."""
     state = _ArchiveState(p)
-    available = {key for key, (_, original) in state.sessions.items() if not _missing_copy(key[0], original)}
+    available = {key for key, (_, original) in state.sessions.items() if not _transcript_problem(key[0], original)}
+    available.difference_update(state.unlisted_dsh())
     return {rid for rid, e in state.runs.items()
             if not e.get("archive_failed") and (after_run or e.get("why") != "after_run")
             and all((agent, sid) in available for agent, sid, _ in e["sessions"])}
@@ -154,20 +206,29 @@ def _archive_path(original: Path) -> Path:
     return claude_home() / "ccx-archive" / original.parent.name / original.name
 
 
-def _missing_copy(agent: str, original: str | None) -> str:
-    """Check a file-backed archive before counting or sharing it. Keep its path for restore."""
+def _transcript_problem(agent: str, original: str | None) -> str:
+    """An archive can be shared only while it is readable and the live path is absent."""
     if agent == "claude":
         if not original:
             return "no recorded transcript path"
-        saved = _archive_path(Path(original))
+        live = Path(original)
+        saved = _archive_path(live)
         try:
-            if stat.S_ISREG(saved.lstat().st_mode):
-                return ""
+            if not stat.S_ISREG(saved.lstat().st_mode):
+                return f"no regular transcript at {saved}. Put the archive back and retry --apply"
+            with saved.open("rb", buffering=0) as f:
+                f.read(1)
         except FileNotFoundError:
-            pass
+            return f"no transcript at {saved}. Put the archive back and retry --apply"
         except (OSError, ValueError) as e:
             return f"cannot check {saved}: {e}"
-        return f"no regular transcript at {saved}. Put the archive back and retry --apply"
+        try:
+            live.lstat()  # even an identical file can still be in use
+        except FileNotFoundError:
+            return ""
+        except (OSError, ValueError) as e:
+            return f"cannot check {live}: {e}"
+        return f"left {live} and {saved} untouched. Check both, move the live file aside and retry --apply"
     return ""
 
 
@@ -299,18 +360,23 @@ def _apply_pending(pend: Path, q: dict) -> tuple[bool, str]:
     return ok, msg
 
 
-def _dsh_write(add: set[str], remove: set[str]) -> tuple[bool, str]:
-    from .ledger import replace
-    f, pend = _dsh_files()
-    try:
-        raw = f.read_text(encoding="utf-8")
-        data = json.loads(raw)
-    except (OSError, ValueError, RecursionError) as e:
-        return False, f"could not read {f}: {e}"
+def _dsh_workspace(f: Path) -> tuple[str, dict, list[str]]:
+    raw = f.read_text(encoding="utf-8")
+    data = json.loads(raw)
     settings = data.get("global") if isinstance(data, dict) else None
     ids = settings.get("archivedSessionIds") if isinstance(settings, dict) else None
     if not isinstance(ids, list) or not all(isinstance(sid, str) for sid in ids):
-        return False, "expected a list of session ids in global.archivedSessionIds (another dsh version?)"
+        raise ValueError("expected a list of session ids in global.archivedSessionIds (another dsh version?)")
+    return raw, data, ids
+
+
+def _dsh_write(add: set[str], remove: set[str]) -> tuple[bool, str]:
+    from .ledger import replace
+    f, _ = _dsh_files()
+    try:
+        raw, data, ids = _dsh_workspace(f)
+    except (OSError, ValueError, RecursionError) as e:
+        return False, f"could not read {f}: {e}"
     new = [x for x in ids if x not in remove] + sorted(x for x in add if x not in ids and x not in remove)
     if new == ids:
         return True, "already so"
@@ -440,8 +506,9 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
 def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *, startup: bool = False) -> dict:
     rows, failed, archived = [], [], 0
     state = _ArchiveState(p)
+    retry = state.unsure | state.unlisted_dsh()
     # Keep the original path for restore even when a retry skips a successful move.
-    handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items() if key not in state.unsure}
+    handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items() if key not in retry}
     busy = running_sessions(p)
     for run_id in dict.fromkeys(run_ids):
         try:
@@ -453,13 +520,13 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
                          "action": "session is running: left alone"} for agent, sid in sessions)
             continue
         previous = state.runs.get(run_id, {})
-        done, errors = [], []
+        done, errors = [], {}
         for agent, sid in sessions:
             ok, original = False, None
             if (agent, sid) in handled:       # auto-continued runs share a session: archive it once
                 first, ok, original = handled[(agent, sid)]
                 action = "already archived" if first == run_id else f"same session as {first}: handled there"
-                if ok and (problem := _missing_copy(agent, original)):
+                if ok and (problem := _transcript_problem(agent, original)):
                     ok = False
                     action = ("failed: " if apply else "") + problem
                 elif apply and not ok:
@@ -471,12 +538,11 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
                     action += " -> ok" if ok else f" -> failed: {msg}"
             elif agent == "dsh":
                 action = f"dsh desktop: add {sid} to archivedSessionIds"
-                original = "dsh-list"
+                original = DSH_LIST
                 if apply:
                     ok, msg = dsh_mark(sid, archived=True)
                     if msg == NO_DSH_WORKSPACE:
-                        pending = previous.get("archive_failed")
-                        if not isinstance(pending, list) or sid not in pending:
+                        if not state.tried(p, (agent, sid)):
                             rows.append({"run_id": run_id, "agent": agent, "session": sid, "action": msg})
                             continue
                         msg = "workspace.json is missing. Retry --apply when it is available"
@@ -501,16 +567,18 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
             if apply and ok:
                 done.append([agent, sid, original])
             elif apply:
-                errors.append(sid)
+                errors[sid] = agent
                 failed.append(row)
         if apply:                                # also with nothing to archive: the run is settled, not listed again
             entry = {"run_id": run_id, "sessions": done}
             if why:
                 entry["why"] = why
             if errors:
-                entry.update(archive_failed=errors, tries=previous.get("tries", 0) + int(startup))
+                # Keep the old id list for readers and record the tool for retries from other runs.
+                entry.update(archive_failed=list(errors), failed_agents=errors,
+                             tries=previous.get("tries", 0) + int(startup))
             elif (previous and not previous.get("archive_failed") and state.active(previous) == done
-                  and state.unsure.isdisjoint(sessions)  # record a fresh confirmation for all runs sharing it
+                  and retry.isdisjoint(sessions)  # record a fresh confirmation for all runs sharing it
                   and previous.get("why", "") == why):
                 continue                     # explicit retry of a run already archived the same way
             else:

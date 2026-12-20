@@ -299,16 +299,20 @@ ccx ask "question"                    # quick read-only second opinion from the 
 ccx archive                           # preview finished sub-sessions. By default they are archived once results are final.
                                       # sessions.archive = after_run | hours | off
 ccx archive --apply                   # archive them or retry failed archives
-                                      # If a Claude archive is missing, put it back at the reported path before retrying.
-                                      # If a different file is there, check both, move the conflict aside and retry --apply.
+                                      # Shared Claude archives must be readable. Put missing copies back before retrying.
+                                      # A file back at the live path blocks reuse, even if identical. Check both copies,
+                                      # move the live file aside and retry --apply to keep the existing archive.
+                                      # For a new archive, move any different file at the archive path aside first.
 ccx archive --restore <run>           # restore the run's remaining archived sessions. Resume brings back only its session.
                                       # If Claude files conflict, check both, move the live one aside and retry --restore.
                                       # If the live file already matches, ccx reports a separate .bak path in ccx-archive.
                                       # Later archives leave that backup intact. Ordinary restores leave no backup.
                                       # If rollback fails in either direction, check the reported paths, move any conflict
                                       # aside and put the .bak file back at the source path before retrying.
-                                      # If DSH's workspace.json disappears after a failure, retry --apply for archives
-                                      # or --restore <run> for restores when the file is back.
+                                      # If DSH's workspace.json disappears after an archive attempt, all runs sharing
+                                      # that session wait for the file. Retry --apply for archives or --restore <run>
+                                      # for the run whose restore failed.
+                                      # Sessions that never used the desktop still need no archive when the file is absent.
 ccx batch plan.json                   # independent tasks in parallel; parallel writers get separate worktrees
                                       # (with uncommitted changes they share the folder: commit first);
                                       # `deps` / `depends_on` are NOT read (output: deps_ignored): use `ccx q add --plan`
