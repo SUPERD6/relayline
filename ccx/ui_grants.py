@@ -45,10 +45,10 @@ class Prompts:
                 raise grants.Refused("verification_cooldown")
             try:
                 verifier = personcheck.verifier()
-            except (OSError, ImportError) as exc:
-                # Setup failed before a prompt. Keep ledger and prompt failures on their own paths.
+                name = getattr(verifier, "name", None)
+            except Exception as exc:  # Provider setup only. Prompt and ledger failures keep their own paths.
                 raise grants.Refused("person_check_unavailable") from exc
-            if verifier is None:
+            if not callable(verifier) or not isinstance(name, str) or not name:
                 raise grants.Refused("person_check_unavailable")
 
             def prompt(summary):
@@ -61,7 +61,7 @@ class Prompts:
                     if not isinstance(answer, str) or answer != grants.VERIFIED:
                         self.retry_at = time.monotonic() + 10
 
-            prompt.name = verifier.name
+            prompt.name = name
             grant_actions.guard(p).approve(gid, prompt, **checks)
         finally:
             self.lock.release()

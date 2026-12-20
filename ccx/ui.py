@@ -497,6 +497,17 @@ def _op(argv: list[str]) -> str | None:
     return RUNS.get(_button_key(argv))
 
 
+def _person_status() -> dict:
+    """A failed provider probe is not consent. Both the page and the effect points use this result."""
+    try:
+        status = personcheck.status()
+    except Exception:  # Do not expose provider diagnostics in the response.
+        return {"available": False, "why": "unavailable"}
+    if not isinstance(status, dict) or not isinstance(status.get("available"), bool):
+        return {"available": False, "why": "unavailable"}
+    return status
+
+
 def person_kind(argv: list[str]) -> str | None:
     """The verified grant kind for a button, independent of the current dashboard mode."""
     key = _button_key(argv)
@@ -3161,7 +3172,7 @@ class UI:
                     return self._deny("token")
                 try:
                     if path == "/api/person-check":
-                        status = personcheck.status()
+                        status = _person_status()
                         if status.get("available") is True:
                             status = {**status, "reply_copy_only": ui._person_gate(path, "say", probe=True) == "copy"}
                         return self._send(200, json.dumps(status).encode())
@@ -3496,10 +3507,7 @@ class UI:
             return enabled
         if probe:
             return "copy"
-        try:
-            status = personcheck.status()
-        except (OSError, ImportError):
-            status = {"available": False}
+        status = _person_status()
         if allow_grant and status.get("available") is True:
             return "verify"
         why = "copy_only" if status.get("available") is True else status.get("why") or "unavailable"

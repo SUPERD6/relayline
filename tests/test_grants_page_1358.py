@@ -863,6 +863,20 @@ def test_verifier_setup_error_keeps_copy_and_refusal(page, route, kind, step, er
     assert not check.calls and not srv.prompts.retry_at
 
 
+@pytest.mark.parametrize("step,provider", [("status", None), ("status", {"available": 1}),
+                                         ("verifier", object()), ("verifier", lambda _: grants.VERIFIED)])
+def test_incomplete_person_check_provider_keeps_the_command_manual(page, step, provider):
+    srv, _, check = page
+    r = preview(srv)
+    with mock.patch.object(personcheck, step, return_value=provider), mock.patch.object(ui, "execute") as execute:
+        code, out = confirm(srv, r)
+        assert code == 403 and out["error"] == "person_check_unavailable"
+        assert out["copy"] == "ccx verify one --ok 1"
+        execute.assert_not_called()
+    assert confirm(srv, r)[0] == 409
+    assert not check.calls and not srv.prompts.retry_at
+
+
 def test_person_check_probe_failure_shows_copy_only(page):
     srv, _, check = page
     with mock.patch.object(personcheck, "status", side_effect=ValueError("private details")):
