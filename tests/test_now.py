@@ -681,6 +681,17 @@ def test_github_uses_first_fetch_url_for_cache_and_lookup(project, github):
     assert [a[a.index("-R") + 1] for a in calls] == ["github.com/own/example"] * 2 + ["github.com/first/repo"] * 2
 
 
+@pytest.mark.parametrize("reset", [
+    'url =\nurl = https://github.com/own/new.git\n',
+    '[remote "origin"]\nURL = "" ; reset\nurl = git@github.com:own/new.git\n',
+    'url = # no replacement\n',
+])
+def test_github_skips_reset_fetch_urls(project, github, monkeypatch, reset):
+    # The first URL matches the warm cache. An empty url can clear Git's fetch list.
+    setting = '[remote "origin"]\nurl = https://github.com/other/repo.git\n' + reset
+    _check_indirect_remote(project, github, monkeypatch, project / ".git/config", setting)
+
+
 def test_github_does_not_skip_indented_non_github_fetch_url(project, github):
     _, log = github
     (project / ".git/config").write_text(
@@ -905,6 +916,26 @@ def test_github_last_snapshot_after_failure_and_corrupt_cache(project, github):
     card = now(project, "--json", "--offline")
     assert card["incomplete"] == 1 and [r["title"] for r in card["items"]] == ["Local"]
     assert len(log.read_text(encoding="utf-8").splitlines()) == 3  # initial pair, then one failed open request
+
+
+@pytest.mark.parametrize("damaged", [[], {"pulls": {}, "limited": False}, {"pulls": "", "limited": False}],
+                         ids=["array-root", "object-pulls", "string-pulls"])
+def test_github_invalid_cache_shape_still_backs_off(project, github, damaged):
+    state, log = github
+    state.write_text("[]", encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"
+    cache, = paths().state.glob("now-github-*.json")
+    cache.write_text(json.dumps(damaged), encoding="utf-8")
+    offline = now(project, "--offline", "--json")
+    assert offline["github"] == "unavailable" and offline["incomplete"] == 1
+
+    old = time.time() - 360
+    os.utime(cache, (old, old))
+    state.write_text("error", encoding="utf-8")
+    for _ in range(2):
+        card = now(project, "--json")
+        assert card["github"] == "unavailable" and card["incomplete"] == 1
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 3  # warm-up and only one failed request
 
 
 @pytest.mark.parametrize("field, value", [
