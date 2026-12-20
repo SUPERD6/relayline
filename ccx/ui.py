@@ -3583,10 +3583,7 @@ class UI:
         try:
             if job.get("role_preview"):
                 def role_current():
-                    try:
-                        return self.role_preview(job["root"], job["argv"]) == job["role_preview"]
-                    except (OSError, ValueError, LookupError):
-                        return False  # The role may have disappeared during the prompt.
+                    return self.role_preview(job["root"], job["argv"]) == job["role_preview"]
 
                 self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"], still_current=role_current)
             else:

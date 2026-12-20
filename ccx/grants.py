@@ -240,7 +240,13 @@ class Guard:
             answer = f"error:{type(exc).__name__}"
         # Re-read mutable inputs outside the ledger lock while the grant is still unusable.
         verified = isinstance(answer, str) and answer == VERIFIED
-        changed = verified and still_current is not None and still_current() is not True
+        changed = False
+        if verified and still_current is not None:
+            try:
+                changed = still_current() is not True
+            except Exception:
+                # An unreadable preview must follow the same refusal path as a changed one.
+                changed = True
         with self._locked() as rows:
             row = self._get(rows, gid)
             if row["state"] != "verifying":
