@@ -937,6 +937,28 @@ class TestArchiveFailure(ArchiveEnv):
         backup.rename(saved)
         assert archive.restore(self.p, "run")["restored"] and live.read_bytes() == b"complete"
 
+    def test_an_uncertain_backup_rename_never_discards_the_original(self):
+        live, saved = self.archived_transcript(b"before")
+        live.write_bytes(b"before")
+        replace = os.replace
+
+        def uncertain(src, dst):
+            replace(src, dst)
+            if Path(src) == saved:
+                with Path(dst).open("ab") as stream:
+                    stream.write(b"-late")
+                raise OSError(errno.EIO, "rename result unknown")
+
+        with mock.patch.object(os, "replace", uncertain):
+            result = archive.restore(self.p, "run")
+        assert result["failed"] and self.archived()[-1]["restore_failed"]
+        [backup] = saved.parent.glob("*.bak")
+        assert backup.read_bytes() == b"before-late" and live.read_bytes() == b"before"
+        assert str(backup) in result["failed"][0]["action"]
+        live.rename(live.with_suffix(".aside"))
+        backup.rename(saved)
+        assert archive.restore(self.p, "run")["restored"] and live.read_bytes() == b"before-late"
+
     def check_replacement_at_removal(self, existing):
         original, saved = self.archived_transcript(b"saved")
         replace, unlink = os.replace, os.unlink
