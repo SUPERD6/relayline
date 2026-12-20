@@ -60,6 +60,7 @@ def test_vendor_alone_is_neither_an_agent_nor_a_usage_reader(tmp_path, current):
     assert attempt["usage"] == {} and "codex_total" not in attempt
     assert attempt["ae_usd"] is attempt["cost_usd"] is None
     assert (row["attempts"], row["usage4"], row["ae_usd"], row["ae_unknown"]) == (1, {}, None, 1)
+    assert "requested" not in row["quota_by_agent"]
     read.assert_not_called()
     price.assert_not_called()
 
@@ -81,6 +82,7 @@ def test_takeover_keeps_known_usage_but_cannot_price_partial_identity(tmp_path, 
     assert attempt["ae_usd"] is attempt["cost_usd"] is None
     assert (row["attempts"], row["usage"]["input"], row["ae_by_agent"], row["ae_unknown"]) == (
         2, 18, {"previous": 0.01}, 1)
+    assert row["quota_by_agent"] == {"previous": 7, agent or "unknown": 14}
     read.assert_called_once_with("codex", "session", "", tmp_path, 100, None)
     price.assert_not_called()
 
@@ -118,7 +120,7 @@ def test_complete_attempt_uses_its_own_reader_baseline_and_price(tmp_path):
     price.assert_called_once_with(Paths(tmp_path), "provider", "new", USAGE, ts=100, requests=None)
 
 
-@pytest.mark.parametrize("current", [None, {"n": 1, "vendor": "other"}])
+@pytest.mark.parametrize("current", [None, "damaged", {"n": 1, "vendor": "other"}])
 def test_no_pending_attempt_leaves_history_and_existing_row_alone(tmp_path, current):
     # n counts every list item, even the unreadable one before the completed attempt.
     attempts = ["unreadable", PREVIOUS]
@@ -128,3 +130,21 @@ def test_no_pending_attempt_leaves_history_and_existing_row_alone(tmp_path, curr
     assert (row["attempts"], row["ae_usd"]) == (1, 0.01)
     read.assert_not_called()
     price.assert_not_called()
+
+
+def test_sweep_books_a_missing_row_without_charging_the_requested_agent(tmp_path):
+    # The closer saved the interrupted record, then died before writing its row (#1132).
+    p = Paths(tmp_path)
+    rid = ledger.new_run_id(p)
+    folder = p.runs / rid
+    attempt = dict(recovered=True, agent=None, vendor="other", seconds=1, usage=USAGE, ae_usd=None)
+    ledger.write_record(folder, dict(run_id=rid, state="interrupted", kind="interrupted",
+                                     to="requested", attempts=[attempt]))
+    lock = folder / "final.lock"
+    lock.write_text('{"by":"sweep","host":"elsewhere"}', encoding="utf-8")
+    os.utime(lock, (1, 1))
+    assert recover.sweep(p) == [rid]
+    assert recover.sweep(p) == []
+    row, = ledger.rows(p)
+    assert row["to"] == "requested" and row["quota_by_agent"] == {"unknown": 14}
+    assert ledger.load_run(p, rid)["attempts"] == [attempt]
