@@ -209,8 +209,7 @@ jobs:
     # When requested, both systems must pass before ci-ok succeeds, even if a macOS runner takes time to start.
     # The same file runs in the test jobs on Linux and Windows, and on macOS in the full matrix.
     # The -s option prints per-shell counts in the log.
-    # Only when a pull request touches ccx/readguard.py, tests/test_readguard_*.py or this file (`plan` decides), so
-    # other pull requests do not wait for a macOS runner.
+    # The plan requests this job for relevant pull requests and as a precaution when the file list is incomplete.
     needs: plan
     if: github.event_name == 'pull_request' && needs.plan.outputs.readguard == 'true'
     name: readguard-exec (${{ matrix.os }})
