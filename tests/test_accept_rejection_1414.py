@@ -270,6 +270,15 @@ class TestConcurrentDecision(RejectEnv):
         self.assertEqual(preview[i]["latest_run"], fixed)
         return i, rejected, fixed
 
+    def test_accept_dry_run_leaves_legacy_run_folders_alone(self):
+        i = self.piece("base", {"a": "a"})
+        first = self.item(i)["run"]
+        self.reject(i)
+        self.redo(first, "20990101-000000-redo")
+        before = set(self.p.runs.rglob("*"))
+        self.assertEqual([r["id"] for r in self.accept(i, "--dry-run")["plan"]], [i])
+        self.assertEqual(set(self.p.runs.rglob("*")), before)
+
     def test_done_keeps_the_no_when_an_unbooked_repair_stays_unreadable(self):
         i, rejected, fixed = self.preview_unbooked_repair()
         before, no = self.item(i), self.rec(rejected)
@@ -524,6 +533,27 @@ class TestConcurrentDecision(RejectEnv):
         self.q("done", i, "--ok", "0")
         self.assertNotIn("verdict", self.rec(first))
         self.assertIs(self.rec(redo)["verdict"]["ok"], False)
+
+    def test_fresh_attempt_does_not_inherit_the_verdict_on_a_repair(self):
+        i, _, fixed = self.preview_unbooked_repair()
+        self.reject(i, queue=True)
+        retry = self.redo(fixed, "20990101-000002-retry", resumed_from=None)
+        wq.update(self.work, i, run=retry, status="done", verdict=None, worktree=None, branch=None)
+        self.q("done", i, "--ok", "1")
+        self.assertIs(self.rec(retry)["verdict"]["ok"], True)
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], False)
+
+    def test_verifying_the_original_again_does_not_replace_an_accepted_repair(self):
+        a = self.piece("pending", {"a": "a"}, status="unverified")
+        first = self.item(a)["run"]
+        self.reject(a)
+        self.assertEqual(self.item(a)["verified_run"], first)
+        fixed = self.redo(first, "20990101-000000-fixed")
+        self.accept(a)
+        b = self.piece("dependent", {"b": "b"}, deps=[a])
+        self.reject(a, run=first)
+        self.assertIs(self.rec(fixed)["verdict"]["ok"], True)
+        self.assertEqual([r["id"] for r in self.accept(b)["accepted"]], [b])
 
     def test_dependency_must_not_switch_runs_even_if_both_had_a_yes(self):
         a = self.piece("base", {"a": "a"})
