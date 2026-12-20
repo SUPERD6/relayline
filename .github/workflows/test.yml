@@ -290,8 +290,7 @@ jobs:
 
   ci-ok:
     # the one check branch protection needs. `always()` so it reports (and fails) when a job above failed or was
-    # cancelled; a skipped required check would count as passed. `readguard-exec` only runs when a pull request touches
-    # the read guard, its tests or this file: then it must have succeeded, skipped (it did not run) does not block.
+    # cancelled. A skipped readguard-exec job is valid only when the plan explicitly said it was unnecessary.
     if: always()
     needs: [plan, test, zstd-node, ui-browser, package, walkthrough-linux, readguard-exec, rust]
     runs-on: ubuntu-latest
@@ -307,7 +306,11 @@ jobs:
           [ "${{ needs.ui-browser.result }}" = success ]
           [ "${{ needs.package.result }}" = success ]
           [ "${{ needs.walkthrough-linux.result }}" = success ]
-          [ "${{ needs.readguard-exec.result }}" = success ] || [ "${{ needs.readguard-exec.result }}" = skipped ]
+          if [ "${{ needs.readguard-exec.result }}" = skipped ]; then
+            [ "${{ needs.plan.outputs.readguard }}" = false ]
+          else
+            [ "${{ needs.readguard-exec.result }}" = success ]
+          fi
           if [ "${{ github.event_name }}" = pull_request ] && [ "${{ needs.plan.outputs.rust }}" = false ]; then
             [ "${{ needs.rust.result }}" = success ] || [ "${{ needs.rust.result }}" = skipped ]
           else
