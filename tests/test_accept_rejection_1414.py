@@ -508,7 +508,9 @@ class TestConcurrentDecision(RejectEnv):
         b = self.piece("dependent", {"b": "b"}, deps=[a])
         self.assertEqual([r["id"] for r in self.accept(b, "--dry-run")["plan"]], [b])
         self.reject(a)
-        self.assertEqual(self.accept(b, "--dry-run", code=2)["plan"], [])
+        preview = self.accept(b, "--dry-run", code=2)
+        self.assertEqual([r["id"] for r in preview["refused"]], [b])
+        self.assertIn(redo, preview["refused"][0]["why"])
         self.q("done", a, "--ok", "1")
         self.assertEqual([r["id"] for r in self.accept(b)["accepted"]], [b])
 
