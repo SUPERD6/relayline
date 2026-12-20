@@ -121,8 +121,9 @@
         if (res.status >= 500 || (!accepted && !refused)) throw Error("unknown");
       }
     } catch (_) { throw Object.assign(Error(t("af_error")), {unknown: verifiedRun}); }
-    if (res.status === 409 && typeof data.error === "string") {
-      // A conflict invalidates the displayed command regardless of the server's wording.
+    if (res.status === 409 && typeof data.error === "string" &&
+        (verifiedRun || data.error.endsWith(": preview again"))) {
+      // Any conflict invalidates a protected confirmation. Other actions keep their ordinary error handling.
       throw Object.assign(Error(reasonText(data.error)), {refusal: true});
     }
     if (res.status === 403 && ["person_check_unavailable", "off_from_terminal"].includes(data.error)) {
