@@ -612,10 +612,38 @@ def _prior_writer_rows(record: dict, names, saved):
             yield {"agent": name}
 
 
+def _contributing_attempts(source: dict, record: dict, *, legacy_mtime: bool = False) -> list[dict]:
+    """Latest first. An interrupted attempt can duplicate a saved one only if their identities agree."""
+    from .ledger import attempts_of
+    attempts = attempts_of(source)
+    raw = source.get("attempts", [])
+    if not isinstance(raw, list) or len(attempts) != len(raw):
+        record["writer_history_incomplete"] = True
+    rows = []
+    disputed = None
+    if (cur := source.get("current")) is not None:
+        cur = cur if isinstance(cur, dict) else {}
+        n = cur.get("n")
+        saved = raw[n] if isinstance(raw, list) and type(n) is int and 0 <= n < len(raw) else None
+        provider = source.get("provider")
+        if (not isinstance(saved, dict) or saved.get("agent") != cur.get("agent")
+                or ("vendor" in cur and _writer(cur, record, provider) != _writer(saved, record, provider))):
+            record["writer_history_incomplete"] = True
+            rows.append(cur)
+            disputed = saved  # conflicting identities also cast doubt on whose no-op this was
+    for a in reversed(attempts):
+        # Older handovers could clear earlier attempts on mtimes alone. Never-started attempts
+        # and a final one matched against a full tree are still known no-ops.
+        handed_on = a is not attempts[-1] or (source.get("current") and source.get("to") != a.get("agent"))
+        uncertain = legacy_mtime and "vendor" not in a and a.get("started_at") and handed_on
+        if a.get("contributed") is not False or a is disputed or uncertain:
+            rows.append(a)
+    return rows
+
+
 def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> None:
     """Collect the attempts covered by the review base, including links predating prior_writers."""
     from .autonomy import _is_run_id, _resumed
-    from .ledger import attempts_of
     from .workspace import has_content_baseline, run_snapshot
 
     if snap is not None and "chain_from" not in snap:
@@ -628,13 +656,16 @@ def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> No
     seen = set()
     history: dict[str, list[str]] = {}
     summaries = []
+    reached_base = False
 
-    def remember(row: dict, provider: str | None = None) -> None:
+    def remember(row: dict, provider: str | None = None, *, summary: bool = False) -> None:
         writer = _writer(row, record, provider)
         if not writer:
             return
         vendors = history.setdefault(writer.agent, [])
         if writer.vendor not in vendors:
+            if summary:  # A saved identity missing from the attempts is itself evidence of a gap.
+                record["writer_history_incomplete"] = True
             vendors.append(writer.vendor)
         # Keep the old name-only form for legacy chains. In mixed chains keep *all* vendors for each name.
         if "vendor" in row:
@@ -649,88 +680,80 @@ def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> No
         if root is None or (rid == root and prev.get("resumed_from")):
             inherited = run_snapshot(p, prev, depth=1)
             root = inherited.get("chain_from", rid) if isinstance(inherited, dict) else None
-        attempts = attempts_of(prev)
-        if not attempts or len(attempts) != len(prev["attempts"]) or prev.get("writer_history_incomplete"):
+        if not prev.get("attempts") or prev.get("writer_history_incomplete"):
             record["writer_history_incomplete"] = True
-        # Before vendor snapshots, a later hand-off could clear earlier attempts on mtimes alone.
-        # An attempt that never started, or a final one matched against a full tree, is still a known no-op.
-        rows = []
-        for a in reversed(attempts):
-            handed_on = a is not attempts[-1] or (prev.get("current") and prev.get("to") != a.get("agent"))
-            uncertain = legacy_mtime and "vendor" not in a and a.get("started_at") and handed_on
-            if a.get("contributed") is not False or uncertain:
-                rows.append(a)
-        if (cur := prev.get("current")) is not None:
-            cur = cur if isinstance(cur, dict) else {}
-            n = cur.get("n")
-            if type(n) is not int or not 0 <= n < len(attempts) or attempts[n].get("agent") != cur.get("agent"):
-                record["writer_history_incomplete"] = True
-                rows.insert(0, cur)     # an unrecorded attempt does not erase the ones we *do* have
-            if prev.get("to") != cur.get("agent"):  # older records wrote the next target before replacing current
-                rows.insert(0, {"agent": prev.get("to")})
-        for row in rows:
+        cur = prev.get("current")
+        if cur is not None and (not isinstance(cur, dict) or prev.get("to") != cur.get("agent")):
+            # Older records wrote the next target before replacing current.
+            remember({"agent": prev.get("to")}, prev.get("provider"))
+        for row in _contributing_attempts(prev, record, legacy_mtime=legacy_mtime):
             remember(row, prev.get("provider"))
-        record["prior_writers"] = list(history)
-        if prev.get("writer_base_reset") is True:
-            return
-        if rid == root:
-            if not record.get("writer_history_incomplete"):
-                return
-            break
+        if prev.get("writer_base_reset") is True or rid == root:
+            reached_base = True
+            break  # keep newer summaries, never the summary from before this boundary
         summaries.append((prev.get("prior_writers", []), prev.get("prior_writer_vendors", {})))
         parent = prev.get("resumed_from")
         prev, why = _resumed(p, rid, parent)
         if why or not prev or prev.get("run_id") != parent:
             break
-    # Only consult summaries on a broken or incomplete chain. They can rule out known writers,
-    # but never prove independence or revive writers after a verified return to the base.
-    record["writer_history_incomplete"] = True
+    if not reached_base:
+        record["writer_history_incomplete"] = True
+    # Reconcile only summaries collected on this side of the review base or last reset.
     for names, saved in summaries:
         for row in _prior_writer_rows(record, names, saved):
-            remember(row)
+            remember(row, summary=True)
     record["prior_writers"] = list(history)
 
 
-def implementation_writers(req: Request, record: dict, cfg: dict) -> tuple[Writer, ...]:
-    """Distinct (agent, vendor) pairs, latest first. A change of provider settings must not merge two writers."""
-    from . import agents
-    from .ledger import attempts_of
-    attempts = attempts_of(record)
-    raw = record.get("attempts", [])
-    if not isinstance(raw, list) or len(attempts) != len(raw):
-        record["writer_history_incomplete"] = True
+def _recorded_writers(record: dict, rows: list[dict]) -> tuple[Writer, ...]:
+    """Distinct contributors to the files, using the vendors recorded when they wrote them."""
     writers = {}
-    for a in reversed(attempts):
-        if a.get("contributed") is not False and (w := _writer(a, record, record.get("provider"))):
+    for a in rows:
+        if w := _writer(a, record, record.get("provider")):
             writers[w] = None
     for row in _prior_writer_rows(record, record.get("prior_writers", []), record.get("prior_writer_vendors", {})):
         if w := _writer(row, record):
             writers[w] = None
-    default = record.get("agent") or record.get("to") or req.provider or req.to
-    return tuple(writers) or (Writer(default, agents.vendor(default, cfg)),)
+    return tuple(writers)
 
 
-def writer_vendor(agent: str, writers: tuple[Writer, ...], cfg: dict, result: dict | None = None) -> bool | None:
-    """True for a writer's vendor. None if the returned reviewer's vendor cannot be established."""
+def implementation_writers(req: Request, record: dict, cfg: dict) -> tuple[Writer, ...]:
+    """Before the first attempt, the requested worker is the only routing hint."""
     from . import agents
-    from .ledger import attempts_of
+    default = record.get("agent") or record.get("to") or req.provider or req.to
+    rows = _contributing_attempts(record, record)
+    return _recorded_writers(record, rows) or (Writer(default, agents.vendor(default, cfg)),)
+
+
+def writer_vendor(agent: str, writers: tuple[Writer, ...], cfg: dict, result: dict | None = None, *,
+                  wrote_tests: bool = False) -> bool | None:
+    """True for any overlap. None when the returned review cannot establish independence."""
+    from . import agents
     if result is None:
         vendor = agents.vendor(agent, cfg)  # selecting a candidate
+        return any(w.vendor == vendor for w in writers)
+    # The requested reviewer is never evidence of who actually ran.
+    evidence = dict(result)
+    rows = _contributing_attempts(result, evidence)
+    if evidence.get("writer_history_incomplete"):
+        return None
+    last = (result.get("attempts") or [{}])[-1]
+    actual = result.get("agent") or last.get("agent")
+    if not isinstance(actual, str) or not actual.strip() or last.get("agent", actual) != actual:
+        return None
+    if wrote_tests:
+        # The files can survive a failed attempt. A legacy receipt may have only the returning agent.
+        if "attempts" not in result:
+            rows = [{"agent": actual}]
+        reviewers = _recorded_writers(evidence, rows)
     else:
-        # A request names the intended reviewer. Only the returned record identifies who ran.
-        last = (attempts_of(result) or [{}])[-1]
-        actual = result.get("agent") or last.get("agent")
-        if not isinstance(actual, str) or not actual.strip() or last.get("agent", actual) != actual:
-            return None
-        if "vendor" in last:
-            vendor = last["vendor"]
-            if not isinstance(vendor, str) or not vendor.strip():
-                return None
-        elif actual in agents.NAMES and result.get("provider") != actual:
-            vendor = agents.vendor(actual)  # a legacy built-in, regardless of a later alias of that name
-        else:
-            return None
-    return any(w.vendor == vendor for w in writers)
+        # A read-only verdict belongs to the attempt whose answer was adopted.
+        reviewer = _writer({**last, "agent": actual}, evidence, result.get("provider"))
+        reviewers = (reviewer,) if reviewer else ()
+    if not reviewers or evidence.get("writer_history_incomplete"):
+        return None
+    vendors = {w.vendor for w in writers}
+    return any(r.vendor in vendors for r in reviewers)
 
 
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,
@@ -1140,6 +1163,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
     is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer."""
     from .delegate import Request, run
+    from .ledger import attempts_of
     from .runners import find_bin
     import sys
     rv = sys.modules[__name__]
@@ -1223,9 +1247,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
         return
     if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
-        from . import ledger
         for writer in writers:
-            used = next((a["model"] for a in reversed(ledger.attempts_of(record))
+            used = next((a["model"] for a in reversed(attempts_of(record))
                          if a.get("model") and a.get("agent", worker.agent) == writer.agent
                          and a.get("vendor", writer.vendor) == writer.vendor), req.model)
             cands = same_vendor_reviewers(cfg, writer, find_bin, worker_model=used)
@@ -1273,8 +1296,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         rev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
                           ephemeral=True, label=f"review:{record['run_id']}"), p)
-        usd += sum(a.get("ae_usd") or 0 for a in rev.get("attempts", []))
-        unknown += sum(1 for a in rev.get("attempts", []) if learn.cost_unknown(a))
+        attempts = attempts_of(rev)
+        usd += sum(a.get("ae_usd") or 0 for a in attempts)
+        unknown += sum(1 for a in attempts if learn.cost_unknown(a))
         tried.append(f"{agent}:{model}:{effort}")
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
                                                                  "summary": (rev.get("error") or "")[:300],
@@ -1300,8 +1324,9 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 crev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
                                    allow_subagents=False, ephemeral=True, label=f"review:{record['run_id']}"), p)
-                usd += sum(a.get("ae_usd") or 0 for a in crev.get("attempts", []))
-                unknown += sum(1 for a in crev.get("attempts", []) if learn.cost_unknown(a))
+                attempts = attempts_of(crev)
+                usd += sum(a.get("ae_usd") or 0 for a in attempts)
+                unknown += sum(1 for a in attempts if learn.cost_unknown(a))
                 tried.append(f"{agent}:{model}:{effort}")
                 cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
                     "verdict": "not-run", "error": (crev.get("error") or "all reviewers failed")[:300]}

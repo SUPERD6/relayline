@@ -1130,14 +1130,19 @@ records its configured `vendor` in `run.json`, so changing a provider alias late
 If a resumed run or an automatic fix cannot identify all those vendors, a read-only review can still run with
 `independent: false`. A test review returns `unknown` without starting a reviewer.
 If an older run record is missing or incomplete, saved writer summaries still exclude known vendors from the
-independent candidates. If the returned record does not identify the reviewer, ccx cannot count the verdict as
-independent. A test review then stops with `unknown`.
+independent candidates. If an interrupted attempt has conflicting vendor records, ccx retains both and marks the
+history incomplete. A read-only verdict counts as independent only if ccx can identify who gave the accepted answer.
+Before running generated tests, ccx checks every vendor that contributed to them, including earlier attempts.
+If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
 
 A vendor can review if the handover shows it left no changes. When the tree verifiably matches the review base,
 later resumes and fixes stop tracing writers there. The diff and undo still use the original base. An existing
 untracked file has no recorded baseline content, so even an unchanged timestamp cannot clear its possible writer.
 Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While either flag is present in the
-reviewed tree, the handover cannot establish that a writer left no changes.
+reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content
+differs from both HEAD and the file on disk. For example, a staged new file deleted from disk (`AD`) can still
+be restored by the next writer. For the same reason, a matching file snapshot alone cannot clear a writer
+when HEAD moved during that attempt.
 The Git commands that check visibility and the base each have a 10-second timeout. Building each full tree has a
 separate 10-second budget shared by its Git commands. A handover can therefore take longer than 10 seconds.
 Writer attribution was checked with fake CLIs.

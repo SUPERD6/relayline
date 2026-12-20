@@ -1587,6 +1587,10 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
         if entry.startswith(b"? "):
             path = entry[2:]
         elif entry.startswith(b"1 ") and entry[5:9] == b"N...":
+            # In XY, X compares HEAD to the index and Y compares the index to disk. When both
+            # differ (e.g. AD or MM), the index can hold content neither working tree shows.
+            if b"." not in entry[2:4]:
+                return False
             path = entry.split(b" ", 8)[-1]
         else:
             return False

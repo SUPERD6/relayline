@@ -251,6 +251,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                candidates: list, why: str, cancel=None, run_agent=None) -> None:
     from . import learn
     from .delegate import Request, run
+    from .ledger import attempts_of
     from .review import UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, writer_vendor
     run_agent = run_agent or run
     record["review_test_mode"] = "tests"
@@ -298,11 +299,12 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                         cwd=tree, brief=text, caller="ccx-test-review", escalate=False,
                                         fallback=False, review="off", allow_subagents=False, ephemeral=True,
                                         share_context="off", finish_note=FINISH, label=f"review:{record['run_id']}"), p)
-                out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in rev.get("attempts", [])), 6)
-                n_unpriced = sum(1 for a in rev.get("attempts", []) if learn.cost_unknown(a))
+                attempts = attempts_of(rev)
+                out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in attempts), 6)
+                n_unpriced = sum(1 for a in attempts if learn.cost_unknown(a))
                 if n_unpriced and req.max_usd is not None:          # #1060: only with a cap (the receipt's marker)
                     out["usd_unknown"] = out.get("usd_unknown", 0) + n_unpriced
-                costs = [a.get("cost_usd") for a in rev.get("attempts", [])]
+                costs = [a.get("cost_usd") for a in attempts]
                 native = sum(costs) if costs and all(type(c) in (int, float) and math.isfinite(c) and c >= 0
                                                    for c in costs) else None
                 out["native_usd"] = (round(out["native_usd"] + native, 6)
@@ -314,7 +316,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                               "run_id": rev.get("run_id"), "ok": bool(rev.get("ok")),
                                               "error": rev.get("error"), "native_usd": native})
                 out["run_id"] = rev.get("run_id")
-                same = writer_vendor(agent, writers, cfg, rev)
+                same = writer_vendor(agent, writers, cfg, rev, wrote_tests=permission == "write")
                 if same is not False:
                     why_not = "same vendor: review does not count as independent" if same else UNKNOWN_WRITERS_NOTE
                     out.update(independent=False, unknown_reasons=[why_not])

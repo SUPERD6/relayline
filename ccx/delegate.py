@@ -445,6 +445,18 @@ def _seen_tree(cwd: Path, timeout: float | None = None) -> str | None:
         return None
 
 
+def _handoff_state(cwd: Path) -> tuple[str, str] | None:
+    """A commit followed by restoring the old files leaves a new version in HEAD and the index."""
+    tree = _seen_tree(cwd, timeout=HANDOFF_TIMEOUT)
+    if not tree:
+        return None
+    try:
+        rc, head = _git(cwd, "rev-parse", "--verify", "HEAD", timeout=HANDOFF_TIMEOUT)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (head, tree) if rc == 0 and head else None
+
+
 def board_run(record: dict, phase: str) -> None:
     """P2-12: a delegation's start and end (a review fix round is a run of its own) on its project's board, so
     `ccx ui` and `ccx board` show it although no UI was open. Only where the board can be written without touching
@@ -1787,7 +1799,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         inv.receipt = {"task_id": task_id, "dispatch_id": record["dispatch_id"]}
         # At hand-off, a tree back at the review base carries no earlier contributions. Otherwise compare
         # the next attempt with what it actually inherited, including new files. Unknown counts as written.
-        before_tree = None
+        before_handoff = None
         vendor = agents.vendor(to, cfg)
         vendor_change = req.mode == "write" and any(
             w.vendor != vendor for w in implementation_writers(req, record, cfg))
@@ -1800,7 +1812,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 for attempt in record["attempts"]:
                     attempt["contributed"] = False
             else:
-                before_tree = _seen_tree(cwd, timeout=HANDOFF_TIMEOUT)
+                before_handoff = _handoff_state(cwd)
         t0 = time.time()
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
@@ -1941,7 +1953,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
         if req.mode == "write" and (not oc.started_at or (
-                before_tree and _seen_tree(cwd, timeout=HANDOFF_TIMEOUT) == before_tree
+                before_handoff and _handoff_state(cwd) == before_handoff
                 and handoff_visible(cwd, HANDOFF_TIMEOUT))):
             record["attempts"][-1]["contributed"] = False
         if capacity_signal:
