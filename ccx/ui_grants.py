@@ -21,10 +21,13 @@ def draft(p, argv, ttl, *, undo_hash=None):
     preview = {}
     guard = grant_actions.guard(p, preview=preview, undo_hash=undo_hash)
     grant = guard.draft(**op, strength=grants.VERIFIED, ttl_s=ttl)
-    row = _row(p, grant["id"])
-    target = row["target"]
+    try:
+        row = _row(p, grant["id"])
+        target = row["target"]
+    except Exception as exc:
+        raise grants.Refused("preview_unavailable") from exc
     if "changed_during_preview" in target:
-        raise ValueError("content changed, preview again")
+        raise grants.Refused("changed")
     return grant, {**preview, "summary": row["summary"], "fingerprint": row["hash"][:8],
                    "expires": row["until_wall"], "project": op["project"], "target": target,
                    "effective_defaults": op["payload"].get("effective_defaults")}
@@ -65,6 +68,22 @@ class Prompts:
             grant_actions.guard(p).approve(gid, prompt, **checks)
         finally:
             self.lock.release()
+
+
+def preview_current(p, gid, argv, expected_hash):
+    """Recheck a draft for manual copying. Never approve, consume or create a grant here."""
+    from . import grant_actions, grant_dispatch
+    op = grant_actions.op_for(p, argv)
+    if op["executor"] in grant_dispatch.COMMANDS:
+        # Use the live reader: drafting a resume can sweep interrupted runs.
+        target = grant_dispatch.target(p, op, live=True)
+    else:
+        target = grant_actions.guard(p).kinds[op["kind"]].read_target(op)
+    # Git and queue reads must stay outside the ledger lock.
+    row = _row(p, gid)
+    if row["state"] != "drafted" or row["until_mono"] <= time.monotonic():
+        raise grants.Refused("preview_unavailable")
+    return row["hash"] == expected_hash == grants.content_hash(op, target)
 
 
 def with_grant(argv, gid):

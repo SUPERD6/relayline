@@ -85,6 +85,7 @@
     "af_err_gone": "页面上的内容已经变了，请刷新后再试",
     "af_err_busy": "未确认的操作太多，请等一分钟",
     "af_err_changed": "设置或模板改了，请重新预览",
+    "af_err_preview": "无法核对这次预览，请重新预览。",
     "af_err_empty": "内容是空的",
     "af_err_other": "服务器没有接受这一步（原文：{raw}）"
   },
@@ -174,6 +175,7 @@
     "af_err_gone": "What the page showed has changed. Refresh and try again",
     "af_err_busy": "Too many unconfirmed actions. Wait a minute",
     "af_err_changed": "The settings or template changed. Preview again",
+    "af_err_preview": "Could not verify this preview. Preview again.",
     "af_err_empty": "The message is empty",
     "af_err_other": "The server did not accept this step (it said: {raw})"
   }

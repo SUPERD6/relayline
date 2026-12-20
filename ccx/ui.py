@@ -461,6 +461,13 @@ def _q(s: str) -> str:
     return '"' + s + "\\" * tail + '"'
 
 
+def _manual_command(argv: list[str]) -> str | None:
+    # Never silently change the project, destination or task to make it printable.
+    if any(printed.inside_quotes(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
+        return None
+    return " ".join(_q(x) for x in argv)
+
+
 # K6: the ccx commands a button may run from the page (`run: true`); anything else is shown to copy. Each spends
 # (starts a sub-agent: runs in the background) or only records something (runs at once, waits for its answer).
 # `undo` puts back the files of one write run (from ccx's own snapshot; new files are moved aside, never deleted)
@@ -3504,7 +3511,7 @@ class UI:
 
     def _person_gate(self, route: str, kind: str | None, *, copy: str | None = None,
                      argv: list[str] | None = None, given: dict | None = None,
-                     allow_grant=False, probe=False) -> bool | str:
+                     allow_grant=False, probe=False, job=None) -> bool | str:
         """Return the mode for ordinary actions, 'verify' only on routes backed by a grant consumer."""
         try:
             enabled = self._read_agent_mode()
@@ -3518,20 +3525,20 @@ class UI:
         if allow_grant and status.get("available") is True:
             return "verify"
         why = "copy_only" if status.get("available") is True else status.get("why") or "unavailable"
-        self._refuse_person(route, kind, why, copy, argv, given)
+        self._refuse_person(route, kind, why, copy, argv, given, job=job)
 
-    def _refuse_person(self, route, kind, why, copy=None, argv=None, given=None, *, chat=None):
+    def _refuse_person(self, route, kind, why, copy=None, argv=None, given=None, *, job=None):
         try:
             ledger.append_event(self.p, {"type": "person_check_refused", "route": route, "kind": kind,
                                          "why": why, "ts": time.time()})
         except Exception:  # A failed audit write must never let the operation through.
             _log_failure(route)
-        if chat is not None:
-            copy = self._prepared_chat_copy(chat)
+        if job is not None:
+            copy = self._prepared_copy(job, chat=route == "/api/chat/run")
         elif argv is not None:
             try:
                 args = fill(argv, given) if given is not None else argv
-                copy = " ".join(_q(x) for x in args)
+                copy = _manual_command(args)
             except (AttributeError, ValueError, TypeError, OverflowError):
                 pass  # Invalid form values cannot yield a command. Still refuse the request.
         raise _PersonCheckRefused(kind, why, copy)
@@ -3562,20 +3569,36 @@ class UI:
                     except (OSError, ValueError, TypeError, LookupError):
                         return None  # Even a previously prepared discussion may no longer be valid.
                 argv = [*argv[:2], *options, *argv[-2:]]
-        # Never silently change the project, destination or task to make it printable.
-        if any(printed.inside_quotes(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
-            return None
-        return " ".join(_q(x) for x in argv)
+        return _manual_command(argv)
 
-    def _prepared_chat_copy(self, job):
-        """Use the original verb: review expands to a run with a generated brief file."""
-        if job.get("source_op") not in CHAT_COPY_COMMANDS:
-            return None
-        self._check_chat_role(job)
-        copy = self._chat_copy(job["root"], job["argv"])
+    def _undo_current(self, job):
+        current = undo_preview(self.p, job["argv"][2], full="undo_hash" in job)
+        return "undo_hash" not in job or grants.content_hash({}, current) == job["undo_hash"]
+
+    def _prepared_copy(self, job, *, chat):
+        """Validate the original preview at the point of fallback, including after verifier setup."""
+        argv = job["argv"]
+        if chat:
+            if job.get("source_op") not in CHAT_COPY_COMMANDS:  # review expands to run with a generated file
+                return None
+            self._check_chat_role(job)
+        # A classic undo preview may truncate paths and omit index changes.
+        if argv[1] == "undo" and "undo_hash" not in job:
+            raise LookupError("preview unavailable: preview again")
+        try:
+            current = argv[1] != "undo" or self._undo_current(job)
+            if current and job.get("gid"):
+                current = ui_grants.preview_current(self.p, job["gid"], argv, job["grant_hash"])
+        except Exception as exc:
+            raise LookupError("preview unavailable: preview again") from exc
+        if not current:
+            raise LookupError("content changed: preview again")
+        copy = self._chat_copy(job["root"], argv) if chat else _manual_command(argv)
         # Draft failures have no deadline yet. A recheck or verifier startup can outlast a saved preview.
         if "until" in job and job["until"] <= time.time():
-            return None
+            if chat:
+                return None
+            raise LookupError("this confirmation has expired or was used: preview again")
         return copy
 
     def _chat_gate(self, nonce):
@@ -3585,7 +3608,7 @@ class UI:
             with self.lock:
                 job = self.chats.pop(nonce, None)
             if job and job["until"] > time.time():
-                copy = self._prepared_chat_copy(job)
+                copy = self._prepared_copy(job, chat=True)
                 if copy:
                     exc.body["copy"] = copy
             raise
@@ -3595,9 +3618,12 @@ class UI:
         try:
             return ui_grants.draft(self.p, argv, ttl, undo_hash=undo_hash)
         except (grants.Refused, OSError, ValueError, LookupError) as exc:
-            if undo_hash is not None and isinstance(exc, grants.Refused) and exc.code == "changed":
-                raise LookupError(f"{exc.info.get('detail', 'undo plan changed')}: preview again") from exc
-            copy = self._prepared_chat_copy(job) if kind == "chat" else " ".join(_q(x) for x in argv)
+            if isinstance(exc, grants.Refused) and exc.code == "changed":
+                raise LookupError(f"{exc.info.get('detail', 'content changed')}: preview again") from exc
+            if undo_hash is not None or isinstance(exc, grants.Refused):
+                # A dry run alone cannot establish the index and snapshot bound by the undo grant.
+                raise LookupError("preview unavailable: preview again") from exc
+            copy = self._prepared_copy(job, chat=kind == "chat")
             raise _PersonCheckRefused(person_kind(argv), str(exc), copy) from exc
 
     def _save_preview(self, kind, job, verify):
@@ -3616,7 +3642,7 @@ class UI:
         try:
             grant, details = self._draft(kind, job, ttl) if verify else ({}, {})
             job.update(gid=grant["id"] if verify else None, until=details.get("expires", time.time() + ttl))
-            if verify and job.get("role_preview"):
+            if verify:
                 job["grant_hash"] = grant["hash"]
             nonce = secrets.token_urlsafe(18)
         finally:
@@ -3645,10 +3671,8 @@ class UI:
                 self.prompts.approve(self.p, gid)
         except grants.Refused as exc:
             if exc.code == "person_check_unavailable":
-                if route == "/api/chat/run":
-                    self._refuse_person(route, "spend", "unavailable", chat=job)
-                else:
-                    self._refuse_person(route, person_kind(job["argv"]), "unavailable", argv=job["argv"])
+                kind = "spend" if route == "/api/chat/run" else person_kind(job["argv"])
+                self._refuse_person(route, kind, "unavailable", job=job)
             raise
         except Exception as exc:
             raise grants.Refused("verification_error") from exc
@@ -3693,15 +3717,13 @@ class UI:
         if not job or job["until"] < time.time():
             raise LookupError("this confirmation has expired or was used: press the button again")
         argv = job["argv"]
-        enabled = self._person_gate("/api/act/run", person_kind(argv), argv=argv, allow_grant=bool(job.get("gid")))
+        enabled = self._person_gate("/api/act/run", person_kind(argv), job=job, allow_grant=bool(job.get("gid")))
         if enabled and _button_key(argv) == ("q", "budget") and "--lower-only" not in argv:
             argv.append("--lower-only")  # prepared before desktop agent mode was enabled
         if self.demo and job["spends"]:
             raise LookupError("demo data: a command that starts an agent is shown, not run")
-        if job["argv"][1:2] == ["undo"]:              # again: a resume may have started since it was prepared
-            current = undo_preview(self.p, argv[2], full="undo_hash" in job)
-            if "undo_hash" in job and grants.content_hash({}, current) != job["undo_hash"]:
-                raise LookupError("undo plan changed: preview again")
+        if argv[1] == "undo" and not self._undo_current(job):  # a resume may have started since preparation
+            raise LookupError("undo plan changed: preview again")
         with self._confirmed(job, enabled, "/api/act/run") as command:
             out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
             if job.get("gid"):
@@ -3812,7 +3834,7 @@ class UI:
             raise LookupError("this confirmation has expired or was used: preview again")
         argv, root = job["argv"], job["root"]
         if gate == "verify" and not job.get("gid"):
-            self._refuse_person("/api/chat/run", "spend", "copy_only", chat=job)
+            self._refuse_person("/api/chat/run", "spend", "copy_only", job=job)
         self._check_chat_role(job)
         op = argv[1]
         if self.demo and op in ("run", "discuss"):

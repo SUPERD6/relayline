@@ -79,7 +79,8 @@
     [/no longer (on the page|there|exists)|not on the board|not in this thread/, "af_err_gone"],
     [/^too many unconfirmed/, "af_err_busy"],
     [/^role configuration or template changed/, "af_err_changed"],
-    [/^changed$/, "af_changed"],
+    [/^preview unavailable: preview again$/, "af_err_preview"],
+    [/^(changed|(content|undo plan) changed: preview again)$/, "af_changed"],
     [/^verification_busy$/, "af_prompt_busy"],
     [/^verification_cooldown$/, "af_cooldown"],
     [/^not_verified$/, "af_not_verified"],
@@ -117,6 +118,10 @@
         if (res.status >= 500 || (!accepted && !refused)) throw Error("unknown");
       }
     } catch (_) { throw Object.assign(Error(t("af_error")), {unknown: verifiedRun}); }
+    if (res.status === 409 && typeof data.error === "string" && data.error.endsWith(": preview again")) {
+      // Invalidate the displayed command along with the one-time confirmation.
+      throw Object.assign(Error(reasonText(data.error)), {refusal: true});
+    }
     if (res.status === 403 && ["person_check_unavailable", "off_from_terminal"].includes(data.error)) {
       const message = data.error === "off_from_terminal" ? t("af_off_terminal") : copyReason(data.why);
       throw Object.assign(Error(message), {refusal: true, copy: data.copy});

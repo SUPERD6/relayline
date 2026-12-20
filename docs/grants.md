@@ -135,8 +135,9 @@ The server checks the chat role and template before the prompt and again after v
 changed or the check cannot finish, the server discards the preview before prompting or refuses the grant
 after verification. Preview again even if you restore the original settings.
 The undo preview lists every file that the command will restore, move aside or remove from the Git index.
-One file can appear on two lists. Index-only changes still require a terminal. If the plan changes during
-preview or before the prompt, preview again. The child still checks the plan before writing.
+One file can appear on two lists. Index-only changes still require a terminal. The server checks the full
+plan before the prompt and again before offering a prepared undo command to copy. If you enabled desktop
+agent mode after previewing undo, preview again to see the full plan. The child checks the plan before writing.
 
 The ready count is a preview, not a guarantee. `--budget` limits the agent's own sub-agents only.
 If confirmation is interrupted, check the result before retrying, even when the command reports an error.
@@ -151,9 +152,11 @@ when it can identify the equivalent command. Review it in a terminal before runn
 
 The server checks each request, including direct API calls and confirmations from an earlier preview.
 If the verifier is unavailable or fails to load at confirmation, or the server cannot check its availability,
-the confirmation code expires immediately. Before offering a prepared chat command to copy, the server
-rechecks the role and template, even after a mode switch. If either changed or the check fails, the server
-requests a new preview (HTTP 409) and offers no command. Otherwise an unavailable person check returns HTTP 403.
+the confirmation code expires immediately. Before offering a protected button or chat command to copy, the
+server rechecks the saved draft against the current action and its contents. Chat also rechecks the role and
+template, even after a mode switch. If content changes during preview or the server cannot confirm a match,
+the page clears the command and requests a new preview (HTTP 409). Otherwise an unavailable person check
+returns HTTP 403. The page omits commands whose arguments cannot be quoted faithfully.
 The server records `person_check_refused` in `ledger.jsonl` with the route, action kind, reason and time.
 A failed log write still leaves the action blocked.
 
