@@ -11,4 +11,5 @@
   the confirmation code. Ineligible batches and chat requests that require a terminal also record a refusal.
   Expired confirmations, conflicts and missing project directories leave no stale copy.
   An incomplete reply without a final or pending receipt leaves the outcome unknown.
+  A pending receipt must identify the run or its log and agree with the recorded state.
   Previews reserve space before drafting and report the grant's lifetime. This build has no verifier and stays copy-only (#1358).

@@ -115,10 +115,15 @@
       res = await fetch(path, opts);
       data = await res.json();
       if (verifiedRun) {
-        const pending = data?.started === true && data.confirmed === false && (data.run_id || data.log);
-        const accepted = res.ok && data?.ok === true && (pending || data.grant_state === "done");
-        const refused = (typeof data?.error === "string" && data.error.trim() !== "") ||
-          (data?.ok === false && typeof data.reason === "string" && data.reason.trim() !== "");
+        const hasText = value => typeof value === "string" && value.trim() !== "";
+        // The pending message shows the run ID first, otherwise the log. Check the exact value it will show.
+        const pending = data?.confirmed === false;
+        const receipt = pending
+          ? data.started === true && hasText(data.run_id || data.log) &&
+            (data.grant_state == null || ["approved", "consuming"].includes(data.grant_state))
+          : data?.grant_state === "done";
+        const accepted = res.ok && data?.ok === true && receipt;
+        const refused = hasText(data?.error) || (data?.ok === false && hasText(data.reason));
         if (res.status >= 500 || (!accepted && !refused)) throw Error("unknown");
       }
     } catch (_) { throw Object.assign(Error(t("af_error")), {unknown: verifiedRun}); }
