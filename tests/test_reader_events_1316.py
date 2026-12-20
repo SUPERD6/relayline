@@ -56,6 +56,32 @@ def test_cold_poll_still_filters_scratch_projects(tmp_path, hub, monkeypatch, ca
     assert set(by_id(poll(capsys))) == {"real"}
 
 
+def test_personal_cold_poll_skips_temp_probe_and_still_filters_scratch(tmp_path, hub, monkeypatch, capsys):
+    _run(hub, tmp_path / "work", "real")
+    _run(hub, tmp_path / "scratch" / "a", "scratch")
+    before = _files(tmp_path)
+    with monkeypatch.context() as m:
+        m.setenv("TMPDIR", str(tmp_path / "scratch"))
+        m.setattr(tempfile, "tempdir", None)
+        m.setattr(tempfile, "_get_default_tempdir", lambda: pytest.fail("tempfile writes a probe file"))
+        assert set(by_id(poll(capsys, reader=None))) == {"real"}
+    assert _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("reader,operation", [(None, "seen"), ("listener", "seen"), ("listener", "ack")])
+def test_following_the_page_hint_after_marking_never_skips_news(tmp_path, hub, capsys, reader, operation):
+    for i in range(3):
+        _run(hub, tmp_path / "work", f"run{i}", ts=1000 - i)
+    page = poll(capsys, "--limit", "2", reader=reader)
+    assert page["next_offset"] == 2 and "--offset 2" in page["note"]
+    args = ["--seen"] if operation == "seen" else ["--ack", page["changes"][0]["event_id"]]
+    result = poll(capsys, "--limit", "2", *args, reader=reader)
+    assert result["marked"] and result["total"] == 3 and result["remaining"] == 1
+    following = poll(capsys, "--limit", "2", "--offset", str(result["next_offset"]), reader=reader)
+    assert set(by_id(following)) == ({"run2"} if operation == "seen" else {"run1", "run2"})
+    assert "--offset 0" in result["note"] and "--offset 2" not in result["note"]
+
+
 def test_partial_pages_retries_and_other_scopes_are_independent(tmp_path, hub, monkeypatch, capsys):
     for i in range(12):
         _run(hub, tmp_path / "a", f"run{i}", ts=1000 - i)
@@ -195,6 +221,23 @@ def test_only_ccx_evidence_controls_state_and_spoken_result(tmp_path, hub, capsy
     assert rows["failed"]["stuck_basis"] == "failure" and rows["failed"]["stuck_since"]
     assert rows["lead"]["question"] is None and rows["lead"]["options"] == []
     assert rows["issues"]["answer_command"] is None
+
+
+def test_only_an_explicitly_independent_pass_upgrades_a_self_report(tmp_path, hub, capsys):
+    root = tmp_path / "work"
+    _run(hub, root, "bare", review={"verdict": "pass"})
+    _run(hub, root, "named", review={"verdict": "pass", "by": "claude:m:low", "run_id": "review"})
+    _run(hub, root, "other", review={"verdict": "pass", "same_vendor": False})
+    _run(hub, root, "conflict", review={"verdict": "pass", "independent": True, "same_vendor": True})
+    _run(hub, root, "tested", check={"passed": True}, review={"verdict": "pass"})
+    rows = by_id(poll(capsys, "--seen"))
+    assert [rows[r]["state"] for r in ("bare", "named", "other")] == ["said_done"] * 3
+    assert rows["conflict"]["state"] == "unknown"
+    assert rows["tested"]["state"] == "checked"
+    rewrite(hub, "bare", review={"verdict": "pass", "independent": True})
+    latest = by_id(poll(capsys))
+    assert set(latest) == {"bare"} and latest["bare"]["state"] == "checked"
+    assert latest["bare"]["event_id"] != rows["bare"]["event_id"]
 
 
 def test_only_evidence_of_exit_or_inactivity_means_stuck(tmp_path, hub, monkeypatch, capsys):
