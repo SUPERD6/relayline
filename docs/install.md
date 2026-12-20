@@ -304,15 +304,16 @@ ccx archive --apply                   # archive them or retry failed archives
                                       # move the live file aside and retry --apply to keep the existing archive.
                                       # For a new archive, move any different file at the archive path aside first.
                                       # Claude archives and restores normally move the same file without a lasting backup.
-                                      # If hard links are unavailable, ccx can use exclusive rename on Linux and macOS.
+                                      # On Linux and macOS, ccx prefers exclusive rename and can fall back to a hard link.
                                       # If neither operation can safely publish the file, ccx stops and keeps the source.
                                       # Copies (including across volumes) are checked before the session name appears.
 ccx archive --restore <run>           # retry a partial restore with the same run. Only remaining sessions are restored.
-                                      # While a restore needs a retry, startup leaves all sessions in that request alone.
+                                      # While a restore needs a retry, startup protects all sessions in that request.
+                                      # It can still retry unrelated sessions in a run that shares a protected session.
                                       # Successfully resuming one session allows later cleanup even if others stay archived.
                                       # Resume matches both the tool and the session id, even if another tool uses the same id.
                                       # If Claude files conflict, check both, move the live one aside and retry --restore.
-                                      # When ccx copies a file or finds a separate matching copy, check the original for late
+                                      # If ccx uses a link, copies a file or finds a matching file, check the original for late
                                       # writes. It stays as <id>.jsonl.*.bak beside the source, under projects on archive
                                       # or ccx-archive on restore. The command reports the path. Later moves leave it intact.
                                       # If a backup move or rollback fails, check the reported paths. Move any conflict

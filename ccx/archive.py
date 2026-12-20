@@ -98,7 +98,7 @@ class _ArchiveState:
                         if key[0] == "codex":
                             self.unsure.add(key)
                 if e.get("restored"):
-                    if previous.get("archive_failed"):  # restoring the successes didn't settle these failures
+                    if previous.get("archive_failed") or previous.get("archive_deferred"):
                         self.runs[rid] = {**previous, "sessions": []}
                     continue
             else:
@@ -107,7 +107,9 @@ class _ArchiveState:
                     self.sessions.pop((agent, sid), None)
                     self.sessions[agent, sid] = (rid, original)
                     self.unsure.discard((agent, sid))
-                    self.restoring.pop((agent, sid), None)  # confirmed re-archive
+                    # Another run may simply reuse this archive. Only an actual archive settles a retry.
+                    if isinstance(e.get("reconfirmed"), list) and [agent, sid] in e["reconfirmed"]:
+                        self.restoring.pop((agent, sid), None)
                 recorded = {(agent, sid) for agent, sid, _ in sessions}
                 self.attempted.update(recorded)
                 self._remember_failures(e)
@@ -181,7 +183,8 @@ def archived_ids(p: Paths, after_run: bool = True) -> set[str]:
     available = {key for key, (_, original) in state.sessions.items() if not _transcript_problem(key[0], original)}
     available.difference_update(state.unlisted_dsh())
     return {rid for rid, e in state.runs.items()
-            if not e.get("archive_failed") and (after_run or e.get("why") != "after_run")
+            if not e.get("archive_failed") and not e.get("archive_deferred")
+            and (after_run or e.get("why") != "after_run")
             and all((agent, sid) in available for agent, sid, _ in e["sessions"])}
 
 
@@ -420,7 +423,7 @@ def _transcript_stamp(path: Path) -> _Stamp:
 
 
 def _posix_rename_new(src: Path, dst: Path) -> None:
-    """Exclusive rename where hard links aren't available. Plain POSIX rename would clobber dst."""
+    """Move a session without replacing another file. Plain POSIX rename would clobber dst."""
     old, new = os.fsencode(src), os.fsencode(dst)
     try:
         import ctypes
@@ -445,15 +448,15 @@ def _publish_new(src: Path, dst: Path) -> bool:
         os.rename(src, dst)  # unlike POSIX rename, this fails if dst exists
         return False
     try:
-        os.link(src, dst)
-        return True
+        _posix_rename_new(src, dst)  # one atomic move, no second name to retire
+        return False
     except FileExistsError:
         raise
     except OSError as e:
-        if e.errno == errno.EXDEV and src.parent != dst.parent:
-            raise  # a rename cannot cross volumes either
-    _posix_rename_new(src, dst)
-    return False
+        if e.errno == errno.EXDEV:
+            raise  # a hard link cannot cross volumes either
+    os.link(src, dst)
+    return True
 
 
 def _copy_transcript(src: Path, dst: Path, source: _Stamp) -> _Stamp:
@@ -513,10 +516,7 @@ def _put_back_transcript(backup: Path, src: Path) -> str:
         return (f"Could not put {backup} back at {src}: {e}. "
                 "Check both files and put the original back before retrying.")
     if linked:
-        try:
-            backup.unlink()
-        except OSError as e:
-            return f"Source back at {src}. Extra link at {backup}: {e}."
+        return f"Source back at {src}. Kept the original at {backup}."
     return f"Source back at {src}."
 
 
@@ -558,10 +558,10 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
         try:
             if not unchanged(backup):
                 raise OSError("transcript changed during move")
-            if not linked:  # only the original file can receive late writes through an open handle
-                action = f"already at {dst}, not overwritten" if restore and existing else moved
-                return True, f"{action}. Kept the original at {backup}. Check it for later writes"
-            backup.unlink()  # dst still names the same file
+            # A different process can replace dst after any check. A fallback link can then be
+            # the last name of the original, just as a copied file can still have an open writer.
+            action = f"already at {dst}, not overwritten" if restore and existing else moved
+            return True, f"{action}. Kept the original at {backup}. Check it for later writes"
         except OSError as e:
             recovery = _put_back_transcript(backup, src)
             return False, f"failed: {e}. {recovery} Check {dst} and retry {retry}"
@@ -569,7 +569,6 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
         return False, conflict
     except OSError as e:
         return False, f"failed: {e}. Check {src} and {dst}, then retry {retry}"
-    return True, moved
 
 
 @guarded
@@ -587,14 +586,17 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
             sessions = _sessions(p, run_id)
         except FileNotFoundError:
             continue
-        if not protected.isdisjoint(sessions):
-            continue
+        deferred = [list(key) for key in sessions if key in protected]
+        if deferred:
+            sessions = [key for key in sessions if key not in protected]
+            if not sessions:
+                continue
         if any(sid in busy for _, sid in sessions):
             rows.extend({"run_id": run_id, "agent": agent, "session": sid,
                          "action": "session is running: left alone"} for agent, sid in sessions)
             continue
         previous = state.runs.get(run_id, {})
-        done, errors = [], {}
+        done, errors, reconfirmed = [], {}, []
         for agent, sid in sessions:
             ok, original = False, None
             if (agent, sid) in handled:       # auto-continued runs share a session: archive it once
@@ -635,6 +637,8 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
                 rows.append({"run_id": run_id, "agent": agent, "session": sid,
                              "action": f"{agent}: no archive command, left alone"})
                 continue
+            if ok and (agent, sid) not in handled and (agent, sid) in state.restoring:
+                reconfirmed.append([agent, sid])
             handled.setdefault((agent, sid), (run_id, ok, original))
             row = {"run_id": run_id, "agent": agent, "session": sid, "action": action}
             rows.append(row)
@@ -647,15 +651,21 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
             entry = {"run_id": run_id, "sessions": done}
             if why:
                 entry["why"] = why
+            if reconfirmed:
+                entry["reconfirmed"] = reconfirmed
+            if deferred:
+                entry["archive_deferred"] = deferred  # does not consume a startup retry
             if errors:
                 # Keep the old id list for readers and record the tool for retries from other runs.
                 entry.update(archive_failed=list(errors), failed_agents=errors,
                              tries=previous.get("tries", 0) + int(startup))
-            elif (previous and not previous.get("archive_failed") and state.active(previous) == done
+            elif (previous and not previous.get("archive_failed")
+                  and previous.get("archive_deferred", []) == deferred
+                  and [s for s in state.active(previous) if (s[0], s[1]) not in protected] == done
                   and retry.isdisjoint(sessions)  # record a fresh confirmation for all runs sharing it
                   and previous.get("why", "") == why):
                 continue                     # explicit retry of a run already archived the same way
-            else:
+            elif not deferred:
                 archived += bool(done)
             _record(p, entry)
     return {"applied": apply, "runs": len(run_ids), "sessions": rows, "failed": failed, "archived": archived,

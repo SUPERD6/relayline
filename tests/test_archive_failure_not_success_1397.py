@@ -50,7 +50,8 @@ def across_volumes(saved):
             return op(src, dst, **kwargs)
         return move
 
-    with (mock.patch.object(os, "rename", cross_device(os.rename)),
+    with (mock.patch.object(archive, "_posix_rename_new", cross_device(archive._posix_rename_new)),
+          mock.patch.object(os, "rename", cross_device(os.rename)),
           mock.patch.object(os, "link", cross_device(os.link))):
         yield
 
@@ -93,7 +94,8 @@ def interrupted_copy():
         raise OSError("disk full")
 
     # A same-volume rename or hard link would bypass the interrupted copy.
-    with (mock.patch.object(os, "rename", side_effect=OSError("cross-device move")),
+    with (mock.patch.object(archive, "_posix_rename_new", side_effect=OSError(errno.EXDEV, "cross-device move")),
+          mock.patch.object(os, "rename", side_effect=OSError("cross-device move")),
           mock.patch.object(os, "link", side_effect=OSError(errno.EXDEV, "cross-device move")),
           mock.patch.object(archive.shutil, "copyfile", breaks_off),
           mock.patch.object(archive.shutil, "copy2", breaks_off)):
@@ -891,7 +893,8 @@ class TestArchiveFailure(ArchiveEnv):
                 return op(src, dst, **kwargs)
             return publish
 
-        with (mock.patch.object(os, "rename", race(os.rename)),
+        with (mock.patch.object(archive, "_posix_rename_new", race(archive._posix_rename_new)),
+              mock.patch.object(os, "rename", race(os.rename)),
               mock.patch.object(os, "link", race(os.link)),
               mock.patch.object(os, "replace", race(os.replace))):
             result = archive.restore(self.p, "run")
@@ -1175,7 +1178,8 @@ class TestArchiveFailure(ArchiveEnv):
         live.parent.mkdir(parents=True)
         live.write_bytes(b"before")
         original = live.stat()
-        with posix_writer(live) as append:
+        with (posix_writer(live) as append,
+              no_hard_links("linux") if os.name == "nt" else nullcontext()):
             assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
             append(b"-after")
             assert not live.exists() and saved.read_bytes() == b"before-after"
@@ -1286,7 +1290,8 @@ class TestArchiveFailure(ArchiveEnv):
         saved = self.home_claude / "ccx-archive" / "project" / live.name
         live.parent.mkdir(parents=True)
         live.write_bytes(b"before")
-        with posix_writer(live) as append:
+        with (posix_writer(live) as append,
+              mock.patch.object(archive, "_posix_rename_new", side_effect=OSError("no exclusive rename"))):
             with mock.patch.object(os, "replace", side_effect=PermissionError("locked")):
                 assert archive.archive(self.p, ["run"], apply=True)["failed"]
             append(b"-after")
@@ -1294,24 +1299,18 @@ class TestArchiveFailure(ArchiveEnv):
             assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1
         assert not live.exists() and saved.read_bytes() == b"before-after"
 
-    def test_unlink_failure_during_linked_restore_is_retryable(self):
+    def test_backup_failure_during_linked_restore_is_retryable(self):
         live, saved = self.archived_transcript(b"complete")
-        unlink = os.unlink
-        denied = []
-
-        def locked(path, **kwargs):
-            if not denied and Path(path).parent == saved.parent:
-                denied.append(path)
-                raise PermissionError("archive locked")
-            return unlink(path, **kwargs)
-
-        with mock.patch.object(archive, "os", PosixFiles()):
-            with mock.patch.object(os, "unlink", locked):
+        with (mock.patch.object(archive, "os", PosixFiles()),
+              mock.patch.object(archive, "_posix_rename_new", side_effect=OSError("no exclusive rename"))):
+            with mock.patch.object(os, "replace", side_effect=PermissionError("archive locked")):
                 assert archive.restore(self.p, "run")["failed"]
             assert live.samefile(saved) and live.read_bytes() == b"complete"
-            assert archive.restore(self.p, "run")["restored"]
+            result = archive.restore(self.p, "run")
         assert live.read_bytes() == b"complete" and not saved.exists()
-        assert not list(saved.parent.glob("*.bak"))
+        [backup] = saved.parent.glob("*.bak")
+        assert backup.samefile(live) and backup.read_bytes() == b"complete"
+        assert str(backup) in result["restored"][0]["action"]
 
     def test_archive_retries_only_the_source_removal_when_the_copy_already_matches(self):
         self.candidate("run", "sid", agent="claude")
