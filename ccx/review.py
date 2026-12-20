@@ -596,6 +596,22 @@ def _writer(attempt: dict, record: dict, provider: str | None = None) -> Writer 
     return Writer(name, vendor)
 
 
+def _prior_writer_rows(record: dict, names, saved):
+    """Read old name-only summaries and vendor snapshots, including names missing from a partial list."""
+    if (not isinstance(names, list) or not all(isinstance(n, str) for n in names)
+            or not isinstance(saved, dict) or not all(isinstance(v, list) and v for v in saved.values())):
+        record["writer_history_incomplete"] = True
+    names = names if isinstance(names, list) else []
+    saved = saved if isinstance(saved, dict) else {}
+    for name in dict.fromkeys(n for n in (*names, *saved) if isinstance(n, str)):
+        vendors = saved.get(name)
+        if isinstance(vendors, list) and vendors:
+            for vendor in vendors:
+                yield {"agent": name, "vendor": vendor}
+        else:
+            yield {"agent": name}
+
+
 def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> None:
     """Collect the attempts covered by the review base, including links predating prior_writers."""
     from .autonomy import _is_run_id, _resumed
@@ -611,6 +627,19 @@ def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> No
     root = (snap or {}).get("chain_from")
     seen = set()
     history: dict[str, list[str]] = {}
+    summaries = []
+
+    def remember(row: dict, provider: str | None = None) -> None:
+        writer = _writer(row, record, provider)
+        if not writer:
+            return
+        vendors = history.setdefault(writer.agent, [])
+        if writer.vendor not in vendors:
+            vendors.append(writer.vendor)
+        # Keep the old name-only form for legacy chains. In mixed chains keep *all* vendors for each name.
+        if "vendor" in row:
+            record["prior_writer_vendors"] = history
+
     for _ in range(100):
         rid = prev.get("run_id")
         if not _is_run_id(rid) or rid in seen:
@@ -640,23 +669,26 @@ def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> No
             if prev.get("to") != cur.get("agent"):  # older records wrote the next target before replacing current
                 rows.insert(0, {"agent": prev.get("to")})
         for row in rows:
-            writer = _writer(row, record, prev.get("provider"))
-            if not writer:
-                continue
-            vendors = history.setdefault(writer.agent, [])
-            if writer.vendor not in vendors:
-                vendors.append(writer.vendor)
-            # Keep the old name-only form for legacy chains. In mixed chains keep *all* vendors for each name.
-            if "vendor" in row:
-                record["prior_writer_vendors"] = history
+            remember(row, prev.get("provider"))
         record["prior_writers"] = list(history)
-        if rid == root or prev.get("writer_base_reset") is True:
+        if prev.get("writer_base_reset") is True:
             return
+        if rid == root:
+            if not record.get("writer_history_incomplete"):
+                return
+            break
+        summaries.append((prev.get("prior_writers", []), prev.get("prior_writer_vendors", {})))
         parent = prev.get("resumed_from")
         prev, why = _resumed(p, rid, parent)
         if why or not prev or prev.get("run_id") != parent:
             break
+    # Only consult summaries on a broken or incomplete chain. They can rule out known writers,
+    # but never prove independence or revive writers after a verified return to the base.
     record["writer_history_incomplete"] = True
+    for names, saved in summaries:
+        for row in _prior_writer_rows(record, names, saved):
+            remember(row)
+    record["prior_writers"] = list(history)
 
 
 def implementation_writers(req: Request, record: dict, cfg: dict) -> tuple[Writer, ...]:
@@ -671,12 +703,9 @@ def implementation_writers(req: Request, record: dict, cfg: dict) -> tuple[Write
     for a in reversed(attempts):
         if a.get("contributed") is not False and (w := _writer(a, record, record.get("provider"))):
             writers[w] = None
-    prior = record.get("prior_writer_vendors") or {}
-    for name in record.get("prior_writers") or []:
-        rows = [{"agent": name, "vendor": v} for v in prior.get(name) or []]
-        for row in rows or [{"agent": name}]:
-            if w := _writer(row, record):
-                writers[w] = None
+    for row in _prior_writer_rows(record, record.get("prior_writers", []), record.get("prior_writer_vendors", {})):
+        if w := _writer(row, record):
+            writers[w] = None
     default = record.get("agent") or record.get("to") or req.provider or req.to
     return tuple(writers) or (Writer(default, agents.vendor(default, cfg)),)
 
@@ -685,18 +714,20 @@ def writer_vendor(agent: str, writers: tuple[Writer, ...], cfg: dict, result: di
     """True for a writer's vendor. None if the returned reviewer's vendor cannot be established."""
     from . import agents
     from .ledger import attempts_of
-    vendor = agents.vendor(agent, cfg)
-    if result is not None:
+    if result is None:
+        vendor = agents.vendor(agent, cfg)  # selecting a candidate
+    else:
+        # A request names the intended reviewer. Only the returned record identifies who ran.
         last = (attempts_of(result) or [{}])[-1]
-        actual = result.get("agent") or last.get("agent") or agent
-        if last.get("agent", actual) != actual:
+        actual = result.get("agent") or last.get("agent")
+        if not isinstance(actual, str) or not actual.strip() or last.get("agent", actual) != actual:
             return None
         if "vendor" in last:
             vendor = last["vendor"]
             if not isinstance(vendor, str) or not vendor.strip():
                 return None
         elif actual in agents.NAMES and result.get("provider") != actual:
-            vendor = agents.vendor(actual, cfg)
+            vendor = agents.vendor(actual)  # a legacy built-in, regardless of a later alias of that name
         else:
             return None
     return any(w.vendor == vendor for w in writers)
@@ -1292,7 +1323,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         record["review"].update(independent=False, same_vendor=True, note=note + (
             f"; the reviewers of another vendor ({', '.join(dict.fromkeys(unlisted))}) are outside "
             "security.allowed_models" if unlisted else ""))
-    elif same is None or record.get("writer_history_incomplete"):
+    # A known writer may be the fallback even with a broken history. Keep same_vendor and surface the gap.
+    if same is None or record.get("writer_history_incomplete"):
         record["review"].update(independent=False, note=UNKNOWN_WRITERS_NOTE)
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)

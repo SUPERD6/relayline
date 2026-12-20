@@ -1593,9 +1593,13 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
         return not path.endswith(b"/") and b".ccx" not in path.split(b"/")[1:]     # "dir/": another repository
 
     try:
-        nested = _run_tree([exe_path("git"), "ls-files", "-z", "--", ":(top,glob)*/**/.ccx/**"], cwd=cwd,
-                           timeout=timeout, stdin=subprocess.DEVNULL, env=real_objects())
-        if nested.returncode != 0 or nested.stdout:
+        # Only ordinary cached entries (H). Both status and diff can miss edits behind
+        # assume-unchanged (lowercase) or skip-worktree (S), even if the next writer clears the flag.
+        tracked = _run_tree([exe_path("git"), "ls-files", "-v", "-z", "--full-name", "--",
+                             ":(top)**", ":(exclude,top).ccx"], cwd=cwd, timeout=timeout,
+                            stdin=subprocess.DEVNULL, env=real_objects())
+        if tracked.returncode != 0 or tracked.stderr or any(
+                not x.startswith(b"H ") or b"/.ccx/" in x for x in tracked.stdout.split(b"\0") if x):
             return False
         r = _run_tree([exe_path("git"), "--no-optional-locks", "status", "--porcelain=v2", "-z", "--no-renames",
                        "--ignored=matching", "--untracked-files=all", "--ignore-submodules=none",
