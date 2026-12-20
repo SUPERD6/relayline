@@ -195,10 +195,36 @@ def test_close_keeps_existing_recovered_attempt_but_clears_stale_identity(tmp_pa
     price.assert_not_called()
 
 
+@pytest.mark.parametrize("deferred", [False, True])
+def test_already_saved_attempt_without_agent_keeps_its_amount_once(tmp_path, deferred):
+    attempt = dict(seconds=1, ae_usd=0.02, cost_usd=0.01234)
+    if not deferred:
+        saved, row, read, price = close(tmp_path, {"n": 0}, [attempt])
+        read.assert_not_called()
+        price.assert_not_called()
+    else:
+        p = Paths(tmp_path)
+        rid = ledger.new_run_id(p)
+        folder = p.runs / rid
+        ledger.write_record(folder, dict(run_id=rid, state="interrupted", kind="interrupted",
+                                         to="requested", attempts=[attempt]))
+        lock = folder / "final.lock"
+        lock.write_text('{"by":"sweep","host":"elsewhere"}', encoding="utf-8")
+        os.utime(lock, (1, 1))
+        assert recover.sweep(p) == [rid]
+        assert recover.sweep(p) == []
+        row, = ledger.rows(p)
+        saved = ledger.load_run(p, rid)
+    assert saved["attempts"] == [attempt]
+    assert row["ae_by_agent"] == {"unknown": 0.02}
+    assert row["ae_usd"] == 0.02 and row["cost_usd"] == 0.01234
+
+
 def test_earlier_recovered_attempt_keeps_its_recorded_cost_without_an_agent(tmp_path):
-    attempt = dict(recovered=True, seconds=1, usage=USAGE, ae_usd=0.02)
+    attempt = dict(recovered=True, seconds=1, usage=USAGE, ae_usd=0.02, cost_usd=0.01234)
     saved, row, _, _ = close(tmp_path, None, [attempt, PREVIOUS])
     assert saved["attempts"] == [attempt, PREVIOUS]
+    assert row["cost_usd"] == 0.01234
     assert row["ae_by_agent"] == {"unknown": 0.02, "previous": 0.01}
     assert row["quota_by_agent"] == {"unknown": 14, "previous": 7}
 
