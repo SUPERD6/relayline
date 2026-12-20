@@ -1,6 +1,7 @@
 """What PyPI shows (P1-6, 2026-10-31): README.md is the package's long description, and PyPI resolves no relative
 link or image, so every one in README.md is an absolute URL, and the ones into this repository name files that
 exist; the metadata a PyPI page lists is there. README.zh.md is not on PyPI and keeps its relative links."""
+import fnmatch
 import re
 import tomllib
 import unittest
@@ -69,6 +70,25 @@ class TestPyPIPage(unittest.TestCase):
         self.assertTrue({"Homepage", "Repository", "Issues"} <= set(project["urls"]))
         py = {c.rsplit(" :: ", 1)[-1] for c in project["classifiers"] if c.startswith("Programming Language :: Python :: 3.")}
         self.assertEqual(py, {"3.11", "3.12", "3.13"})          # what CI runs (.github/workflows/test.yml)
+
+    def test_notify_script_ships_in_the_package(self):
+        # ccx notify on Windows runs ccx/notify.ps1 next to notify_desktop.py; a wheel without it fails every send.
+        with open(ROOT / "pyproject.toml", "rb") as f:
+            tool = tomllib.load(f)["tool"]["setuptools"]
+        self.assertIn("ccx", tool["packages"])
+        shipped = [g for g in tool["package-data"]["ccx"] if fnmatch.fnmatch("notify.ps1", g)]
+        self.assertTrue(shipped, "add notify.ps1 to [tool.setuptools.package-data] ccx")
+        self.assertTrue((ROOT / "ccx" / "notify.ps1").is_file())
+
+    def test_quota_panel_ships_with_both_scripts(self):
+        with open(ROOT / "pyproject.toml", "rb") as f:
+            tool = tomllib.load(f)["tool"]["setuptools"]
+        self.assertTrue({"ccx.console", "ccx.console.panels"} <= set(tool["packages"]))
+        for name in ("shell.js", "quota.js"):
+            path = ROOT / "ccx" / "ui_static" / "panels" / name
+            self.assertTrue(path.is_file())
+            self.assertTrue(any(path in (ROOT / "ccx").glob(pattern)
+                                for pattern in tool["package-data"]["ccx"]))
 
 
 if __name__ == "__main__":

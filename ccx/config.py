@@ -12,7 +12,11 @@ from __future__ import annotations
 import copy
 import json
 import os
+import secrets
 import sys
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -245,8 +249,29 @@ def _deep_merge(base: dict, over: dict) -> dict:
     return out
 
 
+_DISPLAY = ContextVar("display_config", default=None)
+
+
+@contextmanager
+def display_snapshot(p: Paths, cfg: dict):
+    """Nested reads of the same hub see this page's snapshot. Never set for command or write handlers."""
+    token = _DISPLAY.set((p, cfg))
+    try:
+        yield
+    finally:
+        _DISPLAY.reset(token)
+
+
+def current_snapshot(p: Paths) -> dict | None:
+    snapshot = _DISPLAY.get()
+    return snapshot[1] if snapshot is not None and snapshot[0] == p else None
+
+
 def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dict:
     p = p or paths()
+    snapshot = current_snapshot(p)
+    if snapshot is not None and documents is None:
+        return snapshot
     with open(DEFAULT_TIERS, "rb") as f:
         cfg = tomllib.load(f)
     if documents is not None:
@@ -259,6 +284,24 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
                 documents[f] = over
             cfg = _deep_merge(cfg, over)
     return cfg
+
+
+def notify_settings(cfg: dict) -> dict:
+    """Only the user's TOML can opt in. Never treat e.g. the string 'false' as enabled."""
+    opts = cfg.get("notify", {})
+    if not isinstance(opts, dict) or type(opts.get("enabled", False)) is not bool:
+        raise ValueError("notify.enabled must be true or false")
+    hold = opts.get("hold_seconds", 300)
+    programs = opts.get("hold_programs", [])
+    hook = opts.get("hook_file", "")
+    if type(hold) is not int or hold <= 0:
+        raise ValueError("notify.hold_seconds must be a positive integer")
+    if not isinstance(programs, list) or not all(isinstance(x, str) and x.strip() for x in programs):
+        raise ValueError("notify.hold_programs must be a list of program names")
+    if not isinstance(hook, str) or (hook and not Path(hook).expanduser().is_absolute()):
+        raise ValueError("notify.hook_file must be empty or an absolute path")
+    return dict(enabled=opts.get("enabled", False), hold_seconds=hold, hook_file=hook,
+                hold_programs={x.strip().casefold() for x in programs})
 
 
 def relay_enabled(cfg: dict) -> bool:
@@ -623,6 +666,7 @@ SETTINGS = {
                               "(default true)"),
     "ui.lang": Setting(str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "
                             "page follows the browser, the lines stay English)", choices=("zh", "en")),
+    "ui.agent_friendly": (_bool, "on | off: experimental fixed-layout ccx ui for desktop agents (default off)"),
 }
 
 
@@ -642,6 +686,40 @@ def _toml_value(v) -> str:
     if isinstance(v, list):
         return "[" + ", ".join(_toml_value(x) for x in v) + "]"
     return json.dumps(str(v), ensure_ascii=False)
+
+
+def _write_settings(path: Path, text: str) -> None:
+    """Readers in other processes must see either the old settings or the complete new file."""
+    path = path.resolve()  # Replace the target, keeping a settings symlink intact.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        mode = None
+    # Let the OS apply the current umask to new settings without changing it for other threads.
+    tmp = path.with_name(f"{path.name}.{secrets.token_hex(12)}")
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666 if mode is None else 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+            stream.write(text)
+            stream.flush()
+            if mode is not None:
+                os.chmod(tmp, mode)
+            os.fsync(stream.fileno())
+        for attempt in range(11):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:  # Windows readers can briefly prevent replacement.
+                if os.name != "nt" or attempt == 10:
+                    raise
+                time.sleep(0.05)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except PermissionError:  # Windows cannot remove a temp file that inherited a read-only mode.
+            os.chmod(tmp, 0o600)
+            tmp.unlink(missing_ok=True)
 
 
 def set_setting(p: Paths, key: str, raw: str) -> dict:
@@ -669,8 +747,7 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
     for s, vals in cur.items():
         lines.append(f"\n[{s}]")
         lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
-    p.settings.parent.mkdir(parents=True, exist_ok=True)
-    p.settings.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_settings(p.settings, "\n".join(lines) + "\n")
     return {key: val}
 
 

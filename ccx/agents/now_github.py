@@ -1,7 +1,6 @@
 """Read open and recently merged GitHub PRs separately. Cache facts, never bodies or local links."""
 from __future__ import annotations
 
-import configparser
 import hashlib
 import json
 import re
@@ -22,11 +21,64 @@ FETCH_ERRORS = (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyE
 FIELDS = "number,title,headRefName,isDraft,state,mergedAt,updatedAt,body,statusCheckRollup,reviewDecision"
 
 
+def _literal(value):
+    # Only a single literal, optionally quoted. Do not guess at escapes or joined strings.
+    match = re.fullmatch(r'\s*(?:"([^"\\]+)"|([^\s"\\#;]+))\s*(?:[#;].*)?', value or "")
+    if not match:
+        raise ValueError("unsupported Git value")
+    return match[1] or match[2]
+
+
+def _direct_url(lines):
+    # Only inspect the local declarations that can affect the fetch URL. Git allows
+    # repeated keys (first fetch URL, *all* insteadOf prefixes) and bare boolean keys.
+    remotes = {}
+    rewrites = []
+    section = name = None
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith(("#", ";")):
+            continue
+        if line.endswith("\\") or "\0" in line:
+            return None
+        if line.startswith("["):
+            header = re.fullmatch(r'\[([A-Za-z0-9.-]+)(?:[ \t]+"([^"\\]*)")?\]\s*(?:[#;].*)?', line)
+            if not header:  # e.g. a setting on the same line as the section
+                return None
+            section, dot, _ = header[1].lower().partition(".")
+            name = header[2]
+            if section in ("include", "includeif"):
+                return None
+            if section == "remote":
+                if dot or not name:  # only [remote "name"] unambiguously supplies the name here
+                    return None
+                remotes.setdefault(name, [])
+            continue
+
+        option = re.fullmatch(r"([A-Za-z][A-Za-z0-9-]*)\s*(?:=(.*)|[#;].*)?", line)
+        if not option or not section:
+            return None
+        key, value = option[1].lower(), option[2]
+        if section == "extensions" and key == "worktreeconfig":
+            if _literal(value).lower() not in ("false", "off", "no", "0"):
+                return None  # config.worktree could add origin. Never open it.
+        elif section == "url" and key == "insteadof":
+            rewrites.append(_literal(value))
+        elif section == "remote" and key == "url":
+            remotes[name].append(value)
+
+    target = "origin"
+    if target not in remotes:
+        if len(remotes) != 1:
+            return None
+        target = next(iter(remotes))
+    # An empty url can reset the list. Require a nonempty literal at every position.
+    urls = [_literal(value) for value in remotes[target]]
+    return urls[0] if urls and not urls[0].startswith(tuple(rewrites)) else None
+
+
 def _repo(root):
     # No git subprocess, config includes, hub board/intake repo or GH_REPO fallback.
-    # Select the fetch URL only (a pushurl or a commented URL can point elsewhere).
-    cfg = configparser.ConfigParser(interpolation=None, strict=False, allow_no_value=True, default_section="",
-                                    inline_comment_prefixes=("#", ";"))
     gitdir = root / ".git"
     if gitdir.is_file():
         try:
@@ -42,14 +94,13 @@ def _repo(root):
                 gitdir = (gitdir / target).resolve(strict=True)
         except (OSError, ValueError, RuntimeError):
             return None
-    cfg.read(gitdir / "config", encoding="utf-8-sig")
-    remotes = [s for s in cfg.sections() if s.startswith('remote "')]
-    origin = 'remote "origin"'
-    if origin not in remotes:
-        if len(remotes) != 1:
-            return None
-        origin = remotes[0]
-    url = (cfg[origin].get("url") or "").strip('"')
+    try:
+        with (gitdir / "config").open(encoding="utf-8-sig") as f:
+            url = _direct_url(f)
+    except (OSError, ValueError):
+        return None
+    if not url or not url.isascii() or re.search(r"[\s?#;]", url):
+        return None
     if not re.match(r"(?i)^(?:https?://|ssh://|git://|git@github\.com:)", url):
         return None
     key = projects._remote_key(url)
@@ -83,7 +134,7 @@ def _list_prs(repo, state, limit, *filters):
             continue
         merged = pr["state"] == "MERGED"
         stamp = pr["mergedAt"] if merged else pr.get("updatedAt")
-        if type(pr["number"]) is not int or (merged and not stamp):
+        if type(pr["number"]) is not int or type(pr["isDraft"]) is not bool or (merged and not stamp):
             raise ValueError
         pulls.append({"number": pr["number"], "title": pr["title"], "branch": pr["headRefName"],
                       "draft": pr["isDraft"], "merged": merged,
@@ -130,6 +181,9 @@ def _row(pr, references):
     if (type(pr["number"]) is not int or pr["ci"] not in ("passing", "pending", "failing", "none")
             or (pr["at"] is not None and not ledger._is_finite_num(pr["at"]))):
         raise ValueError
+    if not isinstance(pr["refs"], list) or not all(
+            isinstance(ref, str) and re.fullmatch(r"[0-9]+", ref) for ref in pr["refs"]):
+        raise ValueError
     links = list(_links(pr, references))
     target = links[0] if len(links) == 1 else {}
     group = "running"
@@ -155,7 +209,10 @@ def collect(p, root, items, now, *, offline, refresh):
         path = p.state / f"now-github-{key}.json"
         cached, fresh = {}, False
         try:
-            cached = json.loads(path.read_text(encoding="utf-8"))
+            record = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(record, dict) and isinstance(record.get("pulls"), list):
+                cached = record
+            # A failed request without a usable snapshot still starts the retry delay.
             fresh = 0 <= now - path.stat().st_mtime < TTL
         except (OSError, ValueError, RecursionError):
             pass
@@ -179,9 +236,14 @@ def collect(p, root, items, now, *, offline, refresh):
         elif data["limited"] and source != "stale":  # old data is said first
             source = "limited"
         references = list(_references(items))
-        rows = [_row(pr, references) for pr in data["pulls"] if not pr["merged"] or pr["at"] >= now - WEEK]
+        rows = []
+        for pr in data["pulls"]:
+            if type(pr["merged"]) is not bool or type(pr["draft"]) is not bool:
+                raise ValueError
+            if not pr["merged"] or pr["at"] >= now - WEEK:
+                rows.append(_row(pr, references))
         return rows, source, data.get("merged_capped") is True
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError, configparser.Error):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, OverflowError):
         return [], "unavailable", False
 
 

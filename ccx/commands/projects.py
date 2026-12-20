@@ -25,7 +25,9 @@ def cmd_projects(a) -> int:
                                       '"DIR;DIR"`, then `ccx projects scan`'})
         return 0
     if sub == "show":
-        e = projects.find(cat, a.name)
+        e, refusal = projects.lookup_exact(cat, a.name)
+        if refusal:
+            raise ValueError(refusal)
         if not e:
             raise ValueError(f"no project named {a.name!r} in the catalog; `ccx projects` lists them")
         _out(e)

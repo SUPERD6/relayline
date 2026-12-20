@@ -1,0 +1,430 @@
+/* Fixed desktop-agent view. Only a deliberate refresh moves tasks. The server still owns
+   the command allowlist, previews and single-use confirmations. Never parse data as HTML.
+   Each part of the page fills on its own: one that cannot be read says so, the others carry on. */
+"use strict";
+(async function () {
+  const $ = id => document.getElementById(id);
+  const settings = location.pathname === "/settings";
+  const key = location.hash.match(/^#k=([A-Za-z0-9_-]+)/);
+  let token = key ? key[1] : "";
+  try {
+    if (token) sessionStorage.setItem("ccx-token", token);
+    else token = sessionStorage.getItem("ccx-token") || "";
+  } catch (_) { /* storage disabled */ }
+  if (key) history.replaceState(null, "", location.pathname);
+  // Until the words and the data are in, the refresh button in the page reloads it.
+  $("refresh").onclick = () => location.reload();
+  let words;
+  try {
+    words = await (await fetch("/agent-strings.json", {cache: "no-store"})).json();
+    if (!words.zh?.af_unknown || !words.en?.af_unknown) throw Error("strings");
+  } catch (_) {
+    $("receipt").textContent = "这一页的文字读不到，请刷新。 · This page's text could not be loaded. Please refresh.";
+    $("receipt").classList.add("error");
+    return;
+  }
+  if (settings) document.body.classList.add("settings");
+  let lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
+  let step = 0, busy = false, action = 0;
+  let copyOnly = false;
+  const t = (key, args = {}) => (words[lang][key] || words[lang].af_unknown)
+    .replace(/\{(\w+)\}/g, (_, name) => args[name] ?? "");
+  const short = text => {
+    const s = String(text ?? "").replace(/\s+/g, " ").trim();
+    return s.length > 30 ? s.slice(0, 29) + "…" : s;
+  };
+  const PARTS = ["decisions", "tasks", "reviews", "budget", "progress"];
+
+  function add(parent, tag, text = "") {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  }
+  function receipt(text, error = false) {
+    $("receipt").textContent = text;
+    $("receipt").classList.toggle("error", error);
+    $("receipt").scrollTop = 0;
+  }
+  function failed(err) {
+    if (err.refusal) {
+      $("preview").replaceChildren();
+      add($("preview"), "p", err.message);
+      if (err.copy) add($("preview"), "pre", err.copy);
+      receipt([err.message, err.copy].filter(Boolean).join("\n"), true);
+      return;
+    }
+    receipt(t("af_failed", {reason: err.message || t("af_error")}), true);
+  }
+  function unavailable(box) {
+    box.replaceChildren();
+    add(box, "p", t("af_unavailable")).className = "unavailable";
+  }
+  function words_() {
+    document.documentElement.lang = lang;
+    for (const node of document.querySelectorAll("[data-word]")) node.textContent = t(node.dataset.word);
+  }
+
+  // The server's common refusals in the page's language; anything else keeps its original text in brackets.
+  const REASONS = [
+    [/^token$/, "af_err_token"],
+    [/^(origin|host)$/, "af_err_origin"],
+    [/^(json only|bad_request)$/, "af_err_bad"],
+    [/^not found$/, "af_err_route"],
+    [/^server$/, "af_err_server"],
+    [/^this confirmation has expired or was used/, "af_err_expired"],
+    [/no longer (on the page|there|exists)|not on the board|not in this thread/, "af_err_gone"],
+    [/^too many unconfirmed/, "af_err_busy"],
+    [/^role configuration or template changed/, "af_err_changed"],
+    [/^select a project shown on the page/, "af_missing"],
+    [/^an empty message$/, "af_err_empty"],
+    [/^af_save_error$/, "af_save_error"],
+  ];
+  function reasonText(raw) {
+    raw = String(raw);
+    for (const [pattern, word] of REASONS) if (pattern.test(raw)) return t(word);
+    return t("af_err_other", {raw});
+  }
+
+  async function api(path, body) {
+    const headers = {"X-CCX-Token": token};
+    const opts = {headers, cache: "no-store"};
+    if (body) {
+      headers["Content-Type"] = "application/json";
+      opts.method = "POST";
+      opts.body = JSON.stringify(body);
+    }
+    let res, data;
+    try {
+      res = await fetch(path, opts);
+      data = await res.json();
+    } catch (_) { throw Error(t("af_error")); }
+    if (res.status === 403 && ["person_check_unavailable", "off_from_terminal"].includes(data.error)) {
+      const key = data.error === "off_from_terminal" ? "af_off_terminal" : "af_not_you";
+      throw Object.assign(Error(t(key)), {refusal: true, copy: data.copy});
+    }
+    if (!res.ok || data.ok === false || data.delegated === false || data.error) {
+      const reason = data.reason || data.error || data.err || data.out;
+      throw Error(reason ? reasonText(reason) : t("af_error"));
+    }
+    return data;
+  }
+
+  // One receipt slot, including synchronous validation, preview, failed HTTP and command errors.
+  // keep: a confirmation leaves the command it confirms on screen.
+  function bind(el, work, {preview = false, keep = false} = {}) {
+    el.type = "button";
+    el.onclick = async () => {
+      if (busy) return;
+      busy = true;
+      const label = el.textContent;
+      const id = t("af_step", {n: ++step});
+      const controls = document.querySelectorAll("button, input, select, textarea");
+      controls.forEach(c => c.disabled = true);
+      receipt(t("af_started", {action: preview ? t("af_checking") : label, id}));
+      try {
+        if (!keep) resetPreview();
+        const result = await work();
+        receipt(t(result.started ? "af_started" : "af_done", {
+          action: result.action || label, id: result.id ?? id
+        }));
+      } catch (err) { failed(err); }
+      finally {
+        controls.forEach(c => c.disabled = false);
+        busy = false;
+      }
+    };
+    return el;
+  }
+  function button(parent, label, work, opts) {
+    return bind(add(parent, "button", label), work, opts);
+  }
+
+  function resetPreview() {
+    $("preview").textContent = t("af_guide");
+  }
+  document.addEventListener("input", resetPreview);
+  document.addEventListener("change", resetPreview);
+
+  async function prepare(kind, body, label, note) {
+    const r = await api("/api/" + kind + "/prepare", body);
+    const box = $("preview");
+    box.replaceChildren();
+    add(box, "strong", label);
+    add(box, "pre", r.cmd);
+    if (kind === "say") add(box, "p", r.to + " · " + r.thread + "\n" + body.text);
+    if (r.main_repo) add(box, "p", t("chat_in_main", {name: r.main_repo}));
+    if (note) add(box, "p", t(note));
+    if (r.demo && r.spends) {
+      add(box, "p", t("act_demo"));
+      return {action: t("af_demo")};
+    }
+    if (!r.nonce) throw Error(t("af_error"));
+    if (r.spends) add(box, "p", t("af_cost"));
+    if (r.undo) {
+      for (const [key, title] of [["restore", "undo_restore"], ["move_aside", "undo_aside"]]) {
+        if (r.undo[key]?.length) add(box, "p", t(title) + "\n" + r.undo[key].join("\n"));
+      }
+      if (r.undo.chain_from) add(box, "p", t("undo_chain", {r: r.undo.chain_from}));
+    }
+    const confirm = t(kind === "say" ? "af_send" : r.spends ? "af_spend" : "af_confirm");
+    button(box, confirm, async () => {
+      const out = await api("/api/" + kind + "/run", {nonce: r.nonce});
+      if (out.executed === false) throw Error(t("act_demo"));
+      if (!out.ok) throw Error(t("af_error"));
+      return {started: out.started, action: t(out.started ? "af_launch" : kind === "say" ? "af_sent" : "af_ran"),
+              id: out.run_id || out.posted?.id || out.action || out.pid};
+    }, {keep: true}).className = "primary";
+    return {action: t("af_ready")};
+  }
+
+  // A draft stays on the page. Do not interpolate shell expansions or ambiguous quotes into a command.
+  function copyDraft(panel, input, folder, commands, select) {
+    add(panel, "p", t("af_not_you"));
+    const box = add(panel, "div");
+    function update() {
+      box.replaceChildren();
+      const path = folder(), text = input.value;
+      if (!path || !text.trim()) return;
+      // A backslash in a POSIX name is literal. Only drive and UNC paths have Windows separators.
+      const cwd = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("\\", "/") : path;
+      if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)) || text === "-") {
+        add(box, "p", t("af_manual"));
+        return;
+      }
+      for (const cmd of commands(' --cwd "' + cwd + '"')) add(box, "pre", cmd + ' -- "' + text + '"');
+    }
+    input.oninput = update;
+    if (select) select.onchange = update;
+    update();
+  }
+
+  function compose(data) {
+    const panel = $("compose"), old = $("project")?.value, draft = $("draft")?.value || "";
+    try {
+      panel.replaceChildren();
+      const projects = data.projects;
+      if (!projects.length) { add(panel, "p", t("af_empty")); return; }
+      const select = add(add(panel, "label", t("runs_project")), "select");
+      select.id = "project";
+      for (const pr of projects) add(select, "option", pr.name + " · " + pr.path).value = pr.id;
+      if (old) select.value = old;
+      const input = add(add(panel, "label", t("af_task")), "textarea");
+      input.id = "draft";
+      input.rows = 2;
+      input.value = draft;
+      if (copyOnly) {
+        return copyDraft(panel, input, () => projects.find(p => p.id === select.value)?.path,
+          cwd => ["codex", "claude"].map(agent => "ccx run --to " + agent + " --mode read" + cwd), select);
+      }
+      for (const agent of ["codex", "claude"]) {
+        const label = t("af_" + agent);
+        button(panel, label, () => {
+          if (!select.value || !input.value.trim()) throw Error(t("af_missing"));
+          // chat_argv uses POSIX shlex. Quote as one task even for flags, quotes and newlines.
+          const text = "ccx run --to " + agent + " --mode read -- '" + input.value.replaceAll("'", "'\\''") + "'";
+          return prepare("chat", {project: select.value, text}, label);
+        }, {preview: true});
+      }
+    } catch (_) { unavailable(panel); }
+  }
+
+  // `what` names the task or piece, so each button reads on its own and stays unique on the screen.
+  function actions(card, group, where, prefix, what) {
+    (group || []).forEach((b, index) => {
+      if (!b.run || (copyOnly && b.person)) {
+        add(card, "p", t("af_copy") + " · " + t(b.label));
+        if (copyOnly && b.person) add(card, "p", t("af_not_you"));
+        add(card, "code", b.cmd);
+        return;
+      }
+      const fields = {};
+      if (b.argv.includes("{usd}")) {
+        fields.usd = add(add(card, "label", t("act_usd")), "input");
+        fields.usd.type = "number";
+        fields.usd.step = "0.01";
+      }
+      if (b.argv.includes("{note}")) {
+        fields.note = add(add(card, "label", t("af_reason")), "input");
+        fields.note.maxLength = 200;
+      }
+      const choice = {b_ok: "af_accept", b_bad: "af_return"}[b.label] || b.label;
+      const label = t("af_check", {n: ++action, action: t(choice), what});
+      button(card, label, () => {
+        const fill = {};
+        for (const [key, field] of Object.entries(fields)) fill[key] = field.value;
+        return prepare("act", {...where, btn: prefix + index, fill}, label, b.note);
+      }, {preview: true});
+    });
+  }
+
+  // Every piece of every task, children included. A part built from pieces never reads a broken list as empty:
+  // it says it cannot be read instead (no "no decisions" when the decisions could not be read).
+  function eachPiece(data, fn) {
+    for (const pr of data.projects) {
+      for (const task of pr.tasks) {
+        const visit = p => { fn(pr, task, p); (p.children || []).forEach(visit); };
+        task.pieces.forEach(visit);
+      }
+    }
+  }
+  const pieceName = p => [p.run_id || p.id, p.title].join(" · ");
+  const pieceTag = p => p.run_id || short(p.title || p.id);   // runs often share a title; the run ID does not
+  const taskTitle = (pr, task) => [pr.name, task.folder, task.title || task.id].filter(Boolean).join(" · ");
+
+  function renderDecisions(data) {
+    const box = $("decisions");
+    try {
+      box.replaceChildren();
+      eachPiece(data, (pr, task, p) => {
+        if (!p.act) return;
+        const row = add(box, "article");
+        add(row, "strong", t(p.act.what));
+        add(row, "p", pr.name + " · " + pieceName(p));
+        if (p.act.why) add(row, "p", t(...p.act.why));
+        for (const issue of p.review?.issues || []) add(row, "p", issue);
+        actions(row, p.act.buttons, {project: pr.id, task: task.id, piece: p.id}, "a", pieceTag(p));
+      });
+      for (const conv of data.conversations) {
+        for (const msg of conv.todos) {
+          const row = add(box, "article");
+          add(row, "strong", [conv.name, msg.from, msg.id].join(" · "));
+          add(row, "p", msg.text);
+          const input = add(add(row, "label", t("af_answer", {id: msg.id})), "textarea");
+          if (copyOnly) {
+            if (Number.isSafeInteger(msg.id)) copyDraft(row, input, () => conv.path, cwd => ["ccx reply" + cwd + " " + msg.id]);
+            else add(row, "p", t("af_not_you"));
+            continue;
+          }
+          const label = t("af_reply", {n: ++action, id: msg.id});
+          button(row, label, () => prepare("say", {project: conv.id, thread: msg.key,
+            reply_to: msg.id, text: input.value}, label), {preview: true});
+        }
+      }
+      if (!box.childElementCount) add(box, "p", t("af_clear"));
+    } catch (_) { unavailable(box); }
+  }
+
+  function renderTasks(data) {
+    const box = $("tasks");
+    try {
+      box.replaceChildren();
+      for (const pr of data.projects) {
+        for (const task of pr.tasks) {
+          const where = {project: pr.id, task: task.id};
+          const card = add(box, "article");
+          add(card, "strong", taskTitle(pr, task));
+          actions(card, task.ctl, where, "c", short(task.title || task.id));
+          const piece = p => {
+            const status = t(p.status === "run" ? "af_running" :
+              p.status === "done" && p.verdict?.soft ? "st_done_soft" : "st_" + p.status);
+            add(card, "p", pieceName(p) + " · " + status);
+            if (p.summary) add(card, "p", p.summary);
+            actions(card, p.ctl, {...where, piece: p.id}, "c", pieceTag(p));
+            (p.children || []).forEach(piece);
+          };
+          task.pieces.forEach(piece);
+        }
+      }
+      if (!box.childElementCount) add(box, "p", t("af_empty"));
+    } catch (_) { unavailable(box); }
+  }
+
+  function renderProgress(data) {
+    const box = $("progress");
+    try {
+      box.replaceChildren();
+      const summary = [t("ov_running", {n: data.running.length}),
+                       t("af_updated", {time: new Date(data.generated * 1000).toLocaleTimeString(lang)})];
+      add(box, "p", summary.join(" · "));
+      eachPiece(data, (pr, task, p) => {
+        if (p.live) add(box, "p", [p.worker, pieceName(p), t("af_duration", {n: p.secs})].join(" · "));
+      });
+    } catch (_) { unavailable(box); }
+  }
+
+  function renderReviews(data) {
+    const box = $("reviews");
+    try {
+      box.replaceChildren();
+      const reviewed = [];
+      eachPiece(data, (pr, task, p) => {
+        if (p.review?.verdict && !["not-run", "skipped"].includes(p.review.verdict)) reviewed.push(p);
+      });
+      reviewed.sort((a, b) => b.ts - a.ts);
+      for (const p of reviewed.slice(0, 5)) {
+        add(box, "p", [p.run_id || p.id, p.reviewer, t("rv_" + p.review.verdict)].filter(Boolean).join(" · "));
+      }
+      if (!box.childElementCount) add(box, "p", t("af_unreviewed"));
+    } catch (_) { unavailable(box); }
+  }
+
+  function renderBudget(data) {
+    const box = $("budget");
+    try {
+      box.replaceChildren();
+      for (const pr of data.projects) {
+        for (const task of pr.tasks) {
+          if (task.budget == null) continue;
+          const left = (task.budget - (task.spent || 0)).toFixed(2);
+          add(box, "p", taskTitle(pr, task) + " · $" + left);
+        }
+      }
+      if (!box.childElementCount) add(box, "p", t("af_unlimited"));
+    } catch (_) { unavailable(box); }
+  }
+
+  function render(data) {
+    action = 0;
+    compose(data);
+    renderDecisions(data);
+    renderTasks(data);
+    renderReviews(data);
+    renderBudget(data);
+    renderProgress(data);
+  }
+  async function load() {
+    let data;
+    try { data = await api("/api/data"); }
+    catch (err) {
+      PARTS.forEach(id => unavailable($(id)));
+      throw err;
+    }
+    render(data);
+  }
+
+  function mode(enabled) {
+    $("mode").replaceChildren();
+    add($("mode"), "small", "ui.agent_friendly");
+    button($("mode"), t(enabled ? "af_disable" : "af_enable"), async () => {
+      const result = await api("/api/agent-friendly", {enabled: !enabled});
+      mode(result.enabled);
+      return {action: t("af_saved")};
+    });
+    if (settings || !enabled) add($("mode"), "a", t("af_home")).href = "/";
+  }
+
+  words_();
+  bind($("refresh"), async () => {
+    await load();
+    return {};
+  });
+  try {
+    if (!token) {
+      if (!settings) PARTS.forEach(id => unavailable($(id)));
+      throw Error(t("no_token"));
+    }
+    const cfg = await api("/api/agent-friendly");
+    if (cfg.lang) lang = cfg.lang;
+    words_();
+    const check = await api("/api/person-check").catch(() => ({available: false}));
+    copyOnly = cfg.enabled && check.available !== true;
+    const beat = () => api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {}).catch(() => {});
+    beat();
+    setInterval(beat, 10000);
+    mode(cfg.enabled);
+    resetPreview();
+    receipt(t("af_idle"));
+    if (!settings) await load();
+  } catch (err) { failed(err); }
+})();

@@ -21,7 +21,7 @@ from typing import Iterator
 from . import zstdlines
 from .usage import RolloutFolder
 
-FOLD_VERSION = 1          # the folding (usage.RolloutFolder) or the stored layout changed
+FOLD_VERSION = 3          # v2 let copied session metadata change the owner and start time (#1407)
 LIMITS_VERSION = 1        # a limit in zstdlines.Limits changed: a file that was too big or too slow is tried again
 NEEDLES = ('"session_meta"', '"turn_context"', '"token_count"')
 RETRY_TRIES = 3           # a file that timed out or crashed the decoder is tried again this many times in a row,

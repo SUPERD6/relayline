@@ -18,12 +18,14 @@ them starts or lands until the verdict is changed or a newer run of the piece pa
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 import threading
 import time
 import uuid
 from contextlib import contextmanager
+from decimal import Decimal, ROUND_DOWN, localcontext
 from pathlib import Path
 
 MAX_DEPTH = 3
@@ -160,7 +162,17 @@ def _lock(root: Path, timeout: float = 10.0):
             token = token[:os.write(fd, token)]    # whose lock it is: a release removes only its own
         except OSError:
             token = b""                        # unmarked: ours only while it stays empty (a takeover marks it)
-        yield
+        start = time.monotonic()
+
+        def still_held() -> bool:
+            # A grant can wait on another lock. Never append on a stale or replaced queue lock.
+            try:
+                return bool(token and lock.read_bytes() == token and not _stale(lock, timeout)
+                            and time.monotonic() - start < timeout - 1)
+            except OSError:
+                return False
+
+        yield still_held
     finally:
         try:
             os.close(fd)
@@ -236,16 +248,34 @@ def _unlink(lock: Path, token: bytes | None = None, tries: int = 100) -> None:
 
 
 def _append(root: Path, ev: dict) -> None:
+    _append_many(root, [ev])
+
+
+def _append_many(root: Path, events, check=None) -> None:
+    """One write and sync while the caller owns the queue lock, even for a batch of verdicts."""
+    # A worker launched by filename can import this file as top-level "queue". Keep relative imports local.
+    from .memory import append_separator
+    lines = "".join(json.dumps({**ev, "ts": time.time()}, ensure_ascii=False) + "\n" for ev in events)
+    # open_append would write a separator before the final ownership check. Keep it in this single write.
+    if lines:
+        lines = append_separator(_file(root)) + lines
     with open(_file(root), "a", encoding="utf-8") as f:
-        f.write(json.dumps({**ev, "ts": time.time()}, ensure_ascii=False) + "\n")
+        if check:
+            check()
+        f.write(lines)
         f.flush()
         os.fsync(f.fileno())
+
+
+def _journal_lines(root: Path) -> list[str]:
+    from .memory import log_lines
+    return log_lines(_file(root).read_text(encoding="utf-8"))
 
 
 def load(root: Path) -> dict:
     """-> {"items": {id: item}, "order": [ids], "budget_usd": float|None, "meta": {...}}"""
     try:
-        lines = _file(root).read_text(encoding="utf-8").splitlines()
+        lines = _journal_lines(root)
     except OSError:
         lines = []
     return from_events(root, _events(lines))
@@ -310,22 +340,58 @@ def open_question(item: dict) -> dict | None:
     return questions[-1] if questions and "answer" not in questions[-1] else None
 
 
-def update(root: Path, item_id: str, *, starting: bool = False, **fields) -> list[dict] | None:
+class StartRefused(Exception):
+    """A batch lost permission to start this item. No attempt was made."""
+
+
+def update(root: Path, item_id: str, *, starting: bool = False, can_start=None, **fields) -> list[dict] | None:
     """At dispatch, recheck under the lock in case a question arrived after ready().
     Return the latest answers to send, or None if the start was refused."""
-    with _lock(root):
+    with _lock(root) as held:
         answers = None
         if starting:
-            item = load(root)["items"][item_id]
+            q = load(root)
+            if can_start and item_id not in q["items"]:
+                raise StartRefused("piece no longer in the queue")
+            item = q["items"][item_id]
             if open_question(item):
                 return None
+            if can_start:
+                if not can_start(q, item):
+                    raise StartRefused("needs approval")
+                if not held():
+                    raise StartRefused("queue lock lost, run the batch again")
             answers = item.get("questions", [])
         _append(root, {"ev": "update", "id": item_id, **fields})
         return answers
 
 
-def set_budget(root: Path, usd: float | None) -> None:
+class BudgetRaise(ValueError):
+    """Report the limit seen under the lock, even if another writer changes it later."""
+
+    def __init__(self, current: float | None):
+        super().__init__("cannot raise the queue budget with --lower-only")
+        self.current = current
+
+
+def current_budget(root: Path) -> float | None:
+    # load() tolerates unreadable files and damaged rows for display. Neither proves there is no limit.
+    try:
+        lines = _journal_lines(root)
+    except FileNotFoundError:
+        lines = []
+    try:
+        return from_events(root, (json.loads(line) for line in lines if line.strip()))["budget_usd"]
+    except (AttributeError, TypeError, KeyError) as exc:
+        raise ValueError("cannot read the queue budget") from exc
+
+
+def set_budget(root: Path, usd: float | None, lower_only: bool = False) -> None:
     with _lock(root):
+        if lower_only:
+            current = current_budget(root)
+            if usd is None or not math.isfinite(usd) or (current is not None and usd > current):
+                raise BudgetRaise(current)
         _append(root, {"ev": "meta", "budget_usd": usd})
 
 
@@ -339,7 +405,7 @@ def awaiting_merge(it: dict) -> bool:
                 and it["verified_run"] == it.get("run"))
 
 
-def record_run_verdict(record: dict) -> None:
+def record_run_verdict(record: dict, *, granted: bool = False) -> None:
     """Persist an explicit verify on the exact unverified piece, including later changes of verdict."""
     from .workspace import worktree_repo
 
@@ -351,6 +417,11 @@ def record_run_verdict(record: dict) -> None:
     for root in dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None)):
         if root is None or not _file(root).is_file():
             continue
+        from .accept import landed_head
+        if granted:
+            before = load(root)["items"].get(item_id, {})
+            head = (landed_head(root, before) if before.get("run") == rid and record["verdict"]["ok"]
+                    and before.get("worktree") and not before.get("merged") else None)
         with _lock(root):
             it = load(root)["items"].get(item_id, {})
             if it.get("run") != rid:
@@ -360,8 +431,9 @@ def record_run_verdict(record: dict) -> None:
             event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
                      "verdict": record["verdict"]["ok"]}
             if event["verdict"] and it.get("worktree") and not it.get("merged"):
-                from .accept import landed_head
-                if head := landed_head(root, it):
+                if not granted:
+                    head = landed_head(root, it)
+                if head and (not granted or it == before):
                     event["merged"] = head
             _append(root, event)
         close_parents(root)
@@ -794,14 +866,25 @@ def add_split(root: Path, parent: dict, pieces: list[dict]) -> list[str]:
     takes the parent's check and where it came from (ccx/plan_check.py: a check typed as `ccx q add --check` runs as
     given, one from a plan runs only a listed command); with none, the parts have none (not verified)."""
     ids: list[str] = []
-    left = None
+    share = None
     if parent.get("budget_usd") is not None:       # each part gets an equal share of what the parent has left
-        left = max(0.0, float(parent["budget_usd"]) - float(parent.get("cost_usd") or 0)) / max(1, len(pieces))
+        budget = Decimal(str(parent["budget_usd"]))
+        with localcontext() as ctx:
+            # Keep space for the integer digits plus six decimal places, including large finite budgets.
+            ctx.prec = max(ctx.prec, budget.adjusted() + 8)
+            ctx.rounding = ROUND_DOWN
+            left = budget - Decimal(str(parent.get("cost_usd") or 0))
+            per_part = max(Decimal(0), left) / max(1, len(pieces))
+            cap = per_part.quantize(Decimal("0.000001")) if per_part.is_finite() else per_part
+            share = float(cap)
+            # The queue stores JSON numbers. Conversion to float can round a large share back up.
+            if Decimal(str(share)) > cap:
+                share = math.nextafter(share, 0.0)
     for p in pieces:
         deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
         it = add(root, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                  check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"), to=parent.get("to"),
-                 budget_usd=round(left, 6) if left is not None else None)
+                 budget_usd=share)
         ids.append(it["id"])
     update(root, parent["id"], status="split", summary=f"split into {', '.join(ids)}")
     return ids

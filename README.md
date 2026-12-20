@@ -20,6 +20,11 @@ and one ledger counts the usage of both (costs are API-equivalent estimates; a s
      animation below stays, labelled as stand-in CLIs and made-up costs. -->
 <p align="center"><img alt="Animated demo, 15 seconds: ccx route picks Codex gpt-6-luna low; ccx run hands the task from Claude Code to Codex and it is done in one attempt; the receipt shows the check ccx ran again (passed), another vendor's review (pass) and the cost; ccx ui shows the same receipt on its page (stand-in CLIs, made-up costs, not a real recording)" src="https://raw.githubusercontent.com/SUPERD6/relayline/main/docs/assets/demo.svg" width="100%"></p>
 
+**Try a handoff before setup** (experimental). From the trusted source tree with Python 3.11+, run
+`python -I -S -B scripts/demo/mcp_handoff.py` or double-click `scripts/demo/try-handoff.cmd` on Windows.
+Two scripted clients exchange one question over MCP. Watch the first client reconnect and recover the same ticket.
+No login or model call. See `docs/mcp-handoff.md` for client setup and limitations.
+
 ```bash
 pipx install relayline      # no pipx: python -m pip install relayline (details under "Quick start")
 ccx setup     # setup asks one question; the full steps are under "Quick start"

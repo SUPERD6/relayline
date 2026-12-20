@@ -563,6 +563,12 @@ def _hits(cat: dict, raw: str) -> list[dict]:
 def find(cat: dict, name: str) -> dict | None:
     """The entry whose name, alias or path is exactly `name` (case-insensitive); None if none or several. A folder
     that is gone loses to one that is there; a project whose folder is gone is still found when nothing else is."""
+    entry, _ = lookup_exact(cat, name)
+    return entry
+
+
+def lookup_exact(cat: dict, name: str) -> tuple[dict | None, str | None]:
+    """Return the exact match and any reason to refuse a fuzzy fallback."""
     raw = name.strip()
     hits = _hits(fold(cat), raw)
     if hits:
@@ -572,10 +578,13 @@ def find(cat: dict, name: str) -> dict | None:
             gone = [e for e in fold(cat.get("_raw", cat), live=False).get("projects") or []
                     if e["name"].casefold() == want and not _is_dir(e["path"])]
             if gone:
-                return None
+                holders = ", ".join(h["name"] for h in hits)
+                return None, (f"the folder of the project named exactly {gone[0]['name']!r} is gone "
+                              f"({gone[0]['path']}). "
+                              f"That name is also an alias for {holders}. Give the intended project name or path.")
     else:
         hits = _hits(fold(cat.get("_raw", cat), live=False), raw)
-    return hits[0] if len(hits) == 1 else None
+    return (hits[0] if len(hits) == 1 else None), None
 
 
 def brief_row(e: dict) -> dict:
@@ -722,15 +731,54 @@ def where(cat: dict, text: str, limit: int = 5) -> dict:
 APPROVAL = re.compile(r"审批|批准|授权|同意后|冻结|签字|approv|authori[sz]|sign-?off|frozen|freeze", re.I)
 
 
+def _said_at(name: str, sentence: str) -> list[tuple[int, int]]:
+    """Where `name` stands in the sentence. In doubt it counts, also inside a path (that may be the folder that is
+    gone): a needless refusal asks for the exact name, a miss starts work in the wrong project. It does not count
+    - as part of a longer word: a letter, digit, "_", "-" or "+" beside it. Chinese has no spaces, so a Chinese
+      character beside it ends the word, except for a name that is itself a Chinese verb ("改" in "改一下");
+    - as a file ("name.ext"), and a one-letter name as a language or a drive ("C#", "C:\\"; "v#42" is an issue of v);
+    - when the name is only a filler word ("old", "the")."""
+    text, want = (" ".join(x.casefold().split()) for x in (sentence, name))
+    if not want or want in STOP_EN or want in STOP_ZH:
+        return []
+
+    def cjk(ch: str) -> bool:
+        return bool(CJK.fullmatch(ch * 2))
+
+    def joins(a: str, b: str) -> bool:
+        return all((ch.isalnum() or ch in "_-+") and (want in tuple(VERB_ZH) or not cjk(ch)) for ch in (a, b))
+    out, i = [], text.find(want)
+    while i >= 0:
+        j = i + len(want)
+        before, after = text[:i].rstrip("."), text[j:]
+        other = (after[:1] == "." and after[1:2].isalnum() and not cjk(after[1])
+                 or len(want) == 1 and re.match(r"#(?!\d)|:[\\/]", after))
+        if not other and not (before and joins(before[-1], want[0])) and not (after and joins(want[-1], after[0])):
+            out.append((i, j))
+        i = text.find(want, i + 1)
+    return out
+
+
 def resolve(cat: dict, words: str) -> dict:
     """The one project `words` names (a name, an alias, a path or a sentence); ValueError listing the candidates
     when there is none or more than one."""
-    e = find(cat, words)
+    e, refusal = lookup_exact(cat, words)
+    if refusal:
+        raise ValueError(f"--project {words!r}: {refusal}")
     if e:
         return e
     r = where(cat, words)
     if r["pick"]:
-        return find(cat, r["pick"]) or {}
+        picked = find(cat, r["pick"]) or {}
+        said = {n: _said_at(n, words) for n in [r["pick"], *(picked.get("aliases") or [])]}
+        for alias, spots in said.items():
+            # "Widget" inside "Old Widget" is not said on its own; next to the project's real name it is, and is refused
+            alone = [(i, j) for i, j in spots if not any(x <= i and j <= y and y - x > j - i
+                                                         for other in said.values() for x, y in other)]
+            refusal = lookup_exact(cat, alias)[1] if alone else None
+            if refusal:
+                raise ValueError(f"--project {words!r}: {refusal}")
+        return picked
     names = ", ".join(f"{c['name']} ({c['confidence']})" for c in r["candidates"])
     raise ValueError(f"--project {words!r} does not name one project: "
                      + (f"candidates {names}; give the name" if names else "nothing in the catalog fits; "

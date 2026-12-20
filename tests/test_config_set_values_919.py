@@ -181,6 +181,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "hooks.timeout_s": number("hooks.timeout_s"),
     "hooks.takeover": on_off("hooks.takeover"),
     "ui.lang": choice("ui.lang", "zh or en", "zh", "en"),
+    "ui.agent_friendly": on_off("ui.agent_friendly"),
 }
 
 

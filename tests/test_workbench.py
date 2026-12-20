@@ -1317,7 +1317,7 @@ def test_linked_worktrees_show_under_their_repository_and_write_in_their_own_fol
     assert board.entries(tree)[-1]["text"] == "the second one" and not board.entries(main)
 
 
-@pytest.mark.skipif(not os.environ.get("CCX_UI_BROWSER"), reason="set CCX_UI_BROWSER for the workbench smoke")
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER for the workbench smoke")
 def test_workbench_in_browser_replies_accepts_and_returns_only_on_confirm(tmp_path, desk):
     from test_ui_runs import HeadlessBrowser
     root, other = tmp_path / "one", tmp_path / "two"

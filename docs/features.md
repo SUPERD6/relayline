@@ -8,6 +8,24 @@ Also experimental and off by default: [quota handoff and explicit cross-vendor c
 Receipts also report [pending Git steps](git-pending.md); optional parent-side conflict staging is experimental
 and off by default.
 
+## Desktop agent mode for `ccx ui` (experimental, off by default)
+
+Run `ccx config set ui.agent_friendly on`, then open or reload the live `ccx ui` home page.
+To switch in the browser, open the printed address first, then visit `/settings` on the same host and port
+in that tab. The agent view also has the setting at the bottom. Reopen the home page to apply a change.
+Only a terminal can restore the ordinary overview with `ccx config set ui.agent_friendly off`. Set `ui.lang` to `zh` or `en`
+with `ccx config set`, or leave it unset to follow the browser.
+
+The top shows pending decisions, recent independent reviews and each capped queue's remaining budget.
+Select a project and describe a read-only task to see commands for Codex and Claude.
+While [person checks](grants.md#dashboard) are unavailable, sensitive actions are copy-only and budgets cannot increase.
+Check the preview before confirming an allowed action. The receipt stays in place until the next action.
+Choose **Refresh tasks and progress** at the bottom to update the cards and discard the preview.
+The page never moves tasks automatically. A part whose data cannot be read says so on its own; the other parts
+and the refresh button keep working (malformed task pieces affect every part that reads them: tasks, decisions,
+reviews and progress). Runs at `/runs`, static exports and `--workbench` keep their own views.
+No desktop agent has been tested live. ccx does not read the screen or drive the keyboard or mouse.
+
 ## See delegated work
 
 `ccx ui` links to **Runs** (`/runs` or `/#/runs`). All saved runs, including live ones, have project/status/date
@@ -176,6 +194,14 @@ four-second timeout. Only `--all` and `--json` show merged PRs. Among open PRs, 
 **Stuck or failed**. Ready PRs with passing CI or no checks (`facts.ci: "none"`) go to **Delivered,
 awaiting acceptance**. Other drafts and PRs with pending checks go to **Running**.
 
+`ccx now` uses the first fetch URL declared directly in the repository's Git config for `origin`
+or the sole remote. It reads the common config for linked worktrees. An empty `url` on the selected remote
+can reset the list, so the card skips the GitHub lookup and cache (`not applicable`) even if another URL follows.
+It also skips both for `include` or `includeIf`, enabled `extensions.worktreeConfig`, a matching
+`url.<base>.insteadOf` prefix, or syntax it cannot interpret safely. Push-only rules do not change the fetch
+URL. It does not run Git or read included files, `config.worktree`, user or system settings to resolve the
+remote. Rewrites outside the repository's config are therefore invisible to the card.
+
 A PR links to local work when its body says `Fixes #N` or `Refs #N` for an issue the item names, or its
 branch contains a run or queue ID. Even `release/q1-report` links to queue item `q1`. “External, not
 linked” means no explicit reference matched. Similar titles never count.
@@ -184,8 +210,9 @@ The top-level JSON field `github` reports `live` for fresh results, `cached` for
 `not applicable` when no GitHub remote can be identified. Three states add one to `incomplete`:
 `limited` when the open-PR limit (100) is reached or the merged query fails (open PRs stay visible). The merged list is capped at 30 by design, the most recently created first (GitHub search has no sort by merge time); that does not count as incomplete, and `github_merged_capped: true` says older merges may be missing, `stale` when
 showing a previous snapshot after a failed refresh or an expired snapshot offline, and `unavailable`
-when no snapshot can be shown. `--offline` reads only the cache. `--refresh` bypasses the five-minute
-cache, including the wait before retrying a failed request.
+when no snapshot can be shown. A cached snapshot must be a JSON object with a `pulls` array.
+`--offline` reads only the cache. A failed lookup delays retries for five minutes even if the cache was damaged.
+`--refresh` bypasses both the five-minute cache and the retry delay.
 
 `ccx now --all` lists every item beyond the 1,200-character preview. `ccx now --json` returns all items (merged PRs within the cap above)
 with their group and evidence (board messages have no run evidence). No model or read receipts.
@@ -219,7 +246,8 @@ substitutions from the recorded `quota_fallback` or quota attempt. The requested
 attempt and the actual agent from the final `to`, including saved old records. `substituted_for` by itself does
 not establish a quota cause, even across vendors: without explicit cause or quota evidence its reason remains
 `unknown`. Original status filters remain available alongside budget/review display filters.
-The page reads quota from `/api/data`; the read-only, authenticated `GET /api/quota` exposes the same cached
+The overview's quota panel reads `GET /api/panel/quota` ([panels](panels.md)). The side bar reads quota from
+`/api/data`; the read-only, authenticated `GET /api/quota` exposes the same cached
 readings without blocking for the first scan: use, reset, `read_at`, `freshness` (minutes), `stale`,
 `auto_refresh_min`, `unknown`, `loading`, `read_error`, `reader`, `refresh_command`, and the last probe's
 `error` / `probe_at`. Readings older than
@@ -333,6 +361,51 @@ Screenshots: `ccx demo`'s data, taken by `python scripts/make_shots.py`.
 
 The screenshots above come from `ccx demo`'s made-up data (`python scripts/make_shots.py`); `python scripts/ui_demo.py`
 still builds a throwaway hub with real ccx runs on stand-in CLIs, nobody's real work.
+
+## Silent desktop notifications (`ccx notify`, experimental, off by default)
+
+Add this section to your own `<hub>/ccx/tiers.toml`, then run `ccx notify` in a terminal. Leave it running
+until Ctrl+C. To disable it, stop it and set `enabled = false`. Restart after changing settings.
+
+```toml
+[notify]
+enabled = true
+hold_seconds = 300
+hold_programs = []
+hook_file = ""
+```
+
+The first scan remembers existing events without replaying them. Every five seconds the watcher checks
+the same recent runs, boards and queues as `ccx ui --changes`. It reports finished work, failed checks,
+requests for a decision and low quota (at least 90% used, once per window and reset, local readings
+checked every 30 seconds). It never probes an account, connects to the network, marks a message read,
+dispatches work or opens inbox attachments. The desktop sees only fixed labels and counts. More than two
+new alerts in one scan become one line of counts.
+
+If you already log Claude Code or Codex hook summaries, set `hook_file` to the absolute path of that
+local UTF-8 JSONL file. The default is `<hub>/ccx/notify-hooks.jsonl`. Each complete line needs `who`
+(`claude` or `codex`), `session` (an opaque ID), `t` (Unix seconds, a whole or decimal number) and `event` (`PermissionRequest`,
+`Stop`, `StopFailure` or `Notification` with `kind` set to `permission_prompt`, `elicitation_dialog` or
+`agent_needs_input`). The watcher does not install hooks. Omit body text and skip delegated sessions
+already covered by ccx run records.
+
+Full screen or a foreground app in `hold_programs` delays alerts until exit or the hold time, then
+one line gives the counts. Use executable names on Windows, process names on macOS or WM_CLASS on X11.
+Windows uses a hidden PowerShell child for silent toasts (RemoteSigned for that child only), shown under
+the app ID Windows registers for Windows PowerShell. macOS uses
+Notification Center and may require Accessibility permission for full-screen detection. Linux needs
+`notify-send` and a desktop that honors the silence hint. Detection needs `xprop` on local X11 and
+may miss Wayland or borderless windows. On Windows 11 one send was checked on a real machine (it reached the notification history, silent); a full run (a real sub-agent finishing while `ccx notify` watches) and macOS/Linux delivery are not verified yet.
+
+`ccx notify --once` scans once. Under `<hub>/ccx/notify/` each machine has its own lock, PID and process
+start marker while running, plus event hashes and pending counts by category across restarts. Hashes of
+events no longer in any scan are dropped after seven days. If that state file is damaged, the watcher
+renames it to `state.json.broken-<number>`, prints its full path and starts again from a baseline
+without replaying anything. A definite send failure is retried, waiting twice as long after each failure
+in a row (10 seconds up to 5 minutes), and the first failure prints likely causes (on Windows: an
+execution policy that blocks scripts, a script marked as downloaded after unpacking a ZIP, or no
+`powershell.exe`). Other errors, such as a file that cannot be read, are printed and the watcher keeps
+going; with `--once` they stop it. To avoid duplicates, a crash or timeout during handoff can lose an alert.
 
 ## How it works (one example)
 
@@ -1347,6 +1420,12 @@ not a billing API or a promise that the next request will succeed. Missing readi
 that reset since its reading has `used: null` and `projected_at_reset: null`. `freshness` is the reading's age in minutes, not the age of
 the refresh attempt. `projected_at_reset` (also `projected`) extrapolates the recent pace only after six hours
 of history; before then it equals current use.
+
+`sources` says, per agent, how the read went. `state`: `ok`; `partial` (some files could not be read, the readings
+from the others are used); `empty` (read, but no usable reading); `unreadable` (nothing could be read). `bad_lines`
+counts the quota records of the wrong shape that were skipped, so `empty` with `bad_lines` above 0 means there were
+records but none was usable; for Codex only the parts of the files that are read count. The quota line of
+`ccx doctor` then says `quota could not be read` or adds `(partial read)`.
 
 Refresh sends one history-free, tool-free `claude -p` request on your T1 Claude model (haiku by default) at low
 effort, with a $0.005 CLI budget; Codex reads disk for free, and when its readings are missing, stale or already
