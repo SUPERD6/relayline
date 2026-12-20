@@ -259,3 +259,47 @@ def test_refresh_failure_and_removed_selection_preserve_drafts(page, project, se
         assert evaluate("draft.value") == "Review"
         assert sorted(evaluate("[...decisions.querySelectorAll('textarea')].map(t => t.value)")) == ["", "Answer"]
         assert evaluate("commands()") == []
+
+
+def test_replaced_project_requires_a_new_selection_for_each_kind(server, project):
+    import shutil
+
+    data = request(server, "/api/data")[1]
+    selected, = data["projects"]
+    route = "/api/copy-project/" + selected["id"]
+    assert request(server, route)[1]["path"] == str(project)
+    assert request(server, route + "/7")[1]["thread"] == "db"
+    previous = project.rename(project.with_name("original"))
+    shutil.copytree(previous, project)
+    assert request(server, route) == (200, {})
+    assert request(server, route + "/7") == (200, {})
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("lang", ["zh", "en"])
+@pytest.mark.parametrize("edit", [False, True])
+def test_replaced_project_does_not_inherit_drafts(page, project, server, lang, edit):
+    import shutil
+
+    evaluate = page.evaluate
+    evaluate("fill('#draft', 'Inspect'); fill('#decisions textarea', 'Answer')")
+    page.wait_for("commands().length === 3")
+    previous = project.rename(project.with_name("original"))
+    shutil.copytree(previous, project)  # Same path, project id, question, sender and message number.
+    if edit:
+        # A different tab has already refreshed the server's project table.
+        assert request(server, "/api/data")[0] == 200
+        evaluate("fill('#draft', 'Edited'); fill('#decisions textarea', 'Edited reply')")
+        page.wait_for("['#compose', '#decisions article'].every(s => document.querySelector(s + ' div > :is(p,pre)'))")
+        assert evaluate("commands()") == []
+        assert evaluate("project.selectedIndex") == -1
+    evaluate("refresh.click()")
+    page.wait_for("!refresh.disabled && !!document.querySelector('#compose div > :is(p,pre)')")
+    assert evaluate("commands()") == []
+    assert evaluate("project.selectedIndex") == -1
+    assert evaluate("draft.value") == ("Edited" if edit else "Inspect")
+    assert evaluate("[...decisions.querySelectorAll('textarea')].map(t => t.value)") == [
+        "", "Edited reply" if edit else "Answer"]
+    evaluate("project.selectedIndex = 0; project.dispatchEvent(new Event('change'))")
+    page.wait_for("commands().length === 2")
+    assert all("ccx run " in c for c in evaluate("commands()"))

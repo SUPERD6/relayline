@@ -1857,3 +1857,12 @@ def test_prompt_and_ledger_errors_are_not_startup_failures(page, stage, expected
         assert code == 403 and out["error"] == expected and "copy" not in out
         execute.assert_not_called()
     assert not any(e["type"] == "person_check_refused" for e in ledger.rows(srv.p))
+
+
+def test_preview_and_receipt_show_the_same_literal_as_the_argument(page):
+    srv, _, _ = page
+    r = preview(srv, [*VERIFY, "--note", "Read $HOME"])
+    assert '"Read $HOME"' in r["cmd"]
+    code, out = confirm(srv, r)
+    assert code == 200 and out["ok"], out
+    assert out["cmd"] == r["cmd"] and "copy" not in out
