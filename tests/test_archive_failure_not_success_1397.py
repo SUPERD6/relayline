@@ -200,6 +200,55 @@ class TestArchiveFailure(ArchiveEnv):
         assert archive.restore(self.p, "run")["failed"]
         assert original.read_bytes() == b"new" and saved.read_bytes() == b"complete"
 
+    def test_shared_archive_cannot_hide_a_live_transcript_after_a_failed_restore(self):
+        live, saved = self.archived_transcript(b"old")
+        self.candidate("other", "sid", agent="claude")
+        live.write_bytes(b"new")
+        assert archive.restore(self.p, "run")["failed"]
+        for ids in (["other"], ["run", "other"], ["other", "run"]):
+            result = archive.archive(self.p, ids, apply=True)
+            assert [r["run_id"] for r in result["failed"]] == ids
+            assert not result["archived"] and not archive.archived_ids(self.p)
+            assert set(archive.finished_runs(self.p)) == {"run", "other"}
+            assert live.read_bytes() == b"new" and saved.read_bytes() == b"old"
+        aside = live.rename(live.with_suffix(".aside"))
+        assert archive.bring_back(self.p, "sid")["run_id"] == "run"
+        assert live.read_bytes() == b"old" and aside.read_bytes() == b"new"
+        self.go("archive", "--apply", code=0)
+        assert archive.archived_ids(self.p) == {"run", "other"}
+
+    def test_a_matching_live_copy_still_needs_an_explicit_restore_before_reuse(self):
+        live, saved = self.archived_transcript(b"same")
+        self.candidate("other", "sid", agent="claude")
+        live.write_bytes(b"same")
+        assert not archive.archived_ids(self.p)
+        result = self.go("archive", "other", "--apply", code=1)
+        assert result["failed"] and live.read_bytes() == saved.read_bytes() == b"same"
+        assert archive.restore(self.p, "run")["restored"]
+        [backup] = saved.parent.glob("*.bak")
+        live.write_bytes(b"continued")
+        self.go("archive", "--apply", code=0)
+        assert saved.read_bytes() == b"continued" and backup.read_bytes() == b"same"
+
+    def test_unreadable_archive_or_live_path_is_not_reusable(self):
+        live, saved = self.archived_transcript(b"saved")
+        self.candidate("other", "sid", agent="claude")
+
+        def deny(path, op):
+            def blocked(self, *args, **kwargs):
+                if self == path:
+                    raise PermissionError("access denied")
+                return op(self, *args, **kwargs)
+            return mock.patch.object(Path, op.__name__, blocked)
+
+        for block in (deny(saved, Path.open), deny(live, Path.lstat)):
+            with block:
+                assert not archive.archived_ids(self.p)
+                assert archive.archive(self.p, ["other"], apply=True)["failed"]
+        assert not live.exists() and saved.read_bytes() == b"saved"
+        assert archive.archive(self.p, ["other"], apply=True)["archived"] == 1
+        assert archive.archived_ids(self.p) == {"run", "other"}
+
     def test_startup_stops_retrying_but_the_command_still_does(self):
         self.candidate("run", "sid")
         with mock.patch.dict(os.environ, {**self.env, "CCX_NO_AUTO_ARCHIVE": "0", "FAIL_SESSION": "sid"}):
@@ -390,6 +439,87 @@ class TestArchiveFailure(ArchiveEnv):
         workspace.write_bytes(b'{"global":{"archivedSessionIds":[]}}')
         self.go("archive", "--apply", code=0)
         assert json.loads(workspace.read_bytes())["global"]["archivedSessionIds"] == ["sid"]
+
+    def test_shared_dsh_retry_with_the_failed_run_first(self):
+        self.check_shared_dsh_retry(["a", "b"])
+
+    def test_shared_dsh_retry_with_the_other_run_first(self):
+        self.check_shared_dsh_retry(["b", "a"])
+
+    def test_shared_dsh_retry_in_a_separate_batch(self):
+        self.check_shared_dsh_retry(["b"])
+
+    def check_shared_dsh_retry(self, ids):
+        for rid in ("a", "b"):
+            self.candidate(rid, "sid", agent="dsh")
+        workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.write_bytes(b"broken")
+        assert archive.archive(self.p, ["a"], apply=True)["failed"]
+        workspace.rename(workspace.with_suffix(".broken"))
+        result = archive.archive(self.p, ids, apply=True)
+        assert [r["run_id"] for r in result["failed"]] == ids
+        assert not archive.archived_ids(self.p) and not workspace.exists()
+        assert all(e.get("archive_failed") == ["sid"] for e in self.archived())
+        workspace.write_bytes(b'{"global":{"archivedSessionIds":["other"]}}')
+        assert archive.archive(self.p, ["b"], apply=True)["archived"] == 1
+        with mock.patch.object(archive, "dsh_mark", side_effect=AssertionError("already archived")):
+            assert not archive.archive(self.p, ["a"], apply=True)["failed"]
+        assert archive.archived_ids(self.p) == {"a", "b"}
+        assert json.loads(workspace.read_bytes())["global"]["archivedSessionIds"] == ["other", "sid"]
+        assert archive.restore(self.p, "a")["restored"]
+        assert json.loads(workspace.read_bytes())["global"]["archivedSessionIds"] == ["other"]
+        assert not archive.archived_ids(self.p)
+
+    def test_shared_dsh_rechecks_a_missing_workspace_across_restore_and_rearchive(self):
+        for rid in ("a", "b"):
+            self.candidate(rid, "sid", agent="dsh")
+        workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.write_bytes(b'{"global":{"archivedSessionIds":[]}}')
+        assert archive.archive(self.p, ["a"], apply=True)["archived"]
+        aside = workspace.rename(workspace.with_suffix(".away"))
+        assert archive.restore(self.p, "a")["failed"]
+        assert archive.archive(self.p, ["b"], apply=True)["failed"]
+        assert not archive.archived_ids(self.p)
+        aside.rename(workspace)
+        assert archive.restore(self.p, "a")["restored"]
+        workspace.rename(aside)
+        assert archive.archive(self.p, ["a"], apply=True)["failed"]
+        aside.rename(workspace)
+        self.go("archive", "--apply", code=0)
+        assert archive.archived_ids(self.p) == {"a", "b"}
+        assert json.loads(workspace.read_bytes())["global"]["archivedSessionIds"] == ["sid"]
+
+    def test_dsh_retry_uses_the_session_and_agent_in_legacy_failures(self):
+        self.candidate("a", "shared", agent="dsh")
+        self.candidate("b", "shared", agent="dsh")
+        self.candidate("different", "distinct", agent="dsh")
+        self.candidate("codex", "distinct")
+        log = self.p.state / "archived.jsonl"
+        log.write_bytes(b'{"run_id":"a","sessions":[],"archive_failed":["shared"]}\n'
+                        b'{"run_id":"codex","sessions":[],"archive_failed":["distinct"]}\n')
+        result = archive.archive(self.p, ["different", "b"], apply=True)
+        assert [r["run_id"] for r in result["failed"]] == ["b"]
+        assert archive.archived_ids(self.p) == {"different"}
+
+    def test_shared_dsh_checks_the_queue_and_the_returned_workspace(self):
+        for rid in ("a", "b"):
+            self.candidate(rid, "sid", agent="dsh")
+        workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
+        workspace.parent.mkdir(parents=True)
+        empty = b'{"global":{"archivedSessionIds":[]}}'
+        workspace.write_bytes(empty)
+        with mock.patch.dict(os.environ, {"CCX_DSH_DESKTOP": "open"}):
+            assert archive.archive(self.p, ["a"], apply=True)["archived"]
+            assert archive.archived_ids(self.p) == {"a"} and workspace.read_bytes() == empty
+        with mock.patch.dict(os.environ, {"CCX_DSH_DESKTOP": "closed"}):
+            assert archive.dsh_flush() == "ok"
+        workspace.write_bytes(empty)  # a replacement workspace lacks the earlier change
+        assert not archive.archived_ids(self.p)
+        assert archive.archive(self.p, ["b"], apply=True)["archived"]
+        assert json.loads(workspace.read_bytes())["global"]["archivedSessionIds"] == ["sid"]
+        assert archive.archived_ids(self.p) == {"a", "b"}
 
     def test_restoring_a_different_session_does_not_forget_a_failed_dsh_archive(self):
         rec = self.candidate("mixed", "ok", "retry", agent="dsh")
