@@ -807,12 +807,12 @@ def repair(p: Paths, apply: bool = False) -> dict:
             rec_try, seen_try = copy.deepcopy(rec), dict(seen)
             for a in rec_try.get("attempts", []):
                 sid = a.get("session_id")
-                if not sid or (total := _session_total(a)) is None:
+                if not sid or (total := _session_total(a, seen_try.get(sid))) is None:
                     continue
                 if a.get("codex_total"):  # keep the baseline without changing the attempt or its identity
                     seen_try[sid] = total
                     continue
-                if sid in seen_try and all(total[k] >= seen_try[sid].get(k, 0) for k in total):
+                if sid in seen_try:
                     a["usage"] = _codex_growth(total, seen_try[sid])
                     ae = learn.price_usd(p, "codex", a.get("model"), a["usage"])
                     a["ae_usd"] = round(ae, 6) if ae is not None else None
@@ -823,14 +823,14 @@ def repair(p: Paths, apply: bool = False) -> dict:
             skipped += 1
             continue
         seen = seen_try
+        if not (touched and isinstance(rec_try.get("run_id"), str)):    # no run_id: it cannot be matched to a row, so it is not rewritten
+            continue
         # #1111, #1482: a missing duration or an unattributed charge can block a rewrite,
         # but cannot erase readable usage. The next run still needs this session total.
         if any(not _is_finite_num(a.get("seconds")) or
                (a.get("ae_usd") is not None and not a.get("recovered") and not recorded_name(a.get("agent")))
                for a in rec.get("attempts", [])):
             skipped += 1
-            continue
-        if not (touched and isinstance(rec_try.get("run_id"), str)):    # no run_id: it cannot be matched to a row, so it is not rewritten
             continue
         if cfg is None:               # the ledger row is made here, before the lock
             try:

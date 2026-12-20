@@ -186,7 +186,7 @@ def _add_children(usage: dict, session: str, since: float, kids: dict) -> dict:
     return out
 
 
-def _session_total(a: dict) -> dict | None:
+def _session_total(a: dict, previous: dict | None = None) -> dict | None:
     """The CLI records a session total even for a provider alias or a lost agent name (#1482).
     Only old ordinary Codex attempts stored it as usage. Recovered usage is per attempt."""
     total = a.get("codex_total")
@@ -200,6 +200,9 @@ def _session_total(a: dict) -> dict | None:
     counts = {key: total.get(key, 0) for key in ("input", "cached", "output")}
     if not all(type(v) in (int, float) and 0 <= v <= sys.float_info.max for v in counts.values()):
         return None
+    # A stale or partial snapshot must not make the next turn pay twice for the same tokens.
+    if previous and any(counts[key] < previous.get(key, 0) for key in counts):
+        return None
     return counts if counts["cached"] <= counts["input"] else None
 
 
@@ -208,7 +211,7 @@ def _codex_seen(prev: dict | None) -> dict:
     seen = {}
     for a in (prev or {}).get("attempts", []):
         if isinstance(a, dict) and isinstance(sid := a.get("session_id"), str) and sid:
-            if (total := _session_total(a)) is not None:
+            if (total := _session_total(a, seen.get(sid))) is not None:
                 seen[sid] = total
     return seen
 
