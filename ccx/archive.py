@@ -68,6 +68,7 @@ class _ArchiveState:
     def __init__(self, p: Paths):
         self.runs = {}
         self.sessions = {}
+        self.files = {}          # (tool, session) -> last confirmed (device, file id) until restored
         self.restoring = {}      # failed session -> sessions in the same restore request
         self.pending_batches = {}  # failed session -> runs with a pending full restore
         self.attempted = set()
@@ -92,6 +93,7 @@ class _ArchiveState:
                 remaining = {(agent, sid) for agent, sid, _ in sessions}
                 for key in requested - remaining:
                     self.sessions.pop(key, None)
+                    self.files.pop(key, None)
                     self.unsure.discard(key)
                     self._settle(key)  # a retry through any run settles this session
                 if e.get("restore_failed"):
@@ -117,6 +119,13 @@ class _ArchiveState:
                         self._settle((agent, sid))
                 recorded = {(agent, sid) for agent, sid, _ in sessions}
                 self.attempted.update(recorded)
+                # A reuse can fail after observing the original, even when this row has no successes.
+                identities = e.get("file_ids")
+                if isinstance(identities, list):
+                    for row in identities:
+                        if (isinstance(row, list) and len(row) == 4 and all(isinstance(x, str) for x in row[:2])
+                                and all(type(x) is int for x in row[2:]) and row[3] and tuple(row[:2]) in self.sessions):
+                            self.files.setdefault(tuple(row[:2]), tuple(row[2:]))
                 self._remember_failures(e)
                 # A retry can omit previously archived sessions (even all of them in old logs).
                 # Only a restore releases them. Keep the association without clearing archive_failed.
@@ -194,7 +203,8 @@ def archived_ids(p: Paths, after_run: bool = True) -> set[str]:
     """Runs whose sessions are archived now. after_run=False leaves out those archived by `after_run` (they come
     back by themselves when continued, so they still count as continuable)."""
     state = _ArchiveState(p)
-    available = {key for key, (_, original) in state.sessions.items() if not _transcript_problem(key[0], original)}
+    available = {key for key, (_, original) in state.sessions.items()
+                 if not _transcript_problem(*key, original, state.files)}
     available.difference_update(state.unlisted_dsh())
     return {rid for rid, e in state.runs.items()
             if not e.get("archive_failed") and not e.get("archive_deferred")
@@ -232,7 +242,7 @@ def _archive_path(original: Path) -> Path:
     return claude_home() / "ccx-archive" / original.parent.name / original.name
 
 
-def _transcript_problem(agent: str, original: str | None) -> str:
+def _transcript_problem(agent: str, sid: str, original: str | None, files: dict) -> str:
     """An archive can be shared only while it is readable and the live path is absent."""
     if agent == "claude":
         if not original:
@@ -240,7 +250,11 @@ def _transcript_problem(agent: str, original: str | None) -> str:
         live = Path(original)
         saved = _archive_path(live)
         try:
-            _check_move(live, saved, _transcript_stamp(saved))
+            stamp = _saved_stamp(saved, files.get((agent, sid)))
+            # Older journals only recorded the name. Pin the observed file before opening it.
+            if stamp[1]:
+                files[agent, sid] = stamp[:2]
+            _check_move(live, saved, stamp)
         except FileNotFoundError:
             return f"no transcript at {saved}. Put the archive back and retry --apply"
         except (OSError, ValueError) as e:
@@ -426,6 +440,13 @@ def _transcript_stamp(path: Path) -> _Stamp:
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
+def _saved_stamp(path: Path, expected: tuple | None) -> _Stamp:
+    stamp = _transcript_stamp(path)
+    if expected is not None and stamp[:2] != expected:
+        raise OSError(f"archive file changed at {path}. Keep both files and put the original back before retrying")
+    return stamp
+
+
 def _posix_rename_new(src: Path, dst: Path) -> None:
     """Move a session without replacing another file. Plain POSIX rename would clobber dst."""
     old, new = os.fsencode(src), os.fsencode(dst)
@@ -554,13 +575,18 @@ def _recover_move(original: Path, src: Path, source: _Stamp) -> str:
     return _put_back_transcript(original, src)
 
 
-def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]:
+def _move_transcript(src: Path, dst: Path, *, restore: bool, files: dict, key: tuple) -> tuple[bool, str]:
     """Archive and restore both refuse conflicting files, even if one appears during the move."""
+    def confirmed(stamp: _Stamp, action: str) -> tuple[bool, str]:
+        if not restore and stamp[1]:
+            files[key] = stamp[:2]
+        return True, action
+
     retry = "--restore" if restore else "--apply"
     moved = f"moved back to {dst}" if restore else f"move {src} -> {dst}"
     conflict = f"failed: conflict at {dst}, not overwritten. Move it aside and retry {retry}"
     try:
-        source = _transcript_stamp(src)
+        source = _saved_stamp(src, files.get(key) if restore else None)
         existing = dst.is_file()
         if existing:
             target = _transcript_stamp(dst)
@@ -584,7 +610,7 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
                     except OSError as e:
                         recovery = _recover_move(dst, src, source)
                         return False, f"failed: {e}. {recovery} Check {dst} and retry {retry}"
-                    return True, moved
+                    return confirmed(source, moved)
 
         def unchanged(path: Path) -> bool:
             if linked:  # appends are safe while both names still identify the original file
@@ -602,7 +628,8 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool) -> tuple[bool, str]
             # A different process can replace dst after any check. A fallback link can then be
             # the last name of the original, just as a copied file can still have an open writer.
             action = f"already at {dst}, not overwritten" if restore and existing else moved
-            return True, f"{action}. Kept the original at {backup}. Check it for later writes"
+            return confirmed(source if linked else target,
+                             f"{action}. Kept the original at {backup}. Check it for later writes")
         except OSError as e:
             recovery = _recover_move(backup, src, source)
             return False, f"failed: {e}. {recovery} Check {dst} and retry {retry}"
@@ -643,8 +670,9 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
             if (agent, sid) in handled:       # auto-continued runs share a session: archive it once
                 first, ok, original = handled[(agent, sid)]
                 action = "already archived" if first == run_id else f"same session as {first}: handled there"
-                if ok and (problem := _transcript_problem(agent, original)):
+                if ok and (problem := _transcript_problem(agent, sid, original, state.files)):
                     ok = False
+                    handled[agent, sid] = first, False, original
                     action = ("failed: " if apply else "") + problem
                 elif apply and not ok:
                     action += " (failed)"
@@ -673,7 +701,8 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
                     action = f"move {src} -> {dst}"
                     original = str(src)
                     if apply:
-                        ok, action = _move_transcript(src, dst, restore=False)
+                        ok, action = _move_transcript(src, dst, restore=False, files=state.files,
+                                                      key=(agent, sid))
             else:
                 rows.append({"run_id": run_id, "agent": agent, "session": sid,
                              "action": f"{agent}: no archive command, left alone"})
@@ -692,6 +721,9 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
             entry = {"run_id": run_id, "sessions": done}
             if why:
                 entry["why"] = why
+            identities = [[*key, *state.files[key]] for key in sessions if key in state.files]
+            if identities:
+                entry["file_ids"] = identities
             if reconfirmed:
                 entry["reconfirmed"] = reconfirmed
             if deferred:
@@ -741,7 +773,7 @@ def _restore(p: Paths, state: _ArchiveState, run_id: str, only: tuple[str, str] 
         elif agent == "claude" and original:
             dst = Path(original)
             src = _archive_path(dst)
-            ok, action = _move_transcript(src, dst, restore=True)
+            ok, action = _move_transcript(src, dst, restore=True, files=state.files, key=(agent, sid))
         else:
             ok, action = False, f"{agent}: cannot restore this session"
         (out if ok else failed).append({"session": sid, "action": action})

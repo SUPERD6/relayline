@@ -11,6 +11,7 @@
   outcome, check the reported path for the original. Ordinary moves leave no backup.
   Restore retries leave later archives in place. The audit excludes deferred archives.
   Moves and shared archives are confirmed only if the destination still names the same file after reading.
+  Where the filesystem supplies a file ID, reuse and restore check the saved file across runs.
   Empty retries in old logs preserve pending restores.
   DSH retries follow the session across runs, regardless of order. A missing workspace or invalid session list
   leaves failed operations retryable. A failed Codex archive retry preserves a pending restore (#1397).
