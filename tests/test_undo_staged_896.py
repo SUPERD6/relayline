@@ -610,3 +610,28 @@ def test_both_pages_list_every_kind_of_file_an_undo_left():
     for page in ("app.js", "workbench.js"):
         text = (static / page).read_text(encoding="utf-8")
         assert all(f'"{k}"' in text for k in ui.UNDO_LISTS), page
+
+
+def test_missing_case_pair_at_backup_time_keeps_the_staged_spelling(env):
+    from ccx import workspace
+    repo, p, run_dir = env
+    if not case_insensitive(repo):
+        pytest.skip("needs a case-insensitive file system")
+    start(repo, run_dir)
+    git(repo, "mv", "mine.py", "Mine.py")
+    write(repo / "Mine.py", "staged")
+    git(repo, "add", "Mine.py")
+    write(repo / "Mine.py", "working")
+    write(repo / "other.txt", "independent")
+    end(repo, p, run_dir, ["Mine.py", "other.txt"])
+
+    def moved(plan):
+        assert plan["aliases"] == {"Mine.py": "mine.py"}
+        (repo / "Mine.py").rename(repo.parent / "moved-working-file")
+
+    out = workspace._undo(p, RID, apply=True, check_plan=moved)
+    assert "Mine.py" in index(repo) and git(repo, "show", ":0:Mine.py") == "staged"
+    assert not (repo / "Mine.py").exists()
+    assert read(repo / "other.txt") == "orig\n" and out["backed_up"] == ["other.txt"]
+    assert sorted(out["not_restored"]) == ["Mine.py", "mine.py"]
+    assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["not_restored"] == out["not_restored"]

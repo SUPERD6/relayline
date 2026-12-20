@@ -408,3 +408,51 @@ def test_existing_temp_name_and_each_repeated_copy_survive(env, index_only, long
             assert rel not in index(repo) and not (repo / rel).exists()
         else:
             assert (repo / rel).read_bytes() == b"base"
+
+
+@both
+@pytest.mark.parametrize("length", ["short", "equal"])
+def test_backup_requires_the_expected_bytes(env, monkeypatch, index_only, length):
+    repo, p = env
+    dst = _prepare(repo, p, index_only) / NAME
+    write = Path.write_bytes
+    original = STAGED if index_only else WORK
+    partial = b"?" * (len(original) - (length == "short"))
+
+    def incomplete(path, data):
+        if data == original:
+            write(path, partial)
+            return len(data)
+        return write(path, data)
+
+    def copy(src, tmp, **kwargs):
+        incomplete(Path(tmp), Path(src).read_bytes())
+        return tmp
+
+    monkeypatch.setattr(Path, "write_bytes", incomplete)
+    monkeypatch.setattr(shutil, "copy2", copy)
+    out = workspace.undo(p, RID, apply=True)
+    _unchanged(repo, index_only)
+    assert out["not_restored"] == [NAME] and "backed_up" not in out
+    assert not os.path.lexists(dst)
+
+
+@both
+def test_ready_copy_has_no_writers_at_publication(env, monkeypatch, index_only):
+    repo, p = env
+    dst = _prepare(repo, p, index_only) / NAME
+    rename = os.rename
+    checked = []
+
+    def publish(src, target):
+        if Path(target) == dst:
+            with pytest.raises(PermissionError):
+                with Path(src).open("r+b"):
+                    pass
+            checked.append(True)
+        return rename(src, target)
+
+    monkeypatch.setattr(os, "rename", publish)
+    out = workspace.undo(p, RID, apply=True)
+    assert checked == [True] and out["backed_up"] == [NAME]
+    assert dst.read_bytes() == (STAGED if index_only else WORK)
