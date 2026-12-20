@@ -123,6 +123,12 @@ confirms startup. Check the run or log before retrying. Chat `discuss` and `say`
 decisions and replies, and memory approvals remain copy-only. **This build has no verifier, so all protected
 actions still fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
 Each `ccx ui` server allows one prompt at a time, so two servers can show two prompts.
+
+Protected previews, including chat, allow 120 seconds for review and verification. Buttons and chat each
+have 20 preview slots, including previews in progress. A full list blocks new drafts until a slot opens.
+For undo, the page uses the grant to list every file it will restore or move aside. If the plan changes
+during preview or before the prompt, preview again. The child still checks the plan before writing.
+
 The ready count is a preview, not a guarantee. `--budget` limits the agent's own sub-agents only.
 If confirmation is interrupted, check the result before retrying, even when the command reports an error.
 
@@ -135,6 +141,7 @@ when it can identify the equivalent command. Review it in a terminal before runn
 - Replying on the board or workbench and accepting a suggested memory. Declining a suggestion still works.
 
 The server checks each request, including direct API calls and confirmations from an earlier preview.
+If verification becomes unavailable at confirmation, the page offers the prepared command to copy.
 An unavailable person check returns HTTP 403 and records `person_check_refused` in `ledger.jsonl` with the route, action kind,
 reason and time. A failed log write still leaves the action blocked.
 

@@ -15,11 +15,12 @@ def _row(p, gid, wait=grants.LOCK_WAIT_S):
         return grants.read_rows(path)[gid]
 
 
-def draft(p, argv, ttl):
+def draft(p, argv, ttl, *, undo_hash=None):
     from . import grant_actions  # command registration itself imports ui
     op = grant_actions.op_for(p, argv)
     preview = {}
-    grant = grant_actions.guard(p, preview=preview).draft(**op, strength=grants.VERIFIED, ttl_s=ttl)
+    guard = grant_actions.guard(p, preview=preview, undo_hash=undo_hash)
+    grant = guard.draft(**op, strength=grants.VERIFIED, ttl_s=ttl)
     row = _row(p, grant["id"])
     target = row["target"]
     if "changed_during_preview" in target:

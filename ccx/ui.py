@@ -732,7 +732,7 @@ def _record_unreadable(run_id: str) -> str:
     return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
 
 
-def undo_preview(p: Paths, run_id: str) -> dict:
+def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     """What the page's "Undo this run" would do now, from `ccx undo <id>`'s own dry run, for the confirm box.
     LookupError (said on the page) when the page must not offer it: the run or a link going on from it is running,
     it was undone already, git cannot list the files, or the undo would also put back files this run did not leave
@@ -797,6 +797,10 @@ def undo_preview(p: Paths, run_id: str) -> dict:
         raise LookupError(f"undo would also put back files this run did not leave changed ({', '.join(extra[:5])}"
                           f"{more}): a later commit, your own edits or another run's work. `ccx undo {run_id}` in a "
                           "terminal lists everything first; undo there if that is what you want")
+    if full:  # A protected preview must show and bind every path, including those after the classic page's limit.
+        if dry.get("apply_blocked"):
+            raise LookupError(dry["apply_blocked"])
+        return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
             "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
             "chain_from": dry.get("chain_from")}
@@ -3081,7 +3085,8 @@ class UI:
         self.prompts = ui_grants.Prompts()
         self.pending: dict[str, dict] = {}
         self.says: dict[str, dict] = {}            # I1: prepared replies, by nonce
-        self.chats: dict[str, dict] = {}           # P2-11: separate 60-second nonce namespace
+        self.chats: dict[str, dict] = {}           # separate nonce namespace for chat
+        self.preparing = {"act": 0, "chat": 0}    # slots reserved by previews still being built
         self.boards: dict[str, tuple[Path, str]] = {}   # U2: project id -> (folder, name) of the boards shown
         self.why_stopped = ""
         from .tokenflow import Flow
@@ -3303,8 +3308,8 @@ class UI:
                 try:
                     body = self._body(SAY_BODY_MAX if say or chat else 4000)
                     if chat and step == "run":
-                        gate = ui._person_gate("/api/chat/run", "spend", allow_grant=True)
-                        out = ui.run_chat(str(body.get("nonce") or ""), gate)
+                        nonce = str(body.get("nonce") or "")
+                        out = ui.run_chat(nonce, ui._chat_gate(nonce))
                     elif chat:
                         out = ui.prepare_chat(body, preview=preview)
                     elif say:
@@ -3509,14 +3514,50 @@ class UI:
                 pass  # Invalid form values cannot yield a command. Still refuse the request.
         raise _PersonCheckRefused(kind, why, copy)
 
-    def _draft(self, argv, ttl):
+    def _chat_gate(self, nonce):
         try:
-            return ui_grants.draft(self.p, argv, ttl)
+            return self._person_gate("/api/chat/run", "spend", allow_grant=True)
+        except _PersonCheckRefused as exc:
+            with self.lock:
+                job = self.chats.pop(nonce, None)
+            if job and job["until"] > time.time():
+                exc.body["copy"] = " ".join(_q(x) for x in job["argv"])
+            raise
+
+    def _draft(self, argv, ttl, undo_hash=None):
+        try:
+            return ui_grants.draft(self.p, argv, ttl, undo_hash=undo_hash)
         except (grants.Refused, OSError, ValueError, LookupError) as exc:
+            if undo_hash is not None and isinstance(exc, grants.Refused) and exc.code == "changed":
+                raise LookupError(f"{exc.info.get('detail', 'undo plan changed')}: preview again") from exc
             raise _PersonCheckRefused(person_kind(argv), str(exc), " ".join(_q(x) for x in argv)) from exc
 
+    def _save_preview(self, kind, job, verify):
+        """Reserve capacity before drafting. Neither git nor ledger I/O holds the dashboard lock."""
+        jobs = self.chats if kind == "chat" else self.pending
+        ttl = CHAT_TTL_S if kind == "chat" and not verify else ACT_TTL_S
+        with self.lock:
+            now = time.time()
+            for key in [k for k, v in jobs.items() if v["until"] <= now]:
+                del jobs[key]
+            if len(jobs) + self.preparing[kind] >= 20:
+                raise LookupError("too many unconfirmed commands" if kind == "chat"
+                                  else "too many unconfirmed actions: wait a minute")
+            self.preparing[kind] += 1
+        nonce = None
+        try:
+            gid, details = self._draft(job["argv"], ttl, job.get("undo_hash")) if verify else (None, {})
+            job.update(gid=gid, until=details.get("expires", time.time() + ttl))
+            nonce = secrets.token_urlsafe(18)
+        finally:
+            with self.lock:
+                self.preparing[kind] -= 1
+                if nonce is not None:
+                    jobs[nonce] = job
+        return {"nonce": nonce, "ttl_s": ttl, **details}
+
     @contextmanager
-    def _confirmed(self, job, gate):
+    def _confirmed(self, job, gate, route):
         """A nonce from before a mode change cannot authorize a new kind of action."""
         gid = job.get("gid")
         if not gid:
@@ -3526,7 +3567,10 @@ class UI:
             raise LookupError("mode changed: preview again")
         try:
             self.prompts.approve(self.p, gid)
-        except grants.Refused:
+        except grants.Refused as exc:
+            if exc.code == "person_check_unavailable":
+                kind = "spend" if route == "/api/chat/run" else person_kind(job["argv"])
+                self._refuse_person(route, kind, "unavailable", argv=job["argv"])
             raise
         except Exception as exc:
             raise grants.Refused("verification_error") from exc
@@ -3550,25 +3594,20 @@ class UI:
         if b.get("handoff"):                          # U7: from the current lead's session file when there is one
             argv, extra["transcript"] = handoff_argv(self.p, argv, b["handoff"]["by"])
         if argv[1:2] == ["undo"]:                     # the dry run's lists in the confirm box; refused when unsafe
-            extra["undo"] = undo_preview(self.p, argv[2])
+            extra["undo"] = undo_preview(self.p, argv[2], full=enabled == "verify")
         if argv[1:3] == ["q", "accept"]:              # a refusal (protected branch, ...) said now, not in a log
             merge_preview(self.p, argv)
         cmd = " ".join(_q(x) for x in argv)
         if self.demo and b["spends"]:                 # U6: a demo hub never starts an agent; the command is shown
             return {"nonce": None, "cmd": cmd, "spends": True, "demo": True, "ttl_s": 0}
-        gid = None
-        if enabled == "verify":
-            gid, details = self._draft(argv, ACT_TTL_S)
-            extra.update(details)
-        nonce = secrets.token_urlsafe(18)
-        now = time.time()
-        with self.lock:
-            self.pending = {k: v for k, v in self.pending.items() if v["until"] > now}
-            if len(self.pending) >= 20:
-                raise LookupError("too many unconfirmed actions: wait a minute")
-            self.pending[nonce] = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg")),
-                                   "until": extra.get("expires", now + ACT_TTL_S), "gid": gid}
-        return {"nonce": nonce, "cmd": cmd, "spends": b["spends"], "ttl_s": ACT_TTL_S, **extra}
+        job = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg"))}
+        if enabled == "verify" and "undo" in extra:
+            job["undo_hash"] = grants.content_hash({}, extra["undo"])
+        details = self._save_preview("act", job, enabled == "verify")
+        if "undo_hash" in job:
+            plan = details["target"]["preview"]
+            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "chain_from")}
+        return {"cmd": cmd, "spends": b["spends"], **extra, **details}
 
     def run_prepared(self, nonce: str) -> dict:
         with self.lock:
@@ -3582,8 +3621,10 @@ class UI:
         if self.demo and job["spends"]:
             raise LookupError("demo data: a command that starts an agent is shown, not run")
         if job["argv"][1:2] == ["undo"]:              # again: a resume may have started since it was prepared
-            undo_preview(self.p, job["argv"][2])
-        with self._confirmed(job, enabled) as command:
+            current = undo_preview(self.p, argv[2], full="undo_hash" in job)
+            if "undo_hash" in job and grants.content_hash({}, current) != job["undo_hash"]:
+                raise LookupError("undo plan changed: preview again")
+        with self._confirmed(job, enabled, "/api/act/run") as command:
             out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
             if job.get("gid"):
                 out = ui_grants.result(self.p, job["gid"], out)
@@ -3648,28 +3689,19 @@ class UI:
             argv = (role_chat_argv(want, root, self.reader) if "task" in want else
                     chat_argv(want.get("text"), root, self.reader))
             role_preview = self.role_preview(root, argv)
-        gid, details = None, {}
-        if gate == "verify" and not self.demo:
-            if argv[1] != "run":
-                raise _PersonCheckRefused("spend", "copy_only", None)
-            gid, details = self._draft(argv, ACT_TTL_S)      # reading the preview and the system dialog both count
-        with self.lock:
-            now = time.time()
-            self.chats = {k: v for k, v in self.chats.items() if v["until"] > now}
-            if len(self.chats) >= 20:
-                raise LookupError("too many unconfirmed commands")
-            nonce = secrets.token_urlsafe(18)
-            self.chats[nonce] = {"argv": argv, "root": root, "until": details.get("expires", now + CHAT_TTL_S),
-                                 "gid": gid,
-                                 **({"role_preview": role_preview} if role_preview else {})}
+        verify = gate == "verify" and not self.demo
+        if verify and argv[1] != "run":
+            raise _PersonCheckRefused("spend", "copy_only", None)
+        job = {"argv": argv, "root": root, **({"role_preview": role_preview} if role_preview else {})}
+        details = self._save_preview("chat", job, verify)
         hint = role_preview["mode_hint"] if role_preview else None
         # one entry stands for the repository and its worktrees: say which of them a command goes to (#1174)
         where = Path(argv[5]) if argv[4:5] == ["--cwd"] else root
         main = argv[1] != "show" and where == root and _has_linked_worktrees(root)
         if hint and want.get("mode"):
             hint = {**hint, "source": "explicit", "why": "--mode given", "evidence": ""}
-        return {"nonce": nonce, "argv": argv, "cmd": "ccx " + " ".join(json.dumps(x, ensure_ascii=False) for x in argv[1:]),
-                "estimate": "unknown" if argv[1] in ("run", "discuss") else 0, "ttl_s": CHAT_TTL_S,
+        return {"argv": argv, "cmd": "ccx " + " ".join(json.dumps(x, ensure_ascii=False) for x in argv[1:]),
+                "estimate": "unknown" if argv[1] in ("run", "discuss") else 0,
                 **({"role": role_preview["role"], "brief": role_preview["brief"]} if role_preview else {}),
                 **({"mode_hint": hint} if hint else {}), **({"main_repo": root.name} if main else {}),
                 "demo": self.demo, "spends": argv[1] in ("run", "discuss"), **details}
@@ -3713,7 +3745,7 @@ class UI:
             ledger.append_event(self.p, {"type": "ui_command", "via": "ui", "ts": time.time(), "command": "say",
                                          "board_id": e["id"], "cwd": str(root)})
             return {"ok": True, "posted": e["id"], "href": f"/#/conv/{_pid(root)}"}
-        with self._confirmed(job, gate) as command:
+        with self._confirmed(job, gate, "/api/chat/run") as command:
             if job.get("role_preview") and job.get("gid") and self.role_preview(root, argv) != job["role_preview"]:
                 return {"ok": False, "reason": "changed"}
             out = execute_chat(self.p, command, root)

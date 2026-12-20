@@ -325,10 +325,13 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0):
     return " · ".join(str(part).replace("·", "•") for part in parts)
 
 
-def guard(p, *, preview=None) -> grants.Guard:
+def guard(p, *, preview=None, undo_hash=None) -> grants.Guard:
     """Preview, approve or peek. Consuming needs the command's executor under its own lock."""
     def read(op):
         prepared = _prepare(p, op)
+        if op["kind"] == "undo" and undo_hash is not None and grants.content_hash({}, prepared["preview"]) != undo_hash:
+            # The page checked the whole dry run, including paths it must refuse. Never draft a different one.
+            raise grants.Refused("changed", detail=prepared["preview"].get("refused") or "undo plan changed")
         return prepared if "pieces" in prepared else _target(p, op, prepared)
 
     if preview is None:
