@@ -72,13 +72,14 @@
   }
 
   // The server's common refusals in the page's language; anything else keeps its original text in brackets.
+  const EXPIRED = /^this confirmation has expired or was used/;
   const REASONS = [
     [/^token$/, "af_err_token"],
     [/^(origin|host)$/, "af_err_origin"],
     [/^(json only|bad_request)$/, "af_err_bad"],
     [/^not found$/, "af_err_route"],
     [/^server$/, "af_err_server"],
-    [/^this confirmation has expired or was used/, "af_err_expired"],
+    [EXPIRED, "af_err_expired"],
     [/no longer (on the page|there|exists)|not on the board|not in this thread/, "af_err_gone"],
     [/^too many unconfirmed/, "af_err_busy"],
     [/^role configuration or template changed/, "af_err_changed"],
@@ -128,8 +129,8 @@
       }
     } catch (_) { throw Object.assign(Error(t("af_error")), {unknown: verifiedRun}); }
     if (res.status === 409 && typeof data.error === "string" &&
-        (path.endsWith("/run") || data.error.endsWith(": preview again"))) {
-      // A conflict invalidates the confirmation, including previews made before a mode change.
+        (verifiedRun || EXPIRED.test(data.error) || data.error.endsWith(": preview again"))) {
+      // Expired previews are stale even across mode changes. Keep ordinary non-expiry errors unchanged.
       throw Object.assign(Error(reasonText(data.error)), {refusal: true});
     }
     if (res.status === 403 && ["person_check_unavailable", "off_from_terminal"].includes(data.error)) {
