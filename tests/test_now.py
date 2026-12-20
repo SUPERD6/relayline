@@ -726,6 +726,12 @@ def test_github_includes_never_use_apparent_sole_remote(project, github, monkeyp
     _check_indirect_remote(project, github, monkeypatch, config, f"{section}\n\tpath = extra\n", included)
 
 
+@pytest.mark.parametrize("header", ['[remote.origin]', '[remote.extra "origin"]'])
+def test_github_does_not_guess_dotted_remote_names(project, github, monkeypatch, header):
+    setting = f"{header}\nurl = git@github.com:other/fork.git\n"
+    _check_indirect_remote(project, github, monkeypatch, project / ".git/config", setting)
+
+
 @pytest.mark.parametrize("linked, setting", [
     (True, "[extensions]\n    worktreeConfig = true\n"),
     (False, "[EXTENSIONS]\n    WorktreeConfig ; implicit true\n"),
