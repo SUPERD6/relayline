@@ -1,0 +1,130 @@
+"""#1482: close a synthetic run once even when its current attempt lost identity fields."""
+import os
+import time
+from unittest.mock import patch
+
+import pytest
+
+from ccx import learn, ledger, recover
+from ccx.config import Paths
+
+PREVIOUS = {"agent": "previous", "model": "old", "rung": "previous:old:high", "seconds": 2,
+            "usage": {"input_tokens": 7}, "ae_usd": 0.01, "session_id": "earlier"}
+USAGE = {"input_tokens": 11, "output_tokens": 3}
+TOTAL = {"input": 31, "cached": 0, "output": 5}
+
+
+def close(tmp_path, current, attempts=(), *, takeover=False, booked=False, sid="session", usage=USAGE):
+    p = Paths(tmp_path)
+    rid = ledger.new_run_id(p)
+    folder = p.runs / rid
+    rec = dict(run_id=rid, state="running", ts=time.time(), cwd=str(tmp_path), session_id=sid,
+               to="requested", agent="previous", model="old", effort="high", attempts=list(attempts))
+    if current is not None:
+        rec["current"] = current
+    ledger.write_record(folder, rec)
+    if takeover:
+        lock = folder / "final.lock"
+        lock.write_text('{"by":"sweep","host":"elsewhere"}', encoding="utf-8")
+        os.utime(lock, (1, 1))
+    if booked:
+        ledger.append(p, {**rec, "kind": "interrupted"})
+
+    with (patch("os.getpid", return_value=50000001), patch("ccx.runners.proc_start", return_value="synthetic"),
+          patch.object(recover, "_partial", return_value=(usage, TOTAL if usage else None, [])) as read,
+          patch.object(learn, "price_usd", return_value=0.023) as price):
+        closed = recover.close_dead(p, rid, "interrupted", "interrupted", "gone", "sweep", attempt_kind="killed")
+        saved = ledger.load_run(p, rid)
+        assert closed == saved
+        assert (saved["state"], saved["kind"], saved["ok"]) == ("interrupted", "interrupted", False)
+        assert (folder / "final.row").exists()
+        assert (folder / "final.lock.1").exists() == takeover
+        row, = ledger.rows(p)
+        assert row["run_id"] == rid
+        assert recover.close_dead(p, rid, "user_stopped", "stopped", "retry", "ccx stop") is None
+        assert recover.sweep(p) == []
+        assert ledger.load_run(p, rid) == saved
+        assert ledger.rows(p) == [row]
+    return saved, row, read, price
+
+
+@pytest.mark.parametrize("current", [{"n": 0, "vendor": "example-vendor"},
+                                     {"n": 0, "t0": 100, "agent": "  ", "vendor": "codex"}])
+def test_vendor_alone_is_neither_an_agent_nor_a_usage_reader(tmp_path, current):
+    saved, row, read, price = close(tmp_path, current, usage={})
+    attempt, = saved["attempts"]
+    assert attempt["vendor"] == current["vendor"]
+    assert attempt["recovered"] and attempt["kind"] == "killed"
+    for record in (saved, attempt):
+        assert record.get("agent") is record.get("model") is record.get("effort") is None
+    assert attempt["usage"] == {} and "codex_total" not in attempt
+    assert attempt["ae_usd"] is attempt["cost_usd"] is None
+    assert (row["attempts"], row["usage4"], row["ae_usd"], row["ae_unknown"]) == (1, {}, None, 1)
+    read.assert_not_called()
+    price.assert_not_called()
+
+
+@pytest.mark.parametrize("identity,agent,model", [
+    ({"model": "new"}, None, "new"),
+    ({"agent": "provider"}, "provider", None),
+    ({"agent": ["bad"], "model": {"bad": 1}}, None, None),
+])
+def test_takeover_keeps_known_usage_but_cannot_price_partial_identity(tmp_path, identity, agent, model):
+    current = {"n": 1, "cli": "codex", "vendor": "other", "t0": 100, **identity}
+    saved, row, read, price = close(tmp_path, current, [PREVIOUS], takeover=True)
+    previous, attempt = saved["attempts"]
+    assert previous == PREVIOUS
+    assert attempt["vendor"] == "other"
+    for record in (saved, attempt):
+        assert (record.get("agent"), record.get("model")) == (agent, model)
+    assert attempt["usage"] == USAGE and attempt["codex_total"] == TOTAL
+    assert attempt["ae_usd"] is attempt["cost_usd"] is None
+    assert (row["attempts"], row["usage"]["input"], row["ae_by_agent"], row["ae_unknown"]) == (
+        2, 18, {"previous": 0.01}, 1)
+    read.assert_called_once_with("codex", "session", "", tmp_path, 100, None)
+    price.assert_not_called()
+
+
+@pytest.mark.parametrize("start,sid", [(None, "session"), ("bad", "session"), (100, None)])
+def test_no_attempt_window_or_session_never_counts_unrelated_usage(tmp_path, start, sid):
+    current = {"n": 0, "agent": "codex", "model": "new", "t0": start}
+    saved, row, read, price = close(tmp_path, current, sid=sid)
+    assert saved["attempts"][0]["usage"] == {}
+    assert row["ae_usd"] is None and row["ae_unknown"] == 1
+    read.assert_not_called()
+    price.assert_not_called()
+
+
+def test_known_agent_with_no_readable_usage_has_no_price(tmp_path):
+    current = {"n": 0, "agent": "codex", "model": "new", "vendor": ["bad"], "t0": 100}
+    saved, row, read, price = close(tmp_path, current, usage={})
+    attempt, = saved["attempts"]
+    assert not attempt.get("vendor") and attempt["usage"] == {}
+    assert row["ae_usd"] is None and row["ae_unknown"] == 1
+    read.assert_called_once_with("codex", "session", "", tmp_path, 100, None)
+    price.assert_not_called()
+
+
+def test_complete_attempt_uses_its_own_reader_baseline_and_price(tmp_path):
+    before = {"input": 20, "cached": 0, "output": 2}
+    current = {"n": 0, "agent": "provider", "cli": "codex", "model": "new", "effort": "low",
+               "t0": 100, "before": before, "rung": "provider:new:low"}
+    saved, row, read, price = close(tmp_path, current)
+    attempt, = saved["attempts"]
+    assert (saved["agent"], saved["model"], saved["effort"]) == ("provider", "new", "low")
+    assert (attempt["usage"], attempt["codex_total"], attempt["ae_usd"]) == (USAGE, TOTAL, 0.023)
+    assert (row["attempts"], row["ae_by_agent"]) == (1, {"provider": 0.023})
+    read.assert_called_once_with("codex", "session", "", tmp_path, 100, before)
+    price.assert_called_once_with(Paths(tmp_path), "provider", "new", USAGE, ts=100, requests=None)
+
+
+@pytest.mark.parametrize("current", [None, {"n": 1, "vendor": "other"}])
+def test_no_pending_attempt_leaves_history_and_existing_row_alone(tmp_path, current):
+    # n counts every list item, even the unreadable one before the completed attempt.
+    attempts = ["unreadable", PREVIOUS]
+    saved, row, read, price = close(tmp_path, current, attempts, takeover=True, booked=True)
+    assert saved["attempts"] == attempts
+    assert (saved["agent"], saved["model"]) == ("previous", "old")
+    assert (row["attempts"], row["ae_usd"]) == (1, 0.01)
+    read.assert_not_called()
+    price.assert_not_called()
