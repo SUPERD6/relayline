@@ -226,8 +226,12 @@ ccx undo <run_id> [--apply] [--wrong]   # 撤回某次可写运行改动的文�
 ccx ask "问题"                       # 让另一个模型快速给个第二意见（只读、低强度）
                                     # [--model M [--effort E]] 指定型号，照 security.allowed_models 检查
                                     # [--no-fallback] 型号不可用或额度用完时直接报错，不换型号、不转别家
-ccx archive [--apply] | --restore <run>   # 归档用完的子会话（结果确定时自动归档；
-                                          # sessions.archive = after_run | hours | off）
+ccx archive                         # 预览待归档的子会话。默认在结果确定时自动归档。
+                                    # sessions.archive = after_run | hours | off
+ccx archive --apply                 # 执行归档，或重试归档失败的会话
+ccx archive --restore <run>         # 恢复会话，或重试恢复失败的会话。Claude 会话文件冲突时保留两份文件。
+                                    # 核对原路径的文件并将它移到别处后再重试。
+                                    # 如果 DSH 的 workspace.json 暂时缺失，等文件恢复后再重试。
 ccx batch plan.json                 # 互不依赖的任务并行；多个写任务自动分到不同 worktree（有未提交改动时共用项目目录：先提交）；
                                     # 不认 deps / depends_on（输出里 deps_ignored 会点名）：有先后关系用 ccx q add --plan
                                     # （队列不保留每个任务的 cwd / tier / model / effort / review，加进去时会警告；队列自己路由，审查按默认的 auto）

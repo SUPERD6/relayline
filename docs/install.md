@@ -296,8 +296,12 @@ ccx undo <run_id> [--apply] [--wrong]   # put back what a write run changed (new
 ccx ask "question"                    # quick read-only second opinion from the other agent, low effort
                                       # [--model M [--effort E]] names the model, checked against security.allowed_models
                                       # [--no-fallback] hard pin: no model swap, no other vendor; stops with an error instead
-ccx archive [--apply] | --restore <run>   # archive finished sub-sessions (automatic once a result is final;
-                                          # sessions.archive = after_run | hours | off)
+ccx archive                           # preview finished sub-sessions. By default they are archived once results are final.
+                                      # sessions.archive = after_run | hours | off
+ccx archive --apply                   # archive them or retry failed archives
+ccx archive --restore <run>           # restore or retry failed restores. If a Claude transcript conflicts, both files
+                                      # stay in place. Check the live file and move it aside before retrying.
+                                      # If the DSH workspace is missing, retry when workspace.json is back.
 ccx batch plan.json                   # independent tasks in parallel; parallel writers get separate worktrees
                                       # (with uncommitted changes they share the folder: commit first);
                                       # `deps` / `depends_on` are NOT read (output: deps_ignored): use `ccx q add --plan`

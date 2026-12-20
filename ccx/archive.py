@@ -309,17 +309,21 @@ def _codex(verb: str, sid: str) -> tuple[bool, str]:
     return rc == 0, msg or f"exit {rc}"
 
 
-def _copy_transcript(src: str, dst: str) -> None:
-    """shutil.move's fallback when rename fails. Only publish a complete copy, then let move remove src."""
+def _copy_transcript(src: str, dst: str, *, restore: bool = False) -> None:
+    """Publish a complete copy on the destination volume. Only an archive may replace an older file."""
     with tempfile.NamedTemporaryFile(dir=Path(dst).parent, delete=False) as f:
         tmp = Path(f.name)
     try:
         shutil.copy2(src, tmp)
-        os.replace(tmp, dst)
-    except OSError:
+        if not restore:
+            os.replace(tmp, dst)
+        elif os.name == "nt":
+            os.rename(tmp, dst)  # unlike POSIX rename, fails if dst appeared during the copy
+        else:
+            os.link(tmp, dst)    # link the private copy, never the archive that an unlink failure could leave live
+    finally:
         with suppress(OSError):  # a locked fragment has a private name, never a session's .jsonl
             tmp.unlink()
-        raise
 
 
 def _move(src: Path, dst: Path) -> tuple[bool, str]:
@@ -331,6 +335,45 @@ def _move(src: Path, dst: Path) -> tuple[bool, str]:
     except OSError as e:
         return False, str(e)
     return True, "ok"
+
+
+def _same_transcript(src: Path, dst: Path) -> bool:
+    """A previous copy may have stopped halfway. Neither timestamps nor equal sizes prove it finished."""
+    with src.open("rb") as saved, dst.open("rb") as live:
+        while chunk := saved.read(64 * 1024):
+            if live.read(len(chunk)) != chunk:
+                return False
+        return not live.read(1)
+
+
+def _restore_transcript(src: Path, dst: Path) -> tuple[bool, str]:
+    try:
+        if not src.is_file() or src.is_symlink():
+            return False, f"failed: no regular transcript at {src}"
+        if dst.is_file():
+            # Retry only the last unlink if publication succeeded before the previous failure.
+            if dst.is_symlink() or src.samefile(dst) or not _same_transcript(src, dst):
+                return False, f"failed: conflict at {dst}, not overwritten. Move it aside and retry --restore"
+            src.unlink()
+            return True, f"already at {dst}, not overwritten"
+
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            try:
+                os.rename(src, dst)
+            except FileExistsError:
+                raise
+            except OSError:
+                pass  # a different volume requires a local copy
+            else:
+                return True, f"moved back to {dst}"
+        _copy_transcript(str(src), str(dst), restore=True)
+        src.unlink()
+    except FileExistsError:
+        return False, f"failed: {dst} already exists, not overwritten"
+    except OSError as e:
+        return False, f"failed: {e}"
+    return True, f"moved back to {dst}"
 
 
 @guarded
@@ -428,17 +471,13 @@ def restore(p: Paths, run_id: str) -> dict:
         elif agent == "dsh":
             ok, msg = dsh_mark(sid, archived=False)
             if msg == NO_DSH_WORKSPACE:
-                ok = True
+                msg = "workspace.json is missing. Retry --restore when it is available"
             action = ("dsh desktop: removed from archivedSessionIds" if ok and msg in ("ok", "already so")
                       else f"dsh desktop: {msg}")
         elif agent == "claude" and original:
             dst = Path(original)
             src = claude_home() / "ccx-archive" / dst.parent.name / dst.name
-            if dst.is_file():     # a previous move may have copied the file but failed to remove its source
-                ok, action = True, f"already at {original}, not overwritten"
-            else:
-                ok, msg = _move(src, dst)
-                action = f"moved back to {original}" if ok else f"failed: {msg}"
+            ok, action = _restore_transcript(src, dst)
         else:
             ok, action = False, f"{agent}: cannot restore this session"
         (out if ok else failed).append({"session": sid, "action": action})
