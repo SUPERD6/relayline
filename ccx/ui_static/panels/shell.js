@@ -218,6 +218,8 @@
   function token() {
     const m = location.hash.match(/^#k=([A-Za-z0-9_-]+)(?:&|$)/);
     if (m) return m[1];
+    // The page consumed the fresh URL but could not replace an older stored session. Wait for connect().
+    if (document.currentScript?.dataset.panelShell === "page") return "";
     try { return sessionStorage.getItem("ccx-token") || ""; } catch (e) { return ""; }
   }
   function language() {

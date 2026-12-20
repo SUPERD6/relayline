@@ -347,17 +347,25 @@ def server():
     thread.join()
 
 
-def open_page(tmp_path, srv, hash_="", *, no_storage=False):
+def open_page(tmp_path, srv, hash_="", *, storage="writable"):
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
     browser.call("Page.enable")
-    if no_storage:
+    if storage == "blocked":
         browser.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
           Object.defineProperty(window, 'sessionStorage', {get() { throw new Error('blocked'); }});
         """})
+    if storage in ("read-only", "stale"):
+        browser.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+          Object.defineProperty(window, 'sessionStorage', {value:{
+            getItem(key) { return key === "ccx-token" ? "obsolete" : null; },
+            setItem() { if (READ_ONLY) throw new Error("read only"); }
+          }});
+        """.replace("READ_ONLY", json.dumps(storage == "read-only"))})
     browser.call("Page.addScriptToEvaluateOnNewDocument", {"source": "localStorage.setItem('ccx-lang', 'en')"})
     browser.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
         window.beats = []; const real = window.fetch;
         window.fetch = (url, opts) => {
+          if (opts?.headers?.["X-CCX-Token"] === "obsolete") window.usedOldSession = true;
           if (String(url).includes('/api/alive')) {
             const from = [...new Error().stack.matchAll(/\\/([\\w-]+\\.js)/g)].map(m => m[1]);
             beats.push({who: (opts || {}).method + ' ' + [...new Set(from)].join(), at: performance.now()});
@@ -371,9 +379,10 @@ def open_page(tmp_path, srv, hash_="", *, no_storage=False):
 CELL = "document.querySelector('#panels [data-panel=quota]')"
 
 
-@pytest.mark.CCX_UI_BROWSER(reason="the token must survive either script order without session storage")
+@pytest.mark.CCX_UI_BROWSER(reason="the current connection must survive either script order and read-only storage")
+@pytest.mark.parametrize("storage", ["blocked", "read-only", "stale", "writable"])
 @pytest.mark.parametrize("delayed", ["app.js", "panels/shell.js"])
-def test_no_storage_keeps_panel_and_heartbeat_in_either_order(tmp_path, server, monkeypatch, delayed):
+def test_storage_keeps_panel_and_heartbeat_in_either_order(tmp_path, server, monkeypatch, delayed, storage):
     real, release = ui._static, threading.Event()
 
     def serve(name):
@@ -382,7 +391,7 @@ def test_no_storage_keeps_panel_and_heartbeat_in_either_order(tmp_path, server, 
         return real(name)
 
     monkeypatch.setattr(ui, "_static", serve)
-    browser = open_page(tmp_path, server, no_storage=True)
+    browser = open_page(tmp_path, server, storage=storage)
     try:
         main = "!!document.querySelector('#main .ui-chat') && !location.hash.includes('k=')"
         panel = CELL + ".textContent.includes('no usable reading yet') && !document.getElementById('panels').hidden"
@@ -391,6 +400,7 @@ def test_no_storage_keeps_panel_and_heartbeat_in_either_order(tmp_path, server, 
         browser.wait_for(main)
         browser.wait_for("document.readyState === 'complete'")
         browser.wait_for(panel)
+        assert browser.evaluate("!window.usedOldSession")
         assert browser.evaluate("!localStorage.getItem('ccx-token')")
         browser.wait_for("beats.some(b => b.who.includes('shell.js'))")
         # A successful panel read alone does not keep this page alive. A later heartbeat must arrive too.

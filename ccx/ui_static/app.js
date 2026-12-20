@@ -1646,7 +1646,7 @@
      waits several minutes instead of one before it decides the page is gone */
   /* panels/shell.js says it when it is there (#1423): it does not wait for this file or for /api/data */
   const SHELL_WAIT_MS = 5000;
-  let fallback = false;
+  let fallback = false, pageSession = false;
   function shellReady() { return window.CCX?.panels?.ready; }
   /* When session storage is blocked the shell may arrive after the URL was cleaned. Give it a
      bounded request function, never the token. It cannot choose a write endpoint or follow redirects. */
@@ -1657,6 +1657,8 @@
                         cache: "no-store", credentials: "omit", redirect: "error", signal});
   }
   function watchShell(script) {
+    // Only signal which transport to use. The page keeps the connection value in its closure.
+    if (script && pageSession) script.dataset.panelShell = "page";
     script?.addEventListener("load", () => window.CCX?.panels?.connect(panelRequest), {once:true});
     setTimeout(missingShell, SHELL_WAIT_MS);
   }
@@ -1708,7 +1710,10 @@
     const m = location.hash.match(/^#k=([A-Za-z0-9_-]+)(?:&(\/.*))?$/);      // #k=TOKEN or #k=TOKEN&/project/task
     if (m) {
       TOKEN = m[1];
-      try { sessionStorage.setItem("ccx-token", TOKEN); } catch (e) { /* ok */ }
+      try {
+        sessionStorage.setItem("ccx-token", TOKEN);
+        pageSession = sessionStorage.getItem("ccx-token") !== TOKEN;
+      } catch (e) { pageSession = true; }
       history.replaceState(null, "", location.pathname + "#" + (m[2] || "/"));
     } else {
       try { TOKEN = sessionStorage.getItem("ccx-token") || ""; } catch (e) { TOKEN = ""; }
