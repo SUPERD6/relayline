@@ -1005,6 +1005,42 @@ def test_browser_classic_runs_page_only_copies(page, tmp_path):
         browser.close()
 
 
+@pytest.mark.parametrize("unit", ["·", "\u200b", "\U000e0001"])
+def test_escaped_project_leaves_room_for_the_queue_budget(unit):
+    project = "start-" + unit * 90 + "-end"
+    op = {"executor": "q resume", "project": project, "payload": {}}
+    target = {"pieces": {f"q{i}": {"mode": "write", "title": "task" + str(i)} for i in range(60)},
+              "budget_usd": 25, "spent_usd": 4}
+    desc = grant_actions._describe(op, target, ready_count=60, interrupted_count=2)
+    text = grants._dialog(desc, "01234567")
+    assert len(text.encode("utf-16-le")) <= 1024 and text.endswith("#01234567")
+    for field in ("start-", "-end", "characters omitted", "60 pieces", "60 ready",
+                  "2 interrupted", "limit $25, spent $4", "pieces omitted"):
+        assert field in text
+
+
+@pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
+@pytest.mark.parametrize("ending", ["\u200b", r"\u200b", "\U000e0001", r"\udb40\udc01"])
+def test_browser_long_chat_preview_shows_escaped_argument_without_changing_the_task(page, tmp_path, ending):
+    srv, _, check = page
+    brief = "inspect " + "x" * 650 + ending + "end"
+    browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "profile")
+    try:
+        browser.call("Page.navigate", {"url": srv.url})
+        browser.wait_for("!!document.querySelector('#compose button') && !refresh.disabled")
+        browser.evaluate(f"document.querySelector('#draft').value = {json.dumps(brief)};"
+                         "document.querySelector('#compose button').click()")
+        browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
+        shown = browser.evaluate("preview.querySelector('pre').textContent")
+        assert json.dumps(brief) in shown and "\u200b" not in shown and "\U000e0001" not in shown
+        with srv.lock:
+            job, = srv.chats.values()
+            assert job["argv"][-1] == brief
+        assert not check.calls
+    finally:
+        browser.close()
+
+
 def test_omission_notice_survives_long_task():
     args = {"brief": ["b" * 900], "model": "m" * 385, "future": "v" * 600}
     op = {"project": "app", "executor": "run", "payload": args}
