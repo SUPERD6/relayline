@@ -48,7 +48,7 @@ class Kind:
     frozen payload, so the payload must carry everything the action needs (project included).
     """
     read_target: Callable[[dict], dict]
-    execute: Callable[[dict], dict]
+    execute: Callable[[dict], dict] | None = None  # preview-only until a command supplies its executor
 
 
 class Paths(Protocol):
@@ -241,7 +241,7 @@ class Guard:
         return {"id": gid, "state": "approved"}
 
     def _check(self, row: dict, expect: dict | None, *, readonly: bool) -> Kind:
-        """Check under the ledger lock. A different command never spends or invalidates the grant."""
+        """All writes require the ledger lock. A different command never spends or invalidates the grant."""
         op = row["op"]
         # Compare canonical JSON so that, for example, true and 1 are distinct.
         if expect is not None and content_hash(op, {}) != content_hash(expect, {}):
@@ -256,6 +256,8 @@ class Guard:
             self._refuse(row["id"], "too_weak", readonly=readonly)
         self._expiry(row, readonly=readonly)
         kind = self.kinds[op["kind"]]
+        if not readonly and kind.execute is None:
+            raise Refused("no_executor")
         live = kind.read_target(op)
         if content_hash(op, live) != row["hash"]:
             self._refuse(row["id"], "changed", live=live, readonly=readonly)
@@ -265,7 +267,18 @@ class Guard:
     def peek(self, gid: str, expect: dict | None = None) -> None:
         """Preflight only. The dispatching process must still consume under its own lock."""
         with self._locked() as rows:
-            self._check(self._get(rows, gid), expect, readonly=True)
+            row = self._get(rows, gid)
+            kind = self.kinds.get(row["op"]["kind"])
+            if kind and kind.execute is not None:
+                self._check(row, expect, readonly=True)
+                return
+        # Preview-only readers can run git. A peek never writes based on this snapshot.
+        self._check(row, expect, readonly=True)
+
+    def recheck(self, gid: str, expect: dict) -> None:
+        """A blocked action still invalidates a changed target, without claiming an unchanged one."""
+        with self._locked() as rows:
+            self._check(self._get(rows, gid), expect, readonly=False)
 
     def consume(self, gid: str, expect: dict | None = None) -> dict:
         """Claim a grant durably before invoking its registered executor at most once."""
@@ -290,6 +303,24 @@ class Guard:
         except (OSError, Refused, TypeError, ValueError, RecursionError):
             return {"id": gid, "state": "done_unrecorded", "receipt": receipt}
         return {"id": gid, "state": "done", "receipt": receipt}
+
+
+def refusal(p: Paths, gid: str | None, command: str, exc: Exception, *, dispatch=False) -> dict:
+    """Best effort audit. A failed log write must never turn a refusal into permission."""
+    from . import ledger
+    code = exc.code if isinstance(exc, Refused) else "ledger_io"
+    why = ("Dispatch grant" if dispatch else "--grant") + f" refused: {code}"
+    if isinstance(exc, Refused):
+        if "line" in exc.info:
+            why += f" at line {exc.info['line']}"
+        if exc.info.get("detail"):
+            why += f" ({exc.info['detail']})"
+    try:
+        ledger.append_event(p, {"type": "grant_refused", "grant": gid, "refused": code,
+                                "command": command, "ts": time.time()})
+    except OSError:
+        why += " (could not record the refusal in the run ledger)"
+    return {"grant": {"id": gid, "refused": code}, "why": why}
 
 
 def cli_guard(p: Paths) -> Guard:

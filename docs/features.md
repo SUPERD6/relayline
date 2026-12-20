@@ -13,14 +13,13 @@ and off by default.
 Run `ccx config set ui.agent_friendly on`, then open or reload the live `ccx ui` home page.
 To switch in the browser, open the printed address first, then visit `/settings` on the same host and port
 in that tab. The agent view also has the setting at the bottom. Reopen the home page to apply a change.
-Use `ccx config set ui.agent_friendly off` to restore the ordinary overview. Set `ui.lang` to `zh` or `en`
+Only a terminal can restore the ordinary overview with `ccx config set ui.agent_friendly off`. Set `ui.lang` to `zh` or `en`
 with `ccx config set`, or leave it unset to follow the browser.
 
 The top shows pending decisions, recent independent reviews and each capped queue's remaining budget.
-In the middle, select a project, describe a read-only task and choose **Send this task to Codex** or
-**Send this task to Claude**. Check the exact command in the inline preview before confirming.
-The receipt stays in place until the next action. A step number identifies a preview, and a run ID
-identifies a launched command. Launch alone does not establish delegation or success.
+Select a project and describe a read-only task to see commands for Codex and Claude.
+While [person checks](grants.md#dashboard) are unavailable, sensitive actions are copy-only and budgets cannot increase.
+Check the preview before confirming an allowed action. The receipt stays in place until the next action.
 Choose **Refresh tasks and progress** at the bottom to update the cards and discard the preview.
 The page never moves tasks automatically. A part whose data cannot be read says so on its own; the other parts
 and the refresh button keep working (malformed task pieces affect every part that reads them: tasks, decisions,
@@ -1384,6 +1383,12 @@ not a billing API or a promise that the next request will succeed. Missing readi
 that reset since its reading has `used: null` and `projected_at_reset: null`. `freshness` is the reading's age in minutes, not the age of
 the refresh attempt. `projected_at_reset` (also `projected`) extrapolates the recent pace only after six hours
 of history; before then it equals current use.
+
+`sources` says, per agent, how the read went. `state`: `ok`; `partial` (some files could not be read, the readings
+from the others are used); `empty` (read, but no usable reading); `unreadable` (nothing could be read). `bad_lines`
+counts the quota records of the wrong shape that were skipped, so `empty` with `bad_lines` above 0 means there were
+records but none was usable; for Codex only the parts of the files that are read count. The quota line of
+`ccx doctor` then says `quota could not be read` or adds `(partial read)`.
 
 Refresh sends one history-free, tool-free `claude -p` request on your T1 Claude model (haiku by default) at low
 effort, with a $0.005 CLI budget; Codex reads disk for free, and when its readings are missing, stale or already

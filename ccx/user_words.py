@@ -91,7 +91,9 @@ def capture(req, cfg: dict, p, run_dir: Path, previous: dict | None) -> tuple[st
     reader = of(req.caller)
     try:
         if req.user_words_file:
-            raw = _read(Path(req.user_words_file)).removeprefix("\ufeff")
+            raw = getattr(req, "user_words_text", None)
+            if raw is None:
+                raw = _read(Path(req.user_words_file)).removeprefix("\ufeff")
             source = "file"
         elif reader is not None and reader.latest_user:   # its adapter reads the person's last words (#1199 step 4)
             from .context_share import RECENT_SEC, _sub_sessions, find
