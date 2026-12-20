@@ -510,3 +510,62 @@ def test_recovery_keeps_individual_request_usage_when_the_total_is_stale():
         usage, total = recover.partial_usage("codex", "test-session", before=before)
     assert total == before
     assert (usage["input_tokens"], usage["cached_input_tokens"], usage["output_tokens"]) == (3, 1, 1)
+
+
+@pytest.mark.parametrize("measured", [False, True])
+def test_invalid_start_is_not_an_empty_session(tmp_path, measured):
+    p = Paths(tmp_path)
+    rid = ledger.new_run_id(p)
+    current = dict(cli="codex", n=0, t0=1, before={"input": 10, "cached": 12, "output": 5})
+    ledger.write_record(p.runs / rid, dict(run_id=rid, state="running", ts=1, session_id="sid", to="codex",
+                                           current=current, attempts=[]))
+    reading = {"input": 15, "cached": 3, "output": 6}
+    spent = {"input": 4, "cached": 1, "output": 1} if measured else None
+    with patch.object(recover, "_codex_attempt", return_value=(spent, reading)):
+        closed = recover.close_dead(p, rid, "interrupted", "interrupted", "gone", "sweep")
+    attempt, = closed["attempts"]
+    assert attempt["codex_total"] == reading  # a boundary for later work, not the interrupted turn's own cost
+    assert attempt["usage"] == (recover.usage_dict(fresh=3, cached=1, out=1) if measured else {})
+
+
+@pytest.mark.parametrize("counted", [False, True])
+def test_request_and_session_totals_are_independent_across_recovery(tmp_path, monkeypatch, counted):
+    import json
+    from ccx.agents.codex import _codex_seen
+
+    def snapshot(i, c, o):
+        counts = dict(input_tokens=i, cached_input_tokens=c, output_tokens=o)
+        return {"payload": {"type": "token_count", "info": {"total_token_usage": counts}}}
+
+    # A stopped request has its own charge. Only a session reading tells us it also entered the running total.
+    sessions = tmp_path / "private-test-home" / "sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setattr(recover, "codex_home", lambda: sessions.parent)
+    usage = dict(input_tokens=4, cached_input_tokens=1, output_tokens=1)
+    rows = [snapshot(10, 3, 5), dict(timestamp="2026-01-02T00:00:00Z", type="token_usage_record",
+                                    payload={"usage": usage})]
+    if counted:
+        rows.append(snapshot(14, 4, 6))
+    rows.append(snapshot(15, 3, 0))  # trailing regression must not erase the last good snapshot
+    (sessions / "rollout-demo-sid.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+    p = Paths(tmp_path)
+    rid = ledger.new_run_id(p)
+    before = dict(input=10, cached=3, output=5)
+    current = dict(cli="codex", n=0, before=before, t0=1)
+    ledger.write_record(p.runs / rid, dict(run_id=rid, state="running", ts=1, session_id="sid", to="codex",
+                                           current=current, attempts=[]))
+    closed = recover.close_dead(p, rid, "interrupted", "interrupted", "gone", "sweep")
+    attempt, = closed["attempts"]
+    assert attempt["usage"] == recover.usage_dict(fresh=3, cached=1, out=1)
+    expected = dict(input=14, cached=4, output=6) if counted else before
+    assert _codex_seen(closed) == {"sid": expected}
+    # The next turn itself used 16 inputs and 1 output in both sessions.
+    rid2 = ledger.new_run_id(p)
+    final = dict(agent="codex", seconds=1, session_id="sid",
+                 usage=dict(input_tokens=expected["input"] - expected["cached"] + 16,
+                            cached_input_tokens=expected["cached"], output_tokens=expected["output"] + 1))
+    ledger.write_record(p.runs / rid2, dict(run_id=rid2, ts=2, to="codex", attempts=[final]))
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    end, = ledger.load_run(p, rid2)["attempts"]
+    assert end["usage"] == recover.usage_dict(fresh=16, cached=0, out=1)
+    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
