@@ -263,7 +263,7 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
                        "the same command with `--seen` added; until then the same items are listed again.")
     if seen:
         listed = {r["key"] for r, _ in hits[offset:offset + len(out["changes"])]}
-        if hits and not listed:
+        if not listed and (hits or (status == "ok" and offset > 0)):
             return empty_page(out)
         groups, at_by = groups_of(index["projects"], index["tasks"]), {}
         if status == "ok":
