@@ -752,6 +752,8 @@ def test_browser_receipts_and_unavailable_reason(page, tmp_path, lang):
             assert receipt(reply) == table["af_outcome_unknown"]
         assert receipt({"ok": True, "started": True, "confirmed": False, "log": "run.log"}) == (
             table["af_pending"].replace("{where}", "run.log"))
+        assert receipt({"ok": True, "started": True, "confirmed": False, "run_id": "one",
+                        "grant_state": "consuming"}) == table["af_pending"].replace("{where}", "ccx show one")
         denied = receipt({"ok": False, "grant_state": "refused", "reason": "changed"})
         assert table["af_changed"] in denied and table["af_refused"] in denied
         assert not browser.evaluate("preview.querySelector('pre') !== null")
@@ -766,16 +768,25 @@ def test_browser_receipts_and_unavailable_reason(page, tmp_path, lang):
 
 @pytest.mark.CCX_UI_BROWSER(reason="set CCX_UI_BROWSER to a Chromium executable")
 @pytest.mark.parametrize("lang", ["zh", "en"])
-def test_browser_requires_a_complete_success_receipt(page, tmp_path, lang):
+@pytest.mark.parametrize("reply", [
+    {"ok": True, "error": ""},
+    {"ok": True, "started": True, "confirmed": False, "log": "  "},
+    {"ok": True, "started": True, "confirmed": False, "run_id": {}},
+    {"ok": True, "started": True, "confirmed": False, "run_id": " ", "log": "run.log"},
+    {"ok": True, "started": True, "confirmed": False, "grant_state": "done"},
+    {"ok": True, "started": True, "confirmed": False, "grant_state": "refused", "log": "run.log"},
+])
+def test_browser_requires_a_complete_success_receipt(page, tmp_path, lang, reply):
     srv, _, check = page
     config.set_setting(srv.p, "ui.lang", lang)
     browser = HeadlessBrowser(os.environ["CCX_UI_BROWSER"], tmp_path / "incomplete")
     try:
         browser.call("Page.navigate", {"url": srv.url})
         browser.wait_for("!!document.querySelector('#decisions button') && !refresh.disabled")
+        browser.evaluate("window.reply = " + json.dumps(reply))
         browser.evaluate("""const send = window.fetch;
           window.fetch = (url, opts) => url.endsWith('/act/run')
-            ? Promise.resolve(new Response(JSON.stringify({ok: true, error: ''})))
+            ? Promise.resolve(new Response(JSON.stringify(reply)))
             : send(url, opts);
           document.querySelector('#decisions button').click()""")
         browser.wait_for("!!preview.querySelector('button') && !refresh.disabled")
