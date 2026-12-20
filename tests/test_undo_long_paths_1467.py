@@ -152,3 +152,52 @@ def test_late_copy_at_move_preserves_both_files(env, monkeypatch):
     out = workspace.undo(p, RID, apply=True)
     assert out["not_moved"] == [rel] and not out["move_aside"]
     assert dst.read_bytes() == b"copy" and src.read_bytes() == DATA
+
+
+def test_windows_keeps_both_parent_chains_in_place_until_the_move_finishes(env, monkeypatch):
+    repo, p = env
+    src, rel, trash = _preview(repo, p, nested=True)
+    dst = _extended(trash / rel)
+    rename = os.rename
+    held = []
+
+    def check_parents(old, new, *args, **kwargs):
+        if Path(new) == dst:
+            for parent in (src.parent, trash.parent, dst.parent):
+                alternate = parent.with_name("elsewhere")
+                try:
+                    rename(parent, alternate)
+                except PermissionError:
+                    held.append(parent)
+                else:
+                    rename(alternate, parent)
+        return rename(old, new, *args, **kwargs)
+
+    monkeypatch.setattr(workspace.os, "rename", check_parents)
+    out = workspace.undo(p, RID, apply=True)
+    assert held == [src.parent, trash.parent, dst.parent]
+    assert out["move_aside"] == [rel] and dst.read_bytes() == DATA
+    # Release all handles before the caller gets control back.
+    src.parent.rename(src.parent.with_name("released"))
+    dst.parent.rename(dst.parent.with_name("released"))
+    trash.parent.rename(trash.parent.with_name("released"))
+
+
+def test_report_a_missing_source_folder_after_tracked_restore(env, monkeypatch):
+    repo, p = env
+    src, rel, trash = _preview(repo, p, nested=True, tracked=True)
+    moved = repo.parent / "saved"
+    git = workspace._git_said
+
+    def restore(*args):
+        rc, msg = git(*args)
+        if "checkout" in args and rc == 0:
+            src.parent.rename(moved)
+        return rc, msg
+
+    monkeypatch.setattr(workspace, "_git_said", restore)
+    out = workspace.undo(p, RID, apply=True)
+    assert out["applied"] and not out["move_aside"] and out["not_moved"] == [rel]
+    assert "FileNotFoundError" in out["warning"] and rel in out["warning"]
+    assert (repo / "mine.py").read_text(encoding="utf-8") == "orig\n"
+    assert (moved / src.name).read_bytes() == DATA and not _extended(trash / rel).exists()
