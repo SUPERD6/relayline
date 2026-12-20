@@ -95,6 +95,26 @@ def publish(hub, project, worktree, item, filename, value, *, retry=False):
     return rid
 
 
+def checked_items(rows, expected):
+    """Validate cardinality before indexing, since duplicate rows would hide one another."""
+    require(isinstance(rows, list) and len(rows) == len(expected)
+            and all(isinstance(r, dict) and r.get("id") in expected for r in rows)
+            and {r["id"]: r.get("run") for r in rows} == expected, "unexpected queue items or runs")
+    return {r["id"]: r for r in rows}
+
+
+def verify_acceptance(reply, accepted, head, rolled_back=None):
+    """The CLI omits empty lists. No other piece or failure belongs in this sample."""
+    applied = reply.get("accepted") or []
+    undone = reply.get("rolled_back", [])
+    failures = ("refused", "failed", "conflict", "rollback_failed", "dirty_after")
+    require(all(reply.get(key, []) == [] for key in failures)
+            and [(r["id"], r["run"]) for r in applied] == [accepted]
+            and applied[0]["head"] == head and applied[0]["check"]["passed"] is True
+            and [(r["id"], r["run"]) for r in undone] == ([rolled_back] if rolled_back else []),
+            "unexpected acceptance result")
+
+
 def verify_rollback(rows, a, b, tip):
     """A startup error or any other failing check is not the intended demonstration."""
     require([(r["id"], r["result"]) for r in rows] == [(a, "merged"), (b, "rolled_back")]
@@ -108,12 +128,14 @@ def verify_final(hub, root, parts, fixed, tip, rows):
     from ccx import ledger
 
     (a, ra, _), (b, rb, _) = parts
-    final = {r["id"]: r for r in cli(root, "ls", "--long")["items"]}
+    final = checked_items(cli(root, "ls", "--long")["items"], {a: ra, b: fixed})
     events = [r for r in ledger.rows(hub) if r.get("type") == "q_accept"]
     head = git(root, "rev-parse", "HEAD")
     require(len(events) == 3 and events[:2] == rows and events[-1]["id"] == b and events[-1]["result"] == "merged"
             and events[-1]["head"] == head and events[-1]["check"]["passed"] is True
-            and set(final) == {a, b} and final[a]["merged"] == tip and final[b]["merged"] == head and final[b]["run"] == fixed
+            and [e["run_id"] for e in events] == [ra, rb, fixed]
+            and final[a]["merged"] == tip and final[b]["merged"] == head
+            and all(row.get("verdict") is True and row["status"] == "done" for row in final.values())
             and git(root, "rev-parse", "HEAD^1") == tip and ledger.load_run(hub, fixed)["resumed_from"] == rb
             and all(ledger.load_run(hub, r)["verdict"]["ok"] is True for r in (ra, fixed))
             and ledger.load_run(hub, rb).get("verdict") is None, "decision history does not match Git")
@@ -146,30 +168,28 @@ def demo(base):
         rid = publish(hub, root, work, qid, title + ".txt", value)
         parts.append((qid, rid, work))
         print(f"CHECK     {qid}   {title} = {value} passed check.py in its own worktree")
-    (a, _, first_work), (b, rb, second_work) = parts
+    (a, ra, first_work), (b, rb, second_work) = parts
     require(first_work != second_work
             and git(first_work, "rev-parse", "HEAD^") == git(second_work, "rev-parse", "HEAD^"),
             "the workers must start from the same commit in different worktrees")
     first = cli(root, "accept", a, b, "--check", CHECK, code=2)
-    require([x["id"] for x in first["accepted"]] == [a] and [x["id"] for x in first["rolled_back"]] == [b],
-            "expected only the second merge to roll back")
     tip = git(root, "rev-parse", "HEAD")
+    verify_acceptance(first, (a, ra), tip, (b, rb))
     require(git(root, "show", "HEAD:currency.txt") == "USD" and not (root / "price.txt").exists(),
             "the project did not keep just the first change")
     print(f"MERGE     {a}   currency kept at Git commit {tip[:8]}")
     rows = [r for r in ledger.rows(hub) if r.get("type") == "q_accept"]
     verify_rollback(rows, a, b, tip)
     print(f"ROLLBACK  {b}   joint check in ccx: {rows[-1]['check']['tail'].strip()}")
-    items = {r["id"]: r for r in cli(root, "ls", "--long")["items"]}
-    require(set(items) == {a, b} and items[a]["merged"] == tip and items[b]["run"] == rb
+    items = checked_items(cli(root, "ls", "--long")["items"], {a: ra, b: rb})
+    require(items[a]["merged"] == tip and items[a].get("verdict") is True
             and Path(items[b]["worktree"]) == second_work and not items[b].get("merged")
             and items[b].get("verdict") is None and ledger.load_run(hub, rb).get("verdict") is None,
             "the reopened queue does not match the rollback")
     print(f"REOPEN    {b}   still waiting in ccx q ls")
     fixed = publish(hub, root, second_work, b, "price.txt", "5 USD", retry=True)
     retry = cli(root, "accept", b, "--check", CHECK)
-    require([r["id"] for r in retry["accepted"]] == [b] and retry["accepted"][0]["check"]["passed"] is True,
-            "retry did not pass the joint check")
+    verify_acceptance(retry, (b, fixed), git(root, "rev-parse", "HEAD"))
     print(f"RETRY     {b}   price = 5 USD, joint check passed on ccx q accept")
     verify_final(hub, root, parts, fixed, tip, rows)
 
