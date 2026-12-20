@@ -116,3 +116,24 @@ def test_a_dirty_checkout_cannot_confirm_the_rollback(tmp_path):
     check.__globals__["git"] = lambda cwd, *args: calls[args]
     with pytest.raises(RuntimeError, match="working tree"):
         check(tmp_path)
+
+
+@pytest.mark.parametrize("bad", ["accepted", "rolled_back", "error"])
+def test_the_cli_and_the_journal_cannot_report_incompatible_outcomes(bad):
+    demo = runpy.run_path(str(SCRIPT))
+    good = {"passed": True}
+    failure = {"exit": 1, "tail": "expected USD, got EUR"}
+    if bad == "error":
+        rows = [{"id": "q1", "result": "merged", "head": "tip", "check": good},
+                {"id": "q2", "result": "rolled_back", "check": failure, "rollback_error": "incomplete"}]
+        with pytest.raises(RuntimeError, match="cause of rollback"):
+            demo["verify_rollback"](rows, "q1", "q2", "tip")
+        return
+    if bad == "accepted":
+        good["exit"] = 1
+    else:
+        failure["passed"] = True
+    reply = {"accepted": [{"id": "q1", "run": "first", "head": "tip", "check": good}],
+             "rolled_back": [{"id": "q2", "run": "old", "check": failure}]}
+    with pytest.raises(RuntimeError):
+        demo["verify_acceptance"](reply, ("q1", "first"), "tip", ("q2", "old"))
