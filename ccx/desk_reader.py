@@ -3,30 +3,12 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
-import tempfile
-from pathlib import Path
 
 from . import desk_events, desk_seen, ledger, oslock, relay_state
 
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 EVENT = re.compile(r"[0-9a-f]{32}")
-
-
-def _scratch_roots(p):
-    """Like ui.scratch_roots, but don't create tempfile's test file on a cold poll."""
-    if tempfile.tempdir is not None:
-        candidates = [os.fsdecode(tempfile.tempdir)]
-    else:
-        # CPython's platform-specific search order, *before* it tries writing. Other interpreters: environment only.
-        candidates = (tempfile._candidate_tempdir_list() if hasattr(tempfile, "_candidate_tempdir_list")
-                      else [os.getenv(k) for k in ("TMPDIR", "TEMP", "TMP")])
-    for name in candidates:
-        if name and os.path.isdir(name) and os.access(name, os.W_OK):
-            root, hub = Path(name).resolve(), p.hub.resolve()
-            return [] if hub.is_relative_to(root) else [root]
-    return []
 
 
 def _store(p, name):
@@ -91,7 +73,7 @@ def report(p, project, days, *, reader, seen, ack, offset, limit):
         status, since, receipts = _read(path)
     except OSError as e:
         status, since, receipts, problem = "unreadable", None, {}, type(e).__name__
-    index = desk_events.collect(p, project, days, scratch=_scratch_roots(p))
+    index = desk_events.collect(p, project, days)
     hits, notes, target = [], [], None
     for row in index["tasks"]:
         event_id = row["event"]["event_id"]
@@ -101,7 +83,7 @@ def report(p, project, days, *, reader, seen, ack, offset, limit):
         if not prior or prior["event_id"] != event_id:
             hits.append((row, _difference(row, prior) if status == "ok" else None))
     if status != "ok":
-        notes.append(("No receipts yet." if status == "none" else "Reader receipts could not be read.")
+        notes.append(("No receipts before this query." if status == "none" else "Reader receipts could not be read.")
                      + " Listing current items by time, nothing marked as new.")
     # Sorting by the key as well keeps equal timestamps in the same order across calls.
     hits.sort(key=lambda pair: (-(pair[0].get("at") or 0), pair[0]["key"]))
@@ -125,9 +107,12 @@ def report(p, project, days, *, reader, seen, ack, offset, limit):
             return out
     updates = {r["key"]: {"event_id": r["event"]["event_id"], "marks": r["marks"], "state": r["event"]["state"]}
                for r in selected}
+    changed = sum(receipts.get(k) != v for k, v in updates.items())
     try:
-        if any(receipts.get(k) != v for k, v in updates.items()):
+        if changed:
             _save(path, index["generated"], receipts, updates)
     except (oslock.Unlockable, OSError) as e:
         return {**out, "mark_error": type(e).__name__}
-    return {**out, "marked": True, "acknowledged": [v["event_id"] for v in updates.values()]}
+    out["acknowledged"] = [v["event_id"] for v in updates.values()]
+    desk_seen.marked(out, notes, changed)
+    return out

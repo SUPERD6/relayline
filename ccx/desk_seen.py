@@ -203,11 +203,24 @@ def page(hits, names, status, since, days, offset, limit, notes) -> dict:
            "remaining": left, "changes": items, "marked": False}
     if left:
         out["next_offset"] = end
-        notes.append(f"{left} more are not listed: add `--offset {end}` to list the next page (reading does not move the "
-                     "position), and tell the person; after `--seen`, what was not listed stays as news.")
+        notes = [*notes, f"{left} more are not listed: add `--offset {end}` to list the next page (reading does not move the "
+                         "position), and tell the person; after `--seen`, what was not listed stays as news."]
     if notes:
         out["note"] = " ".join(notes)
     return out
+
+
+def marked(out, notes, count):
+    """Keep the page and counts as listed. A successful write can shift even the first unread item."""
+    out["marked"] = True
+    if count < out["total"] and (count or out.get("acknowledged")):
+        out["next_offset"] = 0
+        left = out["remaining"]
+        prefix = f"{left} more are not listed. " if left else ""
+        if "reader" not in out:
+            prefix += "Only this page was marked, so after `--seen`, what was not listed stays as news. "
+        hint = "Read again from `--offset 0` without marking. The unread list may have shifted."
+        out["note"] = " ".join([*notes, prefix + hint])
 
 
 def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, limit: int = SHOWN) -> dict:
@@ -231,8 +244,9 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
         hits = sorted(((r, None) for r, _ in judged), key=lambda x: -(x[0].get("at") or 0))
         notes.append(("this machine has no record yet of what was last seen: " if status == "none" else
                       "the record of what was last seen on this machine could not be read: ")
-                     + f"showing the last {days:g} days by time, nothing is marked as new. The position is kept per machine; "
-                       "after the list has been shown to the person, the same command with `--seen` added starts it.")
+                     + f"showing the last {days:g} days by time, nothing is marked as new. The position is kept per machine."
+                     + ("" if seen else " After the list has been shown to the person, the same command with "
+                        "`--seen` added starts it."))
     since = max((m["at"] for m in projects.values() if m), default=None) if status == "ok" else None
     out = page(hits, names, status, since, days, offset, limit, notes)
     if status == "ok" and hits and not seen:        # #1307: without it an assistant showed the list and never marked it
@@ -266,7 +280,7 @@ def report(p, index: dict, days: float, *, seen: bool = False, offset: int = 0, 
                     at_by[r["project"]] = min(at, at_by.get(r["project"], at))
         try:
             mark(p, groups, index["generated"], at_by)
-            out["marked"] = True
+            marked(out, notes, len(listed))
         except OSError as e:
             out["mark_error"] = type(e).__name__
     return out

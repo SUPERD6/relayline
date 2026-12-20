@@ -76,7 +76,9 @@ Replace `EVENT_ID` with the returned `event_id`. Keep the same `--project` and `
 only that current event, even on another page. Repeating it while the event is current is safe. A stale or out-of-scope
 ID gives `mark_error: UnknownEvent`, exit 1. Never treat a failed acknowledgement as delivery.
 The third command confirms **the page it lists now**, which can differ from a previous poll. For a previously
-displayed list, acknowledge each ID separately. After marking a page, start at offset zero again.
+displayed list, acknowledge each ID separately. For the person and named readers, a read-only page uses
+`next_offset` to continue. After a successful `--seen` or `--ack`, remaining rows can shift. When there are still
+unread rows, `next_offset` is zero. Read again with `--offset 0` and without `--seen` or `--ack`.
 
 Names are case-sensitive. Use 1–64 ASCII letters, digits, dots, dashes or underscores, starting with a letter or digit.
 Polling alone writes nothing. Each machine and name has its own file under `<hub>/ccx/desk-readers/`, named by hash.
@@ -99,7 +101,7 @@ does not change it. Identical evidence with no recorded transition can produce t
 |---|---|
 | `running` | A running record with recent activity in the workbench. |
 | `said_done` | Reported done without independent verification, including `ok_self_checked`. |
-| `checked` | A recorded check or independent review passed. No claim about approval, current files or merge. |
+| `checked` | A recorded check passed, or a passing review explicitly records `independent: true` with no conflicting vendor flag. An unmarked review pass alone leaves completed work at `said_done`. No claim about approval, current files or merge. |
 | `needs_you` | An open question, a lead decision such as `review_failed`, or a queue item waiting for acceptance or permission. |
 | `stuck` | `stuck_reason`, `stuck_basis` and `stuck_since` (Unix seconds). A missing local process (`process_gone`) or 10 minutes without recent activity (`inactive`) uses the last sign of activity. A recorded failure (`failure`) or board turn limit (`board_limit`) uses the record timestamp. These are evidence times, not measured failure onset. |
 | `unknown` | Insufficient or conflicting records. A queued task alone proves no approval wait. |

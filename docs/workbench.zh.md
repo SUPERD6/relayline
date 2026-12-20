@@ -64,7 +64,8 @@ ccx ui --changes --reader listener --limit 3 --seen
 把 `EVENT_ID` 换成返回的 `event_id`，保留相同的 `--project` 和 `--days`。第二条命令只确认这一条，即使它在另一页。
 事件还在时重复确认也可以。编号过期或不在查询范围内时返回 `mark_error: UnknownEvent`，退出码为 1，不能算已确认。
 第三条命令确认的是**这次调用列出的那一页**，期间有新变化时，可能和你刚才读的不同。要精确确认上次转达的内容，
-请逐条按编号确认。确认一页后从偏移量零重新查。
+请逐条按编号确认。个人和具名读者只读翻页时都按 `next_offset` 继续查。`--seen` 或 `--ack` 成功后，剩下的条目
+可能前移。还有未读条目时，`next_offset` 会给出零。请用 `--offset 0` 从头查，不带 `--seen` 或 `--ack`。
 
 名称区分大小写，长度为 1 至 64 个字符，可用英文字母、数字、点、短横线和下划线，首字符须为字母或数字。
 单独查询不写文件。每台机器上的每个名称在 `<hub>/ccx/desk-readers/` 下各有一个按哈希命名的文件，
@@ -85,7 +86,7 @@ ccx ui --changes --reader listener --limit 3 --seen
 |---|---|
 | `running` | 工作台显示任务正在运行，最近有动静。 |
 | `said_done` | 助手报告完成，缺独立验证，包括 `ok_self_checked`。 |
-| `checked` | 有检查或独立审查通过记录。是否批准、当前文件如何、是否合并要另查。 |
+| `checked` | 检查通过，或审查通过且明确记录 `independent: true`，没有相冲突的同厂标记。只有审查通过、缺独立标记的完成记录归入 `said_done`。是否批准、当前文件如何、是否合并要另查。 |
 | `needs_you` | 有待回答的问题，需统筹判断（例如 `review_failed`），或队列任务正等验收、许可。 |
 | `stuck` | 附 `stuck_reason`、`stuck_basis` 和 `stuck_since`（Unix 秒）。本机进程未检测到（`process_gone`）或已有 10 分钟没动静（`inactive`）取最后一次活动时间。明确失败（`failure`）或留言达到连续发言上限（`board_limit`）取对应记录时间。只能据此定位证据，不能断定故障发生的准确时刻。 |
 | `unknown` | 证据不足或记录冲突。仅凭在队列中不能断定在等批准。 |

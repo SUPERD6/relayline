@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import tempfile
+from pathlib import Path
 
 from . import agents, board, ledger, ui
 
@@ -101,9 +104,13 @@ def _state(p, entry, now):
             return {"state": "checked", "summary": "任务已完成，检查通过"}
         if facts["review"] == "passed":
             review = rec["review"]
-            if review.get("independent", True) is not True:
+            # assessment.review_status allows older passes with no independence flag. The spoken result
+            # needs an explicit positive signal, never an inference from a missing same_vendor marker.
+            if any(k in review and type(review[k]) is not bool for k in ("independent", "same_vendor")):
                 return _unknown()
-            if not review.get("same_vendor"):
+            if review.get("independent") is True:
+                if review.get("same_vendor"):
+                    return _unknown()
                 return {"state": "checked", "summary": "任务已完成，独立审查通过"}
     return {"state": "said_done", "summary": "助手报告已完成，尚未独立验证"}
 
@@ -127,10 +134,25 @@ def _event(p, entry, now) -> dict:
     return {"event_id": event_id, "agent": agent, **info}
 
 
-def collect(p, project, days, *, scratch=None):
+def _scratch_roots(p):
+    """Like ui.scratch_roots, but don't create tempfile's test file on a cold poll."""
+    if tempfile.tempdir is not None:
+        candidates = [os.fsdecode(tempfile.tempdir)]
+    else:
+        # CPython's platform-specific search order, *before* it tries writing. Other interpreters: environment only.
+        candidates = (tempfile._candidate_tempdir_list() if hasattr(tempfile, "_candidate_tempdir_list")
+                      else [os.getenv(k) for k in ("TMPDIR", "TEMP", "TMP")])
+    for name in candidates:
+        if name and os.path.isdir(name) and os.access(name, os.W_OK):
+            root, hub = Path(name).resolve(), p.hub.resolve()
+            return [] if hub.is_relative_to(root) else [root]
+    return []
+
+
+def collect(p, project, days):
     """Decorate just the command's rows. The page's three fingerprints and its write rules stay untouched."""
     from . import workbench
-    index, entries = workbench.collect(ui.Reader(p, keep_last=False), project, days, scratch=scratch)
+    index, entries = workbench.collect(ui.Reader(p, keep_last=False), project, days, scratch=_scratch_roots(p))
     for entry in entries.values():
         entry.row["event"] = _event(p, entry, index["generated"])
     return index
