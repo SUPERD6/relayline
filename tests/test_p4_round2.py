@@ -534,6 +534,29 @@ def test_env_failure_reads_only_failed_results_and_receipts():
     assert P.env_failure({"subtype": "error_max_budget_usd", "is_error": False, "result": ""}, "", 1, []) is None
 
 
+@pytest.mark.parametrize("path, line", [
+    ("work/quota-example/fake.py", 14),
+    (r"work\401-example\fake.py", 14),
+    ("work/429-example/fake.py", 14),
+    ("work/fake.py", 401),
+    ("work/fake.py", 429),
+])
+def test_env_failure_ignores_python_traceback_locations(path, line):
+    err = (f'Traceback (most recent call last):\r\n  File "{path}", line {line}, in <module>\r\n'
+           '    assert False\r\nAssertionError: expected a previous fake turn\r\n')
+    assert P.env_failure({}, err, 1, []) is None
+
+
+@pytest.mark.parametrize("message, kind", [("HTTP 401", "auth"), ("quota exceeded", "quota"),
+                                          ("HTTP 429", "quota"), ("not logged in", "auth")])
+def test_env_failure_keeps_diagnostics_beside_python_frames(message, kind):
+    frame = 'Traceback (most recent call last):\n  File "work/quota/401-example/fake.py", line 429\n'
+    assert P.env_failure({}, frame + "RuntimeError: " + message, 1, []) == kind
+    assert P.env_failure({}, message + "\n" + frame, 1, []) == kind
+    assert P.env_failure({"is_error": True, "result": message}, frame, 1, []) == kind
+    assert P.env_failure({}, frame, 1, [{"kind": kind}]) == kind
+
+
 def test_check_login_reads_only_auth_status(monkeypatch, tmp_path):
     seen = []
 
