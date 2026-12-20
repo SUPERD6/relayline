@@ -2820,7 +2820,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             if new not in planned:
                 continue
             uncertain = set()
-            if old not in saved or not _one_file(repo, new, old, uncertain) or uncertain:
+            # A failed copy already blocks both spellings via drop below. Report it once if
+            # they still name the same working file, and both paths if the pair disappeared.
+            missing = old not in saved and old not in not_restored
+            if missing or not _one_file(repo, new, old, uncertain) or uncertain:
                 not_restored.extend(x for x in (new, old) if x not in not_restored)
         # A failed index backup must stop the conflicting checkout itself, not just update-index below.
         todo = [x for x in candidates if x not in not_restored]
