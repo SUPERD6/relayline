@@ -842,12 +842,14 @@ def test_protected_chat_reports_its_grant_lifetime(page, monkeypatch):
 
 
 @pytest.mark.parametrize("route,kind", [("act", "verify"), ("chat", "spend")])
-def test_verifier_setup_error_keeps_copy_and_refusal(page, route, kind):
+@pytest.mark.parametrize("step,error", [("status", OSError), ("status", ImportError),
+                                         ("verifier", OSError), ("verifier", ImportError)])
+def test_verifier_setup_error_keeps_copy_and_refusal(page, route, kind, step, error):
     srv, _, check = page
     r = preview(srv) if route == "act" else post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
-    with mock.patch.object(personcheck, "verifier", side_effect=OSError("private details")), \
-            mock.patch.object(ui, "execute_chat" if route == "chat" else "execute") as execute:
-        code, out = confirm(srv, r, route)
+    with mock.patch.object(ui, "execute_chat" if route == "chat" else "execute") as execute:
+        with mock.patch.object(personcheck, step, side_effect=error("private details")):
+            code, out = confirm(srv, r, route)
         assert code == 403 and out["error"] == "person_check_unavailable"
         if route == "act":
             assert out["copy"] == "ccx verify one --ok 1"
@@ -908,13 +910,19 @@ def test_chat_cancel_does_not_start_or_post(page):
     assert check.calls == [r["summary"]] and not ui.board.entries(root)
 
 
-def test_chat_role_change_in_the_prompt_requires_another_preview(page):
+@pytest.mark.parametrize("change", ["defaults", "removed"])
+def test_chat_role_change_in_the_prompt_requires_another_preview(page, change):
     srv, root, check = page
-    daily_role(root, '[roles.defaults.build]\nmode="read"\n')
+    path = daily_role(root, '[roles.defaults.build]\nmode="read"\n')
     r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
+    gid, = rows(srv)
+    original = grant_actions.op_for(srv.p, r["argv"])
 
     def change_role():
-        daily_role(root, '[roles.defaults.build]\nmode="write"\n')
+        if change == "removed":
+            path.write_text("[roles]\n", encoding="utf-8")
+        else:
+            daily_role(root, '[roles.defaults.build]\nmode="write"\n')
         return grants.VERIFIED
 
     check.answer = change_role
@@ -924,6 +932,11 @@ def test_chat_role_change_in_the_prompt_requires_another_preview(page):
         assert confirm(srv, r, "chat")[0] == 409
         execute.assert_not_called()
     assert check.calls == [r["summary"]] and not ui.board.entries(root)
+    final = rows(srv)[gid]
+    assert (final["state"], final.get("why")) == ("refused", "changed")
+    daily_role(root, '[roles.defaults.build]\nmode="read"\n')
+    with pytest.raises(grants.Refused, match="not_approved"):
+        grant_actions.guard(srv.p).peek(gid, expect=original)
 
 
 def test_chat_confirmation_binds_one_of_two_commands(page):
@@ -941,3 +954,78 @@ def test_chat_confirmation_binds_one_of_two_commands(page):
     assert rows(srv)[other_gid]["state"] == "drafted"
     with pytest.raises(grants.Refused, match="mismatch"):
         grant_actions.guard(srv.p).peek(gid, expect=grant_actions.op_for(srv.p, other["argv"]))
+
+
+def test_role_recheck_precedes_approval_and_runs_outside_the_ledger_lock(page, monkeypatch):
+    srv, root, check = page
+    daily_role(root)
+    r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
+    gid, = rows(srv)
+    seen, role_preview = [], srv.role_preview
+
+    def observe(*args):
+        if check.calls:
+            seen.append(ui_grants._row(srv.p, gid, wait=0)["state"])
+        return role_preview(*args)
+
+    def fake_child(p, argv, folder):
+        guard = grant_actions.guard(p)
+        op = grant_actions.op_for(p, argv)
+        guard.kinds[op["kind"]].execute = lambda payload: {"exit": 0}
+        guard.consume(gid, expect=op)
+        return {"ok": True, "exit": 0}
+
+    monkeypatch.setattr(srv, "role_preview", observe)
+    monkeypatch.setattr(ui, "execute_chat", fake_child)
+    code, out = confirm(srv, r, "chat")
+    assert code == 200 and out["ok"] and out["grant_state"] == "done", out
+    assert seen == ["verifying"]
+    assert confirm(srv, r, "chat")[0] == 409 and check.calls == [r["summary"]]
+
+
+def test_role_prompt_mismatched_grant_cannot_change_either_command(page):
+    srv, root, check = page
+    daily_role(root)
+    r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
+    other = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read tests"})[1]
+    before = rows(srv)
+    # Simulate a server mix-up. A client-supplied grant ID is ignored.
+    srv.chats[r["nonce"]]["gid"] = srv.chats[other["nonce"]]["gid"]
+    with mock.patch.object(ui, "execute_chat", return_value={"ok": False, "exit": 2}) as execute:
+        code, out = confirm(srv, r, "chat")
+        assert code == 403 and out["error"] == "mismatch"
+        execute.assert_not_called()
+    assert not check.calls and rows(srv) == before
+
+
+@pytest.mark.parametrize("state", ["consuming", "done", "unknown"])
+def test_role_prompt_does_not_reopen_a_used_grant(page, state):
+    srv, root, check = page
+    daily_role(root)
+    r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
+    gid, = rows(srv)
+    grant_actions.guard(srv.p).approve(gid, check)
+    path = grants.ledger_path(srv.p)
+    with grants.ledger_lock(path):
+        grants.append_row(path, {"id": gid, "state": "consuming"})
+        if state != "consuming":
+            grants.append_row(path, {"id": gid, "state": state})
+    before = rows(srv)
+    with mock.patch.object(ui, "execute_chat") as execute:
+        code, out = confirm(srv, r, "chat")
+        assert code == 403 and out["error"] == "wrong_state"
+        execute.assert_not_called()
+    assert len(check.calls) == 1 and rows(srv) == before
+
+
+@pytest.mark.parametrize("stage,expected", [("prompt", "not_verified"), ("ledger", "verification_error")])
+def test_prompt_and_ledger_errors_are_not_startup_failures(page, stage, expected):
+    srv, _, check = page
+    r = preview(srv)
+    failure = (mock.patch.object(grants, "append_row", side_effect=OSError()) if stage == "ledger" else
+               mock.patch.object(check, "answer", ImportError()))
+    with failure, mock.patch.object(ui, "execute") as execute:
+        code, out = confirm(srv, r)
+        assert code == 403 and out["error"] == expected and "copy" not in out
+        execute.assert_not_called()
+    assert not any(e["type"] == "person_check_refused" for e in ledger.rows(srv.p))
