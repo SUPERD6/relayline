@@ -252,7 +252,12 @@ def _append(root: Path, ev: dict) -> None:
 
 def _append_many(root: Path, events, check=None) -> None:
     """One write and sync while the caller owns the queue lock, even for a batch of verdicts."""
+    # A worker launched by filename can import this file as top-level "queue". Keep relative imports local.
+    from .memory import append_separator
     lines = "".join(json.dumps({**ev, "ts": time.time()}, ensure_ascii=False) + "\n" for ev in events)
+    # open_append would write a separator before the final ownership check. Keep it in this single write.
+    if lines:
+        lines = append_separator(_file(root)) + lines
     with open(_file(root), "a", encoding="utf-8") as f:
         if check:
             check()
@@ -261,10 +266,15 @@ def _append_many(root: Path, events, check=None) -> None:
         os.fsync(f.fileno())
 
 
+def _journal_lines(root: Path) -> list[str]:
+    from .memory import log_lines
+    return log_lines(_file(root).read_text(encoding="utf-8"))
+
+
 def load(root: Path) -> dict:
     """-> {"items": {id: item}, "order": [ids], "budget_usd": float|None, "meta": {...}}"""
     try:
-        lines = _file(root).read_text(encoding="utf-8").splitlines()
+        lines = _journal_lines(root)
     except OSError:
         lines = []
     return from_events(root, _events(lines))
@@ -366,7 +376,7 @@ class BudgetRaise(ValueError):
 def current_budget(root: Path) -> float | None:
     # load() tolerates unreadable files and damaged rows for display. Neither proves there is no limit.
     try:
-        lines = _file(root).read_text(encoding="utf-8").splitlines()
+        lines = _journal_lines(root)
     except FileNotFoundError:
         lines = []
     try:

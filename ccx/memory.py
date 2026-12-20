@@ -65,22 +65,24 @@ def _cursors(p: Paths) -> Path:
     return p.state / "cursors.json"
 
 
-def open_append(path: Path):
-    """Open a JSON-lines log for appending (#987). A last line cut off without its newline (killed mid-write, disk
-    full, edited by hand) would glue the next record onto itself and both would be unreadable: so when the file does
-    not end in a newline, one is written first. The cut-off line stays as it was. Reads only the last byte; call it
-    inside the lock the writer already holds, so nobody appends between the check and the write."""
+def append_separator(path: Path) -> str:
+    """Return the missing record separator without writing it (#987, #1446). Hold the log lock through the append."""
     try:
         with open(path, "rb") as f:
-            cut = f.seek(0, os.SEEK_END) > 0
-            if cut:
+            if f.seek(0, os.SEEK_END):
                 f.seek(-1, os.SEEK_END)
-                cut = f.read(1) != b"\n"
+                return "" if f.read(1) == b"\n" else "\n"
     except FileNotFoundError:
-        cut = False
+        pass
+    return ""
+
+
+def open_append(path: Path):
+    """Append on a new line under the caller's lock. Keep even a cut-off last record byte-for-byte."""
+    separator = append_separator(path)
     f = open(path, "a", encoding="utf-8")
-    if cut:
-        f.write("\n")
+    if separator:
+        f.write(separator)
     return f
 
 
