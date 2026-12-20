@@ -28,7 +28,7 @@ shows how the ccx queue handles two changes. It needs Git and Python 3.11+ on PA
 From the root of the extracted source, run `python -I -S -B scripts/demo/joint_check.py`.
 On Windows you can also double-click `scripts/demo/try-joint-check.cmd`.
 
-Two scripts supply the edits and worker reports. Each starts in its own Git worktree.
+One script plays both workers. Each edits files and submits a report in a separate Git worktree.
 The shop uses USD. The price of 5 EUR is valid alone, so both individual checks pass.
 Watch for `ROLLBACK q2` after the joint check. Git keeps the currency change.
 A new `ccx q ls` process finds the unaccepted price under the same ID. The script changes it to
