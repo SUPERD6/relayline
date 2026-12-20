@@ -469,6 +469,71 @@ class TestArchiveFailure(ArchiveEnv):
         self.go("archive", "--apply", code=0)
         assert saved.read_bytes() == b"continued" and backup.read_bytes() == b"same"
 
+    @contextmanager
+    def change_after_read(self, target, *, replace=False):
+        """A handle can still read the original after the path changes. Close it before moving on Windows."""
+        op = Path.open
+        aside = target.with_suffix(".aside")
+
+        @contextmanager
+        def reading():
+            with op(target, "rb", buffering=0) as stream:
+                yield stream
+            target.rename(aside)
+            if replace:
+                target.write_bytes(b"other")
+
+        def opened(path, *args, **kwargs):
+            if path == target and args == ("rb",) and not aside.exists():
+                return reading()
+            return op(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "open", opened):
+            yield aside
+        assert aside.read_bytes() == b"original"
+
+    def test_check_archive_path_after_reading_the_first_move(self):
+        for run in ("a", "b"):
+            self.candidate(run, "sid", agent="claude")
+        live = self.home_claude / "projects" / "project" / "sid.jsonl"
+        saved = self.home_claude / "ccx-archive" / "project" / live.name
+        live.parent.mkdir(parents=True)
+        live.write_bytes(b"original")
+        with self.change_after_read(saved) as aside:
+            result = archive.archive(self.p, ["a", "b"], apply=True)
+        assert result["archived"] == 0 and not archive.archived_ids(self.p)
+        assert [row["run_id"] for row in result["failed"]] == ["a", "b"]
+        assert not saved.exists()
+        if live.exists():  # a link or copy can leave a backup to put back
+            assert live.read_bytes() == b"original"
+        else:
+            aside.rename(live)
+        assert archive.archive(self.p, ["a", "b"], apply=True)["archived"] == 2
+
+    def test_recheck_reused_archive_path_after_reading(self):
+        live, saved = self.archived_transcript(b"original")
+        self.candidate("other", "sid", agent="claude")
+        with self.change_after_read(saved) as aside:
+            result = archive.archive(self.p, ["other"], apply=True)
+        assert not result["archived"] and result["failed"] and not archive.archived_ids(self.p)
+        aside.rename(saved)
+        assert archive.archive(self.p, ["other"], apply=True)["archived"] == 1
+        assert not live.exists()
+
+    def test_recheck_restored_path_after_reading_without_taking_the_replacement(self):
+        live, saved = self.archived_transcript(b"original")
+        with self.change_after_read(live, replace=True) as aside:
+            result = archive.restore(self.p, "run")
+        assert result["failed"] and not result["restored"] and self.archived()[-1]["restore_failed"]
+        assert live.read_bytes() == b"other"
+        other = live.rename(live.with_suffix(".other"))
+        if saved.exists():
+            assert saved.read_bytes() == b"original"
+        else:
+            aside.rename(saved)
+        assert archive.restore(self.p, "run")["restored"]
+        assert live.read_bytes() == b"original" and other.read_bytes() == b"other"
+
     def test_first_archive_checks_access_before_confirming_shared_runs(self):
         for run in ("a", "b"):
             self.candidate(run, "sid", agent="claude")
