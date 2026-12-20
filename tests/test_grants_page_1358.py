@@ -1011,7 +1011,7 @@ def test_undo_plan_changed_before_prompt_stops_without_approval(undo_page, chang
     assert confirm(srv, r)[0] == 409
 
 
-@pytest.mark.parametrize("stage", ["probe", "startup", "draft", "unreadable", "mode", "index"])
+@pytest.mark.parametrize("stage", ["probe", "startup", "draft", "no_index", "unreadable", "mode", "index"])
 def test_manual_undo_requires_the_complete_current_plan(undo_page, stage, monkeypatch):
     srv, check, plan = undo_page
     if stage == "mode":
@@ -1022,8 +1022,11 @@ def test_manual_undo_requires_the_complete_current_plan(undo_page, stage, monkey
         raise OSError("private details")
 
     with mock.patch.object(ui, "execute") as execute:
-        if stage == "draft":
-            monkeypatch.setattr(ui_grants, "draft", change_and_fail)
+        if stage in ("draft", "no_index"):
+            if stage == "draft":
+                monkeypatch.setattr(ui_grants, "draft", change_and_fail)
+            else:
+                monkeypatch.setattr(grant_actions, "_undo_contents", mock.Mock(side_effect=ValueError("no index")))
             code, out = post(srv, "/api/act/prepare", {})
         else:
             code, r = post(srv, "/api/act/prepare", {})
@@ -1098,12 +1101,18 @@ def test_manual_queue_button_checks_the_previewed_items(page, changed):
 
 
 @pytest.mark.parametrize("route", ["act", "chat"])
-def test_manual_copy_requires_a_readable_draft(page, route):
+@pytest.mark.parametrize("step", ["prepare", "confirm"])
+def test_manual_copy_requires_a_readable_draft(page, route, step):
     srv, _, check = page
-    r = preview(srv) if route == "act" else post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
-    check.available = False
+    if step == "confirm":
+        r = preview(srv) if route == "act" else post(srv, "/api/chat/prepare", {"text": "inspect alpha"})[1]
+        check.available = False
     with mock.patch.object(ui_grants, "_row", side_effect=OSError("private details")):
-        code, out = confirm(srv, r, route)
+        if step == "prepare":
+            with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+                code, out = post(srv, f"/api/{route}/prepare", {"text": "inspect alpha"})
+        else:
+            code, out = confirm(srv, r, route)
     assert code == 409 and "preview again" in out["error"] and "copy" not in out, out
     assert "private details" not in str(out)
     assert not check.calls and not srv.pending and not srv.chats
