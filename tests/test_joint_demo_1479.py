@@ -1,8 +1,11 @@
 """Two scripted writers and a real joint check (#1479). No provider or user settings."""
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "demo" / "joint_check.py"
 
@@ -40,3 +43,31 @@ def test_joint_check_requires_git_instead_of_printing_a_canned_result(tmp_path):
     r = run_demo(tmp_path, PATH=str(tmp_path))
     assert r.returncode != 0 and "Git is required" in r.stderr
     assert "PASS" not in r.stdout
+
+
+@pytest.mark.parametrize("failure", [{}, {"exit": 1, "tail": "unrelated error"},
+                                     {"exit": 2, "tail": "expected USD, got EUR"}])
+def test_unexpected_failure_is_not_proof_of_the_conflict(failure):
+    demo = runpy.run_path(str(SCRIPT))
+    rows = [{"id": "q1", "result": "merged", "head": "a", "check": {"passed": True}},
+            {"id": "q2", "result": "rolled_back", "check": failure}]
+    with pytest.raises(RuntimeError, match="cause of rollback"):
+        demo["verify_rollback"](rows, "q1", "q2", "a")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows double-click launcher")
+def test_windows_joint_check_launcher_does_not_hide_a_failure(tmp_path):
+    launcher = "try-joint-check.cmd"
+
+    def click(folder):
+        env = {**os.environ, "PATH": str(Path(sys.executable).parent) + ";" + os.environ["PATH"]}
+        return subprocess.run([os.environ["COMSPEC"], "/d", "/c", ".\\" + launcher], cwd=folder,
+                              capture_output=True, env=env, stdin=subprocess.DEVNULL, timeout=180)
+
+    ok = click(SCRIPT.parent)
+    assert ok.returncode == 0 and b"PASS" in ok.stdout and b"ROLLBACK" in ok.stdout, (ok.stdout, ok.stderr)
+    incomplete = tmp_path / "partial & offline"
+    incomplete.mkdir()
+    (incomplete / launcher).write_bytes((SCRIPT.parent / launcher).read_bytes())
+    failed = click(incomplete)
+    assert failed.returncode and b"PASS" not in failed.stdout and b"Demo failed" in failed.stdout
