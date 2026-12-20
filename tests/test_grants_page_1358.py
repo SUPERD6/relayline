@@ -1191,6 +1191,7 @@ def test_browser_person_check(page, tmp_path, lang):
         assert table["af_not_you"] in browser.evaluate("compose.innerText")
         assert not browser.evaluate("!!compose.querySelector('button')")
         browser.evaluate("draft.value = 'inspect alpha'; draft.dispatchEvent(new Event('input'))")
+        browser.wait_for("compose.querySelectorAll('pre').length === 2")
         assert "ccx run --to codex" in browser.evaluate("compose.innerText")
         assert list(rows(srv)) == [gid]
     finally:
