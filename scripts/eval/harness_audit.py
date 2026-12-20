@@ -670,7 +670,8 @@ def c_resume_continuity(u: Unit) -> Result:
 
 def c_archive(u: Unit) -> Result:
     """Every finished, non-ephemeral run was archived after its final state (archived.jsonl)."""
-    done = {str(a.get("run_id")) for a in u.archived if not a.get("archive_failed")}
+    done = {str(a.get("run_id")) for a in u.archived
+            if not (a.get("archive_failed") or a.get("restored") or a.get("restore_failed"))}
     fails, ex = [], False
     for r in u.runs.values():
         if r.rec.get("ephemeral") or r.rec.get("state") not in FINAL_STATES:

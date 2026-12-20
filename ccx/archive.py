@@ -25,7 +25,9 @@ import json
 import os
 import shutil
 import subprocess
+import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from . import ledger
@@ -88,6 +90,14 @@ class _ArchiveState:
                 for agent, sid, original in sessions:
                     self.sessions[agent, sid] = (rid, original)
                     self.unsure.discard((agent, sid))
+                # A failed re-archive says nothing about a failed unarchive. Keep the old association
+                # for restore, without treating the new failure as a successful archive.
+                failed = e.get("archive_failed")
+                if isinstance(failed, list):
+                    sessions = sessions + [
+                        [agent, sid, original] for agent, sid, original in previous.get("sessions", [])
+                        if (agent, sid) in self.unsure and sid in failed
+                    ]
             self.runs[rid] = {**e, "sessions": sessions}
 
     def active(self, entry: dict) -> list:
@@ -299,19 +309,26 @@ def _codex(verb: str, sid: str) -> tuple[bool, str]:
     return rc == 0, msg or f"exit {rc}"
 
 
+def _copy_transcript(src: str, dst: str) -> None:
+    """shutil.move's fallback when rename fails. Only publish a complete copy, then let move remove src."""
+    with tempfile.NamedTemporaryFile(dir=Path(dst).parent, delete=False) as f:
+        tmp = Path(f.name)
+    try:
+        shutil.copy2(src, tmp)
+        os.replace(tmp, dst)
+    except OSError:
+        with suppress(OSError):  # a locked fragment has a private name, never a session's .jsonl
+            tmp.unlink()
+        raise
+
+
 def _move(src: Path, dst: Path) -> tuple[bool, str]:
-    new = not dst.exists()
     try:
         if not src.is_file():
             return False, f"no transcript at {src}"
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dst))
+        shutil.move(str(src), str(dst), copy_function=_copy_transcript)
     except OSError as e:
-        try:     # a copy that broke off half-way must not pass for the transcript on the next try
-            if new and dst.stat().st_size < src.stat().st_size:
-                dst.unlink()
-        except OSError:
-            pass
         return False, str(e)
     return True, "ok"
 
@@ -386,6 +403,7 @@ def archive(p: Paths, run_ids: list[str], apply: bool = False, why: str = "", *,
             if errors:
                 entry.update(archive_failed=errors, tries=previous.get("tries", 0) + int(startup))
             elif (previous and not previous.get("archive_failed") and state.active(previous) == done
+                  and state.unsure.isdisjoint(sessions)  # record a fresh confirmation for all runs sharing it
                   and previous.get("why", "") == why):
                 continue                     # explicit retry of a run already archived the same way
             else:
