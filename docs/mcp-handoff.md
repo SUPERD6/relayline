@@ -21,6 +21,22 @@ Two scripted peers use real stdio messages. The demo prints `PASS` only if the r
 and replied, the original client retried without creating a second item, and the reply remained unaccepted.
 The sample uses a temporary directory. It does not run a coding agent or test the quality of an answer.
 
+## Try a failed joint check
+
+The handoff above ends with a reply waiting for review. This separate [offline example](https://github.com/SUPERD6/relayline/issues/1479)
+shows how the ccx queue handles two changes. It needs Git and Python 3.11+ on PATH.
+From the root of the extracted source, run `python -I -S -B scripts/demo/joint_check.py`.
+On Windows you can also double-click `scripts/demo/try-joint-check.cmd`.
+
+Two scripts supply the edits and worker reports. Each starts in its own Git worktree.
+The shop uses USD. The price of 5 EUR is valid alone, so both individual checks pass.
+Watch for `ROLLBACK q2` after the joint check. Git keeps the currency change.
+A new `ccx q ls` process finds the unaccepted price under the same ID. The script changes it to
+5 USD and runs `ccx q accept` again. `PASS` requires matching commits, queue entries and decisions.
+
+The temporary project and ledger are cleaned up on normal exit. No MCP client or model runs in this example.
+If the script stops early, check the first error and make sure the whole source tree was extracted.
+
 ## Connect your own clients
 
 Run these commands in a trusted copy of the source. Pick an existing, trusted project, a stable room name and

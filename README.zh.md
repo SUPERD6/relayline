@@ -21,6 +21,10 @@
 两个脚本客户端用 MCP 传一个问题。看发起端关掉再回来，能否用同一个编号找回回复。
 全程无需登录或调用模型。[接入方法和限制](docs/mcp-handoff.zh.md)。
 
+**再试两份改动各自通过、合在一起出错。** 备好 Git 和 Python 3.11 或更新版本，运行
+`python -I -S -B scripts/demo/joint_check.py`。Windows 也可双击 `scripts/demo/try-joint-check.cmd`。
+两个助手由脚本扮演。看 ccx 在临时商店项目里保留币种改动，只退回标错的价格，改对后再验收。
+
 ```bash
 pipx install relayline      # 没有 pipx：python -m pip install relayline（详见下面「快速开始」）
 ccx setup     # setup 只问一个问题；完整步骤见下面「快速开始」
