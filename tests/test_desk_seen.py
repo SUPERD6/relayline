@@ -4,6 +4,7 @@ The person's "last seen" position is kept per machine in the hub (`ccx/desk-seen
 it; `--seen` (or the page's button) moves it. A heartbeat or a re-written record is not news: only a new piece, a
 check that changed, files that changed or a verdict are."""
 import json
+import os
 import time
 
 import pytest
@@ -419,6 +420,25 @@ def test_seen_marks_only_the_items_this_call_listed(tmp_path, hub, capsys):
     listed = out["changes"][0]["run_id"]
     after = changes(capsys)
     assert after["total"] == 10 and listed not in {c["run_id"] for c in after["changes"]}      # the ten not listed stay news
+
+
+def test_seen_past_the_end_after_all_news_was_marked(tmp_path, hub, capsys):
+    for rid in ("one", "two"):
+        _run(hub, tmp_path / "a", rid)
+    first = changes(capsys, "--seen")
+    assert first["marked"] is True and len(first["changes"]) == 2
+    assert changes(capsys)["total"] == 0
+
+    record = seen_file(hub)
+    os.utime(record, (1_000_000_000, 1_000_000_000))  # detect even an identical rewrite
+    before = record.read_bytes(), record.stat().st_mtime_ns
+    for _ in range(2):
+        out = changes(capsys, "--offset", "10", "--seen")
+        assert out["baseline"] == "ok" and out["total"] == 0 and out["changes"] == []
+        assert out["marked"] is False
+        assert out["next_offset"] == 0 and "--offset 0" in out["note"]
+        assert (record.read_bytes(), record.stat().st_mtime_ns) == before
+    assert changes(capsys, "--offset", "0")["total"] == 0
 
 
 def test_an_empty_page_marks_nothing_even_with_seen(tmp_path, hub, capsys):
