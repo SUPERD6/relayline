@@ -456,3 +456,53 @@ def test_ready_copy_has_no_writers_at_publication(env, monkeypatch, index_only):
     out = workspace.undo(p, RID, apply=True)
     assert checked == [True] and out["backed_up"] == [NAME]
     assert dst.read_bytes() == (STAGED if index_only else WORK)
+
+
+def test_file_moved_after_preview_must_not_cost_its_staged_version(env):
+    repo, p = env
+    _prepare(repo, p, False, other=True)
+
+    def move(plan):
+        assert NAME in plan["restore"]
+        (repo / NAME).rename(repo.parent / "saved-work")
+
+    out = workspace._undo(p, RID, apply=True, check_plan=move)
+    assert git(repo, "show", f":0:{NAME}").encode() == STAGED
+    assert not (repo / NAME).exists() and (repo.parent / "saved-work").read_bytes() == WORK
+    assert out["not_restored"] == [NAME] and out["backed_up"] == ["mine.py"]
+
+
+@both
+def test_copy_is_verified_through_the_open_file(env, monkeypatch, index_only):
+    repo, p = env
+    dst = _prepare(repo, p, index_only) / NAME
+    opens = []
+    original = Path.open
+
+    def opened(file, mode="r", *args, **kwargs):
+        if file.name == "copy" and mode.startswith("r") and file.parent.parent == dst.parent:
+            opens.append(mode)
+        return original(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", opened)
+    out = workspace.undo(p, RID, apply=True)
+    assert out["backed_up"] == [NAME] and dst.read_bytes() == (STAGED if index_only else WORK)
+    assert not opens, "the open recovery file should supply the bytes as well as its identity"
+
+
+def test_a_partial_undo_only_reports_the_entries_actually_unstaged(env, monkeypatch):
+    repo, p = env
+    _prepare(repo, p, True)
+    original = Path.write_bytes
+
+    def full(path, data):
+        if data == STAGED:
+            raise OSError("missing space")
+        return original(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", full)
+    out = workspace.undo(p, RID, apply=True)
+    _unchanged(repo, True)
+    assert out["not_restored"] == [NAME] and "Kept in the git index" in out["warning"]
+    assert "takes them out of the index" not in out["warning"]
+    assert "then takes the entry out of the index" not in out["warning"]

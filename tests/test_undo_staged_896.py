@@ -635,3 +635,42 @@ def test_missing_case_pair_at_backup_time_keeps_the_staged_spelling(env):
     assert read(repo / "other.txt") == "orig\n" and out["backed_up"] == ["other.txt"]
     assert sorted(out["not_restored"]) == ["Mine.py", "mine.py"]
     assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["not_restored"] == out["not_restored"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows recovery copies")
+@pytest.mark.parametrize("renamed", [False, True])
+def test_an_edit_after_backup_is_preserved_with_its_index_entry(env, monkeypatch, renamed):
+    from ccx import workspace
+
+    repo, p, run_dir = env
+    if renamed and not case_insensitive(repo):
+        pytest.skip("needs a case-insensitive file system")
+    start(repo, run_dir)
+    name = "mine.py"
+    if renamed:
+        git(repo, "mv", name, "Mine.py")
+        name = "Mine.py"
+    write(repo / name, "staged")
+    git(repo, "add", name)
+    write(repo / name, "working")
+    write(repo / "other.txt", "independent")
+    end(repo, p, run_dir, [name, "other.txt"])
+    copy = workspace._copy_aside
+    changed = []
+
+    def next_copy(src, target):
+        copy(src, target)
+        if src.name == "other.txt":
+            current = repo / name
+            old = current.stat()
+            write(current, "updated")  # Same size and timestamp as the copy, but different bytes.
+            os.utime(current, ns=(old.st_atime_ns, old.st_mtime_ns))
+            changed.append(True)
+
+    monkeypatch.setattr(workspace, "_copy_aside", next_copy)
+    out = undo(p, RID, apply=True)
+    assert changed == [True] and read(repo / name) == "updated"
+    assert name in index(repo) and git(repo, "show", f":0:{name}") == "staged"
+    assert "mine.py" in out["not_restored"] and read(repo / "other.txt") == "orig\n"
+    if renamed:
+        assert name in out["not_restored"] and "only that index entry goes" not in out["warning"]
