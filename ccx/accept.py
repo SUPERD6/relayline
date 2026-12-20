@@ -1096,6 +1096,10 @@ def _decision_change(p, root, it, known) -> tuple[str | None, bool]:
     """Check the planned piece again before landing it."""
     try:
         q, deps, _ = _decision_view(p, root, it["id"], known)
+        # The person may have approved this delivery while an earlier piece was being checked.
+        current = q["items"].get(it["id"])
+        if it["id"] in known and _same_approval(it, current, known[it["id"]], None):
+            it = current
         return _decision_error(p, it, q, deps, known)
     except (OSError, ValueError) as exc:
         return f"cannot recheck {it['id']}: {exc}", False

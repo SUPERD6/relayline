@@ -10,7 +10,7 @@
   a restart. If an older approval cannot be matched to a repair, confirm the repair with `q done`.
   The final write locks the relevant runs and the queue. Publishing a resume takes its parent's verdict lock
   before the new run becomes visible. A competing command that times out must retry.
-  If `q done --ok 1` confirmed the same delivery during the joint check, ordinary acceptance keeps the
-  manual verdict and note. A changed piece or a rejected dependency still stops acceptance.
+  If `q done --ok 1` confirmed the same delivery while checking this piece or an earlier one in the batch,
+  ordinary acceptance keeps the manual verdict and note. A changed piece or a rejected dependency still stops acceptance.
   If saving fails, ccx checks the run before unlocking. It tries to undo only the current merge when no verdict
   was saved and keeps the merge for recovery when a partial write is possible (#1414).
