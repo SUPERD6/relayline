@@ -1886,16 +1886,60 @@ def _undo_path(path: Path) -> Path:
     return Path("\\\\?\\" + name)
 
 
-def _blocked_parents(repo: Path, rels: list[str]) -> list[str]:
-    """#895: what is in the way above these paths: folders that exist but are not real folders now (a file, a
-    symlink, a Windows junction or other link-like reparse point). `git checkout` would delete such a file without a
-    copy, or write through the link, outside the repository. Every level from the repository down, with lstat, so no
-    link is followed; a level that is not there at all is fine (the checkout makes it)."""
+def _real_folder(st: os.stat_result) -> bool:
     import stat
     # On Windows a junction (and a container's WCI link, ...) looks like a folder to S_ISDIR. What they share is the
     # "name surrogate" bit of lstat's st_reparse_tag: the entry stands for another place. A plain folder has tag 0,
     # a cloud placeholder has a tag without the bit. (os.path.isjunction is 3.12+ and knows junctions only.)
     name_surrogate = 0x20000000
+    return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_reparse_tag", 0) & name_surrogate
+
+
+def _move_new_windows(repo: Path, src: Path, dst: Path) -> None:
+    """Hold the two directory chains through rename. Create missing recovery folders one level at a time."""
+    import ctypes
+    from contextlib import ExitStack
+    from ctypes import wintypes as w
+
+    api = ctypes.WinDLL("kernel32", use_last_error=True)
+    api.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
+    api.CreateFileW.restype = w.HANDLE
+    api.CloseHandle.argtypes = (w.HANDLE,)
+    api.CloseHandle.restype = w.BOOL
+    # FILE_LIST_DIRECTORY requests actual read access. Attribute-only handles do not block renames.
+    # Share reads and writes (needed to move a child), but not delete access to the folder itself.
+    list_directory, share_read_write, open_existing = 1, 3, 3
+    flags = 0x02000000 | 0x00200000  # BACKUP_SEMANTICS (directory) | OPEN_REPARSE_POINT (no follow)
+
+    with ExitStack() as handles:
+        def hold(path: Path) -> None:
+            handle = api.CreateFileW(str(path), list_directory, share_read_write, None, open_existing, flags, None)
+            if handle == w.HANDLE(-1).value:
+                raise ctypes.WinError(ctypes.get_last_error())
+            handles.callback(api.CloseHandle, handle)
+            if not _real_folder(os.lstat(path)):
+                raise NotADirectoryError(str(path))
+
+        hold(_undo_path(repo))
+        for leaf, create in ((src, False), (dst, True)):
+            parent = repo
+            for part in leaf.parent.relative_to(repo).parts:
+                parent = _undo_path(parent / part)
+                if create:
+                    try:
+                        parent.mkdir()
+                    except FileExistsError:
+                        pass
+                hold(parent)
+        # Windows rename fails if another copy has appeared at the destination.
+        os.rename(_undo_path(src), _undo_path(dst))
+
+
+def _blocked_parents(repo: Path, rels: list[str]) -> list[str]:
+    """#895: what is in the way above these paths: folders that exist but are not real folders now (a file, a
+    symlink, a Windows junction or other link-like reparse point). `git checkout` would delete such a file without a
+    copy, or write through the link, outside the repository. Every level from the repository down, with lstat, so no
+    link is followed; a level that is not there at all is fine (the checkout makes it)."""
     blocked: set[str] = set()
     for rel in rels:
         parts = rel.split("/")
@@ -1905,7 +1949,7 @@ def _blocked_parents(repo: Path, rels: list[str]) -> list[str]:
                 st = os.lstat(_undo_path(repo / above))
             except OSError:
                 break
-            if not stat.S_ISDIR(st.st_mode) or getattr(st, "st_reparse_tag", 0) & name_surrogate:
+            if not _real_folder(st):
                 blocked.add(above)
                 break
     return sorted(blocked)
@@ -2583,36 +2627,33 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                                    f"{_names(todo)}{copies}: " + (msg or f"exit {rc}, git said nothing"))
         moved: list[str] = []
         not_moved: list[str] = []
-        recovery = trash.relative_to(repo).as_posix()
+        move_errors: dict[str, str] = {}
         for rel in new_files:
             src = repo / rel
-            dst = _undo_path(trash / rel)
-            # Checkout and index updates can take time. Check both sides again for each move.
-            # A trailing slash marks an untracked directory. Its leaf may itself be the link being moved.
-            name = rel.rstrip("/")
-            parents = [name, f"{recovery}/{name}"]
-            if check_recovery and _blocked_parents(repo, parents):
-                not_moved.append(rel)
-                continue
-            if os.path.lexists(dst):         # #880: a last guard: never over a copy made above or an earlier move
-                not_moved.append(rel)
-                continue
+            dst = trash / rel
             try:
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if check_recovery and _blocked_parents(repo, parents):
-                    not_moved.append(rel)
-                    continue
-                os.rename(src, dst)          # on Windows, refuse a collision even after the last check
-            except (FileExistsError, NotADirectoryError):
+                if check_recovery:
+                    _move_new_windows(repo, src, dst)
+                else:
+                    if os.path.lexists(dst):  # #880: never overwrite an earlier copy
+                        not_moved.append(rel)
+                        continue
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    os.rename(src, dst)
+            except OSError as exc:
+                if not check_recovery and not isinstance(exc, (FileExistsError, NotADirectoryError)):
+                    raise
+                move_errors[rel] = f"{rel}: {type(exc).__name__}"
                 not_moved.append(rel)
                 continue
             moved.append(rel)
         out.update(applied=True, moved_to=str(trash) if moved or backed_up else None)
         if not_moved:
             out.update(move_aside=moved, not_moved=not_moved)
+            details = [move_errors.get(rel, rel) for rel in not_moved]
             out["warning"] = (out.get("warning", "") + ". " if out.get("warning") else "") + (
-                f"NOT moved aside, because a parent path changed or the destination under {trash} is occupied "
-                f"(nothing there is overwritten): {_names(not_moved)}")
+                f"NOT moved aside. Check the parent folders and the destination under {trash} "
+                f"(nothing there is overwritten): {_names(details)}")
             put = [x for x in not_moved if x in backed_up]         # in both lists: checked out above, only not moved
             if put:
                 out["warning"] += (f". Of these, put back all the same: {_names(put)} (what is there now is from before "
