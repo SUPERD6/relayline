@@ -503,6 +503,32 @@ class TestArchiveFailure(ArchiveEnv):
         assert [r["run_id"] for r in result["failed"]] == ["b"]
         assert archive.archived_ids(self.p) == {"different"}
 
+    def test_dsh_retry_keeps_the_failed_agent_when_the_original_run_is_gone(self):
+        self.candidate("a", "shared", agent="dsh")
+        self.candidate("b", "shared", agent="dsh")
+        self.candidate("codex", "distinct")
+        self.candidate("different", "distinct", agent="dsh")
+        workspace = Path(self.env["DSH_HOME"]) / "storages" / "workspace.json"
+        workspace.parent.mkdir(parents=True)
+        workspace.write_bytes(b"broken")
+        with mock.patch.dict(os.environ, self.no_cli):
+            assert len(archive.archive(self.p, ["a", "codex"], apply=True)["failed"]) == 2
+        workspace.rename(workspace.with_suffix(".away"))
+        for rid in ("a", "codex"):
+            record = self.p.runs / rid / "run.json"
+            record.rename(record.with_suffix(".away"))
+        result = archive.archive(self.p, ["different", "b"], apply=True)
+        assert [r["run_id"] for r in result["failed"]] == ["b"]
+        assert archive.archived_ids(self.p) == {"different"}
+
+    def test_unreadable_legacy_attempts_cannot_confirm_a_shared_dsh_success(self):
+        self.candidate("a", "sid", agent="dsh")
+        self.candidate("b", "sid", agent="dsh")
+        (self.p.state / "archived.jsonl").write_bytes(b'{"run_id":"a","archive_failed":["sid"]}\n')
+        (self.p.runs / "a" / "run.json").write_bytes(b'{"attempts":[null]}')
+        assert archive.archive(self.p, ["b"], apply=True)["failed"]
+        assert not archive.archived_ids(self.p)
+
     def test_shared_dsh_checks_the_queue_and_the_returned_workspace(self):
         for rid in ("a", "b"):
             self.candidate(rid, "sid", agent="dsh")
