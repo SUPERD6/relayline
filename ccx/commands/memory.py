@@ -49,12 +49,6 @@ def cmd_handoff(a) -> int:
         )
         _out(out)
         return 0
-    by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
-    if by == "user" and not (getattr(a, "print", False) and not a.from_transcript):   # --print says what it needs
-        raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
-    if not a.to:
-        print("ccx handoff: error: the following arguments are required: --to", file=sys.stderr)
-        return 2
     if getattr(a, "print", False):          # #1201: read-only, for a lead taking over a stopped session
         if not a.from_transcript:
             have = _installed_readable()
@@ -68,6 +62,12 @@ def cmd_handoff(a) -> int:
                              + _missed(unread))
         print(_printed(src[1], a.from_transcript, src[0]) + _missed_line(unread))
         return 0
+    if not a.to:
+        print("ccx handoff: error: the following arguments are required: --to", file=sys.stderr)
+        return 2
+    by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
+    if by == "user":
+        raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
     text = read_user_text(a.file) if a.file else (" ".join(a.text) if a.text else "")
     src, unread = None, []
     if a.from_transcript:
