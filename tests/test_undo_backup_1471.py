@@ -691,7 +691,33 @@ def test_an_in_place_change_to_a_staged_file_during_checkout_preserves_both_vers
     assert out["not_restored"] == [path.name] and not out["move_aside"]
 
 
-@pytest.mark.parametrize("when", ["first-index-read", "during-backup"])
+def test_unstaging_a_separate_file_during_checkout_keeps_the_file(env, monkeypatch):
+    repo, p = env
+    path = repo / "separate.txt"
+
+    def work():
+        path.write_bytes(STAGED)
+        git(repo, "add", "--", path.name)
+        (repo / "mine.py").write_bytes(WORK)
+
+    run(repo, p, RID, work)
+    act = workspace._git_said
+
+    def after_checkout(*args):
+        result = act(*args)
+        if "checkout" in args:
+            git(repo, "restore", "--staged", "--", path.name)
+        return result
+
+    monkeypatch.setattr(workspace, "_git_said", after_checkout)
+    out = workspace.undo(p, RID, apply=True)
+    assert path.name not in index(repo)
+    assert path.read_bytes() == STAGED and (repo / "mine.py").read_text() == "orig\n"
+    assert out["not_restored"] == [path.name] and not out["move_aside"]
+    assert "Kept in the git index" not in out["warning"]
+
+
+@pytest.mark.parametrize("when", ["first-index-read", "during-backup", "final-file-check"])
 @pytest.mark.parametrize("base,added", [("d/a", "d"), ("d", "d/a")])
 def test_a_new_parent_or_child_index_entry_is_left_alone(env, monkeypatch, base, added, when):
     repo, p = env
@@ -719,6 +745,22 @@ def test_a_new_parent_or_child_index_entry_is_left_alone(env, monkeypatch, base,
             return read(*args)
 
         monkeypatch.setattr(workspace, "_undo_index", before_read)
+    elif when == "final-file-check":
+        inspect = workspace._kinds
+        copy = workspace._copy_aside
+
+        def check(repo, names):
+            result = inspect(repo, names)
+            if base in names:
+                monkeypatch.setattr(workspace, "_kinds", inspect)
+                stage_only()
+            return result
+
+        def after_copy(src, target):
+            copy(src, target)
+            monkeypatch.setattr(workspace, "_kinds", check)
+
+        monkeypatch.setattr(workspace, "_copy_aside", after_copy)
     else:
         copy = workspace._copy_aside
 
