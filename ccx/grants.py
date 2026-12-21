@@ -49,6 +49,17 @@ class Kind:
     """
     read_target: Callable[[dict], dict]
     execute: Callable[[dict], dict] | None = None  # preview-only until a command supplies its executor
+    describe: Callable[[dict, dict], str] | None = None
+
+
+def _dialog(text: str, fingerprint: str) -> str:
+    """Single line within the system dialog's 512 UTF-16 code units."""
+    text = "".join(c if c.isprintable() else " " for c in text)
+    suffix = " · #" + fingerprint[:8]
+    if len((text + suffix).encode("utf-16-le")) > 1024:
+        short = text.encode("utf-16-le")[:900].decode("utf-16-le", "ignore")
+        text = f"{short}… ({len(text) - len(short)} characters omitted)"
+    return text + suffix
 
 
 class Paths(Protocol):
@@ -190,11 +201,16 @@ class Guard:
               "payload": json.loads(json.dumps(payload, allow_nan=False))}
         target = json.loads(json.dumps(self.kinds[kind].read_target(op), allow_nan=False))
         gid = "g" + secrets.token_urlsafe(16)  # A leading '-' would look like a CLI option.
-        summary = " · ".join([kind, project, executor, json.dumps(op["payload"], ensure_ascii=False, sort_keys=True),
-                              json.dumps(target, ensure_ascii=False, sort_keys=True)])
+        fingerprint = content_hash(op, target)
+        describe = self.kinds[kind].describe
+        if describe:
+            summary = _dialog(describe(op, target), fingerprint)
+        else:
+            summary = " · ".join([kind, project, executor, json.dumps(op["payload"], ensure_ascii=False, sort_keys=True),
+                                  json.dumps(target, ensure_ascii=False, sort_keys=True)])
         # until_mono is compared in other processes: time.monotonic() is system-wide since boot on Windows, Linux
         # and macOS (its zero point is not specified by Python); after a reboot the clock gap refuses the grant.
-        row = {"id": gid, "state": "drafted", "op": op, "target": target, "hash": content_hash(op, target),
+        row = {"id": gid, "state": "drafted", "op": op, "target": target, "hash": fingerprint,
                "strength": strength, "summary": summary,
                "until_wall": self.clock.wall() + ttl_s, "until_mono": self.clock.mono() + ttl_s}
         with self._locked() as rows:
@@ -202,14 +218,17 @@ class Guard:
             append_row(self.ledger_path, row)
         return {"id": gid, "summary": summary, "hash": row["hash"], "ttl_s": ttl_s}
 
-    def approve(self, gid: str, verifier) -> dict:
-        """Only a trusted verifier's exact, timely answer can approve a verified grant."""
+    def approve(self, gid: str, verifier, *, expected_hash: str | None = None,
+                still_current: Callable[[], bool] | None = None) -> dict:
+        """Require a timely verified answer and any caller-supplied preview check before approval."""
         with self._locked() as rows:
             row = self._get(rows, gid)
             if row["state"] != "drafted":
                 raise Refused("wrong_state", state=row["state"])
             if row["strength"] != VERIFIED:
                 raise Refused("wrong_strength")
+            if expected_hash is not None and row["hash"] != expected_hash:
+                raise Refused("mismatch")
             self._expiry(row)
             append_row(self.ledger_path, {"id": gid, "state": "verifying", "at": self.clock.wall()})
         try:
@@ -219,13 +238,24 @@ class Guard:
             answer = verifier(row["summary"])
         except Exception as exc:
             answer = f"error:{type(exc).__name__}"
+        # Re-read mutable inputs outside the ledger lock while the grant is still unusable.
+        verified = isinstance(answer, str) and answer == VERIFIED
+        changed = False
+        if verified and still_current is not None:
+            try:
+                changed = still_current() is not True
+            except Exception:
+                # An unreadable preview must follow the same refusal path as a changed one.
+                changed = True
         with self._locked() as rows:
             row = self._get(rows, gid)
             if row["state"] != "verifying":
                 raise Refused("wrong_state", state=row["state"])
-            if not isinstance(answer, str) or answer != VERIFIED:
+            if not verified:
                 self._refuse(gid, "not_verified", answer=answer if isinstance(answer, str) else type(answer).__name__)
             self._expiry(row)
+            if changed:
+                self._refuse(gid, "changed")
             append_row(self.ledger_path, {"id": gid, "state": "approved", "source": source,
                                           "verified_at": self.clock.wall()})
         return {"id": gid, "state": "approved"}

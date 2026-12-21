@@ -8,7 +8,8 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import accept, autonomy, grant_dispatch, grants, ledger, oslock, project, queue as wq, verdicts, workspace
+from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq, unfinished,
+               verdicts, workspace)
 from .commands import workqueue
 from .commands.common import _out
 from .config import load_config
@@ -177,6 +178,18 @@ def _prepare(p, op, queue=None):
     if merge:
         branch, ref, tip = accept._confirmed(root)
         target.update(branch=branch, ref=ref, tip=tip)
+        if not args.get("check"):
+            cfg = load_config(p)
+            cut, _, _ = unfinished.look(p, root, accept._top(root), raw, ref, clear=False)
+            for i, item in items.items():
+                if item.get("worktree"):
+                    step = accept.planned_check(p, cfg, root, item, cut, None)
+                    if step.get("check"):
+                        pieces[i]["check"] = step["check"]
+                        if step.get("check_spec"):       # a file check runs as an encoded command nobody can read
+                            pieces[i]["check_says"] = plan_check.describe(step["check_spec"])
+                    elif why := step.get("check_not_run") or step.get("check_from"):
+                        pieces[i]["check_says"] = f"NOT run: {why}"
     return target
 
 
@@ -221,14 +234,135 @@ def merge_change(p, root, it, pin, *, check_source=False):
     return None
 
 
-def guard(p) -> grants.Guard:
+def _dialog_fields(parts):
+    """Escape literal separators, backslashes and controls before measuring the dialog."""
+    def field(value):
+        return "".join(json.dumps(c)[1:-1] if c in "\\·" or not c.isprintable() else c for c in str(value))
+
+    return " · ".join(map(field, parts))
+
+
+def _dialog_project(project: str) -> str:
+    """Keep both ends and leave room for the action, budget and count after escaping."""
+    # At most 90 characters, or 180 UTF-16 units once rendered. Measure complete fields
+    # so the omission notice counts original characters and never splits an escape.
+    for keep in range(min(len(project), 90), -1, -1):
+        left = keep // 3
+        right = len(project) - keep + left
+        text = (project if keep == len(project) else
+                f"{project[:left]}… ({len(project) - keep} characters omitted) …{project[right:]}")
+        if len(_dialog_fields([text]).encode("utf-16-le")) <= 360:
+            return text
+    raise AssertionError("the omission notice alone must fit")
+
+
+def _describe(op, target, *, ready_count=None, interrupted_count=0):
+    """Keep the action, scope and cost ahead of free text. The page shows the complete list."""
+    cmd, project, args = op["executor"], op["project"], op["payload"]
+    parts = [f"ccx {cmd}", _dialog_project(project)]
+    if "ok" in args:
+        parts.append("accept" if args["ok"] else "reject")
+    if "run_id" in args:
+        parts.append(args["run_id"])
+    if target.get("branch"):  # a merge: where it lands comes before the list of pieces
+        parts.append(f"into {target['branch']} {str(target.get('tip') or '')[:8]}".rstrip())
+    if args.get("into_protected"):
+        parts.append("protected branch allowed")
+    pieces = target.get("pieces", {})
+    if pieces:
+        ids = args.get("ids") or []          # named pieces stay readable when a long title does not fit
+        more = f" and {len(ids) - 12} more" if len(ids) > 12 else ""
+        parts.append(f"{len(pieces)} pieces" + (f": {', '.join(ids[:12])}{more}" if ids else ""))
+        if ready_count is not None:
+            parts.append(f"{ready_count} ready" + (f", {interrupted_count} interrupted start again first"
+                                                  if interrupted_count else ""))
+        if "budget_usd" in target:
+            parts.append(f"limit ${target['budget_usd']}, spent ${target['spent_usd']}")
+    elif cmd in ("run", "resume"):
+        parts.append(f"{target.get('mode')} / {target.get('to') or args.get('to') or 'auto'}")
+        if args.get("max_usd") is not None:
+            parts.append(f"--max-usd {args['max_usd']}")
+        if args.get("budget") is not None:
+            parts.append(f"--budget ${args['budget']} for its own sub-agents only")
+    elif cmd == "q budget":
+        parts.append(f"limit ${args['usd']}")
+    elif cmd == "undo":
+        parts.append("restore files" + (f" of piece {args['piece']}" if args.get("piece") is not None else "")
+                     + (", mark the run wrong" if args.get("wrong") else ""))
+    # Skip only structural fields and values already shown. New options count even if they do not fit.
+    shown = {"cmd", "q_cmd", "cwd", "explicit", "run_id", "ok", "ids", "into_protected", "usd", "wrong",
+             "piece", "mode", "effective_mode", "to", "budget", "max_usd", "brief", "brief_file"}
+    priority = ("model", "effort", "tier", "review", "role", "reason", "note", "notes", "check", "effective_defaults")
+    # The page says why a check does not run. Here the fact alone must fit.
+    options = [f"{i} check NOT run" for i, it in pieces.items() if it.get("check_says") and not it.get("check")]
+    options += [f"{i} check {it.get('check_says') or it['check']}" for i, it in pieces.items() if it.get("check")]
+    if cmd == "resume" and target.get("cwd") and str(workspace.canonical(target["cwd"])) != op["project"]:
+        options.append(f"works in {target['cwd']}")          # a worktree of the project named above
+    options += [flag for flag in args.get("explicit") or [] if flag.startswith("--no-")]    # over a role's default
+    unset = {"files": 0, "tier": "auto", "subagents": "auto"}
+    for key in dict.fromkeys((*priority, *args)):
+        value = args.get(key)
+        if key in shown or value is None or value is False or value in ("", [], {}) or unset.get(key) == value:
+            continue
+        if key == "notes":
+            options.extend(f"--note {note}" for note in value)
+            continue
+        flag = {"caller": "--from", "effective_defaults": "role defaults"}.get(key, "--" + key.replace("_", "-"))
+        if isinstance(value, (dict, list)):
+            value = json.dumps(value, ensure_ascii=False, sort_keys=True)
+        options.append(flag if value is True else f"{flag} {value}")
+
+    def fits(extra):
+        # A long brief can make _dialog trim at 450 units. Keep omission notices before that point.
+        limit = 900 if cmd in ("run", "resume") else 996
+        return len(_dialog_fields(parts + extra).encode("utf-16-le")) <= limit
+
+    order = list(target.get("order", pieces))
+    writes = sum(pieces[i].get("mode") == "write" for i in order)
+
+    def omitted(count):
+        can = f", {writes} can write" if any("mode" in it for it in pieces.values()) else ""
+        return [f"{count} pieces omitted{can}"] if count else []
+
+    skipped = 0
+    for option in options:
+        if fits([option, f"{len(options)} options omitted, see page", *omitted(len(order))]):
+            parts.append(option)
+        else:
+            skipped += 1
+    if skipped:
+        parts.append(f"{skipped} option{'s' if skipped != 1 else ''} omitted, see page")
+    for n, i in enumerate(order):
+        item = pieces[i]
+        label = " ".join(str(x) for x in (i, item.get("title"), item.get("mode"), item.get("to")) if x)
+        if not fits([label, *omitted(len(order) - n - 1)]):
+            parts.extend(omitted(len(order) - n))
+            break
+        parts.append(label)
+        writes -= item.get("mode") == "write"
+    if cmd in ("run", "resume"):
+        parts.append(args["brief_file"]["path"] if args.get("brief_file") else " ".join(args["brief"]))
+    return _dialog_fields(parts)
+
+
+def guard(p, *, preview=None, undo_hash=None) -> grants.Guard:
     """Preview, approve or peek. Consuming needs the command's executor under its own lock."""
     def read(op):
         prepared = _prepare(p, op)
+        if op["kind"] == "undo" and undo_hash is not None and grants.content_hash({}, prepared["preview"]) != undo_hash:
+            # The page checked the whole dry run, including paths it must refuse. Never draft a different one.
+            raise grants.Refused("changed", detail=prepared["preview"].get("refused") or "undo plan changed")
         return prepared if "pieces" in prepared else _target(p, op, prepared)
 
-    kinds = {k: grants.Kind(read) for k in KINDS.values()}
-    kinds.update({k: grants.Kind(lambda op: grant_dispatch.target(p, op)) for k in ("spend", "write_mode")})
+    if preview is None:
+        preview = {}
+
+    def describe_dispatch(op, target):
+        return _describe(op, target, **preview)
+
+    kinds = {k: grants.Kind(read, describe=_describe) for k in KINDS.values()}
+    kinds.update({k: grants.Kind(lambda op: grant_dispatch.target(p, op, preview=preview), describe=describe_dispatch)
+                  for k in ("spend", "write_mode")})
     return grants.Guard(grants.ledger_path(p), kinds)
 
 

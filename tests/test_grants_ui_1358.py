@@ -323,6 +323,7 @@ def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
                 scope = "field.closest('article, #compose')"
                 assert evaluate(f"{scope}.querySelector('button') === null")
                 assert table["af_not_you"] in evaluate(f"{scope}.innerText")
+                browser.wait_for(f"{scope}.querySelector(':scope > div > :is(p,pre)') !== null")
                 drafts = evaluate(f"[...{scope}.querySelectorAll('pre')].map(el => el.textContent)")
                 if text == "$(unsafe)":
                     assert not drafts and table["af_manual"] in evaluate(f"{scope}.innerText")
@@ -443,7 +444,8 @@ class TestWorkbenchKinds(Server):
 
 def test_copy_draft_refuses_invisible_and_backslash_characters():
     js = ui._static("agent.js").decode()
-    rule = next(line for line in js.splitlines() if "\\p{Cc}" in line)
+    rule, = (line for line in js.splitlines() if "[cwd, text].some(" in line)
+    assert "\\p{Cc}" in rule
     assert "\\p{Cf}" in rule and "\\\\" in rule and "\\\\$" not in rule
 
 
@@ -530,10 +532,9 @@ def test_copy_draft_folders_in_browser(server, tmp_path):
                 const add = (parent, tag, text = "") => {
                     const el = parent.appendChild(document.createElement(tag)); el.textContent = text; return el; };
                 %s
-                const panel = document.createElement("div"), input = document.createElement("textarea");
-                input.value = "hi";
-                copyDraft(panel, input, () => %s, cwd => ["ccx run" + cwd]);
-                return [...panel.querySelector("div").children].map(el => el.textContent);
+                const box = document.createElement("div");
+                copyDraft(box, %s, "hi", cwd => ["ccx run" + cwd]);
+                return [...box.children].map(el => el.textContent);
             })()""" % (source, json.dumps(folder)))
             assert got == (["af_manual"] if shown is None else [f'ccx run --cwd "{shown}" -- "hi"']), folder
     finally:

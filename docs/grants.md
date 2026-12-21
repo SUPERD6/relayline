@@ -2,7 +2,7 @@
 
 English · [中文](grants.zh.md)
 
-**Experimental.** Grants cover dispatch and the named actions below. The dashboard does not issue grants yet.
+**Experimental.** Grants cover dispatch and the named actions below. This build has no system verifier.
 
 A grant binds one random ID to an action kind, project, executor, exact payload and the target seen in the
 preview (for example, the commit to merge). The guard builds the summary and a SHA-256 digest from that snapshot.
@@ -24,7 +24,7 @@ dispatch records the source and immediately consumes a new 15-minute grant. With
 create no grant. A tier's automatic decision does not count as a person's yes.
 
 Pass `--grant ID` to use an existing grant once, even without a gate. Only the Python API currently issues
-stand-alone grants. No command does so yet. Dashboard issuance is planned.
+stand-alone grants. No command does so yet.
 
 The grant must match the project, executor and command. Only an explicit `--project` binds a catalog name.
 Otherwise the project is the canonical working directory or queue root, independent of the autonomy level.
@@ -46,7 +46,7 @@ runner, or `ccx stop` can still stop the dispatch. Check the outcome before requ
 
 ## Verified dispatch (experimental)
 
-No command or dashboard button issues these grants yet. `run`, `resume RUN`, `q run` and `q resume` accept
+`run`, `resume RUN`, `q run` and `q resume` accept
 `--grant ID` as a verified yes at the autonomy gate. Only explicit `run --mode write` requires `write_mode`.
 The other cases require `spend`. The preview shows the effective mode, including inferred write access.
 
@@ -76,7 +76,7 @@ overshoot the limit because their costs are recorded when they finish.
 
 ## Named actions (experimental)
 
-No command or dashboard button issues a verified grant yet. These commands optionally take `--grant ID`.
+These commands optionally take `--grant ID`.
 The acting process checks the exact arguments and the preview again under the lock below. Without the
 option they work as before. A grant for dispatch or a recorded yes cannot authorize these actions.
 
@@ -84,7 +84,7 @@ option they work as before. A grant for dispatch or a recorded yes cannot author
 |---|---|---|---|
 | `ccx verify RUN --ok 0\|1` | `verify` | Run record including any verdict | Verdict |
 | `ccx q done ID… --ok 0\|1` | `accept` | Named items, runs being judged and working tree contents | Queue |
-| `ccx q accept ID…` | `merge` | Destination branch and commit, named items, runs, source commits and contents | Merge |
+| `ccx q accept ID…` | `merge` | Destination branch and commit, named items, runs, source commits and contents, each piece's own check | Merge |
 | `ccx undo RUN --apply` | `undo` | Undo snapshot, preview and project working tree | Merge |
 | `ccx q budget USD` | `budget_up` | Current limit, including whether one exists | Queue |
 
@@ -115,7 +115,35 @@ usual `busy` response. A refusal after the claim, including loss of the queue lo
 If the action returned but its receipt could not be saved, `grant.state` is `done_unrecorded` and the action's
 exit code stands. In both cases the grant is spent. Check the actual outcome before trying again.
 
-## Dashboard
+## Dashboard (experimental)
+
+With a verifier, desktop agent mode previews protected buttons and chat `ccx run`. Match the eight-character
+fingerprint in the system dialog, then verify. The child command spends the grant. A background launch only
+confirms startup. Check the run or log before retrying. Chat `discuss` and `say`, board replies, workbench
+decisions and replies, and memory approvals remain copy-only. **This build has no verifier, so all protected
+actions still fall back to copying.** The classic page always offers copy-only commands in desktop agent mode.
+The preview lists each piece and its checks in separate fields. A newline in one undo path appears as `\n` inside a quoted name. In the system summary, `\u00b7` stands for a literal middle dot and `\\` for a backslash.
+In a chat command preview, an invisible character such as a zero-width space appears as `\u200b`. A typed backslash followed by `u200b` appears as `\\u200b`.
+The system summary shortens long project paths after accounting for escaped characters. Check the complete path on the page.
+Chat offers manual commands only for ordinary tasks, `ccx run`, `ccx discuss` and `ccx say`.
+It uses the selected project and checked options, omits `--confirmed` and never copies a `review` shorthand.
+Chat offers no command if the project is missing, a preview has expired, the command would read from standard
+input or the arguments cannot be quoted faithfully.
+Each `ccx ui` server allows one prompt at a time, so two servers can show two prompts.
+
+Protected previews, including chat, allow 120 seconds for review and verification. Buttons and chat each
+have 20 preview slots, including previews in progress. A full list blocks new drafts until a slot opens.
+The page shows the 10-second retry delay for a failed identity check. A verification error has a separate message.
+The server checks the chat role and template before the prompt and again after verification. If either has
+changed or the check cannot finish, the server discards the preview before prompting or refuses the grant
+after verification. Preview again even if you restore the original settings.
+The undo preview lists every file that the command will restore, move aside or remove from the Git index.
+One file can appear on two lists. Index-only changes still require a terminal. The server checks the full
+plan before the prompt and again before offering a prepared undo command to copy. If you enabled desktop
+agent mode after previewing undo, preview again to see the full plan. The child checks the plan before writing.
+
+The ready count is a preview, not a guarantee. `--budget` limits the agent's own sub-agents only.
+If confirmation is interrupted, check the result before retrying, even when the command reports an error.
 
 A desktop agent can click both preview and confirm. This cannot prove it is you. With `ui.agent_friendly` on,
 the dashboard blocks the following actions while the person check is unavailable. It shows a command to copy
@@ -126,8 +154,17 @@ when it can identify the equivalent command. Review it in a terminal before runn
 - Replying on the board or workbench and accepting a suggested memory. Declining a suggestion still works.
 
 The server checks each request, including direct API calls and confirmations from an earlier preview.
-A refusal returns HTTP 403 and records `person_check_refused` in `ledger.jsonl` with the route, action kind,
-reason and time. A failed log write still leaves the action blocked.
+If the verifier is unavailable or fails to load at confirmation, or the server cannot check its availability,
+the confirmation code expires immediately. Before offering a protected button or chat command to copy, the
+server rechecks the saved draft against the current action and its contents. Chat also rechecks the role and
+template, even after a mode switch. Buttons prepared outside protected mode need a fresh preview once
+protection is enabled. An earlier verdict still returns HTTP 403 without a command.
+If saving the draft fails, content changes or the server cannot confirm a match,
+the page clears the command and requests a new preview (HTTP 409). Otherwise an unavailable person check
+returns HTTP 403. The page omits commands whose arguments cannot be quoted faithfully.
+If verification expires or the outcome is unknown, the receipt stays visible and the previous command is removed.
+The server records `person_check_refused` in `ledger.jsonl` with the route, action kind, reason and time.
+A failed log write still leaves the action blocked.
 
 If the server cannot read or parse the settings, it still serves the ordinary home page and reports the mode
 as off in `GET /api/agent-friendly`. For writes it applies the desktop agent restrictions until it can read
@@ -138,8 +175,7 @@ lock this can set the first limit or keep or lower the current one. A raise leav
 returns `refused: raise` with the current budget and a nonzero exit code.
 
 Only a terminal can turn the mode off with `ccx config set ui.agent_friendly off`. With it off, ordinary
-controls work as before. PR 4 will add the Windows Hello verifier. Copy-only remains the fallback whenever
-verification is unavailable.
+controls work as before.
 
 ## One attempt per ID
 
