@@ -225,9 +225,6 @@ def _lock(p: Paths, *, name: str = "ability.lock", timeout: float = 10.0):
     """An OS lock: concurrent commands cannot lose a verdict or an override; a crash releases it."""
     p.state.mkdir(parents=True, exist_ok=True)
     with open(p.state / name, "a+b") as f:
-        if f.tell() == 0:
-            f.write(b"0")
-        f.flush()
         deadline = time.monotonic() + timeout
         while True:
             try:
