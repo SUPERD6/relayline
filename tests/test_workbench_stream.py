@@ -98,16 +98,20 @@ def test_workbench_stream_endpoint_byte_cursor_reset_deep_json_and_validation(tm
         assert body3["eof"] is True
         assert [c["text"] for c in body3["chunks"]] == ["done line"]
 
-        # 4. Deep-nested JSON (1500 levels) in events.visibility.log must NOT raise HTTP 500.
+        # 4. Deep-nested JSON (1500 levels) AND malformed field types (changes: 123) in events.visibility.log must NOT 500.
         d_ev = _make_run(p, root, "run-deep-ev", state="finished", bg_lines=None)
         nested = "[" * 1500 + "1" + "]" * 1500
-        good_ev = json.dumps({"timestamp": "2026-12-21T01:00:00Z", "item": {"type": "agent_message", "text": "safe ok"}})
-        (d_ev / "events.visibility.log").write_text(nested + "\n" + good_ev + "\n", encoding="utf-8", newline="")
+        bad_changes = json.dumps({"timestamp": "2026-12-21T01:00:00Z", "item": {"type": "file_change", "changes": 123}})
+        good_ev = json.dumps({"timestamp": "2026-12-21T01:00:01Z", "item": {"type": "agent_message", "text": "safe ok"}})
+        (d_ev / "events.visibility.log").write_text(
+            nested + "\n" + bad_changes + "\n" + good_ev + "\n", encoding="utf-8", newline="",
+        )
         code_ev, body_ev = _get_json(srv, "/api/workbench/stream/run-deep-ev?after=0&limit=10")
         assert code_ev == 200
         assert body_ev["source"] == "events"
-        assert len(body_ev["chunks"]) == 2
-        assert body_ev["chunks"][1]["text"] == "safe ok"
+        assert len(body_ev["chunks"]) == 3
+        assert body_ev["chunks"][1]["kind"] == "change"
+        assert body_ev["chunks"][2]["text"] == "safe ok"
 
         # 5. Huge >2 MiB log jumps cleanly to tail window with reset=True and truncated=True.
         d_big = _make_run(p, root, "run-huge", state="finished", bg_lines=None)
@@ -125,11 +129,11 @@ def test_workbench_stream_endpoint_byte_cursor_reset_deep_json_and_validation(tm
         code_zh, body_zh = _get_json(srv, "/api/workbench/stream/run-cjk?after=0&limit=200")
         assert code_zh == 200
         encoded_len = len(json.dumps(body_zh["chunks"], ensure_ascii=True).encode("ascii"))
-        assert encoded_len <= 65536 + 256
+        assert encoded_len <= 65536
         assert body_zh["truncated"] is True
 
-        # 7. Validation: non-integer after/limit -> 400; missing token -> 403; traversal -> 404.
-        for bad_q in ("?after=abc", "?limit=1.5", "?after=" + "9" * 30):
+        # 7. Validation: non-integer / negative after/limit -> 400; missing token -> 403; traversal -> 404.
+        for bad_q in ("?after=abc", "?after=-5", "?limit=-1", "?limit=1.5", "?after=" + "9" * 30):
             with pytest.raises(urllib.error.HTTPError) as exc_q:
                 _get_json(srv, "/api/workbench/stream/run-stream-done" + bad_q)
             assert exc_q.value.code == 400
@@ -188,6 +192,15 @@ def test_workbench_health_endpoint_reports_readonly_guardrails_receipts_and_corr
         assert len(health["receipts"]["recent"]) == 3
         assert old_rep.exists()
 
+        # Malformed unhashable `state` type (list instead of str) must NOT raise HTTP 500.
+        receipts_file.write_text(json.dumps({
+            "v": 1,
+            "items": {"h1": {"handoff_id": "h1", "kind": "handoff", "state": ["bad"]}},
+        }), encoding="utf-8")
+        code_type, health_type = _get_json(srv, f"/api/workbench/health/{proj_key}")
+        assert code_type == 200
+        assert health_type["receipts"]["recent"][0]["state"] == "unknown"
+
         # Deeply nested handoff.receipts.json must degrade gracefully to error="unreadable", never HTTP 500.
         receipts_file.write_text("[" * 1500 + "1" + "]" * 1500, encoding="utf-8")
         code_bad, health_bad = _get_json(srv, f"/api/workbench/health/{proj_key}")
@@ -244,10 +257,12 @@ vm.runInNewContext(code, sandbox);
     throw new Error("CcxStreamSurface API missing");
   }
 
-  // 1. Step A: Read-only transport with bounded ring buffer, timer dedup, and reset handling
+  // 1. Step A: Read-only transport with bounded ring buffer, timer dedup, reset cursor rewind, and source-switch rewind
   const rootA = new El("div");
+  const urls = [];
   let call = 0;
-  const mockFetch = async () => {
+  const mockFetch = async (url) => {
+    urls.push(url);
     call++;
     if (call === 1) {
       const chunks = Array.from({ length: 8 }, (_, i) => ({ seq: i * 10, kind: "stdout", text: "line-" + i }));
@@ -261,14 +276,39 @@ vm.runInNewContext(code, sandbox);
         }),
       };
     }
+    if (call === 2) {
+      return {
+        ok: true,
+        json: async () => ({
+          schema: "ccx.stream.v1", mode: "readonly",
+          capabilities: { writable: false, resize: false, pty: false },
+          run_id: "r1", status: "running", source: "bg.log",
+          cursor: 0, next_cursor: 12, reset: true, truncated: false, eof: false,
+          chunks: [{ seq: 0, kind: "stdout", text: "after-reset" }],
+        }),
+      };
+    }
+    if (call === 3) {
+      // Simulate switching source while client carried cursor=12 -> client must discard misaligned slice and rewind to after=0.
+      return {
+        ok: true,
+        json: async () => ({
+          schema: "ccx.stream.v1", mode: "readonly",
+          capabilities: { writable: false, resize: false, pty: false },
+          run_id: "r1", status: "running", source: "events",
+          cursor: 12, next_cursor: 50, reset: false, truncated: false, eof: false,
+          chunks: [{ seq: 12, kind: "event", text: "misaligned" }],
+        }),
+      };
+    }
     return {
       ok: true,
       json: async () => ({
         schema: "ccx.stream.v1", mode: "readonly",
         capabilities: { writable: false, resize: false, pty: false },
-        run_id: "r1", status: "finished", source: "bg.log",
-        cursor: 0, next_cursor: 12, reset: true, truncated: false, eof: true,
-        chunks: [{ seq: 0, kind: "stdout", text: "after-reset" }],
+        run_id: "r1", status: "finished", source: "events",
+        cursor: 0, next_cursor: 20, reset: false, truncated: false, eof: true,
+        chunks: [{ seq: 0, kind: "event", text: "clean-from-zero" }],
       }),
     };
   };
@@ -283,10 +323,26 @@ vm.runInNewContext(code, sandbox);
   if (activeTimers.size !== 1) {
     throw new Error("Expected exactly 1 scheduled timer, got " + activeTimers.size);
   }
-  // Second poll with reset=true and next_cursor < previous cursor must reset cleanly and clear timers on eof.
+  // Second poll with reset=true and next_cursor=12 < 80
   await instA.pollOnce();
   if (instA.getLines().length !== 1 || instA.getLines()[0].text !== "after-reset") {
     throw new Error("Reset handling failed: " + JSON.stringify(instA.getLines()));
+  }
+  // Third poll MUST send after=12 (proving cursor rewound from 80 to 12), and seeing source switch discards misaligned slice
+  await instA.pollOnce();
+  if (!urls[2].includes("after=12")) {
+    throw new Error("Cursor did not rewind to 12 on 3rd poll: " + urls[2]);
+  }
+  if (instA.getLines().length !== 0) {
+    throw new Error("Misaligned source-switch slice was not discarded: " + JSON.stringify(instA.getLines()));
+  }
+  // Fourth poll MUST send after=0 and render clean-from-zero, clearing timers on eof
+  await instA.pollOnce();
+  if (!urls[3].includes("after=0")) {
+    throw new Error("Source-switch did not rewind to after=0: " + urls[3]);
+  }
+  if (instA.getLines().length !== 1 || instA.getLines()[0].text !== "clean-from-zero") {
+    throw new Error("Clean replay after source-switch failed: " + JSON.stringify(instA.getLines()));
   }
   if (activeTimers.size !== 0) {
     throw new Error("Timers leaked after eof: " + activeTimers.size);
@@ -297,11 +353,24 @@ vm.runInNewContext(code, sandbox);
   }
   instA.destroy();
 
-  // 2. NaN maxLines falls back safely to default instead of disabling ring buffer.
+  // 2. NaN maxLines genuinely falls back to DEFAULT_MAX_LINES (1000) when >1000 lines arrive.
   const rootNaN = new El("div");
+  const manyChunks = Array.from({ length: 1005 }, (_, i) => ({ seq: i, kind: "stdout", text: "n-" + i }));
   const instNaN = api.create(rootNaN, {
-    runId: "r-nan", maxLines: NaN, autoStart: false, fetchFn: mockFetch,
+    runId: "r-nan", maxLines: NaN, fetchFn: async () => ({
+      ok: true,
+      json: async () => ({
+        schema: "ccx.stream.v1", mode: "readonly",
+        capabilities: { writable: false, resize: false, pty: false },
+        run_id: "r-nan", status: "finished", source: "bg.log",
+        cursor: 0, next_cursor: 1005, reset: false, truncated: false, eof: true, chunks: manyChunks,
+      }),
+    }),
   });
+  await instNaN.pollOnce();
+  if (instNaN.getLines().length !== 1000 || instNaN.getLines()[0].text !== "n-5") {
+    throw new Error("NaN maxLines fallback failed: len=" + instNaN.getLines().length);
+  }
   instNaN.destroy();
 
   // 3. Step B: Register pluggable PTY transport without changing UI component code

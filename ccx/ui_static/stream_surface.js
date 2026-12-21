@@ -46,6 +46,14 @@
           if (closed) return payload;
           const sourceChanged = Boolean(lastSource && payload.source && payload.source !== lastSource);
           if (payload.source) lastSource = payload.source;
+          if (sourceChanged && !payload.reset && typeof payload.cursor === "number" && payload.cursor > 0) {
+            // Source switched while carrying an old source's byte offset; rewind to 0 and re-poll cleanly.
+            cursor = 0;
+            if (handlers?.onReset) handlers.onReset(payload);
+            clearTimer();
+            timer = setTimeout(() => { timer = null; pollOnce(); }, 0);
+            return payload;
+          }
           const shouldReset = Boolean(payload.reset || sourceChanged);
           if (shouldReset && handlers?.onReset) handlers.onReset(payload);
           if (typeof payload.next_cursor === "number" && (shouldReset || payload.next_cursor >= cursor)) {

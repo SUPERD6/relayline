@@ -3230,8 +3230,8 @@ class UI:
                             rid = path.rsplit("/", 1)[1]
                             raw_after, raw_limit = q.get("after", "0"), q.get("limit", "120")
                             if (len(raw_after) > 18 or len(raw_limit) > 10
-                                    or not re.fullmatch(r"-?[0-9]+", raw_after)
-                                    or not re.fullmatch(r"-?[0-9]+", raw_limit)):
+                                    or not re.fullmatch(r"[0-9]+", raw_after)
+                                    or not re.fullmatch(r"[0-9]+", raw_limit)):
                                 return self._send(400, b'{"error":"invalid_query"}')
                             out = workbench_stream.read_stream(
                                 ui.p, rid, after=int(raw_after), limit=int(raw_limit),

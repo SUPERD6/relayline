@@ -49,7 +49,8 @@ def _format_event_line(raw: str) -> tuple[str, str, str | None]:
                 parts.append(out.splitlines()[0][:240])
             return "command", _clip_line(" ".join(parts)), ts
         if itype == "file_change":
-            changes = item.get("changes") or []
+            raw_changes = item.get("changes")
+            changes = raw_changes if isinstance(raw_changes, list) else []
             names = [str(c.get("path") or "") for c in changes if isinstance(c, dict) and c.get("path")]
             return "change", _clip_line("files: " + (", ".join(names[:8]) or "updated")), ts
         if itype == "agent_message":
@@ -95,10 +96,13 @@ def _read_byte_slice(
 
     with path.open("rb") as fh:
         fh.seek(start)
-        # If we jumped into the middle of a huge file, advance past the partial first line.
+        # If we jumped into the middle of a huge file, advance past a bounded partial first line.
         if truncated and start > 0:
-            skipped = fh.readline()
-            start += len(skipped)
+            skipped = fh.readline(MAX_LINE_CHARS * 4)
+            if skipped.endswith(b"\n"):
+                start += len(skipped)
+            else:
+                fh.seek(start)
         buf = fh.read(MAX_BYTES)
 
     chunks: list[dict] = []
@@ -176,11 +180,11 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
 
     source = "none"
     chunks: list[dict] = []
-    start = after_n
-    next_cursor = after_n
+    start = 0
+    next_cursor = 0
     total_bytes = 0
     truncated = False
-    reset = False
+    reset = after_n > 0
 
     if guardrails._path_stays_inside(bg_log, p.runs) and bg_log.is_file():
         source = "bg.log"
@@ -245,9 +249,11 @@ def _read_receipts_summary(root: Path) -> dict:
     if not store.is_file():
         return {"present": False, "counts": counts, "recent": []}
     try:
-        if store.stat().st_size > MAX_RECEIPTS_FILE_BYTES:
+        with store.open("rb") as fh:
+            raw_bytes = fh.read(MAX_RECEIPTS_FILE_BYTES + 1)
+        if len(raw_bytes) > MAX_RECEIPTS_FILE_BYTES:
             return {"present": True, "error": "too_large", "counts": counts, "recent": []}
-        raw = loads_deep_safe(store.read_text(encoding="utf-8"))
+        raw = loads_deep_safe(raw_bytes.decode("utf-8"))
     except (OSError, ValueError, RecursionError):
         return {"present": True, "error": "unreadable", "counts": counts, "recent": []}
     items = raw.get("items") if isinstance(raw, dict) else None
@@ -259,13 +265,14 @@ def _read_receipts_summary(root: Path) -> dict:
         if not isinstance(row, dict) or row.get("kind") != "handoff":
             continue
         st = row.get("state")
-        if st in counts:
-            counts[st] += 1
+        st_str = st if isinstance(st, str) else "unknown"
+        if st_str in counts:
+            counts[st_str] += 1
         handoffs.append({
             "handoff_id": str(row.get("handoff_id") or ""),
             "from": str(row.get("from") or ""),
             "to": str(row.get("to") or ""),
-            "state": str(st or "unknown"),
+            "state": st_str,
             "step": str(row.get("step") or ""),
             "reason": str(row.get("reason") or ""),
             "updated_at": str(row.get("updated_at") or row.get("delivered_at") or ""),

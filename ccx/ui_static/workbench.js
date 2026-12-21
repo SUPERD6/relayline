@@ -25,7 +25,7 @@
   let idleOpen = false;                                 // projects with no recent task: folded into one line
   let job = null, saving = false;                       // the open preview; a confirmation on its way
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
-  let activeStream = null, activeStreamRunId = "";      // active A+B CcxStreamSurface instance (preserved on live refresh)
+  let activeStream = null, activeStreamRunId = "", activeStreamHost = null;
   const healthCache = new Map();                        // project key -> {state, data, error}
   // by item key: the person's text; the last answer about it (its text a function, so it follows the language)
   const drafts = new Map(), notes = new Map();
@@ -340,6 +340,7 @@
       try { activeStream.destroy(); } catch (_) {}
       activeStream = null;
       activeStreamRunId = "";
+      activeStreamHost = null;
     }
   }
   function renderHealthBar() {
@@ -367,11 +368,13 @@
       const receiptTxt = lang === "zh"
         ? `交接回执 ${rc.delivered ?? 0}投/${rc.read ?? 0}读/${rc.accepted ?? 0}接/${rc.blocked ?? 0}阻`
         : `Receipts: ${rc.delivered ?? 0} deliv / ${rc.read ?? 0} read / ${rc.accepted ?? 0} acc / ${rc.blocked ?? 0} blk`;
+      const errWords = { unreadable: t("无法读取", "unreadable"), too_large: t("文件过大", "too large"), unsafe_path: t("路径受限", "unsafe path") };
+      const errLabel = rObj.error ? (errWords[rObj.error] || rObj.error) : "";
       const chips = [
         [t("旧交接待归档 ", "Handoffs prune: ") + (g.handoffs_candidates ?? 0) + "/" + (g.handoffs_total ?? 0), "health-chip"],
         [t("超期报告 ", "Old reports: ") + (g.reports_candidates ?? 0) + "/" + (g.reports_total ?? 0), "health-chip"],
         [t("可收工作树 ", "Clean worktrees: ") + (g.worktrees_candidates ?? 0), "health-chip"],
-        [rObj.error ? t("交接回执读取异常: ", "Receipts error: ") + rObj.error : receiptTxt, rObj.error ? "health-chip bad" : "health-chip"],
+        [rObj.error ? t("交接回执异常：", "Receipts error: ") + errLabel : receiptTxt, rObj.error ? "health-chip bad" : "health-chip"],
       ];
       if ((g.errors_count || 0) > 0) {
         chips.push([t("护栏告警 ", "Guardrail errors: ") + g.errors_count, "health-chip bad"]);
@@ -453,7 +456,8 @@
         JSON.stringify(detail?.overlap)!==JSON.stringify(active.overlap)) select(active,false);
   }
   async function select(row,user=true) {
-    // Keep live stream surface alive across 5s background refreshes of the exact same task/run.
+    // Keep live stream surface instance across background refreshes of the same task/run;
+    // still re-render the header/buttons on status transitions by re-attaching activeStreamHost.
     const preserveStream = !user && tab === "stream" && selected === row.key && activeStream && activeStreamRunId === row.run_id;
     if (!preserveStream) destroyStream();
     const id = ++generation;
@@ -473,10 +477,11 @@
       if (id !== generation) return;
       if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
       detail = info;
-      if (!preserveStream) panel();
+      panel();
       if (user) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
+      if (preserveStream && e.message === "changed") return;
       destroyStream();
       const blank = empty(t("未能读取任务","Cannot load task"),errorText(e),"warning");
       blank.append(button(t("刷新","Refresh"),"outline",()=>refresh(true)));
@@ -732,9 +737,9 @@
     return b;
   }
   function panel() {
-    destroyStream();
     const r=detail, target=$("detail");
-    if (!r) return;
+    if (!r) { destroyStream(); return; }
+    if (!(tab === "stream" && r.run_id && activeStream && activeStreamRunId === r.run_id)) destroyStream();
     const typing = document.activeElement?.id==="draft" ? [$("draft").selectionStart,$("draft").selectionEnd] : null;
     render(r,target);
     if (typing && $("draft")) { $("draft").focus({preventScroll:true}); $("draft").setSelectionRange(...typing); }
@@ -771,15 +776,20 @@
     }
     target.append(tabs);
     if (tab==="stream" && r.run_id && window.CcxStreamSurface) {
-      const host = dom("div", "stream-host");
-      target.append(host);
-      activeStreamRunId = r.run_id;
-      activeStream = window.CcxStreamSurface.create(host, {
-        runId: r.run_id,
-        token,
-        lang,
-        transportName: window.CcxStreamSurface.getTransport("pty") ? "pty" : "readonly",
-      });
+      if (activeStream && activeStreamRunId === r.run_id && activeStreamHost) {
+        target.append(activeStreamHost);
+      } else {
+        const host = dom("div", "stream-host");
+        target.append(host);
+        activeStreamRunId = r.run_id;
+        activeStreamHost = host;
+        activeStream = window.CcxStreamSurface.create(host, {
+          runId: r.run_id,
+          token,
+          lang,
+          transportName: window.CcxStreamSurface.getTransport("pty") ? "pty" : "readonly",
+        });
+      }
       return;
     }
     if (tab==="usage") { target.append(usage(r)); return; }
