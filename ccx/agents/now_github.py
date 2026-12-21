@@ -114,10 +114,12 @@ def _ci(checks):
     if checks == []:
         return "none"
     results = {c.get("conclusion") or c.get("state") or c.get("status") for c in checks or []}
-    if results & {"ERROR", "FAILURE", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}:
+    if results & {"ERROR", "FAILURE", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"}:
         return "failing"
-    if results and results <= {"SUCCESS", "NEUTRAL", "SKIPPED"}:
-        return "passing"
+    # The rollup can include cancelled runs alongside newer checks with the same name.
+    # A name alone cannot prove that the cancellation was superseded.
+    if results and results <= {"SUCCESS", "NEUTRAL", "SKIPPED", "CANCELLED"}:
+        return "cancelled" if "CANCELLED" in results else "passing"
     return "pending"
 
 
@@ -178,7 +180,7 @@ def _links(pr, references):
 
 def _row(pr, references):
     # A damaged cache must not break sorting or inject text into the card.
-    if (type(pr["number"]) is not int or pr["ci"] not in ("passing", "pending", "failing", "none")
+    if (type(pr["number"]) is not int or pr["ci"] not in ("passing", "pending", "failing", "cancelled", "none")
             or (pr["at"] is not None and not ledger._is_finite_num(pr["at"]))):
         raise ValueError
     if not isinstance(pr["refs"], list) or not all(
@@ -189,7 +191,7 @@ def _row(pr, references):
     group = "running"
     if pr["merged"]:
         group = "merged"
-    elif pr["ci"] == "failing":
+    elif pr["ci"] in ("failing", "cancelled"):
         group = "stuck"
     elif pr["ci"] in ("passing", "none") and not pr["draft"]:
         group = "delivered"
@@ -252,8 +254,9 @@ def collect(p, root, items, now, *, offline, refresh):
 
 def line(row, short):
     facts = row["facts"]
+    ci = "includes cancellations" if facts["ci"] == "cancelled" else facts["ci"]
     linked = [link["queue_id"] or link["run_id"] or link["task"] or f"message #{link['message_id']}"
               for link in row["links"]]
     link = "linked: " + short(", ".join(linked)) if linked else "external, not linked"
     return (f"- PR #{row['number']} {short(row['title'])} · {short(row['branch'])} · {row['status']} · "
-            f"CI {facts['ci']} · review {short(facts['review'] or 'none')} · {link}")
+            f"CI {ci} · review {short(facts['review'] or 'none')} · {link}")

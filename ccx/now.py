@@ -303,7 +303,9 @@ def render(card, show_all=False) -> str:
                 return preview
             items = [r for r in items if r["source"] != "github"]
             counts = Counter(r["group"] for r in prs)
-            lines.append(f"GitHub · {len(prs)} open PRs · {counts['stuck']} failing · "
+            cancelled = sum(r["facts"]["ci"] == "cancelled" for r in prs)
+            note = f"{cancelled} with cancellations · " if cancelled else ""
+            lines.append(f"GitHub · {len(prs)} open PRs · {counts['stuck'] - cancelled} failing · {note}"
                          f"{counts['delivered']} awaiting acceptance · ccx now --all")
     return _render(lines, items, show_all)
 
