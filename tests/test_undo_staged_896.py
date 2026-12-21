@@ -145,6 +145,98 @@ def test_a_file_untracked_before_the_run_that_it_added_to_the_index_stays_where_
     assert not (trash(repo) / "notes.txt").exists()
 
 
+@pytest.mark.parametrize("existed", [False, True], ids=["new", "untracked-at-start"])
+def test_a_blocked_index_only_file_keeps_its_only_copy(env, existed):
+    """#1471: a path left on disk under #896 has no move for the #900 refusal to catch."""
+    repo, p, run_dir = env
+    name = "d/notes.txt"
+    if existed:
+        write(repo / name, "untracked")
+    start(repo, run_dir)
+    write(repo / name, "only in the index")
+    git(repo, "add", "--", name)
+    (repo / name).unlink()
+    write(repo / "mine.py", "another edit")
+    end(repo, p, run_dir, [name, "mine.py"])
+    (repo / "d").rmdir()
+    write(repo / "d", "later file")
+
+    dry = undo(p, RID)
+    out = undo(p, RID, apply=True)
+    assert read(repo / "d") == "later file"
+    assert name in index(repo) and git(repo, "show", f":0:{name}") == "only in the index"
+    if not existed:
+        assert not out["applied"] and "not real folders now: d." in out["refused"]
+        assert read(repo / "mine.py") == "another edit" and not (run_dir / "undone.json").exists()
+        return
+    assert dry["move_aside"] == [] and "cannot inspect" in dry["warning"]
+    assert "takes them out of the index" not in dry["warning"]
+    assert out["applied"] and out["not_restored"] == [name] and "NOT put back" in out["warning"]
+    if os.name == "nt":
+        assert f"Kept in the git index: {name}" in out["warning"]
+    assert out["backed_up"] == ["mine.py"] and read(trash(repo) / "mine.py") == "another edit"
+    assert read(repo / "mine.py") == "orig\n"
+    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
+    assert done["not_restored"] == [name] and "left_untracked" not in done
+
+
+@pytest.mark.parametrize("original", ["untracked", "new", "gitlink"])
+def test_a_directory_is_not_a_copy_of_a_staged_file(env, original):
+    """#1471: only a gitlink names a commit. An empty folder cannot replace a staged blob."""
+    repo, p, run_dir = env
+    name = "notes"
+    if original != "new":
+        write(repo / name, "untracked")
+    start(repo, run_dir)
+    write(repo / name, "only in the index")
+    git(repo, "add", "--", name)
+    (repo / name).unlink()
+    (repo / name).mkdir()
+    if original == "gitlink":
+        git(repo, "update-index", "--cacheinfo", f"160000,{git(repo, 'rev-parse', 'HEAD').strip()},{name}")
+    write(repo / "mine.py", "another edit")
+    end(repo, p, run_dir, [name, "mine.py"])
+
+    dry = undo(p, RID)
+    out = undo(p, RID, apply=True)
+    assert out["applied"] and read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "another edit"
+    assert (repo / name).is_dir() and not list((repo / name).iterdir()) and dry["move_aside"] == []
+    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
+    if original == "gitlink":
+        assert name not in index(repo) and "not_restored" not in out and done["left_untracked"] == [name]
+    else:
+        assert name in index(repo) and git(repo, "show", f":0:{name}") == "only in the index"
+        assert "takes them out of the index" not in dry["warning"] and name in dry["warning"]
+        assert done["not_restored"] == out["not_restored"] == [name] and "left_untracked" not in done
+        assert f"Kept in the git index: {name}" in out["warning"]
+
+
+@pytest.mark.parametrize("existed", [True, False], ids=["untracked", "new"])
+def test_a_directory_replacing_a_staged_file_after_preview_keeps_the_index(env, existed):
+    from ccx import workspace
+    repo, p, run_dir = env
+    name = "notes"
+    if existed:
+        write(repo / name, "untracked")
+    start(repo, run_dir)
+    write(repo / name, "staged")
+    git(repo, "add", "--", name)
+    write(repo / "mine.py", "independent")
+    end(repo, p, run_dir, [name, "mine.py"])
+
+    def replace(plan):
+        assert plan["unstage"] == [name] and plan["move_aside"] == ([] if existed else [name])
+        (repo / name).unlink()
+        (repo / name).mkdir()
+
+    out = workspace._undo(p, RID, apply=True, check_plan=replace)
+    assert name in index(repo) and git(repo, "show", f":0:{name}") == "staged"
+    assert (repo / name).is_dir() and out["move_aside"] == [] and read(repo / "mine.py") == "orig\n"
+    done = json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))
+    assert done["not_restored"] == out["not_restored"] == [name] and "left_untracked" not in done
+    assert f"Kept in the git index: {name}" in out["warning"]
+
+
 def test_the_page_sends_a_file_only_taken_out_of_the_index_to_the_terminal(env):
     repo, p, run_dir = env
     write(repo / "notes.txt", "mine\n")
@@ -360,6 +452,62 @@ def test_a_case_only_git_mv_whose_copy_fails_stays_as_it_is_in_the_index_too(env
     assert "Mine.py" in index(repo) and "mine.py" not in index(repo)
 
 
+@pytest.mark.parametrize("unreadable,when", [
+    ("Mine.py", "from-start"), ("mine.py", "from-start"), ("Mine.py", "first-only"), ("mine.py", "first-only"),
+    ("Mine.py", "after-pairing"), ("mine.py", "after-pairing"), (".", "listing"),
+])
+def test_a_failed_inspection_keeps_both_spellings(env, monkeypatch, unreadable, when):
+    from ccx import workspace
+    repo, p, run_dir = env
+    if not case_insensitive(repo):
+        pytest.skip("needs a case-insensitive file system")
+    start(repo, run_dir)
+    git(repo, "mv", "mine.py", "Mine.py")
+    write(repo / "Mine.py", "staged")
+    git(repo, "add", "Mine.py")
+    write(repo / "Mine.py", "working")
+    write(repo / "other.txt", "another edit")
+    write(repo / "new.txt", "new")
+    git(repo, "add", "new.txt")
+    end(repo, p, run_dir, ["Mine.py", "other.txt", "new.txt"])
+    same_files = workspace._same_files
+    inspect = os.listdir if when == "listing" else os.lstat
+    failed = []
+
+    def denied(path, *args, **kwargs):
+        # Windows Path equality ignores case. Fail only the exact spelling.
+        if str(path) == str(repo / unreadable) and (when == "from-start" or not failed):
+            failed.append(unreadable)
+            raise PermissionError("cannot inspect this spelling")
+        return inspect(path, *args, **kwargs)
+
+    def pair(*args):
+        pairs = same_files(*args)
+        if pairs.get("Mine.py") == "mine.py":
+            patch.setattr(os, "lstat", denied)
+        return pairs
+
+    with monkeypatch.context() as patch:
+        if when == "listing":
+            patch.setattr(os, "listdir", denied)
+        elif when != "after-pairing":
+            patch.setattr(os, "lstat", denied)
+        else:
+            patch.setattr(workspace, "_same_files", pair)
+        out = undo(p, RID, apply=True)
+    assert "Mine.py" in os.listdir(repo) and read(repo / "Mine.py") == "working"
+    assert index(repo) == ["Mine.py", "later.txt", "other.txt"] and git(repo, "show", ":0:Mine.py") == "staged"
+    assert failed and out.get("aliases") == {"Mine.py": "mine.py"}
+    assert out["applied"] and sorted(out["not_restored"]) == ["Mine.py", "mine.py"] and out["move_aside"] == ["new.txt"]
+    assert "only that index entry goes" not in out["warning"]
+    assert "also puts back into the git index" not in out["warning"]
+    if os.name == "nt":
+        assert out["warning"].endswith("Kept in the git index: Mine.py")
+    assert out["backed_up"] == ["other.txt"] and read(repo / "other.txt") == "orig\n"
+    assert read(trash(repo) / "other.txt") == "another edit" and read(trash(repo) / "new.txt") == "new"
+    assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["not_restored"] == out["not_restored"]
+
+
 # ---- review of #1209 -------------------------------------------------------------------------------------------
 
 def test_a_nested_repository_from_before_the_run_that_it_added_is_never_moved(env):
@@ -462,3 +610,67 @@ def test_both_pages_list_every_kind_of_file_an_undo_left():
     for page in ("app.js", "workbench.js"):
         text = (static / page).read_text(encoding="utf-8")
         assert all(f'"{k}"' in text for k in ui.UNDO_LISTS), page
+
+
+def test_missing_case_pair_at_backup_time_keeps_the_staged_spelling(env):
+    from ccx import workspace
+    repo, p, run_dir = env
+    if not case_insensitive(repo):
+        pytest.skip("needs a case-insensitive file system")
+    start(repo, run_dir)
+    git(repo, "mv", "mine.py", "Mine.py")
+    write(repo / "Mine.py", "staged")
+    git(repo, "add", "Mine.py")
+    write(repo / "Mine.py", "working")
+    write(repo / "other.txt", "independent")
+    end(repo, p, run_dir, ["Mine.py", "other.txt"])
+
+    def moved(plan):
+        assert plan["aliases"] == {"Mine.py": "mine.py"}
+        (repo / "Mine.py").rename(repo.parent / "moved-working-file")
+
+    out = workspace._undo(p, RID, apply=True, check_plan=moved)
+    assert "Mine.py" in index(repo) and git(repo, "show", ":0:Mine.py") == "staged"
+    assert not (repo / "Mine.py").exists()
+    assert read(repo / "other.txt") == "orig\n" and out["backed_up"] == ["other.txt"]
+    assert sorted(out["not_restored"]) == ["Mine.py", "mine.py"]
+    assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["not_restored"] == out["not_restored"]
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows recovery copies")
+@pytest.mark.parametrize("renamed", [False, True])
+def test_an_edit_after_backup_is_preserved_with_its_index_entry(env, monkeypatch, renamed):
+    from ccx import workspace
+
+    repo, p, run_dir = env
+    if renamed and not case_insensitive(repo):
+        pytest.skip("needs a case-insensitive file system")
+    start(repo, run_dir)
+    name = "mine.py"
+    if renamed:
+        git(repo, "mv", name, "Mine.py")
+        name = "Mine.py"
+    write(repo / name, "staged")
+    git(repo, "add", name)
+    write(repo / name, "working")
+    write(repo / "other.txt", "independent")
+    end(repo, p, run_dir, [name, "other.txt"])
+    copy = workspace._copy_aside
+    changed = []
+
+    def next_copy(src, target):
+        copy(src, target)
+        if src.name == "other.txt":
+            current = repo / name
+            old = current.stat()
+            write(current, "updated")  # Same size and timestamp as the copy, but different bytes.
+            os.utime(current, ns=(old.st_atime_ns, old.st_mtime_ns))
+            changed.append(True)
+
+    monkeypatch.setattr(workspace, "_copy_aside", next_copy)
+    out = undo(p, RID, apply=True)
+    assert changed == [True] and read(repo / name) == "updated"
+    assert name in index(repo) and git(repo, "show", f":0:{name}") == "staged"
+    assert "mine.py" in out["not_restored"] and read(repo / "other.txt") == "orig\n"
+    if renamed:
+        assert name in out["not_restored"] and "only that index entry goes" not in out["warning"]
