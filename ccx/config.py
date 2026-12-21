@@ -627,6 +627,8 @@ SETTINGS = {
                             "else the next turn's hook) instead of the lead polling (default true)"),
     "wake.trust_socket": (_bool, "true | false: a line delivered to Claude Code's inbox is not also left for the "
                                  "next turn's hook (default true; false: a held or expired line still arrives)"),
+    "handoff.auto_wake": (_bool, "true | false: opt-in directed next-turn hook wake on `ccx handoff` "
+                                 "(default false; never wakes broadcast `--to any`, sender's own session, or receipts)"),
     "output.lead": Setting(str, "line | full: what `ccx run` / `resume` / `show --wait` hand the lead when the check "
                                 "passed, the review passed or none ran, and nothing needs a look: one JSON line (default) "
                                 "or the whole result as before (`ccx show <id>` always gives the whole one)",

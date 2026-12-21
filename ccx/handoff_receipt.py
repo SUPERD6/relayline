@@ -6,23 +6,25 @@ Strict four-state lifecycle for each handoff:
 Key invariants:
 1. Showing or reading a handoff moves state at most to `read`, never `accepted`; late reads never downgrade
    `accepted` or `blocked`.
-2. Auto-wake is OFF by default (`[handoff] auto_wake = false`), never starts a background daemon, only notifies
-   the explicitly targeted client/session (never broadcasts `--to any`), and degrades visibly (`visible_pending`)
-   when the target has no wake/hook support or wake fails.
-3. Duplicate delivery of the same `handoff_id` is idempotent (no duplicate file, no downgrade, no re-wake), and
-   conflicting sender/target re-use is rejected.
-4. Receipts explicitly carry `transfer_lead: false`, never trigger wake (even if auto-wake or `--wake` is set),
-   and cannot themselves be acknowledged (no receipt-of-receipt loops).
+2. Auto-wake is OFF by default (`[handoff] auto_wake = false`, strict bool), never starts a background daemon,
+   only notifies the explicitly targeted client/session via project-scoped pending hook notices (never broadcasts
+   `--to any`, never wakes the sender's own active session), and degrades visibly (`visible_pending`) when the
+   target has no wake/hook support or wake fails.
+3. Duplicate delivery of the same `handoff_id` with identical sender, target, content, and target_session is
+   idempotent (no duplicate file, no downgrade, no re-wake); conflicting redelivery raises ValueError.
+4. Receipts explicitly carry `transfer_lead: false`, never overwrite `.ccx/handoff.md`, never trigger wake
+   (even if auto-wake or `--wake` is set), and cannot themselves be acknowledged (no receipt-of-receipt loops).
 """
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import re
 from pathlib import Path
 from typing import Callable
 
-from . import agents, guardrails, oslock, project, relay_state, wake
+from . import agents, guardrails, handoff_items, memory, oslock, project, relay_state, wake, workspace
 from .board import MARK
 from .config import Paths
 
@@ -39,8 +41,9 @@ _LOCK_WAIT_SEC = 3.0
 
 
 def auto_wake_enabled(cfg: dict | None) -> bool:
-    """Auto-wake is strictly opt-in and defaults to False."""
-    return bool(((cfg or {}).get("handoff") or {}).get("auto_wake", False))
+    """Auto-wake is strictly opt-in and defaults to False (non-bool strings like 'false' never enable it)."""
+    val = ((cfg or {}).get("handoff") or {}).get("auto_wake", False)
+    return val is True
 
 
 def validate_handoff_id(handoff_id: str) -> str:
@@ -52,6 +55,16 @@ def validate_handoff_id(handoff_id: str) -> str:
     return hid
 
 
+def _content_sha(text: str) -> str:
+    return hashlib.sha256((text or "").strip().encode("utf-8")).hexdigest()
+
+
+def _project_wake_key(root: Path, handoff_id: str) -> str:
+    """Scope pending wake filenames by project path so two repos in one hub never overwrite each other."""
+    proj_hash = hashlib.sha256(str(workspace.canonical(root)).encode("utf-8")).hexdigest()[:10]
+    return f"handoff-{proj_hash}-{handoff_id}"
+
+
 def _store_path(root: Path) -> Path:
     return root / ".ccx" / STORE_NAME
 
@@ -60,12 +73,26 @@ def _lock_path(root: Path) -> Path:
     return root / ".ccx" / LOCK_NAME
 
 
-def _ensure_safe_paths(root: Path) -> tuple[Path, Path]:
+def _ensure_safe_paths(root: Path, *, include_handoffs_dir: bool = False) -> tuple[Path, Path]:
     store = _store_path(root)
     lock = _lock_path(root)
     if not guardrails._path_stays_inside(store, root) or not guardrails._path_stays_inside(lock, root):
         raise ValueError("unsafe symlink or reparse point under .ccx/ for handoff receipt store")
+    if include_handoffs_dir:
+        hdir = root / ".ccx" / "handoffs"
+        if not guardrails._path_stays_inside(hdir, root):
+            raise ValueError("unsafe symlink or reparse point at .ccx/handoffs")
     return store, lock
+
+
+def _safe_existing_file(root: Path, rel: str) -> tuple[str, bool]:
+    """Resolve a stored relative path strictly inside `root`; never return an escaping or symlinked path."""
+    if not rel or not isinstance(rel, str):
+        return "", True
+    candidate = root / rel
+    if not guardrails._path_stays_inside(candidate, root):
+        raise ValueError(f"unsafe stored handoff path {rel!r} escapes project root")
+    return str(candidate), not candidate.is_file()
 
 
 @contextlib.contextmanager
@@ -76,7 +103,7 @@ def _locked(root: Path):
         fh = oslock.take(
             lock_file,
             _LOCK_WAIT_SEC,
-            lambda: TimeoutError("handoff receipt store is busy; retry"),
+            lambda: ValueError("handoff receipt store is busy; retry"),
         )
     except oslock.Unlockable:
         fh = None
@@ -101,18 +128,36 @@ def _load_store(root: Path, *, strict: bool) -> dict:
         if strict:
             raise ValueError(f"corrupt {STORE_NAME}: expected JSON object with 'items' dict")
         return {"v": 1, "items": {}}
-    return {"v": 1, "items": dict(raw["items"])}
+    clean: dict[str, dict] = {}
+    for k, v in raw["items"].items():
+        if not isinstance(k, str) or not isinstance(v, dict):
+            if strict:
+                raise ValueError(f"corrupt {STORE_NAME}: item {k!r} must be a JSON object")
+            continue
+        clean[k] = v
+    return {"v": 1, "items": clean}
 
 
 def _save_store(root: Path, data: dict) -> None:
     store, _ = _ensure_safe_paths(root)
     items = data.get("items") or {}
     if len(items) > KEEP_ITEMS:
-        ordered = sorted(
-            items.items(),
-            key=lambda kv: str((kv[1] or {}).get("updated_at") or (kv[1] or {}).get("delivered_at") or ""),
-        )
-        items = dict(ordered[-KEEP_ITEMS:])
+        # Keep unacknowledged handoffs (delivered/read) ahead of old receipts or completed handoffs.
+        active = {
+            k: v for k, v in items.items()
+            if isinstance(v, dict) and v.get("kind") == "handoff" and v.get("state") in ("delivered", "read")
+        }
+        rest = [(k, v) for k, v in items.items() if k not in active]
+        rest.sort(key=lambda kv: str((kv[1] or {}).get("updated_at") or (kv[1] or {}).get("delivered_at") or ""))
+        room = max(0, KEEP_ITEMS - len(active))
+        if room == 0:
+            ordered_active = sorted(
+                active.items(),
+                key=lambda kv: str((kv[1] or {}).get("updated_at") or (kv[1] or {}).get("delivered_at") or ""),
+            )
+            items = dict(ordered_active[-KEEP_ITEMS:])
+        else:
+            items = {**dict(rest[-room:]), **active}
     relay_state.atomic_json(store, {"v": 1, "items": items})
 
 
@@ -140,6 +185,7 @@ def _try_wake(
     kind: str,
     wake_opt: bool,
     target_session: str | None,
+    caller_session: str | None = None,
     wake_fn: Callable[..., None] | None = None,
 ) -> dict:
     base = {
@@ -165,6 +211,14 @@ def _try_wake(
             "via": "skipped_broadcast",
             "reason": "directed wake refuses broadcast target 'any'",
         }
+    if sender == target and (target_session is None or (caller_session and target_session == caller_session)):
+        return {
+            **base,
+            "attempted": False,
+            "ok": False,
+            "via": "skipped_self_wake",
+            "reason": "directed wake refuses waking the sender's own session (pass a distinct --target-session)",
+        }
     if not _supports_wake(target):
         return {
             **base,
@@ -174,11 +228,12 @@ def _try_wake(
             "reason": f"{target} has no ccx session/turn hook wake support",
         }
     line = _wake_line(handoff_id, sender, rel_file)
+    wake_key = _project_wake_key(root, handoff_id)
     try:
         if wake_fn is not None:
-            wake_fn(p, f"handoff-{handoff_id}", target, target_session, str(root), line)
+            wake_fn(p, wake_key, target, target_session, str(root), line)
         else:
-            wake._pending(p, f"handoff-{handoff_id}", target, target_session, str(root), line)
+            wake._pending(p, wake_key, target, target_session, str(root), line)
         return {**base, "attempted": True, "ok": True, "via": "hook"}
     except Exception as exc:  # noqa: BLE001 — wake failure must never hide or drop the handoff
         return {
@@ -201,14 +256,17 @@ def deliver(
     handoff_id: str | None = None,
     wake_opt: bool = False,
     target_session: str | None = None,
+    caller_session: str | None = None,
     wake_fn: Callable[..., None] | None = None,
 ) -> dict:
     """Deliver a handoff with idempotent deduplication, initial `delivered` state, and opt-in directed wake."""
-    root = root.resolve()
+    root = workspace.canonical(root)
     explicit_id = validate_handoff_id(handoff_id) if handoff_id is not None else None
     sess = (target_session or "").strip() or None
+    csha = _content_sha(text)
     if not (root / ".ccx").exists():
         project.init(root)
+    _ensure_safe_paths(root, include_handoffs_dir=True)
 
     with _locked(root):
         store = _load_store(root, strict=True)
@@ -220,9 +278,18 @@ def deliver(
                     f"handoff_id {explicit_id!r} already belongs to "
                     f"{existing.get('from')} -> {existing.get('to')}; refusing conflicting redelivery"
                 )
-            rel_existing = existing.get("file") or ""
-            abs_existing = str(root / rel_existing) if rel_existing else ""
-            return {
+            prev_sha = existing.get("content_sha")
+            if prev_sha is not None and prev_sha != csha:
+                raise ValueError(
+                    f"handoff_id {explicit_id!r} already exists with different content; refusing conflicting redelivery"
+                )
+            if existing.get("target_session") != sess:
+                raise ValueError(
+                    f"handoff_id {explicit_id!r} already exists with different target_session "
+                    f"({existing.get('target_session')!r} != {sess!r}); refusing conflicting redelivery"
+                )
+            abs_existing, missing = _safe_existing_file(root, existing.get("file") or "")
+            out = {
                 "handoff": abs_existing,
                 "latest": abs_existing,
                 "chars": int(existing.get("chars") or 0),
@@ -240,6 +307,9 @@ def deliver(
                     "fallback": "visible_pending",
                 },
             }
+            if missing:
+                out["file_missing"] = True
+            return out
 
         out = project.handoff(root, by, to, text)
         hpath = Path(out["handoff"])
@@ -248,24 +318,17 @@ def deliver(
         now = relay_state.utc_now()
         is_receipt_doc = bool(RECEIPT_MARKER_RE.search(text or ""))
         kind = "receipt" if is_receipt_doc else "handoff"
-        wake_info = _try_wake(
-            p,
-            root,
-            cfg,
-            handoff_id=hid,
-            sender=by,
-            target=to,
-            rel_file=rel,
-            kind=kind,
-            wake_opt=wake_opt,
-            target_session=sess,
-            wake_fn=wake_fn,
-        )
+
+        # Persist initial `delivered` record BEFORE attempting wake so a store-save failure
+        # can never leave an untracked wake notice behind.
+        pending_wake = {"attempted": False, "ok": False, "via": "off", "target": to,
+                        "target_session": sess, "fallback": "visible_pending"}
         items[hid] = {
             "handoff_id": hid,
             "file": rel,
             "filename": hpath.name,
             "chars": int(out.get("chars") or 0),
+            "content_sha": csha,
             "from": by,
             "to": to,
             "kind": kind,
@@ -278,10 +341,27 @@ def deliver(
             "step": "",
             "reason": "",
             "note": "",
-            "wake": wake_info,
+            "wake": pending_wake,
             "receipts": [],
             "history": [{"ts": now, "state": "delivered", "by": by}],
         }
+        _save_store(root, store)
+
+        wake_info = _try_wake(
+            p,
+            root,
+            cfg,
+            handoff_id=hid,
+            sender=by,
+            target=to,
+            rel_file=rel,
+            kind=kind,
+            wake_opt=wake_opt,
+            target_session=sess,
+            caller_session=caller_session,
+            wake_fn=wake_fn,
+        )
+        items[hid]["wake"] = wake_info
         _save_store(root, store)
         return {
             **out,
@@ -298,7 +378,7 @@ def mark_read_by_filenames(root: Path, reader: str, filenames: list[str]) -> Non
     if not filenames or not reader:
         return
     try:
-        root = root.resolve()
+        root = workspace.canonical(root)
         if not _store_path(root).exists():
             return
         wanted = set(filenames)
@@ -358,14 +438,15 @@ def _adopt_from_history(root: Path, hid: str) -> dict | None:
         "accepted": False,
         "transfer_lead": False,
         "target_session": None,
-        "delivered_at": m.group(3),
+        "delivered_at": now,
+        "header_ts": m.group(3),
         "updated_at": now,
         "step": "",
         "reason": "",
         "note": "",
         "wake": {"attempted": False, "ok": False, "via": "off", "fallback": "visible_pending"},
         "receipts": [],
-        "history": [{"ts": m.group(3), "state": "delivered", "by": m.group(1)}],
+        "history": [{"ts": now, "state": "delivered", "by": m.group(1)}],
     }
 
 
@@ -397,6 +478,33 @@ def _format_receipt_body(
     return "\n".join(lines)
 
 
+def _write_receipt_file(root: Path, *, by: str, to: str, body: str, ref_id: str, state: str) -> tuple[Path, int]:
+    """Write a receipt markdown under `.ccx/handoffs/` WITHOUT overwriting `.ccx/handoff.md`."""
+    _ensure_safe_paths(root, include_handoffs_dir=True)
+    hist = root / ".ccx" / "handoffs"
+    hist.mkdir(parents=True, exist_ok=True)
+    ts = project._own_second(hist, f"-{by}-to-{to}")
+    doc = f"<!-- ccx:handoff from={by} to={to} ts={ts} -->\n# Handoff Receipt {by} -> {to} ({ts})\n\n{body}\n"
+    stem = f"{ts.replace(':', '')}-{by}-to-{to}"
+    own = hist / f"{stem}.md"
+    n = 1
+    while own.exists():
+        n += 1
+        own = hist / f"{stem}-{n}.md"
+    own.write_text(doc, encoding="utf-8", newline="")
+    handoff_items.save(hist, own.name, doc)
+    rel = own.relative_to(root).as_posix()
+    pp = project.ProjectPaths(root)
+    if pp.memory_index.exists():
+        memory.add(
+            pp,
+            memory.defang(f"Handoff receipt {by} -> {to} ({state}, ref={ref_id}, transfer_lead=false; full: {rel})"),
+            by,
+            "handoff_receipt",
+        )
+    return own, len(doc)
+
+
 def acknowledge(
     root: Path,
     p: Paths,
@@ -412,7 +520,7 @@ def acknowledge(
     wake_opt: bool = False,
 ) -> dict:
     """Record explicit `read`, `accepted`, or `blocked` confirmation for `handoff_id`."""
-    root = root.resolve()
+    root = workspace.canonical(root)
     hid = validate_handoff_id(handoff_id)
     if state not in ACK_STATES:
         raise ValueError(f"invalid ack state {state!r}: choose one of {', '.join(ACK_STATES)}")
@@ -421,6 +529,8 @@ def acknowledge(
     note_s = (note or "").strip()
     if state == "blocked" and not (reason_s or note_s):
         raise ValueError("--state blocked requires --reason or --note explaining what is blocked")
+    if not (root / ".ccx").exists():
+        raise ValueError(f"unknown handoff_id {hid!r}: no .ccx project layer in {root}")
 
     # Receipts NEVER trigger wake, regardless of config or --wake flag.
     wake_info = _try_wake(
@@ -459,10 +569,11 @@ def acknowledge(
                     pass
 
         expected_to = entry.get("to")
-        if expected_to and expected_to != "any" and by != expected_to:
-            raise ValueError(
-                f"handoff {hid!r} is addressed to {expected_to!r}, not {by!r}"
-            )
+        if expected_to == "any":
+            if by == entry.get("from"):
+                raise ValueError(f"sender {by!r} cannot acknowledge its own broadcast handoff {hid!r}")
+        elif expected_to and by != expected_to:
+            raise ValueError(f"handoff {hid!r} is addressed to {expected_to!r}, not {by!r}")
 
         cur_state = entry.get("state", "delivered")
         # Never downgrade `accepted` or `blocked` back to `read`.
@@ -481,7 +592,9 @@ def acknowledge(
                 "wake": wake_info,
             }
 
-        # Idempotent duplicate ack check.
+        # Idempotent duplicate ack check — still allows backfilling `--write-receipt` if no receipt was written yet.
+        prev_receipts = entry.get("receipts") or []
+        matching_receipts = [r for r in prev_receipts if isinstance(r, dict) and r.get("state") == state]
         same_payload = (
             cur_state == state
             and entry.get("step", "") == step_s
@@ -489,9 +602,8 @@ def acknowledge(
             and entry.get("note", "") == note_s
             and entry.get("acked_by") == by
         )
-        if same_payload:
-            prev_receipts = entry.get("receipts") or []
-            last_rec = prev_receipts[-1] if prev_receipts else None
+        if same_payload and (not write_receipt or bool(matching_receipts)):
+            last_rec = matching_receipts[-1] if matching_receipts else (prev_receipts[-1] if prev_receipts else None)
             out = {
                 "handoff_id": hid,
                 "kind": "receipt",
@@ -505,26 +617,30 @@ def acknowledge(
                 "downgrade_ignored": False,
                 "wake": wake_info,
             }
-            if last_rec:
-                out["receipt_file"] = str(root / last_rec["file"])
-                out["receipt_handoff_id"] = last_rec["receipt_handoff_id"]
+            if last_rec and isinstance(last_rec.get("file"), str):
+                r_abs, r_missing = _safe_existing_file(root, last_rec["file"])
+                out["receipt_file"] = r_abs
+                out["receipt_handoff_id"] = last_rec.get("receipt_handoff_id")
+                if r_missing:
+                    out["receipt_file_missing"] = True
             return out
 
         now = relay_state.utc_now()
-        entry["state"] = state
-        entry["accepted"] = state == "accepted"
-        entry["acked_by"] = by
-        entry["step"] = step_s
-        entry["reason"] = reason_s
-        entry["note"] = note_s
-        entry["updated_at"] = now
-        entry.setdefault("history", []).append({
-            "ts": now,
-            "state": state,
-            "by": by,
-            **({"step": step_s} if step_s else {}),
-            **({"reason": reason_s} if reason_s else {}),
-        })
+        if not same_payload:
+            entry["state"] = state
+            entry["accepted"] = state == "accepted"
+            entry["acked_by"] = by
+            entry["step"] = step_s
+            entry["reason"] = reason_s
+            entry["note"] = note_s
+            entry["updated_at"] = now
+            entry.setdefault("history", []).append({
+                "ts": now,
+                "state": state,
+                "by": by,
+                **({"step": step_s} if step_s else {}),
+                **({"reason": reason_s} if reason_s else {}),
+            })
 
         receipt_file = None
         receipt_hid = None
@@ -539,8 +655,7 @@ def acknowledge(
                 reason=reason_s,
                 note=note_s,
             )
-            written = project.handoff(root, by, recipient, body)
-            rpath = Path(written["handoff"])
+            rpath, rchars = _write_receipt_file(root, by=by, to=recipient, body=body, ref_id=hid, state=state)
             r_rel = rpath.relative_to(root).as_posix()
             receipt_file = str(rpath)
             receipt_hid = rpath.stem
@@ -556,7 +671,7 @@ def acknowledge(
                 "handoff_id": receipt_hid,
                 "file": r_rel,
                 "filename": rpath.name,
-                "chars": int(written.get("chars") or 0),
+                "chars": rchars,
                 "from": by,
                 "to": recipient,
                 "kind": "receipt",
@@ -592,11 +707,8 @@ def acknowledge(
 
 def status(root: Path, *, handoff_id: str | None = None, limit: int = 20) -> dict:
     """Read-only view of handoff delivery/read/accepted/blocked receipt state."""
-    root = root.resolve()
-    try:
-        store = _load_store(root, strict=True)
-    except ValueError as exc:
-        return {"error": str(exc), "items": []}
+    root = workspace.canonical(root)
+    store = _load_store(root, strict=True)
     items = store["items"]
     if handoff_id is not None:
         hid = validate_handoff_id(handoff_id)

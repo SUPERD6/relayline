@@ -221,6 +221,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能；`worktree.location = inside` 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |
 | `lanes.default`（0）、`lanes.max_tokens`（200000）、`lanes.max_blocks`（5） | `batch` 和 `q run` 的热车道 | 已测不推荐当默认（比十次新运行便宜约 40%，是一次合并运行的 4–5 倍；[报告](research/2026-10-25-warm-lanes.zh.md)） |
 | `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |
+| `handoff.auto_wake`（`false`） | `ccx handoff` 投递时写入目标端下一轮定向唤醒提示（默认关闭；拒绝广播 `--to any`、自唤醒与回执循环；#1499） | 实验性（仅自动化测试，真实两端会话实测待补） |
 | `output.lead`（`line`） | 主导拿到什么：一行 JSON，或完整结果 | 普通功能 |
 | `hooks.timeout_s`（2.0） | 会话钩子最多跑几秒 | 实验性（真实钩子超时未验证） |
 | `hooks.takeover`（`true`） | 开场时提示一次：另一家在这个工作区的会话断在半路（`false` 只关这条自动提示） | 实验性（收尾标记在一台机器的真实会话上核对过，#1201） |

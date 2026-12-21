@@ -212,6 +212,22 @@ def test_idempotent_redelivery_and_conflict_rejection(tmp_path):
     )
     assert r_conflict.returncode != 0
 
+    # Conflicting content or target_session under the same handoff_id must also fail cleanly.
+    r_diff_body = _run_cli(
+        "handoff", "--cwd", str(repo), "--by", "codex", "--to", "claude",
+        "--handoff-id", "idem-42", "--target-session", "s1",
+        "## Next\n- Different task\n",
+        env=env,
+    )
+    assert r_diff_body.returncode != 0
+    r_diff_sess = _run_cli(
+        "handoff", "--cwd", str(repo), "--by", "codex", "--to", "claude",
+        "--handoff-id", "idem-42", "--target-session", "s2",
+        "## Next\n- Run tests\n",
+        env=env,
+    )
+    assert r_diff_sess.returncode != 0
+
     # Path traversal in --handoff-id must fail cleanly.
     r_bad = _run_cli(
         "handoff", "--cwd", str(repo), "--by", "codex", "--to", "claude",
@@ -222,14 +238,14 @@ def test_idempotent_redelivery_and_conflict_rejection(tmp_path):
 
 
 def test_receipt_never_transfers_lead_and_blocks_wake_or_ack_loops(tmp_path):
-    """A receipt file must set transfer_lead=false, never trigger wake even with --wake/config, and cannot be acked."""
+    """A receipt file must set transfer_lead=false, preserve .ccx/handoff.md, block wake loops, and refuse ack."""
     repo = work_repo(tmp_path)
     project.init(repo)
     hub = tmp_path / "hub"
     p = Paths(hub)
-    # Turn on config handoff.auto_wake = true to prove receipts STILL refuse to wake.
-    (hub / "tiers.toml").parent.mkdir(parents=True, exist_ok=True)
-    (hub / "tiers.toml").write_text("[handoff]\nauto_wake = true\n", encoding="utf-8")
+    # Turn on config handoff.auto_wake = true at the REAL user_tiers path (<hub>/ccx/tiers.toml).
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text("[handoff]\nauto_wake = true\n", encoding="utf-8")
     env = {"CCX_HUB": str(hub)}
 
     r1 = _run_cli(
@@ -238,10 +254,27 @@ def test_receipt_never_transfers_lead_and_blocks_wake_or_ack_loops(tmp_path):
         env=env,
     )
     assert r1.returncode == 0, r1.stderr
-    # Clear the original delivery's wake notice.
-    _ = wake.take(p, "claude", None, repo)
+    out1 = json.loads(r1.stdout)
+    assert out1["wake"]["attempted"] is True
+    assert out1["wake"]["ok"] is True
+    assert out1["wake"]["via"] == "hook"
+    # Consume and assert the config-driven wake notice actually arrived for claude.
+    notices = wake.take(p, "claude", None, repo)
+    assert len(notices) == 1 and "loop-guard-1" in notices[0]
 
-    # Acknowledge with --write-receipt AND even explicit --wake: MUST NOT wake codex, MUST NOT transfer lead.
+    baton_before = (repo / ".ccx" / "handoff.md").read_text(encoding="utf-8")
+
+    # First ack WITHOUT --write-receipt, then backfill WITH --write-receipt + --wake.
+    r_ack_no_file = _run_cli(
+        "handoff", "--cwd", str(repo), "--ack", "loop-guard-1",
+        "--by", "claude", "--state", "accepted", "--step", "Step 5",
+        env=env,
+    )
+    assert r_ack_no_file.returncode == 0, r_ack_no_file.stderr
+    assert "receipt_file" not in json.loads(r_ack_no_file.stdout)
+
+    # Backfill --write-receipt AND explicit --wake: MUST create receipt file, MUST NOT wake codex,
+    # MUST NOT transfer lead, and MUST NOT overwrite .ccx/handoff.md.
     r_ack = _run_cli(
         "handoff", "--cwd", str(repo), "--ack", "loop-guard-1",
         "--by", "claude", "--state", "accepted", "--step", "Step 5",
@@ -250,11 +283,13 @@ def test_receipt_never_transfers_lead_and_blocks_wake_or_ack_loops(tmp_path):
     )
     assert r_ack.returncode == 0, r_ack.stderr
     ack = json.loads(r_ack.stdout)
+    assert ack["duplicate"] is False
     assert ack["transfer_lead"] is False
     assert ack["kind"] == "receipt"
     assert ack["wake"]["attempted"] is False
     assert ack["wake"]["via"] == "blocked_receipt_loop"
     assert wake.take(p, "codex", None, repo) == []
+    assert (repo / ".ccx" / "handoff.md").read_text(encoding="utf-8") == baton_before
     receipt_path = Path(ack["receipt_file"])
     assert receipt_path.exists()
     content = receipt_path.read_text(encoding="utf-8")
@@ -286,7 +321,7 @@ def test_receipt_never_transfers_lead_and_blocks_wake_or_ack_loops(tmp_path):
 
 
 def test_legacy_handoff_cli_remains_compatible_and_requires_to(tmp_path):
-    """Existing `ccx handoff --by X --to Y text` keeps all legacy fields; omitting --to still fails."""
+    """Existing `ccx handoff --by X --to Y text` keeps all legacy fields; omitting --to exits with code 2."""
     repo = work_repo(tmp_path)
     project.init(repo)
     env = {"CCX_HUB": str(tmp_path / "hub")}
@@ -301,4 +336,76 @@ def test_legacy_handoff_cli_remains_compatible_and_requires_to(tmp_path):
     assert out["wake"]["via"] == "off"
 
     r_missing_to = _run_cli("handoff", "--cwd", str(repo), "--by", "codex", "missing to", env=env)
-    assert r_missing_to.returncode != 0
+    assert r_missing_to.returncode == 2
+
+
+def test_cross_project_wake_isolation_strict_bool_self_guards_and_safety(tmp_path):
+    """Two repos sharing a hub do not overwrite wakes; string 'false' stays off; self-ack/self-wake/symlinks blocked."""
+    from ccx import handoff_receipt
+
+    # 1. Non-bool string "false" in config MUST NOT enable auto_wake.
+    assert handoff_receipt.auto_wake_enabled({"handoff": {"auto_wake": "false"}}) is False
+    assert handoff_receipt.auto_wake_enabled({"handoff": {"auto_wake": "true"}}) is False
+    assert handoff_receipt.auto_wake_enabled({"handoff": {"auto_wake": True}}) is True
+
+    # 2. Same handoff_id across two projects under one shared hub keeps both wakes intact.
+    (tmp_path / "proj_a").mkdir()
+    (tmp_path / "proj_b").mkdir()
+    repo_a = work_repo(tmp_path / "proj_a")
+    repo_b = work_repo(tmp_path / "proj_b")
+    project.init(repo_a)
+    project.init(repo_b)
+    hub = tmp_path / "hub"
+    p = Paths(hub)
+    env = {"CCX_HUB": str(hub)}
+
+    ra = _run_cli("handoff", "--cwd", str(repo_a), "--by", "codex", "--to", "claude",
+                  "--handoff-id", "shared-id", "--wake", "--target-session", "sA", "task A", env=env)
+    rb = _run_cli("handoff", "--cwd", str(repo_b), "--by", "codex", "--to", "claude",
+                  "--handoff-id", "shared-id", "--wake", "--target-session", "sB", "task B", env=env)
+    assert ra.returncode == 0 and rb.returncode == 0
+    assert len(wake.take(p, "claude", "sA", repo_a)) == 1
+    assert len(wake.take(p, "claude", "sB", repo_b)) == 1
+
+    # 3. Broadcast `--to any` rejects sender self-ack.
+    r_bc = _run_cli("handoff", "--cwd", str(repo_a), "--by", "codex", "--to", "any",
+                    "--handoff-id", "bc-1", "open task", env=env)
+    assert r_bc.returncode == 0
+    r_self_ack = _run_cli("handoff", "--cwd", str(repo_a), "--ack", "bc-1",
+                          "--by", "codex", "--state", "accepted", env=env)
+    assert r_self_ack.returncode != 0
+
+    # 4. Same-vendor `--wake` without a distinct `--target-session` refuses self-wake.
+    r_sw = _run_cli("handoff", "--cwd", str(repo_a), "--by", "claude", "--to", "claude",
+                    "--handoff-id", "self-w", "--wake", "fresh baton", env=env)
+    assert r_sw.returncode == 0, r_sw.stderr
+    assert json.loads(r_sw.stdout)["wake"]["via"] == "skipped_self_wake"
+
+    # 5. Uninitialized directory `--ack nonexistent` fails without creating `.ccx/`.
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    r_bare = _run_cli("handoff", "--cwd", str(bare), "--ack", "missing", "--by", "claude",
+                      "--state", "accepted", env=env)
+    assert r_bare.returncode != 0
+    assert not (bare / ".ccx").exists()
+
+    # 6. Corrupt non-dict entry in handoff.receipts.json causes clean non-zero error on --receipt-status.
+    (repo_b / ".ccx" / "handoff.receipts.json").write_text('{"v": 1, "items": {"bad": "not-a-dict"}}', encoding="utf-8")
+    r_corrupt = _run_cli("handoff", "--cwd", str(repo_b), "--receipt-status", env=env)
+    assert r_corrupt.returncode != 0
+
+    # 7. Symlink/junction at `.ccx/handoffs` escaping outside repo is rejected cleanly.
+    (tmp_path / "proj_link").mkdir()
+    repo_link = work_repo(tmp_path / "proj_link")
+    project.init(repo_link)
+    outside = tmp_path / "outside_handoffs"
+    outside.mkdir()
+    hdir = repo_link / ".ccx" / "handoffs"
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(hdir))
+    else:
+        hdir.symlink_to(outside, target_is_directory=True)
+    r_link = _run_cli("handoff", "--cwd", str(repo_link), "--by", "codex", "--to", "claude", "escape", env=env)
+    assert r_link.returncode != 0
+    assert list(outside.glob("*.md")) == []

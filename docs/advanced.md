@@ -224,6 +224,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | `worktree.location` (`sibling`), `worktree.fetch` (`true`), `worktree.fetch_timeout` (15), `worktree.base` (`head`) | where a worktree goes and what it starts from | Shipped; `worktree.location = inside` Experimental (fake agent CLIs and Git only, not real agent CLIs or Codex project trust inheritance) |
 | `lanes.default` (0), `lanes.max_tokens` (200000), `lanes.max_blocks` (5) | warm lanes for `batch` and `q run` | Measured, not recommended as a default (cost 40% below ten fresh runs, 4–5× one combined run; [report](research/2026-10-25-warm-lanes.md)) |
 | `wake.enabled` (`true`), `wake.trust_socket` (`true`) | a `--bg` run tells the lead one line when it ends | Shipped; the Codex desktop wake hook Experimental (not run live) |
+| `handoff.auto_wake` (`false`) | opt-in directed next-turn hook notice on `ccx handoff` (off by default; refuses `--to any`, self-wake, and receipts; #1499) | Experimental (automated tests only; live two-client verification pending) |
 | `output.lead` (`line`) | what the lead gets back: one JSON line or the full result | Shipped |
 | `hooks.timeout_s` (2.0) | seconds a session hook may run | Experimental (the live hook timeout is not verified) |
 | `hooks.takeover` (`true`) | at session start, say once that the other tool's session in this workspace stopped mid-task (`false` turns off only this automatic notice) | Experimental (stop marks checked on one machine's real sessions, #1201) |

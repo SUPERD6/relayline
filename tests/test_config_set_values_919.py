@@ -161,6 +161,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "run.preflight_files": on_off("run.preflight_files"),
     "wake.enabled": on_off("wake.enabled"),
     "wake.trust_socket": on_off("wake.trust_socket"),
+    "handoff.auto_wake": on_off("handoff.auto_wake"),
     "output.lead": choice("output.lead", "line or full", "line", "full"),
     "lead.model_by_task": on_off("lead.model_by_task"),
     "sessions.archive": choice("sessions.archive", "after_run, hours or off", "after_run", "hours", "off"),

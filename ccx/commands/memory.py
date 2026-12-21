@@ -53,7 +53,8 @@ def cmd_handoff(a) -> int:
     if by == "user" and not (getattr(a, "print", False) and not a.from_transcript):   # --print says what it needs
         raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
     if not a.to:
-        raise ValueError("say who receives the handoff: --to " + "|".join([*DELEGATE_AGENTS, "any"]))
+        print("ccx handoff: error: the following arguments are required: --to", file=sys.stderr)
+        return 2
     if getattr(a, "print", False):          # #1201: read-only, for a lead taking over a stopped session
         if not a.from_transcript:
             have = _installed_readable()
@@ -79,6 +80,7 @@ def cmd_handoff(a) -> int:
         text = src[1] + _missed_line(unread) + (f"\n\n## Added by hand\n{text}" if text else "")
     p = paths()
     cfg = load_config(p)
+    from .common import lead_session_id
     out = handoff_receipt.deliver(
         root,
         p,
@@ -89,14 +91,19 @@ def cmd_handoff(a) -> int:
         handoff_id=getattr(a, "handoff_id", None),
         wake_opt=bool(getattr(a, "wake", False)),
         target_session=getattr(a, "target_session", None),
+        caller_session=lead_session_id(by),
     )
     if unread:
         out["codex_compressed_unread"] = len(unread)
     # the one line to give the incoming lead when it is opened in this folder (claude/codex: their session start
     # shows the handoff too; a tool without that hook is told to read the file)
     if out.get("handoff"):
-        out["paste"] = paste_line(a.to, Path(out["handoff"]).relative_to(root).as_posix())
-    if src:
+        from .. import guardrails, workspace
+        root_can = workspace.canonical(root)
+        hpath = Path(out["handoff"])
+        if guardrails._path_stays_inside(hpath, root_can):
+            out["paste"] = paste_line(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix())
+    if src and not out.get("duplicate"):
         out["from_transcript"] = str(src[0])
         out["suggested_notes"] = _suggest_quietly(a.from_transcript, src[0])
     if a.next and not out.get("duplicate"):
@@ -715,20 +722,20 @@ def register(sub) -> None:
                     help="the incoming lead (deepseek = dsh)")
     ho.add_argument("--by", type=lead_name, choices=list(DELEGATE_AGENTS), help="the outgoing lead (deepseek = dsh)")
     ho.add_argument("--file")
-    ho.add_argument("--handoff-id", help="stable id for idempotent delivery and receipt tracking (#1499)")
-    ho.add_argument("--wake", action="store_true",
-                    help="opt-in directed wake notice for the target session (default off; ignored on receipts)")
-    ho.add_argument("--target-session", help="target session id for directed wake (never wakes other sessions)")
-    ho.add_argument("--ack", metavar="HANDOFF_ID",
-                    help="record explicit read|accepted|blocked receipt for a handoff (never transfers lead)")
-    ho.add_argument("--state", choices=["read", "accepted", "blocked"],
-                    help="with --ack: receipt state (read, accepted, or blocked)")
-    ho.add_argument("--step", help="with --ack: current step or milestone")
-    ho.add_argument("--reason", help="with --ack --state blocked: why the handoff is blocked")
-    ho.add_argument("--write-receipt", action="store_true",
-                    help="with --ack: also write a receipt file in .ccx/handoffs/ (transfer_lead=false, no wake)")
-    ho.add_argument("--receipt-status", action="store_true",
-                    help="read-only: show handoff delivery/read/accepted/blocked receipt state")
+    adv.add_argument("--handoff-id", help="stable id for idempotent delivery and receipt tracking (#1499)")
+    adv.add_argument("--wake", action="store_true",
+                     help="opt-in directed wake notice for the target session (default off; ignored on receipts)")
+    adv.add_argument("--target-session", help="target session id for directed wake (never wakes other sessions)")
+    adv.add_argument("--ack", metavar="HANDOFF_ID",
+                     help="record explicit read|accepted|blocked receipt for a handoff (never transfers lead)")
+    adv.add_argument("--state", choices=["read", "accepted", "blocked"],
+                     help="with --ack: receipt state (read, accepted, or blocked)")
+    adv.add_argument("--step", help="with --ack: current step or milestone")
+    adv.add_argument("--reason", help="with --ack --state blocked: why the handoff is blocked")
+    adv.add_argument("--write-receipt", action="store_true",
+                     help="with --ack: also write a receipt file in .ccx/handoffs/ (transfer_lead=false, no wake)")
+    adv.add_argument("--receipt-status", action="store_true",
+                     help="read-only: show handoff delivery/read/accepted/blocked receipt state")
     ho.add_argument("--next", action="append", help="a next task; repeat. Creates a task-checkpoint plan")
     adv.add_argument("--title", help="title for that plan")
     ho.add_argument("--from-transcript", choices=_readable(),
