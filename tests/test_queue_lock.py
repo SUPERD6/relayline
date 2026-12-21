@@ -327,10 +327,19 @@ class TestLockRetries(unittest.TestCase):
                 return
             n = int((clock.now - clock.first) / every)
             if n > clock.writers:                      # the next writer took it
-                clock.writers = n
                 tmp = d / "next"
                 tmp.write_bytes(f"another {n}".encode())
-                os.replace(tmp, self.lock)
+                # A brief Windows conflict can block the simulated writer (#1494). Only the real clock
+                # should advance here. A failed replace must never count as a change of holder.
+                for attempt in range(5):
+                    try:
+                        os.replace(tmp, self.lock)
+                        break
+                    except PermissionError as exc:
+                        if getattr(exc, "winerror", None) not in (5, 32) or attempt == 4:
+                            raise
+                        time.sleep(0.01 * (attempt + 1))
+                clock.writers = n
         clock = self._clock(stack, start=1000.0, on_sleep=others)
         clock.writers = 0
         stack.enter_context(mock.patch("ccx.queue._stale", return_value=False))   # not a takeover test
