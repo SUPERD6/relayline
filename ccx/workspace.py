@@ -2458,13 +2458,15 @@ def _undo_index(repo: Path, names: list[str]) -> dict[str, list[str]] | None:
 
 
 def _changed_index(repo: Path, before: dict[str, list[str]] | None, names: list[str],
-                   *, after_checkout: bool = False) -> set[str]:
+                   *, checked_out: list[str] | None = None) -> set[str]:
     now = _undo_index(repo, names)
     if before is None or now is None:
         return set(names)
     changed = {x for x in now.keys() | before.keys() if now.get(x) != before.get(x)}
-    if after_checkout:  # checkout may have already removed an entry above or below a restored path
-        return set(names).intersection(changed, now)
+    if checked_out is not None:
+        # Only a path above or below a file actually checked out can disappear as part of checkout.
+        replaced = set(_index_conflicts(names, set(checked_out))) - now.keys()
+        return set(names).intersection(changed) - replaced
     return set(names).intersection(changed) | set(_index_conflicts(names, changed))
 
 
@@ -3015,16 +3017,13 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                         if rel in saved and not _checked_working_backup(checks, copies_held, repo, repo / rel, trash / rel):
                             changed_copies.add(rel)
                             not_restored.append(rel)
-                    changed_index.update(_changed_index(repo, index_at_plan, [*candidates, *planned]))
-                    # A different staged blob also differs from its backup. Report the index change.
-                    changed_copies.difference_update(changed_index.intersection(gone))
-                    not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
                     # Only a path which is still missing can be restored without a backup.
                     bare = [x for x in candidates if x not in saved and x not in not_restored]
                     for rel, state in _kinds(repo, bare).items():
                         if state != "gone":
                             changed_copies.add(rel)
                             not_restored.append(rel)
+                failed_pairs = set()
                 for new, old in staged_pairs.items():
                     if new not in planned:
                         continue
@@ -3032,8 +3031,16 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                     # A failed copy already blocks both spellings via drop below. Report it once if
                     # they still name the same working file, and both paths if the pair disappeared.
                     missing = old not in saved and old not in not_restored
-                    if (missing or old in changed_copies or {new, old} & changed_index
-                            or not _one_file(repo, new, old, uncertain) or uncertain):
+                    if missing or old in changed_copies or not _one_file(repo, new, old, uncertain) or uncertain:
+                        failed_pairs.add(new)
+                if os.name == "nt":
+                    # Read the index last, after all filesystem checks, including both spellings of a rename.
+                    changed_index.update(_changed_index(repo, index_at_plan, [*candidates, *planned]))
+                    # A different staged blob also differs from its backup. Report the index change.
+                    changed_copies.difference_update(changed_index.intersection(gone))
+                    not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
+                for new, old in staged_pairs.items():
+                    if new in planned and (new in failed_pairs or {new, old} & changed_index):
                         not_restored.extend(x for x in (new, old) if x not in not_restored)
                 # The index may already have gained entries between listing additions and taking
                 # the first snapshot. Only a planned, successful removal may give way to checkout.
@@ -3066,7 +3073,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 drop = [x for x in drop if x not in changed_copies]
             if drop and os.name == "nt":
                 # Check after the potentially slow file reads and any unrelated checkout.
-                later_index = _changed_index(repo, index_at_plan, drop, after_checkout=True)
+                later_index = _changed_index(repo, index_at_plan, drop, checked_out=todo)
                 changed_index.update(later_index)
                 not_restored.extend(x for x in drop if x in later_index)
                 drop = [x for x in drop if x not in later_index]
