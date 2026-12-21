@@ -25,6 +25,8 @@
   let idleOpen = false;                                 // projects with no recent task: folded into one line
   let job = null, saving = false;                       // the open preview; a confirmation on its way
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
+  let activeStream = null;                              // active A+B CcxStreamSurface instance (destroyed on switch)
+  const healthCache = new Map();                        // project key -> {state, data, error}
   // by item key: the person's text; the last answer about it (its text a function, so it follows the language)
   const drafts = new Map(), notes = new Map();
   const t = (zh, en) => lang === "zh" ? zh : en;
@@ -333,10 +335,62 @@
       toast(e.message === "changed" ? t(...seenChanged) : writeError(e, "seen"));
     } finally { marking = false; refresh(true); }
   }
+  function destroyStream() {
+    if (activeStream) {
+      try { activeStream.destroy(); } catch (_) {}
+      activeStream = null;
+    }
+  }
+  function renderHealthBar() {
+    const box = $("healthbar");
+    if (!box) return;
+    if (!project) { box.hidden = true; box.replaceChildren(); return; }
+    box.hidden = false;
+    const entry = healthCache.get(project) || { state: "idle" };
+    const top = dom("div", "healthbar-top");
+    const labelEl = span(t("防爆护栏与交接雷达（只读预演）", "Guardrails & handoff radar (read-only)"), "small");
+    const btn = button(
+      entry.state === "loading" ? t("检查中…", "Checking…") :
+        entry.state === "ready" ? t("重新体检", "Re-check") : t("护栏体检", "Run health check"),
+      "outline compact",
+      () => loadHealth(project),
+    );
+    btn.disabled = entry.state === "loading";
+    top.append(labelEl, btn);
+    const kids = [top];
+    if (entry.state === "error") {
+      kids.push(dom("div", "bad small", t("体检读取失败：", "Health check failed: ") + entry.error));
+    } else if (entry.state === "ready" && entry.data) {
+      const g = entry.data.guardrails || {}, rc = (entry.data.receipts || {}).counts || {};
+      const grid = dom("div", "health-grid");
+      const chips = [
+        t("旧交接待归档 ", "Handoffs prune: ") + (g.handoffs_candidates ?? 0) + "/" + (g.handoffs_total ?? 0),
+        t("超期报告 ", "Old reports: ") + (g.reports_candidates ?? 0) + "/" + (g.reports_total ?? 0),
+        t("可收工作树 ", "Clean worktrees: ") + (g.worktrees_candidates ?? 0),
+        t("交接回执 ", "Receipts: ") + `${rc.delivered ?? 0}投/${rc.read ?? 0}读/${rc.accepted ?? 0}接/${rc.blocked ?? 0}阻`,
+      ];
+      for (const txt of chips) grid.append(span(txt, "health-chip"));
+      kids.push(grid);
+    }
+    box.replaceChildren(...kids);
+  }
+  async function loadHealth(pkey) {
+    if (!pkey) return;
+    healthCache.set(pkey, { state: "loading" });
+    renderHealthBar();
+    try {
+      const res = await request(api + "/health/" + pkey);
+      healthCache.set(pkey, { state: "ready", data: res });
+    } catch (e) {
+      healthCache.set(pkey, { state: "error", error: errorText(e) });
+    }
+    renderHealthBar();
+  }
   function renderList() {
     if (!data) return;
     const rows = data.tasks.filter(r => !project || r.project === project);
     seenBar(rows);
+    renderHealthBar();
     const q = $("query").value.trim().toLowerCase();
     const shown = rows.filter(r => matches(r,filter) && (!q || [r.title,r.worker,r.model,r.run_id,r.thread,r.queue_id,
       projectOf(r.project)?.name,projectOf(r.project)?.path].join(" ").toLowerCase().includes(q)));
@@ -376,6 +430,7 @@
       $("tasks").replaceChildren(...list);
     }
     if (!active) {
+      destroyStream();
       generation++; detail = null; selected = ""; body.classList.remove("showItem");
       if (location.hash.startsWith("#task=")) history.replaceState(null,"",location.pathname+location.search);
       $("detail").replaceChildren(empty(t("未选中任务","No task selected"),t("选择左侧项目或查看所有任务。","Choose a project or view all tasks."),"layers"));
@@ -391,6 +446,7 @@
         JSON.stringify(detail?.overlap)!==JSON.stringify(active.overlap)) select(active,false);
   }
   async function select(row,user=true) {
+    destroyStream();
     const id = ++generation;
     history.replaceState(null,"","#task="+row.key);
     if (user) {
@@ -662,6 +718,7 @@
     return b;
   }
   function panel() {
+    destroyStream();
     const r=detail, target=$("detail");
     if (!r) return;
     const typing = document.activeElement?.id==="draft" ? [$("draft").selectionStart,$("draft").selectionEnd] : null;
@@ -692,11 +749,24 @@
     if (r.source==="message") { messages(r,target); return; }
     if (r.summary) target.append(dom("p","intro",r.summary));
     const tabs=dom("nav","tabs");
-    for (const [k,title] of [["main",t("概况","Overview")],["check",t("验收","Evidence")],["history",t("记录与接手","Handoff")],["usage",t("用量","Usage")]]) {
+    const tabList = [["main",t("概况","Overview")],["check",t("验收","Evidence")],["history",t("记录与接手","Handoff")],["usage",t("用量","Usage")]];
+    if (r.run_id && window.CcxStreamSurface) tabList.splice(1, 0, ["stream", t("实时流","Live stream")]);
+    for (const [k,title] of tabList) {
       const b=button(title,"",()=>{ tab=k; panel(); target.querySelector(".tabs [aria-pressed=true]").focus({preventScroll:true}); });
       b.setAttribute("aria-pressed",k===tab); b.dataset.tab=k; tabs.append(b);
     }
     target.append(tabs);
+    if (tab==="stream" && r.run_id && window.CcxStreamSurface) {
+      const host = dom("div", "stream-host");
+      target.append(host);
+      activeStream = window.CcxStreamSurface.create(host, {
+        runId: r.run_id,
+        token,
+        lang,
+        transportName: window.CcxStreamSurface.getTransport("pty") ? "pty" : "readonly",
+      });
+      return;
+    }
     if (tab==="usage") { target.append(usage(r)); return; }
     if (tab==="history") { target.append(historyView(r)); return; }
     if (tab==="check") target.append(evidence(r));

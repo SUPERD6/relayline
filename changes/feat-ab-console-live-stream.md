@@ -1,0 +1,1 @@
+- Add read-only incremental run live stream endpoint (`/api/workbench/stream/<run_id>`), on-demand per-project guardrails & handoff receipt health radar (`/api/workbench/health/<project_key>`), and a shared browser/desktop-shell `CcxStreamSurface` (`ccx/ui_static/stream_surface.js`) with pluggable `pty` transport registration.

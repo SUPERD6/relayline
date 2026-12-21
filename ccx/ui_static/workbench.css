@@ -200,3 +200,21 @@ details summary {padding:9px 0; cursor:pointer; color:var(--accent); font-weight
 }
 #projects button.more {font-weight:400; color:var(--muted); text-align:left}
 #projects button.more span {white-space:normal; overflow:visible}
+/* A+B shared live stream surface & on-demand guardrails/handoff radar */
+.stream-surface {display:flex; flex-direction:column; gap:10px; border:1px solid var(--line); border-radius:10px; background:var(--rail); padding:12px}
+.stream-bar {display:flex; flex-wrap:wrap; align-items:center; gap:8px}
+.stream-status {margin-right:auto}
+.stream-filter {height:34px; min-width:140px; max-width:220px; padding:0 10px; border-radius:7px; border:1px solid var(--edge); background:var(--paper); color:var(--ink)}
+.stream-viewport {background:var(--paper); border:1px solid var(--line); border-radius:8px; padding:10px 12px; min-height:220px; max-height:460px; overflow:auto; display:flex; flex-direction:column; gap:2px}
+.stream-line {display:grid; grid-template-columns:44px minmax(0,1fr); gap:10px; align-items:baseline}
+.stream-seq {color:var(--muted); text-align:right; user-select:none; font-variant-numeric:tabular-nums; font-size:.85rem}
+.stream-text {color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere}
+.stream-line.kind-command .stream-text {color:var(--accent); font-weight:600}
+.stream-line.kind-change .stream-text {color:var(--good)}
+.stream-placeholder {padding:18px 8px; text-align:center}
+.stream-pty-bar {display:flex; gap:8px; align-items:center}
+.stream-pty-field {flex:1; min-width:0; height:38px; padding:0 10px; border-radius:7px; border:1px solid var(--edge); background:var(--paper); color:var(--ink); font-family:Consolas,ui-monospace,monospace}
+.healthbar {display:flex; flex-direction:column; gap:8px; margin:-4px 0 12px; padding:9px 11px; border:1px solid var(--line); border-radius:8px; background:var(--rail)}
+.healthbar-top {display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap}
+.health-grid {display:flex; flex-wrap:wrap; gap:6px}
+.health-chip {display:inline-flex; align-items:center; gap:5px; padding:2px 8px; border-radius:5px; border:1px solid var(--line); background:var(--paper); color:var(--ink); font-size:.86rem; font-variant-numeric:tabular-nums}

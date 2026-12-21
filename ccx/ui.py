@@ -3100,7 +3100,7 @@ TYPES = {"index.html": "text/html; charset=utf-8", "app.js": "text/javascript; c
          "agent.js": "text/javascript; charset=utf-8", "agent.css": "text/css; charset=utf-8"}
 # `ccx ui --workbench` (experimental) serves only these files, and the overview never serves them.
 WORKBENCH_TYPES = {"workbench.html": "text/html; charset=utf-8", "workbench.js": "text/javascript; charset=utf-8",
-                   "workbench.css": "text/css; charset=utf-8"}
+                   "workbench.css": "text/css; charset=utf-8", "stream_surface.js": "text/javascript; charset=utf-8"}
 
 
 class _PersonCheckRefused(Exception):
@@ -3220,9 +3220,23 @@ class UI:
                         if status.get("available") is True:
                             status = {**status, "reply_copy_only": ui._person_gate(path, "say", probe=True) == "copy"}
                         return self._send(200, json.dumps(status).encode())
-                    if ui.workbench:              # its own reads and one run's recorded diff (/api/judge/), no more
+                    if ui.workbench:              # its own reads, read-only stream/health, and one run's recorded diff (/api/judge/)
                         if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
                             out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
+                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                        if re.fullmatch(r"/api/workbench/stream/[A-Za-z0-9_-]{1,64}", path):
+                            from . import workbench_stream
+                            q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                            rid = path.rsplit("/", 1)[1]
+                            out = workbench_stream.read_stream(
+                                ui.p, rid, after=int(q.get("after", "0")), limit=int(q.get("limit", "120")),
+                            )
+                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                        if re.fullmatch(r"/api/workbench/health/[0-9a-f]{32}", path):
+                            from . import workbench_stream
+                            pkey = path.rsplit("/", 1)[1]
+                            proot = ui.desk.project_root(pkey)
+                            out = workbench_stream.project_health(proot, ui.p)
                             return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
                         if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
                             return self._send(404, b'{"error":"not found"}')
