@@ -546,6 +546,37 @@ class TestStartupAndHeartbeat(AdapterEnv):
         self.j("run", "--from", "codex", "--to", "claude", "--tier", "T1", "x")    # lean tier
         self.assertIn("--disable-slash-commands", self.argv())
 
+    def test_close_stops_the_heartbeat_and_waits_once_even_on_repeat_close(self):
+        from unittest import mock
+        from ccx.config import Paths
+        from ccx.delegate import _Heartbeat
+        with mock.patch("ccx.delegate.learn.module"), mock.patch("ccx.delegate.learn.cp_root"), \
+                mock.patch("threading.Thread") as thread:
+            hb = _Heartbeat(Paths(self.hub), self.work, "t", "codex")
+            worker = thread.return_value
+            worker.start.assert_called_once_with()
+
+            def bounded_wait(timeout=None):
+                self.assertTrue(hb.stop.is_set())
+                self.assertIsNotNone(timeout)
+                self.assertGreater(timeout, 0)
+                self.assertLessEqual(timeout, 2)
+
+            worker.join.side_effect = bounded_wait
+            hb.close()
+            hb.close()                         # the interrupt path also closes in finally
+            worker.join.assert_called_once()
+
+    def test_heartbeat_close_without_a_worker(self):
+        from unittest import mock
+        from ccx.config import Paths
+        from ccx.delegate import _Heartbeat
+        with mock.patch("ccx.delegate.learn.module", side_effect=OSError("offline")), \
+                mock.patch("threading.Thread") as thread:
+            for task in (None, "t"):
+                _Heartbeat(Paths(self.hub), self.work, task, "codex").close()
+            thread.assert_not_called()
+
     def test_heartbeat_keeps_long_run_alive(self):
         import os, subprocess, sys
         from test_delegate_v02 import CHECKPOINT
