@@ -360,11 +360,12 @@ def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     git_exe = "git"
     try:
         git_exe = runners.exe_path("git") or "git"
+        env = {**runners.real_objects(), "GIT_OPTIONAL_LOCKS": "0"}
         return subprocess.run(
             [git_exe, "-C", str(cwd), *args],
             stdin=subprocess.DEVNULL,
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            env=runners.real_objects(),
+            env=env,
             timeout=_GIT_TIMEOUT,
         )
     except (subprocess.TimeoutExpired, OSError) as exc:

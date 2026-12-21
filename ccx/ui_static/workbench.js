@@ -25,6 +25,8 @@
   let idleOpen = false;                                 // projects with no recent task: folded into one line
   let job = null, saving = false;                       // the open preview; a confirmation on its way
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
+  let activeStream = null, activeStreamRunId = "", activeStreamHost = null, activeStreamHead = null;
+  const healthCache = new Map();                        // project key -> {state, data, error}
   // by item key: the person's text; the last answer about it (its text a function, so it follows the language)
   const drafts = new Map(), notes = new Map();
   const t = (zh, en) => lang === "zh" ? zh : en;
@@ -333,10 +335,73 @@
       toast(e.message === "changed" ? t(...seenChanged) : writeError(e, "seen"));
     } finally { marking = false; refresh(true); }
   }
+  function destroyStream() {
+    if (activeStream) {
+      try { activeStream.destroy(); } catch (_) {}
+      activeStream = null;
+      activeStreamRunId = "";
+      activeStreamHost = null;
+      activeStreamHead = null;
+    }
+  }
+  function renderHealthBar() {
+    const box = $("healthbar");
+    if (!box) return;
+    if (!project) { box.hidden = true; box.replaceChildren(); return; }
+    box.hidden = false;
+    const entry = healthCache.get(project) || { state: "idle" };
+    const top = dom("div", "healthbar-top");
+    const labelEl = span(t("防爆护栏与交接雷达（只读预演）", "Guardrails & handoff radar (read-only)"), "small");
+    const btn = button(
+      entry.state === "loading" ? t("检查中…", "Checking…") :
+        entry.state === "ready" ? t("重新体检", "Re-check") : t("护栏体检", "Run health check"),
+      "outline compact",
+      () => loadHealth(project),
+    );
+    btn.disabled = entry.state === "loading";
+    top.append(labelEl, btn);
+    const kids = [top];
+    if (entry.state === "error") {
+      kids.push(dom("div", "bad small", t("体检读取失败：", "Health check failed: ") + entry.error));
+    } else if (entry.state === "ready" && entry.data) {
+      const g = entry.data.guardrails || {}, rObj = entry.data.receipts || {}, rc = rObj.counts || {};
+      const grid = dom("div", "health-grid");
+      const receiptTxt = lang === "zh"
+        ? `交接回执 ${rc.delivered ?? 0}投/${rc.read ?? 0}读/${rc.accepted ?? 0}接/${rc.blocked ?? 0}阻`
+        : `Receipts: ${rc.delivered ?? 0} deliv / ${rc.read ?? 0} read / ${rc.accepted ?? 0} acc / ${rc.blocked ?? 0} blk`;
+      const errWords = { unreadable: t("无法读取", "unreadable"), too_large: t("文件过大", "too large"), unsafe_path: t("路径受限", "unsafe path") };
+      const errLabel = rObj.error ? (errWords[rObj.error] || rObj.error) : "";
+      const chips = [
+        [t("旧交接待归档 ", "Handoffs prune: ") + (g.handoffs_candidates ?? 0) + "/" + (g.handoffs_total ?? 0), "health-chip"],
+        [t("超期报告 ", "Old reports: ") + (g.reports_candidates ?? 0) + "/" + (g.reports_total ?? 0), "health-chip"],
+        [t("可收工作树 ", "Clean worktrees: ") + (g.worktrees_candidates ?? 0), "health-chip"],
+        [rObj.error ? t("交接回执异常：", "Receipts error: ") + errLabel : receiptTxt, rObj.error ? "health-chip bad" : "health-chip"],
+      ];
+      if ((g.errors_count || 0) > 0) {
+        chips.push([t("护栏告警 ", "Guardrail errors: ") + g.errors_count, "health-chip bad"]);
+      }
+      for (const [txt, cls] of chips) grid.append(span(txt, cls));
+      kids.push(grid);
+    }
+    box.replaceChildren(...kids);
+  }
+  async function loadHealth(pkey) {
+    if (!pkey) return;
+    healthCache.set(pkey, { state: "loading" });
+    renderHealthBar();
+    try {
+      const res = await request(api + "/health/" + pkey);
+      healthCache.set(pkey, { state: "ready", data: res });
+    } catch (e) {
+      healthCache.set(pkey, { state: "error", error: errorText(e) });
+    }
+    renderHealthBar();
+  }
   function renderList() {
     if (!data) return;
     const rows = data.tasks.filter(r => !project || r.project === project);
     seenBar(rows);
+    renderHealthBar();
     const q = $("query").value.trim().toLowerCase();
     const shown = rows.filter(r => matches(r,filter) && (!q || [r.title,r.worker,r.model,r.run_id,r.thread,r.queue_id,
       projectOf(r.project)?.name,projectOf(r.project)?.path].join(" ").toLowerCase().includes(q)));
@@ -376,6 +441,7 @@
       $("tasks").replaceChildren(...list);
     }
     if (!active) {
+      destroyStream();
       generation++; detail = null; selected = ""; body.classList.remove("showItem");
       if (location.hash.startsWith("#task=")) history.replaceState(null,"",location.pathname+location.search);
       $("detail").replaceChildren(empty(t("未选中任务","No task selected"),t("选择左侧项目或查看所有任务。","Choose a project or view all tasks."),"layers"));
@@ -391,6 +457,11 @@
         JSON.stringify(detail?.overlap)!==JSON.stringify(active.overlap)) select(active,false);
   }
   async function select(row,user=true) {
+    // Keep live stream surface instance across background refreshes of the same task/run;
+    // still re-render the header/buttons on status transitions by re-attaching activeStreamHost.
+    const preserveStream = !user && tab === "stream" && selected === row.key && !row.unreadable &&
+      row.source !== "message" && Boolean(activeStream && activeStreamRunId === row.run_id && activeStreamHost && activeStreamHead);
+    if (!preserveStream) destroyStream();
     const id = ++generation;
     history.replaceState(null,"","#task="+row.key);
     if (user) {
@@ -398,16 +469,26 @@
       document.querySelectorAll(".task").forEach(e=>e.setAttribute("aria-current",e.dataset.key===row.key));
     }
     if (selected !== row.key || user) { tab = "main"; $("detail").scrollTop=0; }
-    selected = row.key; detail = null;
-    $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
+    selected = row.key;
+    if (!preserveStream) {
+      detail = null;
+      $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
+    }
     try {
       const info = await request(api+"/"+row.key);
       if (id !== generation) return;
       if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
-      detail = info; panel();
+      detail = info;
+      panel();
       if (user) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
+      if (preserveStream && e.message === "changed") {
+        // Retry on the next refresh tick so header metadata catches up once disk writes settle.
+        lastIndex = "";
+        return;
+      }
+      destroyStream();
       const blank = empty(t("未能读取任务","Cannot load task"),errorText(e),"warning");
       blank.append(button(t("刷新","Refresh"),"outline",()=>refresh(true)));
       $("detail").replaceChildren(back(),blank);
@@ -663,7 +744,13 @@
   }
   function panel() {
     const r=detail, target=$("detail");
-    if (!r) return;
+    if (!r) { destroyStream(); return; }
+    const keepStream = Boolean(
+      tab === "stream" && r.run_id && !r.unreadable && r.source !== "message" &&
+      window.CcxStreamSurface && activeStream && activeStreamRunId === r.run_id &&
+      activeStreamHost && activeStreamHead
+    );
+    if (!keepStream) destroyStream();
     const typing = document.activeElement?.id==="draft" ? [$("draft").selectionStart,$("draft").selectionEnd] : null;
     render(r,target);
     if (typing && $("draft")) { $("draft").focus({preventScroll:true}); $("draft").setSelectionRange(...typing); }
@@ -682,20 +769,48 @@
     if (r.model) by.append(span(r.model,"mono"));
     if (r.mode) by.append(span(label(r.mode)));
     if (r.caller) by.append(span(t("由 ","From ")+name(r.caller)+t(" 派发","")));
-    target.replaceChildren(back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):r.title),by);
+    const headNodes = [back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):r.title),by];
     if (r.unreadable) {
+      target.replaceChildren(...headNodes);
       target.append(dom("p","panel",t("这条记录有字段读不了，只显示列表里的信息。请在命令行用 ccx show 查看原始记录。",
         "A field of this record cannot be read: only the list's information is shown. Use ccx show for the raw record.")));
       if (r.run_id) target.append(line(t("运行编号","Run"),r.run_id,true));
       return;
     }
-    if (r.source==="message") { messages(r,target); return; }
-    if (r.summary) target.append(dom("p","intro",r.summary));
+    if (r.source==="message") { target.replaceChildren(...headNodes); messages(r,target); return; }
+    const intro = r.summary ? dom("p","intro",r.summary) : null;
     const tabs=dom("nav","tabs");
-    for (const [k,title] of [["main",t("概况","Overview")],["check",t("验收","Evidence")],["history",t("记录与接手","Handoff")],["usage",t("用量","Usage")]]) {
-      const b=button(title,"",()=>{ tab=k; panel(); target.querySelector(".tabs [aria-pressed=true]").focus({preventScroll:true}); });
+    const tabList = [["main",t("概况","Overview")],["check",t("验收","Evidence")],["history",t("记录与接手","Handoff")],["usage",t("用量","Usage")]];
+    if (r.run_id && window.CcxStreamSurface) tabList.splice(1, 0, ["stream", t("实时流","Live stream")]);
+    for (const [k,title] of tabList) {
+      const b=button(title,"",()=>{ tab=k; panel(); target.querySelector(".tabs [aria-pressed=true]")?.focus({preventScroll:true}); });
       b.setAttribute("aria-pressed",k===tab); b.dataset.tab=k; tabs.append(b);
     }
+    if (tab==="stream" && r.run_id && window.CcxStreamSurface) {
+      const streamHeader = intro ? [...headNodes, intro, tabs] : [...headNodes, tabs];
+      if (activeStream && activeStreamRunId === r.run_id && activeStreamHost && activeStreamHead) {
+        // Update only the header container in place so activeStreamHost stays attached (preserving scrollTop & input focus).
+        activeStreamHead.replaceChildren(...streamHeader);
+        if (typeof activeStream.setLang === "function") activeStream.setLang(lang);
+      } else {
+        const headWrap = dom("div", "detail-head");
+        headWrap.replaceChildren(...streamHeader);
+        const host = dom("div", "stream-host");
+        target.replaceChildren(headWrap, host);
+        activeStreamRunId = r.run_id;
+        activeStreamHead = headWrap;
+        activeStreamHost = host;
+        activeStream = window.CcxStreamSurface.create(host, {
+          runId: r.run_id,
+          token,
+          lang,
+          transportName: window.CcxStreamSurface.getTransport("pty") ? "pty" : "readonly",
+        });
+      }
+      return;
+    }
+    target.replaceChildren(...headNodes);
+    if (intro) target.append(intro);
     target.append(tabs);
     if (tab==="usage") { target.append(usage(r)); return; }
     if (tab==="history") { target.append(historyView(r)); return; }
