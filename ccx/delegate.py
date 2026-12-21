@@ -694,9 +694,9 @@ class _Heartbeat:
     not mistaken for an interrupted one (the checkpoint treats >10 min of silence as interrupted)."""
     def __init__(self, p: Paths, cwd: Path, task: str | None, agent: str):
         self.stop = None
+        self._worker = None
         if not task:
             return
-        import threading
         self.stop = threading.Event()
         every = float(os.environ.get("CCX_BEAT_SEC", "60"))
         try:
@@ -712,11 +712,16 @@ class _Heartbeat:
                     t.beat(agent)
                 except Exception:  # noqa: BLE001
                     pass
-        threading.Thread(target=loop, daemon=True).start()
+        self._worker = threading.Thread(target=loop, daemon=True)
+        self._worker.start()
 
     def close(self):
-        if self.stop:
+        if self.stop and not self.stop.is_set():
             self.stop.set()
+            # Let an in-flight checkpoint write finish before the caller reuses the task directory.
+            # A stalled filesystem must not block interruption indefinitely.
+            if self._worker is not threading.current_thread():
+                self._worker.join(timeout=1.0)
 
 
 def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since: float,
