@@ -680,6 +680,7 @@ class _Heartbeat:
     not mistaken for an interrupted one (the checkpoint treats >10 min of silence as interrupted)."""
     def __init__(self, p: Paths, cwd: Path, task: str | None, agent: str):
         self.stop = None
+        self._worker = None
         if not task:
             return
         self.stop = threading.Event()

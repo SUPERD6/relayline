@@ -577,6 +577,56 @@ class TestStartupAndHeartbeat(AdapterEnv):
                 _Heartbeat(Paths(self.hub), self.work, task, "codex").close()
             thread.assert_not_called()
 
+    def test_heartbeat_close_waits_for_real_in_flight_beat_and_bounds_stalled_beat(self):
+        import os, threading
+        from unittest import mock
+        from ccx.config import Paths
+        from ccx.delegate import _Heartbeat
+
+        entered = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        class FakeTask:
+            def __init__(self, task, root):
+                pass
+
+            def beat(self, agent):
+                entered.set()
+                release.wait(2.0)
+                finished.set()
+
+        fake_cp = mock.Mock(Task=FakeTask)
+        os.environ["CCX_BEAT_SEC"] = "0.01"
+        try:
+            with mock.patch("ccx.delegate.learn.module", return_value=fake_cp), \
+                    mock.patch("ccx.delegate.learn.cp_root", return_value=self.work):
+                hb = _Heartbeat(Paths(self.hub), self.work, "t", "codex")
+                self.assertTrue(entered.wait(2.0), "heartbeat worker never started beating")
+                timer = threading.Timer(0.12, release.set)
+                timer.start()
+                try:
+                    hb.close()
+                finally:
+                    timer.cancel()
+                self.assertTrue(finished.is_set(), "close() returned before in-flight beat completed")
+
+                # Stalled beat: close() must still return within the ~1 s bound without hanging.
+                entered.clear()
+                release.clear()
+                finished.clear()
+                hb2 = _Heartbeat(Paths(self.hub), self.work, "t", "codex")
+                self.assertTrue(entered.wait(2.0), "second heartbeat worker never started beating")
+                t0 = time.monotonic()
+                hb2.close()
+                elapsed = time.monotonic() - t0
+                self.assertFalse(finished.is_set())
+                self.assertLess(elapsed, 3.0)
+                release.set()
+                hb2._worker.join(timeout=2.0)
+        finally:
+            os.environ.pop("CCX_BEAT_SEC", None)
+
     def test_heartbeat_keeps_long_run_alive(self):
         import os, subprocess, sys
         from test_delegate_v02 import CHECKPOINT
