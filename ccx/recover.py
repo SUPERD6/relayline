@@ -265,7 +265,8 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             **({"seconds_unknown": True} if since is None else {}),
             "cost_usd": None, "ae_usd": round(ae, 6) if ae is not None else None, "error": why,
             "auth_problem": False, "retry_after": None, "session_id": sid, "recovered": True,
-            **{k: cur[k] for k in ("credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note") if k in cur},
+            **{k: cur[k] for k in ("vendor", "credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note")
+               if k in cur},
             **({"codex_total": total} if total else {})})
     last = (ledger.attempts_of(rec) or [{}])[-1]
     # Older recovered attempts may omit the keys entirely. Clear stale run fields without rewriting history.

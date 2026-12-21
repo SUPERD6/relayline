@@ -48,6 +48,8 @@ def test_review_candidates_exclude_final_vendor(tmp_path, monkeypatch, mode):
     assert rv["by"].startswith("codex:")
     if mode == "read":                # no reviewer could run: never marked independent
         assert rv["verdict"] == "not-run" and "independent" not in rv
+    else:
+        assert rv["verdict"] == "unknown" and rv["independent"] is True
     assert not preview["can_merge"]  # the other vendor is still out of quota
 
 
@@ -81,5 +83,8 @@ def test_pinned_test_reviewer_must_differ_from_final_vendor(tmp_path, monkeypatc
 def test_cross_vendor_review_is_independent(tmp_path, monkeypatch, mode):
     rv, preview = _run(tmp_path, monkeypatch, "codex", mode)
     assert rv["by"].startswith("claude:") and rv["verdict"] == "pass"
-    assert rv.get("independent", True) is True      # a plain review only records the exception, independent: false
+    if mode == "tests":
+        assert rv["independent"] is True
+    else:
+        assert "independent" not in rv
     assert preview["can_merge"], preview

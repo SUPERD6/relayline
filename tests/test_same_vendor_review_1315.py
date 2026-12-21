@@ -49,8 +49,8 @@ def _review(tmp_path, monkeypatch, cross, same, mode="on"):
 
     def reviewer(req, p):
         asked.append((req.to, req.mode))
-        return {"ok": True, "run_id": "r", "attempts": [], "result": {"status": "done", "summary": "REVIEW: pass",
-                                                                      "open_questions": []}}
+        return {"ok": True, "agent": req.to, "run_id": "r", "attempts": [],
+                "result": {"status": "done", "summary": "REVIEW: pass", "open_questions": []}}
     monkeypatch.setattr(delegate, "run", reviewer)
     monkeypatch.setattr(review, "reviewers", lambda *a, **k: cross)
     monkeypatch.setattr(review, "same_vendor_reviewers", lambda *a, **k: same)
@@ -149,8 +149,9 @@ def test_the_fallback_says_when_the_allowlist_blocked_the_other_vendors(tmp_path
         return []
     monkeypatch.setattr(review, "reviewers", blocked)
     _, run_id, wt = run_with(tmp_path, {"n.py": b"n = 1\n"})
-    monkeypatch.setattr(delegate, "run", lambda req, p: {"ok": True, "run_id": "r", "attempts": [], "result": {
-        "status": "done", "summary": "REVIEW: pass", "open_questions": []}})
+    monkeypatch.setattr(delegate, "run", lambda req, p: {"ok": True, "agent": req.to, "run_id": "r", "attempts": [],
+                                                       "result": {"status": "done", "summary": "REVIEW: pass",
+                                                                  "open_questions": []}})
     monkeypatch.setattr(review, "same_vendor_reviewers", lambda *a, **k: [("codex", "gpt-6-luna", "low")])
     record = {**record_of(run_id), "review": None,
               "result": {"status": "done", "summary": "s", "files_changed": ["n.py"]}}

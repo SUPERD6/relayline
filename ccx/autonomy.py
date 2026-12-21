@@ -617,8 +617,10 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     elif rv == "skipped":     # #427 [review] skip_when_clean: no review ran, which is not a failed one
         no.append("the independent review was skipped as clean ([review] skip_when_clean): use --review on")
     elif rv == "pass" and (rec.get("review") or {}).get("independent") is False:     # #1315
-        no.append("the review was done by the same vendor as the sub-agent, not an independent one: "
-                  "merge it yourself, or have another vendor review it")
+        # The receipt can report both a same-vendor fallback and missing writer history.
+        note = rec["review"].get("note") or (
+            "the review was done by the same vendor as the sub-agent, not an independent one")
+        no.append(f"{note}: merge it yourself, or have another vendor review it")
     elif rv != "pass":
         no.append(f"the independent review did not pass ({rv or 'none ran'}): use --review on")
     if (rec.get("result") or {}).get("status") == "partial":

@@ -249,10 +249,12 @@ def execute(tree: Path, evidence: Path, task: str | tuple[str, ...], timeout: fl
 
 def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                candidates: list, why: str, cancel=None, run_agent=None) -> None:
-    from .agents import same_vendor
     from . import learn
     from .delegate import Request, run
-    from .review import fix_rounds, implementation_agent
+    from .ledger import attempts_of
+    from .review import (UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, review_overlap,
+                         reviewer_receipt, writer_vendor)
+    from .rungs import split_rung
     run_agent = run_agent or run
     record["review_test_mode"] = "tests"
     from .review_task import inputs
@@ -260,7 +262,12 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     out = unknown("no reviewer from another vendor installed", independent=False, usd=0.0, native_usd=0.0,
                   reviewer_calls=[], reason=why)
     record["review"] = out
+    writers = implementation_writers(req, record, cfg)
     if not candidates:
+        if len(writers) > 1:
+            out["unknown_reasons"] = ["no test reviewer available from a vendor independent of all writers"]
+        if record.get("writer_history_incomplete"):
+            out["unknown_reasons"].append(UNKNOWN_WRITERS_NOTE)
         return
     rc = cfg.get("review") or {}
     from .review_contract import before_change, reviewer
@@ -269,10 +276,15 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     except ValueError as exc:
         out["unknown_reasons"] = [str(exc)]
         return
-    worker = implementation_agent(req, record)
-    out.update(by=f"{agent}:{model}:{effort}", independent=not same_vendor(agent, worker, cfg))
-    if not out["independent"]:
-        out["unknown_reasons"] = ["same vendor: review does not count as independent"]
+    reasons = []
+    if writer_vendor(agent, writers, cfg) is not False:
+        reasons.append("same vendor: review does not count as independent")
+    if record.get("writer_history_incomplete"):
+        reasons.append(UNKNOWN_WRITERS_NOTE)
+    requested = f"{agent}:{model}:{effort}"
+    out.update(by=requested, independent=not reasons)
+    if reasons:
+        out["unknown_reasons"] = reasons
         return
     if cancel is not None and cancel.is_set():
         out["unknown_reasons"] = ["review cancelled"]
@@ -294,22 +306,32 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                         cwd=tree, brief=text, caller="ccx-test-review", escalate=False,
                                         fallback=False, review="off", allow_subagents=False, ephemeral=True,
                                         share_context="off", finish_note=FINISH, label=f"review:{record['run_id']}"), p)
-                out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in rev.get("attempts", [])), 6)
-                n_unpriced = sum(1 for a in rev.get("attempts", []) if learn.cost_unknown(a))
+                attempts = attempts_of(rev)
+                out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in attempts), 6)
+                n_unpriced = sum(1 for a in attempts if learn.cost_unknown(a))
                 if n_unpriced and req.max_usd is not None:          # #1060: only with a cap (the receipt's marker)
                     out["usd_unknown"] = out.get("usd_unknown", 0) + n_unpriced
-                costs = [a.get("cost_usd") for a in rev.get("attempts", [])]
+                costs = [a.get("cost_usd") for a in attempts]
                 native = sum(costs) if costs and all(type(c) in (int, float) and math.isfinite(c) and c >= 0
                                                    for c in costs) else None
                 out["native_usd"] = (round(out["native_usd"] + native, 6)
                                      if native is not None and out["native_usd"] is not None else None)
                 result = rev.get("result") or {}
                 status = result.get("status")
-                out["reviewer_calls"].append({"model": model, "effort": effort, "mode": permission,
-                                              "status": status,
+                identity = reviewer_receipt(requested, rev)
+                _, actual_model, actual_effort = split_rung(identity["by"])
+                out["reviewer_calls"].append({"model": actual_model, "effort": actual_effort,
+                                              "mode": permission, **identity, "status": status,
                                               "run_id": rev.get("run_id"), "ok": bool(rev.get("ok")),
                                               "error": rev.get("error"), "native_usd": native})
-                out["run_id"] = rev.get("run_id")
+                out.pop("requested_by", None)
+                out.update(identity, run_id=rev.get("run_id"))
+                same, unknown = review_overlap(writers, rev, wrote_tests=permission == "write")
+                if same or unknown:
+                    reasons = ["same vendor: review does not count as independent"] if same else []
+                    if unknown:
+                        reasons.append(UNKNOWN_WRITERS_NOTE)
+                    out.update(independent=False, unknown_reasons=reasons)
                 if rev.get("ok") and "status" in result and status != "done":
                     unfinished.append(f"{'writing the tests' if permission == 'write' else 'confirming the failures'}"
                                       f" ({status})")
@@ -317,6 +339,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
 
             unfinished = []
             rev = ask(WRITE.format(task=task_display, contract=contract), "write")
+            if not out["independent"]:
+                return
             if not rev.get("ok"):
                 out["unknown_reasons"] = ["reviewer could not write tests"]
                 return
@@ -331,6 +355,8 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 ev = [{**e, "actual_output": Path(e["output"]).read_text(encoding="utf-8")[-12000:]}
                       for e in out["evidence"] if e["failed"]]
                 rev = ask(CONFIRM.format(task=task_display, contract=contract, evidence=json.dumps(ev)), "read")
+                if not out["independent"]:
+                    return
                 confirmed = []
                 if rev.get("ok"):
                     for item in (rev.get("result") or {}).get("open_questions") or []:

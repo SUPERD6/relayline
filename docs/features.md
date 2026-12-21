@@ -1159,6 +1159,52 @@ each check in `check_timing` and copies `review_timing`. `scripts/eval/handover_
 startup and check/review wall time; rows written before have none and stay `Unknown`. Receipts (the one line and the
 whole result) are unchanged, and no default changes.
 
+### Who can independently review a change after a handover? (#1475)
+
+Normal reviews, confirmations and test reviews exclude every vendor that contributed to the patch. Each attempt
+records its configured `vendor` in `run.json`, so changing a provider alias later leaves earlier attempts intact.
+If a resumed run or an automatic fix cannot identify all those vendors, a read-only review can still run with
+`independent: false`. A test review returns `unknown` without starting a reviewer.
+If an older run record is missing or incomplete, saved writer summaries still exclude known vendors from the
+independent candidates. If an interrupted attempt has conflicting vendor records, ccx retains both. If the agent
+name is missing, ccx still excludes the recorded vendor. In both cases the history is incomplete.
+If a writer's vendor reviews a change with incomplete history, the receipt and merge preview give both reasons.
+A read-only verdict counts as independent only if ccx can identify who gave the accepted answer.
+When another agent answers, the review's `by` field names the returning agent and `requested_by` keeps the
+original `agent:model:effort` request in `run.json` and the full result. Missing details for a different agent
+are `unknown`. A confirmation that replaces the verdict also replaces `by`. Test reviews keep each call's
+identity, model and effort in `reviewer_calls`. A failed attempt cannot establish who returned a successful answer.
+If a test has both an unknown author and a known contributor from the implementation vendor, ccx reports both reasons.
+Before running generated tests, ccx checks the returning reviewer and every vendor that contributed to the tests.
+A missing launch time does not erase an author when the attempt shows usage or other evidence of execution.
+If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
+
+A vendor can review if the handover shows it left no changes. When the tree verifiably matches the review base,
+later resumes and fixes stop tracing writers there. The diff and undo still use the original base. An existing
+untracked file has no recorded baseline content, so even an unchanged timestamp cannot clear its possible writer.
+Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While either flag is present in the
+reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content
+differs from both HEAD and the file on disk. For example, a staged new file deleted from disk (`AD`) can still
+be restored by the next writer. A matching file snapshot alone cannot clear a writer if HEAD moved or the starting
+commit is missing from the snapshot. On resume, even a complete snapshot cannot show whether an older handover
+checked file contents. For an attempt that started, ccx honors `contributed: false` only with a recorded
+`contribution_check`. A comparison of the full tree before and after the attempt covers that attempt alone.
+Clearing earlier runs also requires a complete base and a matching `writer_base_reset_check` on the reset.
+A failed launch still counts as no work.
+
+Git can report a same-size edit as clean when the modification time is restored. Before clearing a writer at a
+cross-vendor handover, ccx checks the files on disk against the proposed baseline or handover snapshot using
+a fresh temporary index. This also applies to direct local submodules. If Git cannot verify the contents or
+times out, ccx keeps the possible writer. A single-vendor run skips these extra checks.
+
+The parent repository can look clean while a submodule contains ignored files. At handover ccx checks each direct
+local submodule at its tracked path, even if `core.worktree` points elsewhere. It keeps possible writers if a
+submodule has hidden edits or ignored files, is uninitialized, uses a link or an unrecognized Git directory, or
+contains another submodule. Each visibility check shares a 10-second budget across its Git commands.
+Each Git command comparing the base has a 10-second timeout. Building a full tree and rechecking its contents
+each have their own 10-second budget. Submodule checks share the visibility check's budget.
+A handover can therefore take longer than 10 seconds. Writer attribution was checked with fake CLIs.
+
 ## Tiers (`config/tiers.toml`, override in `hub/ccx/tiers.toml`)
 
 Fixed tiers are the fallback. With rubric flags, task-routing picks by success probability and cost per success,
