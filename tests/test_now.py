@@ -918,6 +918,31 @@ def test_github_last_snapshot_after_failure_and_corrupt_cache(project, github):
     assert len(log.read_text(encoding="utf-8").splitlines()) == 3  # initial pair, then one failed open request
 
 
+@pytest.mark.parametrize("damaged", [
+    [], None, {}, {"pulls": {}, "limited": False}, {"pulls": "", "limited": False},
+    {"failed": 1}, {"failed": True, "pulls": None},
+], ids=["array", "null", "empty", "object-pulls", "string-pulls", "numeric-failure", "invalid-failed-snapshot"])
+def test_github_recent_bad_cache_refreshes_without_force(project, github, damaged):
+    state, log = github
+    state.write_text("[]", encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"
+    cache, = paths().state.glob("now-github-*.json")
+    cache.write_text(json.dumps(damaged), encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"
+    assert now(project, "--json")["github"] == "cached"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 4  # two lookups, each open and merged
+
+
+def test_github_refresh_overrides_failure_without_snapshot(project, github):
+    state, log = github
+    state.write_text("error", encoding="utf-8")
+    assert now(project, "--json")["github"] == "unavailable"
+    state.write_text("[]", encoding="utf-8")
+    assert now(project, "--json")["github"] == "unavailable"
+    assert now(project, "--refresh", "--json")["github"] == "live"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 3
+
+
 @pytest.mark.parametrize("damaged", [[], {"pulls": {}, "limited": False}, {"pulls": "", "limited": False}],
                          ids=["array-root", "object-pulls", "string-pulls"])
 def test_github_invalid_cache_shape_still_backs_off(project, github, damaged):
@@ -1010,20 +1035,21 @@ def gh_audit_site(github, tmp_path_factory, monkeypatch):
         "    return os.path.dirname(path) == state and re.fullmatch(\n"
         "        r'now-github-[0-9a-f]+\\.json(\\.[0-9a-f]+\\.tmp)?', os.path.basename(path))\n"
         "def audit(event, args):\n"
+        "    online = '--offline' not in sys.argv\n"
         "    if event in ('subprocess.Popen', 'os.posix_spawn'):\n"
         "        # POSIX can report both events for one launch. Windows Popen reports a command line.\n"
         "        exe, cmd = args[:2]\n"
-        "        if '--offline' not in sys.argv:\n"
+        "        if online:\n"
         "            if exe == sys.executable and cmd[:len(gh)] == gh: return\n"
         "            if (os.name == 'nt' and event == 'subprocess.Popen' and exe is None\n"
         "                    and isinstance(cmd, str) and cmd.startswith(subprocess.list2cmdline(gh) + ' ')): return\n"
         "    elif event == 'open':\n"
-        "        if args[0] == os.devnull: return  # gh's stdin is subprocess.DEVNULL (O_RDWR)\n"
-        "        if not args[2] & (os.O_CREAT | os.O_WRONLY | os.O_RDWR) or cache(args[0]): return\n"
+        "        if not args[2] & (os.O_CREAT | os.O_WRONLY | os.O_RDWR | os.O_TRUNC | os.O_APPEND): return\n"
+        "        if online and (args[0] == os.devnull or cache(args[0])): return\n"
         "    elif event == 'os.mkdir':\n"
-        "        if args[0] == state: return\n"
+        "        if online and args[0] == state: return\n"
         "    elif event == 'os.rename':\n"
-        "        if cache(args[0]) and cache(args[1]): return\n"
+        "        if online and cache(args[0]) and cache(args[1]): return\n"
         "    elif event not in ('os.remove', 'os.rmdir', 'os.truncate', 'os.utime', 'os.chmod', 'os.system',\n"
         "                        'os.spawn', 'socket.connect'): return\n"
         "    print('unexpected side effect', event, args[0], file=sys.stderr)\n"
@@ -1055,6 +1081,19 @@ def test_github_audit_process_events(gh_audit_site, monkeypatch, event):
         audit(event, (python, argv, {}))
 
 
+def test_github_audit_rejects_offline_cache_writes(gh_audit_site, monkeypatch):
+    import runpy
+
+    monkeypatch.setattr(sys, "argv", ["probe", "--offline"])
+    audit = runpy.run_path(str(gh_audit_site))["audit"]
+    cache = str(paths().state / "now-github-123abc.json")
+    tmp = cache + ".abc.tmp"
+    for event, args in [("os.mkdir", (str(paths().state),)), ("open", (tmp, "w", os.O_CREAT | os.O_WRONLY)),
+                        ("open", (cache, "r+", os.O_RDWR)), ("os.rename", (tmp, cache))]:
+        with pytest.raises(PermissionError):
+            audit(event, args)
+
+
 def test_github_only_gh_and_hub_cache(project, github, tmp_path, gh_audit_site):
     state, log = github
     state.write_text("[]", encoding="utf-8")
@@ -1067,6 +1106,14 @@ def test_github_only_gh_and_hub_cache(project, github, tmp_path, gh_audit_site):
     assert {tmp_path / f for f in after if after[f] != before.get(f) or f not in before} == {paths().state, cache, log}
     assert before.items() <= after.items()
     assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+    for status in ("cached", "unavailable"):
+        if status == "unavailable":
+            cache.write_text("[]", encoding="utf-8")
+        before = snapshot(tmp_path)
+        mtime = cache.stat().st_mtime_ns
+        assert now(project, "--offline", "--json", expected_stderr="audit active\n")["github"] == status
+        assert snapshot(tmp_path) == before
+        assert cache.stat().st_mtime_ns == mtime
 
 
 def test_github_ignores_unrelated_remotes_and_nested_project(project, github):

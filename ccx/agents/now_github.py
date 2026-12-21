@@ -210,10 +210,13 @@ def collect(p, root, items, now, *, offline, refresh):
         cached, fresh = {}, False
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            if isinstance(record, dict) and isinstance(record.get("pulls"), list):
-                cached = record
-            # A failed request without a usable snapshot still starts the retry delay.
-            fresh = 0 <= now - path.stat().st_mtime < TTL
+            if isinstance(record, dict):
+                if isinstance(record.get("pulls"), list):
+                    cached = record
+                # Without a snapshot, only the failure marker starts the retry delay.
+                failed_only = record.keys() == {"failed"} and record["failed"] is True
+                if cached or failed_only:
+                    fresh = 0 <= now - path.stat().st_mtime < TTL
         except (OSError, ValueError, RecursionError):
             pass
         data = cached
