@@ -319,8 +319,35 @@ ccx undo <run_id> [--apply] [--wrong]   # put back what a write run changed (new
 ccx ask "question"                    # quick read-only second opinion from the other agent, low effort
                                       # [--model M [--effort E]] names the model, checked against security.allowed_models
                                       # [--no-fallback] hard pin: no model swap, no other vendor; stops with an error instead
-ccx archive [--apply] | --restore <run>   # archive finished sub-sessions (automatic once a result is final;
-                                          # sessions.archive = after_run | hours | off)
+ccx archive                           # preview finished sub-sessions. By default they are archived once results are final.
+                                      # sessions.archive = after_run | hours | off
+ccx archive --apply                   # archive them or retry failed archives
+                                      # Shared Claude archives must be readable. Put missing copies back before retrying.
+                                      # Reuse and restore check the file ID where available. If the saved file changed,
+                                      # keep both files and return the original to the archive path. A copy can have a different ID.
+                                      # An older journal without an ID can only check the file seen at the first reuse.
+                                      # A file back at the live path blocks reuse, even if identical. Check both copies,
+                                      # move the live file aside and retry --apply to keep the existing archive.
+                                      # For a new archive, move any different file at the archive path aside first.
+                                      # Claude archives and restores normally move the same file without a lasting backup.
+                                      # On Linux and macOS, ccx prefers exclusive rename and can fall back to a hard link.
+                                      # If neither operation can safely publish the file, ccx stops and keeps the source.
+                                      # Copies are checked before publication. After a move, ccx checks it can read the file.
+ccx archive --restore <run>           # retry a partial restore with the same run. Sessions archived later stay archived.
+                                      # While a restore needs a retry, startup protects all sessions in that request.
+                                      # It can still retry unrelated sessions in a run that shares a protected session.
+                                      # Successfully resuming one session allows later cleanup even if others stay archived.
+                                      # Resume matches both the tool and the session id, even if another tool uses the same id.
+                                      # If Claude files conflict, check both, move the live one aside and retry --restore.
+                                      # If ccx uses a link, copies a file or finds a matching file, check the original for late
+                                      # writes. It stays as <id>.jsonl.*.bak beside the source, under projects on archive
+                                      # or ccx-archive on restore. The command reports the path. Later moves leave it intact.
+                                      # If a backup move or rollback fails, check the reported paths. Move any conflict
+                                      # aside and put the original back at the source path before retrying.
+                                      # If DSH's workspace.json disappears after an archive attempt, all runs sharing
+                                      # that session wait for the file. Retry --apply for archives or --restore <run>
+                                      # for the run whose restore failed.
+                                      # Sessions that never used the desktop still need no archive when the file is absent.
 ccx batch plan.json                   # independent tasks in parallel; parallel writers get separate worktrees
                                       # (with uncommitted changes they share the folder: commit first);
                                       # `deps` / `depends_on` are NOT read (output: deps_ignored): use `ccx q add --plan`

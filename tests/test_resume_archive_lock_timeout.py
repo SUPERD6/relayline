@@ -26,9 +26,10 @@ class TestResumeArchiveLockTimeout(Env):
             "    yield\n"
             "sessionguard._lock = exhausted\n"
             "original = archive.bring_back\n"
-            "def attempted(p, session):\n"
+            "def attempted(p, session, agent=None):\n"
             "    (p.state / 'best-effort-restore-attempted').write_text(session, encoding='utf-8')\n"
-            "    return original(p, session)\n"
+            "    (p.state / 'restore-agent').write_text(agent or '', encoding='utf-8')\n"
+            "    return original(p, session, agent=agent)\n"
             "archive.bring_back = attempted\n", encoding="utf-8")
         p = Paths(self.hub)
         # A real lock holder remains present for the entire external resume.
@@ -42,5 +43,6 @@ class TestResumeArchiveLockTimeout(Env):
         assert resumed["state"] == "finished" and resumed["ok"]
         assert resumed["archive_restore_lock_timeout"] is True
         assert (p.state / "best-effort-restore-attempted").read_text(encoding="utf-8") == resumed["session_id"]
+        assert (p.state / "restore-agent").read_text(encoding="utf-8") == "codex"
         assert any(c["argv"][:2] == ["exec", "resume"] for c in self.calls())
         assert not getattr(sessionguard._held, "paths", set())

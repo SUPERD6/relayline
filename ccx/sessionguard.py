@@ -57,7 +57,7 @@ def start(p, record, publish):
             scope.callback(setattr, _held, "paths", held)
         if record.get("session_id"):
             try:
-                archive.bring_back(p, record["session_id"])
+                archive.bring_back(p, record["session_id"], agent=record.get("agent") or record.get("to"))
             except Exception:  # preserve the resume's existing best-effort restoration
                 pass
         publish()
