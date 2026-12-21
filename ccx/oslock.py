@@ -55,24 +55,31 @@ def take(path: Path, wait: float, held):
         f = open(path, "a+b")
     except OSError as e:
         raise Unlockable(f"{type(e).__name__}: {e}") from None
+    locked = False
     try:
-        try:
-            if f.tell() == 0:
-                f.write(b"0")
-                f.flush()
-        except OSError as e:             # a full disk, a read-only share: nothing to lock, as with a refused lock
-            raise Unlockable(f"{type(e).__name__}: {e}") from None
         end = time.monotonic() + wait
         while True:
             try:
                 lock_step(f)
-                return f
+                locked = True
+                break
             except OSError as e:
                 if e.errno not in HELD_ERRNOS:
                     raise Unlockable(f"{type(e).__name__}: {e}") from None
                 if time.monotonic() >= end:
                     raise held() from None
                 time.sleep(0.02)
+        try:
+            f.seek(0, os.SEEK_END)
+            if f.tell() == 0:
+                f.write(b"0")
+                f.flush()
+        except OSError as e:             # a full disk, a read-only share: nothing to lock, as with a refused lock
+            raise Unlockable(f"{type(e).__name__}: {e}") from None
+        return f
     except BaseException:
-        f.close()
+        if locked:
+            let_go(f)
+        else:
+            f.close()
         raise
