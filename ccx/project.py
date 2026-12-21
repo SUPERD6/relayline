@@ -308,9 +308,9 @@ def _seen(root: Path) -> dict:
         return {}
 
 
-def pending_handoff(root: Path, me: str, advance: bool = True) -> str:
+def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int | None = None) -> str:
     """Every handoff to me (or to any) not shown yet, each once per agent: the newest whole or summarised, older
-    ones (parallel sessions) one line each with their file."""
+    ones (parallel sessions) one line each with their file (bounded to keep start-up context constant)."""
     todo = pending_handoffs(root, me)
     if not todo:
         return ""
@@ -332,15 +332,26 @@ def pending_handoff(root: Path, me: str, advance: bool = True) -> str:
     head = f"[ccx handoff to you from {m.group(1)}] ({m.group(3)}, {rel})\n"
     body = text if len(text) <= HANDOFF_WHOLE else \
         _handoff_summary(text) + f"\n\n(summary; the full handoff is in {rel})"
+    older_limit = HANDOFF_OLDER_MAX if max_older is None else max(0, max_older)
+    shown_todo = [todo[-1]]
     if len(todo) == 1:
         shown = head + body
     else:
+        older_all = todo[:-1]
+        omitted = max(0, len(older_all) - older_limit)
+        older_shown = older_all[-older_limit:] if older_limit else []
+        shown_todo = [*older_shown, todo[-1]]
         others = [f"- {m2.group(3)} from {m2.group(1)}: {_first_line(t)} ({f2.relative_to(root).as_posix()})"
-                  for f2, m2, t in todo[:-1]]
+                  for f2, m2, t in older_shown]
+        if omitted:
+            others.append(
+                f"- ... and {omitted} earlier unseen handoff(s) omitted to keep start-up context bounded "
+                "(inspect .ccx/handoffs/)"
+            )
         shown = (f"[ccx: {len(todo)} handoffs to you not seen yet (parallel sessions); the newest first, then the "
                  f"others — read the one that belongs to your task]\n" + head + body
                  + "\n\n[older handoffs not seen yet]\n" + "\n".join(others))
-    extra = _not_in_text(root, me, todo, shown, advance)
+    extra = _not_in_text(root, me, shown_todo, shown, advance)
     return shown + ("\n\n" + extra if extra else "")
 
 
@@ -389,6 +400,7 @@ def _first_line(text: str) -> str:
 
 
 HANDOFF_WHOLE = 2000      # shorter handoffs are shown whole at session start
+HANDOFF_OLDER_MAX = 5     # cap older unseen handoff one-liners at session start (#1500)
 # sections a new lead needs to start; finished "- [x]" items are left out
 HANDOFF_KEEP = ("next", "stopped", "open question", "key file", "note", "rule", "todo", "to-do",
                 "接下来", "下一步", "待办", "停在", "未解决", "问题", "关键文件", "注意", "规则",

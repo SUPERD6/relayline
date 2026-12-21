@@ -11,10 +11,19 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import GIT_ENV, git, work_repo  # noqa: E402
-from test_projects import run_ccx  # noqa: E402
 
 from ccx import ledger, project, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
+
+REPO = Path(__file__).resolve().parent.parent
+
+
+def _run_cli(*args: str, env: dict | None = None) -> subprocess.CompletedProcess:
+    merged = {**os.environ, **(env or {})}
+    return subprocess.run(
+        [sys.executable, "-B", "-X", "utf8", str(REPO / "ccx.py"), *args],
+        capture_output=True, text=True, encoding="utf-8", env=merged,
+    )
 
 
 def _write_handoff(root: Path, by: str, to: str, text: str, idx: int) -> Path:
@@ -77,15 +86,15 @@ def test_project_prune_archives_only_seen_excess_handoffs_and_old_reports(tmp_pa
 
     hub = tmp_path / "hub"
     p = Paths(hub)
-    p.runs.mkdir(parents=True)
     rid_old = "20261001-010101-aaaa"
+    (p.runs / rid_old).mkdir(parents=True)
     ledger.write_record(p.runs / rid_old, {
         "run_id": rid_old, "ts": old_ts, "state": "finished", "cwd": str(workspace.canonical(repo)),
     })
 
     # Dry-run via CLI changes nothing on disk.
-    r_dry = run_ccx(
-        tmp_path, "project", "prune", "--cwd", str(repo),
+    r_dry = _run_cli(
+        "project", "prune", "--cwd", str(repo),
         "--keep-handoffs", "2", "--keep-reports-days", "30", "--keep-runs-days", "30", "--no-worktrees",
         env={"CCX_HUB": str(hub)},
     )
@@ -104,8 +113,8 @@ def test_project_prune_archives_only_seen_excess_handoffs_and_old_reports(tmp_pa
     assert old_rep.exists()
 
     # Apply moves only seen excess handoffs and old reports to .ccx/archives/, never deletes runs.
-    r_apply = run_ccx(
-        tmp_path, "project", "prune", "--cwd", str(repo), "--apply",
+    r_apply = _run_cli(
+        "project", "prune", "--cwd", str(repo), "--apply",
         "--keep-handoffs", "2", "--keep-reports-days", "30", "--keep-runs-days", "30", "--no-worktrees",
         env={"CCX_HUB": str(hub)},
     )
@@ -154,7 +163,7 @@ def test_project_prune_worktrees_removes_only_merged_clean_ccx_worktrees(tmp_pat
 
     hub = tmp_path / "hub"
     p = Paths(hub)
-    p.runs.mkdir(parents=True)
+    (p.runs / "20261221-010101-live").mkdir(parents=True)
     ledger.write_record(p.runs / "20261221-010101-live", {
         "run_id": "20261221-010101-live",
         "ts": time.time(),
@@ -163,7 +172,7 @@ def test_project_prune_worktrees_removes_only_merged_clean_ccx_worktrees(tmp_pat
     })
 
     # Dry-run: identifies only wt_clean; touches nothing.
-    r_dry = run_ccx(tmp_path, "project", "prune", "--cwd", str(repo), env={"CCX_HUB": str(hub)})
+    r_dry = _run_cli("project", "prune", "--cwd", str(repo), env={"CCX_HUB": str(hub)})
     assert r_dry.returncode == 0, r_dry.stderr
     dry = json.loads(r_dry.stdout)
     cand_paths = [row["path"] for row in dry["worktrees"]["candidates"]]
@@ -176,7 +185,7 @@ def test_project_prune_worktrees_removes_only_merged_clean_ccx_worktrees(tmp_pat
     assert wt_clean.exists()
 
     # Apply: removes only wt_clean; every unsafe worktree remains untouched.
-    r_apply = run_ccx(tmp_path, "project", "prune", "--cwd", str(repo), "--apply", env={"CCX_HUB": str(hub)})
+    r_apply = _run_cli("project", "prune", "--cwd", str(repo), "--apply", env={"CCX_HUB": str(hub)})
     assert r_apply.returncode == 0, r_apply.stderr
     applied = json.loads(r_apply.stdout)
     assert [row["path"] for row in applied["worktrees"]["removed"]] == [str(workspace.canonical(wt_clean))]
@@ -190,5 +199,5 @@ def test_project_prune_worktrees_removes_only_merged_clean_ccx_worktrees(tmp_pat
 def test_project_prune_rejects_negative_limits(tmp_path):
     repo = work_repo(tmp_path)
     project.init(repo)
-    r = run_ccx(tmp_path, "project", "prune", "--cwd", str(repo), "--keep-handoffs", "-1")
+    r = _run_cli("project", "prune", "--cwd", str(repo), "--keep-handoffs", "-1")
     assert r.returncode != 0

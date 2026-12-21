@@ -422,7 +422,7 @@ ccx where "the desk pet"                # which project a sentence is about: one
                                          # a linked worktree is listed under its repository; two clones of one remote stay two, marked `same_repo_as`; a deleted folder is skipped
 ccx run --project "the desk pet" "brief"   # delegate into it (its rules first; approval rules quoted, then --rules-ok)
 ccx autonomy --project desk-pet            # how much the manager does without asking: L0 / L1 (default) / L2
-ccx project init | status | compact ; ccx inbox "note" --file mail.eml   # project layer (`ccx ctx init` also does the init)
+ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file mail.eml   # project layer (`ccx ctx init` also does the init; `prune` is dry-run by default and never deletes dirty, unmerged or active worktrees)
 ccx sync [--apply] [--only skills,memory,hooks,mcp] ; ccx doctor ; ccx uninstall [--apply]
 ```
 

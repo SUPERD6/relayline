@@ -341,7 +341,7 @@ ccx mem compact                     # 把日志合并进快照
 ccx mem search gradle 签名           # 最相关的排前面（BM25）；--all-words：只要每个词都有的
 ccx mem add "..." --kind 坑          # 偏好|约束|事实|坑|事件；`ccx mem kinds --list` 看归类
 ccx mem compact --by project        # 每个项目一小段场景块，写到 memory/scenes.md
-ccx project init                    # 建项目层（.ccx/；`ccx ctx init` 效果相同）
+ccx project init | status | compact | prune [--apply]   # 项目层（`ccx ctx init` 建项目层；`prune` 默认只预览不改动，只安全归档已读旧交接/旧报告、只回收已合并且干净无活跃运行的 `ccx/*` 工作树）
 ccx ctx add "…" | show              # 项目背景文件
 ccx config set projects.roots "目录;目录" ; ccx projects scan   # 本机项目目录（只存在 hub，不进仓库）
 ccx projects | projects show <名字>        # 列出项目 / 看一个：路径、简介、先读的规则、最近在做什么
