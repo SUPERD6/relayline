@@ -5,9 +5,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest  # noqa: E402
+from test_ccx import read_fake_calls  # noqa: E402
 from test_projects import catalog, run_ccx, run_env  # noqa: E402
 
 from ccx import autonomy, projects  # noqa: E402
@@ -17,8 +19,7 @@ RUN = ("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--review", "
 
 
 def calls(tmp_path):
-    f = tmp_path / "calls.jsonl"
-    return f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+    return read_fake_calls(tmp_path / "calls.jsonl")
 
 
 def work(tmp_path):
@@ -215,6 +216,23 @@ def test_broken_project_file_means_l0(tmp_path):
 def runs(tmp_path):
     d = tmp_path / "hub" / "ccx" / "runs"
     return [x for x in d.iterdir()] if d.exists() else []
+
+
+@pytest.mark.parametrize("first", [PermissionError(13, "busy"), '{"n":1}\n{"n":'])
+def test_plain_log_waits_for_a_complete_read_and_counts_duplicates(tmp_path, first):
+    (tmp_path / "calls.jsonl").touch()
+    with mock.patch.object(Path, "read_text", side_effect=[first, '{"n":1}\n{"n":1}\n']) as read, \
+            mock.patch("time.sleep"):
+        assert len(calls(tmp_path)) == 2
+    assert read.call_count == 2
+
+
+def test_plain_log_persistent_denial_is_not_an_empty_log(tmp_path):
+    (tmp_path / "calls.jsonl").touch()
+    with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "busy")) as read, \
+            mock.patch("time.sleep"), pytest.raises(PermissionError):
+        calls(tmp_path)
+    assert 1 < read.call_count <= 30
 
 
 def wait_calls(tmp_path, n, limit=90):
