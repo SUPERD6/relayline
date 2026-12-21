@@ -1604,6 +1604,29 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   When a run left a merge unfinished in its worktree, accepting that piece is refused also after you resolved the merge
   again yourself: merge it by hand. The same goes for a run of which ccx has no note on this point, when the piece and
   the project both changed a file and merging it conflicts there.
+  An ordinary `q accept` rechecks the queue and verdicts before merging and before recording acceptance.
+  If you reject the latest run of a piece or one of its prerequisites during the joint check, ccx stops
+  that piece and tries to take back only its new merge. Earlier accepted commits stay in place.
+  This also applies when you explicitly name an unverified piece after `ccx resume`. A new task in the same
+  session is separate. If ccx loses access to a run record it matched to the piece or a prerequisite
+  during this command, it stops that piece. Restore access to the named record before retrying.
+  A rejection saved only in a run record still counts. A later repair can pass without overwriting it.
+  After such a rejection, `q done` and its preview also target the latest repair. Before saving your verdict,
+  `q done` rechecks the queue item and its runs under lock. If the target changed or ccx cannot confirm it,
+  check the run records and retry. The command leaves the earlier run's verdict alone.
+  ccx records a queue resume's ID in its parent run folder so that it can detect a missing record even
+  before the resume reaches the ledger. A manual decision preview can also save this link for an older
+  resume. The link alone never counts as approval.
+  A dependency must still refer to the same delivery after the joint check. Queue decisions name the run
+  they cover (`verdict_run`). A separate verdict on another run cannot transfer that approval. Older queue
+  entries still apply to the original run. Check a replacement and use `ccx q done <id> --ok 1` to approve it.
+  For the final write, ccx locks the verdicts for the piece and its prerequisites,
+  including runs that resumed those tasks. It then rechecks the queue and run records.
+  If another command cannot acquire a verdict lock, it reports
+  that no verdict was written for that run. Check the current state and retry. A background sweep skips a busy run.
+  If saving the verdict fails, ccx checks the record before unlocking. An unchanged record lets ccx try to
+  undo the current merge. A possible partial write leaves the merge in place for recovery. Inspect the branch,
+  verdict and queue before retrying.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch
