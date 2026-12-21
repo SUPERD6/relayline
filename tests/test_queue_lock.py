@@ -336,6 +336,31 @@ class TestLockRetries(unittest.TestCase):
         stack.enter_context(mock.patch("ccx.queue._stale", return_value=False))   # not a takeover test
         return clock
 
+    def test_fake_writer_can_finish_a_busy_windows_handoff_without_advancing_queue_time(self):
+        denied = PermissionError(13, "busy")
+        denied.winerror = 5
+        with ExitStack() as stack:
+            clock = self._busy_elsewhere(stack, 2.5)
+            results = [denied] + [mock.DEFAULT] * 4
+            with mock.patch.object(os, "replace", wraps=os.replace, side_effect=results):
+                wq.time.sleep(0.03)
+            self.assertEqual(self.lock.read_bytes(), b"another 1")
+            self.assertEqual((clock.sleeps, clock.writers), (1, 1))
+
+    def test_fake_writer_reports_a_failed_handoff_without_counting_it(self):
+        for code, attempts in ((32, 5), (None, 1)):
+            with self.subTest(winerror=code), ExitStack() as stack:
+                clock = self._busy_elsewhere(stack, 2.5)
+                denied = PermissionError(13, "denied")
+                denied.winerror = code
+                with mock.patch.object(os, "replace", side_effect=[denied] * attempts) as replace:
+                    with self.assertRaises(PermissionError) as failed:
+                        wq.time.sleep(0.03)
+                self.assertIs(failed.exception, denied)
+                self.assertEqual(replace.call_count, attempts)
+                self.assertEqual(self.lock.read_bytes(), b"another 0")
+                self.assertEqual(clock.writers, 0)
+
     def test_busy_lock_that_keeps_changing_hands_is_waited_for(self):
         # CI windows 3.12: a writer gave up after 2 * timeout in all while the others kept writing. The deadline
         # counts from the last time the lock changed hands, so only a lock that stays the same one fails
