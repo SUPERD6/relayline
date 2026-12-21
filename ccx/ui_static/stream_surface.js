@@ -22,12 +22,17 @@
     const fetchFn = opts.fetchFn || (typeof fetch === "function" ? fetch.bind(window) : null);
     const pollMs = opts.pollMs || DEFAULT_POLL_MS;
     const limit = opts.limit || 120;
-    let cursor = 0, timer = null, closed = false, inFlight = null;
+    let cursor = 0, lastSource = "", timer = null, closed = false, inFlight = null;
     let handlers = null;
+
+    function clearTimer() {
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+    }
 
     function pollOnce() {
       if (closed || !fetchFn) return Promise.resolve(null);
       if (inFlight) return inFlight;
+      clearTimer();
       inFlight = (async () => {
         try {
           const sep = endpoint.includes("?") ? "&" : "?";
@@ -39,7 +44,11 @@
           }
           const payload = await resp.json();
           if (closed) return payload;
-          if (typeof payload.next_cursor === "number" && payload.next_cursor >= cursor) {
+          const sourceChanged = Boolean(lastSource && payload.source && payload.source !== lastSource);
+          if (payload.source) lastSource = payload.source;
+          const shouldReset = Boolean(payload.reset || sourceChanged);
+          if (shouldReset && handlers?.onReset) handlers.onReset(payload);
+          if (typeof payload.next_cursor === "number" && (shouldReset || payload.next_cursor >= cursor)) {
             cursor = payload.next_cursor;
           }
           if (Array.isArray(payload.chunks) && payload.chunks.length && handlers?.onChunk) {
@@ -47,7 +56,8 @@
           }
           if (handlers?.onMeta) handlers.onMeta(payload);
           if (!payload.eof && !closed) {
-            timer = setTimeout(() => { pollOnce(); }, pollMs);
+            clearTimer();
+            timer = setTimeout(() => { timer = null; pollOnce(); }, pollMs);
           }
           return payload;
         } catch (err) {
@@ -67,6 +77,7 @@
         handlers = h;
         closed = false;
         cursor = 0;
+        lastSource = "";
         if (opts.autoStart !== false) pollOnce();
       },
       pollOnce,
@@ -74,7 +85,7 @@
       resize() {},
       disconnect() {
         closed = true;
-        if (timer !== null) { clearTimeout(timer); timer = null; }
+        clearTimer();
       },
     };
   }
@@ -92,7 +103,8 @@
     const opts = options || {};
     const lang = opts.lang === "zh" ? "zh" : "en";
     const t = (zh, en) => lang === "zh" ? zh : en;
-    const maxLines = Math.max(1, Number(opts.maxLines || DEFAULT_MAX_LINES));
+    const rawMax = Number(opts.maxLines);
+    const maxLines = Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : DEFAULT_MAX_LINES;
     const transportName = opts.transportName || "readonly";
     const factory = getTransport(transportName) || createReadonlyTransport;
     const transport = factory(opts);
@@ -230,6 +242,10 @@
     render();
 
     transport.connect({
+      onReset() {
+        if (destroyed) return;
+        lines = [];
+      },
       onChunk(newChunks) {
         if (destroyed || !Array.isArray(newChunks)) return;
         for (const c of newChunks) {

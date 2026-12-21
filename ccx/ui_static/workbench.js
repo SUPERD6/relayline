@@ -25,7 +25,7 @@
   let idleOpen = false;                                 // projects with no recent task: folded into one line
   let job = null, saving = false;                       // the open preview; a confirmation on its way
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
-  let activeStream = null;                              // active A+B CcxStreamSurface instance (destroyed on switch)
+  let activeStream = null, activeStreamRunId = "";      // active A+B CcxStreamSurface instance (preserved on live refresh)
   const healthCache = new Map();                        // project key -> {state, data, error}
   // by item key: the person's text; the last answer about it (its text a function, so it follows the language)
   const drafts = new Map(), notes = new Map();
@@ -339,6 +339,7 @@
     if (activeStream) {
       try { activeStream.destroy(); } catch (_) {}
       activeStream = null;
+      activeStreamRunId = "";
     }
   }
   function renderHealthBar() {
@@ -361,15 +362,21 @@
     if (entry.state === "error") {
       kids.push(dom("div", "bad small", t("体检读取失败：", "Health check failed: ") + entry.error));
     } else if (entry.state === "ready" && entry.data) {
-      const g = entry.data.guardrails || {}, rc = (entry.data.receipts || {}).counts || {};
+      const g = entry.data.guardrails || {}, rObj = entry.data.receipts || {}, rc = rObj.counts || {};
       const grid = dom("div", "health-grid");
+      const receiptTxt = lang === "zh"
+        ? `交接回执 ${rc.delivered ?? 0}投/${rc.read ?? 0}读/${rc.accepted ?? 0}接/${rc.blocked ?? 0}阻`
+        : `Receipts: ${rc.delivered ?? 0} deliv / ${rc.read ?? 0} read / ${rc.accepted ?? 0} acc / ${rc.blocked ?? 0} blk`;
       const chips = [
-        t("旧交接待归档 ", "Handoffs prune: ") + (g.handoffs_candidates ?? 0) + "/" + (g.handoffs_total ?? 0),
-        t("超期报告 ", "Old reports: ") + (g.reports_candidates ?? 0) + "/" + (g.reports_total ?? 0),
-        t("可收工作树 ", "Clean worktrees: ") + (g.worktrees_candidates ?? 0),
-        t("交接回执 ", "Receipts: ") + `${rc.delivered ?? 0}投/${rc.read ?? 0}读/${rc.accepted ?? 0}接/${rc.blocked ?? 0}阻`,
+        [t("旧交接待归档 ", "Handoffs prune: ") + (g.handoffs_candidates ?? 0) + "/" + (g.handoffs_total ?? 0), "health-chip"],
+        [t("超期报告 ", "Old reports: ") + (g.reports_candidates ?? 0) + "/" + (g.reports_total ?? 0), "health-chip"],
+        [t("可收工作树 ", "Clean worktrees: ") + (g.worktrees_candidates ?? 0), "health-chip"],
+        [rObj.error ? t("交接回执读取异常: ", "Receipts error: ") + rObj.error : receiptTxt, rObj.error ? "health-chip bad" : "health-chip"],
       ];
-      for (const txt of chips) grid.append(span(txt, "health-chip"));
+      if ((g.errors_count || 0) > 0) {
+        chips.push([t("护栏告警 ", "Guardrail errors: ") + g.errors_count, "health-chip bad"]);
+      }
+      for (const [txt, cls] of chips) grid.append(span(txt, cls));
       kids.push(grid);
     }
     box.replaceChildren(...kids);
@@ -446,7 +453,9 @@
         JSON.stringify(detail?.overlap)!==JSON.stringify(active.overlap)) select(active,false);
   }
   async function select(row,user=true) {
-    destroyStream();
+    // Keep live stream surface alive across 5s background refreshes of the exact same task/run.
+    const preserveStream = !user && tab === "stream" && selected === row.key && activeStream && activeStreamRunId === row.run_id;
+    if (!preserveStream) destroyStream();
     const id = ++generation;
     history.replaceState(null,"","#task="+row.key);
     if (user) {
@@ -454,16 +463,21 @@
       document.querySelectorAll(".task").forEach(e=>e.setAttribute("aria-current",e.dataset.key===row.key));
     }
     if (selected !== row.key || user) { tab = "main"; $("detail").scrollTop=0; }
-    selected = row.key; detail = null;
-    $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
+    selected = row.key;
+    if (!preserveStream) {
+      detail = null;
+      $("detail").replaceChildren(empty(t("正在读取","Loading"),row.title,"clock"));
+    }
     try {
       const info = await request(api+"/"+row.key);
       if (id !== generation) return;
       if (info.key !== row.key || info.revision !== row.revision || info.status !== row.status) throw Error("changed");
-      detail = info; panel();
+      detail = info;
+      if (!preserveStream) panel();
       if (user) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
+      destroyStream();
       const blank = empty(t("未能读取任务","Cannot load task"),errorText(e),"warning");
       blank.append(button(t("刷新","Refresh"),"outline",()=>refresh(true)));
       $("detail").replaceChildren(back(),blank);
@@ -759,6 +773,7 @@
     if (tab==="stream" && r.run_id && window.CcxStreamSurface) {
       const host = dom("div", "stream-host");
       target.append(host);
+      activeStreamRunId = r.run_id;
       activeStream = window.CcxStreamSurface.create(host, {
         runId: r.run_id,
         token,

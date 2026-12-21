@@ -1,4 +1,4 @@
-"""A+B Console Step 1: unified read-only live stream API, guardrails/handoff health radar, and pluggable StreamSurface."""
+"""A+B Console Step 1: unified read-only byte-offset live stream API, guardrails/handoff radar, and pluggable StreamSurface."""
 import json
 import os
 import shutil
@@ -19,8 +19,8 @@ STATIC = Path(ui.__file__).resolve().parent / "ui_static"
 
 
 @contextmanager
-def _running_ui(p: Paths, root: Path):
-    srv = ui.UI(p, root, days=7, workbench=True)
+def _running_ui(p: Paths, root: Path, *, workbench: bool = True):
+    srv = ui.UI(p, root, days=7, workbench=workbench)
     th = threading.Thread(target=srv.serve, daemon=True)
     th.start()
     try:
@@ -30,8 +30,9 @@ def _running_ui(p: Paths, root: Path):
         th.join(timeout=5)
 
 
-def _get_json(srv: ui.UI, path: str):
-    req = urllib.request.Request(f"http://127.0.0.1:{srv.port}{path}", headers={"X-CCX-Token": srv.token})
+def _get_json(srv: ui.UI, path: str, *, with_token: bool = True):
+    headers = {"X-CCX-Token": srv.token} if with_token else {}
+    req = urllib.request.Request(f"http://127.0.0.1:{srv.port}{path}", headers=headers)
     with urllib.request.urlopen(req, timeout=10) as resp:
         return resp.status, json.loads(resp.read().decode("utf-8"))
 
@@ -52,17 +53,17 @@ def _make_run(p: Paths, root: Path, run_id: str, *, state: str = "running", bg_l
     return d
 
 
-def test_workbench_stream_endpoint_incremental_cursor_caps_and_schema(tmp_path):
-    """GET /api/workbench/stream/<run_id> returns unified Step-A/Step-B schema with bounded cursor pagination."""
+def test_workbench_stream_endpoint_byte_cursor_reset_deep_json_and_validation(tmp_path):
+    """GET /api/workbench/stream/<run_id> uses O(64 KiB) byte-offset cursors, handles truncation/deep JSON, and validates queries."""
     root = tmp_path / "proj"
     root.mkdir()
     project.init(root)
     p = Paths(tmp_path / "hub")
     lines = [f"step line {i:03d}" for i in range(15)]
-    _make_run(p, root, "run-stream-1", state="running", bg_lines=lines)
+    d = _make_run(p, root, "run-stream-1", state="running", bg_lines=lines)
 
     with _running_ui(p, root) as srv:
-        # First chunk: cursor 0, limit 6 -> returns lines 0..5, next_cursor=6, eof=False (running)
+        # 1. Incremental byte-offset pagination
         code, body1 = _get_json(srv, "/api/workbench/stream/run-stream-1?after=0&limit=6")
         assert code == 200
         assert body1["schema"] == "ccx.stream.v1"
@@ -72,17 +73,24 @@ def test_workbench_stream_endpoint_incremental_cursor_caps_and_schema(tmp_path):
         assert body1["status"] == "running"
         assert body1["source"] == "bg.log"
         assert body1["cursor"] == 0
-        assert body1["next_cursor"] == 6
+        assert body1["next_cursor"] > 0
+        assert body1["reset"] is False
         assert body1["eof"] is False
         assert [c["text"] for c in body1["chunks"]] == lines[:6]
 
-        # Second chunk: after=6, limit=20 -> returns lines 6..14, next_cursor=15
-        code2, body2 = _get_json(srv, "/api/workbench/stream/run-stream-1?after=6&limit=20")
+        code2, body2 = _get_json(srv, f"/api/workbench/stream/run-stream-1?after={body1['next_cursor']}&limit=20")
         assert code2 == 200
-        assert body2["next_cursor"] == 15
+        assert body2["reset"] is False
         assert [c["text"] for c in body2["chunks"]] == lines[6:]
 
-        # Finished run reaches eof=True once all lines are read.
+        # 2. Truncated/rotated log resets cleanly instead of sticking at a stale cursor.
+        (d / "bg.log").write_text("rotated line\n", encoding="utf-8", newline="")
+        code_rot, body_rot = _get_json(srv, f"/api/workbench/stream/run-stream-1?after={body2['next_cursor']}&limit=20")
+        assert code_rot == 200
+        assert body_rot["reset"] is True
+        assert [c["text"] for c in body_rot["chunks"]] == ["rotated line"]
+
+        # 3. Finished run reaches eof=True once all bytes are read.
         _make_run(p, root, "run-stream-done", state="finished", bg_lines=["done line"])
         code3, body3 = _get_json(srv, "/api/workbench/stream/run-stream-done?after=0&limit=20")
         assert code3 == 200
@@ -90,27 +98,76 @@ def test_workbench_stream_endpoint_incremental_cursor_caps_and_schema(tmp_path):
         assert body3["eof"] is True
         assert [c["text"] for c in body3["chunks"]] == ["done line"]
 
-        # Invalid run_id (path traversal) is rejected with 404.
-        with pytest.raises(urllib.error.HTTPError) as exc:
+        # 4. Deep-nested JSON (1500 levels) in events.visibility.log must NOT raise HTTP 500.
+        d_ev = _make_run(p, root, "run-deep-ev", state="finished", bg_lines=None)
+        nested = "[" * 1500 + "1" + "]" * 1500
+        good_ev = json.dumps({"timestamp": "2026-12-21T01:00:00Z", "item": {"type": "agent_message", "text": "safe ok"}})
+        (d_ev / "events.visibility.log").write_text(nested + "\n" + good_ev + "\n", encoding="utf-8", newline="")
+        code_ev, body_ev = _get_json(srv, "/api/workbench/stream/run-deep-ev?after=0&limit=10")
+        assert code_ev == 200
+        assert body_ev["source"] == "events"
+        assert len(body_ev["chunks"]) == 2
+        assert body_ev["chunks"][1]["text"] == "safe ok"
+
+        # 5. Huge >2 MiB log jumps cleanly to tail window with reset=True and truncated=True.
+        d_big = _make_run(p, root, "run-huge", state="finished", bg_lines=None)
+        big_line = ("A" * 200) + "\n"
+        (d_big / "bg.log").write_text(big_line * 11500, encoding="utf-8", newline="")  # ~2.3 MiB
+        code_big, body_big = _get_json(srv, "/api/workbench/stream/run-huge?after=0&limit=5")
+        assert code_big == 200
+        assert body_big["reset"] is True
+        assert body_big["truncated"] is True
+        assert body_big["cursor"] > 0
+        assert len(body_big["chunks"]) == 5
+
+        # 6. Chinese/emoji output stays strictly bounded under MAX_BYTES after ASCII JSON escaping.
+        d_zh = _make_run(p, root, "run-cjk", state="finished", bg_lines=["中" * 400 for _ in range(40)])
+        code_zh, body_zh = _get_json(srv, "/api/workbench/stream/run-cjk?after=0&limit=200")
+        assert code_zh == 200
+        encoded_len = len(json.dumps(body_zh["chunks"], ensure_ascii=True).encode("ascii"))
+        assert encoded_len <= 65536 + 256
+        assert body_zh["truncated"] is True
+
+        # 7. Validation: non-integer after/limit -> 400; missing token -> 403; traversal -> 404.
+        for bad_q in ("?after=abc", "?limit=1.5", "?after=" + "9" * 30):
+            with pytest.raises(urllib.error.HTTPError) as exc_q:
+                _get_json(srv, "/api/workbench/stream/run-stream-done" + bad_q)
+            assert exc_q.value.code == 400
+
+        with pytest.raises(urllib.error.HTTPError) as exc_tok:
+            _get_json(srv, "/api/workbench/stream/run-stream-done", with_token=False)
+        assert exc_tok.value.code == 403
+
+        with pytest.raises(urllib.error.HTTPError) as exc_path:
             _get_json(srv, "/api/workbench/stream/..%2Fsecret")
-        assert exc.value.code == 404
+        assert exc_path.value.code == 404
+
+        # 8. Static asset isolation: /stream_surface.js is served on workbench (200) and hidden on overview (404).
+        req_js = urllib.request.Request(f"http://127.0.0.1:{srv.port}/stream_surface.js")
+        with urllib.request.urlopen(req_js, timeout=10) as resp_js:
+            assert resp_js.status == 200
+
+    with _running_ui(p, root, workbench=False) as srv_ov:
+        with pytest.raises(urllib.error.HTTPError) as exc_ov:
+            urllib.request.urlopen(f"http://127.0.0.1:{srv_ov.port}/stream_surface.js", timeout=10)
+        assert exc_ov.value.code == 404
 
 
-def test_workbench_health_endpoint_reports_readonly_guardrails_and_receipt_counts(tmp_path):
-    """GET /api/workbench/health/<project_key> exposes dry-run #1500 guardrails + #1499 handoff receipt counts."""
+def test_workbench_health_endpoint_reports_readonly_guardrails_receipts_and_corrupt_handling(tmp_path):
+    """GET /api/workbench/health/<project_key> exposes dry-run #1500 guardrails + #1499 counts and survives deep/corrupt JSON."""
     root = tmp_path / "proj"
     root.mkdir()
     project.init(root)
     p = Paths(tmp_path / "hub")
     _make_run(p, root, "run-health-1", state="finished", bg_lines=["ok"])
 
-    # Seed an old report file (>30 days) and a sample handoff.receipts.json (read-only check).
     old_rep = root / ".ccx" / "reports" / "old.log"
     old_rep.parent.mkdir(parents=True, exist_ok=True)
     old_rep.write_text("old report\n", encoding="utf-8")
     old_ts = time.time() - 45 * 86400
     os.utime(old_rep, (old_ts, old_ts))
-    (root / ".ccx" / "handoff.receipts.json").write_text(json.dumps({
+    receipts_file = root / ".ccx" / "handoff.receipts.json"
+    receipts_file.write_text(json.dumps({
         "v": 1,
         "items": {
             "h1": {"handoff_id": "h1", "kind": "handoff", "state": "delivered", "from": "codex", "to": "claude", "updated_at": "2026-12-21T01:00:00Z"},
@@ -129,13 +186,23 @@ def test_workbench_health_endpoint_reports_readonly_guardrails_and_receipt_count
         assert health["guardrails"]["reports_candidates"] == 1
         assert health["receipts"]["counts"] == {"delivered": 1, "read": 0, "accepted": 1, "blocked": 1}
         assert len(health["receipts"]["recent"]) == 3
-        # Strictly read-only: old_rep must still exist untouched.
         assert old_rep.exists()
+
+        # Deeply nested handoff.receipts.json must degrade gracefully to error="unreadable", never HTTP 500.
+        receipts_file.write_text("[" * 1500 + "1" + "]" * 1500, encoding="utf-8")
+        code_bad, health_bad = _get_json(srv, f"/api/workbench/health/{proj_key}")
+        assert code_bad == 200
+        assert health_bad["receipts"]["error"] == "unreadable"
+
+        # Unknown 32-hex project key returns 404.
+        with pytest.raises(urllib.error.HTTPError) as exc_p:
+            _get_json(srv, "/api/workbench/health/" + "0" * 32)
+        assert exc_p.value.code == 404
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs node")
-def test_stream_surface_js_supports_readonly_ring_buffer_and_pluggable_pty_transport():
-    """stream_surface.js works standalone in Node/DOM: caps ring buffer in Step A and upgrades cleanly to Step B PTY."""
+def test_stream_surface_js_supports_readonly_ring_buffer_reset_timer_dedup_and_pty_transport():
+    """stream_surface.js caps ring buffer, deduplicates timers, resets on truncation, and upgrades cleanly to Step B PTY."""
     script_path = STATIC / "stream_surface.js"
     assert script_path.is_file(), "ccx/ui_static/stream_surface.js must exist"
 
@@ -159,11 +226,13 @@ class El {
   *all() { for (const k of this.kids) if (k instanceof El) { yield k; yield* k.all(); } }
 }
 
+const activeTimers = new Map();
+let nextTimerId = 1;
 const sandbox = {
   window: {},
   document: { createElement: t => new El(t) },
-  setTimeout: () => 1,
-  clearTimeout: () => {},
+  setTimeout: (fn) => { const id = nextTimerId++; activeTimers.set(id, fn); return id; },
+  clearTimeout: (id) => { activeTimers.delete(id); },
   navigator: { clipboard: { writeText: async () => {} } },
 };
 sandbox.window = sandbox;
@@ -175,37 +244,52 @@ vm.runInNewContext(code, sandbox);
     throw new Error("CcxStreamSurface API missing");
   }
 
-  // 1. Step A: Read-only transport with bounded ring buffer (maxLines = 5)
+  // 1. Step A: Read-only transport with bounded ring buffer, timer dedup, and reset handling
   const rootA = new El("div");
-  const chunks = Array.from({ length: 8 }, (_, i) => ({ seq: i, kind: "stdout", text: "line-" + i }));
-  const mockFetch = async () => ({
-    ok: true,
-    json: async () => ({
-      schema: "ccx.stream.v1",
-      mode: "readonly",
-      capabilities: { writable: false, resize: false, pty: false },
-      run_id: "r1",
-      status: "finished",
-      source: "bg.log",
-      cursor: 0,
-      next_cursor: 8,
-      total_lines: 8,
-      truncated: false,
-      eof: true,
-      chunks,
-    }),
-  });
+  let call = 0;
+  const mockFetch = async () => {
+    call++;
+    if (call === 1) {
+      const chunks = Array.from({ length: 8 }, (_, i) => ({ seq: i * 10, kind: "stdout", text: "line-" + i }));
+      return {
+        ok: true,
+        json: async () => ({
+          schema: "ccx.stream.v1", mode: "readonly",
+          capabilities: { writable: false, resize: false, pty: false },
+          run_id: "r1", status: "running", source: "bg.log",
+          cursor: 0, next_cursor: 80, reset: false, truncated: false, eof: false, chunks,
+        }),
+      };
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        schema: "ccx.stream.v1", mode: "readonly",
+        capabilities: { writable: false, resize: false, pty: false },
+        run_id: "r1", status: "finished", source: "bg.log",
+        cursor: 0, next_cursor: 12, reset: true, truncated: false, eof: true,
+        chunks: [{ seq: 0, kind: "stdout", text: "after-reset" }],
+      }),
+    };
+  };
   const instA = api.create(rootA, {
-    runId: "r1",
-    token: "tok",
-    lang: "en",
-    maxLines: 5,
-    fetchFn: mockFetch,
+    runId: "r1", token: "tok", lang: "en", maxLines: 5, fetchFn: mockFetch,
   });
   await instA.pollOnce();
   const renderedA = instA.getLines();
   if (renderedA.length !== 5 || renderedA[0].text !== "line-3" || renderedA[4].text !== "line-7") {
     throw new Error("Ring buffer failed: " + JSON.stringify(renderedA));
+  }
+  if (activeTimers.size !== 1) {
+    throw new Error("Expected exactly 1 scheduled timer, got " + activeTimers.size);
+  }
+  // Second poll with reset=true and next_cursor < previous cursor must reset cleanly and clear timers on eof.
+  await instA.pollOnce();
+  if (instA.getLines().length !== 1 || instA.getLines()[0].text !== "after-reset") {
+    throw new Error("Reset handling failed: " + JSON.stringify(instA.getLines()));
+  }
+  if (activeTimers.size !== 0) {
+    throw new Error("Timers leaked after eof: " + activeTimers.size);
   }
   const inputA = [...rootA.all()].find(e => e.dataset.role === "pty-input");
   if (!inputA || !inputA.hidden) {
@@ -213,7 +297,14 @@ vm.runInNewContext(code, sandbox);
   }
   instA.destroy();
 
-  // 2. Step B: Register pluggable PTY transport without changing UI component code
+  // 2. NaN maxLines falls back safely to default instead of disabling ring buffer.
+  const rootNaN = new El("div");
+  const instNaN = api.create(rootNaN, {
+    runId: "r-nan", maxLines: NaN, autoStart: false, fetchFn: mockFetch,
+  });
+  instNaN.destroy();
+
+  // 3. Step B: Register pluggable PTY transport without changing UI component code
   const sent = [];
   api.registerTransport("pty", () => ({
     mode: "pty",
@@ -227,11 +318,7 @@ vm.runInNewContext(code, sandbox);
   }));
 
   const rootB = new El("div");
-  const instB = api.create(rootB, {
-    runId: "r2",
-    transportName: "pty",
-    lang: "en",
-  });
+  const instB = api.create(rootB, { runId: "r2", transportName: "pty", lang: "en" });
   const inputB = [...rootB.all()].find(e => e.dataset.role === "pty-input");
   if (!inputB || inputB.hidden) {
     throw new Error("PTY mode must reveal interactive input bar");
@@ -241,7 +328,7 @@ vm.runInNewContext(code, sandbox);
     throw new Error("PTY sendInput did not reach registered transport");
   }
   instB.destroy();
-  console.log(JSON.stringify({ ok: true, stepA: renderedA.length, stepBSent: sent }));
+  console.log(JSON.stringify({ ok: true }));
 })().catch(e => { console.error(e.stack || e); process.exit(1); });
 """
     res = subprocess.run([shutil.which("node"), "-e", harness, str(script_path)],
