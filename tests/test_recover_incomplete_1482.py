@@ -580,6 +580,35 @@ def test_unchanged_start_does_not_prove_zero_cost_for_an_interrupted_request():
     assert usage == {} and total == before
 
 
+@pytest.mark.parametrize("event", [
+    {"timestamp": "1970-01-01T00:00:05Z", "payload": {"type": "token_count",
+     "info": {"total_token_usage": {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}}}},
+    {"timestamp": "1970-01-01T00:00:05Z", "type": "token_usage_record",
+     "payload": {"usage": {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}}},
+])
+def test_zero_only_codex_reading_leaves_interrupted_usage_and_cost_unknown(tmp_path, monkeypatch, event):
+    import json
+
+    sessions = tmp_path / "private-test-home" / "sessions"
+    sessions.mkdir(parents=True)
+    monkeypatch.setattr(recover, "codex_home", lambda: sessions.parent)
+    (sessions / "rollout-demo-sid.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+    p = Paths(tmp_path)
+    rid = ledger.new_run_id(p)
+    ledger.write_record(p.runs / rid, dict(
+        run_id=rid, state="running", ts=5, session_id="sid", to="codex",
+        current=dict(agent="codex", model="gpt-6-luna", cli="codex", n=0, t0=5),
+        attempts=[],
+    ))
+    closed = recover.close_dead(p, rid, "interrupted", "interrupted", "gone", "sweep")
+    attempt, = closed["attempts"]
+    assert attempt["usage"] == {}
+    assert attempt["ae_usd"] is None
+    row, = ledger.rows(p)
+    assert row.get("ae_unknown") == 1
+
+
 @pytest.mark.parametrize("before,rows,expected,end", [
     (None, [(1, 10)], None, 10),
     (None, [(1, 10), (5, 14)], 4, 14),

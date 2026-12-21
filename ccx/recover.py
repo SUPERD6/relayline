@@ -176,7 +176,7 @@ def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: fl
         start = _checked_total(before)
         spent, reading = _codex_attempt(sid, since, before=before)
         total = _checked_total(reading, start)
-        if spent:
+        if spent and any(spent.values()):
             return usage_dict(fresh=max(0, spent["input"] - spent["cached"]), cached=spent["cached"],
                               out=spent["output"]), total or start, []
         return {}, total or start, []
