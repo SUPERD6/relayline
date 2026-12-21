@@ -50,12 +50,12 @@ def _path_stays_inside(path: Path, parent: Path) -> bool:
         return False
     cur = path
     while True:
-        if _is_link_or_reparse(cur):
-            return False
         try:
             if workspace.canonical(cur) == parent_can:
                 return True
         except OSError:
+            return False
+        if _is_link_or_reparse(cur):
             return False
         if cur.parent == cur:
             return False
@@ -122,7 +122,7 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/handoffs", "error": "unsafe_symlink_or_reparse"}]}
-    if apply and (archive_dir.exists() or (root / ".ccx" / "archives").exists()) and not _path_stays_inside(archive_dir, root):
+    if apply and not _path_stays_inside(archive_dir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/archives/handoffs", "error": "unsafe_symlink_or_reparse"}]}
@@ -196,7 +196,7 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
                 "errors": [{"rel": ".ccx/reports", "error": "unsafe_symlink_or_reparse"}]}
-    if apply and (archive_dir.exists() or (root / ".ccx" / "archives").exists()) and not _path_stays_inside(archive_dir, root):
+    if apply and not _path_stays_inside(archive_dir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
                 "errors": [{"rel": ".ccx/archives/reports", "error": "unsafe_symlink_or_reparse"}]}
@@ -236,7 +236,7 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
                 if apply:
                     try:
                         dest = archive_dir / rel
-                        if not _path_stays_inside(dest.parent, root) if dest.parent.exists() else False:
+                        if not _path_stays_inside(dest.parent, root):
                             errors.append({"rel": rel, "error": "unsafe_archive_destination"})
                             continue
                         moved = _safe_move(item, dest)
@@ -302,7 +302,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             continue
         try:
             rec = ledger.read_record(rf)
-        except OSError:
+        except (OSError, ValueError, RecursionError):
             rec = None
         if not isinstance(rec, dict) or not rec:
             protected_run_ids.add(d.name)
@@ -341,8 +341,9 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    git_exe = runners.exe_path("git") or "git"
+    git_exe = "git"
     try:
+        git_exe = runners.exe_path("git") or "git"
         return subprocess.run(
             [git_exe, "-C", str(cwd), *args],
             stdin=subprocess.DEVNULL,
@@ -403,22 +404,44 @@ def _has_git_op_in_progress(wt_path: Path) -> bool | None:
     return any((gdir / m).exists() for m in _IN_PROGRESS_GIT_MARKERS)
 
 
+def _is_run_dir_active_or_starting(p: Paths, run_id: str) -> bool:
+    """Re-check a single run directory right before removal to close cross-process startup races."""
+    if not run_id or not p.runs.is_dir():
+        return False
+    d = p.runs / run_id
+    if not d.exists():
+        return False
+    rf = d / "run.json"
+    if not rf.exists():
+        return True
+    try:
+        rec = ledger.read_record(rf)
+    except (OSError, ValueError, RecursionError):
+        return True
+    return not isinstance(rec, dict) or not rec or rec.get("state") == "running"
+
+
 def _prune_worktrees(
     root: Path,
-    active_cwds: list[Path],
-    protected_run_ids: set[str],
+    p: Paths,
     *,
+    keep_runs_days: float,
+    now_ts: float,
     apply: bool,
     current_cwd: Path | None,
-) -> dict:
+) -> tuple[dict, dict]:
     if not (root / ".git").exists():
-        return {"candidates": [], "kept": [], "removed": [], "errors": []}
+        runs, _, _ = _scan_runs(root, p, keep_days=keep_runs_days, now_ts=now_ts)
+        return runs, {"candidates": [], "kept": [], "removed": [], "errors": []}
 
     with workspace._worktree_lock(root):
         listed = _git(root, "worktree", "list", "--porcelain")
+        # Scan hub runs AFTER listing worktrees so a concurrent `ccx run --worktree`
+        # (which creates p.runs/<id> before make_worktree) cannot slip between them.
+        runs, active_cwds, protected_run_ids = _scan_runs(root, p, keep_days=keep_runs_days, now_ts=now_ts)
         if listed.returncode != 0:
-            return {"candidates": [], "kept": [], "removed": [],
-                    "errors": [{"error": listed.stderr.strip() or "git worktree list failed"}]}
+            return runs, {"candidates": [], "kept": [], "removed": [],
+                          "errors": [{"error": listed.stderr.strip() or "git worktree list failed"}]}
 
         root_can = workspace.canonical(root)
         cur_can = workspace.canonical(current_cwd) if current_cwd else None
@@ -503,6 +526,11 @@ def _prune_worktrees(
             if _git(root, "merge-base", "--is-ancestor", head, base).returncode != 0:
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "unmerged_commits"})
                 continue
+            # Re-check hub run dirs right before removal in case a concurrent run just claimed this id.
+            if (_is_run_dir_active_or_starting(p, wt_path.name)
+                    or (run_id_hint and _is_run_dir_active_or_starting(p, run_id_hint))):
+                kept.append({"path": wt_str, "branch": short_branch, "reason": "active_run"})
+                continue
 
             entry = {"path": wt_str, "branch": short_branch, "head": head}
             candidates.append(entry)
@@ -513,7 +541,7 @@ def _prune_worktrees(
                 else:
                     errors.append({"path": wt_str, "error": rm.stderr.strip() or "git worktree remove failed"})
 
-        return {
+        return runs, {
             "base": base,
             "candidates": candidates,
             "kept": kept,
@@ -545,12 +573,13 @@ def prune_project(
     now_ts = time.time()
     handoffs = _prune_handoffs(root_can, apply=apply, keep_handoffs=keep_handoffs)
     reports = _prune_reports(root_can, apply=apply, keep_days=keep_reports_days, now_ts=now_ts)
-    runs, active_cwds, protected_run_ids = _scan_runs(root_can, p, keep_days=keep_runs_days, now_ts=now_ts)
-    worktrees = (
-        _prune_worktrees(root_can, active_cwds, protected_run_ids, apply=apply, current_cwd=current_cwd)
-        if prune_worktrees
-        else {"skipped": True, "candidates": [], "kept": [], "removed": [], "errors": []}
-    )
+    if prune_worktrees:
+        runs, worktrees = _prune_worktrees(
+            root_can, p, keep_runs_days=keep_runs_days, now_ts=now_ts, apply=apply, current_cwd=current_cwd,
+        )
+    else:
+        runs, _, _ = _scan_runs(root_can, p, keep_days=keep_runs_days, now_ts=now_ts)
+        worktrees = {"skipped": True, "candidates": [], "kept": [], "removed": [], "errors": []}
     return {
         "mode": "apply" if apply else "dry-run",
         "project": str(root_can),

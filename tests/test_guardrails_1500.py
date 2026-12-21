@@ -7,8 +7,6 @@ import time
 from pathlib import Path
 from unittest import mock
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import GIT_ENV, git, work_repo  # noqa: E402
 
@@ -315,11 +313,19 @@ def test_prune_skips_starting_run_in_progress_git_op_nested_worktree_and_externa
         gdir = wt_rebase / gdir
     (gdir / "rebase-merge").mkdir(parents=True)
 
-    # 3. Outer worktree containing a nested registered worktree under ignored .ccx/
+    # 3. Outer worktree containing a nested dirty registered worktree under ignored .ccx/
     wt_outer = wt_root / "run-outer"
     git(repo, "worktree", "add", "-b", "ccx/run-outer", str(wt_outer), "HEAD")
     wt_nested = wt_outer / ".ccx" / "nested-wt"
     git(repo, "worktree", "add", "-b", "ccx/run-nested", str(wt_nested), "HEAD")
+    (wt_nested / "keep.txt").write_text("nested work\n", encoding="utf-8")
+
+    # 4. Corrupt run.json in shared hub must not crash prune and must protect its run_id.
+    corrupt_id = "20261221-040404-bad"
+    (p.runs / corrupt_id).mkdir(parents=True)
+    (p.runs / corrupt_id / "run.json").write_text("{broken json", encoding="utf-8")
+    wt_corrupt = wt_root / corrupt_id
+    git(repo, "worktree", "add", "-b", f"ccx/{corrupt_id}", str(wt_corrupt), "HEAD")
 
     r = _run_cli("project", "prune", "--cwd", str(repo), "--apply", env={"CCX_HUB": str(hub)})
     assert r.returncode == 0, r.stderr
@@ -334,9 +340,53 @@ def test_prune_skips_starting_run_in_progress_git_op_nested_worktree_and_externa
     assert kept[str(workspace.canonical(wt_starting))] == "active_run"
     assert kept[str(workspace.canonical(wt_rebase))] == "git_operation_in_progress"
     assert kept[str(workspace.canonical(wt_outer))] == "has_nested_worktree"
+    assert kept[str(workspace.canonical(wt_corrupt))] == "active_run"
     assert wt_starting.exists()
     assert wt_rebase.exists()
     assert wt_outer.exists()
-    # Second apply is idempotent.
+    assert wt_corrupt.exists()
+    # Second apply is idempotent: nothing removed or archived.
     r2 = _run_cli("project", "prune", "--cwd", str(repo), "--apply", env={"CCX_HUB": str(hub)})
     assert r2.returncode == 0, r2.stderr
+    out2 = json.loads(r2.stdout)
+    assert out2["worktrees"]["removed"] == []
+    assert out2["reports"]["archived"] == []
+    assert out2["handoffs"]["archived"] == []
+
+
+def test_prune_blocks_intermediate_archive_link_and_handles_missing_git_exe(tmp_path):
+    (tmp_path / "repo").mkdir()
+    repo = work_repo(tmp_path / "repo")
+    project.init(repo)
+
+    # Deep report whose intermediate archive directory `.ccx/archives/reports/sub` links outside the repo.
+    old_rep = repo / ".ccx" / "reports" / "sub" / "deep" / "old.log"
+    old_rep.parent.mkdir(parents=True)
+    old_rep.write_text("old\n", encoding="utf-8")
+    old_ts = time.time() - 60 * 86400
+    os.utime(old_rep, (old_ts, old_ts))
+
+    outside = tmp_path / "outside_archive"
+    outside.mkdir()
+    arch_reports = repo / ".ccx" / "archives" / "reports"
+    arch_reports.mkdir(parents=True)
+    arch_sub = arch_reports / "sub"
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(arch_sub))
+    else:
+        arch_sub.symlink_to(outside, target_is_directory=True)
+
+    r = _run_cli("project", "prune", "--cwd", str(repo), "--apply", "--no-worktrees",
+                 env={"CCX_HUB": str(tmp_path / "hub")})
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    assert old_rep.exists()
+    assert not (outside / "deep" / "old.log").exists()
+    assert any(e["error"] == "unsafe_archive_destination" for e in out["reports"]["errors"])
+
+    # Missing git executable returns an error record in worktrees instead of crashing prune_project.
+    from ccx import guardrails
+    with mock.patch.object(guardrails.runners, "exe_path", side_effect=FileNotFoundError("git not found")):
+        res = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=False)
+    assert res["worktrees"]["errors"] and "git not found" in res["worktrees"]["errors"][0]["error"]
