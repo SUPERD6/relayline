@@ -353,6 +353,9 @@ def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int
                  f"others — read the one that belongs to your task]\n" + head + body
                  + "\n\n[older handoffs not seen yet]\n" + "\n".join(others))
     extra = _not_in_text(root, me, shown_todo, shown, advance)
+    if advance:
+        from . import handoff_receipt
+        handoff_receipt.mark_read_by_filenames(root, me, [f.name for f, _, _ in shown_todo])
     return shown + ("\n\n" + extra if extra else "")
 
 
