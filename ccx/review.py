@@ -628,7 +628,7 @@ def _checked_reset(source: dict, incomplete_base: bool) -> bool:
 def _failed_launch(a: dict) -> bool:
     # #392: a launch failure omits started_at. Old records can also lose that timestamp even
     # though the CLI ran. Retain the possible author if anything else records execution.
-    if a.get("contributed") is not False or a.get("kind") not in (None, "error"):
+    if a.get("contributed") is not False or a.get("kind") not in (None, "error", "env", "user_stopped"):
         return False
     # Only launch metadata and empty runtime fields are consistent with a failed launch.
     # New kinds of execution evidence must not silently exempt a writer from review.
@@ -1414,7 +1414,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         repro_note["downgraded"] = v.get("downgraded", 0)
     record["review"] = {**v, "reason": why, **(adopted or first), "run_id": reviewed["run_id"], "usd": round(usd, 4),
                         **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {})}
-    same = writer_vendor(reviewer, writers, cfg, reviewed)
+    same, unknown_review = review_overlap(writers, reviewed, wrote_tests=False)
     if same:
         note = SAME_VENDOR_NOTE
         if len(writers) > 1:
@@ -1423,7 +1423,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             f"; the reviewers of another vendor ({', '.join(dict.fromkeys(unlisted))}) are outside "
             "security.allowed_models" if unlisted else ""))
     # A known writer may be the fallback even with a broken history. Keep same_vendor and surface the gap.
-    if same is None or record.get("writer_history_incomplete"):
+    if unknown_review or record.get("writer_history_incomplete"):
         prefix = record["review"]["note"] + ". " if same else ""
         record["review"].update(independent=False, note=prefix + UNKNOWN_WRITERS_NOTE)
     if selfc:

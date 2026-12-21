@@ -1380,3 +1380,41 @@ def test_single_vendor_skips_handoff_checks(tmp_path, monkeypatch):
     monkeypatch.setattr(delegate, "_seen_tree", unexpected)
     rec = delegate.run(Request(to="codex", brief="change x to 2", cwd=repo, caller="user", review="on"), paths())
     assert rec["review"]["verdict"] == "pass" and "independent" not in rec["review"]
+
+
+@pytest.mark.parametrize("kind", ["env", "user_stopped"])
+def test_real_failed_launch_kinds_exempt_unstarted_attempt_but_started_ones_stay(kind):
+    unstarted = {"agent": "claude", "kind": kind, "contributed": False, "error": "ccx launch failed"}
+    assert review._failed_launch(unstarted) is True
+    started = {**unstarted, "started_at": "2026-12-20T00:00:00Z"}
+    assert review._failed_launch(started) is False
+
+
+def test_review_run_preserves_same_vendor_note_when_review_evidence_is_also_incomplete(tmp_path, monkeypatch):
+    from ccx.config import load_config
+    cfg = load_config()
+    p = paths()
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    rec = {"run_id": "work1", "to": "codex", "attempts": [{"agent": "codex", "ok": True}]}
+    req = Request(to="codex", brief="change x", cwd=tmp_path, caller="user", review="on")
+    fake_review = {
+        "run_id": "rev1",
+        "ok": True,
+        "agent": "codex",
+        "model": "gpt-6-luna",
+        "effort": "low",
+        "result": {"status": "done", "summary": "PASS: looks good"},
+        "attempts": [{"agent": "codex", "model": "gpt-6-luna", "effort": "low", "ok": True}],
+        "current": {"agent": "claude", "n": 1},
+    }
+    monkeypatch.setattr(review, "changes", lambda *a, **k: (["a.py"], "diff --git a/a.py b/a.py\n+x = 2\n"))
+    monkeypatch.setattr(review, "reviewers", lambda *a, **k: [])
+    monkeypatch.setattr(review, "same_vendor_reviewers", lambda *a, **k: [("codex", "gpt-6-luna", "low")])
+    monkeypatch.setattr(delegate, "run", lambda *a, **k: fake_review)
+    review.review_run(req, p, cfg, rec, tmp_path, run_dir)
+    rv = rec["review"]
+    assert rv["independent"] is False
+    assert rv.get("same_vendor") is True
+    assert review.SAME_VENDOR_NOTE in rv["note"]
+    assert review.UNKNOWN_WRITERS_NOTE in rv["note"]
