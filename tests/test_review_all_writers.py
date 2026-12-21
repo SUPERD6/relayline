@@ -1262,7 +1262,7 @@ def test_ignored_submodule_file_can_become_part_of_the_patch(checkout, tmp_path,
 
 
 @pytest.mark.parametrize("hidden", ["ignored", "skip-worktree", "nested"])
-def test_submodule_with_local_gitfile_needs_a_visible_tree(checkout, hidden):
+def test_submodule_with_local_gitfile_needs_a_visible_tree(checkout, hidden, monkeypatch):
     sub = work_repo(checkout)
     if hidden == "nested":
         inner = work_repo(sub)
@@ -1272,7 +1272,12 @@ def test_submodule_with_local_gitfile_needs_a_visible_tree(checkout, hidden):
     git(checkout, "config", "-f", ".gitmodules", "submodule.proj.path", "proj")
     git(checkout, "add", ".gitmodules", "proj")
     git(checkout, "commit", "-qm", "track submodule")
-    git(checkout, "submodule", "absorbgitdirs", "--", "proj")
+    # Homebrew Git's submodule script needs system utilities such as basename and sed (#1496).
+    # Restore the fixture's restricted PATH before checking the tree.
+    with monkeypatch.context() as setup:
+        if os.name == "posix":
+            setup.setenv("PATH", os.environ["PATH"] + os.pathsep + os.defpath)
+        git(checkout, "submodule", "absorbgitdirs", "--", "proj")
     here = checkout / "src"
     here.mkdir()
     if hidden != "nested":
