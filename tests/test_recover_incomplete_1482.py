@@ -706,3 +706,31 @@ def test_missing_totals_never_prove_a_fresh_session(tmp_path, monkeypatch, evide
         assert ledger.repair(p, apply=True)["runs_fixed"] == 1
         assert ledger.load_run(p, rid2)["attempts"][0]["usage"] == recover.usage_dict(fresh=15)
         assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+
+
+@pytest.mark.parametrize("records", [False, True])
+def test_first_live_reading_in_the_start_second(tmp_path, monkeypatch, records):
+    """The fake has written just one reading when stopped, as in test_preflight_e2e."""
+    import io
+    import runpy
+    import sys
+    from pathlib import Path
+
+    fakes = Path(__file__).parent / "fakes"
+    env = {"CODEX_HOME": str(tmp_path), "CODEX_SQLITE_HOME": str(tmp_path), "FAKE_STATUS_CODEX": "hang"}
+    if records:
+        env["FAKE_RECORDS"] = "1"
+    monkeypatch.syspath_prepend(str(fakes))
+    monkeypatch.setattr(sys, "argv", ["fake_codex.py", "exec", "resume", "sample"])
+    monkeypatch.setattr(sys, "stdin", io.StringIO("hello"))
+    when = 1_750_000_000.75
+    with (patch.dict(os.environ, env, clear=True), patch.object(time, "time", return_value=when),
+          patch.object(time, "gmtime", return_value=time.gmtime(when)),
+          patch.object(time, "sleep", side_effect=InterruptedError), pytest.raises(InterruptedError)):
+        runpy.run_path(str(fakes / "fake_codex.py"), run_name="__main__")
+
+    spent, _ = recover._codex_attempt("sample", when - 0.25, tmp_path)
+    assert spent == ({"input": 19245, "cached": 0, "output": 207} if records else
+                     {"input": 3000, "cached": 1000, "output": 120})
+    # The same reading really is history for a later attempt. No grace window.
+    assert recover._codex_attempt("sample", when + 0.125, tmp_path)[0] is None
