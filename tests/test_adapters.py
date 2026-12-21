@@ -593,11 +593,12 @@ class TestStartupAndHeartbeat(AdapterEnv):
 
             def beat(self, agent):
                 entered.set()
-                release.wait(2.0)
+                release.wait(10.0)
                 finished.set()
 
         fake_cp = mock.Mock(Task=FakeTask)
         os.environ["CCX_BEAT_SEC"] = "0.01"
+        hb = hb2 = None
         try:
             with mock.patch("ccx.delegate.learn.module", return_value=fake_cp), \
                     mock.patch("ccx.delegate.learn.cp_root", return_value=self.work):
@@ -622,9 +623,13 @@ class TestStartupAndHeartbeat(AdapterEnv):
                 elapsed = time.monotonic() - t0
                 self.assertFalse(finished.is_set())
                 self.assertLess(elapsed, 3.0)
-                release.set()
-                hb2._worker.join(timeout=2.0)
         finally:
+            release.set()
+            for item in (hb, hb2):
+                if item is not None:
+                    item.close()
+                    if item._worker is not None:
+                        item._worker.join(timeout=2.0)
             os.environ.pop("CCX_BEAT_SEC", None)
 
     def test_heartbeat_keeps_long_run_alive(self):
