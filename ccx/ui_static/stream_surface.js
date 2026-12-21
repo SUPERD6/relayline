@@ -109,7 +109,7 @@
 
   function create(container, options) {
     const opts = options || {};
-    const lang = opts.lang === "zh" ? "zh" : "en";
+    let lang = opts.lang === "zh" ? "zh" : "en";
     const t = (zh, en) => lang === "zh" ? zh : en;
     const rawMax = Number(opts.maxLines);
     const maxLines = Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : DEFAULT_MAX_LINES;
@@ -204,6 +204,21 @@
     wrap.append(bar, viewport, ptyBar);
     container.replaceChildren(wrap);
 
+    function applyLang() {
+      modePill.textContent = caps.pty
+        ? t("交互终端 (PTY)", "Interactive PTY")
+        : t("只读实时流 · 预留 PTY 接口", "Read-only stream · PTY-ready");
+      filterInput.placeholder = t("筛选输出…", "Filter output…");
+      filterInput.setAttribute("aria-label", t("筛选输出", "Filter output"));
+      followBtn.textContent = following ? t("暂停跟随", "Pause follow") : t("恢复跟随", "Resume follow");
+      copyBtn.textContent = t("复制", "Copy");
+      clearBtn.textContent = t("清屏", "Clear");
+      retryBtn.textContent = t("重试", "Retry");
+      ptyField.placeholder = t("输入终端指令后按回车…", "Send terminal input…");
+      ptyField.setAttribute("aria-label", t("终端输入", "Terminal input"));
+      ptySend.textContent = t("发送", "Send");
+    }
+
     function visibleLines() {
       if (!query) return lines;
       return lines.filter(l => (l.text || "").toLowerCase().includes(query));
@@ -267,7 +282,7 @@
       },
       onMeta(meta) {
         if (destroyed || !meta) return;
-        if (meta.source && meta.source !== "none") sourceText = meta.source;
+        sourceText = (meta.source && meta.source !== "none") ? meta.source : "";
         if (meta.eof) {
           state = lines.length ? "stopped" : "empty";
         } else {
@@ -288,6 +303,13 @@
       capabilities: caps,
       getLines: () => lines.slice(),
       pollOnce: () => (typeof transport.pollOnce === "function" ? transport.pollOnce() : Promise.resolve(null)),
+      setLang(nextLang) {
+        const normalized = nextLang === "zh" ? "zh" : "en";
+        if (destroyed || normalized === lang) return;
+        lang = normalized;
+        applyLang();
+        render();
+      },
       sendInput: data => (caps.writable && caps.pty ? transport.sendInput(data) : false),
       resize: (cols, rows) => transport.resize(cols, rows),
       destroy() {

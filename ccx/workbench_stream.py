@@ -34,7 +34,8 @@ def _format_event_line(raw: str) -> tuple[str, str, str | None]:
         return "event", _clip_line(raw), None
     if not isinstance(ev, dict):
         return "event", _clip_line(raw), None
-    ts = ev.get("timestamp") if isinstance(ev.get("timestamp"), str) else None
+    raw_ts = ev.get("timestamp")
+    ts = raw_ts[:64] if isinstance(raw_ts, str) else None
     item = ev.get("item") if isinstance(ev.get("item"), dict) else None
     if item:
         itype = str(item.get("type") or "item")
@@ -173,7 +174,8 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
         except (OSError, ValueError, RecursionError):
             rec = {}
 
-    status = str(rec.get("state") or "unknown")
+    raw_state = rec.get("state")
+    status = raw_state if isinstance(raw_state, str) and raw_state else "unknown"
     is_running = status == "running"
     bg_log = run_dir / "bg.log"
     ev_log = run_dir / "events.visibility.log"
@@ -207,6 +209,7 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
                 reset = True
                 start = 0
             else:
+                reset = False
                 start = after_n
             idx = start
             used_json_bytes = 0

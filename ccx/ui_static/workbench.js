@@ -25,7 +25,7 @@
   let idleOpen = false;                                 // projects with no recent task: folded into one line
   let job = null, saving = false;                       // the open preview; a confirmation on its way
   let armed = null, marking = false;                    // "all seen": first click arms it for a few seconds; writing
-  let activeStream = null, activeStreamRunId = "", activeStreamHost = null;
+  let activeStream = null, activeStreamRunId = "", activeStreamHost = null, activeStreamHead = null;
   const healthCache = new Map();                        // project key -> {state, data, error}
   // by item key: the person's text; the last answer about it (its text a function, so it follows the language)
   const drafts = new Map(), notes = new Map();
@@ -341,6 +341,7 @@
       activeStream = null;
       activeStreamRunId = "";
       activeStreamHost = null;
+      activeStreamHead = null;
     }
   }
   function renderHealthBar() {
@@ -458,7 +459,8 @@
   async function select(row,user=true) {
     // Keep live stream surface instance across background refreshes of the same task/run;
     // still re-render the header/buttons on status transitions by re-attaching activeStreamHost.
-    const preserveStream = !user && tab === "stream" && selected === row.key && activeStream && activeStreamRunId === row.run_id;
+    const preserveStream = !user && tab === "stream" && selected === row.key && !row.unreadable &&
+      row.source !== "message" && Boolean(activeStream && activeStreamRunId === row.run_id && activeStreamHost && activeStreamHead);
     if (!preserveStream) destroyStream();
     const id = ++generation;
     history.replaceState(null,"","#task="+row.key);
@@ -481,7 +483,11 @@
       if (user) $("detail").focus({preventScroll:true});
     } catch(e) {
       if (id !== generation) return;
-      if (preserveStream && e.message === "changed") return;
+      if (preserveStream && e.message === "changed") {
+        // Retry on the next refresh tick so header metadata catches up once disk writes settle.
+        lastIndex = "";
+        return;
+      }
       destroyStream();
       const blank = empty(t("未能读取任务","Cannot load task"),errorText(e),"warning");
       blank.append(button(t("刷新","Refresh"),"outline",()=>refresh(true)));
@@ -739,7 +745,12 @@
   function panel() {
     const r=detail, target=$("detail");
     if (!r) { destroyStream(); return; }
-    if (!(tab === "stream" && r.run_id && activeStream && activeStreamRunId === r.run_id)) destroyStream();
+    const keepStream = Boolean(
+      tab === "stream" && r.run_id && !r.unreadable && r.source !== "message" &&
+      window.CcxStreamSurface && activeStream && activeStreamRunId === r.run_id &&
+      activeStreamHost && activeStreamHead
+    );
+    if (!keepStream) destroyStream();
     const typing = document.activeElement?.id==="draft" ? [$("draft").selectionStart,$("draft").selectionEnd] : null;
     render(r,target);
     if (typing && $("draft")) { $("draft").focus({preventScroll:true}); $("draft").setSelectionRange(...typing); }
@@ -758,30 +769,36 @@
     if (r.model) by.append(span(r.model,"mono"));
     if (r.mode) by.append(span(label(r.mode)));
     if (r.caller) by.append(span(t("由 ","From ")+name(r.caller)+t(" 派发","")));
-    target.replaceChildren(back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):r.title),by);
+    const headNodes = [back(),crumb,top,dom("h1","",r.source==="message"?(r.thread+" · #"+r.message_id):r.title),by];
     if (r.unreadable) {
+      target.replaceChildren(...headNodes);
       target.append(dom("p","panel",t("这条记录有字段读不了，只显示列表里的信息。请在命令行用 ccx show 查看原始记录。",
         "A field of this record cannot be read: only the list's information is shown. Use ccx show for the raw record.")));
       if (r.run_id) target.append(line(t("运行编号","Run"),r.run_id,true));
       return;
     }
-    if (r.source==="message") { messages(r,target); return; }
-    if (r.summary) target.append(dom("p","intro",r.summary));
+    if (r.source==="message") { target.replaceChildren(...headNodes); messages(r,target); return; }
+    const intro = r.summary ? dom("p","intro",r.summary) : null;
     const tabs=dom("nav","tabs");
     const tabList = [["main",t("概况","Overview")],["check",t("验收","Evidence")],["history",t("记录与接手","Handoff")],["usage",t("用量","Usage")]];
     if (r.run_id && window.CcxStreamSurface) tabList.splice(1, 0, ["stream", t("实时流","Live stream")]);
     for (const [k,title] of tabList) {
-      const b=button(title,"",()=>{ tab=k; panel(); target.querySelector(".tabs [aria-pressed=true]").focus({preventScroll:true}); });
+      const b=button(title,"",()=>{ tab=k; panel(); target.querySelector(".tabs [aria-pressed=true]")?.focus({preventScroll:true}); });
       b.setAttribute("aria-pressed",k===tab); b.dataset.tab=k; tabs.append(b);
     }
-    target.append(tabs);
     if (tab==="stream" && r.run_id && window.CcxStreamSurface) {
-      if (activeStream && activeStreamRunId === r.run_id && activeStreamHost) {
-        target.append(activeStreamHost);
+      const streamHeader = intro ? [...headNodes, intro, tabs] : [...headNodes, tabs];
+      if (activeStream && activeStreamRunId === r.run_id && activeStreamHost && activeStreamHead) {
+        // Update only the header container in place so activeStreamHost stays attached (preserving scrollTop & input focus).
+        activeStreamHead.replaceChildren(...streamHeader);
+        if (typeof activeStream.setLang === "function") activeStream.setLang(lang);
       } else {
+        const headWrap = dom("div", "detail-head");
+        headWrap.replaceChildren(...streamHeader);
         const host = dom("div", "stream-host");
-        target.append(host);
+        target.replaceChildren(headWrap, host);
         activeStreamRunId = r.run_id;
+        activeStreamHead = headWrap;
         activeStreamHost = host;
         activeStream = window.CcxStreamSurface.create(host, {
           runId: r.run_id,
@@ -792,6 +809,9 @@
       }
       return;
     }
+    target.replaceChildren(...headNodes);
+    if (intro) target.append(intro);
+    target.append(tabs);
     if (tab==="usage") { target.append(usage(r)); return; }
     if (tab==="history") { target.append(historyView(r)); return; }
     if (tab==="check") target.append(evidence(r));
