@@ -806,11 +806,19 @@ class HeadlessBrowser:
         try:
             end = time.monotonic() + 60       # a cold start on a CI runner can take more than 15 s
             active = profile / "DevToolsActivePort"
-            while not active.exists() and self.proc.poll() is None and time.monotonic() < end:
+            while self.proc.poll() is None and time.monotonic() < end:
+                # The browser may still hold the new file exclusively or have written only part of the port.
+                try:
+                    first, newline, _ = active.read_text(encoding="utf-8").partition("\n")
+                except (FileNotFoundError, PermissionError):
+                    pass
+                else:
+                    if newline and first.isascii() and first.isdecimal() and len(first) <= 5 and 0 < int(first) <= 65535:
+                        port = int(first)
+                        break
                 time.sleep(0.05)
-            if not active.exists():
+            else:
                 raise AssertionError(f"the browser did not start (exit code {self.proc.poll()}): {self.err_tail()}")
-            port = int(active.read_text(encoding="utf-8").splitlines()[0])
             opener = build_opener(ProxyHandler({}))
             with opener.open(Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT"), timeout=5) as resp:
                 page = json.load(resp)
