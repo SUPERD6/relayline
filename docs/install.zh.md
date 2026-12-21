@@ -341,7 +341,7 @@ ccx mem compact                     # 把日志合并进快照
 ccx mem search gradle 签名           # 最相关的排前面（BM25）；--all-words：只要每个词都有的
 ccx mem add "..." --kind 坑          # 偏好|约束|事实|坑|事件；`ccx mem kinds --list` 看归类
 ccx mem compact --by project        # 每个项目一小段场景块，写到 memory/scenes.md
-ccx project init | status | compact | prune [--apply]   # 项目层（`ccx ctx init` 建项目层；`prune` 默认只预览不改动，只安全归档已读旧交接/旧报告、只回收已合并且干净无活跃运行的 `ccx/*` 工作树）
+ccx project init | status | compact | prune [--apply]   # 项目层（`ccx ctx init` 建项目层）
 ccx ctx add "…" | show              # 项目背景文件
 ccx config set projects.roots "目录;目录" ; ccx projects scan   # 本机项目目录（只存在 hub，不进仓库）
 ccx projects | projects show <名字>        # 列出项目 / 看一个：路径、简介、先读的规则、最近在做什么
@@ -352,6 +352,8 @@ ccx autonomy --project desk-pet         # 总管不用问能做多少：L0 / L1�
 ccx sync [--apply] [--only skills,memory,hooks,mcp]
 ccx doctor
 ```
+
+**硬盘与上下文防爆护栏（`#1500`）**：新会话开局时，未读交接展示最新 1 条外加最多 **5** 条较早未读的单行摘要（`HANDOFF_OLDER_MAX = 5`），超出条数只写省略计数，同时正常推进已读游标。`ccx project prune` 默认只读 **dry-run 预览**（`--cwd` 写在 `prune` 前后均可）；加 `--apply` 后：① 仅将超出 `--keep-handoffs`（默认 `50`，始终保留最新 1 条及所有未读交接）的已读旧交接移入 `.ccx/archives/handoffs/`；② 仅将超过 `--keep-reports-days`（默认 `30` 天）的 `.ccx/reports/` 旧文件移入 `.ccx/archives/reports/`；③ hub 的 `runs/` 仅做只读统计（`--keep-runs-days`，默认 `30` 天，不删除账本记录）；④ 仅对干净、已合入基线、未锁定、无活跃/启动中运行、无进行中 git 操作（如 rebase/merge）、无嵌套工作树的 `ccx/*`（或 detached）链接工作树执行不带 `--force` 的 `git worktree remove`（拒绝符号链接/Windows 联结越界，绝不静默删用户非 `ccx/` 分支或未合并改动）。
 
 `verify --list` 是经过工程检查的只读待判列表（`{"pending": [...]}`），按时间从新到旧排列。
 它排除运行中、临时、已忽略、已有判定（包括自动判定）、内部和评测运行；`--include-evals` 可包含内部和评测运行，

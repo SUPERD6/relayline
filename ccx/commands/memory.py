@@ -1,6 +1,7 @@
 """Shared memory and the project layer: mem, ctx, project, inbox, handoff."""
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 
@@ -758,7 +759,7 @@ def register(sub) -> None:
     pp.add_argument("--keep-reports-days", type=float, default=30.0, help="archive .ccx/reports files older than D days (default 30)")
     pp.add_argument("--keep-runs-days", type=float, default=30.0, help="report hub runs older than D days (report only, default 30)")
     pp.add_argument("--no-worktrees", action="store_true", help="skip scanning linked ccx worktrees")
-    pp.add_argument("--cwd", help="project directory")
+    pp.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
     pj.add_argument("--cwd")
     pj.set_defaults(fn=cmd_project)
     ib = sub.add_parser("inbox", help="keep a file/email the user gave you in .ccx/inbox + one journal line")

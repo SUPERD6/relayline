@@ -88,6 +88,7 @@ def test_project_prune_archives_only_seen_excess_handoffs_and_old_reports(tmp_pa
     p = Paths(hub)
     rid_old = "20261001-010101-aaaa"
     (p.runs / rid_old).mkdir(parents=True)
+    ledger.claim_final(p.runs / rid_old, "test")
     ledger.write_record(p.runs / rid_old, {
         "run_id": rid_old, "ts": old_ts, "state": "finished", "cwd": str(workspace.canonical(repo)),
     })
@@ -199,5 +200,143 @@ def test_project_prune_worktrees_removes_only_merged_clean_ccx_worktrees(tmp_pat
 def test_project_prune_rejects_negative_limits(tmp_path):
     repo = work_repo(tmp_path)
     project.init(repo)
-    r = _run_cli("project", "prune", "--cwd", str(repo), "--keep-handoffs", "-1")
-    assert r.returncode != 0
+    for args in (
+        ("--keep-handoffs", "-1"),
+        ("--keep-reports-days", "nan"),
+        ("--keep-runs-days", "inf"),
+    ):
+        r = _run_cli("project", "prune", "--cwd", str(repo), *args)
+        assert r.returncode != 0
+
+
+def test_project_cwd_before_prune_targets_explicit_project_and_rejects_missing(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    repo_a = work_repo(tmp_path / "a")
+    repo_b = work_repo(tmp_path / "b")
+    project.init(repo_a)
+    project.init(repo_b)
+
+    rep_a = repo_a / ".ccx" / "reports" / "old_a.log"
+    rep_b = repo_b / ".ccx" / "reports" / "old_b.log"
+    rep_a.parent.mkdir(parents=True)
+    rep_b.parent.mkdir(parents=True)
+    rep_a.write_text("a\n", encoding="utf-8")
+    rep_b.write_text("b\n", encoding="utf-8")
+    old_ts = time.time() - 60 * 86400
+    os.utime(rep_a, (old_ts, old_ts))
+    os.utime(rep_b, (old_ts, old_ts))
+
+    r = subprocess.run(
+        [sys.executable, "-B", "-X", "utf8", str(REPO / "ccx.py"),
+         "project", "--cwd", str(repo_b), "prune", "--apply", "--no-worktrees"],
+        cwd=str(repo_a), capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "CCX_HUB": str(tmp_path / "hub")},
+    )
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    assert out["project"] == str(workspace.canonical(repo_b))
+    assert rep_a.exists()
+    assert not rep_b.exists()
+    assert (repo_b / ".ccx" / "archives" / "reports" / "old_b.log").exists()
+
+    # Invalid explicit --cwd before prune must fail with exit code 3 instead of touching repo_a.
+    r_bad = subprocess.run(
+        [sys.executable, "-B", "-X", "utf8", str(REPO / "ccx.py"),
+         "project", "--cwd", str(tmp_path / "missing"), "prune", "--no-worktrees"],
+        cwd=str(repo_a), capture_output=True, text=True, encoding="utf-8",
+        env={**os.environ, "CCX_HUB": str(tmp_path / "hub")},
+    )
+    assert r_bad.returncode == 3
+
+
+def test_to_any_handoff_excludes_sender_from_seen_requirement(tmp_path):
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    f1 = _write_handoff(repo, "codex", "any", "## Next\n- broadcast 1\n", 1)
+    _write_handoff(repo, "codex", "any", "## Next\n- broadcast 2\n", 2)
+
+    seen_file = repo / ".ccx" / "handoff.seen.json"
+    # Legacy string cursor for sender alone must NOT mark `from=codex to=any` as seen.
+    seen_file.write_text(json.dumps({"codex": "2026-12-21T00:00:00"}), encoding="utf-8")
+    r1 = _run_cli("project", "prune", "--cwd", str(repo), "--keep-handoffs", "1", "--no-worktrees",
+                  env={"CCX_HUB": str(tmp_path / "hub")})
+    assert r1.returncode == 0, r1.stderr
+    assert json.loads(r1.stdout)["handoffs"]["candidates"] == []
+
+    # Once a non-sender reader (`claude`) has seen it, even when `codex` is also in seen.json, it becomes eligible.
+    seen_file.write_text(json.dumps({"codex": [], "claude": [f1.name]}), encoding="utf-8")
+    r2 = _run_cli("project", "prune", "--cwd", str(repo), "--keep-handoffs", "1", "--no-worktrees",
+                  env={"CCX_HUB": str(tmp_path / "hub")})
+    assert r2.returncode == 0, r2.stderr
+    assert json.loads(r2.stdout)["handoffs"]["candidates"] == [f1.name]
+
+
+def test_prune_skips_starting_run_in_progress_git_op_nested_worktree_and_external_link(tmp_path, monkeypatch):
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    (tmp_path / "mainrepo").mkdir()
+    repo = work_repo(tmp_path / "mainrepo")
+    project.init(repo)
+
+    # External directory linked under .ccx/reports must never be traversed or moved.
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    secret_old = outside / "do_not_move.log"
+    secret_old.write_text("external\n", encoding="utf-8")
+    old_ts = time.time() - 60 * 86400
+    os.utime(secret_old, (old_ts, old_ts))
+
+    reports = repo / ".ccx" / "reports"
+    reports.mkdir(parents=True)
+    link = reports / "ext_link"
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(outside), str(link))
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+
+    wt_root = repo.parent / workspace.SIBLING_WORKTREE_DIR / repo.name
+    wt_root.mkdir(parents=True)
+
+    # 1. Starting run (run dir created before run.json is published)
+    starting_id = "20261221-030303-init"
+    wt_starting = wt_root / starting_id
+    git(repo, "worktree", "add", "-b", f"ccx/{starting_id}", str(wt_starting), "HEAD")
+    hub = tmp_path / "hub"
+    p = Paths(hub)
+    (p.runs / starting_id).mkdir(parents=True)
+
+    # 2. Worktree with an in-progress git rebase marker
+    wt_rebase = wt_root / "run-rebasing"
+    git(repo, "worktree", "add", "--detach", str(wt_rebase), "HEAD")
+    gdir = Path(git(wt_rebase, "rev-parse", "--git-dir"))
+    if not gdir.is_absolute():
+        gdir = wt_rebase / gdir
+    (gdir / "rebase-merge").mkdir(parents=True)
+
+    # 3. Outer worktree containing a nested registered worktree under ignored .ccx/
+    wt_outer = wt_root / "run-outer"
+    git(repo, "worktree", "add", "-b", "ccx/run-outer", str(wt_outer), "HEAD")
+    wt_nested = wt_outer / ".ccx" / "nested-wt"
+    git(repo, "worktree", "add", "-b", "ccx/run-nested", str(wt_nested), "HEAD")
+
+    r = _run_cli("project", "prune", "--cwd", str(repo), "--apply", env={"CCX_HUB": str(hub)})
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+
+    # External file untouched and link reported as skipped error.
+    assert secret_old.exists()
+    assert out["reports"]["archived"] == []
+    assert any(e["error"] == "skipped_symlink_or_reparse" for e in out["reports"]["errors"])
+
+    kept = {row["path"]: row["reason"] for row in out["worktrees"]["kept"]}
+    assert kept[str(workspace.canonical(wt_starting))] == "active_run"
+    assert kept[str(workspace.canonical(wt_rebase))] == "git_operation_in_progress"
+    assert kept[str(workspace.canonical(wt_outer))] == "has_nested_worktree"
+    assert wt_starting.exists()
+    assert wt_rebase.exists()
+    assert wt_outer.exists()
+    # Second apply is idempotent.
+    r2 = _run_cli("project", "prune", "--cwd", str(repo), "--apply", env={"CCX_HUB": str(hub)})
+    assert r2.returncode == 0, r2.stderr

@@ -39,7 +39,7 @@ CONTEXT_TEMPLATE = """# 项目上下文 / Project context
 - 
 """
 IGNORES = [".ccx/inbox/", ".ccx/tasks/", ".ccx/cursors.json", ".ccx/*.lock", ".ccx/runs/", ".ccx/handoff.seen.json",
-           ".ccx/undo/", ".ccx/handoff.shown.json", ".ccx/handoffs/*.items.json"]
+           ".ccx/undo/", ".ccx/handoff.shown.json", ".ccx/handoffs/*.items.json", ".ccx/archives/"]
 
 
 @dataclass(frozen=True)
