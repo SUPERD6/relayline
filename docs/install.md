@@ -422,9 +422,11 @@ ccx where "the desk pet"                # which project a sentence is about: one
                                          # a linked worktree is listed under its repository; two clones of one remote stay two, marked `same_repo_as`; a deleted folder is skipped
 ccx run --project "the desk pet" "brief"   # delegate into it (its rules first; approval rules quoted, then --rules-ok)
 ccx autonomy --project desk-pet            # how much the manager does without asking: L0 / L1 (default) / L2
-ccx project init | status | compact ; ccx inbox "note" --file mail.eml   # project layer (`ccx ctx init` also does the init)
+ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file mail.eml   # project layer (`ccx ctx init` also does the init)
 ccx sync [--apply] [--only skills,memory,hooks,mcp] ; ccx doctor ; ccx uninstall [--apply]
 ```
+
+**Storage & start-up context guardrails (`#1500`):** at session start, `pending_handoff` lists the newest handoff plus at most **5** older unseen one-liners (`HANDOFF_OLDER_MAX = 5`), omitting earlier ones with a count line while advancing the seen cursor (so those omitted files will not re-flood the next session start and become eligible for archival once beyond `--keep-handoffs`; archived/moved files remain readable in `.ccx/archives/`). `ccx project prune` is read-only **dry-run by default** (`--cwd` works either before or after `prune`); with `--apply`, it archives only already-seen handoffs beyond `--keep-handoffs` (default `50`, always keeping the newest baton and every unseen handoff) to `.ccx/archives/handoffs/`, archives `.ccx/reports/` files older than `--keep-reports-days` (default `30`) to `.ccx/archives/reports/`, keeps hub `runs/` report-only (`--keep-runs-days`, default `30`, never deletes ledger records), and removes only clean, merged, unlocked, inactive `ccx/*` (or detached) linked worktrees without `--force` (skipping symlinks/junctions, nested worktrees, active or starting runs, in-progress git operations, and non-`ccx/` user branches).
 
 `verify --list` is an engineering-checked, read-only pending list (`{"pending": [...]}`), newest first.
 It excludes running, ephemeral, dismissed, already judged (including probable verdicts), internal and evaluation runs;
