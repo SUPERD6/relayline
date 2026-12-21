@@ -40,26 +40,32 @@ def _is_link_or_reparse(path: Path) -> bool:
 
 
 def _path_stays_inside(path: Path, parent: Path) -> bool:
-    """Ensure `path` and every directory between `parent` and `path` has no symlink/junction escape."""
+    """Ensure `path` stays strictly inside `parent` with no symlink/junction at any descendant step.
+
+    The `parent` directory itself is not rejected if it lives on a reparse point (e.g. OneDrive),
+    while any symlink/junction strictly below `parent` — including one pointing back to `parent`
+    itself, outside `parent`, or dangling — is rejected.
+    """
     try:
-        parent_can = workspace.canonical(parent)
-        path_can = workspace.canonical(path)
-    except OSError:
+        parent_norm = Path(os.path.normpath(os.path.abspath(str(parent))))
+        path_norm = Path(os.path.normpath(os.path.abspath(str(path))))
+        rel = os.path.relpath(str(path_norm), str(parent_norm))
+    except (OSError, ValueError):
         return False
-    if path_can != parent_can and not path_can.is_relative_to(parent_can):
+    if rel == ".." or rel.startswith(".." + os.sep) or os.path.isabs(rel):
         return False
-    cur = path
-    while True:
-        try:
-            if workspace.canonical(cur) == parent_can:
-                return True
-        except OSError:
-            return False
-        if _is_link_or_reparse(cur):
-            return False
-        if cur.parent == cur:
-            return False
-        cur = cur.parent
+    cur = parent_norm
+    if rel != ".":
+        for part in Path(rel).parts:
+            cur = cur / part
+            if _is_link_or_reparse(cur):
+                return False
+    try:
+        parent_can = workspace.canonical(parent_norm)
+        path_can = workspace.canonical(path_norm)
+    except (OSError, ValueError):
+        return False
+    return path_can == parent_can or path_can.is_relative_to(parent_can)
 
 
 def _dir_size(path: Path) -> int:
@@ -115,17 +121,21 @@ def _seen_by_target(seen: dict, sender: str, target: str, name: str, stamp: str)
 def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
     hdir = root / ".ccx" / "handoffs"
     archive_dir = root / ".ccx" / "archives" / "handoffs"
-    if not hdir.exists():
-        return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
-                "candidates": [], "kept": [], "archived": [], "errors": []}
-    if not hdir.is_dir() or not _path_stays_inside(hdir, root):
+    if not _path_stays_inside(hdir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/handoffs", "error": "unsafe_symlink_or_reparse"}]}
-    if apply and not _path_stays_inside(archive_dir, root):
+    if not _path_stays_inside(archive_dir, root):
         return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
                 "candidates": [], "kept": [], "archived": [],
                 "errors": [{"name": ".ccx/archives/handoffs", "error": "unsafe_symlink_or_reparse"}]}
+    if not hdir.exists():
+        return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
+                "candidates": [], "kept": [], "archived": [], "errors": []}
+    if not hdir.is_dir():
+        return {"total": 0, "total_bytes": 0, "keep_handoffs": keep_handoffs,
+                "candidates": [], "kept": [], "archived": [],
+                "errors": [{"name": ".ccx/handoffs", "error": "unsafe_symlink_or_reparse"}]}
 
     files = sorted((f for f in hdir.glob("*.md") if not _is_link_or_reparse(f) and f.is_file()), key=project._order)
     seen = project._seen(root)
@@ -189,17 +199,21 @@ def _prune_handoffs(root: Path, *, apply: bool, keep_handoffs: int) -> dict:
 def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) -> dict:
     rdir = root / ".ccx" / "reports"
     archive_dir = root / ".ccx" / "archives" / "reports"
-    if not rdir.exists():
-        return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
-                "candidates": [], "kept_count": 0, "archived": [], "errors": []}
-    if not rdir.is_dir() or not _path_stays_inside(rdir, root):
+    if not _path_stays_inside(rdir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
                 "errors": [{"rel": ".ccx/reports", "error": "unsafe_symlink_or_reparse"}]}
-    if apply and not _path_stays_inside(archive_dir, root):
+    if not _path_stays_inside(archive_dir, root):
         return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
                 "candidates": [], "kept_count": 0, "archived": [],
                 "errors": [{"rel": ".ccx/archives/reports", "error": "unsafe_symlink_or_reparse"}]}
+    if not rdir.exists():
+        return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
+                "candidates": [], "kept_count": 0, "archived": [], "errors": []}
+    if not rdir.is_dir():
+        return {"total_files": 0, "total_bytes": 0, "keep_reports_days": keep_days,
+                "candidates": [], "kept_count": 0, "archived": [],
+                "errors": [{"rel": ".ccx/reports", "error": "unsafe_symlink_or_reparse"}]}
 
     cutoff = now_ts - keep_days * 86400.0
     total_files = 0
@@ -232,13 +246,13 @@ def _prune_reports(root: Path, *, apply: bool, keep_days: float, now_ts: float) 
             total_bytes += st.st_size
             rel = item.relative_to(rdir).as_posix()
             if st.st_mtime < cutoff:
+                dest = archive_dir / rel
+                if not _path_stays_inside(dest.parent, root):
+                    errors.append({"rel": rel, "error": "unsafe_archive_destination"})
+                    continue
                 candidates.append({"rel": rel, "bytes": st.st_size})
                 if apply:
                     try:
-                        dest = archive_dir / rel
-                        if not _path_stays_inside(dest.parent, root):
-                            errors.append({"rel": rel, "error": "unsafe_archive_destination"})
-                            continue
                         moved = _safe_move(item, dest)
                         archived.append({"rel": rel, "to": str(workspace.canonical(moved)), "bytes": st.st_size})
                     except OSError as exc:
@@ -269,11 +283,12 @@ def _strictly_inside(child: Path, parent: Path) -> bool:
     return c != p and c.is_relative_to(p)
 
 
-def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str]]:
-    """Read-only inventory of hub runs tied to this project; returns active cwds and starting/unreadable run ids."""
+def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tuple[dict, list[Path], set[str], set[str]]:
+    """Read-only inventory of hub runs tied to this project; returns active cwds, protected ids, and seen run dirs."""
     cutoff = now_ts - keep_days * 86400.0
     active_cwds: list[Path] = []
     protected_run_ids: set[str] = set()
+    seen_run_dirs: set[str] = set()
     total_runs = 0
     total_bytes = 0
     old_finished = 0
@@ -286,7 +301,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             "old_finished_count": 0,
             "running_count": 0,
             "keep_runs_days": keep_days,
-        }, active_cwds, protected_run_ids
+        }, active_cwds, protected_run_ids, seen_run_dirs
 
     root_can = workspace.canonical(root)
     wt_sibling = workspace.canonical(root.parent / workspace.SIBLING_WORKTREE_DIR / root.name)
@@ -295,6 +310,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
     for d in p.runs.iterdir():
         if not d.is_dir() or _is_link_or_reparse(d):
             continue
+        seen_run_dirs.add(d.name)
         rf = d / "run.json"
         if not rf.exists():
             # `delegate.py` creates p.runs/<run_id> and its worktree before publishing run.json.
@@ -315,7 +331,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
             continue
         try:
             cwd_path = workspace.canonical(Path(raw_cwd))
-        except OSError:
+        except (OSError, ValueError):
             continue
         if not (_same_or_inside(cwd_path, root_can) or _same_or_inside(cwd_path, wt_sibling)
                 or _same_or_inside(cwd_path, wt_inside)):
@@ -337,7 +353,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
         "old_finished_count": old_finished,
         "running_count": running,
         "keep_runs_days": keep_days,
-    }, active_cwds, protected_run_ids
+    }, active_cwds, protected_run_ids, seen_run_dirs
 
 
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
@@ -421,6 +437,66 @@ def _is_run_dir_active_or_starting(p: Paths, run_id: str) -> bool:
     return not isinstance(rec, dict) or not rec or rec.get("state") == "running"
 
 
+def _has_concurrent_run_for_worktree(
+    p: Paths,
+    wt_path: Path,
+    run_id_hint: str,
+    known_run_dirs: set[str],
+    scan_started_at: float,
+) -> bool:
+    """Re-check hub run dirs right before removal, catching both matching run ids and concurrent resume runs."""
+    if (_is_run_dir_active_or_starting(p, wt_path.name)
+            or (run_id_hint and _is_run_dir_active_or_starting(p, run_id_hint))):
+        return True
+    if not p.runs.is_dir():
+        return False
+    try:
+        entries = list(p.runs.iterdir())
+    except OSError:
+        return True
+    for d in entries:
+        if not d.is_dir() or _is_link_or_reparse(d):
+            continue
+        is_new = d.name not in known_run_dirs
+        rf = d / "run.json"
+        if not rf.exists():
+            if is_new:
+                return True
+            continue
+        if not is_new:
+            try:
+                if rf.stat().st_mtime < scan_started_at - 2.0:
+                    continue
+            except OSError:
+                continue
+        try:
+            rec = ledger.read_record(rf)
+        except (OSError, ValueError, RecursionError):
+            if is_new:
+                return True
+            continue
+        if not isinstance(rec, dict) or not rec:
+            if is_new:
+                return True
+            continue
+        if rec.get("state") != "running":
+            continue
+        raw_cwd = rec.get("cwd")
+        if not isinstance(raw_cwd, str) or not raw_cwd:
+            if is_new:
+                return True
+            continue
+        try:
+            cwd_path = workspace.canonical(Path(raw_cwd))
+        except (OSError, ValueError):
+            if is_new:
+                return True
+            continue
+        if _same_or_inside(cwd_path, wt_path):
+            return True
+    return False
+
+
 def _prune_worktrees(
     root: Path,
     p: Paths,
@@ -431,14 +507,24 @@ def _prune_worktrees(
     current_cwd: Path | None,
 ) -> tuple[dict, dict]:
     if not (root / ".git").exists():
-        runs, _, _ = _scan_runs(root, p, keep_days=keep_runs_days, now_ts=now_ts)
+        runs, _, _, _ = _scan_runs(root, p, keep_days=keep_runs_days, now_ts=now_ts)
         return runs, {"candidates": [], "kept": [], "removed": [], "errors": []}
 
-    with workspace._worktree_lock(root):
+    try:
+        wt_lock = workspace._worktree_lock(root)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        runs, _, _, _ = _scan_runs(root, p, keep_days=keep_runs_days, now_ts=now_ts)
+        return runs, {"candidates": [], "kept": [], "removed": [],
+                      "errors": [{"error": str(exc) or "git worktree lock failed"}]}
+
+    with wt_lock:
         listed = _git(root, "worktree", "list", "--porcelain")
         # Scan hub runs AFTER listing worktrees so a concurrent `ccx run --worktree`
         # (which creates p.runs/<id> before make_worktree) cannot slip between them.
-        runs, active_cwds, protected_run_ids = _scan_runs(root, p, keep_days=keep_runs_days, now_ts=now_ts)
+        scan_started_at = time.time()
+        runs, active_cwds, protected_run_ids, known_run_dirs = _scan_runs(
+            root, p, keep_days=keep_runs_days, now_ts=now_ts,
+        )
         if listed.returncode != 0:
             return runs, {"candidates": [], "kept": [], "removed": [],
                           "errors": [{"error": listed.stderr.strip() or "git worktree list failed"}]}
@@ -526,9 +612,8 @@ def _prune_worktrees(
             if _git(root, "merge-base", "--is-ancestor", head, base).returncode != 0:
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "unmerged_commits"})
                 continue
-            # Re-check hub run dirs right before removal in case a concurrent run just claimed this id.
-            if (_is_run_dir_active_or_starting(p, wt_path.name)
-                    or (run_id_hint and _is_run_dir_active_or_starting(p, run_id_hint))):
+            # Re-check hub run dirs right before removal (covers both matching run ids and concurrent resume runs).
+            if _has_concurrent_run_for_worktree(p, wt_path, run_id_hint, known_run_dirs, scan_started_at):
                 kept.append({"path": wt_str, "branch": short_branch, "reason": "active_run"})
                 continue
 
@@ -578,7 +663,7 @@ def prune_project(
             root_can, p, keep_runs_days=keep_runs_days, now_ts=now_ts, apply=apply, current_cwd=current_cwd,
         )
     else:
-        runs, _, _ = _scan_runs(root_can, p, keep_days=keep_runs_days, now_ts=now_ts)
+        runs, _, _, _ = _scan_runs(root_can, p, keep_days=keep_runs_days, now_ts=now_ts)
         worktrees = {"skipped": True, "candidates": [], "kept": [], "removed": [], "errors": []}
     return {
         "mode": "apply" if apply else "dry-run",

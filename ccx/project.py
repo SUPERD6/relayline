@@ -345,8 +345,9 @@ def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int
                   for f2, m2, t in older_shown]
         if omitted:
             others.append(
-                f"- ... and {omitted} earlier unseen handoff(s) omitted to keep start-up context bounded "
-                "(inspect .ccx/handoffs/)"
+                f"- ... and {omitted} earlier unseen handoff(s) omitted from start-up text "
+                "(marked seen so the next start stays bounded; inspect .ccx/handoffs/ before running "
+                "ccx project prune --apply)"
             )
         shown = (f"[ccx: {len(todo)} handoffs to you not seen yet (parallel sessions); the newest first, then the "
                  f"others — read the one that belongs to your task]\n" + head + body

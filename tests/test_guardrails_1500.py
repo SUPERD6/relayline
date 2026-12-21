@@ -194,6 +194,15 @@ def test_project_prune_worktrees_removes_only_merged_clean_ccx_worktrees(tmp_pat
     assert wt_user.exists()
     assert wt_active.exists()
 
+    # Non-empty apply followed by a second apply is idempotent: zero candidates, removals, or archives.
+    r_apply2 = _run_cli("project", "prune", "--cwd", str(repo), "--apply", env={"CCX_HUB": str(hub)})
+    assert r_apply2.returncode == 0, r_apply2.stderr
+    applied2 = json.loads(r_apply2.stdout)
+    assert applied2["worktrees"]["candidates"] == []
+    assert applied2["worktrees"]["removed"] == []
+    assert applied2["reports"]["archived"] == []
+    assert applied2["handoffs"]["archived"] == []
+
 
 def test_project_prune_rejects_negative_limits(tmp_path):
     repo = work_repo(tmp_path)
@@ -385,8 +394,140 @@ def test_prune_blocks_intermediate_archive_link_and_handles_missing_git_exe(tmp_
     assert not (outside / "deep" / "old.log").exists()
     assert any(e["error"] == "unsafe_archive_destination" for e in out["reports"]["errors"])
 
-    # Missing git executable returns an error record in worktrees instead of crashing prune_project.
+    # Missing git executable (covering BOTH workspace._worktree_lock -> workspace.exe_path
+    # and guardrails._git -> runners.exe_path) returns an error record without crashing.
     from ccx import guardrails
-    with mock.patch.object(guardrails.runners, "exe_path", side_effect=FileNotFoundError("git not found")):
+    with mock.patch.object(workspace, "exe_path", side_effect=FileNotFoundError("git not found")), \
+            mock.patch.object(guardrails.runners, "exe_path", side_effect=FileNotFoundError("git not found")):
         res = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=False)
     assert res["worktrees"]["errors"] and "git not found" in res["worktrees"]["errors"][0]["error"]
+
+
+def test_prune_rejects_self_root_links_dangling_links_and_allows_reparse_project_root(tmp_path):
+    from ccx import guardrails
+
+    (tmp_path / "repo").mkdir()
+    repo = work_repo(tmp_path / "repo")
+    project.init(repo)
+
+    # Create an old source file directly in repo root that MUST NEVER be moved.
+    src_file = repo / "important_source.py"
+    src_file.write_text("print('keep')\n", encoding="utf-8")
+    old_ts = time.time() - 60 * 86400
+    os.utime(src_file, (old_ts, old_ts))
+
+    # 1. `.ccx/reports` pointing back to `repo` itself must be rejected (both dry-run and apply).
+    rdir = repo / ".ccx" / "reports"
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(repo), str(rdir))
+    else:
+        rdir.symlink_to(repo, target_is_directory=True)
+
+    res_dry = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=False, prune_worktrees=False)
+    assert any(e["error"] == "unsafe_symlink_or_reparse" for e in res_dry["reports"]["errors"])
+    res_app = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=True, prune_worktrees=False)
+    assert any(e["error"] == "unsafe_symlink_or_reparse" for e in res_app["reports"]["errors"])
+    assert src_file.exists()
+
+    # Clean up the self-link before testing archive self-link.
+    if os.name == "nt":
+        os.rmdir(rdir)
+    else:
+        rdir.unlink()
+
+    # 2. `.ccx/archives/reports` pointing back to `repo` itself must be rejected in dry-run and apply.
+    rdir.mkdir(parents=True)
+    old_rep = rdir / "old.log"
+    old_rep.write_text("old\n", encoding="utf-8")
+    os.utime(old_rep, (old_ts, old_ts))
+    arch_reports = repo / ".ccx" / "archives" / "reports"
+    arch_reports.parent.mkdir(parents=True, exist_ok=True)
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(repo), str(arch_reports))
+    else:
+        arch_reports.symlink_to(repo, target_is_directory=True)
+
+    res_arch = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=True, prune_worktrees=False)
+    assert any(e["error"] == "unsafe_symlink_or_reparse" for e in res_arch["reports"]["errors"])
+    assert old_rep.exists()
+    assert not (repo / "old.log").exists()
+
+    if os.name == "nt":
+        os.rmdir(arch_reports)
+    else:
+        arch_reports.unlink()
+
+    # 3. Project root itself being a reparse point (e.g. OneDrive root) must NOT cause false positives,
+    #    while a dangling symlink at `.ccx/handoffs` or `.ccx/archives/handoffs` must still error in dry-run.
+    real_is_link = guardrails._is_link_or_reparse
+    repo_norm = os.path.normcase(os.path.normpath(os.path.abspath(str(workspace.canonical(repo)))))
+    dangling_hdir = os.path.normcase(os.path.normpath(os.path.abspath(str(workspace.canonical(repo) / ".ccx" / "handoffs"))))
+
+    def _fake_is_link(pth: Path) -> bool:
+        norm = os.path.normcase(os.path.normpath(os.path.abspath(str(pth))))
+        if norm == repo_norm:
+            return True  # simulate OneDrive/reparse project root
+        if norm == dangling_hdir:
+            return True  # simulate dangling symlink on non-existent .ccx/handoffs
+        return real_is_link(pth)
+
+    with mock.patch.object(guardrails, "_is_link_or_reparse", side_effect=_fake_is_link):
+        assert guardrails._path_stays_inside(workspace.canonical(repo) / ".ccx" / "reports", workspace.canonical(repo))
+        res_reparse = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=False, prune_worktrees=False)
+    assert res_reparse["reports"]["errors"] == []
+    assert [c["rel"] for c in res_reparse["reports"]["candidates"]] == ["old.log"]
+    assert any(e["error"] == "unsafe_symlink_or_reparse" for e in res_reparse["handoffs"]["errors"])
+
+
+def test_prune_protects_concurrent_resume_run_and_nul_cwd_in_corrupt_run(tmp_path, monkeypatch):
+    from ccx import guardrails
+
+    for k, v in GIT_ENV.items():
+        monkeypatch.setenv(k, v)
+    (tmp_path / "mainrepo").mkdir()
+    repo = work_repo(tmp_path / "mainrepo")
+    project.init(repo)
+
+    wt_root = repo.parent / workspace.SIBLING_WORKTREE_DIR / repo.name
+    wt_root.mkdir(parents=True)
+    wt_resumed = wt_root / "20261221-010101-old"
+    git(repo, "worktree", "add", "-b", "ccx/20261221-010101-old", str(wt_resumed), "HEAD")
+
+    hub = tmp_path / "hub"
+    p = Paths(hub)
+    # Corrupt run.json with NUL byte in cwd must not crash _scan_runs.
+    (p.runs / "20261221-000001-nul").mkdir(parents=True)
+    ledger.write_record(p.runs / "20261221-000001-nul", {
+        "run_id": "20261221-000001-nul",
+        "state": "done",
+        "cwd": "bad\x00path",
+    })
+
+    # Inject a concurrent resume/follow-up run (brand new run_id reusing wt_resumed)
+    # AFTER _scan_runs returns and RIGHT BEFORE `git worktree remove` would execute.
+    real_git = guardrails._git
+    injected = {"done": False}
+
+    def _racy_git(cwd: Path, *args: str):
+        res = real_git(cwd, *args)
+        if not injected["done"] and len(args) >= 2 and args[0] == "merge-base" and args[1] == "--is-ancestor":
+            injected["done"] = True
+            resume_id = "20261221-090909-resume"
+            (p.runs / resume_id).mkdir(parents=True)
+            ledger.write_record(p.runs / resume_id, {
+                "run_id": resume_id,
+                "state": "running",
+                "cwd": str(workspace.canonical(wt_resumed)),
+            })
+        return res
+
+    with mock.patch.object(guardrails, "_git", side_effect=_racy_git):
+        out = guardrails.prune_project(repo, p, apply=True)
+
+    assert injected["done"]
+    assert wt_resumed.exists()
+    assert out["worktrees"]["removed"] == []
+    kept = {row["path"]: row["reason"] for row in out["worktrees"]["kept"]}
+    assert kept[str(workspace.canonical(wt_resumed))] == "active_run"
