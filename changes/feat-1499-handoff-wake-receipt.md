@@ -1,0 +1,1 @@
+- Controlled cross-client handoff receipt state (`delivered` / `read` / `accepted` / `blocked`) and opt-in directed wake (`ccx handoff --handoff-id`, `--wake`, `--target-session`, `--ack`, `--write-receipt`, `--receipt-status`; `[handoff] auto_wake` off by default, never starts a daemon, never transfers lead authority, and blocks wake/receipt loops) (#1499).

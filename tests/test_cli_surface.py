@@ -167,7 +167,9 @@ ROUTE_ADVANCED = ("--role --cwd --mode --to --parallel --files --independent-par
 ADVANCED = {"route": ROUTE_ADVANCED,
             "propose": ROUTE_ADVANCED + " --days",
             "way": "--kind --with --from --force --label --days --include-evals",
-            "handoff": "--title --session --no-model --max-chars --minutes --difficulty --risk"}
+            "handoff": ("--title --session --no-model --max-chars --minutes --difficulty --risk "
+                        "--handoff-id --wake --target-session --ack --state --step --reason "
+                        "--write-receipt --receipt-status")}
 
 
 def _command(name: str) -> argparse.ArgumentParser:
@@ -187,7 +189,7 @@ def test_help_lists_the_common_options_first_and_the_rest_under_advanced(name):
     # no option sits in a third group, and grouping hides none of them
     every = {o for a in p._actions for o in a.option_strings} - {"-h", "--help"}
     assert main | rare == every
-    assert [o for a in p._actions if a.required for o in a.option_strings] == (["--to"] if name == "handoff" else [])
+    assert [o for a in p._actions if a.required for o in a.option_strings] == []
     text = p.format_help()
     for o in every:
         assert re.search(r"\n  " + re.escape(o) + r"(\s|$)", text), o
