@@ -19,6 +19,7 @@ from pathlib import Path
 
 from . import ledger
 from .config import Paths, codex_home, loads_deep_safe
+from .ledger import recorded_name
 from .runners import ccx_alive, pid_alive, same_process, usage_dict
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
@@ -53,14 +54,50 @@ def _claude_usage(lines) -> dict:
     return tot
 
 
-def _codex_attempt(sid: str, since: float, home: Path | None = None) -> tuple[dict | None, dict | None]:
+def _reading(usage) -> dict | None:
+    from .agents.codex import _checked_total
+    if not isinstance(usage, dict):
+        return None
+    return _checked_total({"input": usage.get("input_tokens"), "cached": usage.get("cached_input_tokens", 0),
+                           "output": usage.get("output_tokens", 0)})
+
+
+def _session_window(readings, before, since):
+    """Establish the start before checking the window, even if the files were read in another order."""
+    from .agents.codex import _checked_total
+
+    start = _checked_total(before)
+    has_history = before is not None
+    total = None
+    dated = sorted((r for r in readings if r[0] is not None), key=lambda r: r[0])
+    for stamp, counts in dated:
+        if stamp < since:
+            has_history = True  # even damaged history rules out assuming a new session
+            start = _checked_total(counts, start) or start
+        else:
+            total = _checked_total(counts, total or start) or total
+    # A consistent undated total can move the next resume boundary forward. It cannot
+    # turn unknown history into a first turn or override a dated charge for this turn.
+    dated_end = total
+    for stamp, counts in readings:
+        if stamp is None:
+            total = _checked_total(counts, total or start) or total
+    end = dated_end or (total if start or not since else None)
+    growth = None
+    if end and end != start and (start or not has_history):
+        growth = {k: v - (start or {}).get(k, 0) for k, v in end.items()}
+    return growth, total or start
+
+
+def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
+                   before: dict | None = None) -> tuple[dict | None, dict | None]:
     """From the session's rollout file(s): (what its requests since `since` cost, as {input, cached, output}; the
-    session's running total of completed work, as its last token_count says). codex-cli 0.164 writes a
+    last reliable token_count for completed work). codex-cli 0.164 writes a
     token_usage_record per request, also for a turn that never finished; its token_count total covers only what
     got that far (a turn stopped during its first request was in no token_count at all: real run, 2026-10-25)."""
     from .usage import _ts, walk
     root = (home or codex_home()) / "sessions"
-    spent, total = None, None
+    spent, readings = None, []
     for f in walk(root, f"rollout-*{sid}.jsonl") if sid else []:
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -74,22 +111,27 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None) -> tuple[di
                     continue
                 if not isinstance(e, dict):
                     continue
-                pl = e.get("payload") or {}
+                pl = e.get("payload")
+                if not isinstance(pl, dict):
+                    continue
+                stamp = e.get("timestamp")
+                try:
+                    t = _ts(stamp) if isinstance(stamp, str) else None
+                except (OSError, OverflowError):
+                    t = None
                 if e.get("type") == "token_usage_record":
-                    t = _ts(e.get("timestamp"))
-                    u = pl.get("usage") or {}
-                    if t is not None and t >= since and u:
-                        spent = spent or {"input": 0, "cached": 0, "output": 0}
-                        spent["input"] += int(u.get("input_tokens", 0) or 0)
-                        spent["cached"] += int(u.get("cached_input_tokens", 0) or 0)
-                        spent["output"] += int(u.get("output_tokens", 0) or 0)
-                elif pl.get("type") == "token_count":
-                    tot = (pl.get("info") or {}).get("total_token_usage")
-                    if tot:
-                        total = {"input": int(tot.get("input_tokens", 0) or 0),
-                                 "cached": int(tot.get("cached_input_tokens", 0) or 0),
-                                 "output": int(tot.get("output_tokens", 0) or 0)}
-    return spent, total
+                    u = _reading(pl.get("usage"))
+                    if t is not None and t < since:
+                        readings.append((t, None))  # there was a prior request, even without a session total
+                    elif t is not None and u is not None:
+                        spent = spent or dict.fromkeys(u, 0)
+                        for key, value in u.items():
+                            spent[key] += value
+                elif pl.get("type") == "token_count" and isinstance(pl.get("info"), dict):
+                    readings.append((t, _reading(pl["info"].get("total_token_usage"))))
+    growth, total = _session_window(readings, before, since)
+    # Interrupted requests can be absent from token_count. Do not add both sources together.
+    return spent if spent is not None else growth, total
 
 
 def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
@@ -130,15 +172,14 @@ def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: fl
         u, lines = _claude_partial(sid, cwd, since, home)
         return (u if any(u.values()) else {}), None, lines
     if cli == "codex" and sid:
-        from .agents.codex import _codex_growth
-        spent, total = _codex_attempt(sid, since)
-        if total and before and total["input"] < before.get("input", 0):
-            total = None                   # an older reading than what is counted already: keep the baseline
-        if spent:
+        from .agents.codex import _checked_total
+        start = _checked_total(before)
+        spent, reading = _codex_attempt(sid, since, before=before)
+        total = _checked_total(reading, start)
+        if spent and any(spent.values()):
             return usage_dict(fresh=max(0, spent["input"] - spent["cached"]), cached=spent["cached"],
-                              out=spent["output"]), total or before, []
-        if total:
-            return _codex_growth(total, before or {}), total, []
+                              out=spent["output"]), total or start, []
+        return {}, total or start, []
     return {}, None, []
 
 
@@ -157,7 +198,7 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     usage read back (kind `attempt_kind`, else `kind`), then the final state and its one ledger row. None if
     someone else closed it."""
     from . import learn
-    from .agents.codex import _codex_seen
+    from .agents.codex import _checked_total, _codex_seen
     run_dir = p.runs / run_id
     taken_over = False
     # --abandon serializes the claim with live writes. Once final.lock exists the
@@ -182,12 +223,29 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     # began, items that are not objects included: compared with the list's own length (another shape: 0)
     atts = ledger.attempts_of(rec)
     raw = rec.get("attempts")
-    if cur and (len(raw) if isinstance(raw, list) else 0) <= int(cur.get("n", 0)):
-        cli, sid = cur.get("cli") or cur.get("agent"), rec.get("session_id")
-        cwd = Path(rec["cwd"]) if rec.get("cwd") else None
-        since = float(cur.get("t0") or 0)         # time.time() when delegate started this attempt (wall clock)
-        before = cur.get("before") or _codex_seen({**rec, "attempts": atts}).get(sid)
-        u, total, lines = _partial(cli, sid, "", cwd, since, before)
+    if isinstance(cur, dict) and cur and (len(raw) if isinstance(raw, list) else 0) <= int(cur.get("n", 0)):
+        # #1482: a provider can use another agent's CLI, and the run's target or last agent may have changed.
+        # Keep the vendor separately. Explicit nulls below also clear stale executor fields on the run.
+        agent, model = recorded_name(cur.get("agent")), recorded_name(cur.get("model"))
+        # Extract identity before copying launch metadata. The original record stays intact.
+        cur = cur.copy()
+        vendor = recorded_name(cur.pop("vendor", None))
+        cli = recorded_name(cur.get("cli")) or agent
+        sid = recorded_name(rec.get("session_id"))
+        since = cur.get("t0")
+        if not ledger._is_finite_num(since) or since <= 0:
+            since = None
+        u, total, lines = {}, None, []
+        if cli and sid and since is not None:  # a zero start would count the whole resumed session
+            cwd = Path(rec["cwd"]) if rec.get("cwd") else None
+            # The launcher saves a baseline only for CLIs with cumulative token readings.
+            prior = _codex_seen({**rec, "attempts": atts}).get(sid)
+            before = cur.get("before")
+            if prior is not None:
+                before = _checked_total(before, prior) or prior
+            elif before is None and any(a.get("session_id") == sid for a in atts):
+                before = {}  # a prior attempt exists but its baseline is unreadable
+            u, total, lines = _partial(cli, sid, "", cwd, since, before)
         req_usages = None
         if cli == "claude" and u:
             try:           # a request over the model's long-prompt threshold is priced higher (#759, #794)
@@ -195,24 +253,34 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
                 req_usages = reqstats.claude_request_usages(lines)
             except Exception:  # noqa: BLE001 — only refines the estimate; without it the flat price stays
                 req_usages = None
-        ae = learn.price_usd(p, cur["agent"], cur["model"], u, ts=cur.get("t0"), requests=req_usages) if u else None
+        ae = learn.price_usd(p, agent, model, u, ts=since, requests=req_usages) if u and agent and model else None
         if not isinstance(rec.get("attempts"), list):
             rec["attempts"] = []        # #1140: a value of another shape (no attempt in it) gives way to this attempt
         rec["attempts"].append({
-            "agent": cur["agent"], "tier": cur.get("tier"), "rung": cur.get("rung"), "model": cur.get("model"),
-            "effort": cur.get("effort"), "ok": False, "kind": attempt_kind or kind,
-            "seconds": round(max(0.0, time.time() - float(cur.get("t0") or time.time())), 1), "usage": u,
+            "agent": agent, "tier": cur.get("tier"), "rung": cur.get("rung"), "model": model,
+            **({"vendor": vendor} if vendor else {}),
+            "effort": recorded_name(cur.get("effort")), "ok": False, "kind": attempt_kind or kind,
+            # Keep a numeric seconds field for older readers, without claiming we measured zero.
+            "seconds": round(max(0.0, time.time() - since), 1) if since is not None else 0.0, "usage": u,
+            **({"seconds_unknown": True} if since is None else {}),
             "cost_usd": None, "ae_usd": round(ae, 6) if ae is not None else None, "error": why,
             "auth_problem": False, "retry_after": None, "session_id": sid, "recovered": True,
             **{k: cur[k] for k in ("credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note") if k in cur},
             **({"codex_total": total} if total else {})})
     last = (ledger.attempts_of(rec) or [{}])[-1]
-    rec.update({key: last[key] for key in ("agent", "model", "effort") if key in last})
+    # Older recovered attempts may omit the keys entirely. Clear stale run fields without rewriting history.
+    identity = ledger.interrupted_identity(rec, last)
+    for key in ("agent", "model", "effort"):
+        if identity is not None:
+            rec[key] = identity[key]
+        elif key in last:
+            rec[key] = last[key]
     rec.update(state=state, kind=kind, ok=False, error=why)
     ledger.write_record(run_dir, rec)
     if taken_over or (run_dir / "final.lock.1").exists():
-        ledger.append_once(p, rec)     # a holder taken for gone that was not must not make it two rows (nor one whose
-        #                                final.lock was deleted by hand while its takeovers stayed)
+        # A holder taken for gone must not make it two rows (nor one whose final.lock was deleted by hand
+        # while its takeovers stayed).
+        ledger.append_once(p, rec)
     else:
         ledger.append(p, rec)
     return rec

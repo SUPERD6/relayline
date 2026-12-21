@@ -118,16 +118,49 @@ def attempts_of(record) -> list[dict]:
     return [a for a in atts if isinstance(a, dict)] if isinstance(atts, list) else []
 
 
+def recorded_name(value: object) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def agent_or_unknown(attempt: dict) -> str:
+    """#1482: never infer a missing name from the request when attributing a recorded amount."""
+    return recorded_name(attempt.get("agent")) or "unknown"
+
+
+def interrupted_identity(record: dict, attempt: dict) -> dict | None:
+    """A closer can find the last attempt already saved, without a recovery marker (#1482).
+    current.n counts all raw entries. Use current only for that exact slot, never a previous executor."""
+    current, raw = record.get("current"), record.get("attempts")
+    matched = (isinstance(current, dict) and type(current.get("n")) is int
+               and isinstance(raw, list) and raw and current["n"] == len(raw) - 1 and raw[-1] is attempt)
+    if not matched and not attempt.get("recovered"):
+        return None
+    fields = {key: recorded_name(attempt.get(key)) for key in ("agent", "model", "effort")}
+    if matched:
+        # A contradictory launch record cannot fill in even the fields that happen to be blank.
+        for key in (*fields, "vendor", "cli"):
+            saved, planned = recorded_name(attempt.get(key)), recorded_name(current.get(key))
+            if saved and planned and saved != planned:
+                return fields
+        return {key: value or recorded_name(current.get(key)) for key, value in fields.items()}
+    return fields
+
+
 def record_quota(record: dict, cfg: dict) -> dict[str, float]:
     """Each attempt uses its own provider/model, including cross-provider fallback."""
     billing_config(cfg)
     out: dict[str, float] = {}
     for a in attempts_of(record):
-        agent = a.get("agent") or record.get("to") or ""
-        model = a.get("model") or model_of(a.get("rung") or "")
+        identity = interrupted_identity(record, a)
+        if identity is not None:
+            agent = agent_or_unknown(identity)
+            model = identity["model"]
+        else:
+            agent = a.get("agent") or record.get("to") or ""
+            model = a.get("model")
         value = a.get("quota_units")
         if value is None or _bad_num(value):       # a stored figure that is not a real number: worked out again (#1158)
-            value = quota_units(cfg, agent, model, a.get("usage") or {})
+            value = quota_units(cfg, agent, model or model_of(a.get("rung") or ""), a.get("usage") or {})
         out[agent] = round(out.get(agent, 0) + value, 6)
     return out
 
@@ -302,7 +335,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     by: dict[str, float] = {}
     for a in atts:
         if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"]):
-            by[a["agent"]] = round(by.get(a["agent"], 0.0) + a["ae_usd"], 6)
+            agent = agent_or_unknown(interrupted_identity(record, a) or a)
+            by[agent] = round(by.get(agent, 0.0) + a["ae_usd"], 6)
     slim["ae_by_agent"] = by
     slim["quota_by_agent"] = record_quota(record, cfg or {})
     slim["quota_units"] = round(sum(slim["quota_by_agent"].values()), 6)
@@ -313,7 +347,11 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         for k, v in (a.get("usage") or {}).items():
             u4[k] = u4.get(k, 0) + _count(v)
     slim["usage4"] = u4
-    slim["seconds"] = round(sum(_ok_num(a["seconds"]) for a in atts), 1)
+    elapsed = [a["seconds"] for a in atts if _is_finite_num(a.get("seconds"))
+               and not (a.get("recovered") and a.get("seconds_unknown") is True)]
+    slim["seconds"] = round(sum(elapsed), 1)
+    if len(elapsed) < len(atts):
+        slim["seconds_unknown"] = len(atts) - len(elapsed)
     if "check_baseline_seconds" in record:
         slim["check_baseline_seconds"] = record["check_baseline_seconds"]
     slim.update(timing_fields(record))
@@ -742,7 +780,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
     codex_total). The ledger is backed up first."""
     import time
     from . import learn
-    from .agents.codex import _codex_growth, _codex_total
+    from .agents.codex import _codex_growth, _session_total
     recs, skipped = [], 0
     for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
         try:
@@ -768,14 +806,13 @@ def repair(p: Paths, apply: bool = False) -> dict:
         try:
             rec_try, seen_try = copy.deepcopy(rec), dict(seen)
             for a in rec_try.get("attempts", []):
-                sid, u = a.get("session_id"), a.get("usage")
-                if a.get("agent") != "codex" or not sid or not u:
+                sid = a.get("session_id")
+                if not sid or (total := _session_total(a, seen_try.get(sid))) is None:
                     continue
-                if a.get("codex_total"):                       # counted correctly already
-                    seen_try[sid] = a["codex_total"]
+                if a.get("codex_total"):  # keep the baseline without changing the attempt or its identity
+                    seen_try[sid] = total
                     continue
-                total = _codex_total(u)
-                if sid in seen_try and all(total[k] >= seen_try[sid].get(k, 0) for k in total):
+                if sid in seen_try:
                     a["usage"] = _codex_growth(total, seen_try[sid])
                     ae = learn.price_usd(p, "codex", a.get("model"), a["usage"])
                     a["ae_usd"] = round(ae, 6) if ae is not None else None
@@ -787,6 +824,13 @@ def repair(p: Paths, apply: bool = False) -> dict:
             continue
         seen = seen_try
         if not (touched and isinstance(rec_try.get("run_id"), str)):    # no run_id: it cannot be matched to a row, so it is not rewritten
+            continue
+        # #1111, #1482: a missing duration or an unattributed charge can block a rewrite,
+        # but cannot erase readable usage. The next run still needs this session total.
+        if any(not _is_finite_num(a.get("seconds")) or
+               (a.get("ae_usd") is not None and not a.get("recovered") and not recorded_name(a.get("agent")))
+               for a in rec.get("attempts", [])):
+            skipped += 1
             continue
         if cfg is None:               # the ledger row is made here, before the lock
             try:

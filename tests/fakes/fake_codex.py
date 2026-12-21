@@ -153,6 +153,7 @@ if os.environ.get("FAKE_GRANDCHILD"):
     with open(os.environ["FAKE_GRANDCHILD"], "w", encoding="utf-8") as fh:
         fh.write(str(gc.pid))
 if mode == "hang":
+    from datetime import datetime, timezone
     # FAKE_HANG_S: how long; with CODEX_HOME its session file grows every 2 s, like a live Codex (for ccx ui)
     end = time.time() + float(os.environ.get("FAKE_HANG_S") or 30)
     live = os.path.join(os.environ["CODEX_HOME"], "sessions", time.strftime("%Y/%m/%d"),
@@ -165,14 +166,16 @@ if mode == "hang":
             with locked_append(live) as fh:
                 if n == 1:              # a headless run's session file, as codex exec writes it
                     fh.write(json.dumps({"type": "session_meta", "payload": {"id": tid, "originator": "codex_exec"}}) + "\n")
+                # The first reading can be the only one before a stop. Keep it after the fractional start time.
+                stamp = datetime.fromtimestamp(time.time(), timezone.utc).isoformat()
                 if os.environ.get("FAKE_RECORDS"):
                     # codex-cli 0.164: a token_usage_record per request; no token_count until the turn gets further
-                    fh.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    fh.write(json.dumps({"timestamp": stamp,
                                          "type": "token_usage_record", "payload": {"thread_id": tid, "usage": {
                                              "input_tokens": 19245, "cached_input_tokens": 0,
                                              "output_tokens": 207}}}) + "\n")
                 else:
-                    fh.write(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    fh.write(json.dumps({"timestamp": stamp,
                                          "type": "event_msg", "payload": {"type": "token_count", "info": {
                                              "total_token_usage": {"input_tokens": 3000 * n, "cached_input_tokens": 1000 * n,
                                                                    "output_tokens": 120 * n}}}}) + "\n")

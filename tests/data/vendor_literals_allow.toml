@@ -259,12 +259,6 @@ kind = "own"
 why = "a built-in sub-agent rung: Claude Code's Agent tool"
 
 [[allow]]
-file = "ccx/ledger.py"
-code = '''a.get('agent') != 'codex''''
-kind = "own"
-why = "Codex reports usage as a running total per session"
-
-[[allow]]
 file = "ccx/prompts.py"
 code = '''cli == 'claude''''
 kind = "own"

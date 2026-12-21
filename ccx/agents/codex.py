@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import tomllib
 from pathlib import Path
 
@@ -185,14 +186,47 @@ def _add_children(usage: dict, session: str, since: float, kids: dict) -> dict:
     return out
 
 
+def _session_total(a: dict, previous: dict | None = None) -> dict | None:
+    """The CLI records a session total even for a provider alias or a lost agent name (#1482).
+    Only old ordinary Codex attempts stored it as usage. Recovered usage is per attempt."""
+    total = a.get("codex_total")
+    if not total:
+        usage = a.get("usage")
+        if a.get("recovered") or a.get("agent") != "codex" or not isinstance(usage, dict) or not usage:
+            return None
+        if not all(_valid_count(usage.get(k, 0)) for k in ("input_tokens", "cached_input_tokens", "output_tokens")):
+            return None
+        total = _codex_total(usage)
+    return _checked_total(total, previous)
+
+
+def _valid_count(value: object) -> bool:
+    return type(value) in (int, float) and 0 <= value <= sys.float_info.max
+
+
+def _checked_total(total: object, previous: dict | None = None) -> dict | None:
+    """Use one cumulative reading in recovery, repair and resume, or none of it."""
+    if not isinstance(total, dict) or "input" not in total:
+        return None
+    counts = {key: total.get(key, 0) for key in ("input", "cached", "output")}
+    if not all(_valid_count(v) for v in counts.values()):
+        return None
+    # A stale or partial snapshot must not make the next turn pay twice for the same tokens.
+    if previous and any(counts[key] < previous.get(key, 0) for key in counts):
+        return None
+    # Each input is either cached or fresh. The cached part cannot grow faster than their sum.
+    if previous and counts["cached"] - previous.get("cached", 0) > counts["input"] - previous.get("input", 0):
+        return None
+    return counts if counts["cached"] <= counts["input"] else None
+
+
 def _codex_seen(prev: dict | None) -> dict:
-    """Running totals of the Codex sessions an earlier run used (older records stored the total as usage)."""
+    """Running totals of the Codex sessions an earlier run used."""
     seen = {}
     for a in (prev or {}).get("attempts", []):
-        if a.get("agent") == "codex" and a.get("session_id") and a.get("usage"):
-            if a.get("recovered") and not a.get("codex_total"):
-                continue            # read back after a kill: its own usage, not a running total of the session
-            seen[a["session_id"]] = a.get("codex_total") or _codex_total(a["usage"])
+        if isinstance(a, dict) and isinstance(sid := a.get("session_id"), str) and sid:
+            if (total := _session_total(a, seen.get(sid))) is not None:
+                seen[sid] = total
     return seen
 
 
