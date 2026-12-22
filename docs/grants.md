@@ -29,8 +29,8 @@ stand-alone grants. No command does so yet.
 The grant must match the project, executor and command. Only an explicit `--project` binds a catalog name.
 Otherwise the project is the canonical working directory or queue root, independent of the autonomy level.
 `run` also binds the mode, brief hash, requested model, effort, tier and check. A queue dispatch grant covers one batch
-command at that root. It does not freeze individual items: the batch runs every ready piece until none is left,
-including pieces added while it runs.
+command at that root. It does not freeze individual items: without `--once` or `--retry`, the batch runs every ready piece until none
+is left or it stops early, including pieces added while it runs.
 
 A foreground grant refusal returns `delegated: false` and `grant.refused` in JSON (exit 0). Nothing is dispatched
 and there is no fallback to `--approved` or `--proposal`. Each refusal adds a `grant_refused` event to the hub's

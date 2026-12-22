@@ -395,6 +395,11 @@ def batch_ended_since(d, t):
         return False
 
 
+def bg_log_tail(d):
+    logs = sorted(wq.qdir(d).glob("run-bg-*.log"))
+    return logs[-1].read_text(encoding="utf-8", errors="replace")[-2000:] if logs else "no background log"
+
+
 def wait_for(cond, seconds=90):
     end = time.time() + seconds
     while time.time() < end:
@@ -431,7 +436,7 @@ def test_q_run_bg_with_a_grant_uses_it_once(tmp_path):
     assert wait_for(lambda: rows()[gid]["state"] == "done" and len(calls(tmp_path)) == 2)
     # #1506: a batch runs every ready piece until none is left, so a piece queued while it still runs joins it
     # (a recorded grant binds the command, not the pieces). Queue the next one only after that batch has ended.
-    assert wait_for(lambda: batch_ended_since(d, started))
+    assert wait_for(lambda: batch_ended_since(d, started)), bg_log_tail(d)
     queue_one(env, d, title="rename qux")
     code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--grant", gid, "--bg", "--cwd", str(d))
     refused(out, "used")                                     # refused in the foreground, nothing started
