@@ -6,7 +6,7 @@ Readings:
            are read as they come; the plan's name is never needed.
   Claude — its logs carry no quota. A Claude sub-agent's stream-json has rate_limit_event.rate_limit_info
            .unifiedWindows.{five_hour, seven_day}: utilization 0..1, resetsAt (Claude Code 2.1.309). ccx keeps each
-           one in <hub>/ccx/quota.jsonl when it runs Claude; `probe` asks a tiny question just to get one.
+           one in <hub>/ccx/quota.jsonl when it runs Claude; quotaprobe.py asks a tiny question just to get one.
 
 Pace: within the current window (readings since its reset only — a drop in use or a later reset time means a new
 window, e.g. after a plan change), the rate over the last 48 hours is projected to the reset. With less than six

@@ -9,10 +9,10 @@ change back.
 
 `use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. `seen` keeps every model ever put in use, with
 the name in ccx's tables it ran for: `back` leaves it, so that what its runs cost can still be worked out. The tables that start a model follow it: [tiers],
-[review] by and also, and the providers' models (`apply`, called by config.load_config after the person's own files),
+[review] by and also, and the providers' models (modelswaps.apply, called by config.load_config after the person's own files),
 and the routing rungs (task_routing.load_priors, which reads this file itself because that script runs without ccx). A model
 named by a person (`--model`, a role) is run as named. Without the file nothing changes. This module is the only
-writer."""
+writer; modelswaps.py reads it."""
 from __future__ import annotations
 
 import json
