@@ -9,7 +9,7 @@
 | 工具 | 做什么 |
 |---|---|
 | `ccx_run` | 开一件活，马上返回编号，并说明由谁做、为什么选这家、这个模型和这个思考强度。`to`、`reviewer` 可以自己点名，`after` 接着一件做完的活往下做（同一家、读写方式不变就沿用原来的会话，换一家就给它一份小结），`plan_only` 只说打算、不开工 |
-| `ccx_show` | 给编号：状态、小结、改了哪些文件、验收、审查、花费；`wait` 等它做完；`part` 单独看完整的审查、改动、验收输出或回答。不给编号：没收尾的活和留给你的话；再加 `part: agents`：现在哪几家 AI 能接活（同 `ccx agents --now`，不调模型） |
+| `ccx_show` | 给编号：状态、小结、改了哪些文件、验收、审查、花费；`wait` 等它做完；`part` 单独看完整的审查、改动、验收输出或回答。不给编号：没收尾的活和留给你的话；加 `since`：只说新变化；加 `part: agents`：现在哪几家 AI 能接活（同 `ccx agents --now`，不调模型） |
 | `ccx_decide` | 记下这个 AI 的看法（接受或不接受），或叫停它自己开的活 |
 | `ccx_note` | 给另一个 AI 留一句话 |
 
@@ -61,7 +61,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `failed` | 结束了，但没有能用的结果；原因看 `problem` |
 | `check failed` | 验收没过 |
 | `review found problems` | 审查找出问题，而且没改掉；看 `findings` |
-| `stopped` | 按要求停了，或者开工前就撤回了 |
+| `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（`cap_reached` 写明哪一步没做） |
 | `interrupted` | 做到一半，它的 ccx 进程没了 |
 | `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次 |
 
@@ -70,6 +70,18 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 
 `request_id` 是派活方自己取的编号。同样的请求带同一个 `request_id` 再发，得到的还是原来那件（回答里有 `repeated`），超时或重启以后也一样；
 只想问这个编号后来怎样了，用 `ccx_show` 带 `request_id`，不用再发一遍任务。只有什么都没跑成的活，再发才会重新开工。
+
+## 跟进度
+
+活在做的时候，`ccx_show` 的 `step` 用一句话说现在在干什么（例如「codex is doing the task; last seen: ran pytest -q」「claude is reviewing the change」）。
+这句话是从记录里拼出来的，不问任何 AI；AI 的输出里看不出最近做了什么时，就不写后半句。`usd_so_far` 是已经结束的步骤花了多少（ccx 估算），`usd_cap` 是花费上限。
+一步要结束了才知道花了多少，所以第一步还在做时没有 `usd_so_far`。
+
+想一次跟住所有的活，就问「有什么新变化」：不给编号的 `ccx_show` 回答里有 `upto`，下次把它当 `since` 发回来，只会得到这之后状态变了的活
+（`jobs`，先发生的在前，只限这个项目）和留给你的新的话（`notes`）。带 `wait` 就一直等到有变化才返回。没有变化时只有很短的一句回答。
+有 `more` 就表示还没说完，用新的 `upto` 马上再问一次。回答丢了，用旧的 `upto` 再问就行。ccx 不会主动去叫你的程序。
+
+状态是有人来看的时候才记下的，所以两次查看之间一闪而过的状态不会说，只说现在是什么。
 
 ## 接入你自己的程序
 
@@ -97,7 +109,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 
 ## 接着它要花多少
 
-四个工具的说明约 3300 个字符，一次普通回答 200 到 600 个。结果只发一遍，是文字。等一件活每 `--wait-limit` 秒才用一次调用。
+四个工具的说明约 3600 个字符，一次普通回答 200 到 600 个。结果只发一遍，是文字。每等 `--wait-limit` 秒才用一次调用，用 `since` 一次就能等所有的活。
 
 ## 测到什么程度
 

@@ -228,6 +228,133 @@ class TestJobs(AdapterEnv):
         self.assertEqual(c.end(waiting)["state"], "stopped")
         self.assertLess(time.time() - began, 25)
 
+    def test_a_running_job_says_what_is_being_done_and_what_it_cost(self):
+        c = self.client("write", "--max-usd", "1.5", FAKE_STATUS_CODEX="hang", FAKE_HANG_S="30")
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        until = time.time() + 20
+        while "doing the task" not in (out := c.call("show", id=rid)).get("step", "") and time.time() < until:
+            time.sleep(0.2)
+        self.assertTrue(out["step"].startswith("codex is doing the task"), out)
+        self.assertEqual(out["usd_cap"], 1.5)
+        self.assertNotIn("usd_so_far", out)                                # no step has ended: what it cost is not known yet
+        c.call("decide", id=rid, decision="stop")
+
+    def test_the_step_of_a_running_job(self):
+        jobs, p = self._jobs(), Paths(self.hub)
+        base = dict(state="running", ccx_pid=os.getpid(), host=socket.gethostname(), max_usd_cap=2,
+                    attempts=[{"agent": "codex", "ae_usd": 0.25}])
+
+        def step(**more):
+            rid = self._record_of(**{**base, **more})
+            (p.runs / rid / "events.0.log").write_text("".join(json.dumps(
+                {"type": "item.completed", "item": {"type": kind, **item}}) + "\n" for kind, item in (
+                    ("command_execution", {"command": "pytest -q --token sk-ant-api03-" + "a" * 40}),
+                    ("agent_message", {"text": "I am nearly done"}))), encoding="utf-8")
+            out = jobs._short(rid, ledger.load_run(p, rid), True)
+            return rid, out
+        now = {"current": {"agent": "codex"}}
+        rid, out = step(**now)
+        self.assertTrue(out["step"].startswith("codex is doing the task; last seen: ran pytest -q"), out)
+        self.assertNotIn("sk-ant", out["step"])
+        self.assertEqual((out["usd_so_far"], out["usd_cap"]), (0.25, 2))
+        self.assertIn("claude went on after codex stopped",
+                      step(current={"agent": "claude"}, takeover={"from": "codex", "to": "claude"})[1]["step"])
+        fix = step(**now, review_round=1, max_usd_chain=[0.5, 0])[1]
+        self.assertIn("codex is correcting what the review found", fix["step"])
+        self.assertEqual(fix["usd_so_far"], 0.75)
+        rid, out = step()
+        self.assertIn("between two steps", out["step"])
+        self._record_of(state="running", ccx_pid=os.getpid(), host=socket.gethostname(), label=f"review:{rid}", to="claude")
+        self.assertEqual(jobs._short(rid, ledger.load_run(p, rid), True)["step"], "claude is reviewing the change")
+
+    def test_a_job_says_when_the_cap_cut_it_short(self):
+        rid = self._record_of(state="finished", ok=True, kind="ok", max_usd_cap=0.1,
+                              max_usd={"cap": 0.1, "spent": 0.2, "stopped_before": "review"})
+        out = self.client().call("show", id=rid)
+        self.assertEqual((out["state"], out["usd_cap"], out["cap_reached"]), ("stopped", 0.1, "the review did not run"))
+
+    def test_what_is_new_since_the_last_look(self):
+        c, other = self.client(), self.client(actor="codex", FAKE_STATUS_CODEX="hang", FAKE_HANG_S="4")
+        first = c.call("show")["upto"]
+        self.assertEqual(c.call("show", since=first), {"upto": first})     # nothing: told in a few characters
+        waiting = c.begin("show", since=first, wait=40)
+        rid = other.call("run", task="add half.py", to="codex")["id"]      # another AI's job of this project too
+        out = c.end(waiting)
+        self.assertEqual(out["jobs"], [{"id": rid, "state": "running", "title": "add half.py"}])
+        until = time.time() + 60
+        while (more := c.call("show", since=out["upto"], wait=40)) == {"upto": out["upto"]} and time.time() < until:
+            pass
+        self.assertEqual(more["jobs"], [{"id": rid, "state": "done", "title": "add half.py"}])      # the end comes by itself
+        self.assertEqual(c.call("show", since=out["upto"])["jobs"], more["jobs"])      # an answer that was lost can be asked again
+        self.assertEqual(c.call("show", since=more["upto"]), {"upto": more["upto"]})
+        other.call("note", to="claude", text="see half.py")
+        out = c.call("show", since=more["upto"])
+        self.assertEqual((out["notes"], "jobs" in out), (["codex: see half.py"], False))
+        self.assertEqual(c.call("show", since=out["upto"]), {"upto": out["upto"]})
+        for bad in (dict(since="yesterday"), dict(since="0.0", id=rid), dict(since="0.0", part="agents")):
+            self.assertIn("since", c.call("show", True, **bad)["error"])
+
+    def test_news_of_a_job_that_waits_for_the_person(self):
+        self._waits_for_the_person()
+        c = self.client()
+        upto = c.call("show")["upto"]
+        states = []
+
+        def news():
+            nonlocal upto
+            out = c.call("show", since=upto, wait=10)
+            upto = out["upto"]
+            states.extend(j["state"] for j in out.get("jobs", []))
+        ask = dict(task="add half.py", to="codex", reviewer="nobody")
+        rid = c.call("run", **ask)["id"]
+        news()
+        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
+        news()                                                             # the person agreed: told without a call for that job
+        self.assertEqual(states, ["needs the person", "not started"])
+        self.assertEqual(c.call("run", **ask)["state"], "not started")     # it could not start after all
+        news()
+        self.assertEqual(states[-1], "not started")
+        c.call("decide", id=rid, decision="stop")
+        news()
+        self.assertEqual(states[-1], "stopped")
+
+    def test_the_count_of_news_goes_on_after_a_long_pause(self):
+        jobs = self._jobs()
+        db = jobs._db()
+        with db:
+            for i in range(5):
+                jobs._saw(db, f"20200101-000000-{i:04x}", "done", f"old{i}")
+        upto = jobs._news()["upto"]
+        rid = self._record_of(state="finished", ok=True, kind="ok")
+        with db:
+            db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) VALUES(?,?,?,?,?,?,?,?)",
+                       (jobs.room, "claude", "r1", "", time.time(), "", 0, rid))
+        jobs._observe()                                                    # this also clears old rows away
+        self.assertEqual([j["id"] for j in jobs._news(upto)["jobs"]], [rid])
+        self.assertEqual(db.execute("SELECT count(*) FROM states").fetchone()[0], 2)
+        db.close()
+
+    def test_much_news_comes_in_pages_and_none_is_lost(self):
+        a, b = self._jobs(), self._jobs()
+        db = a._db()
+        with db:
+            for i in range(23):
+                a._saw(db, f"20991222-000000-{i:04x}", "running", f"t{i}")
+        db.close()
+        got, upto = [], "0.0"
+        for _ in range(3):
+            out = b._news(upto)
+            got += [j["title"] for j in out["jobs"]]
+            upto = out["upto"]
+            self.assertEqual(out.get("more"), True if len(got) < 23 else None)
+        self.assertEqual(got, [f"t{i}" for i in range(23)])
+        db = a._db()
+        with db:
+            a._saw(db, "20991222-000000-0003", "done", was="running")
+            b._saw(db, "20991222-000000-0003", "running", was="")          # an older look that is written late changes nothing
+        db.close()
+        self.assertEqual([(j["title"], j["state"]) for j in b._news(upto)["jobs"]], [("t3", "done")])
+
     def test_a_wait_ends_at_the_limit_and_when_the_client_cancels_it(self):
         c = self.client("write", "--wait-limit", "2", FAKE_STATUS_CODEX="hang", FAKE_HANG_S="20")
         got = c.call("run", task="add half.py", to="codex")
@@ -376,8 +503,14 @@ class TestJobs(AdapterEnv):
         folder = Paths(self.hub).runs / rid                                # as left by a crash in the middle of an earlier start
         folder.mkdir()
         os.utime(folder, (time.time() - 9000,) * 2)
-        self.assertEqual(c.call("run", task="add half.py", to="codex")["id"], rid)
-        self.assertGreater(folder.stat().st_mtime, time.time() - 60)
+        real, seen = mcp_jobs.Jobs._ccx, []
+
+        def looked_at(this, *argv, **more):
+            seen.append(this.call("ccx_show", {"id": rid})["state"])       # while it starts, before it leaves a trace
+            return real(this, *argv, **more)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(mcp_jobs.Jobs, "_ccx", looked_at):
+            self.assertEqual(self._jobs().call("ccx_run", {"task": "add half.py", "to": "codex"})["id"], rid)
+        self.assertEqual(seen, ["running"])
         self.assertEqual(c.call("run", task="add half.py", to="codex", request_id="r")["id"], rid)
         self.done(c, rid)
         self.assertEqual(len(self.runs()), 1)
@@ -457,6 +590,7 @@ class TestJobs(AdapterEnv):
         state = self._jobs()._state
         for more, want in (
                 ({}, "done"), ({"result": {"status": "partial"}}, "partial"), ({"result": {"status": "blocked"}}, "blocked"),
+                ({"review": {"verdict": "not-run", "error": "no reviewer"}}, "done"), ({"max_usd": {"cap": 1}}, "stopped"),
                 ({"ok": False, "kind": "error", "result": None}, "failed"), ({"ok": False, "kind": "check_failed"}, "check failed"),
                 ({"ok": False, "kind": "error", "result": {"status": "a new word"}}, "failed"),
                 ({"ok": False, "kind": "user_stopped"}, "stopped"), ({"kind": "refused", "ok": False}, "not started")):
@@ -649,6 +783,7 @@ class TestJobs(AdapterEnv):
         jobs = self._jobs()
         nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
         for said, now, state in (({"why": nothing}, "done", "it had already ended"),
+                                 ({"why": f"a had already ended; the stop went to b: {nothing}"}, "done", "it had already ended"),
                                  ({"why": nothing}, "running", "nothing to stop right now; look again in a moment"),
                                  ({"why": soon}, "", "not stopped yet"),
                                  ({"why": nothing, "status": "stop_unknown"}, "", "not known to have stopped"),

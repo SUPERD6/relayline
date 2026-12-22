@@ -9,7 +9,7 @@ follow it, and have a third one review it. They are a thin layer over `ccx run`,
 | Tool | What it does |
 |---|---|
 | `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself, `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets a summary), `plan_only` starts nothing |
-| `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you; with `part: agents`, which AI can take work now (as `ccx agents --now`; no model is asked) |
+| `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you; with `since`, only what is new; with `part: agents`, which AI can take work now (as `ccx agents --now`; no model is asked) |
 | `ccx_decide` | records this AI's view (accept or reject) or stops a job it started |
 | `ccx_note` | leaves a short note for another AI |
 
@@ -65,7 +65,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 | `failed` | it ended without a usable result; `problem` says why |
 | `check failed` | the acceptance check did not pass |
 | `review found problems` | the reviewer found problems and they were not corrected; see `findings` |
-| `stopped` | stopped on request, or withdrawn before it began |
+| `stopped` | stopped on request, withdrawn before it began, or cut short by its spending cap (`cap_reached` says what did not run) |
 | `interrupted` | its ccx process ended in the middle |
 | `not started` | nothing ran; `why` says why. The same call may be sent again |
 
@@ -76,6 +76,21 @@ does not start by itself, and `ccx now` and the web page do not show it yet: the
 `request_id` is an id of the caller's own. The same call with the same `request_id` gives the same job (`repeated`), also
 after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran
 is started anew.
+
+## Follow the work
+
+While a job is running, `ccx_show` says in `step` what is being done now ("codex is doing the task; last seen: ran
+pytest -q", "claude is reviewing the change"). It is put together from the record, no AI is asked; the last thing seen is
+left out where the AI's own output does not show it. `usd_so_far` is what the finished steps cost, by ccx's estimate, and `usd_cap` the
+spending cap. What a step costs is known only when it ends, so `usd_so_far` is missing during the first one.
+
+To follow all jobs at once, ask for what is new. An answer of `ccx_show` without an id has an `upto`; send it back as
+`since` and you get only the jobs of this project whose state changed after that (`jobs`, oldest first) and new notes for
+you (`notes`). With `wait` the call returns as soon as there is something. Nothing new costs one short answer. `more` means
+ask again at once with the new `upto`. An answer that was lost can be asked for again with the old one. ccx does not
+call your program by itself.
+
+A state is noted when somebody looks, so one that came and went between two looks is not told, only what the job is now.
 
 ## Connect a program of your own
 
@@ -109,8 +124,8 @@ An accept or reject given here is a view. It is shown with the job and is not th
 
 ## What it costs to have connected
 
-The four definitions are about 3,300 characters and an ordinary answer is 200 to 600. The result is sent once, as text.
-Waiting costs one call per `--wait-limit`, not a running commentary.
+The four definitions are about 3,600 characters and an ordinary answer is 200 to 600. The result is sent once, as text.
+Waiting costs one call per `--wait-limit`, not a running commentary; one waiting call can cover all jobs (`since`).
 
 ## How far it is tested
 
