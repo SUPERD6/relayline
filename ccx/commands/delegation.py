@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, tier_spec_safe
-from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
+from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import exe_path, find_bin
 from ..rungs import split_rung
@@ -742,8 +742,10 @@ def _run_task(a, admission, held) -> int:
     user_task = _user_task(a, text)
     caller = _caller(a.caller)
     spec = _run_spec(a, text)
-    if person_named_to(caller, a.to, a.force) and not a.proposal and not (proj or a.autonomy):
-        spec["person_to"] = True
+    if person_named_to(caller, a.to, a.force) and not a.proposal:
+        # with --project or --autonomy it is a manager's dispatch, which keeps small work like a lead's (#172): the
+        # refusal then says so, as the same words outside a listed project do start (#1662)
+        spec["managed_to" if proj or a.autonomy else "person_to"] = True
     if dry_run:
         spec["no_ab"] = True                     # a dry run opens no A/B self-run sample
     # what the person named on the command line: the rung reasons say so (#379); it changes no choice
@@ -1063,7 +1065,7 @@ def cmd_ask(a) -> int:
     rec = run(req, p)
     c = compact(rec)
     _out({**{k: c.get(k) for k in ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens", "kind",
-                                   "hint") if k in c or k not in ("kind", "hint")},
+                                   "hint", "quota_no_switch") if k in c or k not in ("kind", "hint", "quota_no_switch")},
           **({"note": note} if note else {})})
     return 0 if c["ok"] else 2
 
@@ -1096,18 +1098,36 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
     first = last.get("first_rung") or ""
     rung = split_rung(first) if first.count(":") >= 2 else ()      # #1223: a model name may hold ':'
     model, effort = (rung[1], rung[2]) if rung and rung[0] == last["to"] else (None, None)
+    from ..takeover_run import inherit, provider
     req = Request(to=last["to"], brief=text, mode=last.get("mode") or "write", cwd=Path(last.get("cwd") or root),
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
-                  model=model, effort=effort, provider=last.get("provider"),
-                  pinned=bool(last.get("pinned")),
+                  model=model, effort=effort, provider=provider(last),
+                  pinned=bool(last.get("pinned")), model_named=bool(model),
                   review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True)
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
+    inherit(req, last)
     rec = run(req, p)
     _out(compact(rec) | {"restarted": last["run_id"], "why": "the earlier run was cut off before its session "
                          "started, so there was nothing to resume"})
     return 0 if rec["ok"] else 2
+
+
+def _weaker(p, last: dict, rec: dict, step: int) -> dict:
+    """{"weaker": a sentence} when the agent a person's `ccx task resume` handed the step to is less able than the one
+    that stopped, by the price table; a table that does not rate both says nothing."""
+    try:
+        before = (ledger.load_run(p, last["run_id"]).get("attempts") or [last])[-1]
+    except (OSError, ValueError, KeyError):
+        before = last
+    now = (rec.get("attempts") or [{}])[-1]
+    old, new = (split_rung(r) if r.count(":") >= 2 else () for r in (before.get("rung") or "", now.get("rung") or ""))
+    if not old or not new or not learn.stronger(p, *old, now["rung"]):
+        return {}
+    return {"weaker": f"{now['rung']} did this step and is rated below {before['rung']}, which did it before: look at the "
+                      f"result closely, or give it to a stronger one: ccx run --task {last['task']} --step {step} --to {new[0]} "
+                      "--model ..."}
 
 
 def cmd_task(a) -> int:
@@ -1172,7 +1192,7 @@ def cmd_task(a) -> int:
                       cwd=root, task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}",
                       **asked)
         rec = run(req, p)
-        out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"}
+        out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"} | _weaker(p, last, rec, nxt["n"])
     else:
         req = Request(to=last["to"], brief=f"Continue step {nxt['n']} ({nxt['title']}) from where you stopped. "
                       "Do not redo finished work.", resume_run=last["run_id"], caller=_caller(a.caller),
@@ -1248,10 +1268,12 @@ def _cmd_verify(a) -> int:
         return 0
     if not a.run_id:
         raise ValueError("give a run id, or --builtin <rung> --b <b> for work your own sub-agent did")
-    from .. import queue
+    from .. import queue, verdicts
     p = paths()
-    result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-    waits = queue.record_run_verdict(ledger.load_run(p, a.run_id))
+    with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
+        queue.check_run_verdict(ledger.load_run(p, a.run_id), p)
+        result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
+        waits = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p)
     _out({**result, "not_merged": waits} if waits else result)
     return 0
 
@@ -1339,7 +1361,7 @@ def _pipeline_resume(a, p) -> int:
     given = [flag for flag, on in (
         ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
-        ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--model", a.model),
+        ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--no-fallback", a.no_fallback), ("--model", a.model),
         ("--effort", a.effort), ("--budget", a.budget is not None),
         ("--review", a.review), ("--reviewer", a.reviewer), ("--check", a.check), ("--namecheck", a.namecheck)) if on]
     if given:
@@ -1405,7 +1427,7 @@ def _cmd_resume(a, admission=None) -> int:
         from ..delegate import check_resumable, refuse_if_busy
         refuse_if_busy(p, prev, claims=True, not_agent=tuple(getattr(a, "not_agent", None) or ()))
         check_resumable(p, prev)                     # #1215: a run that never had a session, as the child would
-        _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("provider") or prev.get("to"),
+        _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("to"),
                         a.reviewer, a.review)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
@@ -1414,6 +1436,7 @@ def _cmd_resume(a, admission=None) -> int:
                   user_task=_user_task(a), before_start=admission.start if admission else None,
                   restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
+                  fallback=not getattr(a, "no_fallback", False),
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, reviewer=a.reviewer, check=a.check,
                   max_usd=max_usd(a, load_config(p)),
@@ -1560,7 +1583,7 @@ def cmd_batch(a) -> int:
                     check=check, check_not_run=not_run, check_origin=plan_check.PLAN, check_spec=t.get("check"),
                     review=t.get("review", "auto"), reviewer=t.get("reviewer"), risk=t.get("risk"),
                     cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
-                    task=t.get("task"), step=t.get("step"), **kw)
+                    task=t.get("task"), step=t.get("step"), model_named=bool(t.get("model")), **kw)
         try:       # #1059: a task the model list refuses is left out, said, and the others still run (not one
             check_listed(r, p, cfg)      # exception that ends the batch with no results)
         except ModelNotAllowed as e:
@@ -2327,6 +2350,8 @@ def register(sub) -> None:
     radv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     radv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
     radv.add_argument("--no-escalate", action="store_true")
+    radv.add_argument("--no-fallback", action="store_true", help="stay with this agent when its quota runs out (also "
+                      "so when the resumed run was started with --no-fallback)")
     rs.add_argument("--model")
     rs.add_argument("--effort")
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "

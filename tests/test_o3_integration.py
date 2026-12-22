@@ -10,6 +10,8 @@ from unittest import mock
 
 import pytest
 
+from _own_procs import noted
+
 from ccx.contract_semantic import generate_semantic
 from ccx.delegate import compact
 
@@ -329,13 +331,12 @@ def test_runner_timeout_ends_the_whole_ccx_tree(tmp_path, monkeypatch):
     def spy(argv, *args, **kwargs):
         proc = real_popen(argv, *args, **kwargs)
         if "strength-retest" in argv:
-            started.append(proc.pid)
+            started.append(proc)
         return proc
     monkeypatch.setattr(runner.subprocess, "Popen", spy)
     model, effort = retest.MODELS["codex"]
     unit = {"task": "t1-empty-mean", "arm": "off", "agent": "codex", "model": model, "effort": effort, "rep": 1}
     manifest = {**retest.plan("context", 1), "units": [unit, {**unit, "rep": 2}], "n": 2}
-    pids = []
     try:
         report = runner.execute(manifest, tmp_path / "out", .1, .05, fake_codex_home(tmp_path))
         [row] = report["rows"]
@@ -343,7 +344,7 @@ def test_runner_timeout_ends_the_whole_ccx_tree(tmp_path, monkeypatch):
         assert report["budget_stopped"] and report["attempted"] == 1 and report["spent_usd"] is None
         assert report["charged_usd"] == .05
         assert pid_file.exists() and grandchild_file.exists(), "the fake Codex never got going before the timeout"
-        pids = [*started, int(pid_file.read_text()), int(grandchild_file.read_text())]
+        pids = [*(p.pid for p in started), int(pid_file.read_text()), int(grandchild_file.read_text())]
         assert len(started) == 1 and len(set(pids)) == 3
         deadline = time.monotonic() + 10
         left = [p for p in pids if runner.PF.alive(p)]
@@ -352,8 +353,7 @@ def test_runner_timeout_ends_the_whole_ccx_tree(tmp_path, monkeypatch):
             left = [p for p in left if runner.PF.alive(p)]
         assert left == [], f"processes left after the timeout: {left}"
     finally:                    # never leave a stray process behind, even when an assertion above failed
-        pids = [*started, *(int(f.read_text()) for f in (pid_file, grandchild_file) if f.exists())]
-        runner.PF.kill([p for p in pids if runner.PF.alive(p)])
+        runner.PF.kill([*(p.pid for p in started if p.poll() is None), *noted(pid_file), *noted(grandchild_file)])
 
 
 def test_semantic_batch_stops_on_unknown_cost_before_second_call(tmp_path, capsys):

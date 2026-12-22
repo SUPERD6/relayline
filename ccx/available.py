@@ -43,6 +43,7 @@ LOGIN_SOURCE = {"doctor": "official_cli", "file existence": "login_file", "provi
 WHY_MAX = 120
 MODELS_SHOWN = 5
 NO_ANSWER = ("auth", "capacity", "error", "model", "quota", "timeout")      # a run that ended so says no more that it works
+MODEL_NAME = re.compile(r"[A-Za-z0-9_.:/@+\[\]-]{1,80}")      # another program says it, and it goes into a lead's prompt
 MODELS_AGE_S = 86400       # a tool's own list of models is asked for again after a day, or when its version changes
 
 
@@ -56,6 +57,12 @@ def login_line(out: str) -> str:
         if "logged in" in x.lower() or "logged out" in x.lower():
             return x
     return lines[0] if lines else ""
+
+
+def _refusal(e: Exception) -> str:
+    """What a tool said instead of an answer, as one short line without its account or control characters."""
+    said = "".join(c for c in " ".join(str(e).split()) if c.isprintable())
+    return no_account(said)[:120] or type(e).__name__
 
 
 def no_account(text: str) -> str:
@@ -113,28 +120,37 @@ def _asked_file(p) -> Path:
 
 def _asked(p, agent: str, days: float = 8) -> dict:
     """What the tool itself said when it was asked: {"quota": its readings, "at": when they were last asked for,
-    "models": {"ts", "version", "models"} or None}."""
-    out = {"quota": [], "at": 0, "models": None}
+    "models": {"ts", "version", "models"} or None, "no_models": the answer {"ts", "version", ...} when it last failed to say them, or None}."""
+    out = {"quota": [], "at": 0, "models": None, "no_models": None}
     if agent not in agents.NAMES or not (agents.get(agent).ask_quota or agents.get(agent).ask_models):
         return out
+    for r in _asked_rows(p, agent):
+        if r["ts"] < time.time() - days * 86400:
+            continue
+        if isinstance(r.get("models"), list):
+            out["models"] = r
+        elif "no_models" in r:
+            out["no_models"] = r
+        elif isinstance(r.get("quota"), list):
+            out["at"] = r["ts"]
+            out["quota"] += [{**w, "ts": r["ts"], "agent": agent} for w in r["quota"] if isinstance(w, dict)]
+    return out
+
+
+def _asked_rows(p, agent: str) -> list[dict]:
+    """The kept answers of one tool, oldest first."""
     try:
         lines = _asked_file(p).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return out
+        return []
+    out = []
     for line in lines:
         try:
             r = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if not isinstance(r, dict) or r.get("agent") != agent or not quota._unix_seconds(r.get("ts")):
-            continue
-        if r["ts"] < time.time() - days * 86400:
-            continue
-        if isinstance(r.get("models"), list):
-            out["models"] = r
-        elif isinstance(r.get("quota"), list):
-            out["at"] = r["ts"]
-            out["quota"] += [{**w, "ts": r["ts"], "agent": agent} for w in r["quota"] if isinstance(w, dict)]
+        if isinstance(r, dict) and r.get("agent") == agent and quota._unix_seconds(r.get("ts")):
+            out.append(r)
     return out
 
 
@@ -146,9 +162,13 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
     got: dict = {}
     if "models" in want:
         try:
-            got["models"] = ad.ask_models(bin_argv(agent), env)
-        except (OSError, ValueError):
-            pass                           # the list kept before stays; the quota is what the caller waits for
+            names = ad.ask_models(bin_argv(agent), env)
+            got["models"] = [m for m in names if MODEL_NAME.fullmatch(m)]
+            got["hidden"] = [m for m in got["models"] if isinstance(names, dict) and not names[m]]
+            if not got["models"]:
+                raise ValueError("no models in its answer")
+        except (OSError, ValueError) as e:     # the list kept before stays
+            got["no_models"] = _refusal(e)
     if "quota" in want:
         try:
             rows_ = ad.ask_quota(bin_argv(agent), env)
@@ -156,7 +176,7 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
                 raise ValueError("no quota ccx can read in its answer")
             got["quota"] = rows_
         except (OSError, ValueError) as e:
-            got.update(quota=[], error=no_account(" ".join(str(e).split()))[:120] or type(e).__name__)
+            got.update(quota=[], error=_refusal(e))
     return got
 
 
@@ -164,7 +184,6 @@ def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age:
     """Ask each of `names` that can say it for its quota (and, once a day, its models). -> ({agent: "ok" or error},
     who answered: also when the answer could not be kept, so that no model is asked for it again).
     stale_only: only where the quota on record is missing or older than `max_age` minutes, and not asked for since."""
-    from concurrent.futures import ThreadPoolExecutor
     now, due = time.time(), {}
     for a in names:
         ad = agents.get(a)
@@ -174,32 +193,79 @@ def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age:
         had, want = _asked(p, a), set()
         if ad.ask_quota and not (stale_only and (_current(p, a, max_age) or now - had["at"] <= max_age * 60)):
             want.add("quota")
-        listed = had["models"]
-        if ad.ask_models and (want or not stale_only) and (
-                not listed or now - listed["ts"] > MODELS_AGE_S or listed.get("version") != version):
+        # asked for again after a day, also when it failed to say them, or when the version changes. A tool whose quota is
+        # also on this computer is asked in the way of a run: not for its models as well
+        said = [r for r in (had["models"], had["no_models"]) if r and r.get("version") == version]
+        if ad.ask_models and (not stale_only or want and not ad.quota_source) and not any(
+                now - r["ts"] <= MODELS_AGE_S for r in said):
             want.add("models")
         if want:
             due[a] = (want, version)
+    answers, lost = _ask_all(p, cfg, due)
+    asked = {a: got for a, got in answers.items() if "quota" in got}
+    return {a: got.get("error") or lost or "ok" for a, got in asked.items()}, {a for a, got in asked.items() if got["quota"]}
+
+
+def _ask_all(p, cfg: dict, due: dict) -> tuple[dict, str | None]:
+    """Ask each of `due` {agent: (what, its version)} and keep the answers. -> (answers, why they could not be kept)."""
+    from concurrent.futures import ThreadPoolExecutor
     if not due:
-        return {}, set()
+        return {}, None
     with ThreadPoolExecutor(max_workers=len(due)) as ex:
         answers = dict(zip(due, ex.map(lambda a: _ask_official(p, cfg, a, due[a][0]), due)))
     kept = []
     for a, got in answers.items():
         head = {"ts": time.time(), "agent": a}
         if got.get("models"):
-            kept.append({**head, "models": got["models"], "version": due[a][1]})
+            kept.append({**head, "models": got["models"], "version": due[a][1],
+                         **({"hidden": got["hidden"]} if got["hidden"] else {})})
+        elif "no_models" in got:           # so that it is not asked again at every call
+            kept.append({**head, "no_models": got["no_models"], "version": due[a][1]})
         if "quota" in got:                 # an empty one too: when it was asked for, so that it is not asked at every call
             kept.append({**head, "quota": got["quota"]})
     try:
         p.state.mkdir(parents=True, exist_ok=True)
         with open(_asked_file(p), "a", encoding="utf-8") as fh:
             fh.write("".join(json.dumps(r) + "\n" for r in kept))
-        lost = None
     except OSError as e:                   # the rows come from this file
-        lost = f"its answer could not be kept: {type(e).__name__}"
-    asked = {a: got for a, got in answers.items() if "quota" in got}
-    return {a: got.get("error") or lost or "ok" for a, got in asked.items()}, {a for a, got in asked.items() if got["quota"]}
+        return answers, f"its answer could not be kept: {type(e).__name__}"
+    return answers, None
+
+
+def ask_models(p, cfg: dict) -> dict[str, str]:
+    """Ask every installed tool that can say it which models the account has (`ccx models --check`); no model is asked.
+    -> {agent: "ok" or why not}. A tool is asked only with a login ccx knows of: asked while logged out it might start one."""
+    names = [a for a in agents.NAMES if agents.get(a).ask_models]
+    ran, max_age = _last_runs(p), _max_age(cfg)
+    states = _states(p, cfg, names, ran, True)
+    out, due = {}, {}
+    for a in names:
+        version = (agents.cached_version(p, a, _binary(a)) or {}).get("version")
+        if not states[a]["installed"]:
+            out[a] = "not asked: not installed"
+        elif not agents.can_ask(a, version):
+            out[a] = f"not asked: version {version or 'unknown'} may not have the command"
+        elif _login(states[a], ran.get(a, _no_runs()), time.time(), max_age)["state"] != "yes":
+            out[a] = "not asked: not known to be logged in"
+        else:
+            due[a] = ({"models"}, version)
+    answers, lost = _ask_all(p, cfg, due)
+    return {**out, **{a: f"no list: {got['no_models']}" if "no_models" in got else lost or "ok" for a, got in answers.items()}}
+
+
+def offered(p, agent: str) -> dict[str, float | None] | None:
+    """{model: when it first showed up in the tool's own list, None = it was in the first list ccx kept}, for the models
+    in the newest list, without those it hides. None: the tool was never asked."""
+    lists = [r for r in _asked_rows(p, agent) if isinstance(r.get("models"), list)]
+    if not lists:
+        return None
+    first: dict = {}
+    for i, r in enumerate(lists):
+        for m in r["models"]:
+            if isinstance(m, str) and m not in (r.get("hidden") or ()):       # shown from then on: that is when it is new
+                first.setdefault(m, r["ts"] if i else None)
+    hidden = lists[-1].get("hidden") or ()
+    return {m: first[m] for m in lists[-1]["models"] if isinstance(m, str) and m not in hidden}
 
 
 def _current(p, agent: str, max_age: float) -> bool:
@@ -391,8 +457,9 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     row["models"]["verified"] = bool(models) and set(models) <= ran["models"] | set(offered["models"] if offered else ())
     if offered:                            # when that list was read
         row["models"]["at"] = round(offered["ts"])
-    if offered and not models and not _models(cfg, agent, limited=False):       # nothing chosen yet: what there is
-        row["models"] = {"list": [m for m in offered["models"] if allowed is None or allowed(agent, m)],
+    if offered and not models and not _models(cfg, agent, limited=False):       # nothing chosen yet: what it shows
+        row["models"] = {"list": [m for m in offered["models"] if m not in (offered.get("hidden") or ())
+                                  and (allowed is None or allowed(agent, m))],
                          "source": "official_cli", "verified": True, "at": round(offered["ts"])}
     row["quota"], wins = _quota(p, agent)
     for q in row["quota"]:
@@ -523,6 +590,21 @@ def _auto_minutes(cfg: dict) -> float:
         return 60
 
 
+def _states(p, cfg: dict, names: list, ran: dict, ask: bool) -> dict:
+    """agents.readiness of each; `ask`: after asking those whose version or login is not on record for its own answer."""
+    states = agents.readiness(p, cfg, names, max_age_min=_max_age(cfg))
+    due = [a for a in names if a in agents.NAMES and states[a]["installed"]
+           and _should_ask(p, a, states[a], ran.get(a, _no_runs()))] if ask else []
+    if not due:
+        return states
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(due)) as ex:
+        answers = list(ex.map(lambda a: ask_cli(a, _run), due))
+    for a, got in zip(due, answers):       # one after the other: they share one file
+        remember(p, a, got)
+    return agents.readiness(p, cfg, names, max_age_min=_max_age(cfg))
+
+
 @quota.reading_scope()
 def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str = False, exclude=()) -> dict:
     """{"agents": rows, "refreshed": {agent: "ok" or what went wrong}, "requests": who got a request to a model}.
@@ -537,16 +619,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
     none = _no_runs()
     ran = _last_runs(p)
     max_age = _max_age(cfg)
-    states = agents.readiness(p, cfg, names, max_age_min=max_age)
-    if ask:
-        due = [a for a in names if a in agents.NAMES and states[a]["installed"] and _should_ask(p, a, states[a], ran.get(a, none))]
-        if due:
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=len(due)) as ex:
-                answers = list(ex.map(lambda a: ask_cli(a, _run), due))
-            for a, got in zip(due, answers):       # one after the other: they share one file
-                remember(p, a, got)
-            states = agents.readiness(p, cfg, names, max_age_min=max_age)
+    states = _states(p, cfg, names, ran, ask)
     refreshed, answered, requests = {}, set(), []
 
     def say_it(which) -> list[str]:        # with a login ccx knows of: a tool asked while logged out might start one
