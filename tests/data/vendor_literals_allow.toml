@@ -371,7 +371,7 @@ why = "the relayline plugin is published for Claude Code and Codex only"
 count = 3
 
 [[allow]]
-file = "ccx/setup.py"
+file = "ccx/plugintag.py"
 code = '''dict keys 'claude', 'codex''''
 kind = "own"
 why = "the relayline plugin is published for Claude Code and Codex only"

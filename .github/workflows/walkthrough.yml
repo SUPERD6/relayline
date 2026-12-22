@@ -10,6 +10,7 @@ on:
     branches: [main]
     paths:
       - "ccx/setup.py"
+      - "ccx/plugintag.py"
       - "ccx/sync.py"
       - "ccx/doctor.py"
       - "ccx/marked.py"
@@ -30,6 +31,7 @@ on:
   pull_request:
     paths:
       - "ccx/setup.py"
+      - "ccx/plugintag.py"
       - "ccx/sync.py"
       - "ccx/doctor.py"
       - "ccx/marked.py"
