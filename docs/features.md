@@ -1637,6 +1637,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   file longer than the 4000 characters a review is given of it, and a diff over `[review] max_diff_chars`, end with a
   line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
   reason.
+  A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
+  is not kept, so the reviewer is given the whole file as it is now, up to the same 4000 characters, with a line that
+  says so. A review that was asked for (`--review on`, or a task marked `visible` or `critical`) and finds no change is
+  recorded as `not-run` with the reason: ccx does not see files that `.gitignore` leaves out, files outside the
+  repository, or anything in a folder without git. Check those yourself.
   `ccx q accept` first compares what landing the piece would change in the project with the piece's own diff, from where
   its work started, and does not merge when they differ; it names the files and the steps to merge by hand (`--dry-run`
   says so too). A clean sync or rebase in the worktree passes. After a conflict, merge the project's branch into the
