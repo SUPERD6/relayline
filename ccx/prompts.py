@@ -196,9 +196,30 @@ READ_GIT_NOTE = ("; git here is `git diff --no-ext-diff --no-textconv`, `git log
                  "read a file's content with the Read tool, not git show or git blame")
 
 
+# Antigravity in read mode (`--mode plan --sandbox`) is refused every command, `git status` included, and the turn
+# ends right there with an empty answer (agy 1.6.1, 2026-12-22, one real run: the prompt said "your shell tool works",
+# agy ran `Get-ChildItem; git status; python -m unittest`, was denied, returned response "" with status SUCCESS). So it
+# is told to use its file tools and run nothing. The permissions stay as they are. The text names the CLI because the
+# prompt is built once: after a fall back to Codex, which reads files only through its shell, it must not forbid that.
+READ_ANTIGRAVITY = ("You run in Antigravity (agy), where any command ends this run at once with no answer, git and tests "
+                    "included: run no command, even where the task or this prompt asks for one. Read with your file "
+                    "tools (view a file, list a folder, find files, search text) and say in verification what you "
+                    "could not check that way. (On another CLI, read-only shell commands are fine.)")
+READ_PERMISSION = ("read-only: read files and run commands that change nothing (your shell tool works), but do not "
+                   "modify files.")
+READ_PERMISSION_ANTIGRAVITY = "read-only: do not modify files. " + READ_ANTIGRAVITY
+REVIEW_PERMISSION_ANTIGRAVITY = "read-only review: run no tests or builds and modify nothing. " + READ_ANTIGRAVITY
+
+
+def read_permission(cli: str) -> str:
+    """How a read-mode run (not ccx's reviewer) may read, for the CLI it runs on."""
+    return READ_PERMISSION_ANTIGRAVITY if cli == "antigravity" else READ_PERMISSION
+
+
 def review_permission(cli: str) -> str:
-    """The reviewer's Permission line for the CLI it runs on: Claude's own wording, REVIEW_PERMISSION otherwise."""
-    return REVIEW_PERMISSION_CLAUDE if cli == "claude" else REVIEW_PERMISSION
+    """The reviewer's Permission line for the CLI it runs on: Claude's and Antigravity's own, REVIEW_PERMISSION
+    otherwise."""
+    return {"claude": REVIEW_PERMISSION_CLAUDE, "antigravity": REVIEW_PERMISSION_ANTIGRAVITY}.get(cli, REVIEW_PERMISSION)
 
 
 REVIEW_FINISH = ("Do not run tests or builds: the Checks section above says what ccx ran, if anything. Judge from "

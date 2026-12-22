@@ -364,6 +364,22 @@ class TestCodexLead(AgyEnv):
         self.assertEqual(argv[argv.index("--mode") + 1], "plan")
         self.assertIn("--sandbox", argv)
 
+    def test_a_read_run_is_told_to_run_no_command(self):
+        # agy refuses every command in read mode and ends the run with an empty answer (real run, agy 1.6.1)
+        from ccx import prompts
+        self.delegate(mode="read")
+        prompt = self.agy_calls()[-1]["prompt"]
+        self.assertIn("Permission: " + prompts.READ_PERMISSION_ANTIGRAVITY, prompt)
+        self.assertIn(prompts.NEEDS_WRITE, prompt)              # the way to ask for edits stays
+        self.assertNotIn("your shell tool works", prompt)
+
+    def test_a_write_run_keeps_its_text(self):
+        from ccx import prompts
+        self.delegate("--check", "python check.py")
+        prompt = self.agy_calls()[-1]["prompt"]
+        self.assertIn("Permission: you may edit files in the workspace", prompt)
+        self.assertNotIn(prompts.READ_ANTIGRAVITY, prompt)
+
     def test_independent_review_of_codex_work(self):
         (self.hub / "ccx").mkdir(exist_ok=True)
         (self.hub / "ccx" / "tiers.toml").write_text(
@@ -374,6 +390,10 @@ class TestCodexLead(AgyEnv):
         out = json.loads(r.stdout)
         self.assertEqual((out["review"]["verdict"], out["review"]["by"].split(":")[0]), ("pass", "antigravity"))
         self.assertIn("plan", self.agy_calls()[-1]["argv"])
+        from ccx import prompts
+        prompt = self.agy_calls()[-1]["prompt"]
+        self.assertIn("Permission: " + prompts.REVIEW_PERMISSION_ANTIGRAVITY, prompt)
+        self.assertNotIn("your shell tool works", prompt)
 
     def test_resume_uses_the_conversation_id(self):
         out, rec = self.delegate()
