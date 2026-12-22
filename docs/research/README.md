@@ -82,6 +82,34 @@ and preregistered verdicts remain intact for historical comparability; these des
 旧单元总额也无法恢复每个内部模型 attempt 的缺费情况。本次不补跑、不改执行行为、不回填历史数据。
 旧 `ok/n/usd/cps`、P13 原判定、B3 配对与小块指标及预注册结论均保留，方便历史比较；新列仅补充描述。
 
+## Working records
+
+Diagnoses, tool notes and drafts behind the reports above, kept for history. The page itself says what was run.
+
+| Date | Record |
+|---|---|
+| 2026-11-03 | [Plan: does one round of discussion before the work help? (never run)](2026-11-03-p13-discuss-prereg.md) |
+| 2026-11-04 | [Test-type review, round 1: diagnosis and repair](2026-11-04-p2-r1-diagnostics.md) |
+| 2026-11-04 | [Tools for the fresh small exercises](2026-11-04-stage3-tools.md) |
+| 2026-11-04 | [Calibration of the small tasks](2026-11-04-small-calibration.md) |
+| 2026-11-04 | [Large tasks in a growing lead conversation](2026-11-04-p4-long-session.md) |
+| 2026-11-04 | [Correction of the cumulative cost](2026-11-04-p4-cost-accounting.md) |
+| 2026-11-04 | [Offline evaluation tools](2026-11-04-stage5-tools.md) |
+| 2026-11-04 | [Temporary folders in the Windows sandbox](2026-11-04-sandbox-tmp.md) |
+| 2026-11-04 | [How long the hooks and the report page take](hook-report-speed.md) |
+| 2026-11-05 | [Test-type review, round 2: missed errors and Unknown outcomes](2026-11-05-p2-r2-diagnostics.md) |
+| 2026-11-05 | [Native checkout, focused repair and repeated checks](2026-11-05-p4-native-retry.md) |
+| 2026-11-05 | [Eight receipts: execution ok versus acceptance](2026-11-05-receipt-audit.md) |
+| 2026-11-05 | [Checkout, acceptance evidence and cold-start tools](2026-11-05-p5-contract.md) |
+| 2026-11-05 | [How the tasks were chosen again](2026-11-05-p5-reselection.md) |
+| 2026-11-05 | [What the lead costs on short tasks](2026-11-05-lead-slim.md) |
+| 2026-11-05 | [Results of the optimization round](2026-11-05-optimize-results.md) |
+| 2026-11-05 | [Tiers and queue, diagnosed offline](2026-11-05-tier-queue-diagnosis.md) |
+| 2026-11-05 | [A newcomer walkthrough without credentials](2026-11-05-walkthrough.md) |
+| 2026-11-06 | [Assertions changed on purpose in the third round, with the approval noted](o3-followup-assertions.md) |
+| 2026-11-06 | [Tools for the strength retests](strength-tools.md) |
+| 2026-11-28 | [Technical report, working draft, not for citation](tech-report-draft.md) |
+
 ## Pre-registrations
 
 Written before the runs; thresholds were not changed afterwards. The 2026-11-04/05 files are Chinese originals with
