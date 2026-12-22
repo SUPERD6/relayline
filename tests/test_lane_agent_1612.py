@@ -25,6 +25,7 @@ class TestLaneAgent(QEnv):
         self.assertNotEqual(recs[0]["session_id"], recs[1]["session_id"])
 
     def test_the_lane_goes_on_from_the_new_session(self):
+        self.ccx("config", "set", "lanes.max_blocks", "2")          # the new session counts its own pieces
         res, recs = self.lane(self.QUICK, self.BIG, self.BIG)
         self.assertEqual([r["to"] for r in recs], ["codex", "claude", "claude"])
         self.assertEqual([r["warm"] for r in res], [False, False, True])
