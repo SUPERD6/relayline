@@ -448,6 +448,21 @@ def test_a_tool_with_one_filled_tier_is_not_started_when_its_quota_just_stopped_
     assert got is None and "quota used up" in takeover_run.why_not(p, cfg, "claude")
 
 
+@pytest.mark.parametrize("tiers", [["T2"], ["T1", "T2", "T3", "T4"]])
+@pytest.mark.parametrize("gemini, others, taken", [(1.0, 1.0, False), (1.0, 0.1, False), (0.2, 1.0, True)])
+def test_antigravity_with_its_models_quota_used_up_is_not_started(tmp_path, monkeypatch, tiers, gemini, others, taken):
+    p = Paths(tmp_path)
+    p.state.mkdir(parents=True, exist_ok=True)
+    read = [{"window": f"{group}-5h", "minutes": 300, "used": used, "resets_at": time.time() + 7200, "group": group}
+            for group, used in (("gemini", gemini), ("3p", others))]
+    (p.state / "agents-asked.jsonl").write_text(json.dumps({"ts": time.time() - 5, "agent": "antigravity", "quota": read}) + "\n",
+                                                encoding="utf-8")
+    got, _, (p, cfg) = target(tmp_path, monkeypatch, tool="antigravity",
+                              tiers=dict.fromkeys(tiers, {"model": "gemini-3-pro", "effort": "medium"}))
+    assert bool(got) == taken, got
+    assert taken or "used up" in takeover_run.why_not(p, cfg, "claude")
+
+
 @pytest.mark.parametrize("settings", [[("quota", "routing", False)], []])
 def test_one_known_to_be_logged_out_is_not_started_also_when_the_quota_is_not_looked_at(tmp_path, monkeypatch, settings):
     from ccx import available
