@@ -730,6 +730,24 @@ tier 表模型，why 写明实际模型和对应 tier。
 | T4 | 关键/研究级 | gpt-6-astra · xhigh | opus · max | pro |
 
 Gemini 用的是 CLI 的别名，新型号出来不用改配置；Gemini CLI 没有推理强度参数。
+
+**换新模型不用更新 ccx（实验性）。** `ccx models` 列出每个工具各级现在用哪个模型。
+`ccx models use gpt-7-sol --for gpt-6.1-sol`：凡是用来启动模型的表里写着旧模型的，都改跑新的：上面的分级（你自己的
+tiers.toml 也算）、按难度选模型用的那张表、`[review] by` 和 `also`、各 provider 的模型。`ccx models back` 退回上一次改动，再执行
+一次就再退一步；`--agent codex` 只管这一个工具。这个选择单独存在 `<hub>/ccx/models.json`，和程序分开；没有这个文件时一切照旧。
+- 新模型先按被它换掉的那个的能力估计起步，没有任何学到的结果。旧模型学到的东西留着，退回后继续算数。
+- 价格先看 ccx 自己的表；没有就看你自己写的 `[providers.<名字>] prices`（只对 `deepseek` 这类 provider 有用，
+  不要给 `codex`、`claude`、`dsh` 写），再看 task-routing 本来就存着的公开价目
+  （models.dev，每次刷新都会重新查）。都没有之前，它的花费显示为未知，只有选模型时先按旧模型的价估；按 token 付费的工具
+  会拒绝运行它，按难度选时仍用旧的。Claude 的全名（`claude-opus-5-5`）在那之前按它的别名计价，和以前一样。
+- 新模型用不了时（Codex 自己的清单里没有，或账号被拒绝过），按难度选和换模型都会退回旧的那个（`dsh` 没有自己的能力档，
+  不会退回，看到的是它自己的报错）。ccx 不检查新模型好不好。
+- 你自己点名的模型（`--model`、角色）照点名的跑。设了 `security.allowed_models` 的，只有名单里的模型能换上，名单只有你能加；
+  没设名单时，agent 也能自己执行 `ccx models use`。
+- 不跟着换的：`[lead]` 和 `[lead_by_task]`（你自己的对话用什么模型），以及 task-split 里每个模型的时长估计
+  （`ccx plan size --rung` 不认识新模型）；还有你自己点名写了模型的 `[review] tests_model` 和 preset 里的各步。
+- `opus`、`sonnet`、`haiku` 一直指 Claude Code 里最新的那个。想固定在某一版：`ccx models use claude-opus-5-5 --for opus`。
+
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
 **按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
@@ -967,8 +985,10 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。只有一个例外：这段时间内
   刚成功回答过（ccx 派的活，或你自己的 Claude Code 对话）、之后没有出错或被拒的，说明用得了，算 `yes`，理由里写明
   剩多少不明；额度已知的排在它前面。（经网关或 API key 用 Claude 型号的，ccx 分不出来。）
+  你自己的 Claude Code 对话在最近一次读数和回答之后说额度用完了，就算 `no`，直到有更新的读数或回答，或那个窗口重置；
+  不知道何时重置时，保持到读数会过期的时长（至少一小时，五小时额度最多五小时）。被拒的说法 ccx 认不出时算 `unknown`。
   `tight: true` 沿用派活时的线（`quota.avoid_above`，或照这速度撑不到重置）：还能用，但排最后。
-- 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行（成功过的
+- 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行或你自己对话里的回答（成功过的
   7 天内算数；因登录被拒的算没登录，过了 `auto_refresh_min` 改为不明）。没登录就在官方工具里登录，ccx 不收密码。
 - 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了、之后出过登录错误，或上次答的是没登录时，会运行各家自己的
   `--version` 和登录状态命令。Antigravity 不在这台电脑上留额度记录，所以上次的回答过期时也会运行它自己的额度命令
