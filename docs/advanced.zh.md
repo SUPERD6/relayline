@@ -144,7 +144,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 路由评分表 | `--files`、`--independent-parts`、`--coupling`、`--clarity`、`--risk`、`--novelty`、`--b`、`--minutes`、`--kind` | 普通功能 |
 | 上限 | `--budget 美元`（它自己的子智能体）、`--max-usd 美元`（整次委派）、`--allow-subagents`、`--no-subagents`、`--subagents auto\|off\|N`、`--parallel` | 普通功能；`--budget`、`--allow-subagents`、`--subagents`（它自己的子智能体上限）实验性（没实际跑过，F11 没触发） |
 | 上下文 | `--context auto\|on\|off`、`--user-words-file 路径` | `--context` 实测，按设计是最好情形（任务专门要用到主会话上下文；一次 A/B，42 对；[共享上下文 A/B](research/2026-10-25-shared-context-ab.md)，见[实测](measured.zh.md)）；`--user-words-file` 实验性 |
-| 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
+| 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--again`（同一件活还在跑也再跑一份）、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
 
 上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --plan`）、
