@@ -7,6 +7,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts/eval"))
 import preflight as PF  # noqa: E402
+from _own_procs import noted  # noqa: E402
 
 # The test pytest runs: starts a grandchild (no pipes of ours), writes both pids, then hangs longer than the timeout.
 HANG = """
@@ -38,7 +39,6 @@ def run_and_check_tree_ended(pids_file: Path, call, limit: float = 45):
     """Run `call()` (a timed check over the hanging test); assert pytest and its child are gone and the call did not
     wait for the test to finish. Returns the call's result for further asserts. Only the pids the test wrote are
     killed on the way out, never by name."""
-    pids: list[int] = []
     t0 = time.monotonic()
     try:
         out = call()
@@ -50,6 +50,4 @@ def run_and_check_tree_ended(pids_file: Path, call, limit: float = 45):
         assert elapsed < limit, "the call waited for pytest to finish instead of ending it"
         return out
     finally:                    # never leave a stray process behind, even when an assertion above failed
-        if not pids and pids_file.exists():
-            pids = [int(x) for x in pids_file.read_text().split()]
-        PF.kill([p for p in pids if PF.alive(p)])
+        PF.kill(noted(pids_file))
