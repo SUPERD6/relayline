@@ -138,14 +138,14 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Group | Options | Label |
 |---|---|---|
 | Task | `brief ...` (or `--brief-file`, stdin), `--user-task-file`, `--label`, `--cwd`, `--project`, `--rules-ok` | Shipped |
-| What and where | `--mode read\|write`, `--worktree`, `--no-worktree`, `--base head\|upstream`, `--new`, `--fork`, `--seat NAME`, `--mcp`, `--again` (run it although the same task is still going) | Shipped; `--seat` Experimental (seats: fake CLIs only) |
+| What and where | `--mode read\|write`, `--worktree`, `--no-worktree`, `--base head\|upstream`, `--new`, `--fork`, `--seat NAME`, `--mcp` | Shipped; `--seat` Experimental (seats: fake CLIs only) |
 | Acceptance | `--check CMD`, `--review auto\|on\|off`, `--namecheck warn\|fail\|off`, `--strict-brief` | `--strict-brief` Experimental; the rest Shipped |
 | Background | `--bg`, `--wait SECONDS` | Shipped |
 | Who | `--to`, `--from`, `--provider`, `--role`, `--model`, `--effort` (only with `--model` or `--provider`), `--tier T0..T4`, `--tradeoff save\|balanced\|fast\|cheapest`, `--no-escalate`, `--no-fallback` (stops only the quota hand-off to the other vendor; it does not stop a model swap, `ask --no-fallback` does both) | `--tradeoff save` is the shipped default (no measurement compares it with the other tiers); `--role` Experimental (roles: fake CLIs only); `--provider` for Kimi, GLM, Qwen, OpenRouter Experimental (adapted, not run for real; only DeepSeek ran for real); the default quota-stop fallback to the other agent (turned off by `--no-fallback`, which stays Shipped) Experimental (stand-ins only, no real quota stop seen); the rest Shipped |
 | Routing rubric | `--files`, `--independent-parts`, `--coupling`, `--clarity`, `--risk`, `--novelty`, `--b`, `--minutes`, `--kind` | Shipped |
 | Limits | `--budget USD` (its own sub-agents), `--max-usd USD` (the whole delegation), `--allow-subagents`, `--no-subagents`, `--subagents auto\|off\|N`, `--parallel` | Shipped; `--budget`, `--allow-subagents`, `--subagents` (its own sub-agent limits) Experimental (not run live, F11 did not fire) |
 | Context | `--context auto\|on\|off`, `--user-words-file PATH` | `--context` Measured, best case by design (tasks built to need the lead's context; one A/B, 42 pairs; [shared-context A/B](research/2026-10-25-shared-context-ab.md), [Measured](measured.md)); `--user-words-file` Experimental |
-| Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--no-ab` | Shipped (L0/L1); `--autonomy L2` Experimental (auto-merge end to end is not verified); `--quota` Experimental (quota ordering and reassignment: fake CLIs and replayed samples only) |
+| Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--again` (run it although the same task is still going), `--no-ab` | Shipped (L0/L1); `--autonomy L2` Experimental (auto-merge end to end is not verified); `--quota` Experimental (quota ordering and reassignment: fake CLIs and replayed samples only) |
 | Look first | `--dry-run`: the rungs it would try; runs nothing | Shipped |
 
 Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
