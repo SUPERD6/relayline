@@ -144,7 +144,7 @@ def test_a_new_model_of_a_family_is_not_silently_priced_as_that(trial, capsys, m
     million = {"input_tokens": 1_000_000}
     opus = trial.cost(p, new, "opus", million)[0]
     assert trial.cost(p, new, "claude-opus-6", million) == (
-        opus, "no price of its own known: counted at opus's, it may really cost more")
+        opus, "no price of its own known: counted at a similar name's, it may really cost more")
     tr = learn.module(p, "routing")
     monkeypatch.setattr(tr, "published_prices", lambda: {"claude-opus-6": {"input": 99.0, "cached": 1, "output": 1}})
     monkeypatch.setattr(learn, "module", lambda p, name, real=learn.module: tr if name == "routing" else real(p, name))
@@ -152,6 +152,29 @@ def test_a_new_model_of_a_family_is_not_silently_priced_as_that(trial, capsys, m
     one = {"model": "claude-opus-6", "ae_usd": opus, "usage": million}       # ccx's own figure is the family's
     assert trial.spent(p, new, "claude-opus-6", "waiting-evals", one) == 99
     assert trial.spent(p, new, "opus", "waiting-evals", {"model": "opus", "ae_usd": 7, "usage": million}) == 7
+
+
+def test_a_longer_name_is_not_silently_priced_as_the_one_in_it(trial):
+    a, p = SimpleNamespace(to="codex", model="gpt-6.1-sol-pro", old="gpt-6.1-sol"), paths()
+    assert "similar name" in trial.cost(p, a, a.model, {"input_tokens": 1})[1]
+    assert trial.cost(p, a, a.old, {"input_tokens": 1})[1] == ""
+
+
+def test_a_routing_skill_from_before_ccx_models_is_named(trial, capsys, monkeypatch):
+    monkeypatch.setattr(learn, "module", lambda p, name: SimpleNamespace())
+    assert trial.main([*BOTH, "--budget", "5"]) == 1
+    assert "ccx skills install --replace --apply" in capsys.readouterr().err and trial.ran == []
+
+
+def test_the_advice_names_what_ccx_really_runs(trial):
+    rows = [{"model": m, "ok": i < n} for m, n in (("claude-opus-6", 3), ("claude-opus-5-5", 5)) for i in range(5)]
+    a = SimpleNamespace(model="claude-opus-6", old="claude-opus-5-5", to="claude")
+    assert "ccx models use claude-opus-5-5 --for opus --agent claude" in trial.advice(rows, a, "opus")
+    assert "ccx models use" not in trial.advice(rows, a, "claude-opus-5-5")
+    for r in rows:
+        r["ok"] = True
+    assert "did no worse" in trial.advice(rows, a, None) and "ccx models" not in trial.advice(rows, a, None)
+    assert trial.newest("opus[1m]") and not trial.newest("claude-opus-6")
 
 
 def test_what_the_plan_says_about_the_names(trial, capsys):

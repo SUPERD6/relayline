@@ -38,15 +38,17 @@ LUNA_INPUT = 0.1           # its $ per million input tokens: another model's est
 def own_cost(p, a, model: str, usage: dict) -> tuple[float | None, str]:
     """($ at list price, which price that is when it is not the one ccx has for this very model)."""
     usd, tr = learn.price_usd(p, a.to, model, usage), learn.module(p, "routing")
-    family = tr.family(tr.load_priors(), a.to, model)          # "opus" for claude-opus-6: ccx takes its family's price
-    if usd is not None and family in (None, model):
+    pri = learn._priors(p, tr)                  # ccx prices a name it does not know as one it knows that is part of it
+    exact = {r["model"] for r in pri["rungs"] if r["agent"] == a.to} | {*(pri.get("model_prices") or {})} | {
+        *((pri.get("agent_prices") or {}).get(a.to) or {})}
+    if usd is not None and (model in exact or learn._own_prices(p)(a.to, model)):
         return usd, ""
     if pub := tr.published_prices().get(model):
         n = {k: usage.get(f"{k}_tokens") or 0 for k in ("input", "cache_write", "cached_input", "output")}
         n["input"] += 1.25 * n["cache_write"] + 0.75 * (usage.get("cache_write_1h_tokens") or 0)     # 1.25x, 1 hour 2x
         return sum(n[k] * pub[at] for k, at in (("input", "input"), ("cached_input", "cached"),
                                                 ("output", "output"))) / 1e6, "at the price models.dev publishes"
-    return usd, f"no price of its own known: counted at {family}'s, it may really cost more"
+    return usd, "no price of its own known: counted at a similar name's, it may really cost more"
 
 
 def cost(p, a, model: str, usage: dict) -> tuple[float | None, str]:
@@ -64,6 +66,11 @@ def estimate(p, a, model: str, tasks=tuple(TASKS)) -> float | None:
     return None if price is None else sum(TASKS[t] for t in tasks) * price / LUNA_INPUT
 
 
+def newest(name: str) -> bool:
+    """A name without a version, which its tool points at its newest model: opus, opus[1m], flash."""
+    return not any(c.isdigit() for c in name.partition("[")[0])
+
+
 def names(p, cfg: dict, a) -> tuple[str | None, list[str]]:
     """(the name `ccx models use` takes for the old model, or None; what to know about the two names)."""
     tr, out = learn.module(p, "routing"), []
@@ -72,13 +79,15 @@ def names(p, cfg: dict, a) -> tuple[str | None, list[str]]:
     if not use:
         out.append(f"no table of ccx names {a.old} for {a.to}: check the name; `ccx models use` would not replace it")
     for m in (a.model, a.old):
-        if not any(c.isdigit() for c in m):
+        if newest(m):
             out.append(f"{m} is a name the tool points at its newest model, so both may be one model: name the exact "
                        "version to compare")
     return use, out
 
 
 def barred(p, cfg: dict, a) -> str | None:
+    if not hasattr(learn.module(p, "routing"), "family"):
+        return "the hub's task-routing is older than `ccx models`: ccx skills install --replace --apply"
     for m in (a.model, a.old):
         if not (v := allowlist.verdict(cfg, a.to, m))["allowed"]:
             return f"{a.to}:{m} is not in security.allowed_models: {v['why']}"
@@ -156,7 +165,9 @@ def advice(rows: list[dict], a, use: str | None) -> str:
         return f"{a.model} got {right[a.model]} of {len(TASKS)} right: nothing speaks for using it."
     if right[a.model] < right[a.old]:
         return (f"{a.model} got fewer right: stay with {a.old}" +
-                (", or run this again: one task can be chance." if right[a.model] + 1 == right[a.old] else "."))
+                (", or run this again: one task can be chance." if right[a.model] + 1 == right[a.old] else ".") +
+                (f" ccx runs {use}, which the tool may already point at the new one; to stay: ccx models use {a.old} "
+                 f"--for {use} --agent {a.to}" if use and use != a.old and newest(use) else ""))
     return (f"{a.model} did no worse on these five (they are few and small: this finds a model that does not work, not "
             "which of two good ones is better)." + (f" Put it in use: ccx models use {a.model} --for {use} --agent "
                                                     f"{a.to}; undo: ccx models back --agent {a.to}" if use else ""))

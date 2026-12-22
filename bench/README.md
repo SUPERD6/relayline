@@ -197,9 +197,9 @@ clone's history): it answers "does it work here", not "which is better by how
 much". Five small tasks find a model that fails at simple work; one task more or less is chance.
 
 - `--budget` is what all of it may spend: each run gets what is left as its `--max-usd`, and nothing starts once it is
-  gone. A model ccx has no price of its own for counts at the price models.dev publishes, or else at its family's
-  (`claude-opus-6` at `opus`) or the other model's; the plan says which, and the real cost may then be higher. A run of a
-  model ccx has no price for, or of a tool that tells its tokens only at the end, cannot be stopped midway: it is
+  gone. A model ccx has no price of its own for counts at the price models.dev publishes, or else at that of a
+  similar name (`claude-opus-6` at `opus`) or of the other model; the plan says which, and the real cost may then be higher. A run of a
+  model ccx has no price of its own for, or of a tool that tells its tokens only at the end, may not be stopped in time: it is
   counted when it ends, and may go over. With no price for either model nothing starts.
 - `opus`, `sonnet`, `haiku`, `pro` and `flash` always mean the tool's newest model, so `--for opus` may compare a model
   with itself: name the exact old version. The plan says so.
