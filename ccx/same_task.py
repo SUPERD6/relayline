@@ -1,6 +1,6 @@
 """One `ccx run` of a task at a time (#1588): a second one of the same task, while the first is still going, is told
 which run has it instead of doing the work twice. An OS lock (ccx/oslock.py) held by the process that runs the task, so
-it ends with that process however it ends. A task that has ended may be given again."""
+it ends with that process however it ends. Once it has ended the task may be given again."""
 import hashlib
 import json
 import os
@@ -10,7 +10,8 @@ from pathlib import Path
 from . import oslock
 
 # what makes it the same task; `--bg`, `--wait` or a budget do not make it another one
-NAMED = ("to", "provider", "model", "effort", "tier", "mode", "role", "seat", "label", "check", "worktree")
+NAMED = ("to", "provider", "model", "effort", "tier", "mode", "role", "seat", "label", "check", "worktree",
+         "user_words_file", "user_task_file")
 WAIT_S = 1.0                    # outlasts the short look of a `--bg` call, not a run
 
 
@@ -49,8 +50,11 @@ def hold(p, name: str, run_id: str | None = None):
         note(run_id)
         yield note
     finally:
-        note(None)
-        oslock.let_go(f)
+        try:
+            who.unlink()
+        except OSError:
+            pass
+        oslock.let_go(f)                        # the lock file stays: another process may be waiting on this very file
 
 
 def drop_empty(folder: Path) -> None:

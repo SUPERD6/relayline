@@ -756,9 +756,10 @@ docs but **not yet checked on a real run**: keep `workspace-write` and let only 
 ~/.codex/rules/ccx.rules` (rules are experimental in Codex; `ccx doctor` then says Unknown, not ok).
 
 **What if the same task is started twice?** While a `ccx run` is still at work, a second one with the same task (folder,
-text, agent, model, effort, tier, mode, role, seat, label, check, worktree or not) starts nothing: it answers
+text, files with the person's words, agent, model, effort, tier, mode, role, seat, label, check, worktree or not) starts nothing: it answers
 `"delegated": false`, names the first run in `same_task` and says how to wait for it (#1588). `--again` runs it all the
-same. Once the first has ended, the task may be given again without it. The first is known by a file lock that ends with
+same. Once the first has ended (its ccx process: it may tidy up for a moment after its result), the task may be given
+again without it. The first is known by a file lock that ends with
 its ccx process; where the file system cannot lock, both run as before.
 
 **Does the sub-agent know what you discussed with the lead?** Not directly: copying a long conversation into every

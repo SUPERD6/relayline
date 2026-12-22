@@ -11,6 +11,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_ccx import FAKES, Env  # noqa: E402
 
+from ccx.runners import pid_alive  # noqa: E402
+
 RUN = ["run", "--from", "claude", "--to", "codex", "--tier", "T1", "--review", "off", "--mode", "read"]
 BUSY = '''import os, runpy, sys, time
 if "exec" in sys.argv:
@@ -97,6 +99,10 @@ class TestSameTask(Env):
         rec = json.loads((late / "run.json").read_text(encoding="utf-8"))
         self.assertEqual((rec["state"], rec["kind"]), ("finished", "refused"), r.stderr)
         self.assertIn(rid, rec["error"])
+        self.go_file.touch()                                     # nobody waits for the detached one but this test
+        self.assertEqual(self.ccx("show", rid, "--wait").returncode, 0)
+        rec = json.loads((self.hub / "ccx" / "runs" / rid / "run.json").read_text(encoding="utf-8"))
+        self.until(lambda: not pid_alive(rec["ccx_pid"]))
 
     def test_a_run_that_was_killed_does_not_keep_the_next_one_out(self):
         first = self.start("look at a.py")

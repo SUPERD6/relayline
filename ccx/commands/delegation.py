@@ -557,6 +557,8 @@ def _still_going(p, a, held):
         why = f"{e}; a second one would do the work twice"
         look = f"`ccx show {first} --wait` gives its result" if first else "`ccx now` lists it once it has started"
         nxt = f"{look}; to run it a second time all the same, add --again"
+        if getattr(a, "grant", None) is not None:
+            nxt += " (a grant is for one exact command: ask for a new one that has it)"
         _bg_refused(p, a, _caller(a.caller), why, next_step=nxt)
         _out({"delegated": False, "why": why, **({"same_task": first} if first else {}), "next": nxt})
         human_tail([f"Not delegated: {why}", "Cost: $0 (nothing ran)", f"Next: {nxt}"])
