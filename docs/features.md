@@ -1545,6 +1545,8 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   exception: a tool that answered within that time (a ccx run, or your own Claude Code conversation) and has not failed
   or refused since can be used, so it is `yes`, and the reason says that nobody knows how much is left. One whose quota
   is known is picked before it. (A Claude model reached through a gateway or an API key looks the same to ccx.)
+  When your own Claude Code conversation says that the limit is reached, after the last reading and the last answer, it
+  is `no`, for an hour or until something newer is known.
   `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
   variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after

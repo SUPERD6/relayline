@@ -2,9 +2,16 @@
 (transcript.py, usage.py); this names them for the adapter's `sessions` field."""
 from __future__ import annotations
 
+import re
+
 from ..sessions import Sessions
 
 ANSWER_FILES, ANSWER_FILES_MAX, ANSWER_TAIL = 5, 20, 256 * 1024     # at most 20 opened to find 5 that say something
+# how the CLI words a used-up quota (code.claude.com/docs/en/errors, read 2026-12-22), and what is refused for another
+# reason: one model's own limit leaves the others, a busy server or a bare 429 says nothing about the quota
+_SPENT = re.compile(r"hit your .{0,40}limit|usage limit reached|limit reached", re.I)
+_NOT_SPENT = re.compile(r"hit your (?:opus|sonnet|haiku|fable) limit|temporarily limiting|not your usage limit|"
+                        r"request rejected \(429\)", re.I)
 
 
 def _find(root, exclude, session=None, home=None, since_mtime=None, unread=None, compressed=False):
@@ -77,7 +84,7 @@ def _last_answer(since, home=None):
 
 
 def _file_answer(f):
-    """(when, answered or refused) of the last word of a Claude model in this conversation, None = nothing found."""
+    """(when, "ok" / "quota" / "error") of the last word of a Claude model in this conversation, None = nothing found."""
     from ..config import loads_deep_safe
     from ..usage import _ts
     try:
@@ -99,12 +106,23 @@ def _file_answer(f):
         if not at:
             continue
         if e.get("isApiErrorMessage"):
-            refused = refused or at
+            refused = refused or (at, *_refusal(e))
         elif model.startswith("claude"):
-            return (refused, False) if refused else (at, True)
+            return (refused[0], refused[1]) if refused else (at, "ok")
         elif model != "<synthetic>":       # the CLI's own words without the mark are neither
             refused = None
-    return (refused, False) if refused else None
+    return (refused[0], refused[2]) if refused else None
+
+
+def _refusal(e: dict) -> tuple[str, str]:
+    """What an error line says: (when a Claude model answered before it, when no model did: then only the CLI's own
+    wording says that the quota is used up, since another vendor behind Claude Code can answer 429 too)."""
+    from .takeover_claude import _text
+    said = _text(e["message"].get("content"))
+    if _NOT_SPENT.search(said):
+        return "error", "error"
+    own = "quota" if _SPENT.search(said) else "error"
+    return "quota" if e.get("error") == "rate_limit" else own, own
 
 
 def _skill_loads(home, since):

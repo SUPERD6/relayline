@@ -209,14 +209,16 @@ def test_tight_is_the_line_route_uses(monkeypatch):
     assert row("codex")["usable"] == "yes"
 
 
-def answered(*lines, age_min=1.0, name="s"):
-    """A Claude Code conversation of the person's own whose last lines are `lines` (model, or None for a refusal)."""
+def answered(*lines, age_min=1.0, name="s", said="secret", error=None):
+    """A Claude Code conversation of the person's own whose last lines are `lines` (model, or None for a refusal, which
+    says `said` and carries `error`)."""
     f = claude_home() / "projects" / "x" / f"{name}.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)
     at = time.time() - age_min * 60
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
     f.write_text("cut line\n" + "".join(json.dumps({"type": "assistant", "timestamp": stamp, **(
-        {"isApiErrorMessage": True} if m is None else {}), "message": {"model": m or "<synthetic>", "content": "secret"}}) + "\n"
+        {"isApiErrorMessage": True, "error": error} if m is None else {}), "message": {
+            "model": m or "<synthetic>", "content": [{"type": "text", "text": said if m is None else "secret"}]}}) + "\n"
         for m in lines) + '{"type": "user"}\n', encoding="utf-8")
     os.utime(f, (at, at))
 
@@ -292,6 +294,57 @@ def test_a_long_run_counts_from_its_end(monkeypatch):
     assert row("claude")["usable"] == "yes"
 
 
+LIMIT = "You've hit your session limit · resets 3:45pm"
+
+
+@pytest.mark.parametrize("lines, said, error, usable", [
+    (("claude-x", None), LIMIT, "rate_limit", "no"),
+    ((None,), LIMIT, None, "no"),                                          # refused at the first request
+    (("claude-x", None), "words ccx does not know", "rate_limit", "no"),
+    ((None,), "words ccx does not know", "rate_limit", "yes"),             # may be another vendor's 429
+    (("deepseek-x", None), LIMIT, "rate_limit", "yes"),
+    (("claude-x", None), "You've hit your Opus limit · resets 3:45pm", "rate_limit", "yes"),       # the others still run
+    (("claude-x", None), "API Error: Server is temporarily limiting requests", "rate_limit", "yes"),
+    (("claude-x", None), "API Error: Request rejected (429)", "rate_limit", "yes"),
+    (("claude-x", None), "API Error: 500", "server_error", "yes"),
+    (("claude-x", None, "claude-x"), LIMIT, "rate_limit", "yes")])         # it answers again
+def test_a_limit_reached_in_the_persons_own_conversation(monkeypatch, lines, said, error, usable):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    claude_quota(0.6, age_min=30)
+    answered(*lines, said=said, error=error)
+    r = row("claude")
+    assert r["usable"] == usable and "hit your" not in json.dumps(r)
+    if usable == "no":
+        assert r["why"] == "just stopped by its quota, reset time unknown"
+
+
+def test_a_limit_reached_gives_way_to_newer_news_and_to_another_tool(monkeypatch):
+    installed(monkeypatch, ("claude", "codex"))
+    logged_in("claude", "codex")
+    claude_quota(0.6, age_min=30)
+    codex_quota(70)
+    answered("claude-x", None, age_min=20, said=LIMIT)
+    assert available.pick(paths(), load_config(paths()))["agent"] == "codex"
+    ran("claude", True, age_min=10)
+    assert row("claude")["usable"] == "yes"
+    answered("claude-x", None, age_min=5, said=LIMIT)
+    assert row("claude")["usable"] == "no"
+    claude_quota(0.1)
+    assert row("claude")["usable"] == "yes"
+
+
+def test_an_old_limit_does_not_bring_back_an_older_reading(monkeypatch):
+    """A stop holds at least as long as a reading counts."""
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    cfg = load_config(paths())
+    cfg["quota"]["auto_refresh_min"] = 180
+    claude_quota(0.6, age_min=100)
+    answered("claude-x", None, age_min=90, said=LIMIT)
+    assert available.rows(paths(), cfg, ["claude"])[0]["usable"] == "no"
+
+
 @pytest.mark.parametrize("old", [False, True])
 def test_a_known_quota_comes_before_an_unknown_one(monkeypatch, old):
     installed(monkeypatch, ("codex", "claude"))
@@ -344,7 +397,7 @@ def test_a_login_error_stops_counting_when_nobody_can_ask_the_tool_again(monkeyp
     installed(monkeypatch, ("claude",))
     ran("claude", False, kind="auth", age_min=30)
     assert row("claude")["login"]["state"] == "no"
-    monkeypatch.setattr(available, "_last_runs", lambda p: {"claude": {"ok": 0, "auth": time.time() - 7200, "models": set()}})
+    monkeypatch.setattr(available, "_last_runs", lambda p: {"claude": {**available._no_runs(), "auth": time.time() - 7200}})
     assert row("claude")["login"]["state"] == "unknown" and row("claude")["usable"] == "unknown"
 
 
