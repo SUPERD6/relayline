@@ -29,9 +29,9 @@ def trial(monkeypatch, tmp_path):
     mod.right = lambda model: True
     ran = []
 
-    def attempt(p, r5_, a, model, task, repo, real=mod.attempt):
+    def attempt(p, r5_, a, model, task, repo, left, real=mod.attempt):
         ran.append((task["id"], model))
-        return real(p, r5_, a, model, task, repo)
+        return real(p, r5_, a, model, task, repo, left)
     monkeypatch.setattr(mod, "attempt", attempt)
     monkeypatch.setattr(r5, "make_repo", lambda task, dest, work: dest.mkdir())
     real_run = mod.subprocess.run                           # CI's clone is shallow: the commits count as there
@@ -48,8 +48,8 @@ def trial(monkeypatch, tmp_path):
 def test_without_a_budget_nothing_runs(trial, capsys):
     assert trial.main(BOTH) == 0
     out = capsys.readouterr().out
-    assert "Nothing ran" in out and "codex gpt-7-sol low: no price known" in out
-    assert "codex gpt-6-luna low: roughly $0.08 at list price" in out
+    assert "Nothing ran" in out and "counted at gpt-6-luna's, it may really cost more" in out
+    assert "codex gpt-6-luna low: roughly $0.08 (at list price)" in out
     assert trial.ran == [] and not trial.OUT.exists() and ledger.rows(paths()) == []
 
 
@@ -65,13 +65,14 @@ def test_both_do_every_task_and_the_new_one_is_offered(trial, capsys, tmp_path):
     assert len(runs) == 10 and all(ledger.is_eval(r) for r in runs)                  # not counted as the person's work
     asked = [json.loads(x)["argv"] for x in (tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines()]
     assert sum("gpt-7-sol" in " ".join(x) for x in asked) == 5                     # really the model that was named
-    assert all((r["usd"] or 0) > 0 for r in rows if r["model"] == "gpt-6-luna")      # what they spent is read
+    assert len({r["usd"] for r in rows}) == 1 and rows[0]["usd"] > 0        # no price yet: counted at the old one's
+    assert "\ngpt-7-sol: no price known: counted at gpt-6-luna's" in out                # said under the table too
     st = learn.module(paths(), "routing").load_state()
     assert not st.get("counts") and not st.get("outcomes")                           # no pick learns from it
 
 
 def test_a_worse_one_is_not_offered(trial, capsys):
-    trial.right = lambda model: model != "gpt-7-sol" or len(trial.ran) == 1
+    trial.right = lambda model: model != "gpt-7-sol" or len(trial.ran) > 4
     trial.main([*BOTH, "--budget", "1000"])
     out = capsys.readouterr().out
     assert "gpt-7-sol got fewer right: stay with gpt-6-luna" in out and "ccx models use" not in out
@@ -81,7 +82,7 @@ def test_none_right_on_either_side_is_no_reason_to_change(trial, capsys):
     trial.right = lambda model: False
     trial.main([*BOTH, "--budget", "1000"])
     out = capsys.readouterr().out
-    assert out.count("| 0/5 |") == 2 and "got none right" in out and "ccx models use" not in out
+    assert out.count("| 0/5 |") == 2 and "got 0 of 5 right" in out and "ccx models use" not in out
 
 
 def test_a_second_try_ccx_makes_itself_counts(trial, capsys, monkeypatch):
@@ -109,10 +110,53 @@ def test_another_model_that_stood_in_does_not_count_for_the_named_one(trial, cap
 
 
 def test_no_task_starts_once_the_budget_is_spent(trial, capsys):
-    trial.main([*BOTH, "--budget", "0.0002"])                          # a fake run on gpt-6-luna is $0.000123
+    assert trial.main([*BOTH, "--budget", "0.0002"]) == 1              # a fake run on gpt-6-luna is $0.000123
     out = capsys.readouterr().out
-    assert [m for _, m in trial.ran].count("gpt-6-luna") == 2 and "stopped: $0.000246 spent" in out
+    assert [m for _, m in trial.ran] == ["gpt-7-sol", "gpt-6-luna"] and "stopped: $0.000246 spent" in out
     assert "ccx models use" not in out
+
+
+def test_a_new_model_counts_at_its_published_price(trial, capsys, monkeypatch):
+    tr = learn.module(paths(), "routing")
+    monkeypatch.setattr(tr, "published_prices", lambda: {"gpt-7-sol": {"input": 10.0, "cached": 1.0, "output": 60.0}})
+    monkeypatch.setattr(learn, "module", lambda p, name, real=learn.module: tr if name == "routing" else real(p, name))
+    a = SimpleNamespace(to="codex", old="gpt-6-luna")
+    usage = {"input_tokens": 1_000_000, "cache_write_tokens": 100_000, "cached_input_tokens": 1_000_000,
+             "output_tokens": 100_000}
+    usd, why = trial.cost(paths(), a, "gpt-7-sol", usage)
+    assert usd == pytest.approx(10 + 1.25 + 1 + 6) and "models.dev" in why
+    trial.main(BOTH)
+    assert "codex gpt-7-sol low: roughly $8.20 (at the price models.dev publishes)" in capsys.readouterr().out
+    trial.main([*BOTH, "--budget", "0.0002"])                          # one run of it is over that
+    assert trial.ran == [("batch-review-risk", "gpt-7-sol")]
+
+
+def test_each_run_may_spend_only_what_is_left(trial, monkeypatch):
+    capped, real = [], trial.subprocess.run
+    monkeypatch.setattr(trial.subprocess, "run", lambda argv, **kw: (
+        capped.append(float(argv[argv.index("--max-usd") + 1])) if "--max-usd" in argv else None, real(argv, **kw))[1])
+    trial.main([*BOTH, "--budget", "0.0003"])
+    assert capped == pytest.approx([0.0003, 0.000177, 0.000054])
+
+
+@pytest.mark.parametrize("new,old,says", [(5, 5, "ccx models use"), (4, 5, "one task can be chance"),
+                                          (3, 5, "stay with OLD."), (2, 2, "nothing speaks for using it"),
+                                          (2, 0, "nothing speaks for using it"), (3, 2, "ccx models use")])
+def test_what_it_advises(trial, new, old, says):
+    rows = [{"model": m, "ok": i < n} for m, n in (("NEW", new), ("OLD", old)) for i in range(5)]
+    assert says in trial.advice(rows, SimpleNamespace(model="NEW", old="OLD", to="codex"))
+
+
+@pytest.mark.parametrize("budget", ["nan", "inf", "0", "-1"])
+def test_a_budget_that_would_stop_nothing_is_refused(trial, budget):
+    with pytest.raises(SystemExit):
+        trial.main([*BOTH, "--budget", budget])
+    assert trial.ran == []
+
+
+def test_without_any_price_it_does_not_start(trial, capsys):
+    assert trial.main(["--to", "codex", "--model", "gpt-7-sol", "--for", "gpt-7-luna", "--budget", "5"]) == 1
+    assert "no price is known for codex:gpt-7-sol" in capsys.readouterr().err and trial.ran == []
 
 
 def test_what_cannot_work_is_said_before_anything_is_paid(trial, capsys):
