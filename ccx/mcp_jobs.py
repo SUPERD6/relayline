@@ -294,7 +294,7 @@ class Jobs:
         db = self._db()
         try:
             with db:
-                db.execute("DELETE FROM jobs WHERE seq=?", (seq,))
+                db.execute("DELETE FROM jobs WHERE seq=? AND run_id=?", (seq, rid))      # a later job may have got its number
         finally:
             db.close()
         try:
