@@ -85,9 +85,13 @@ def stays(req, prev: dict | None, cfg: dict) -> str | None:
     return None
 
 
-def provider(prev: dict) -> str | None:
-    """The provider an earlier run is with now: none any more when it went on with another vendor's agent."""
-    return prev.get("provider") if prev.get("provider") == prev.get("to") else None
+def provider(prev: dict, cfg: dict | None = None, model: str | None = None) -> str | None:
+    """The provider to go on with after an earlier run: none any more when that went on with another vendor's agent,
+    unless a model of the provider (set up for it, or used by that run) is named now."""
+    name = prev.get("provider")
+    models = [*((((cfg or {}).get("providers") or {}).get(name) or {}).get("models") or []),
+              *(a.get("model") for a in prev.get("attempts") or [] if a.get("agent") == name)]
+    return name if name == prev.get("to") or model and model in models else None
 
 
 def inherit(req, prev: dict) -> None:

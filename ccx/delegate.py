@@ -1293,7 +1293,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.route = req.route or prev.get("route")
         req.task, req.step = req.task or prev.get("task"), req.step or prev.get("step")
         from . import takeover_run
-        req.provider = req.provider or takeover_run.provider(prev)
+        req.provider = req.provider or takeover_run.provider(prev, cfg, req.model)
         if req.user_task is None:
             req.user_task = prev.get("user_task")
         # the same task: a lead's `ccx resume` keeps its label (the queue finds a piece's runs by `q:<id>`), its

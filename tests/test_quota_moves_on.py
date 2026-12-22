@@ -372,6 +372,8 @@ class TestTheReviewer(Moves):
         self.assertEqual([x.split(":")[0] for x in self.rungs(first)], ["deepseek", "codex"])
         _, again = self.go("resume", first["run_id"], "--review", "off", "go on")
         self.assertEqual(self.rungs(again), [first["attempts"][-1]["rung"]])
+        _, back = self.go("resume", first["run_id"], "--review", "off", "--model", "deepseek-flash", "go on")
+        self.assertEqual([x.rsplit(":", 1)[0] for x in self.rungs(back)], ["deepseek:deepseek-flash"])
 
     def test_the_same_quota_is_not_tried_twice_and_nobody_else_is_said(self):
         out, review, asked = self.reviewed()

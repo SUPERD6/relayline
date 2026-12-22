@@ -9,8 +9,9 @@
 - `ccx resume` goes on elsewhere as well when the quota runs out (with `defaults.crash_fallback` on: after a sudden stop too), with the first task, the follow-ups since and the last
   report. `--no-fallback` is now written into the record and holds for every later resume; older records, which do not
   say, stay with their agent. New: `ccx resume --no-fallback`. A job of a provider (`--provider`) that went on with
-  another agent is followed up there, by a resume and by the round that fixes what its review found: before, the
-  provider was handed the other vendor's model name, and the finished job's answer was lost.
+  another agent is followed up there, by a resume and by the round that fixes what its review found (naming a
+  model of the provider for the resume takes it back): before, the provider was handed the other vendor's model name, and
+  the finished job's answer was lost.
 - `ccx task resume` after a quota stop: when the agent that takes the step is rated below the one that stopped, the answer
   says so (`weaker`) and how to give the step to a stronger one (#1709).
 - A job of a provider's model that you named and no table rates needs that model in a tier of tiers.toml to go on elsewhere:
