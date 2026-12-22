@@ -263,6 +263,7 @@ class Outcome:
     # resumed session must not have an earlier total subtracted from
     cumulative_from: dict | None = None
     receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
+    exit_code: int | None = None        # what the program ended with; None: it never started (never written to a record)
 
 
 # Usage is normalized to the same four buckets for every agent (billing differs per bucket):
@@ -1050,6 +1051,13 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     if stop_file and stop_file.exists():
         # #1046: a `ccx stop` that landed while the run was getting ready: the sub-agent is not started at all
         return Outcome(ok=False, error="stopped by `ccx stop`", kind="user_stopped"), "", ""
+    if inv.last_message_file:
+        # an earlier attempt of this run wrote its answer there: a program that ends without one must not hand that in as
+        # its own (it was then refused as another dispatch's receipt, and the run stopped there)
+        try:
+            inv.last_message_file.unlink(missing_ok=True)
+        except OSError:
+            pass
     try:
         from .semantic_cli import launch_argv
         if inv.receipt:
@@ -1164,7 +1172,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}
         oc.receipt = {key: reported.get(key) for key in inv.receipt}
-    oc.started_at = started_at
+    oc.started_at, oc.exit_code = started_at, rc
     if first_event:
         oc.first_event_at = first_event[0][0]
         oc.startup_seconds = round(max(0.0, first_event[0][1] - t_launch), 3)

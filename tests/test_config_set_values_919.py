@@ -129,6 +129,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "defaults.ab_self_rate": number("defaults.ab_self_rate"),
     "defaults.max_escalations": whole("defaults.max_escalations"),
     "defaults.capacity_fallback": on_off("defaults.capacity_fallback"),
+    "defaults.crash_fallback": on_off("defaults.crash_fallback"),
     "defaults.focused_retry": on_off("defaults.focused_retry"),
     "escalate.on_self_checked": choice("escalate.on_self_checked", "review, rung or off", "review", "rung", "off"),
     "defaults.max_parallel": whole("defaults.max_parallel"),
