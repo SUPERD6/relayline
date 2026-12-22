@@ -68,7 +68,7 @@ the live UI; static export remains read-only.
 | | What | Where it stands |
 |---|---|---|
 | **1. Each other's lead and sub-agent** | Claude Code leads and Codex works, or the other way round; DeepSeek leads too (as `dsh`, or as Claude Code on a DeepSeek model) and takes work (through Claude Code, Codex, or `dsh`); Gemini CLI takes work (experimental, untested). One adapter per CLI; `ccx agents` lists what each can do, the version tested, official or community. | Both directions run for real; DeepSeek as lead (dsh, and Claude Code on DeepSeek) and as sub-agent (all three routes) for real; Gemini experimental, untested |
-| **2. Two models talking directly** | `ccx ask` gets a quick second opinion from the other vendor; `ccx resume` follows up in the same sub-session; `ccx say --to codex --now` pushes a message into a live Codex session (in the Codex desktop app not run live yet; `ccx send` can also do it); `ccx say` / `ccx board` let open Claude Code, Codex and DeepSeek sessions in one project write to each other (each turn sees what is new for it; Claude Code desktop only sees it on its next turn, a DeepSeek session runs `ccx board` itself); `ccx discuss` lets 2–3 models from different vendors talk a costly decision through (propose, find faults, judge; at most 3 rounds) and shows it as a conversation in `ccx ui`. From outside: Remote Control from your phone, or `ccx intake` takes tasks you file as labelled issues in a private repository and reports back there ([docs](intake.md)). | The first three work for real; `ccx discuss` ran for real twice, two vendors and then three (Codex, Claude, DeepSeek; [notes](research/2026-10-25-discuss-three-vendors.md)); `ccx intake` experimental: only with a stand-in `gh`, not real GitHub |
+| **2. Two models talking directly** | `ccx ask` gets a quick second opinion from the other vendor; `ccx resume` follows up in the same sub-session; `ccx say --to codex --now` pushes a message into a live Codex session (in the Codex desktop app not run live yet; `ccx send` can also do it); `ccx say` / `ccx board` let open Claude Code, Codex and DeepSeek sessions in one project write to each other (each turn sees what is new for it; Claude Code desktop only sees it on its next turn, a DeepSeek session runs `ccx board` itself); `ccx discuss` lets 2–3 models from different vendors talk a costly decision through (propose, find faults, judge; at most 3 rounds) and shows it as a conversation in `ccx ui`. From outside: Remote Control from your phone, or `ccx intake` takes tasks you file as labelled issues in a private repository and reports back there ([docs](intake.md); `ccx intake` is not recommended, give the lead the issue link instead). | The first three work for real; `ccx discuss` ran for real twice, two vendors and then three (Codex, Claude, DeepSeek; [notes](research/2026-10-25-discuss-three-vendors.md)); `ccx intake` experimental: only with a stand-in `gh`, not real GitHub |
 | **3. Shared memory** | A personal layer (your hub: memory, skills, MCP, ledger) and a project layer (`.ccx/`: context, journal, handoffs, checkpoints). The session-start hook brings only the other side's new lines; `ccx handoff` passes the baton, `ccx fresh` moves a long conversation to a fresh one of the same tool. A **shared work context** ([docs](shared-context.md)): what a session has been doing lately, read by code from each tool's session file, goes with delegated tasks (`ccx run --context`), on demand (`ccx peek`) and as one line per turn — each tool still keeps its own context. | Works for real; shared work context: first try right 36/36 vs 7/36 without, on tasks built to need it ([A/B](research/2026-10-25-shared-context-ab.md)) |
 | **4. Splitting the work** | A five-question difficulty score → agent, model, effort and the odds; when doing it yourself is cheaper, or the task should be split first, it says so instead of delegating. `ccx batch` / `ccx q` run pieces in parallel (warm lanes are experimental and not recommended; see the results below); `ccx task resume` continues a long task after a stop. | Routing works for real but priors are uncalibrated; the queue only with stand-ins |
 | **5. Cheap and fast** | Slim sub-agent start-up; B3 lean switches are separately experimental and not recommended (results below); `ccx lead` shows what every turn of the lead re-reads (`--breakdown` part by part, `--cache` where the prompt cache broke, `--suggest` a model for the lead itself); `ccx sum` gives the lead only what matters of a big output. | The tools exist; their savings depend on use. B3 separately showed no reliable saving |
@@ -82,11 +82,11 @@ the live UI; static export remains read-only.
 
 ## Commands: everyday first, nothing removed
 
-`ccx -h` lists the everyday commands only: `setup`, `doctor`, `run`, `ask`, `resume`, `stop`, `undo`, `verify`,
+`ccx -h` lists the everyday commands only: `setup`, `doctor`, `run`, `resume`, `stop`, `undo`, `verify`,
 `show`, `ui`, `mem`, `handoff` (and `demo`). `ccx advanced` (same as `ccx -h --all`) lists every group: memory and
 context, accounting and reports (with `lead`), between agents (the commands open sessions call: `peek`, `board`, `say`,
 `reply`), advanced (the work queue, the hub, several projects, installing: `q`, `init`, `projects`, `where`, `intake`,
-`sync`, `config`, `uninstall`, `repair`, `agents`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
+`sync`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
 `ab`, `bench`, `improve`, `namecheck`); `ccx dev trial ...` is `ccx trial ...`. In `ccx run -h`, `ccx resume -h`,
 `ccx verify -h` and `ccx lead -h` the rarely used options sit under an "advanced" heading. This is help layout only:
 every command and option keeps its name and parses as before (`tests/data/cli_surface.json` froze the full list
@@ -100,6 +100,9 @@ are `review`; explicit read mode is `read`; otherwise the first action word in t
 decides ("fix the bug, then test" is `fix`, "add tests" is `test`). Explicit task types take priority over keywords.
 With no action word, the recorded five-question rubric's `novelty = new` suggests `plan`; otherwise the fallback
 is `code`. File count, coupling and risk alone cannot identify a task type.
+
+`ccx ability set` is not recommended: it does not steer routing; to choose a model pass `--to` / `--model` to
+`ccx run`.
 
 ```bash
 ccx ability show --vendor codex --task fix
@@ -193,6 +196,11 @@ With `--all`, the group follows **Running** and shows each tool, short ID, last 
 attempted, even if it failed. JSON uses `source: "session"`, `group: "active"` and `facts.edit_call`.
 `incomplete_sessions` names tools with unreadable sessions, including compressed Codex or DeepSeek
 logs without Python's built-in zstd decoder. Other results remain visible.
+Antigravity conversations (experimental, checked against Antigravity CLI 1.6.1) come from Antigravity's own index,
+`conversation_summaries.db` in `~/.gemini/antigravity-cli` and `~/.gemini/antigravity`, read only: a conversation
+counts when its workspace is this folder or its project root and the index says it changed in the last 24 hours. Its status reads
+`not linked, idle|busy|stopped`; the conversations themselves are not read, so the card says "edits not read" and
+JSON has `facts.edit_call: null`. Sub-conversations are left out; an unreadable row marks Antigravity incomplete.
 
 Only the GitHub source uses the network. For this project's GitHub.com origin (or sole remote),
 `gh pr list` fetches up to 100 open PRs, then up to 30 merged in the last seven days. Each call has a
