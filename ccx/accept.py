@@ -379,8 +379,9 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
 
 
 def landed_head(root: Path, it: dict) -> str | None:
-    """Record a hand merge only for a clean piece with commits beyond its original fork, and only once it is final:
-    while an accept or L2 merge holds the landing lock, its merge may still be taken back."""
+    """Record a hand merge only for a clean piece with commits beyond its original fork, and not while an accept or L2
+    merge holds the landing lock: its merge may still be taken back. An accept that was killed holds no lock; the
+    merge it left unchecked is not told apart here."""
     wt = Path(it["worktree"])
     if wt.exists() and autonomy._git(wt, "status", "--porcelain", "--untracked-files=normal") != (0, ""):
         return None
@@ -391,17 +392,28 @@ def landed_head(root: Path, it: dict) -> str | None:
     if not start:
         return None
     rc, head = autonomy._git(root, "rev-parse", "--verify", "HEAD")
-    if rc or not head or not branch_landed(root, it, since=start):
+    # Ask about this very commit: an accept that merges and takes its merge back meanwhile leaves the same HEAD behind.
+    if rc or not head or not branch_landed(root, it, since=start, at=head):
         return None
     if autonomy.landing_busy(p, _top(root)):
         return None
-    # Read HEAD again after the lock: an accept that ended in between may have taken its merge back.
+    # Read HEAD again after the lock: an accept that ended in between may have taken `head` back.
     return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
 
 
-def branch_landed(root: Path, it: dict, *, since: str | None = None) -> bool:
+def merge_running(root: Path, ids: list[str]) -> str | None:
+    """What to do after a verdict whose merge could not be recorded, because another accept or merge is running."""
+    if not autonomy.landing_busy(paths(), _top(root)):
+        return None
+    return ("another merge into this project is running and may still be taken back, so no merge was recorded "
+            "(另一个合并还在进行，可能被撤回，所以没有记成已合并). Once it has finished, land what is still not merged "
+            f"with `ccx q accept {' '.join(ids)}`; for a branch you merged by hand, run "
+            f"`ccx q done {' '.join(ids)} --ok 1` again")
+
+
+def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "HEAD") -> bool:
     """Are the piece's committed branch commits already ancestors of what the project has checked out (merged by
-    hand, say)?
+    hand, say)? `at`: judge this commit instead.
 
     #402: with its worktree still there, the commit the worktree has checked out must be in, so new commits on a
     detached worktree count, and a resumed piece (whose own ccx/<run> never existed: its worktree is on the first
@@ -435,7 +447,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None) -> bool:
     if head is None:
         if autonomy._git(root, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}")[0] != 0:
             return False
-        return _in_head(root, branch, {})
+        return _in_head(root, branch, {}, at)
     refs = [head]
     if autonomy._git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")[0] == 0:
         refs.append(branch)
@@ -444,16 +456,16 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None) -> bool:
         if rc != 0 or not cur.startswith("ccx/"):   # #402 review: moved off its run's branch, which we cannot name
             return False
     seen: dict = {}
-    return all(_in_head(root, r, seen) for r in refs)
+    return all(_in_head(root, r, seen, at) for r in refs)
 
 
-def _in_head(root: Path, ref: str, seen: dict) -> bool:
+def _in_head(root: Path, ref: str, seen: dict, at: str = "HEAD") -> bool:
     """Is ref in what the project has checked out: an ancestor of HEAD, or (#413) its changes already there.
     seen: shared by the calls of one branch_landed, so HEAD's tree is read once."""
-    return autonomy._git(root, "merge-base", "--is-ancestor", ref, "HEAD")[0] == 0 or _content_in(root, ref, seen)
+    return autonomy._git(root, "merge-base", "--is-ancestor", ref, at)[0] == 0 or _content_in(root, ref, seen, at)
 
 
-def _content_in(root: Path, ref: str, seen: dict | None = None) -> bool:
+def _content_in(root: Path, ref: str, seen: dict | None = None, at: str = "HEAD") -> bool:
     """#413: are the changes of ref (not an ancestor of HEAD) already in HEAD, landed by squash, cherry-pick or rebase?
 
     1. `git merge-tree --write-tree HEAD ref` (git 2.38+) merges ref into HEAD. A clean merge decides alone: landed
@@ -470,13 +482,13 @@ def _content_in(root: Path, ref: str, seen: dict | None = None) -> bool:
     a squash is not seen and a reverted cherry-pick reads as landed. Test 1 writes the merged tree into the object
     store (unreferenced, gc removes it); nothing in the work tree, index or refs changes."""
     seen = {} if seen is None else seen
-    rc, out = autonomy._git(root, "merge-tree", "--write-tree", "HEAD", ref)
+    rc, out = autonomy._git(root, "merge-tree", "--write-tree", at, ref)
     if rc == 0 and out:
         if "tree" not in seen:
-            rc2, own = autonomy._git(root, "rev-parse", "HEAD^{tree}")
+            rc2, own = autonomy._git(root, "rev-parse", f"{at}^{{tree}}")
             seen["tree"] = own if rc2 == 0 and own else None
         return seen["tree"] is not None and out.splitlines()[0].strip() == seen["tree"]
-    rc, out = autonomy._git(root, "cherry", "HEAD", ref)
+    rc, out = autonomy._git(root, "cherry", at, ref)
     lines = [x for x in out.splitlines() if x.strip()] if rc == 0 else []
     return bool(lines) and all(x.startswith("-") for x in lines)
 
@@ -1402,8 +1414,10 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                 try:
                     _forget_merged(root, it["id"], ref)
                 except (OSError, RuntimeError, ValueError) as exc:
-                    halt = f"the merge was taken back, but the queue may still say it is merged ({exc})"
-                    row.update(warning=f"{row['warning']}; {halt}" if row.get("warning") else f"# {halt}")
+                    left = (f"the merge was taken back, but the queue may still say {it['id']} is merged ({exc}): do "
+                            f"not start what waits on it before you have merged {branch} by hand "
+                            "(合并已撤回，但队列里可能还写着已合并；先手动合进来，再开始等它的活)")
+                    row.update(warning=f"{row['warning']}; {left}" if row.get("warning") else f"# {left}", halt=left)
             return {**row, "key": "rolled_back", "why": f"{why}: this merge was rolled back" if new or again else
                     f"{why}; {target} had this commit before, so nothing was taken back"}
         return {**row, "key": "rollback_failed", "head": head, "prev": tip,

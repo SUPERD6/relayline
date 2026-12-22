@@ -3,7 +3,7 @@ already in the branch, so a verdict given then (`ccx q done --ok 1`, `ccx verify
 import json
 from unittest import mock
 
-from ccx import accept, queue as wq
+from ccx import accept, autonomy, queue as wq
 from ccx.config import Paths, load_config
 from test_queue_accept import git
 from test_queue_rejected_1224 import RejectEnv
@@ -69,7 +69,45 @@ class TestVerdictDuringTheJointCheck(RejectEnv):
         self.assertIn("may still be taken back", said["not_merged"]["next"])
 
     def test_verify_does_not_record_a_merge_that_is_taken_back(self):
-        self.taken_back_then_lands(self.verify)
+        said = self.taken_back_then_lands(self.verify)
+        self.assertEqual(said["not_merged"]["ids"], [self.one])
+        self.assertIn("may still be taken back", said["not_merged"]["next"])
+
+    def test_a_piece_that_passed_its_own_check_is_said_to_be_unmerged(self):
+        """Its verdict alone releases what waits on it (as without an accept running), so the answer must say that the
+        code may not be there."""
+        wq.update(self.work, self.one, status="done")
+        _, (said, _) = self.land(self.done, passed=False)
+        self.assertEqual(said["not_merged"]["ids"], [self.one])
+        self.assertIn("may still be taken back", said["not_merged"]["next"])
+        self.assertFalse(self.item().get("merged"))
+        self.assertEqual([x["id"] for x in self.accept(self.one)["accepted"]], [self.one])
+        self.assertTrue((self.work / "a.txt").exists())
+
+    def test_a_hand_merge_during_another_accept_is_recorded_when_asked_again(self):
+        git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", self.item()["branch"])
+        for act in (self.done, self.verify):
+            with self.subTest(act.__name__), autonomy.landing(self.p, accept._top(self.work), "accept q9"):
+                said, ready = act()
+                self.assertIn(f"run `ccx q done {self.one} --ok 1` again", said["not_merged"]["next"])
+                self.assertEqual((self.item().get("merged"), ready), (None, []))
+        self.assertNotIn("not_merged", self.done()[0])
+        self.assertEqual(self.item()["merged"], git(self.work, "rev-parse", "HEAD"))
+        self.assertEqual(self.ready(), [self.next])
+
+    def test_a_merge_that_came_and_went_while_looking_is_not_recorded(self):
+        """The whole accept fits between two git calls: HEAD reads the same before and after."""
+        real = accept.branch_landed
+
+        def landed(root, it, **kw):
+            git(self.work, "merge", "-q", "--no-ff", "-m", "accept", it["branch"])
+            try:
+                return real(root, it, **kw)
+            finally:
+                git(self.work, "reset", "-q", "--hard", self.base)
+
+        with mock.patch.object(accept, "branch_landed", landed):
+            self.assertIsNone(accept.landed_head(self.work, self.item()))
 
     def kept_when_the_check_passes(self, act):
         self.land(act, passed=True)
@@ -94,6 +132,7 @@ class TestVerdictDuringTheJointCheck(RejectEnv):
         with mock.patch.object(accept, "_forget_merged", side_effect=RuntimeError("queue busy")):
             out, _ = self.land(lambda: None, passed=False)
         self.assertIn("queue busy", out["rolled_back"][0]["warning"])
+        self.assertIn("by hand", out["rolled_back"][0]["warning"])
 
     def test_a_hand_merge_is_still_recorded_when_no_accept_runs(self):
         git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", self.item()["branch"])
