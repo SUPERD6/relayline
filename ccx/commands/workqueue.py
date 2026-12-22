@@ -18,6 +18,7 @@ from ..budget_hold import Holds
 from ..config import load_config, paths
 from ..delegate import Request, compact, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
+from ..leadview import waits_for_the_person
 from ..learn import _no_price, cost_unknown
 from ..modes import resolve_mode
 from ..stop import DispatchStopped, queue_runner
@@ -754,13 +755,16 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                     plan_check.mark_typed(p, root, kid, it["check"])
             return {"id": it["id"], "split_into": kids}
         attempt, why = _settle(rec)
-        fields.update(wq.outcome(it, attempt, cfg))
+        waits = waits_for_the_person(rec)                # nothing was tried: not one of the item's failures
+        fields.update({"status": "todo"} if waits else wq.outcome(it, attempt, cfg))
         if why:
             fields["why"] = why
         if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, **fields)):
             return stale()
         out = {"id": it["id"], "status": attempt, "run": rec["run_id"],
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(fields, cfg)}
+        if waits:
+            out.update(for_the_person=waits, retry="the next q run, once the person has looked")
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
         if unknown or it.get("cost_unknown"):

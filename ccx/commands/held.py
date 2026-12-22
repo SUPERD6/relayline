@@ -4,8 +4,8 @@ from __future__ import annotations
 import os
 import sys
 
-from .. import holds
-from ..lang import say
+from .. import agents, holds
+from ..lang import LANGS, current, say
 from .common import _out, lead_identity
 
 
@@ -21,21 +21,29 @@ def _clean(x):
     return holds.plain(x) if isinstance(x, str) else [holds.plain(n) for n in x] if isinstance(x, list) else x
 
 
+def _why(h: dict, lang: str) -> str:
+    if h["kind"] is None:
+        return say("look_damaged", lang=lang, file=h["look_at"])
+    if h["kind"] in holds.now_there:
+        return say("look_changed" if h["run_id"] else "look_repo", lang=lang, agent=agents.get(h["kind"]).label)
+    return f"{h['look_at']}: {h['why']}:"
+
+
 def cmd_held(a) -> int:
     found = holds.held_all(a.path, a.kind) if a.path else holds.holds(a.kind)
     shown = [{k: _clean(h.get(k)) for k in ("kind", "cwd", "look_at", "names", "why", "run_id", "at")} for h in found]
     if not a.ok or not found:
         _out({"held": shown, **({"next": "a person opens each `look_at` in an editor, puts right what is not wanted, "
                                          "then types `ccx held --ok` in a terminal (`ccx held FOLDER --ok`: only that "
-                                         "repository)"} if found else {})})
+                                         "repository)"} if found else {"next": "nothing is held there"} if a.ok else {})})
         return 0
     if not _a_person():
         raise ValueError("only a person at a terminal can say they looked: ask them to type `ccx held --ok`")
     now = [holds.content(h) for h in found]
+    lang = a.lang or current()
     for h in found:
-        what = holds.there(h)
-        print(holds.plain(f"{h['look_at']}: {h['why']}{': ' + ', '.join(what) if what else ''}"), file=sys.stderr)
-    print(say("look_confirm"), end="", file=sys.stderr, flush=True)
+        print(holds.plain(_why(h, lang)), *(f"  {holds.plain(x)}" for x in holds.there(h, lang)), sep="\n", file=sys.stderr)
+    print(say("look_confirm", lang=lang), end="", file=sys.stderr, flush=True)
     if sys.stdin.readline().strip().lower() not in ("y", "yes"):
         raise ValueError("nothing changed: still held")
     kept = [s for h, s, c in zip(found, shown, now) if not holds.let_go(h, c)]
@@ -49,4 +57,5 @@ def register(sub) -> None:
     hd.add_argument("path", nargs="?", help="only the repository this folder is in (default: all of them)")
     hd.add_argument("--kind", help="only this kind, for example git")
     hd.add_argument("--ok", action="store_true", help="you looked: go on (for a person to type, in a terminal)")
+    hd.add_argument("--lang", choices=LANGS, help="the language you are asked in (default: ui.lang)")
     hd.set_defaults(fn=cmd_held)

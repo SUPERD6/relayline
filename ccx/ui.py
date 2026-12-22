@@ -728,6 +728,8 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         return {"kind": "decide", "what": "a_env",
                 "why": [why, {"agent": agent, "err": err, "rid": rid}],
                 "buttons": [show, _btn("b_doctor", "ccx doctor", "primary")]}
+    if words := leadview.waits_for_the_person(rec):
+        return {"kind": "decide", "what": "a_look", "why": ["w_look", {"s": words}], "buttons": [show]}
     if not rec.get("ok") or res.get("status") in ("failed", "blocked"):
         return {"kind": "decide", "what": "a_failed", "why": ["w_failed", {}],
                 "buttons": [show, _btn("b_retry", ["ccx", "resume", rid, "Try again: " + (

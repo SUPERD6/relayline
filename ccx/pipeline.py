@@ -792,7 +792,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
     from . import review as rv
     from .assessment import why_stop
     from .delegate import compact
-    from .leadview import receipt_headline
+    from .leadview import receipt_headline, waits_for_the_person
     from .ways import _attempts, _diff, _save_record, _unknown_n, _usd
     from .workspace import full_tree
     if runner is None:
@@ -811,6 +811,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
 
     def end(state: str, name: str, why: str, *, final: bool = False) -> None:
         out.update(state=state, stopped_at=name, why=why)
+        out.pop("for_the_person", None)
         if final:                         # a result, not an interruption: `ccx resume` would end the same way
             rs["final"] = why
         save()
@@ -1053,6 +1054,10 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if s.kind == "review":
             row["executed"] = "nothing: a read-only review judges from the diff and the files"
         out["stages"].append(row)
+        if words := waits_for_the_person(rec):
+            end("failed", name, "not started until the person has looked (for_the_person is for them)")
+            out["for_the_person"] = words
+            return save()
         why = inspect(rec, row) if inspect else ""
         if why and rec.get("kind") != "user_stopped":    # a stopped run goes on later and is looked at again then
             rs["recheck"].append(name)            # `ccx resume` looks again instead of running it again
@@ -1406,9 +1411,10 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
     check = out["check"]
     last_build = next((s for s in reversed(out["stages"]) if s["stage"].startswith("build")), None)
     if out["state"] == "done":
+        out.pop("for_the_person", None)
         out["headline"] = "DONE" if check and last_build and last_build["headline"] == "DONE" else "UNVERIFIED"
     else:
-        out["headline"] = "STOPPED" if out["state"] == "stopped" else (
+        out["headline"] = "WAITING_FOR_YOU" if out.get("for_the_person") else "STOPPED" if out["state"] == "stopped" else (
             "REVIEW_ISSUES" if out["stages"] and out["stages"][-1].get("verdict") == "issues" else "FAILED")
     out["summary"] = f"{out['headline']} preset={out['preset']} check={'given' if check else 'none'} cost={out['cost']}"
     if out.get("look_at"):            # #1265: files nobody can tell apart as a stage's or the person's
@@ -1484,6 +1490,7 @@ def receipt_lines(out: dict) -> list[str]:
         if s.get("undo_note"):
             tail.append(f"{s['stage']} {s['run_id']}: {s['undo_note']}")
     tail += [f"look at: {x}" for x in out.get("look_at") or []]
+    tail += (out.get("for_the_person") or "").splitlines()
     if out.get("resume"):
         tail.append(f"go on: {out['resume']}")
     if out.get("undo") and out["state"] != "done":

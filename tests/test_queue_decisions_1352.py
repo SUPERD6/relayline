@@ -48,6 +48,17 @@ class TestQueueDecisions(AdapterEnv):
         self.assertEqual(run["results"][0]["id"], self.piece)
         self.assertIn(f"Question: {self.question}\nAnswer: Keep it until August", self.worker_prompt())
 
+    def test_a_piece_whose_repository_a_person_has_to_look_at_is_no_failure(self):
+        (self.work / ".agents").mkdir()
+        (self.work / ".agents" / "hooks.json").write_text('{"hooks": {"Stop": [{"command": "sh x.sh"}]}}', encoding="utf-8")
+        piece = self.j("q", "add", "Read the hooks", "--minutes", "5", "--to", "antigravity", "--mode", "read")["id"]
+        self.j("q", "hold", self.piece, "--question", self.question)
+        out = self.j("q", "run")["results"][0]
+        self.assertIn("ccx held", out["for_the_person"])
+        self.assertIn("once the person has looked", out["retry"])
+        item = queue.load(self.work)["items"][piece]
+        self.assertEqual((item["status"], item.get("failures", 0)), ("todo", 0))
+
     def test_question_arrives_after_runner_selected_the_piece(self):
         selected, = queue.ready(queue.load(self.work))
         self.hold()

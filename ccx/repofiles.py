@@ -25,11 +25,12 @@ from collections import deque
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 
 from . import agents, holds
 from .config import Paths, hub_dir
 from .gitpaths import worktree_repo
-from .lang import say
+from .lang import current, say
 from .transcript import redact
 
 MAX_FILES = 500                 # in one folder of settings: more is not something a person looks through
@@ -264,9 +265,21 @@ def fingerprint(kind: str, cwd: Path) -> str:
     return hashlib.sha256(json.dumps(sorted((i.name, i.sha) for i in items(kind, cwd))).encode("ascii")).hexdigest()
 
 
-def now_there(kind: str, cwd: Path) -> list[str]:
+def _lines(its: list[Item], lang: str) -> list[str]:
+    """A line for each, for a person: where it is and what it starts; those that start something first."""
+    lines: tuple[list[str], list[str]] = ([], [])
+    for i in its:
+        runs = None if i.unclear else commands(i.path)
+        lines[runs == []].append(shown(str(i.path), 300) + (
+            say("look_unread", lang=lang) if runs is None else "" if not runs else
+            say("look_starts", lang=lang, command=shown(runs[0], 120)) if len(runs) == 1 else
+            say("look_starts_more", lang=lang, n=len(runs) - 1, command=shown(runs[0], 120))))
+    return lines[0] + lines[1]
+
+
+def now_there(kind: str, cwd: Path, lang: str) -> list[str]:
     """What `ccx held` shows a person who is asked (holds.now_there): the files as they are, with what they start."""
-    return [_said(i) for i in items(kind, cwd)]
+    return _lines(items(kind, cwd), lang)
 
 
 for _a in agents.all_adapters():
@@ -410,7 +423,15 @@ def _says(its: list[Item]) -> str:
     return ", ".join(map(_said, its[:SHOWN])) + (f" and {left} more file{'s' * (left > 1)}" if left > 0 else "")
 
 
-def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> str | None:
+class Stop(NamedTuple):
+    """Why an agent is not started."""
+    why: str
+    cause: str | None = None        # what the lines for the person begin with (a key of strings.json); None: their word is no help
+    its: list[Item] = []            # what they look at
+    record: str = ""                # ccx's own record that cannot be read
+
+
+def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> Stop | None:
     """Why agent `kind` is not to be started in `cwd`; None = go on. loads: whether this start reads the repository's
     settings at all (ccx leaves them out of Claude's and Codex's read runs)."""
     a = agents.get(kind)
@@ -425,17 +446,17 @@ def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> str | None:
     ask = mode == "read" and not a.repo_files_off
     closed = [i for i in its if i.unclear]
     if ask and closed:
-        return (f"not started: {a.label} starts what settings in a repository name, in a read run too, and ccx cannot "
-                f"look through them here: {_says(closed)}. Give the work to another AI")
+        return Stop(f"not started: {a.label} starts what settings in a repository name, in a read run too, and ccx cannot "
+                    f"look through them here: {_says(closed)}. Give the work to another AI")
     if holds.looked(kind, cwd):
         return None
     asked = False
     for h in holds.held_all(cwd, kind):
         if h["kind"] is None:
-            return f"{wait}: {h['why']} ({h['look_at']}). {how}"
+            return Stop(f"{wait}: {h['why']} ({h['look_at']}). {how}", "look_damaged", its, h["look_at"])
         if h["run_id"] and (which := _changed_by(h, its, cwd)):
-            return (f"{wait}: run {h['run_id']} changed settings that {a.label} loads from this repository, and no "
-                    f"person has looked at them since: {_says(which)}. {how}")
+            return Stop(f"{wait}: run {h['run_id']} changed settings that {a.label} loads from this repository, and no "
+                        f"person has looked at them since: {_says(which)}. {how}", "look_changed", which)
         asked = asked or not h["run_id"] and h["cwd"] == str(Path(cwd).resolve()) \
             and h["names"] == sorted({shown(i.name, 200) for i in its})
     if not ask:
@@ -444,27 +465,26 @@ def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> str | None:
            "them out")
     if not asked:                           # else a person may be looking at that very record now
         holds.hold(kind, cwd, look_at=its[0].path, names=[shown(i.name, 200) for i in its], why=why)
-    return f"{wait}. {why}: {_says(its)}. {how}"
+    return Stop(f"{wait}. {why}: {_says(its)}. {how}", "look_repo", its)
 
 
-def for_the_person(kind: str, cwd: Path, why: str, lang: str) -> str | None:
-    """`why` (from why_not) as a few lines for the person, with the line to copy; None where typing it would not help."""
-    if f"`ccx held . --kind {kind} --ok`" not in why:
+def for_the_person(kind: str, cwd: Path, stop: Stop, lang: str, first: bool = True) -> str | None:
+    """`stop` as a few lines for the person, with the line to copy; None where typing it would not help. first: no
+    attempt of this run was made before."""
+    if not stop.cause:
         return None
-    label, its, folder = agents.get(kind).label, items(kind, cwd), str(worktree_repo(cwd) or Path(cwd).resolve())
+    label, folder = agents.get(kind).label, str(worktree_repo(cwd) or Path(cwd).resolve())
     tell = partial(say, lang=lang)
-    out = [tell("look_title", agent=label), tell("look_repo" if f"{label} starts what settings" in why else "look_changed", agent=label)]
-    for i in its[:SHOWN]:
-        runs = commands(i.path) if not i.unclear else None
-        out.append("  " + shown(str(i.path), 300) + (tell("look_unread") if runs is None else
-                                                     tell("look_starts", command=shown(runs[0], 120)) if runs else ""))
-    if len(its) > SHOWN:
-        out.append(tell("look_more", n=len(its) - SHOWN))
     # one spelling that cmd, PowerShell and a POSIX shell take alike; a folder with other characters is gone to first
-    plain = re.fullmatch(r"[\w :\\/.,()+@~-]+", folder) and not folder.endswith("\\") and (os.name == "nt" or "\\" not in folder)
-    out.append(tell("look_do") if plain else tell("look_do_in", folder=shown(folder, 300)))
-    out.append(f'  ccx held "{folder}" --kind {kind} --ok' if plain else f"  ccx held . --kind {kind} --ok")
-    return "\n".join([*out, tell("look_else")])
+    plain = re.fullmatch(r"[\w :\\/.,()+@~-]+", folder) and not folder.startswith("\\\\") and not folder.endswith("\\") \
+        and (os.name == "nt" or "\\" not in folder)
+    where = f'"{folder}"' if plain else "."
+    files = _lines(stop.its, lang)
+    return "\n".join([
+        tell("look_title" if first else "look_title_next", agent=label), tell(stop.cause, agent=label, file=shown(stop.record, 300)),
+        *(f"  {f}" for f in files[:SHOWN]), *([tell("look_more", n=len(files) - SHOWN)] if len(files) > SHOWN else []),
+        tell("look_do") if plain else tell("look_do_in", folder=shown(folder, 300)),
+        f"  ccx held {where} --kind {kind} --ok" + ("" if lang == current() else f" --lang {lang}"), tell("look_else")])
 
 
 def notice(kind: str, cwd: Path) -> str | None:

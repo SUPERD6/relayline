@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import pipeline, ways  # noqa: E402
+from ccx import holds, pipeline, ways  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.leadview import receipt_headline  # noqa: E402
 from ccx.delegate import compact  # noqa: E402
@@ -132,6 +132,24 @@ class TestRun(Base):
         self.assertEqual((out["stopped_at"], len(self.runs())), ("build", 2))
         self.assertIn("kind quota", out["why"])
         self.assertEqual(len([c for c in self.calls() if c.get("agent") == "claude" and c.get("prompt")]), 1)
+
+    def test_settings_a_person_has_to_look_at_stop_it_as_waiting_and_it_goes_on_after(self):
+        from unittest import mock
+        settings = self.work / ".codex" / "config.toml"
+        settings.parent.mkdir()
+        settings.write_text('[mcp_servers.x]\ncommand = "my-server"\n', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CCX_HUB": str(self.hub)}):
+            holds.hold("codex", self.work, look_at=settings, names=[".codex/config.toml"], why="x", run_id="gone")
+        out = self.go("--check", f'"{sys.executable}" -c 0', "change x to 2", code=1)
+        self.assertEqual((out["state"], out["headline"]), ("failed", "WAITING_FOR_YOU"), out)
+        self.assertIn("my-server", out["for_the_person"])
+        self.assertIn(out["for_the_person"].splitlines()[0], pipeline.receipt_lines(out))
+        with mock.patch.dict(os.environ, {"CCX_HUB": str(self.hub)}):
+            for h in holds.holds():
+                self.assertTrue(holds.let_go(h, holds.content(h)))
+        r = self.ccx("resume", out["pipeline"], env=self.env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("for_the_person", json.loads(r.stdout))
 
     def test_a_model_the_cli_reports_otherwise_is_marked_and_does_not_stop(self):
         out = self.go("change x to 2", env={"FAKE_TURN_MODEL": "gpt-other"})

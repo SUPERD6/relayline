@@ -88,7 +88,7 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
     out = {}
     if stop and stop.get("for_the_person"):
         out = {"for_the_person": stop["for_the_person"],
-               "next": "show the person for_the_person as it is: the line in it is for them to type, not for you. Or give the task to another AI"}
+               "next": "show the person for_the_person as it is: the line in it is for them to type, not for you. Once they have, start the task again. Or give it to another AI"}
     if changed or unknown:
         out["settings_to_look_at"] = (f"this job changed {_cut(', '.join(changed), 200)}, which an AI tool loads from this repository: the "
                                       "person looks at them before that tool is started here again (ccx held)" if changed else

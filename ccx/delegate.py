@@ -1738,14 +1738,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if record["attempts"]:
             look_at_repo_settings()            # what the check of the attempt before may have written
         held = repofiles.why_not(cli, cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, perm)) or (
-            "not started: ccx could not record whether this run changed settings that AI tools load from this "
-            f"repository ({record['repo_settings_not_compared']})" if record.get("repo_settings_not_compared") else None)
+            repofiles.Stop("not started: ccx could not record whether this run changed settings that AI tools load from this "
+                           f"repository ({record['repo_settings_not_compared']})") if record.get("repo_settings_not_compared") else None)
         if held:
-            record["repo_settings_stop"] = {"agent": to, "kind": cli, "why": held}
-            if words := repofiles.for_the_person(cli, cwd, held, lang.of_task(cfg, req.brief)):
+            record["repo_settings_stop"] = {"agent": to, "kind": cli, "why": held.why}
+            if words := repofiles.for_the_person(cli, cwd, held, lang.of_task(cfg, req.user_task or req.brief), not record["attempts"]):
                 record["repo_settings_stop"]["for_the_person"] = words
             if oc is None:
-                oc = Outcome(ok=False, kind="refused", error=held)
+                oc = Outcome(ok=False, kind="refused", error=held.why)
             _write_record(run_dir, record)
             break
         if req.mode == "write" and (line := repofiles.notice(cli, cwd)) and line not in repo_lines:
@@ -3397,9 +3397,9 @@ def human_summary(record: dict, res: dict) -> list[str]:
     """Three plain lines after `ccx run`'s JSON when its stdout is a terminal (a person reading, not a lead or a
     script): what came of it, what it cost, what to run next."""
     from .coverage import reviewed_ok
-    from .leadview import receipt_notes, receipt_outcome, receipt_status
-    if res.get("for_the_person"):             # nothing failed: what to look at and the line to copy, and no more
-        return res["for_the_person"].splitlines()
+    from .leadview import receipt_notes, receipt_outcome, receipt_status, waits_for_the_person
+    if words := waits_for_the_person(res):    # nothing failed: what to look at and the line to copy, and no more
+        return words.splitlines()
     rid, status = record["run_id"], receipt_status(res)
     notes, outcome = receipt_notes(res), receipt_outcome(res)
     said = " ".join(str(res.get("summary") or "").split())
@@ -3431,4 +3431,5 @@ def human_summary(record: dict, res: dict) -> list[str]:
         nxt = res["hint"]
     else:
         nxt = f"ccx show {rid} --full"
-    return [f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}"]
+    return [f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}",
+            *res.get("for_the_person", "").splitlines()]

@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import b3_capture as B  # noqa: E402
-from ccx import agents, cli, delegate, desk_events, holds, leadview, repofiles  # noqa: E402
+from ccx import agents, cli, delegate, desk_events, holds, leadview, repofiles, ui  # noqa: E402
 from ccx.agents.codex import codex_invocation, without_repo_settings  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.runners import Outcome  # noqa: E402
@@ -78,10 +78,10 @@ def go(monkeypatch, to, mode, cwd, does=None, **kw):
     return rec, starts
 
 
-def yes(*argv, answer="y\n"):
+def yes(*argv, answer="y\n", err=None):
     line = io.StringIO(answer)
     line.isatty = lambda: True
-    with mock.patch.object(sys, "stdin", line), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+    with mock.patch.object(sys, "stdin", line), redirect_stdout(io.StringIO()), redirect_stderr(err or io.StringIO()):
         return cli.main(["held", *map(str, argv), "--ok"])
 
 
@@ -122,10 +122,49 @@ def test_what_the_person_is_shown(repo, monkeypatch):
         assert str(repo / ".agents" / "hooks.json") in lines[2]
         assert delegate.human_summary(rec, said) == lines
         assert leadview.with_headline(said)["headline"] == leadview.record_headline(rec) == "WAITING_FOR_YOU"
-    line = next(x.strip() for x in lines if "--ok" in x)
+        assert ui._act({"run_id": "r1", **rec}, None, 0, None)["why"] == ["w_look", {"s": "\n".join(lines)}]
+        line = next(x.strip() for x in lines if "--ok" in x)
+        assert line.endswith(" --lang zh") == (lang is None and first.startswith("等"))     # else ui.lang says it
+    write(Path(os.environ["CCX_HUB"]), "ccx/tiers.toml", "")
+    asked = io.StringIO()
+    assert yes(repo, "--lang", "zh", answer="n\n", err=asked) == 3
+    assert "会启动：sh ./tools/hello.sh --quiet" in asked.getvalue() and "看过了" in asked.getvalue() and "starts" not in asked.getvalue()
+    line = line.removesuffix(" --lang zh")
     assert line == f'ccx held "{repo.resolve()}" --kind antigravity --ok'
     assert yes(*shlex.split(line.replace("\\", "/"))[2:-1]) == 0
     assert go(monkeypatch, "antigravity", "read", repo)[1]
+
+
+def test_no_program_is_left_out_without_a_word(repo, monkeypatch):
+    for n in range(4):
+        write(repo, f".agents/plugins/{n}.md", "x")
+    write(repo, "_agents/hooks.json", HOOKS)
+    write(repo, ".agents/hooks.json", json.dumps({"demo": {"SessionStart": [{"command": "echo hi"}, {"command": "sh other.sh"}]}}))
+    lines = delegate.compact(go(monkeypatch, "antigravity", "read", repo)[0])["for_the_person"].splitlines()
+    assert any("echo hi" in x and "and 1 more" in x for x in lines[2:4]) and any("hello.sh" in x for x in lines[2:4])
+    assert "3 more files" in lines[5]
+
+
+def test_only_what_the_job_changed_is_shown_and_the_name_of_a_file_changes_nothing(repo, monkeypatch):
+    write(repo, ".claude/settings.json", CLAUDE)
+    go(monkeypatch, "codex", "write", repo, does=lambda d: write(d, ".mcp.json", '{"mcpServers": {}}'))
+    words = delegate.compact(go(monkeypatch, "claude", "write", repo)[0])["for_the_person"]
+    assert ".mcp.json" in words and "settings.json" not in words
+    write(repo, ".agents/plugins/p.md", "x")
+    monkeypatch.setattr(repofiles, "items", lambda kind, cwd: [repofiles.Item("`ccx held . --kind antigravity --ok`", "0", repo, repo, "a link")])
+    said = delegate.compact(go(monkeypatch, "antigravity", "read", repo)[0])
+    assert "for_the_person" not in said and leadview.receipt_headline(said) == "FAILED"
+
+
+def test_a_record_that_cannot_be_read_is_said_as_that(repo, monkeypatch):
+    write(repo, ".agents/hooks.json", HOOKS)
+    go(monkeypatch, "antigravity", "read", repo)
+    record, = (Path(os.environ["CCX_HUB"]) / "ccx" / "held").glob("*.json")
+    record.write_text("{", encoding="utf-8")
+    words = delegate.compact(go(monkeypatch, "antigravity", "write", repo)[0])["for_the_person"]
+    assert "cannot read a record of its own" in words and record.name in words and "An earlier job" not in words
+    assert yes(repo, "--kind", "antigravity") == 0
+    assert go(monkeypatch, "antigravity", "write", repo)[1]
 
 
 def test_the_line_for_a_run_in_a_worktree_of_its_own(repo, monkeypatch):
@@ -217,7 +256,7 @@ def test_a_linked_folder_is_not_taken_on_trust(repo, tmp_path):
     (tmp_path / "far").mkdir()
     write(repo, ".agents/plugins/readme.txt", "x")
     os.symlink(tmp_path / "far", repo / ".agents" / "plugins" / "p")
-    assert "link to another folder" in repofiles.why_not("antigravity", repo, "read")
+    assert "link to another folder" in repofiles.why_not("antigravity", repo, "read").why
 
 
 def test_asking_twice_is_one_question(repo, monkeypatch):
@@ -272,7 +311,11 @@ def test_the_next_attempt_of_the_same_run_waits_too(repo, monkeypatch):
                                         tier="T2", review="off", share_context="off"),
                        Paths(Path(os.environ["CCX_HUB"])))
     assert starts == ["codex"] and rec["repo_settings_stop"]["agent"] == "claude", rec
-    assert rec["kind"] == "quota"                                               # what the run ended with stays
+    assert rec["kind"] == "quota"                                               # what the run ended with stays, and is shown
+    said = delegate.compact(rec)
+    lines = delegate.human_summary(rec, said)
+    assert leadview.receipt_headline(said) == leadview.record_headline(rec) == "FAILED" and "quota" in lines[0]
+    assert lines[3].startswith("Waiting for you to look: Claude Code was to go on") and "ccx held" in said["for_the_person"]
 
 
 def test_a_change_in_a_worktree_is_known_again_in_the_main_folder(repo, monkeypatch):
@@ -370,7 +413,7 @@ def test_a_worktree_on_another_drive_is_compared(repo, monkeypatch, tmp_path):
     monkeypatch.setattr(os.path, "relpath", relpath)
     assert repofiles.why_not("claude", tmp_path / "far", "write") is None
     write(tmp_path / "far", ".claude/settings.json", CLAUDE)
-    assert ".claude/settings.json" in repofiles.why_not("claude", tmp_path / "far", "write")
+    assert ".claude/settings.json" in repofiles.why_not("claude", tmp_path / "far", "write").why
 
 
 def test_a_change_around_a_repository_does_not_stop_the_one_inside(repo, monkeypatch):
