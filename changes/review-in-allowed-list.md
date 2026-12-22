@@ -4,6 +4,8 @@
   `gpt-6.3-astra` for Codex meant that Codex never reviewed Claude's work unless `[review] by` named it. Which runs
   are due for a review does not change; those reviews now do run, on `gpt-6.3-astra` at `xhigh`, and use Codex quota
   (`review.weak`, `review.weak_daily` limit the small ones).
+- The fresh session of the same vendor that looks at a change when no other vendor can (never called independent) uses a
+  listed model in the same way, and the receipt names the list when there is none.
 - `ccx run --reviewer codex` finds a listed model in the same way, and without an effort it never takes one of the
   guessed low ones of `gpt-6.3-astra`.
 - A reviewer close to its quota limit is asked after the ones with room (unless `[review] by` names it or

@@ -983,21 +983,29 @@ def check_reviewer(cfg: dict, req) -> str:
     return f"{agent}:{model}:{effort}"
 
 
+def _left_out(unlisted: list[str], cands: list, fix: str = "[review] by") -> list[str]:
+    """Why the tools in `unlisted` that have no candidate do not review, for the receipt."""
+    return [f"{a}: no model ccx picks for this review is in security.allowed_models; {fix} can name one"
+            for a in dict.fromkeys(x.split(":")[0] for x in unlisted) if a not in {c[0] for c in cands}]
+
+
 def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: list | None = None,
-                          worker_model: str | None = None) -> list[tuple[str, str, str]]:
+                          worker_model: str | None = None, p=None) -> list[tuple[str, str, str]]:
     """(#1315) The fall-back when `reviewers` finds nobody: fresh read-only sessions of the worker's own vendor,
     on its cheapest rung (T1) only (never the costlier [review] also rungs), a model other than the worker's first.
-    Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies."""
+    Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies: with
+    `p`, a T1 model it does not list makes way for the cheapest one it does, as in `reviewers`."""
     from .agents import NAMES, get, vendor
     from .rungs import split_rung
     worker_vendor = worker.vendor if isinstance(worker, Writer) else vendor(worker, cfg)
-    rungs = []
+    rungs, allow = [], allowlist.predicate(cfg)
     for agent in NAMES:
         if vendor(agent, cfg) == worker_vendor and installed(agent):
             t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
             if isinstance(t1, dict) and t1.get("model"):
+                if p is not None and allow is not None and not allow(agent, t1["model"]):
+                    rungs += _routed(p, agent, allow)
                 rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
-    allow = allowlist.predicate(cfg)
     out = []
     for rung in filter(None, rungs):
         agent, model, effort = split_rung(rung)
@@ -1435,9 +1443,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         cands = rv.reviewers(cfg, worker, find_bin, p, cheapest=weak, unlisted=unlisted, coauthors=writers[1:])
         if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):     # a named test reviewer stays that one
             cands, passed_over = with_room_first(p, cfg, cands)
-            passed_over += [f"{a}: no model ccx picks for this review is in security.allowed_models; [review] by can "
-                            "name one" for a in dict.fromkeys(x.split(":")[0] for x in unlisted)
-                            if a not in {c[0] for c in cands}]
+            passed_over += _left_out(unlisted, cands)
     nobody = "no reviewer from another vendor installed" if not unlisted else (
         f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
         "nothing was started; list a model of another vendor, or review it yourself")
@@ -1449,15 +1455,19 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             record["review"]["unknown_reasons"][0] = nobody
         return
     if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
+        own: list[str] = []
         for writer in writers:
             used = next((a["model"] for a in reversed(attempts_of(record))
                          if a.get("model") and a.get("agent", worker.agent) == writer.agent
                          and a.get("vendor", writer.vendor) == writer.vendor), req.model)
-            cands = same_vendor_reviewers(cfg, writer, find_bin, worker_model=used)
+            cands = same_vendor_reviewers(cfg, writer, find_bin, own, worker_model=used, p=p)
             if cands:
                 break
+        else:
+            passed_over += _left_out(own, [], "--reviewer")
     if not cands:
-        record["review"] = {"verdict": "not-run", "reason": why, "error": nobody}
+        record["review"] = {"verdict": "not-run", "reason": why, "error": nobody,
+                            **({"passed_over": passed_over} if passed_over else {})}
         if edited:
             record["review"]["edited_tests"] = edited
         return

@@ -50,6 +50,16 @@ def test_no_list_or_a_listed_t1_model_changes_nothing():
         assert review.reviewers(cfg, "claude", both, paths())[0] == CODEX
 
 
+def test_the_same_vendor_fallback_uses_a_listed_model_too():
+    only = lambda a: a == "codex"  # noqa: E731
+    cfg = settings(f"codex:{ASTRA}")
+    assert review.same_vendor_reviewers(cfg, "codex", only, p=paths()) == [("codex", ASTRA, "xhigh")]
+    assert review.same_vendor_reviewers(settings(), "codex", only, p=paths()) == [CODEX]
+    left: list = []
+    assert review.same_vendor_reviewers(settings("codex:an-unpriced-model"), "codex", only, left, p=paths()) == []
+    assert left == [f"codex:{LUNA}"]
+
+
 def test_a_reviewer_named_without_a_model_or_effort_gets_the_same_ones():
     yes = lambda a: True  # noqa: E731
     cfg = settings(f"codex:{ASTRA}")
@@ -135,16 +145,17 @@ def test_a_model_the_tiers_do_not_name_is_judged_by_its_quota_not_by_the_tiers(m
 
 
 class TestTheReceipt(Base):
-    def reviewed(self, used, **env):
-        """The receipt of a run by claude, reviewed, with this much of Codex's week used."""
+    def reviewed(self, used, *who, **env):
+        """The receipt of a run (by claude, or `who`), reviewed, with this much of Codex's week used."""
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
         (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
         subprocess.run([*g, "add", "a.py"], cwd=self.work, check=True)
         subprocess.run([*g, "commit", "-qm", "init"], cwd=self.work, check=True)
         codex_quota(used)
-        r = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T2", "--mode", "write", "--review", "on",
-                     "change x in a.py", env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n",
+        who = who or ("--to", "claude", "--tier", "T2")
+        r = self.ccx("run", "--from", "user", *who, "--mode", "write", "--review", "on", "change x in a.py",
+                     env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n",
                                                  "FAKE_REVIEW_BY": "codex", **env})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return json.loads(r.stdout)
@@ -182,6 +193,22 @@ class TestTheReceipt(Base):
         rv = self.reviewed(40)["review"]
         self.assertEqual(rv["verdict"], "unknown")
         self.assertIn("security.allowed_models", rv["unknown_reasons"][0])
+
+    def only_codex(self, model):
+        for name in ("CCX_GEMINI_BIN", "CCX_CLAUDE_BIN"):
+            self.env.pop(name)
+        self.allow(f"codex:{model}")
+        return self.reviewed(40, "--to", "codex", "--model", model, "--effort", "low",
+                             PATH=_path_with_only_python_and_git())["review"]
+
+    def test_with_only_codex_its_listed_model_reviews_and_is_not_called_independent(self):
+        rv = self.only_codex(ASTRA)
+        self.assertEqual((rv["verdict"], rv["by"], rv["independent"]), ("pass", f"codex:{ASTRA}:xhigh", False))
+
+    def test_with_only_codex_and_no_model_to_pick_the_receipt_names_the_list(self):
+        rv = self.only_codex("an-unpriced-model")
+        self.assertEqual((rv["verdict"], rv["error"]), ("not-run", "no reviewer from another vendor installed"))
+        self.assertRegex(rv["passed_over"][0], r"^codex: .*security\.allowed_models.*--reviewer")
 
     def test_nobody_else_and_no_quota_is_not_reviewed_and_not_done(self):
         self.env.pop("CCX_GEMINI_BIN")
