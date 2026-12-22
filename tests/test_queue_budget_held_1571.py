@@ -1,0 +1,329 @@
+"""Pieces running side by side are held out of the queue's budget before they end (#1571). Fakes only."""
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from ccx import budget_hold, queue as wq, resources
+from ccx.commands import workqueue
+from ccx.config import Paths
+from test_queue_pipeline import QEnv
+
+
+class Loops(unittest.TestCase):
+    """The two schedulers with a stand-in for one piece's run: it takes a moment and costs what its brief says."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.lock, self.live, self.peak, self.started = threading.Lock(), 0, 0, []
+        self.live_at_start: list[int] = []
+        orig = workqueue._one
+        self.addCleanup(setattr, workqueue, "_one", orig)
+        workqueue._one = self.one
+        self.said, self.stop_after, self.unpriced = "", None, False
+        self.trees: dict[str, bool] = {}
+        self.takes, self.takes_of = 0.3, {}
+
+    def one(self, it, root, caller, p, cfg, warm=None, got=None, worktree=False):
+        with self.lock:
+            self.trees[it["id"]] = worktree
+            self.live += 1
+            self.peak = max(self.peak, self.live)
+            self.started.append(it["id"])
+            self.live_at_start.append(self.live)
+        wq.update(root, it["id"], status="doing")
+        time.sleep(self.takes_of.get(it["id"], self.takes))
+        with self.lock:
+            self.live -= 1
+        wq.update(root, it["id"], status="done", cost_usd=float(it["brief"]))
+        got["rec"] = {"run_id": "r-" + it["id"], "attempts": []}
+        return {"id": it["id"], "status": "done", **({"cost_unknown": True} if self.unpriced else {})}
+
+    def add(self, cost, n=1, **kw):
+        return [wq.add(self.root, "t", str(cost), mode="read", **kw)["id"] for _ in range(n)]
+
+    def run_queue(self, how="refill", width=4, once=False):
+        asked = SimpleNamespace(exists=lambda: self.stop_after is not None and len(self.started) >= self.stop_after)
+        args, done, err = SimpleNamespace(once=once, stop_request=asked, queue_run="x"), [], io.StringIO()
+        with contextlib.redirect_stderr(err):
+            stop = (workqueue._refill(args, self.root, "claude", None, {}, width, done) if how == "refill" else
+                    workqueue._waves(args, self.root, "claude", None, {}, width, width, done))
+        self.said = err.getvalue()
+        return stop, wq.spent(wq.load(self.root))
+
+
+def both(test):
+    def run(self):
+        for how in ("refill", "waves"):
+            with self.subTest(how):
+                self.setUp()
+                test(self, how)
+    return run
+
+
+class TestSideBySide(Loops):
+    @both
+    def test_shares_that_do_not_fit_together_wait(self, how):
+        self.add(3, 4, budget_usd=3)
+        wq.set_budget(self.root, 7)
+        stop, spent = self.run_queue(how)
+        self.assertEqual(self.peak, 2)
+        self.assertEqual((stop["stopped"], spent), ("budget reached", 9))          # one piece over, not five dollars
+        self.assertIn("waits for a running piece to end: it may cost $3.00", self.said)
+
+    @both
+    def test_shares_that_fit_run_together(self, how):
+        self.add(1, 4, budget_usd=2)
+        wq.set_budget(self.root, 8)
+        self.assertEqual(self.run_queue(how), (None, 4))
+        self.assertEqual((self.peak, self.said), (4, ""))
+
+    @both
+    def test_without_a_budget_nothing_changes(self, how):
+        self.add(3, 4)
+        self.assertEqual(self.run_queue(how), (None, 12))
+        self.assertEqual((self.peak, self.said), (4, ""))
+
+    @both
+    def test_an_unknown_cost_lets_one_go_first_then_counts_like_it(self, how):
+        self.add(2, 4)
+        wq.set_budget(self.root, 11)
+        self.assertEqual(self.run_queue(how), (None, 8))
+        self.assertEqual((self.live_at_start[:2], self.peak), ([1, 1], 3))
+        self.assertIn("nothing tells yet what a piece costs", self.said)
+
+    @both
+    def test_a_piece_dearer_than_the_rest_still_runs_alone(self, how):
+        self.add(6, 2, budget_usd=9)
+        wq.set_budget(self.root, 10)
+        self.assertEqual(self.run_queue(how)[1], 12)
+        self.assertEqual(self.peak, 1)
+
+    def test_a_smaller_piece_goes_beside_one_that_does_not_fit(self):
+        big, big2 = self.add(3, 2, budget_usd=3)
+        small, = self.add(1, budget_usd=1)
+        wq.set_budget(self.root, 5)
+        self.run_queue()
+        self.assertEqual(set(self.started[:2]), {big, small})
+        self.assertEqual(self.started[2:], [big2])
+
+    def test_once_runs_its_pieces_one_after_another_and_no_other(self):
+        ids = self.add(0.1, 3, budget_usd=3)
+        self.add(0.1, deps=[ids[0]], budget_usd=0.5)         # ready and with room once the first one ended
+        wq.set_budget(self.root, 5)
+        self.run_queue(width=2, once=True)
+        self.assertEqual((self.started, self.peak), (ids[:2], 1))
+
+    @both
+    def test_a_budget_that_is_no_number_stops_only_its_piece(self, how):
+        bad, = self.add(1, budget_usd="$3")
+        good = self.add(1, 2, budget_usd=1)
+        wq.set_budget(self.root, 10)
+        self.run_queue(how)
+        self.assertEqual(sorted(self.started), sorted([bad, *good]))         # the real _one reports `bad` as failed
+
+    @both
+    def test_costs_that_are_never_known_do_not_put_the_queue_in_line(self, how):
+        self.add(0, 4)
+        self.unpriced = True
+        wq.set_budget(self.root, 10)
+        self.assertEqual(self.run_queue(how), (None, 0))
+        self.assertEqual((self.live_at_start[:2], self.peak), ([1, 1], 3))
+
+    @both
+    def test_a_first_piece_that_cost_nothing_tells_nothing(self, how):
+        self.add(0, 1)
+        self.add(3, 3)
+        wq.set_budget(self.root, 5)
+        stop, spent = self.run_queue(how, width=1 if how == "waves" else 4)
+        self.assertEqual((stop["stopped"], spent, self.peak), ("budget reached", 6, 1))
+
+    @both
+    def test_a_budget_of_0_starts_nothing(self, how):
+        self.add(0.1, 2)
+        self.add(0.1, budget_usd=5)                        # its own cap does not open the queue's
+        wq.set_budget(self.root, 0)
+        stop, spent = self.run_queue(how)
+        self.assertEqual((stop["stopped"], self.started, spent), ("budget reached", [], 0))
+
+    @both
+    def test_a_budget_set_to_0_while_a_piece_runs_starts_no_other(self, how):
+        self.add(3, 3)
+        wq.set_budget(self.root, 4)
+
+        def one(*a, **kw):
+            wq.set_budget(self.root, 0)
+            return self.one(*a, **kw)
+        workqueue._one = one
+        stop, _ = self.run_queue(how)
+        self.assertEqual((stop["stopped"], len(self.started)), ("budget reached", 1))
+
+    @both
+    def test_a_stop_ends_the_wait(self, how):
+        self.add(3, 3, budget_usd=3)
+        wq.set_budget(self.root, 4)
+        self.stop_after = 1
+        stop, _ = self.run_queue(how)
+        self.assertEqual((stop["stopped"], len(self.started)), ("ccx stop", 1))
+
+    def writers(self, n, clean=True):
+        run = lambda *a: subprocess.run(["git", *a], cwd=self.root, check=True, capture_output=True)   # noqa: E731
+        run("init", "-q")
+        (self.root / ".gitignore").write_text(".ccx/\n", encoding="utf-8")
+        run("add", ".gitignore")
+        run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+        if not clean:
+            (self.root / "mine.txt").write_text("x", encoding="utf-8")
+        return [wq.add(self.root, "t", "3", mode="write")["id"] for _ in range(n)]
+
+    def test_writers_the_budget_holds_back_still_get_their_own_worktree(self):
+        # the first goes alone, as its cost is not known; left in the project folder, its changes would keep the
+        # two after it, which start together, from having worktrees, and from being accepted
+        ids = self.writers(3)
+        wq.set_budget(self.root, 20)
+        self.run_queue()
+        self.assertEqual(self.live_at_start, [1, 1, 2])
+        self.assertEqual([self.trees[i] for i in ids], [True, True, True])
+
+    def test_the_last_of_them_too_although_nobody_waits_any_more(self):
+        ids = self.writers(2)
+        wq.set_budget(self.root, 5)
+        self.run_queue()
+        self.assertEqual((self.peak, [self.trees[i] for i in ids]), (1, [True, True]))
+
+    def test_one_held_back_when_nothing_new_starts_too(self):
+        ids = self.writers(3)                               # the third finds no slot, then no room, then nobody
+        for i in ids:
+            wq.update(self.root, i, budget_usd=4)
+        wq.set_budget(self.root, 10)
+        self.takes_of = {ids[0]: 0.3, ids[1]: 1.5}
+        self.run_queue(width=2)
+        self.assertEqual(self.live_at_start, [1, 2, 1])
+        self.assertEqual([self.trees[i] for i in ids], [True, True, True])
+
+    def test_a_writer_that_waited_only_for_a_reader_works_in_the_project_folder(self):
+        ids = self.writers(0) + self.add(3) + [wq.add(self.root, "t", "3", mode="write")["id"]]
+        wq.set_budget(self.root, 5)
+        self.run_queue()
+        self.assertEqual((self.peak, [self.trees[i] for i in ids]), (1, [False, False]))
+
+    def test_a_writer_with_nobody_after_it_works_in_the_project_folder(self):
+        ids = self.writers(1)
+        wq.set_budget(self.root, 20)
+        self.run_queue()
+        self.assertEqual(self.trees, {ids[0]: False})
+
+    def test_writers_one_after_another_in_a_folder_with_changes_do_not_share_it(self):
+        self.writers(2, clean=False)
+        wq.set_budget(self.root, 20)
+        shared: list = []
+        orig = workqueue._refill
+        with mock.patch.object(workqueue, "_refill", lambda *a: orig(*a, shared=shared)):
+            self.run_queue()
+        self.assertEqual((self.peak, shared), (1, []))
+
+    def test_a_raised_budget_is_seen_with_once_too(self):
+        self.raised("refill", once=True)
+
+    @both
+    def test_a_raised_budget_is_seen_while_a_piece_still_runs(self, how):
+        self.raised(how)
+
+    def raised(self, how, once=False):
+        self.add(3, 2, budget_usd=3)
+        wq.set_budget(self.root, 4)
+        orig = workqueue._one
+
+        def one(it, *a, **kw):
+            if not self.started:                        # raised only after the second was held back
+                threading.Timer(0.1, wq.set_budget, (self.root, 20)).start()
+                self.takes = 4
+            return orig(it, *a, **kw)
+        workqueue._one = one
+        with mock.patch.object(resources, "POLL", 0.1):
+            self.run_queue(how, once=once)
+        self.assertEqual(self.peak, 2)
+
+    def test_a_budget_set_while_a_piece_runs_counts_that_piece(self):
+        holds = workqueue._holds(None, None)
+        q = {"items": {}, "budget_usd": None}
+        self.assertTrue(holds.take(q, {"id": "q1", "budget_usd": 3, "brief": "x"}))
+        self.assertFalse(holds.take({**q, "budget_usd": 5}, {"id": "q2", "budget_usd": 3, "brief": "x"}))
+
+    def test_an_approved_batch_counts_against_its_own_limit(self):
+        holds = workqueue._holds(None, SimpleNamespace(budget=lambda q: 5))
+        q = {"items": {}, "budget_usd": 100}
+        self.assertTrue(holds.take(q, {"id": "q1", "budget_usd": 3, "brief": "x"}))
+        self.assertFalse(holds.take(q, {"id": "q2", "budget_usd": 3, "brief": "x"}))
+        holds.give({"id": "q1"})
+        self.assertTrue(holds.take(q, {"id": "q2", "budget_usd": 3, "brief": "x"}))
+
+    @both
+    def test_a_piece_that_ends_at_once_gives_its_share_back(self, how):
+        ids = self.add(1, 3, budget_usd=3)
+        wq.set_budget(self.root, 5)
+        real = self.one
+
+        def one(it, *a, **kw):
+            if it["id"] == ids[0]:
+                wq.update(self.root, it["id"], status="failed")
+                return {"id": it["id"], "status": "failed"}
+            return real(it, *a, **kw)
+        workqueue._one = one
+        self.run_queue(how)
+        self.assertEqual(sorted(self.started), ids[1:])
+
+
+class TestExpected(unittest.TestCase):
+    def test_what_a_piece_may_cost(self):
+        q = {"items": {"q1": {"status": "done", "cost_usd": 1.5, "mode": "write"},
+                       "q2": {"status": "failed", "cost_usd": 0.5, "mode": "write"},
+                       "q3": {"status": "doing", "cost_usd": 9, "mode": "write"},
+                       "q4": {"status": "done", "cost_usd": 0.05, "mode": "read"}, "q5": {"status": "todo"}}}
+        holds = budget_hold.Holds(None, lambda q: 5, lambda it: it.get("mode"))
+        for it, want in (({"budget_usd": 4, "cost_usd": 1}, 3), ({"budget_usd": 1, "cost_usd": 2}, 0),
+                         ({"budget_usd": "$3"}, 0), ({"mode": "write"}, 1.5), ({"mode": "read"}, 0.05)):
+            self.assertEqual(holds.expected(q, it), want)
+        self.assertIsNone(holds.expected({"items": {}}, {"mode": "read"}))
+
+    def test_a_cheap_read_does_not_stand_for_a_write(self):
+        q = {"items": {"q1": {"status": "done", "cost_usd": 0.05, "mode": "read"}}}
+        holds = budget_hold.Holds(None, lambda q: 5, lambda it: it.get("mode"))
+        self.assertEqual(holds.expected(q, {"mode": "write"}), 0.05)         # nothing better is known
+        holds._past = {"write": 3.0}
+        self.assertEqual(holds.expected(q, {"mode": "write"}), 3.0)
+
+
+class TestRealRuns(QEnv):
+    def pieces(self, n, **kw):
+        return [wq.add(self.work, f"piece {i}", f"inspect {i}", to="codex", mode="read", minutes=5, **kw)["id"]
+                for i in range(n)]
+
+    def test_the_ledger_of_earlier_queues_tells_what_a_piece_costs(self):
+        self.pieces(2)
+        self.q("run")
+        known = budget_hold.from_ledger(Paths(self.hub))
+        self.assertEqual(list(known), ["read"])
+        self.assertGreater(known["read"], 0)
+
+    def test_a_queue_run_with_shares_that_do_not_fit(self):
+        self.pieces(3, budget_usd=6)
+        wq.set_budget(self.work, 10)
+        r = self.ccx("q", "run", "--max", "3")
+        out = json.loads(r.stdout)
+        self.assertEqual([x["status"] for x in out["results"]], ["done"] * 3, out)
+        self.assertIn("is held for what is running", r.stderr)
+
+
+if __name__ == "__main__":
+    sys.exit(unittest.main())
