@@ -78,6 +78,11 @@ class TestStartHook(Base):
         self.assertIn(STOPPED_CLAUDE, self.told(r.stdout))
         self.assertIn(STOPPED_CLAUDE, self.told(self.start("conv-0001")))  # neither the stop nor the id was kept
 
+    def test_a_unc_file_uri_keeps_its_server(self):
+        from ccx.start_notice import _path
+        self.assertEqual(_path("file://server/share/proj"), "//server/share/proj")
+        self.assertEqual(_path("file://wsl%24/Ubuntu/x"), "//wsl$/Ubuntu/x")
+
     def test_a_file_uri_folder_is_read_as_a_path(self):
         from pathlib import Path
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
@@ -182,6 +187,6 @@ def test_cmd_passes_every_argument_through_with_call(tmp_path):
     echo.parent.mkdir()
     echo.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
     line = f'call "{sys.executable}" "{echo}" mem "a b" --as antigravity'
-    for argv in (f"cmd /c {line}", f'cmd /d /s /c "{line}"'):        # a string: no list2cmdline re-quoting
+    for argv in (f"cmd /d /c {line}", f'cmd /d /s /c "{line}"'):        # a string: no list2cmdline re-quoting
         r = subprocess.run(argv, capture_output=True, text=True)
         assert json.loads(r.stdout) == ["mem", "a b", "--as", "antigravity"], (argv, r.stdout, r.stderr)
