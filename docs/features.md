@@ -245,8 +245,8 @@ Tested offline with synthetic projects and a fake `gh`; the two `gh pr list` que
 `ccx turn` adds up to 300 characters of changes since that session's last card. It adds nothing when the session ID
 is missing or nothing changed. Both limits include the printed line endings. A change to a short session ID
 alone triggers no alert. Both hooks omit the reader's own session when the hook knows its id, and use only cached GitHub data.
-The card runs after startup maintenance within the hook's time limit (2 seconds by default). Use `ccx now --all`
-for omitted items. If another hook for the same reader is still busy after 100 ms, the new hook skips the card
+The card runs after startup maintenance within the hook's time limit (2 seconds by default). A turn's first
+change too long for its card is cut to fit; use `ccx now --all` for omitted items and the whole line. If another hook for the same reader is still busy after 100 ms, the new hook skips the card
 and leaves pending changes for the next turn. Active readers refresh their saved state after a day even without
 changes. Periodic startup maintenance removes reader files in the hub's `ccx/now-readers/` older than 7 days
 and temporary writes older than one hour.
