@@ -225,6 +225,13 @@ class TestANamedModel(Moves):
         self.assertIn(takeover_run.MOVED, rec["takeover"]["then"]["not_switched"])
         self.assertIn("codex stopped midway", " ".join(leadview.receipt_notes(rec)))
 
+    def test_one_that_took_over_and_is_at_capacity_too_ends_it_and_says_so(self):
+        self.env["CCX_CODEX_BIN"] = str(FAKES / "fake_capacity.py")
+        out, rec = self.opus(env={**OUT, "FAKE_CAPACITY_MODELS": "all"})
+        self.assertEqual([(a["agent"], a["kind"]) for a in rec["attempts"]], [("claude", "quota"), ("codex", "capacity")])
+        self.assertEqual(out["capacity_recovery"][-1]["action"], "stop")
+        self.assertIn(takeover_run.MOVED, json.dumps(out["capacity_recovery"][-1]))
+
     def test_every_other_agent_gets_its_own_reason(self):
         self.env["CCX_GEMINI_BIN"] = str(FAKES / "fake_gemini.py")
         for k, v in (("defaults.crash_fallback", "true"), ("security.allowed_models", "claude:opus;codex:gpt-6-luna")):
