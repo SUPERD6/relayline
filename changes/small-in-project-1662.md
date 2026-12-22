@@ -1,4 +1,4 @@
-- **A very small task that is kept because it was handed into a listed project now says so** (#1662). A person who
-  names the AI (`--to`) gets even a very small task delegated, but not with `--project` or `--autonomy`: that counts as
-  a manager's dispatch, which keeps small work as a lead does. That was meant (#172), only nobody was told: the
-  same words started in a folder outside the catalog and were refused in a listed one. What runs is unchanged.
+- **A very small task turned back because of `--project` or `--autonomy` now says so** (#1662). A person who names the
+  AI (`--to`) gets even a very small task delegated by a plain `ccx run`, but not with one of these: that counts as a
+  manager's dispatch, which keeps small work as a lead does. The code left them out on purpose (#172), but README
+  promised the exception without that limit and the refusal gave no reason. What runs is unchanged.

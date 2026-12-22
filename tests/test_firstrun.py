@@ -59,8 +59,9 @@ class TestFirstDelegation(FirstEnv):
         self.ccx("config", "set", "projects.roots", str(root))
         self.j("projects", "scan")
         small = ("run", "--from", "user", "--to", "codex", "--mode", "read", "Summarise README.md in three lines")
-        for more in (("--project", "alpha"), ("--autonomy", "L1")):
-            out = self.j(*small, *more)
+        for more in (("--project", "alpha"), ("--autonomy", "L1"), ("--project", "alpha", "--b", "1")):
+            out = self.j(*small, *more)                       # by its words, or by a difficulty that was given
+            self.assertIn("too small" if "--b" in more else "costs more than the task", out["advice"])
             self.assertFalse(out["delegated"], more)
             self.assertIn("counts as a manager's", out["advice"])
             self.assertIn("--force", out["hint"])
@@ -69,6 +70,11 @@ class TestFirstDelegation(FirstEnv):
         self.assertEqual(self.calls(), [])
         self.assertNotIn("delegated", self.j(*small, "--project", "alpha", "--force"))
         self.assertEqual(len(self.calls()), 1)
+        edit = [x if x != "read" else "write" for x in small]                 # --force is no yes to edits
+        self.assertIn("wait for the person", self.j(*edit, "--project", "alpha", "--force")["why"])
+        self.assertEqual(len(self.calls()), 1)
+        self.assertNotIn("delegated", self.j(*small, "--cwd", str(root / "alpha")))      # a plain call there starts
+        self.assertEqual(len(self.calls()), 2)
 
     def test_the_cheaper_self_note_needs_a_person_and_a_very_small_task(self):
         # #741: README promises the stderr note only for a person at a terminal with a task that scores T0
