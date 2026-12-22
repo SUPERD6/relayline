@@ -152,13 +152,20 @@ def test_a_hook_cut_off_by_its_time_limit_leaves_no_lock_behind(tmp_path):
 
 
 # ------------------------------------------------------------------ the old file names
+def _old(f: Path, age: float = 0.0) -> Path:
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("", encoding="utf-8")
+    if age:
+        os.utime(f, (time.time() - age, time.time() - age))
+    return f
+
+
 def test_old_lock_files_do_not_matter_and_are_left_alone(tmp_path):
     p = paths()
     root = tmp_path / "proj"
-    old = [p.state / "memory.lock", root / ".ccx" / "board.lock", p.state / "routing-state.json.lock"]
-    for f in old:                                  # what an older ccx (or one that crashed) leaves
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text("", encoding="utf-8")
+    # what an older ccx that crashed leaves (more than 10 s old), and the routing state's old name, never waited for
+    old = [_old(p.state / "memory.lock", 60), _old(root / ".ccx" / "board.lock", 60),
+           _old(p.state / "routing-state.json.lock")]
     t0 = time.monotonic()
     memory.add(p, "a note", by="codex")
     board.post(root, "codex", "claude", "hello")
@@ -169,6 +176,71 @@ def test_old_lock_files_do_not_matter_and_are_left_alone(tmp_path):
     assert all(f.exists() for f in old)
     assert (p.state / memory.LOCK_NAME).exists() and (root / ".ccx" / board.LOCK_NAME).exists()
     assert ".ccx/*.lock" in (root / ".gitignore").read_text(encoding="utf-8")   # the new file stays: ignored
+
+
+@pytest.mark.parametrize("which", ["memory", "board"])
+def test_a_young_old_style_lock_is_waited_for_and_never_deleted(tmp_path, which):
+    """During the upgrade an older ccx still writes under memory.lock / board.lock: once the OS lock is held, a file of
+    that name younger than 10 s is waited for (within the same wait), then Busy; it is never deleted here."""
+    p = paths()
+    root = tmp_path / "proj"
+    if which == "memory":
+        old, write = p.state / memory.LEGACY_NAME, lambda: memory.add(p, "after the old one", by="codex")
+    else:
+        old, write = root / ".ccx" / board.LEGACY_NAME, lambda: board.post(root, "codex", "claude", "after the old one")
+    _old(old)
+    with mock.patch.object(hookbudget, "lock_wait", lambda w: 0.3):
+        with pytest.raises(oslock.Busy, match="older ccx"):
+            write()
+    assert old.exists()                                            # still the older ccx's
+    t = threading.Timer(0.4, old.unlink)                           # the older ccx is done: it deletes its own file
+    t.start()
+    t0 = time.monotonic()
+    with mock.patch.object(hookbudget, "lock_wait", lambda w: 5.0):
+        write()
+    t.join()
+    assert 0.3 <= time.monotonic() - t0 < 5
+
+
+def test_without_os_locks_the_block_runs_and_says_so(tmp_path, capsys):
+    """oslock.hold's other way out: a file system that cannot lock (Unlockable) runs the block without a lock, in one
+    stderr line and a hook note, as the other callers of take() do."""
+    def cannot(*a, **k):
+        raise oslock.Unlockable("no locks on this file system")
+
+    ran = []
+    with mock.patch.object(oslock, "take", cannot), mock.patch.object(hooktimeout, "note") as note:
+        with oslock.hold(tmp_path / "x.os.lock", 1.0, "the test state"):
+            ran.append(1)
+    assert ran == [1]
+    assert "the test state: no lock here" in capsys.readouterr().err
+    note.assert_called_once_with("Unlockable", "the test state lock")
+
+
+def test_a_board_an_older_ccx_started_gets_its_lock_file_ignored(tmp_path):
+    """A project that only uses say/reply on a board an older ccx started: the new lock file stays out of git."""
+    root = tmp_path / "proj"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    board.post(root, "codex", "claude", "hello")
+    gi = root / ".gitignore"
+    gi.write_text("".join(x + "\n" for x in board.IGNORES), encoding="utf-8")    # what an older ccx put there
+    (root / ".ccx" / board.LOCK_NAME).unlink()
+    subprocess.run(["git", "add", ".gitignore"], cwd=root, check=True)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x"],
+                   cwd=root, check=True)
+    board.post(root, "claude", "codex", "a reply", reply_to=1)
+    board.read(root, "codex")
+    subprocess.run(["git", "add", ".gitignore"], cwd=root, check=True)    # the added ignore line is the project's
+    status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root,
+                            capture_output=True, text=True, check=True).stdout
+    assert ".ccx/" not in status, status
+    assert board.LOCK_IGNORE in gi.read_text(encoding="utf-8")
+
+
+def test_reading_a_project_without_a_board_makes_no_lock_file(tmp_path):
+    assert board.read(tmp_path, "codex") == []
+    assert not (tmp_path / ".ccx").exists()
 
 
 # ------------------------------------------------------------------ a command waits, then says so and writes nothing
@@ -293,21 +365,83 @@ def _run(p, rid="r-1526"):
     return rid, rec
 
 
-def test_a_verdict_is_written_even_when_learning_from_it_waits_in_vain():
-    """Callers such as `ccx accept` or `ccx undo --wrong` have done their part before the verdict: it is written, the
-    answer says what was not learned, and `learned` stays unset so a later `ccx verify` learns it."""
-    from ccx import ledger, verdicts
-    p = paths()
-    rid, _ = _run(p)
+@contextlib.contextmanager
+def _busy_routing(p):
+    """Another process holds the routing state's lock; every wait for it is short."""
     tr = learn.module(p, "routing")
     with held(tr.state_path().with_name(tr.state_path().name + ".os.lock")), \
             mock.patch.object(hookbudget, "lock_wait", lambda w: 0.2):
+        yield
+
+
+def _rungs(p):
+    tr = learn.module(p, "routing")
+    return json.loads(tr.state_path().read_text(encoding="utf-8")) if tr.state_path().exists() else None
+
+
+def test_a_verdict_is_written_even_when_learning_from_it_waits_in_vain():
+    """Callers such as `ccx accept` or `ccx undo --wrong` have done their part before the verdict: it is written, the
+    answer says the learning is pending (not "nothing was written"), and a later `ccx verify` learns it once."""
+    from ccx import ledger, verdicts
+    p = paths()
+    rid, _ = _run(p)
+    with _busy_routing(p):
         out = verdicts.verify(p, rid, True, "looks right")
-    assert out["verdict"] is True and "busy" in out["learn_skipped"]
+    assert out["verdict"] is True and "pending" in out["learn_skipped"]
+    assert "nothing was written" not in out["learn_skipped"]
     rec = ledger.load_run(p, rid)
-    assert rec["verdict"]["ok"] is True and rec.get("learned") is None
+    assert rec["verdict"]["ok"] is True and rec.get("learned") is None and rec["learn_pending"]["ok"] is True
     again = verdicts.verify(p, rid, True, "looks right")            # free now: learned this time
     assert again["learned"] and "learn_skipped" not in again
+    assert "learn_pending" not in ledger.load_run(p, rid)
+    assert verdicts.learn_pending_sweep(p) == []                    # nothing left for the sweep
+
+
+def test_a_changed_verdict_left_unlearned_is_learned_by_the_sweep_once(tmp_path):
+    """The lead turns an auto-learned "right" into "wrong" while the state is busy: the sweep learns the correction
+    later, once; the same verdict given again afterwards learns nothing more."""
+    from ccx import ledger, verdicts
+    p = paths()
+    rid, rec = _run(p)
+    learn.record_outcomes(p, rec, final_ok=True)                   # what the run taught when it ended
+    ledger.write_record(p.runs / rid, {**rec, "learned": "auto"})
+    with _busy_routing(p):
+        out = verdicts.verify(p, rid, False, "wrong after all", "wrong")
+    assert "learn_skipped" in out
+    before = _rungs(p)
+    assert verdicts.learn_pending_sweep(p) == [rid]
+    learned = _rungs(p)
+    assert learned != before and ledger.load_run(p, rid)["learned"] == "lead"
+    assert verdicts.learn_pending_sweep(p) == []
+    assert verdicts.verify(p, rid, False, "wrong after all", "wrong")["learned"] == []
+    assert _rungs(p) == learned
+
+
+def test_a_new_verdict_over_a_pending_one_decides_from_the_one_before(tmp_path):
+    """right (auto) -> wrong (busy, pending) -> right again: as if the unlearned "wrong" never was, nothing to learn."""
+    from ccx import ledger, verdicts
+    p = paths()
+    rid, rec = _run(p)
+    learn.record_outcomes(p, rec, final_ok=True)
+    ledger.write_record(p.runs / rid, {**rec, "learned": "auto"})
+    with _busy_routing(p):
+        verdicts.verify(p, rid, False, "wrong", "wrong")
+    before = _rungs(p)
+    assert verdicts.verify(p, rid, True, "right after all")["learned"] == []
+    assert _rungs(p) == before and "learn_pending" not in ledger.load_run(p, rid)
+    assert verdicts.learn_pending_sweep(p) == []
+
+
+def test_the_verify_command_writes_nothing_while_the_state_is_busy():
+    """`ccx verify RUN --ok N` has done nothing else yet: a busy state stops it with exit 3, no verdict written."""
+    p = paths()
+    rid, _ = _run(p)
+    before = (p.runs / rid / "run.json").read_bytes()
+    out = io.StringIO()
+    with _busy_routing(p), contextlib.redirect_stdout(out):
+        rc = cli.main(["verify", rid, "--ok", "1"])
+    assert rc == 3 and "busy" in json.loads(out.getvalue())["error"]
+    assert (p.runs / rid / "run.json").read_bytes() == before
 
 
 def test_a_probable_verdict_is_not_written_while_the_learned_state_is_busy():

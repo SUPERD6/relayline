@@ -11,7 +11,12 @@ repository is an optional fallback for a second computer.
 `<project>/.ccx/board.jsonl`, one JSON object per line, append-only (written under an OS lock and `fsync`ed, the
 same way as the project journal). The lock is `.ccx/board.os.lock`: the system releases it when its holder dies, a
 command that cannot get it within 10 s stops with an error and writes nothing, and a session hook (`ccx turn`) waits
-at most half a second, then skips that step for this turn and says so on stderr:
+at most half a second, then skips that step for this turn and says so on stderr. Upgrading from a ccx that used
+`.ccx/board.lock`: the two do not exclude each other (this one only waits while a `board.lock` younger than 10 s is
+there). Safest is to upgrade while no ccx runs; after `pip install -U`, do what `ccx doctor` prints to move the
+plugin to the new tag (its hooks run the plugin's own copy, which `plugin update` keeps on the old tag) and refresh
+the hub's skill copies (`ccx skills install --replace --apply`). Until then an old and a new process posting at the
+same moment can give two messages the same id. The fields of each line:
 
 | field | meaning |
 |---|---|

@@ -1070,9 +1070,12 @@ def _cmd_verify(a) -> int:
         raise ValueError("--list cannot be combined with a run id, --ok or --dismiss")
     if a.sweep:
         from ..delegate import soft_verdicts
+        from ..verdicts import learn_pending_sweep
+        learned = learn_pending_sweep(paths())        # #1526: lead verdicts whose learning was left pending
         done = soft_verdicts(paths(), a.after_h)
-        _out({"recorded": done, "note": "probable verdicts from the evidence (soft); `ccx verify RUN --ok 0|1` "
-              "overrides any of them"} if done else {"recorded": [], "note": "nothing old enough with clear evidence"})
+        _out({**({"recorded": done, "note": "probable verdicts from the evidence (soft); `ccx verify RUN --ok 0|1` "
+                  "overrides any of them"} if done else {"recorded": [], "note": "nothing old enough with clear evidence"}),
+              **({"learned_pending": learned} if learned else {})})
         return 0
     if a.sample:
         import sys
@@ -1120,7 +1123,7 @@ def _cmd_verify(a) -> int:
         raise ValueError("give a run id, or --builtin <rung> --b <b> for work your own sub-agent did")
     from .. import queue
     p = paths()
-    result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "")
+    result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "", strict=True)
     queue.record_run_verdict(ledger.load_run(p, a.run_id))
     _out(result)
     return 0

@@ -102,13 +102,15 @@ def cmd_q(a) -> int:
         for decision in known.values():
             if decision.error:
                 raise ValueError(decision.error)
-        loose = []
+        loose, skipped = [], {}
         for i in ids:
             it = q["items"][i]
             fields = settlement(root, it, bool(a.ok), loose)  # do the Git checks outside the locks
-            _record_done(p, root, it, known.get(i), notes[i], fields)
+            why = _record_done(p, root, it, known.get(i), notes[i], fields)
+            if why:
+                skipped[i] = why
         out = finish_done(root, ids, loose)
-        _out(out)
+        _out({**out, "learn_skipped": skipped} if skipped and isinstance(out, dict) else out)
     elif a.q_cmd == "accept":
         if not a.ids and not a.all_ready:
             raise ValueError("name the pieces to accept (`ccx q accept q1 q2`) or give --all-ready")
@@ -168,8 +170,9 @@ def _refused_batch(a, root, refusal, bg):
     return 0
 
 
-def _record_done(p, root, it, decision, note, fields):
-    """Never redirect a manual verdict if a resume appeared or disappeared while we were looking."""
+def _record_done(p, root, it, decision, note, fields) -> str | None:
+    """Never redirect a manual verdict if a resume appeared or disappeared while we were looking. The verdict's
+    learn_skipped, if any (#1526: written, learning pending)."""
     i = it["id"]
     with wq.decision_lock(p, root, decision.ids if decision else ()) as check:
         q = wq.load(root)
@@ -178,9 +181,11 @@ def _record_done(p, root, it, decision, note, fields):
         if current != decision or q["items"].get(i) != it:
             raise ValueError(f"the queue item, run or verdict for {i} changed. Check it and retry.")
         check()
+        skipped = None
         if decision:
-            verdicts.verify_locked(p, decision.target, fields["verdict"], note, "")
+            skipped = verdicts.verify_locked(p, decision.target, fields["verdict"], note, "").get("learn_skipped")
         wq._append_many(root, [{"ev": "update", "id": i, **fields}], check)
+    return skipped
 
 
 def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:

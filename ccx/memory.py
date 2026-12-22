@@ -157,13 +157,14 @@ def collect_lines(lines, collect) -> int:
 # own file name: an older ccx still makes and deletes `memory.lock` after 10 s, and must not delete this one. The file
 # stays; it ends in .lock, so a project's `.ccx/*.lock` ignore line covers it.
 LOCK_NAME = "memory.os.lock"
+LEGACY_NAME = "memory.lock"     # an older ccx's: waited for while young (oslock.hold), never deleted
 Busy = oslock.Busy
 
 
 @contextmanager
 def _lock(p: Paths, timeout: float = 10.0):
     """Hold the memory lock of `p` (the hub's or a project's). Busy after `timeout` seconds (in a hook: far less)."""
-    with oslock.hold(p.state / LOCK_NAME, timeout, "memory"):
+    with oslock.hold(p.state / LOCK_NAME, timeout, "memory", legacy=p.state / LEGACY_NAME):
         yield
 
 

@@ -3066,8 +3066,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         elif _hard_verdict(ledger.load_run(p, run_id)):
             msg += "No file was changed; the run already has a verdict, which stays"
         else:
-            verify(p, run_id, False, note="ccx undo --wrong (no file was changed)", reason="wrong")
+            judged = verify(p, run_id, False, note="ccx undo --wrong (no file was changed)", reason="wrong")
             out["verdict"] = "recorded as wrong (undo --wrong)"
+            if judged.get("learn_skipped"):
+                out["learn_skipped"] = judged["learn_skipped"]
             msg += "No file was changed, but the run is recorded as wrong"
         out["nothing_to_undo"] = msg
         return out
@@ -3353,8 +3355,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             ledger.append_event(p, {"type": "undo", "run_id": other, "reason": "undone", "wrong": False,
                                     "with": run_id, "ts": time.time()})
         if wrong and not _hard_verdict(ledger.load_run(p, run_id)):
-            verify(p, run_id, False, note="undone with ccx undo --wrong", reason="wrong")
+            judged = verify(p, run_id, False, note="undone with ccx undo --wrong", reason="wrong")
             out["verdict"] = "recorded as wrong (undo --wrong)"
+            if judged.get("learn_skipped"):
+                out["learn_skipped"] = judged["learn_skipped"]
         elif not wrong:
             out["verdict"] = "none: waits for yours (`ccx verify` or `ccx undo --wrong`)"
     return out

@@ -7,7 +7,7 @@
 
 ## 数据
 
-`<项目>/.ccx/board.jsonl`，每行一个 JSON，只追加（加系统锁、`fsync`，和项目日志同一种写法）。锁文件是 `.ccx/board.os.lock`：持有它的进程一死，系统就放锁；命令 10 秒内拿不到锁就报错退出、什么都不写；会话钩子（`ccx turn`）最多等半秒，拿不到就这一轮跳过这一步，并在 stderr 说一句：
+`<项目>/.ccx/board.jsonl`，每行一个 JSON，只追加（加系统锁、`fsync`，和项目日志同一种写法）。锁文件是 `.ccx/board.os.lock`：持有它的进程一死，系统就放锁；命令 10 秒内拿不到锁就报错退出、什么都不写；会话钩子（`ccx turn`）最多等半秒，拿不到就这一轮跳过这一步，并在 stderr 说一句。从用 `.ccx/board.lock` 的旧版 ccx 升级时，新旧两版互不排斥（新版只在 10 秒内新建的 `board.lock` 还在时等它）。最稳的做法是在没有任何 ccx 在跑的时候升级；`pip install -U` 之后，照 `ccx doctor` 的提示把插件移到新 tag（插件的钩子跑的是插件自带的那份，`plugin update` 会停在旧 tag 上），再刷新 hub 里的技能副本（`ccx skills install --replace --apply`）。做完之前，新旧进程同时发消息可能让两条消息拿到同一个编号。每行的字段：
 
 | 字段 | 含义 |
 |---|---|

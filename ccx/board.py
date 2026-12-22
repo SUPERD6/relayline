@@ -114,13 +114,22 @@ def _save(f: Path, data: dict) -> None:
 # #1526: an OS lock (oslock.hold) the system releases when its holder dies, under its own name: an older ccx still
 # makes and deletes `board.lock` after 10 s. The file stays; LOCK_IGNORE keeps it out of git.
 LOCK_NAME = "board.os.lock"
+LEGACY_NAME = "board.lock"      # an older ccx's: waited for while young (oslock.hold), never deleted
 Busy = memory.Busy
 
 
 @contextmanager
 def _lock(root: Path, timeout: float = 10.0):
-    """Hold the board lock of `root`. Busy after `timeout` seconds (in a hook: far less)."""
-    with oslock.hold(_dir(root) / LOCK_NAME, timeout, "the board"):
+    """Hold the board lock of `root`. Busy after `timeout` seconds (in a hook: far less). The first time the lock file
+    is made in a project, the board's ignore lines go into its .gitignore (_ensure_ignored): a board an older ccx
+    started has the others but not `.ccx/*.lock`, and the file stays."""
+    fresh = not (_dir(root) / LOCK_NAME).exists() and _file(root).exists()     # a new board: post() adds them
+    with oslock.hold(_dir(root) / LOCK_NAME, timeout, "the board", legacy=_dir(root) / LEGACY_NAME):
+        if fresh:
+            try:
+                _ensure_ignored(root)
+            except OSError:
+                pass                    # an unwritable .gitignore never stops a board write
         yield
 
 
@@ -303,6 +312,8 @@ def read(root: Path, reader: str, advance: bool = True) -> list[dict]:
     reader = norm(reader)
     v = vendor_of(reader)
     cf = _dir(root) / "board.cursors.json"
+    if not _file(root).exists():
+        return []                       # no board here: nothing to read, and no lock file made in this project
     with _lock(root):
         es = entries(root)
         cur = _json(cf)

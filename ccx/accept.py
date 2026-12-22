@@ -725,12 +725,15 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                 out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
                 not_landed.add(i)
                 continue
-            why = _record_accept(p, root, it, pin, known, "ccx q accept: manually accepted in the project folder")
+            skipped = []
+            why = _record_accept(p, root, it, pin, known, "ccx q accept: manually accepted in the project folder",
+                                 skipped)
             if why:
                 out["refused"].append({"id": i, "why": why})
                 not_landed.add(i)
                 continue
-            out["accepted"].append({"id": i, "run": it["run"], "check": chk})
+            out["accepted"].append({"id": i, "run": it["run"], "check": chk,
+                                    **({"learn_skipped": skipped[0]} if skipped else {})})
             continue
         again = cut if cut and cut["id"] == i else None
         row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout, again, pin,
@@ -1146,8 +1149,9 @@ def _same_approval(it, current, decision, merged):
     return current == expected
 
 
-def _record_accept(p, root, it, pin, known, note, **fields):
-    """Serialize the last recheck with the verdict write, never with the joint check."""
+def _record_accept(p, root, it, pin, known, note, skipped: list | None = None, **fields):
+    """Serialize the last recheck with the verdict write, never with the joint check. `skipped`: gets the verdict's
+    learn_skipped (#1526: the routing state was busy, the verdict is written and its learning pending)."""
     from . import oslock, verdicts
     rid = it.get("latest_run") or it["run"]
     if pin is not None:
@@ -1157,7 +1161,7 @@ def _record_accept(p, root, it, pin, known, note, **fields):
                 why = merge_change(p, root, it, pin)
                 if why:
                     return why
-                verdicts.verify_locked(p, rid, True, note, "")
+                _keep_skipped(verdicts.verify_locked(p, rid, True, note, ""), skipped)
                 wq.update(root, it["id"], status="done", verdict=True, verdict_run=rid, **fields)
         except oslock.Unlockable as exc:
             return f"cannot recheck the run under its verdict lock: {exc}"
@@ -1190,7 +1194,7 @@ def _record_accept(p, root, it, pin, known, note, **fields):
                     wq._append_many(root, [{"ev": "update", "id": it["id"], **fields}], check)
                 return None
             try:
-                verdicts.verify_locked(p, rid, True, note, "")
+                _keep_skipped(verdicts.verify_locked(p, rid, True, note, ""), skipped)
             except Exception:
                 # After unlock, another writer's verdict could look like our partial write.
                 may_be_saved = _rec(p, rid) != before
@@ -1204,6 +1208,11 @@ def _record_accept(p, root, it, pin, known, note, **fields):
         raise RuntimeError(f"acceptance for {rid} may be partly recorded: {exc}. "
                            "Check the branch, verdict and queue before retrying.") from exc
     return None
+
+
+def _keep_skipped(result: dict, skipped: list | None) -> None:
+    if skipped is not None and result.get("learn_skipped"):
+        skipped.append(result["learn_skipped"])
 
 
 def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, patterns: list[str],
@@ -1339,8 +1348,11 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         note = f"ccx q accept: merged {branch} into {target} at {at[:12]}"
         if chk:
             note += f"; joint check passed: {cmd}"
+        skipped = []
         try:
-            why = _record_accept(p, root, it, pin, known, note, merged=at)
+            why = _record_accept(p, root, it, pin, known, note, skipped, merged=at)
+            if skipped:
+                row["learn_skipped"] = skipped[0]
         except Exception as exc:
             if pin is None:
                 raise

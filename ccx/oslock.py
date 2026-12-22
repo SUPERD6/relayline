@@ -92,25 +92,48 @@ def take(path: Path, wait: float, held):
         raise
 
 
+LEGACY_FRESH_S = 10.0       # an older ccx's lock file younger than this is taken as held (it takes over older ones)
+
+
 @contextmanager
-def hold(path: Path, wait: float, what: str):
+def hold(path: Path, wait: float, what: str, legacy: Path | None = None):
     """A with-block under the lock at `path` for files several ccx processes write (#1526: shared and project memory,
     the board, the routing state). Waits up to `wait` seconds, inside a session hook far less (hookbudget.lock_wait),
     then raises Busy: never takes the lock away from its holder, never goes on without it because it was busy. A lock
     this file system cannot give (Unlockable) is said in one stderr line and the block runs without it, as with the
-    other callers of take()."""
+    other callers of take().
+
+    `legacy`: the file an older ccx creates as its lock and deletes when done (memory.lock, board.lock). While the
+    upgrade is under way, once the OS lock is held this also waits, within the same `wait`, while that file exists
+    and is younger than LEGACY_FRESH_S (an older one is a crashed writer's: the older ccx takes those over too).
+    One way only: an older ccx does not see the OS lock. The file is never deleted here."""
     from . import hookbudget
     wait = hookbudget.lock_wait(wait)
+    end = time.monotonic() + wait
+
+    def busy():
+        return Busy(f"{what} is busy: another ccx process held {path.name} for {wait:g}s; nothing was written, "
+                    "try again")
     try:
-        f = take(path, wait, lambda: Busy(f"{what} is busy: another ccx process held {path.name} for {wait:g}s; "
-                                          "nothing was written, try again"))
+        f = take(path, wait, busy)
     except Unlockable as e:
         print(f"ccx: {what}: no lock here ({e}); going on without it", file=sys.stderr)
         from . import hooktimeout
         hooktimeout.note("Unlockable", f"{what} lock")
         f = None
     try:
+        while legacy is not None and _fresh(legacy):
+            if time.monotonic() >= end:
+                raise Busy(f"{what} is busy: an older ccx holds {legacy.name}; nothing was written, try again")
+            time.sleep(0.02)
         yield
     finally:
         if f is not None:
             let_go(f)
+
+
+def _fresh(f: Path) -> bool:
+    try:
+        return time.time() - f.stat().st_mtime < LEGACY_FRESH_S
+    except OSError:                       # gone (released), or not there at all
+        return False

@@ -2376,8 +2376,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         try:
             learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
             record["learned"] = "auto" if (record.get("route") or {}).get("b") is not None else None
-        except learn.Busy as e:     # #1526: nothing learned; `learned` stays unset, so `ccx verify` or the sweep learns it
-            print(f"ccx: this run's outcome not learned yet ({e})", file=sys.stderr)
+        except learn.Busy:
+            # #1526: nothing learned; `learned` stays unset, so the lead's `ccx verify` learns it. The sweep only judges
+            # runs that ended ok and done: a failed run is learned only when someone gives it a verdict.
+            print(f"ccx: run {record.get('run_id')} written, its outcome not learned (routing state busy); "
+                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
         except Exception:  # noqa: BLE001 — learning is best effort
             pass
     if req.mode == "write":
