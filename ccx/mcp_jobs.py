@@ -275,13 +275,15 @@ class Jobs:
                 if len(live) >= LIVE:
                     raise Rejected(f"{LIVE} jobs are running already; wait for one of them: "
                                    + ", ".join(r["run_id"] for r in live))
-                if job := self._held_id(db, a, digest):    # it waited for the person: it starts under the id it has
+                if job := self._held_id(db, a, digest):    # it waited for the person: it starts under the ids it has
+                    rid = db.execute("SELECT request_id FROM waiting WHERE run_id=?", (job,)).fetchone()["request_id"]
                     (self.p.runs / job).mkdir(exist_ok=True)
+                    os.utime(self.p.runs / job)            # one left by a crash would look like a start long dead
                     if any((self.p.runs / job).iterdir()):      # something was recorded under it since: an id is used once
                         db.execute("DELETE FROM waiting WHERE run_id=?", (job,))
                         job = None
                 job = job or ledger.new_run_id(self.p)
-                cur = db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) "
+                cur = db.execute("INSERT OR REPLACE INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) "
                                  "VALUES(?,?,?,?,?,?,?,?)",
                                  (self.room, self.actor, rid, digest, time.time(), folder, int(writes), job))
                 return cur.lastrowid, job, None
@@ -858,7 +860,8 @@ class Jobs:
             if not unsure and (out.get("stopped") or out.get("why") == "not running: nothing to stop"):
                 now = self._short(a["id"], *self._record(a["id"]))         # `stopped` also when it ended by itself just then
                 return now if now["state"] == "stopped" else now | {
-                    "stop": "stopping" if now["state"] == "running" else "it had already ended"}
+                    "stop": "it had already ended" if now["state"] != "running" else
+                    "stopping" if out.get("stopped") else "nothing to stop right now; look again in a moment"}
             soon = str(out.get("why") or "").startswith("not running")          # a fix round may start; nothing was asked to stop
             return _kept({"id": a["id"], "state": "running", "stop": "not known to have stopped" if unsure else
                           "not stopped yet" if soon else "stopping", "why": _cut(out.get("why") or out.get("hint"), 200),

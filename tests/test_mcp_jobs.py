@@ -368,6 +368,20 @@ class TestJobs(AdapterEnv):
         self.assertIn("no such tool", c.call("run", **ask)["why"])
         self.assertEqual((c.call("show", id=rid)["state"], c.call("run", **ask)["state"]), ("not started", "not started"))
 
+    def test_a_job_that_waited_keeps_its_request_id(self):
+        self._waits_for_the_person()
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex", request_id="r")["id"]
+        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
+        folder = Paths(self.hub).runs / rid                                # as left by a crash in the middle of an earlier start
+        folder.mkdir()
+        os.utime(folder, (time.time() - 9000,) * 2)
+        self.assertEqual(c.call("run", task="add half.py", to="codex")["id"], rid)
+        self.assertGreater(folder.stat().st_mtime, time.time() - 60)
+        self.assertEqual(c.call("run", task="add half.py", to="codex", request_id="r")["id"], rid)
+        self.done(c, rid)
+        self.assertEqual(len(self.runs()), 1)
+
     def test_the_list_says_when_the_person_has_agreed(self):
         self._waits_for_the_person()
         c = self.client()
@@ -634,7 +648,9 @@ class TestJobs(AdapterEnv):
     def test_what_a_stop_says_is_passed_on_as_it_is(self):
         jobs = self._jobs()
         nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
-        for said, now, state in (({"why": nothing}, "done", "it had already ended"), ({"why": soon}, "", "not stopped yet"),
+        for said, now, state in (({"why": nothing}, "done", "it had already ended"),
+                                 ({"why": nothing}, "running", "nothing to stop right now; look again in a moment"),
+                                 ({"why": soon}, "", "not stopped yet"),
                                  ({"why": nothing, "status": "stop_unknown"}, "", "not known to have stopped"),
                                  ({"stopped": True, "status": "stop_unknown"}, "", "not known to have stopped"),
                                  ({"stopped": True}, "stopped", "stopped"), ({"stopped": True}, "running", "stopping"),
