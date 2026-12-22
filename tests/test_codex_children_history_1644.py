@@ -9,13 +9,14 @@ from test_zstd_usage_904 import UUID, fake, iso, sessions_dir, text, tokens  # n
 CHILD, PARENT = UUID.format(1), UUID.format(2)
 
 
-def _write(*rows, started=40):
+def _write(*rows, written=40, bad=()):
+    """`written`: when its first line was; it was started 40 s ago, as that line says."""
     now = time.time()
-    meta = {"timestamp": iso(now - started), "type": "session_meta",
-            "payload": {"id": CHILD, "source": {"subagent": {"thread_spawn": {"parent_thread_id": PARENT}}}}}
+    meta = {"timestamp": iso(now - written), "type": "session_meta",
+            "payload": {"id": CHILD, "timestamp": iso(now - 40), "source": {"subagent": {"thread_spawn": {"parent_thread_id": PARENT}}}}}
     sessions_dir().mkdir(parents=True, exist_ok=True)
     (sessions_dir() / f"rollout-{CHILD}.jsonl").write_text(
-        text([meta, *(tokens(now - ago, *n) for ago, *n in rows)]), encoding="utf-8")
+        text([meta, *(tokens(now - ago, *n) for ago, *n in rows), *bad]), encoding="utf-8")
     return usage.codex_children(PARENT, now - 90)
 
 
@@ -31,6 +32,17 @@ def test_only_its_own_usage_counts(fake, rows, own):
 
 def test_one_that_only_has_the_copied_history_has_used_nothing(fake):
     assert _write((60, 100, 10, 20)) == {}
+
+
+def test_the_start_it_names_counts_not_when_the_line_was_written(fake):
+    assert _write((60, 100, 10, 20), (30, 125, 15, 23), written=20) == {CHILD: {"input": 25, "cached": 5, "output": 3}}
+
+
+@pytest.mark.parametrize("value", ["x", [1], float("inf")])
+def test_a_damaged_number_does_not_drop_the_rest(fake, value):
+    bad = {"timestamp": iso(time.time() - 5), "type": "event_msg", "payload": {
+        "type": "token_count", "info": {"total_token_usage": {"input_tokens": value}}}}
+    assert _write((60, 100, 10, 20), (10, 125, 15, 23), bad=[bad]) == {CHILD: {"input": 25, "cached": 5, "output": 3}}
 
 
 def test_the_same_as_the_events_say(fake):

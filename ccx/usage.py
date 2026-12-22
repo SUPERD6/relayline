@@ -316,7 +316,8 @@ def codex_children(parent: str, since: float, home: Path | None = None) -> dict[
     """Running usage totals of the sessions `parent` spawned with its own multi_agent tool:
     {child_id: {"input", "cached", "output"}}. Their tokens are not in the parent's reported usage. One started with the
     parent's history has the parent's earlier lines copied into its file, older than its own start: they are only the
-    baseline its own usage grows from, as in RolloutFolder (#1644)."""
+    baseline its own usage grows from, as in RolloutFolder (#1644). Unlike there, a counter below that baseline
+    began at zero again and is counted in full."""
     keys = {"input": "input_tokens", "cached": "cached_input_tokens", "output": "output_tokens"}
     out = {}
     for f in _recent(codex_rollouts(home or codex_home()), since):
@@ -334,11 +335,11 @@ def codex_children(parent: str, since: float, home: Path | None = None) -> dict[
                     try:
                         row = loads_deep_safe(line)
                         new = ((row.get("payload") or {}).get("info") or {}).get("total_token_usage")
-                    except ValueError:      # one damaged or too deeply nested line: the file's other lines still count (#1156)
-                        continue
-                    if not new:
-                        continue
-                    new, at = {k: int(new.get(x, 0) or 0) for k, x in keys.items()}, _ts(row.get("timestamp"))
+                        if not new:
+                            continue
+                        new, at = {k: int(new.get(x, 0) or 0) for k, x in keys.items()}, _ts(row.get("timestamp"))
+                    except (ValueError, TypeError, AttributeError, OverflowError):
+                        continue            # one damaged or too deeply nested line: the file's other lines still count (#1156)
                     if start is not None and at is not None and at < start:
                         base = new                          # the parent's
                         continue
