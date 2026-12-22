@@ -1,0 +1,68 @@
+"""When a dispatched agent's program ends without a result (killed, crashed, gave up): may another vendor's agent go on,
+and if not, why. `delegate.run` does the switch; `ccx/takeover.py` is something else, the session-start notice about
+another tool's own stopped conversation."""
+from __future__ import annotations
+
+import time
+
+WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
+
+
+def enabled(cfg: dict) -> bool:
+    return (cfg.get("defaults") or {}).get("crash_fallback", False) is True
+
+
+def stopped_midway(oc) -> bool:
+    """Its program started and ended with an error exit and no result, whatever reason it gave (killed from outside, or
+    its service or network failed: another vendor may still get through). A quota or capacity stop, a time-out, a login
+    problem, a machine fault (env) and an agent that answered "failed" have kinds or results of their own, and a program
+    that ended normally with an answer ccx could not read has likely done its work: none of these is this."""
+    return (bool(oc) and not oc.ok and oc.kind == "error" and not oc.result and not oc.auth_problem
+            and oc.exit_code not in (None, 0))
+
+
+def still_running(pid: int | None, pid_start: str | None, wait: float = WAIT_S) -> list[str]:
+    """Programs the stopped agent (its recorded pid and start) started that still run after a short wait: then nobody
+    else may edit its files. Only named, never ended (on Windows the link to the agent is evidence, not proof)."""
+    from .runners import left_others
+    end = time.monotonic() + wait
+    while True:
+        left = left_others(pid, pid_start)
+        if not left or time.monotonic() >= end:
+            return [f"{name or 'process'} ({number})" for number, name, _ in left[:3]]
+        time.sleep(0.25)
+
+
+def switched_before(prev: dict) -> bool:
+    """Did the earlier run already go on with another vendor's agent (quota, sudden stop, model at capacity)?"""
+    moves = prev.get("capacity_recovery")
+    return bool(prev.get("quota_fallback") or (prev.get("takeover") or {}).get("to")
+                or any(isinstance(m, dict) and m.get("to") and m.get("same_vendor") is False
+                       for m in (moves if isinstance(moves, list) else [])))
+
+
+def reviewers(prev: dict | None) -> tuple[str, ...]:
+    """Agents that reviewed the earlier run: whoever takes its fix round over must be of another vendor."""
+    review = (prev or {}).get("review")
+    found = []
+    for key in ("by", "first_by"):            # "<agent>:<model>:<effort>"; first_by: a second look replaced it
+        rung = review.get(key) if isinstance(review, dict) else None
+        name = rung.split(":", 1)[0] if isinstance(rung, str) else ""
+        if name and name not in found:
+            found.append(name)
+    return tuple(found)
+
+
+def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: dict | None = None, no_task: bool = False,
+            tried: tuple[str, ...] = (), reviewed: tuple[str, ...] = ()) -> str:
+    """Why nobody went on. `listed`: what security.allowed_models said about the one that would have."""
+    if left:
+        return f"{', '.join(left)} still runs and may edit the files"
+    if listed:
+        return f"{listed.get('agent') or 'the other tool'} {listed.get('why') or 'is not in security.allowed_models'}"
+    if no_task:
+        return "the task as first given could not be read"
+    from .plan import no_switch_reason
+    return no_switch_reason(p, cfg, agent, tried + reviewed, True) or (
+        f"no other tool is set up and allowed, besides {', '.join(reviewed)} which reviewed this job" if reviewed
+        else "no other tool is set up and allowed")

@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from . import memory
+from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
 from .config import Paths, claude_home, codex_home, load_config, worktree_location
 from .runners import bin_argv, find_bin
 from .runners import which as runners_which
@@ -61,17 +62,6 @@ def auto_takers(p: Paths) -> tuple[list[str], dict[str, str]]:
         elif not has_model(ad.name, cfg):
             unpicked[ad.name] = f"{ad.display()} has no model yet{model_hint(ad.name)}"
     return [get(a).display() for a in picked], unpicked
-
-
-def login_line(out: str) -> str:
-    """The line of `<cli> login status` that says the state ("Not logged in" / "Logged in using ..."), not an
-    unrelated first line: codex-cli 0.164 can print a PATH-alias warning first (2026-10-29 walkthrough, CODEX_HOME
-    under a temp folder). Falls back to the first line."""
-    lines = [x.strip() for x in (out or "").splitlines() if x.strip()]
-    for x in lines:
-        if "logged in" in x.lower() or "logged out" in x.lower():
-            return x
-    return lines[0] if lines else ""
 
 
 def summary_lines(rows: list[tuple[str, str, str]]) -> list[str]:
@@ -508,7 +498,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         lay = None
         add("hub layout", "FAIL", str(e))
 
-    from .agents import all_adapters
+    from .agents import all_adapters, can_ask
     workers, unpicked = auto_takers(p)
     # ccx needs one installed tool `--to auto` can pick by itself (#1199; the same question auto_pool asks). With none,
     # each official one is a FAIL to install, as before, and a tool that is installed but not picked by itself says
@@ -524,8 +514,9 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
                 add(f"{agent} CLI (optional)", "info", f"not on PATH; not needed while {', '.join(workers)} can "
                     "take the work (install it to use it too)")
             continue
-        rc, out = _run([*bin_argv(agent), "--version"])
-        ver = out.splitlines()[0] if out else ""
+        got = ask_cli(agent, _run)                 # the tool's own answers, kept for routing and `ccx agents --now`
+        remember(p, agent, got)
+        rc, ver = got["rc"], got["version"]
         can = ", ".join(k for k, v in ad.capabilities().items() if v)
         add(f"{agent} CLI" + ("" if official else " (optional)"), "ok" if rc == 0 else ("FAIL" if official else "WARN"),
             f"{ver} (flags checked against {ad.tested_version}; {ad.support}; {ad.vendor}; {can})")
@@ -533,39 +524,12 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             add(f"{agent} version", *drift)
         if ad.locate and find_bin(agent) == ad.locate():        # not on PATH: say where ccx found it
             add(f"{agent} location", "ok", f"{find_bin(agent)} (found from the installed app, not on PATH)")
-        if not ad.login_argv:
+        if not ad.login_argv or not can_ask(agent, ver):
             add(f"{agent} login", "Unknown", "ccx can't check this tool's login; its first run will tell")
-            continue
-        rc, out = _run([*bin_argv(agent), *ad.login_argv])
-        if rc == -1:
-            add(f"{agent} login", "Unknown", out[:90])
-            continue                           # a timeout/launch error is not a negative login result
-        try:                                   # claude auth status prints JSON
-            import json as _j
-            js = _j.loads(out)
-            if isinstance(js, dict) and "loggedIn" in js:
-                ok_ = bool(js["loggedIn"])
-                from .agents import cache_login
-                cache_login(p, agent, ok_)
-                add(f"{agent} login", "ok" if ok_ else "FAIL",
-                    (js.get("authMethod") or "") if ok_ else
-                    f"not logged in -> run {login_cmd(agent)}")
-                continue
-        except ValueError:
-            pass
-        line = login_line(out)
-        low = line.lower()
-        if rc == 0 and "not" not in low:
-            state = "ok"
-        elif rc != 0 or "not logged" in low or "logged out" in low:
-            state = "FAIL"
+        elif got["logged_in"] is False:
+            add(f"{agent} login", "FAIL" if official else "WARN", f"{got['said']} -> run {login_cmd(agent)}")
         else:
-            state = "Unknown"
-        if state in ("ok", "FAIL"):
-            from .agents import cache_login
-            cache_login(p, agent, state == "ok")
-        add(f"{agent} login", state, line[:90] + (f" -> run {login_cmd(agent)}"
-                                                    if state == "FAIL" else ""))
+            add(f"{agent} login", "ok" if got["logged_in"] else "Unknown", got["said"])
     if not workers:
         for agent, why in unpicked.items():         # installed, but --to auto does not pick it: how to use it
             add(f"{agent} for --to auto", "WARN", why)

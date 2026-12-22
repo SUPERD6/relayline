@@ -61,6 +61,15 @@ class Adapter:
     sessions: str | None = None       # "module:NAME" of its sessions.Sessions (#1199 step 4): how ccx finds and reads
                                       # its own conversations and their usage (handoff, usage, stats); None = ccx says
                                       # it cannot read them yet, and counts nothing for it
+    quota_source: str = ""            # where its quota readings come from, for `ccx agents --now` (a word of
+                                      # strings.json, avail_src_<this>); "" = ccx reads none (quota_readable is False)
+    ask_quota: Callable | None = None  # (argv, env) -> its quota as its own program gives it, without a model: a list
+                                      # of {"window", "used", "resets_at", "window_minutes"[, "group"]} with every
+                                      # window there is; raises ValueError / OSError. None = no such command
+    quota_group: Callable | None = None  # (model) -> the "group" of ask_quota whose windows it uses; None = one quota
+    ask_models: Callable | None = None  # (argv, env) -> the models its own program lists for this account, no model asked
+    asks_since: tuple = ()            # first version login_argv, ask_quota and ask_models may be run on: an older or
+                                      # unreadable version is not asked (agents.can_ask); () = every version
     lead_events: str | None = None    # older form of `sessions` (a "module:function" reading its lead usage): still
                                       # accepted so an adapter written for it loads, but ccx reads `sessions` only
 

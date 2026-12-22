@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
-from ..runners import (AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, decode_output,
+from ..runners import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, converse, decode_output,
                        match_hint, usage_dict)
 from .base import Adapter
 from .modelargs import finder
@@ -243,6 +243,37 @@ MODEL_ARGS = finder(long=("--model",), short=("-m",), config=("-c", "--config"),
 RUN_VARS = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_CI", "CODEX_SANDBOX",
             "CODEX_SANDBOX_NETWORK_DISABLED")
 
+def ask_quota(argv: list[str], env: dict) -> list[dict]:
+    """`codex app-server`, the program's own JSON interface (one object a line, no "jsonrpc" field): account/rateLimits/read
+    asks the service for the quota without a model. Seen with codex-cli 0.177.3 (logged in, about 4 s) and 0.179.0
+    (logged out: an error). The answer's plan and account id are not kept."""
+    def answer(line: str) -> dict | None:
+        try:
+            got = loads_deep_safe(line)
+        except ValueError:
+            return None
+        return got if isinstance(got, dict) and got.get("id") == 2 else None
+    lines = converse([*argv, "app-server"], [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "ccx", "title": "ccx", "version": "1"}}},
+        {"method": "initialized"}, {"id": 2, "method": "account/rateLimits/read"}], answer, env=env, timeout=ASK_TIMEOUT)
+    got = (answer(lines[-1]) if lines else None) or {}
+    result = got.get("result")
+    limits = result.get("rateLimits") if isinstance(result, dict) else None
+    if not isinstance(limits, dict):
+        error = got.get("error")
+        raise ValueError(str(error.get("message") or "error") if isinstance(error, dict) else "no quota in its answer")
+    out = []
+    for name in ("primary", "secondary"):
+        w = limits.get(name)
+        if w is None:
+            continue
+        if not isinstance(w, dict) or type(w.get("usedPercent")) not in (int, float):
+            raise ValueError("a quota window it does not give the use of")
+        out.append({"window": name, "used": w["usedPercent"] / 100, "resets_at": w.get("resetsAt"),
+                    "window_minutes": w.get("windowDurationMins")})
+    return out
+
+
 ADAPTER = Adapter(
     name="codex", vendor="openai", support="official", tested_version="0.164.0",
     build=codex_invocation, parse=parse_codex,
@@ -253,7 +284,8 @@ ADAPTER = Adapter(
     sessions="ccx.agents.sessions_codex:SESSIONS",
     context_file="AGENTS.md", start_hook="config.toml [hooks] SessionStart (trust once in /hooks)",
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
-    can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True,
+    can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
+    ask_quota=ask_quota,
     live_cost=True, turn_hook=False, model_args=MODEL_ARGS,
     label="Codex", login_files=("auth.json",), login_how=("codex login",),
     lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),

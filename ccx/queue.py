@@ -17,10 +17,12 @@ says done (#1224): see judged(), which marks such items on what was just loaded 
 them starts or lands until the verdict is changed or a newer run of the piece passes."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import random
+import re
 import threading
 import time
 import uuid
@@ -332,7 +334,38 @@ def norm_id(x, items: dict | None = None) -> str:
     return s
 
 
-def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, **extra) -> dict:
+def request_digest(content) -> str:
+    return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False, default=str).encode(
+        "utf-8", "surrogatepass")).hexdigest()
+
+
+def _own_id(request_id: str) -> str:
+    from .handoff_store import KEY          # one rule for a caller's own ids, also over MCP
+    if not re.fullmatch(KEY, request_id):
+        raise ValueError(f"request id {request_id[:60]!r}: use 1 to 64 letters, digits or . _ - and start with a letter "
+                         "or digit")
+    return request_id
+
+
+def _asked_before(q: dict, request_id: str, digest: str) -> dict | None:
+    """The piece an earlier add with this id made (#1573), or None. ValueError when that one asked for something else."""
+    def key(o) -> str:                      # a plan's pieces share the id: "KEY#<plan id>"
+        return str(o or "").partition("#")[0]
+
+    same = [o for o in q["items"].values() if o.get("request_id") and key(o["request_id"]) == key(request_id)]
+    if other := next((o for o in same if o.get("request_digest") != digest), None):
+        raise ValueError(f"request id {key(request_id)!r} was used for other work ({other['id']}, "
+                         f"{str(other.get('title'))[:60]!r}); nothing was added: use a new id for new work")
+    return next((o for o in same if o["request_id"] == request_id), None)
+
+
+def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
+        piece_of: tuple[str, str, str] | None = None, **extra) -> dict:
+    """`request_id`: the caller's own name for this request. Asked again with the same content, the piece already
+    there is returned with `already_queued` (#1573). `piece_of`: (the plan's request id and digest, this piece's id
+    in the plan), given by add_plan."""
+    if request_id is not None:
+        _own_id(request_id)
     with _lock(root):
         q = load(root)
         deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
@@ -341,6 +374,14 @@ def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, 
         unknown = [d for d in deps if d not in q["items"]]
         if unknown:
             raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
+        if request_id is not None or piece_of:
+            if piece_of:
+                request_id, digest = f"{piece_of[0]}#{piece_of[2]}", piece_of[1]
+            else:
+                digest = request_digest([title, brief, deps, parent, {k: v for k, v in extra.items() if v is not None}])
+            if old := _asked_before(q, request_id, digest):
+                return {**old, "already_queued": True}
+            extra = {**extra, "request_id": request_id, "request_digest": digest}
         it = {"id": f"q{n}", "title": title, "brief": brief, "deps": list(deps), "parent": parent, "depth": depth,
               **{k: v for k, v in extra.items() if v is not None}}
         _append(root, {"ev": "add", **it})
@@ -432,13 +473,14 @@ def verdict_fields(it: dict, ok: bool) -> dict:
     return fields
 
 
-def record_run_verdict(record: dict, *, granted: bool = False) -> None:
-    """Persist an explicit verify on the exact unverified piece, including later changes of verdict."""
+def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
+    """Persist an explicit verify on the exact unverified piece, including later changes of verdict. The answer is
+    None, or what to do when a merge was left out because another one is running."""
     from .workspace import worktree_repo
 
     label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
     if not isinstance(label, str) or not label.startswith("q:") or not cwd or not rid:
-        return
+        return None
     item_id = label[2:]
     repo = worktree_repo(cwd)
     for root in dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None)):
@@ -455,7 +497,7 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> None:
                 continue
             if it["status"] != "unverified" and not (it["status"] == "done" and it.get("verified_run") == rid
                                                      and it.get("verdict_run", rid) == rid):
-                return
+                return None
             event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
                      "verdict_run": rid, "verdict": record["verdict"]["ok"]}
             if event["verdict"] and it.get("worktree") and not it.get("merged"):
@@ -466,7 +508,12 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> None:
             _append(root, event)
         close_parents(root)
         propagate(root)
-        return
+        if event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
+            from .accept import merge_running
+            say = merge_running(root, [item_id])
+            return {"ids": [item_id], "next": say} if say else None
+        return None
+    return None
 
 
 def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
@@ -1059,10 +1106,10 @@ def _piece_brief(t: dict, plan_title: str, titles: dict[str, str], deps: list[st
 
 
 # per-task fields of a `ccx batch` plan that a queue item does not keep (add_plan warns when a plan names one)
-NOT_KEPT_FIELDS = ("cwd", "tier", "model", "effort", "review")
+NOT_KEPT_FIELDS = ("cwd", "tier", "model", "effort", "review", "reviewer")
 
 
-def add_plan(root: Path, plan) -> dict:
+def add_plan(root: Path, plan, request_id: str | None = None) -> dict:
     """Queue a whole plan: `{"tasks": [...]}` (same task shape as `ccx batch`, plus ids + deps, which only the queue
     waits for: `ccx batch` ignores them and says so), task-split's `{"pieces": [...]}`
     (ids + depends_on + files; a piece without a brief gets one from its title, the plan's title, its files and
@@ -1070,12 +1117,18 @@ def add_plan(root: Path, plan) -> dict:
     name any piece of the plan, earlier or later, or an item already in the queue (a plan id wins over a queue id
     of the same name); they are resolved once every id is known, and an unknown id or a cycle is an error before
     anything is added (it used to be dropped silently, so a piece ran before what it needed).
-    -> {"added": [queue ids in plan order], "ids": {plan id: queue id}, "warnings": [...] when there are any}"""
+    With a `request_id` (#1573) the same plan asked again adds only the pieces that are not there yet.
+    -> {"added": [queue ids in plan order], "ids": {plan id: queue id}, "already_queued": [queue ids] and
+    "warnings": [...] when there are any}"""
     tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
     plan_title = "" if isinstance(plan, list) else str(plan.get("title") or "")
     if not tasks:
         raise ValueError('the plan has no tasks: give {"tasks": [...]} or task-split\'s {"pieces": [...]}')
     existing = load(root)["items"]
+    digest = None
+    if request_id is not None:
+        digest = request_digest(plan)
+        _asked_before({"items": existing}, _own_id(request_id), digest)          # refused before anything is added
     keys: list[str] = []
     for n, t in enumerate(tasks):
         if not (t.get("brief") or t.get("title")):
@@ -1099,7 +1152,8 @@ def add_plan(root: Path, plan) -> dict:
     if unknown:
         raise ValueError(f"unknown dependencies in the plan: {', '.join(unknown)} (plan ids: {', '.join(keys)})")
     warnings = [f"plan id {k!r} is also a queue item: inside this plan it means the plan's piece"
-                for k in keys if k in existing and any(k in deps[o] for o in keys)]
+                for k in keys if k in existing and any(k in deps[o] for o in keys)
+                and not (digest and existing[k].get("request_digest") == digest)]          # its own, asked again
     order, placed = [], set()
     while len(order) < len(keys):              # earlier pieces first, each after what it waits for
         nxt = next((k for k in keys if k not in placed and all(d in placed or d not in keys for d in deps[k])), None)
@@ -1117,9 +1171,10 @@ def add_plan(root: Path, plan) -> dict:
     if dropped:                               # #941: `ccx batch` reads these per task, the queue does not
         warnings.append("these plan fields are not kept by the queue and were dropped (" + "; ".join(dropped) + "): "
                         "`ccx q run` picks each piece's tier, model and effort by routing, runs it in the project "
-                        "folder and reviews it by the default (auto), not by the plan's `review`; only `ccx batch` "
+                        "folder and reviews it by the default (auto), not by the plan's `review` or `reviewer`; only `ccx batch` "
                         "reads them per task")
     ids: dict[str, str] = {}
+    there: set[str] = set()
     for k in order:
         t = tasks[keys.index(k)]
         own = str(t.get("brief") or t["title"])
@@ -1131,9 +1186,14 @@ def add_plan(root: Path, plan) -> dict:
                  check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                  mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                  mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
-                 budget_usd=t.get("budget_usd", t.get("budget")))
+                 budget_usd=t.get("budget_usd", t.get("budget")),
+                 piece_of=(request_id, digest, k) if digest else None)
         ids[k] = it["id"]
-    out = {"added": [ids[k] for k in keys], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
+        if it.get("already_queued"):
+            there.add(k)
+    out = {"added": [ids[k] for k in keys if k not in there], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
+    if there:
+        out["already_queued"] = [ids[k] for k in keys if k in there]
     if warnings:
         out["warnings"] = warnings
     return out
