@@ -25,6 +25,7 @@ import json
 import os
 import re
 import time
+from itertools import groupby
 from pathlib import Path
 
 from . import agents, quota
@@ -288,14 +289,14 @@ def _login(state: dict, ran: dict, now: float, max_age: float) -> dict:
     return {"state": "yes" if logged else "no", "source": source, "at": round(at)}
 
 
-def _models(cfg: dict, agent: str, limited: bool = True) -> list[str]:
+def _models(cfg: dict, agent: str, limited: bool = True, every: bool = True) -> list[str]:
     """The models ccx would use for it, strongest first: from the settings, minus what security.allowed_models
-    leaves out. Nobody asked the vendor whether the account may use them."""
+    leaves out. Nobody asked the vendor whether the account may use them. every=False: also when a tier has none."""
     from . import allowlist
     pv = (cfg.get("providers") or {}).get(agent)
     if pv is not None:
         names = pv.get("models") or []
-    elif not agents.has_model(agent, cfg):
+    elif every and not agents.has_model(agent, cfg):
         names = []
     else:
         tiers = cfg.get("tiers") or {}
@@ -367,7 +368,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     row["login"] = _login(state, ran, now, _max_age(cfg))
     models = row["models"]["list"] = _models(cfg, agent)
     # it can still be named: then it runs on the account's own model, and which that is nobody knows beforehand
-    by_name = agent in agents.NAMES and not _models(cfg, agent, limited=False) and agents.own_model(agent)
+    by_name = agent in agents.NAMES and not agents.has_any_model(agent, cfg) and agents.own_model(agent)
     offered = _asked(p, agent)["models"]
     row["models"]["verified"] = bool(models) and set(models) <= ran["models"] | set(offered["models"] if offered else ())
     if offered:                            # when that list was read
@@ -378,7 +379,8 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         row["models"] = {"list": [m for m in offered["models"] if allowed is None or allowed(agent, m)],
                          "source": "official_cli", "verified": True, "at": round(offered["ts"])}
     row["quota"], wins = _quota(p, agent)
-    mine = set(GROUPS) if by_name and ad.quota_group else _groups(agent, models)
+    # its own model may be on either quota; and one filled tier is enough for a takeover
+    mine = set(GROUPS) if by_name and ad.quota_group else _groups(agent, models or _models(cfg, agent, every=False))
     if mine:                               # only the quotas its configured models use count
         wins = {key: w for key, w in wins.items() if key[0] in mine}
     mine = mine or {None}
@@ -399,8 +401,6 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         if allowed is not None and not allowed(agent, by_name["model"]):
             return end("no", "avail_why_own_not_allowed", agent=agent)
         row["by_name"] = True
-    elif not models:
-        return end("no", "avail_why_not_allowed" if _models(cfg, agent, limited=False) else "avail_why_model")
     newest = max((w["at"] for w in wins.values()), default=0)
     old = {name: w for name, w in known.items() if now - w["at"] > _max_age(cfg) * 60}
     # used up holds until the reset, however old the reading is: use never goes down before it
@@ -416,6 +416,9 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     stop = _stopped(p, agent, max(newest, ran["ok"]), now)
     if stop:                               # stopped on a model by name: the account's own may be on the other quota
         return end("unknown" if by_name and stop["model"] != by_name["model"] else "no", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
+    if not models and not by_name:         # last of what stops it: with a model it could take work (plan._who_can_now)
+        row["no_model"] = True
+        return end("no", "avail_why_not_allowed" if _models(cfg, agent, limited=False) else "avail_why_model")
     if row["login"]["state"] == "unknown":
         return end("unknown", "avail_why_login_unknown")
     if offered and models and not set(models) & (set(offered["models"]) | ran["models"]):
@@ -534,6 +537,26 @@ def rows(p, cfg: dict, names=None, **how) -> list[dict]:
     return survey(p, cfg, names, **how)["agents"]
 
 
+def by_preference(rows_: list[dict], cfg: dict) -> list[list[dict]]:
+    """The rows of the tools that can take work, best first, in groups: quota left and read lately, worked just now,
+    not known, tight; inside a group official tools, then the one with most quota left. Whoever also weighs price or
+    models does so inside a group, so that a cheap one with little quota left never goes before one with room."""
+    now, max_age = time.time(), _max_age(cfg) * 60
+
+    def read(r) -> list[dict]:                             # only the quotas its models use
+        mine = _groups(r["agent"], r["models"]["list"])
+        return [q for q in r["quota"] if not mine or q.get("group") in mine]
+
+    def group(r) -> tuple:
+        current = bool(read(r)) and all(q["used"] is not None and now - q["at"] <= max_age for q in read(r))
+        return bool(r.get("tight")), r["usable"] != "yes", not current
+
+    def order(r) -> tuple:
+        return (*group(r), agents.get(r["agent"]).support != "official",
+                max((q["used"] for q in read(r) if q["used"] is not None), default=1), agents.NAMES.index(r["agent"]))
+    return [list(g) for _, g in groupby(sorted((r for r in rows_ if r["usable"] != "no"), key=order), key=group)]
+
+
 def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bool = False) -> dict:
     """{"agent": name or None, "usable": "yes" / "unknown" / "no", "why": one line}: who should take work now, for the
     caller that needs someone (a take-over). "unknown" = not known to be usable, worth a try.
@@ -555,15 +578,7 @@ def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bo
         lang = (cfg.get("ui") or {}).get("lang")
         none = say("avail_pick_none", lang=lang if lang in ("zh", "en") else "en")
         return {"agent": None, "usable": "no", "why": "; ".join([none, *(f"{r['agent']}: {r['why']}" for r in cannot)])[:240]}
-    now, max_age = time.time(), _max_age(cfg) * 60
-
-    def order(r) -> tuple:
-        mine = _groups(r["agent"], r["models"]["list"])
-        read = [q for q in r["quota"] if not mine or q.get("group") in mine]
-        current = bool(read) and all(q["used"] is not None and now - q["at"] <= max_age for q in read)
-        return (bool(r.get("tight")), r["usable"] != "yes", not current, agents.get(r["agent"]).support != "official",
-                max((q["used"] for q in read if q["used"] is not None), default=1), agents.NAMES.index(r["agent"]))
-    best = min(can, key=order)
+    best = by_preference(can, cfg)[0][0]
     return {"agent": best["agent"], "usable": best["usable"], "why": best["why"]}
 
 
