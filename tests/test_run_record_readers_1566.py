@@ -30,13 +30,15 @@ FOREVER = 10 ** 9
 
 
 @contextmanager
-def refused(path: Path, times: int = 2):
-    """Opening `path` is refused `times` times, then works. Yields what happened: opens asked for, seconds waited."""
+def refused(path: Path | set, times: int = 2):
+    """Opening `path` (or any of a set) is refused `times` times, then works. Yields what happened: opens asked for,
+    seconds waited."""
+    paths = path if isinstance(path, set) else {path}
     seen = SimpleNamespace(opens=0, waited=0.0)
     read = Path.read_text
 
     def read_text(self, *a, **kw):
-        if self == path:
+        if self in paths:
             seen.opens += 1
             if seen.opens <= times:
                 raise PermissionError(13, "being replaced", str(self))
@@ -46,6 +48,22 @@ def refused(path: Path, times: int = 2):
         seen.waited += s
     with mock.patch.object(Path, "read_text", read_text), mock.patch("ccx.ledger.time.sleep", sleep):
         yield seen
+
+
+@contextmanager
+def closed_folder(d: Path):
+    """The folder is there, but nothing in it can be opened or asked for its date (another user's, no permission)."""
+    stat, read = Path.stat, Path.read_text
+
+    def no(real):
+        def call(self, *a, **kw):
+            if self.parent == d:
+                raise PermissionError(13, "no permission", str(self))
+            return real(self, *a, **kw)
+        return call
+    with (mock.patch.object(Path, "stat", no(stat)), mock.patch.object(Path, "read_text", no(read)),
+          mock.patch("ccx.ledger.time.sleep")):
+        yield
 
 
 def record_of(p: Paths, rid: str) -> Path:
@@ -124,6 +142,36 @@ def test_an_old_record_that_stays_unreadable_does_not_block_every_undo(env):
     with refused(other, FOREVER) as seen:
         assert undo(p, FIRST, apply=True)["applied"] is True
     assert seen.waited < 1                                      # nobody writes it: not worth the long wait
+
+
+def test_a_closed_run_folder_blocks_only_while_something_in_it_changes(env):
+    """Neither the record nor the heartbeat can be asked: the folder's own date decides, so it is not in the way of
+    every project's undo for good."""
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    d = write(p, SECOND, {"state": "running"}).parent
+    with closed_folder(d):
+        out = undo(p, FIRST, apply=True)
+        assert out["applied"] is False and out["unreadable"] == SECOND and untouched(repo, p)
+        assert "in that run's folder changed within the last 10 minutes" in out["refused"]      # what was seen, no more
+        os.utime(d, (OLD, OLD))
+        assert undo(p, FIRST, apply=True)["applied"] is True
+
+
+@pytest.mark.parametrize("ahead,blocks", [(5, True), (24 * 3600, False)])
+@pytest.mark.parametrize("locked", [True, False])
+def test_a_date_far_in_the_future_is_no_sign_of_life(env, ahead, blocks, locked):
+    """The clock was put back: such a date would count as recent for as long as it was ahead."""
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    f = write(p, SECOND, {})
+    (f.parent / "beat").write_text("1", encoding="utf-8")
+    if not locked:
+        f.write_text("{", encoding="utf-8")
+    for x in (f, f.parent / "beat"):
+        os.utime(x, (time.time() + ahead,) * 2)
+    with refused(f, FOREVER if locked else 0):
+        assert undo(p, FIRST, apply=True)["applied"] is not blocks
 
 
 def test_a_running_run_whose_chain_cannot_be_followed_blocks(env):
@@ -232,7 +280,7 @@ def test_a_pipelines_undo_list_follows_the_chain_after_the_moment(tmp_path):
     (f.parent / "undo.json").write_text(json.dumps({"chain_from": "a"}), encoding="utf-8")
     out = {"stages": [{"stage": "build", "run_id": "a"}, {"stage": "build", "run_id": "b"}]}
     with refused(f):
-        assert pipeline._undo_order(p, out) == ["ccx undo b --apply"]
+        assert pipeline._undo_order(p, out) == (["ccx undo b --apply"], [])
 
 
 def test_the_codex_recount_does_not_pass_over_a_record_refused_for_a_moment(tmp_path):
@@ -241,6 +289,99 @@ def test_the_codex_recount_does_not_pass_over_a_record_refused_for_a_moment(tmp_
     with refused(f) as seen:
         ledger.repair(p)
     assert seen.opens == 3
+
+
+def test_the_table_of_who_is_good_at_what_says_how_many_records_it_left_out(tmp_path, monkeypatch, capsys):
+    p = Paths(tmp_path / "hub")
+    monkeypatch.setenv("CCX_HUB", str(p.hub))
+    put_run(p.hub, "one", tmp_path)
+    put_run(p.hub, "two", tmp_path)
+    assert cli.main(["way", "--stats"]) == 0
+    assert "unreadable" not in json.loads(capsys.readouterr().out)
+    record_of(p, "two").write_text("{", encoding="utf-8")
+    assert cli.main(["way", "--stats"]) == 0
+    assert json.loads(capsys.readouterr().out)["unreadable"] == ["two"]
+
+
+def test_the_ability_table_says_how_many_records_it_could_not_read(tmp_path, monkeypatch, capsys):
+    p = Paths(tmp_path / "hub")
+    monkeypatch.setenv("CCX_HUB", str(p.hub))
+    ledger.append(p, put_run(p.hub, "one", tmp_path))
+    with refused(record_of(p, "one"), FOREVER):
+        assert cli.main(["ability", "--json"]) == 0
+        assert json.loads(capsys.readouterr().out)["unreadable"] == ["one"]
+        assert cli.main(["ability"]) == 0
+        assert "1 run record(s) cannot be read now" in capsys.readouterr().out
+    assert cli.main(["ability", "--json"]) == 0
+    assert "unreadable" not in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("name", ["run.json", "undo.json"])
+def test_a_pipelines_receipt_says_when_its_undo_list_could_not_be_worked_out(tmp_path, name):
+    p = Paths(tmp_path / "hub")
+    write(p, "a", {})
+    f = write(p, "b", {"resumed_from": "a"})
+    (f.parent / "undo.json").write_text(json.dumps({"chain_from": "a"}), encoding="utf-8")
+    out = {"pipeline": "w1", "preset": "x", "cwd": str(tmp_path), "check": None, "state": "failed", "stopped_at": "review",
+           "why": "issues", "stages": [{"stage": "build", "run_id": r, "who": "codex", "headline": "DONE", "usd": 0}
+                                       for r in ("a", "b")]}
+    rs = {"stages": {}, "seats": {}}
+    with mock.patch.object(pipeline, "_spent", return_value={"usd": 0, "unknown": 0}):
+        assert "undo_unclear" not in pipeline._finish(p, dict(out), rs, tmp_path / "w1", None)
+        (f.parent / name).write_text("{", encoding="utf-8")
+        got = pipeline._finish(p, dict(out), rs, tmp_path / "w1", None)
+    assert got["undo"] == ["ccx undo b --apply", "ccx undo a --apply"]
+    assert "run b" in got["undo_unclear"] and "cannot be read" in got["undo_unclear"]
+    assert got["undo_unclear"] in got["next"] and any(got["undo_unclear"] in x for x in pipeline.receipt_lines(got))
+
+
+# ---- one look over many records has one wait, not one a record ------------------------------------------------------
+MANY = 20
+
+
+def _undo(p, tmp_path):
+    from ccx.workspace import undo_blocked_by
+    assert undo_blocked_by(p, "none")[2]
+
+
+def _relay(p, tmp_path):
+    with mock.patch("ccx.relay_lock.paths", return_value=p):
+        assert relay_lock.known_writers(tmp_path)["unreadable_records"] == MANY
+
+
+def _backfill(p, tmp_path):
+    with mock.patch.object(learn, "module", lambda *_: SimpleNamespace(
+            _Lock=lambda _p: contextlib.nullcontext(), state_path=lambda: p.hub / "s", load_state=lambda: {},
+            save_state=lambda st: None)):
+        learn.backfill_kinds(p)
+
+
+def _task_resume(p, tmp_path):
+    task = SimpleNamespace(plan={"steps": [{"n": 1, "title": "t", "status": "todo"}]}, dir=tmp_path, save=lambda: None)
+    (tmp_path / "checkpoint.md").write_text("where it stood", encoding="utf-8")
+    with (mock.patch.object(delegation, "paths", return_value=p), mock.patch.dict(os.environ),
+          mock.patch.object(learn, "module", return_value=SimpleNamespace(Task=lambda *_: task))):
+        assert delegation.cmd_task(SimpleNamespace(task_cmd="resume", task="x", cwd=str(tmp_path))) == 0
+
+
+def _tokens(p, tmp_path):
+    flow = tokenflow.Flow(p)
+    for _ in range(20):                                         # the page asks again every few seconds
+        flow.tokens(ledger.rows(p), period="all")
+
+
+@pytest.mark.parametrize("look", [
+    _undo, _relay, _backfill, _task_resume, _tokens, lambda p, _: ledger.repair(p), lambda p, _: ways.track(p),
+    lambda p, _: pipeline._undo_order(p, {"stages": [{"stage": "build", "run_id": f"r{n}"} for n in range(MANY)]})],
+    ids=["undo", "relay", "backfill", "task-resume", "tokens", "repair", "ways", "pipeline"])
+def test_many_locked_records_are_waited_for_once_not_each(tmp_path, look):
+    p = Paths(tmp_path / "hub")
+    for n in range(MANY):
+        ledger.append(p, put_run(p.hub, f"r{n}", tmp_path, resume_chain=1))
+        (p.runs / f"r{n}" / "undo.json").write_text('{"chain_from": "x"}', encoding="utf-8")
+    with refused({record_of(p, f"r{n}") for n in range(MANY)}, FOREVER) as seen:
+        look(p, tmp_path)
+    assert 0 < seen.waited <= 3.1
 
 
 # ---- the page ------------------------------------------------------------------------------------------------------
@@ -380,6 +521,7 @@ ALLOWED = {
     ("ui.py", "json_file"): "reads any JSON file; run.json is handed to ledger.look_record first (tested above)",
 }
 READERS = {"read_record", "look_record", "load_run"}
+PARSERS = {"loads", "load", "loads_deep_safe", "loads_line"}      # json's two, and ccx's own around them
 
 
 def _named(call: ast.Call) -> str:
@@ -408,34 +550,51 @@ def _holders(fn: ast.AST, names: set[str]) -> set[str]:
                      else [(n.optional_vars, n.context_expr)] if isinstance(n, ast.withitem) and n.optional_vars else [])
             for target, value in pairs:
                 calls = {_named(c) for c in ast.walk(value) if isinstance(c, ast.Call)}
-                if not calls & (READERS | {"loads", "load", "json_file"}) and _touches(value, names):
+                if not calls & (READERS | PARSERS | {"json_file"}) and _touches(value, names):
                     more |= {t.id for t in ast.walk(target) if isinstance(t, ast.Name)}
         if more <= names:
             return names
         names |= more
 
 
-def _parses(fn: ast.AST, names: set[str], helpers: set[str] = frozenset()) -> bool:
+def _parses(fn: ast.AST, names: set[str], parsers: set[str]) -> bool:
     names = _holders(fn, names)
-    return any(isinstance(c, ast.Call) and (_named(c) in helpers or _named(c) in ("loads", "load")
-               and isinstance(c.func, ast.Attribute) and getattr(c.func.value, "id", "") == "json")
-               and any(_touches(a, names) for a in c.args) for c in ast.walk(fn))
+    return any(isinstance(c, ast.Call) and _named(c) in parsers and any(_touches(a, names) for a in c.args)
+               for c in ast.walk(fn))
 
 
-def direct_parsers(source: str) -> list[str]:
-    """The functions of a module that parse a run.json themselves, also through a helper of the same module that
-    parses the file it is given."""
-    functions = [n for n in ast.walk(ast.parse(source)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
-    helpers = {f.name for f in functions if _parses(f, {a.arg for a in f.args.args} - {"self"})
-               and any(isinstance(n, ast.Attribute) and n.attr in ("read_text", "read_bytes", "open")
-                       for n in ast.walk(f))}
+def _functions(tree: ast.AST) -> list:
+    return [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+
+
+def _parsers_in(tree: ast.AST) -> set[str]:
+    """PARSERS, with the names a module gives them (`from json import loads as x`)."""
+    return PARSERS | {a.asname for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)
+                      for a in n.names if a.name in PARSERS and a.asname}
+
+
+def file_parsers(source: str) -> set[str]:
+    """The functions of a module that parse the file they are given: whoever hands them a run.json parses it."""
+    tree = ast.parse(source)
+    return {f.name for f in _functions(tree) if _parses(f, {a.arg for a in f.args.args} - {"self"}, _parsers_in(tree))
+            and any(isinstance(n, ast.Attribute) and n.attr in ("read_text", "read_bytes", "open") for n in ast.walk(f))}
+
+
+def direct_parsers(source: str, elsewhere: set[str] = frozenset()) -> list[str]:
+    """The functions of a module that parse a run.json themselves, also through a function that parses the file it is
+    given: one of the same module, or one of another (`elsewhere`, by name only)."""
+    tree, own = ast.parse(source), file_parsers(source)
     # json_file reads any file, so its callers are not at fault: it is reported itself, and must be in ALLOWED
-    return sorted({f.name for f in functions if _parses(f, set(), helpers - {"json_file"})} | helpers & {"json_file"})
+    here = {f.name for f in _functions(tree)}                   # a function of its own by that name is the one it calls
+    parsers = (_parsers_in(tree) | own | elsewhere - here) - {"json_file"}
+    return sorted({f.name for f in _functions(tree) if _parses(f, set(), parsers)} | own & {"json_file"})
 
 
 def test_nobody_parses_a_run_record_without_the_reader_in_ledger():
-    found = {(f.relative_to(CCX).as_posix(), name) for f in CCX.rglob("*.py") if f.name != "ledger.py"
-             for name in direct_parsers(f.read_text(encoding="utf-8"))}
+    sources = {f.relative_to(CCX).as_posix(): f.read_text(encoding="utf-8") for f in CCX.rglob("*.py")
+               if f.name != "ledger.py"}
+    elsewhere = set().union(*map(file_parsers, sources.values()))
+    found = {(name, fn) for name, src in sources.items() for fn in direct_parsers(src, elsewhere)}
     assert found - set(ALLOWED) == set(), "read run.json with ledger.look_record / read_record / load_run"
     assert set(ALLOWED) - found == set(), "no longer needed in ALLOWED: take it out"
 
@@ -446,9 +605,17 @@ def test_nobody_parses_a_run_record_without_the_reader_in_ledger():
     ('for f in p.runs.glob("*/run.json"):\n        raw = f.read_text()\n        x = json.loads(raw)', True),
     ('return helper(d / "run.json")', True),
     ('return [helper(f) for f in p.runs.glob("*/run.json")]', True),
+    ('return loads_deep_safe((d / "run.json").read_text())', True),
+    ('return config.loads_deep_safe((d / "run.json").read_text())', True),
+    ('return loads((d / "run.json").read_text())', True),
+    ('return parse((d / "run.json").read_text())', True),
+    ('return ui._read_json(d / "run.json")', True),
+    ('return _read_json(d / "run.json")', True),
+    ('return ui._read_json(d / "undo.json")', False),
     ('return helper(d / "undo.json")', False),
     ('rec, why = ledger.look_record(d / "run.json")\n    return json.loads(rec["text"])', False),
 ])
 def test_the_guard_sees_the_usual_ways_around(body, caught):
-    source = ("def helper(f):\n    return json.loads(f.read_text())\n\n\n" + f"def reader(p, d, r):\n    {body}\n")
-    assert ("reader" in direct_parsers(source)) is caught
+    source = ("from json import loads, loads as parse\n\n\ndef helper(f):\n    return json.loads(f.read_text())\n\n\n"
+              f"def reader(p, d, r):\n    {body}\n")
+    assert ("reader" in direct_parsers(source, {"_read_json"})) is caught
