@@ -202,6 +202,14 @@ def test_context_sharing_says_it_cannot_read_a_tool_without_a_reader(unread, tmp
     assert out["ok"] is False and "not supported" in out["why"] and "Sixth CLI" in out["why"]
 
 
+@pytest.mark.parametrize("tool, name", [("gemini", "Gemini CLI"), ("antigravity", "Antigravity")])
+def test_peek_on_the_command_line_says_which_tool_is_not_supported(tool, name, tmp_path, capsys):
+    from ccx import cli
+    assert cli.main(["peek", tool, "--cwd", str(tmp_path)]) == 1
+    why = json.loads(capsys.readouterr().out)["why"]
+    assert "not supported" in why and name in why
+
+
 def test_the_live_view_counts_the_sixth_tools_tokens(sixth):
     from ccx import ui
     from ccx.config import paths
