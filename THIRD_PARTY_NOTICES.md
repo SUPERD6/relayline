@@ -67,3 +67,35 @@ SOFTWARE.
 | what was borrowed | agent-board file | ccx file | copied or idea only |
 | --- | --- | --- | --- |
 | Run the same tests at the merge base and on the branch to show that they detect the change | `scripts/fail-first.mjs` | `scripts/fail_first.py` | idea only, no code copied |
+
+## Enderfga/claw-orchestrator (MIT)
+
+Source: https://github.com/Enderfga/claw-orchestrator at commit c4e04dd. Ideas only; no code was copied.
+
+```text
+MIT License
+
+Copyright (c) 2026 enderfga
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+| what was borrowed | claw-orchestrator file | ccx file | copied or idea only |
+| --- | --- | --- | --- |
+| Which sentences each vendor's CLI uses when an account is out of allowance, which limits are not the account's, and that agy gives the reset as a span | `src/usage-limit.ts` | `ccx/runners.py`, `ccx/quota_signals.py` | list of vendor wordings, ccx's own matching |
