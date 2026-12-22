@@ -107,8 +107,8 @@ def _asked_file(p) -> Path:
 
 def _asked(p, agent: str, days: float = 8) -> dict:
     """What the tool itself said when it was asked: {"quota": its readings, "at": when they were last asked for,
-    "models": {"ts", "version", "models"} or None, "no_models": when it last failed to say them}."""
-    out = {"quota": [], "at": 0, "models": None, "no_models": 0}
+    "models": {"ts", "version", "models"} or None, "no_models": the answer {"ts", "version", ...} when it last failed to say them, or None}."""
+    out = {"quota": [], "at": 0, "models": None, "no_models": None}
     if agent not in agents.NAMES or not (agents.get(agent).ask_quota or agents.get(agent).ask_models):
         return out
     for r in _asked_rows(p, agent):
@@ -117,7 +117,7 @@ def _asked(p, agent: str, days: float = 8) -> dict:
         if isinstance(r.get("models"), list):
             out["models"] = r
         elif "no_models" in r:
-            out["no_models"] = r["ts"]
+            out["no_models"] = r
         elif isinstance(r.get("quota"), list):
             out["at"] = r["ts"]
             out["quota"] += [{**w, "ts": r["ts"], "agent": agent} for w in r["quota"] if isinstance(w, dict)]
@@ -180,11 +180,11 @@ def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age:
         had, want = _asked(p, a), set()
         if ad.ask_quota and not (stale_only and (_current(p, a, max_age) or now - had["at"] <= max_age * 60)):
             want.add("quota")
-        listed = had["models"]
-        # a tool whose quota is also on this computer is asked in the way of a run: not for its models as well
-        if ad.ask_models and (not stale_only or want and not ad.quota_source) and (
-                now - had["no_models"] > MODELS_AGE_S) and (
-                not listed or now - listed["ts"] > MODELS_AGE_S or listed.get("version") != version):
+        # asked for again after a day, also when it failed to say them, or when the version changes. A tool whose quota is
+        # also on this computer is asked in the way of a run: not for its models as well
+        said = [r for r in (had["models"], had["no_models"]) if r and r.get("version") == version]
+        if ad.ask_models and (not stale_only or want and not ad.quota_source) and not any(
+                now - r["ts"] <= MODELS_AGE_S for r in said):
             want.add("models")
         if want:
             due[a] = (want, version)
@@ -207,7 +207,7 @@ def _ask_all(p, cfg: dict, due: dict) -> tuple[dict, str | None]:
             kept.append({**head, "models": got["models"], "version": due[a][1],
                          **({"hidden": got["hidden"]} if got["hidden"] else {})})
         elif "no_models" in got:           # so that it is not asked again at every call
-            kept.append({**head, "no_models": got["no_models"]})
+            kept.append({**head, "no_models": got["no_models"], "version": due[a][1]})
         if "quota" in got:                 # an empty one too: when it was asked for, so that it is not asked at every call
             kept.append({**head, "quota": got["quota"]})
     try:
@@ -249,7 +249,7 @@ def offered(p, agent: str) -> dict[str, float | None] | None:
     first: dict = {}
     for i, r in enumerate(lists):
         for m in r["models"]:
-            if isinstance(m, str):
+            if isinstance(m, str) and m not in (r.get("hidden") or ()):       # shown from then on: that is when it is new
                 first.setdefault(m, r["ts"] if i else None)
     hidden = lists[-1].get("hidden") or ()
     return {m: first[m] for m in lists[-1]["models"] if isinstance(m, str) and m not in hidden}
@@ -429,10 +429,11 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     row["models"]["verified"] = bool(models) and set(models) <= ran["models"] | set(offered["models"] if offered else ())
     if offered:                            # when that list was read
         row["models"]["at"] = round(offered["ts"])
-    if offered and not models and not _models(cfg, agent, limited=False):       # nothing chosen yet: what there is
+    if offered and not models and not _models(cfg, agent, limited=False):       # nothing chosen yet: what it shows
         from . import allowlist
         allowed = allowlist.predicate(cfg)
-        row["models"] = {"list": [m for m in offered["models"] if allowed is None or allowed(agent, m)],
+        row["models"] = {"list": [m for m in offered["models"] if m not in (offered.get("hidden") or ())
+                                  and (allowed is None or allowed(agent, m))],
                          "source": "official_cli", "verified": True, "at": round(offered["ts"])}
     row["quota"], wins = _quota(p, agent)
     mine = _groups(agent, models)

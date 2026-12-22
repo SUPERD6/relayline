@@ -108,9 +108,20 @@ def test_before_a_run_codex_is_asked_for_its_quota_only(codex, monkeypatch):
     available._refresh_official(p, cfg, ["codex"], False, 60)
     assert seen == [{"quota"}, {"quota", "models"}]
     with open(available._asked_file(p), "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"ts": time.time(), "agent": "codex", "no_models": "timeout"}) + "\n")
+        fh.write(json.dumps({"ts": time.time(), "agent": "codex", "no_models": "timeout", "version": "0.179.0"}) + "\n")
     available._refresh_official(p, cfg, ["codex"], False, 60)
     assert seen[-1] == {"quota"}                                      # it just failed: again tomorrow
+    agents.cache_version(p, "codex", "0.180.0", available._binary("codex"))
+    available._refresh_official(p, cfg, ["codex"], False, 60)
+    assert seen[-1] == {"quota", "models"}                            # or with another version
+
+
+def test_a_model_is_new_when_it_is_first_shown(codex):
+    codex(SOL, "-gpt-7-sol")
+    codex(SOL, "-gpt-7-sol", "-gpt-7-luna")
+    assert left() == {"new": {}, "other": []}
+    codex(SOL, "gpt-7-sol", "gpt-7-luna")
+    assert set(left()["new"]) == {"gpt-7-sol", "gpt-7-luna"}
 
 
 def test_a_hidden_model_still_counts_as_there(codex):
@@ -180,7 +191,14 @@ def test_the_session_start_says_it(monkeypatch, capsys):
     capsys.readouterr()
     cli.main(["mem", "delta", "--as", "claude", "--peek"])
     assert "codex gpt-7-sol" in capsys.readouterr().out               # a look does not count as told
+    real, modeltable_told = modeltable.told, []
+    monkeypatch.setattr(modeltable, "told", lambda p_: modeltable_told.append(1) or real(p_))
     cli.main(["mem", "delta", "--as", "claude"])
     first = capsys.readouterr().out
     cli.main(["mem", "delta", "--as", "claude"])
-    assert "codex gpt-7-sol" in first and "gpt-7-sol" not in capsys.readouterr().out
+    assert "codex gpt-7-sol" in first and "gpt-7-sol" not in capsys.readouterr().out and modeltable_told == [1]
+    time.sleep(0.02)
+    wrote(p, "codex", (time.time() + 1, [SOL, *(f"gpt-8-{i}" for i in range(9))]))
+    cli.main(["mem", "delta", "--as", "claude"])
+    out = capsys.readouterr().out
+    assert "codex gpt-8-0" in out and "gpt-8-8" not in out            # a long list is cut
