@@ -150,7 +150,7 @@ class TestErrorInsideTheSkill(SkillCopy):
         self.assertNotIn("Traceback", r.stderr)
 
     def test_a_running_job_still_falls_back_and_records_why(self):
-        req = types.SimpleNamespace(route={"b": 4.0, "tradeoff": "save"}, mode="write", tier="T2")
+        req = delegate.Request(brief="x", to="claude", cwd=self.work, route={"b": 4.0, "tradeoff": "save"}, mode="write", tier="T2")
         ranked = {"candidates": ["codex"], "eligible": ["codex"]}
         err = io.StringIO()
         with mock.patch.object(plan, "_switch_candidates", return_value=(ranked, ["codex"], [])), \
@@ -195,6 +195,17 @@ class TestModelNotAvailable(SkillCopy):
                 for where in (rec["route"]["routing_error"], out["route"]["routing_error"], err):
                     self.assertIn("boom in unavailable", where)
                     self.assertIn(str(self.script), where)
+
+    def test_who_may_go_on_with_a_named_model_is_still_found(self):
+        """The comparison by ability (`learn.as_able`) asks for marks too."""
+        self.install(BROKEN_ALL)
+        req = delegate.Request(brief="x", to="claude", model="opus", effort="high", mode="read", cwd=self.work, model_named=True)
+        failed, err = {"agent": "claude", "model": "opus", "effort": "high", "rung": LEAD}, io.StringIO()
+        with redirect_stderr(err):
+            spec, _ = plan._rung_among(req, self.p, load_config(self.p), failed, ["codex"], None, True, {})
+        self.assertEqual(spec["agent"], "codex")
+        self.assertIn("boom in unavailable", req.route["routing_error"])
+        self.assertEqual(err.getvalue().count("boom in unavailable"), 1)
 
     def test_a_model_found_missing_during_the_run_is_still_swapped(self):
         self.install(BROKEN_MARK)
@@ -320,7 +331,7 @@ def route(b, pri, state, agents, ctx_tokens=0):
             got = review.reviewers(load_config(self.p), "claude", lambda a: a == "codex", self.p)
         self.assertTrue(got)
         self.assertIn("did not consider: mode, kind", err.getvalue())
-        req = types.SimpleNamespace(route={"b": 4.0, "tradeoff": "save"}, mode="read", tier="T2")
+        req = delegate.Request(brief="x", to="claude", route={"b": 4.0, "tradeoff": "save"}, mode="read", tier="T2", cwd=self.work)
         ranked = {"candidates": ["codex"], "eligible": ["codex"]}
         err = io.StringIO()
         with mock.patch.object(plan, "_switch_candidates", return_value=(ranked, ["codex"], [])), redirect_stderr(err):

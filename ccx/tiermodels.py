@@ -60,3 +60,15 @@ def agent_of(cfg: dict, name: str) -> str | None:
     found = [a for a in named() if any(_text(_row(cfg, t, a), "model").lower() == want
                                        for t in ("T1", "T2", "T3", "T4"))]
     return found[0] if want and found and len({vendor(a) for a in found}) == 1 else None
+
+
+def by_name(model: str) -> str | None:
+    """Whose model a name in no table is, guessed from how it starts."""
+    m = model.lower()
+    if m.startswith(("gpt", "o3", "o4", "codex")):
+        return "codex"
+    if m.startswith(("claude", "haiku", "sonnet", "opus")):
+        return "claude"
+    if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
+        return "gemini"
+    return None

@@ -469,6 +469,63 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None, failed
     return None
 
 
+EFFORT_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5, "ultra": 6}
+
+
+def _ability(rows: list[dict], model: str, effort: str) -> float | None:
+    """How able `rows` rate the model at that effort; None for a model they do not have. An effort between two rated ones
+    is placed between them; one above or below all of them counts as the nearest."""
+    # a full name counts as the family the table rates ("claude-opus-5-5" -> opus), as price_usd reads it
+    # a replacement's name (`ccx models use`) is no such family
+    names = sorted({r["model"] for r in rows if r["model"] == model or r["model"] in model and not r.get("guess_of")}, key=len)
+    if not names:
+        return None
+    rated = sorted((EFFORT_RANK.get(r["effort"], 0), r["theta"]) for r in rows if r["model"] == names[-1])
+    need = EFFORT_RANK.get(effort)
+    below = [x for x in rated if need is None or x[0] <= need] or rated[:1]
+    above = [x for x in rated if need is not None and x[0] >= need] or below[-1:]
+    (r0, t0), (r1, t1) = below[-1], above[0]
+    return t0 if r1 <= r0 else t0 + (t1 - t0) * (need - r0) / (r1 - r0)
+
+
+def stronger(p: Paths, agent: str, model: str | None, effort: str | None, rung: str | None, *, or_equal: bool = False) -> bool:
+    """Is agent:model:effort above `rung` in the price table, a job that climbed (or_equal: or level with it)? False when
+    it does not say."""
+    try:
+        tr = module(p, "routing")
+        pri, (ag, m, e) = tr.load_priors(), split_rung(rung or "")
+        got, was = _ability(_rated_rungs(pri, agent), model or "", effort or ""), _ability(_rated_rungs(pri, ag), m, e)
+    except Exception:  # noqa: BLE001 — no rung, no routing skill or a broken copy
+        return False
+    return got is not None and was is not None and (got > was or or_equal and got == was)
+
+
+def as_able(p: Paths, agent: str, model: str, effort: str, to: str, allow=None,
+            failed=None) -> list[tuple[str, str]] | None:
+    """The rungs of `to` in the price table that are at least as able as agent:model:effort and think at least as hard,
+    the least able first: who may go on with a job without being weaker. None = the table does not rate one of the two
+    agents' models, so they cannot be compared. `allow`: a function model -> bool (security.allowed_models).
+    `failed`: see _off."""
+    try:
+        tr = module(p, "routing")
+        pri, st = tr.load_priors(), tr.load_state()
+        rows, mine = _rated_rungs(pri, to), _rated_rungs(pri, agent)
+    except Exception:  # noqa: BLE001 — no routing skill, or a broken copy: nothing is rated
+        return None
+    base, need = _ability(mine, model, effort), EFFORT_RANK.get(effort)
+    if not rows or base is None:
+        return None
+
+    def fresh(r):                                   # #1313: an unmeasured rung with no outcome is a last resort
+        return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
+
+    def there(m):
+        return not _off(tr, st, to, m, failed) and (allow is None or allow(m))
+    good = [r for r in rows if r["theta"] >= base and EFFORT_RANK.get(r["effort"], 9) >= (need or 0) and there(r["model"])
+            and not (r.get("replaced_by") and there(r["replaced_by"]))]      # what `ccx models use` put in its place runs
+    return [(r["model"], r["effort"]) for r in sorted(good, key=lambda r: not fresh(r))]
+
+
 def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = None, *,
                     pinned: bool = False, ask: bool = False) -> str | None:
     """What to say when this account can't use a model `substitute` knows no ability for, ending with the CLI's own
