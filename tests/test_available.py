@@ -442,7 +442,7 @@ def test_a_quota_stop_newer_than_the_reading_counts_until_it_resets_or_a_run_wor
 def test_a_run_that_worked_proves_a_login_ccx_cannot_check(monkeypatch):
     installed(monkeypatch, ("antigravity",))
     r = row("antigravity")
-    assert r["usable"] == "no" and "--model" in r["why"]                   # no model configured
+    assert r["usable"] == "unknown" and r["by_name"]                       # no model configured: only when named
     cfg = load_config(paths())
     for t in ("T1", "T2", "T3", "T4"):
         cfg["tiers"][t]["antigravity"] = {"model": "m", "effort": "default"}
@@ -719,6 +719,40 @@ def test_an_answer_without_the_share_left_is_unknown(monkeypatch, real_start, tm
         assert got["refreshed"] == {"antigravity": "no quota in the answer of `agy usage`"}
 
 
+@pytest.mark.parametrize("gemini, other, usable", [(0.4, 1, "yes"), (0, 1, "unknown"), (1, 0, "unknown"), (0, 0, "no"),
+                                                   (None, 1, "unknown")])
+def test_without_a_model_it_can_be_named_but_is_never_picked(monkeypatch, real_start, tmp_path, gemini, other, usable):
+    """It runs on the account's own model, and which of the two quotas that uses is not known beforehand."""
+    now, _ = agy(monkeypatch, tmp_path, models=(), usage={"gemini-weekly": [gemini, SOON], "3p-weekly": [other, SOON]})
+    r, _ = now()
+    assert (r["usable"], r["models"]["source"]) == (usable, "official_cli"), r
+    if usable != "no":
+        assert r["by_name"] is True
+    if usable == "yes":
+        assert r["why"] == "only when named, on the account's model; Gemini models weekly quota 60% used"
+    assert available.pick(paths(), load_config(paths()), rows_=[r])["agent"] is None
+
+
+def test_without_a_model_a_stop_on_a_named_one_says_nothing_sure(monkeypatch, real_start, tmp_path):
+    now, _ = agy(monkeypatch, tmp_path, models=(), usage={"gemini-weekly": [0.4, SOON], "3p-weekly": [1, SOON]})
+    now()
+    for model, usable in (("gemini-x-high", "unknown"), ("default", "no")):
+        time.sleep(0.05)
+        quota.log_stop(paths(), "r", {"agent": "antigravity", "model": model, "retry_after": time.time() + 3600}, {})
+        assert now(ask=False, refresh=False)[0]["usable"] == usable
+
+
+def test_without_a_model_the_list_of_allowed_models_still_holds(monkeypatch, real_start, tmp_path):
+    installed(monkeypatch, ("antigravity",))
+    monkeypatch.setenv("FAKE_AGY_VERSION", "1.6.2")
+    for allowed, usable in ((["antigravity:gemini-x-high"], "no"), (["antigravity:default"], "yes")):
+        cfg = load_config(paths())
+        cfg.setdefault("security", {})["allowed_models"] = allowed
+        r = available.survey(paths(), cfg, ["antigravity"], ask=True, refresh=True)["agents"][0]
+        assert r["usable"] == usable, r
+        assert usable == "yes" or "antigravity:default" in r["why"]
+
+
 def test_one_quota_left_out_is_not_covered_up_by_another(monkeypatch, real_start, tmp_path):
     usage = {"gemini-weekly": [None, SOON], "3p-weekly": [1, None]}
     now, _ = agy(monkeypatch, tmp_path, usage=usage, models=("gemini-x-high", "claude-y-low"))
@@ -839,7 +873,7 @@ def test_models_are_offered_when_none_is_configured_and_checked_when_some_are(mo
     now, _ = agy(monkeypatch, tmp_path, models=())
     r, got = now()
     assert r["models"]["source"] == "official_cli" and len(r["models"]["list"]) == 6 and r["models"]["at"]
-    assert r["usable"] == "no" and "--model" in r["why"]
+    assert r["usable"] == "yes" and r["by_name"]
     text = available.text(got, {"agent": None, "usable": "no", "why": ""})
     assert "6 models to choose from" in text and "gpt-z-low" not in text
     assert "gemini seven_day 60%" in text                                  # what is left shows without a model too
