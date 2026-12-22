@@ -664,6 +664,45 @@ def test_missing_tracked_file_with_distinct_staged_data_is_preserved(env):
     assert (repo / "mine.py").read_text() == "orig\n"
 
 
+@pytest.mark.parametrize("staged_too", [False, True], ids=["unstaged", "staged-and-unstaged"])
+def test_a_deleted_file_with_unstaged_edits_at_the_start_comes_back(env, staged_too):
+    repo, p = env
+    path = repo / "mine.py"
+    if staged_too:
+        path.write_bytes(STAGED)
+        git(repo, "add", "--", path.name)
+    path.write_bytes(WORK)
+    before = git(repo, "ls-files", "-s"), git(repo, "status", "--porcelain", "-uno")
+
+    def work():
+        path.unlink()
+        (repo / "helpers.py").write_bytes(b"from the run")
+
+    run(repo, p, RID, work)
+    assert sorted(workspace.undo(p, RID)["restore"]) == ["helpers.py", "mine.py"]
+    out = workspace.undo(p, RID, apply=True)
+    assert out["applied"] and "not_restored" not in out and "NOT put back" not in out["warning"]
+    assert path.read_bytes() == WORK and (repo / "helpers.py").read_text(encoding="utf-8") == "orig\n"
+    assert (git(repo, "ls-files", "-s"), git(repo, "status", "--porcelain", "-uno")) == before
+    assert "not_restored" not in json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))
+
+
+def test_edits_staged_by_the_run_on_a_file_that_was_dirty_at_the_start_are_kept(env):
+    repo, p = env
+    path = repo / "mine.py"
+    path.write_bytes(WORK)
+
+    def work():
+        path.write_bytes(STAGED)
+        git(repo, "add", "--", path.name)
+        path.unlink()
+
+    run(repo, p, RID, work)
+    out = workspace.undo(p, RID, apply=True)
+    assert out["not_restored"] == [path.name] and "staged edits have no working copy" in out["warning"]
+    assert git(repo, "show", f":0:{path.name}").encode() == STAGED
+
+
 def test_an_in_place_change_to_a_staged_file_during_checkout_preserves_both_versions(env, monkeypatch):
     repo, p = env
     path = repo / "staged.txt"

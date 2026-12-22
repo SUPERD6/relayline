@@ -1048,6 +1048,22 @@ def _added_since(repo: Path, base: str, head: str | None = None,
     return rc, names, added
 
 
+def _index_at_start(repo: Path, base: str, head: str | None, index_start: str | None) -> str | None:
+    """What names the git index a run started with (`_staged_and_gone` says where each kind of snapshot has it), or
+    None when nothing does."""
+    if head == "HEAD":
+        return index_start or None
+    if not head:
+        return None                                # nothing says what the index held at the start
+    if base == head:
+        return base
+    rc, line = _git(repo, "rev-list", "--parents", "-n", "1", base)
+    parts = line.split()
+    if rc != 0 or len(parts) != 3 or parts[1] != head:
+        return None                                # not the stash of a dirty start: the same
+    return parts[2]                                # the commit `git stash create` made of the index
+
+
 def _staged_and_gone(repo: Path, base: str, head: str | None, listed: set[str],
                      index_start: str | None = None) -> list[str]:
     """#1210: the paths the run put into the git index and then deleted from the disk (`git status`: `AD`). `git diff
@@ -1064,19 +1080,9 @@ def _staged_and_gone(repo: Path, base: str, head: str | None, listed: set[str],
     new = [n for letter, n in zip(items[::2], items[1::2]) if letter == "A" and n not in listed]
     if not new:
         return []
-    start = base
-    if head == "HEAD":
-        if not index_start:
-            return []
-        start = index_start
-    elif not head:
-        return []                                  # nothing says what the index held at the start
-    elif base != head:
-        rc, line = _git(repo, "rev-list", "--parents", "-n", "1", base)
-        parts = line.split()
-        if rc != 0 or len(parts) != 3 or parts[1] != head:
-            return []                              # not the stash of a dirty start: the same
-        start = parts[2]                           # the commit `git stash create` made of the index
+    start = _index_at_start(repo, base, head, index_start)
+    if start is None:
+        return []
     if start != base:
         rc, items = _git_z(repo, "diff", "--cached", "--no-renames", "--name-status", start)
         if rc != 0:
@@ -2642,16 +2648,26 @@ def _changed_index(repo: Path, before: dict[str, list[str]] | None, names: list[
     return set(names).intersection(changed) | set(_index_conflicts(names, changed))
 
 
-def _missing_with_staged_edits(repo: Path, base: str, missing: list[str]) -> set[str]:
-    """A missing tracked file can still have a staged version different from the restore target."""
+def _missing_with_staged_edits(repo: Path, base: str, start: str | None,
+                               missing: list[str]) -> tuple[set[str], set[str]]:
+    """Missing tracked files whose index entry differs from the restore target, in two sets. The first was staged
+    since the run started (or that cannot be told): the index may hold its only copy. The second has the entry the run
+    started with, because the file had edits then that were not staged: only the working file has to come back, and
+    the entry stays."""
     if not missing:
-        return set()
-    try:
-        rc, changed = _git_z(repo, "diff", "--cached", "--name-only", "--no-renames", base,
-                             "--", *(":(literal)" + x for x in missing))
-    except OSError:
-        return set(missing)
-    return set(missing) if rc else set(missing).intersection(changed)
+        return set(), set()
+    changed = []
+    for tree in (base, *([start] if start and start != base else [])):
+        try:
+            rc, names = _git_z(repo, "diff", "--cached", "--name-only", "--no-renames", tree,
+                               "--", *(":(literal)" + x for x in missing))
+        except OSError:
+            return set(missing), set()
+        if rc:
+            return set(missing), set()
+        changed.append(set(missing).intersection(names))
+    staged = set.intersection(*changed)
+    return staged, changed[0] - staged
 
 
 def _working_version(handles: ExitStack, repo: Path, rel: str) -> bytes | str | None:
@@ -3034,11 +3050,12 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if blocked or aside:
         out["warning"] += (f". {_in_the_way(blocked, aside)}; --apply refuses to run until you move it out of the "
                            "repository (for a link or junction, remove only the link, not what it points to)")
-    index_at_plan, stage_only, working_at_plan = None, set(), {}
+    index_at_plan, stage_only, same_entry, working_at_plan = None, set(), set(), {}
     if apply and os.name == "nt":
         index_at_plan = _undo_index(repo, [*restore, *planned])
         missing = [r for r in restore if kind[r] == "gone" and r in (index_at_plan or {})]
-        stage_only = _missing_with_staged_edits(repo, base, missing)
+        start = _index_at_start(repo, base, snap.get("head"), snap.get("start_index"))
+        stage_only, same_entry = _missing_with_staged_edits(repo, base, start, missing)
         for rel in unpaired:
             if kind[rel] in ("file", "other"):
                 with ExitStack() as reading:
@@ -3224,11 +3241,16 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 not_restored.extend(conflicts)
                 todo = [x for x in todo if x not in conflicts]
                 copies = f"; the copies made before it are in {trash}" if backed_up else ""
-            if todo:
+            for act, names in ((("checkout", base), [x for x in todo if x not in same_entry]),
+                               (("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry])):
+                if not names:
+                    continue
                 # a name git does not know (#896) or a locked index stops it before it writes anything
-                rc, msg = _git_said(repo, "--literal-pathspecs", "checkout", base, "--", *todo)
+                rc, msg = _git_said(repo, "--literal-pathspecs", *act, "--", *names)
                 if rc != 0:
-                    raise RuntimeError(f"git checkout failed, no file was moved aside or taken out of the index{copies}: "
+                    done_first = [x for x in todo if x not in names] if act[0] == "restore" else []
+                    raise RuntimeError(f"git {act[0]} failed, no file was moved aside or taken out of the index{copies}"
+                                       + (f"; put back already: {_names(done_first)}" if done_first else "") + ": "
                                        + (msg or f"exit {rc}, git said nothing"))
             # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
             # that was not put back: that file stays as it is, in the index too
