@@ -72,9 +72,9 @@ def maintain(p) -> None:
         hooktimeout.note(e, "project catalog refresh")
     try:
         check()
-        from . import modeltable
+        from . import newmodels
         from .config import load_config
-        modeltable.check_later(p, cfg or load_config(p))
+        newmodels.check_later(p, cfg or load_config(p))
     except Exception as e:  # noqa: BLE001
         hooktimeout.note(e, "new models")
     if os.environ.get("CCX_NO_BENCH_REFRESH") != "1":

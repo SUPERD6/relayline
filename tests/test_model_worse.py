@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from ccx import cli, learn, ledger, modeltable
+from ccx import cli, learn, ledger, modeltable, newmodels
 from ccx.commands.models import cmd_models
 from ccx.config import load_config, paths
 from test_find_models import Args
@@ -37,7 +37,7 @@ def swapped():
 
 def compared():
     p = paths()
-    return modeltable.compare(p, modeltable.read(p), "codex", OLD)
+    return newmodels.compare(p, modeltable.read(p), "codex", OLD)
 
 
 def shown(capsys):
@@ -119,7 +119,7 @@ def test_it_waits_for_good_work_that_is_not_judged_yet(swapped, capsys):
     p = paths()
     did(NEW, 1, 0, 0.3, judged=False, kind="read")             # not compared: nothing waits for it
     assert compared()["judged"] == 4 and "wait for work not judged yet" in shown(capsys)
-    later = modeltable.compare(p, modeltable.read(p), "codex", OLD, now=time.time() + DAY)
+    later = newmodels.compare(p, modeltable.read(p), "codex", OLD, now=time.time() + DAY)
     assert later["judged"] == 10                      # nobody will judge those 30 any more
 
 
@@ -181,5 +181,5 @@ def test_nothing_replaced_reads_no_run(monkeypatch, capsys):
 
 def test_a_problem_here_never_costs_the_verdict(swapped, monkeypatch, capsys):
     rid = did(NEW, 1, 0, 1, judged=False)
-    monkeypatch.setattr(modeltable, "compare", lambda *a: 1 / 0)
+    monkeypatch.setattr(newmodels, "compare", lambda *a: 1 / 0)
     assert judge(rid, "1", capsys) is None and ledger.load_run(paths(), rid)["verdict"]["ok"] is True

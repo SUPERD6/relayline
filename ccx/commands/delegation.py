@@ -1152,8 +1152,8 @@ def _cmd_verify(a) -> int:
     record = ledger.load_run(p, a.run_id)
     waits = queue.record_run_verdict(record)
     try:
-        from .. import modeltable
-        worse = modeltable.after_verdict(p, record)
+        from .. import newmodels
+        worse = newmodels.after_verdict(p, record)
     except Exception:  # noqa: BLE001 — a remark; the verdict is already recorded
         worse = None
     _out({**result, **({"not_merged": waits} if waits else {}), **({"model_note": worse} if worse else {})})

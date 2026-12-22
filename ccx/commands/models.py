@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 import time
 
-from .. import modeltable
+from .. import modeltable, newmodels
 from ..config import load_config, paths
 from .common import _out
 
@@ -27,7 +27,7 @@ def cmd_models(a) -> int:
             if a.check:
                 from .. import available
                 asked = available.ask_models(p, cfg)
-            rows = modeltable.rows(p, cfg)
+            rows = newmodels.rows(p, cfg)
             if a.json:
                 _out({"models": rows, **({"asked": asked} if a.check else {})})
                 return 0
@@ -41,7 +41,7 @@ def cmd_models(a) -> int:
                 for old, new in r["replaced"].items():
                     print(f"  {new} runs in place of {old} (ccx models back --agent {r['agent']})")
                     if got := r["compared"].get(old):
-                        print(f"    {modeltable.said(got, r['agent'])}")
+                        print(f"    {newmodels.said(got, r['agent'])}")
                 left = r["not_used"] or {}
                 for m, at in (left.get("new") or {}).items():
                     how = (f"Try it: ccx run --to {r['agent']} --model {m}; put it in use: ccx models use {m} --for OLD"
