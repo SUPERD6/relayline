@@ -79,3 +79,57 @@ def test_no_index_is_quiet(tmp_path):
     (here / ".git").mkdir(parents=True)
     rows, incomplete = now_sessions.collect(here, here, time.time(), set())
     assert "antigravity" not in incomplete and rows == []
+
+
+def test_the_short_card_does_not_say_no_edits_for_antigravity(tmp_path):
+    from ccx import now
+    here = tmp_path / "repo"
+    (here / ".git").mkdir(parents=True)
+    _index("antigravity-cli", [("ffff7777-row", "", _when(20), _uri(here), 1, 0, "")])
+    rows, _ = now_sessions.collect(here, here, time.time(), set())
+    line = now._session_summary(rows)
+    assert "no edit call seen" not in line and "1 with edits not read" in line and "(1 stopped)" in line
+
+
+def test_a_bad_row_hides_only_itself(tmp_path):
+    here = tmp_path / "repo"
+    (here / ".git").mkdir(parents=True)
+    _index("antigravity-cli", [("good0001", "", _when(20), _uri(here), 0, 0, ""),
+                               ("bad-time", "", None, _uri(here), 0, 0, ""),
+                               ("bad-uris", "", _when(20), "null", 0, 0, ""),
+                               ("bad id!", "", _when(20), _uri(here), 0, 0, "")])
+    rows, incomplete = now_sessions.collect(here, here, time.time(), set())
+    assert [r["session_id"] for r in rows if r["worker"] == "antigravity"] == ["good0001"]
+    assert "antigravity" in incomplete
+
+
+def test_encoded_paths_match_and_other_hosts_do_not(tmp_path):
+    here = tmp_path / "my repo 项目"
+    here.mkdir()
+    s = here.resolve().as_posix()
+    from urllib.parse import quote
+    enc = "file:///" + quote(s.lstrip("/"), safe="/")
+    if s[1:2] == ":":                                   # how the desktop app writes a drive: file:///d%3A/...
+        enc = "file:///" + s[0].lower() + "%3A" + quote(s[2:], safe="/")
+    _index("antigravity", [("enc00001", "", _when(20), f'["{enc}/"]', 0, 0, ""),
+                           ("share001", "", _when(20), f'["file://server/{quote(s.lstrip("/"), safe="/")}"]', 0, 0, "")])
+    got = now_sessions._antigravity([here.resolve()], time.time(), set())
+    assert set(got) == {"enc00001"}
+
+
+def test_reading_a_wal_index_writes_nothing_next_to_it(tmp_path):
+    here = tmp_path / "repo"
+    here.mkdir()
+    d = Path(os.environ["CCX_AGY_HOME"]) / "antigravity-cli"
+    d.mkdir(parents=True)
+    con = sqlite3.connect(d / "conversation_summaries.db")
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute(f"CREATE TABLE conversation_summaries ({COLS})")
+    con.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)",
+                ("wal00001", "", _when(20), _uri(here), 0, 0, ""))
+    con.commit()
+    con.close()
+    before = sorted(x.name for x in d.iterdir())
+    assert before == ["conversation_summaries.db"]
+    assert set(now_sessions._antigravity([here.resolve()], time.time(), set())) == {"wal00001"}
+    assert sorted(x.name for x in d.iterdir()) == before

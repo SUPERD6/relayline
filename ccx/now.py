@@ -277,8 +277,15 @@ def _session_summary(sessions, *, details=False):
     tools = ", ".join(f"{worker} {counts[worker]}" for worker in sorted(counts))
     activity = (", ".join(f"{r['session_id']} {_session_time(r)}" for r in sessions)
                 if details else _session_time(sessions[0]))
-    edits = sum(bool(r["facts"]["edit_call"]) for r in sessions)
-    signs = f"{edits} with signs of file edits" if edits else "no edit call seen"
+    edits = sum(r["facts"]["edit_call"] is True for r in sessions)
+    unread = sum(r["facts"]["edit_call"] is None for r in sessions)
+    known = len(sessions) - unread
+    signs = f"{edits} with signs of file edits" if edits else "no edit call seen" if known else ""
+    if unread:   # Antigravity's conversations are not read (#1534)
+        signs = ", ".join(filter(None, (signs, f"{unread} with edits not read")))
+    states = Counter(r["status"].rpartition(", ")[2] for r in sessions if r["status"].startswith("not linked, "))
+    if busy := ", ".join(f"{n} {s}" for s, n in sorted(states.items()) if s != "idle"):
+        signs += f" ({busy})"
     return f"{HEADINGS['active']} · {tools} · newest {activity} · {signs} · not linked · ccx now --all"
 
 
