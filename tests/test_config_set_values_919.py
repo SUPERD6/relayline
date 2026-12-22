@@ -190,6 +190,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
          **{v: no_int("memory.suggest_expire_days", v) for v in ("", "abc", "1.5")}}),
     "hooks.timeout_s": number("hooks.timeout_s"),
     "hooks.takeover": on_off("hooks.takeover"),
+    "hooks.antigravity_start": on_off("hooks.antigravity_start"),
     "ui.lang": choice("ui.lang", "zh or en", "zh", "en"),
     "ui.agent_friendly": on_off("ui.agent_friendly"),
 }

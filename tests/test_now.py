@@ -1384,6 +1384,32 @@ def test_now_hook_session_prefix_grows_and_shrinks(project, hook):
     assert "codex session abcdefgh · signs of file edits" in hook("turn")
 
 
+def test_now_hook_does_not_call_an_unreadable_run_gone(project, hook):
+    # #1719: a run whose record cannot be read this turn is not "no longer listed" (#1607), nor new once it reads.
+    p = paths()
+    set_setting(p, "lead.now_inject", "true")
+    _run(p, project, "one", label="Unchanged")
+    _run(p, project, "two", label="Waiting", result={"status": "done", "next_step": "Read"})
+    assert "Waiting" in hook("turn")
+    f = p.runs / "two" / "run.json"
+    good = f.read_bytes()
+    f.write_text("{", encoding="utf-8")
+    text = hook("turn")
+    assert "no longer listed" not in text and "incomplete (1)" in text
+    f.write_bytes(good)
+    back = hook("turn")                             # readable again: only the status line, the run is not new
+    assert "complete" in back and "Waiting" not in back and "two" not in back
+    f.write_text("{", encoding="utf-8")             # unreadable again while run one moves on
+    one = p.runs / "one" / "run.json"
+    rec = json.loads(one.read_text(encoding="utf-8"))
+    rec["result"] = {"status": "done", "next_step": "Merge it"}
+    ledger.write_record(one.parent, rec)
+    assert "Merge it" in hook("turn")
+    f.write_bytes(good)
+    back = hook("turn")                             # run one changed once, it is still one row and still listed
+    assert "no longer listed" not in back, back
+
+
 def test_now_hook_replacement_with_same_display_name(project, hook):
     set_setting(paths(), "lead.now_inject", "true")
     _codex(project, "abcdefgh-old")
