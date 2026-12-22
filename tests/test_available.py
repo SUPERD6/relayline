@@ -37,12 +37,12 @@ def claude_quota(used, *, age_min=1.0, resets_in_h=3.0):
                              "resets_at": time.time() + resets_in_h * 3600, "window_minutes": 300}) + "\n")
 
 
-def ran(agent, ok, *, kind=None, age_min=1.0, model="m"):
+def ran(agent, ok, *, kind=None, age_min=1.0, model="m", first=(), **more):
     p = paths()
     p.state.mkdir(parents=True, exist_ok=True)
     with open(p.ledger, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"run_id": f"r{time.time_ns()}", "ts": time.time() - age_min * 60, "ok": ok, "kind": kind,
-                             "to": agent, "rungs": [f"{agent}:{model}:medium"]}) + "\n")
+                             "to": agent, "rungs": [*first, f"{agent}:{model}:medium"], **more}) + "\n")
 
 
 def logged_in(*names):
@@ -241,6 +241,8 @@ def test_what_does_not_count_as_just_used(monkeypatch):
     for lines in (("claude-x", None), ("deepseek-x",), ()):                # refused since; another vendor behind it
         answered(*lines)
         assert row("claude")["usable"] == "unknown", lines
+    answered("claude-x", "deepseek-x")                                     # which says nothing about Claude either way
+    assert row("claude")["usable"] == "yes"
     answered("claude-x", age_min=5)
     answered(None, name="newer")
     assert row("claude")["usable"] == "unknown"
@@ -249,11 +251,52 @@ def test_what_does_not_count_as_just_used(monkeypatch):
     assert row("claude")["usable"] == "no"
 
 
-def test_a_known_quota_comes_before_an_unknown_one(monkeypatch):
+def test_an_answer_does_not_count_once_the_service_failed_again(monkeypatch):
+    installed(monkeypatch, ("claude", "gemini"))
+    logged_in("claude")
+    ran("claude", True, age_min=30)
+    assert row("claude")["usable"] == "yes"
+    answered(None)                                                         # refused in the person's own conversation
+    assert row("claude")["usable"] == "unknown"
+    ran("claude", True, age_min=0)
+    assert row("claude")["usable"] == "yes"
+
+
+@pytest.mark.parametrize("how, usable", [
+    ({"kind": "error"}, "unknown"), ({"kind": "capacity"}, "unknown"), ({"kind": "timeout"}, "unknown"),
+    ({"kind": "check_failed"}, "yes"), ({"kind": "user_stopped"}, "yes")])   # it did answer; or nobody knows better
+def test_which_failures_say_that_the_service_did_not_answer(monkeypatch, how, usable):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    ran("claude", True, age_min=30)
+    ran("claude", False, **how)
+    assert row("claude")["usable"] == usable
+
+
+def test_a_tool_another_one_took_over_from_did_not_answer(monkeypatch):
+    installed(monkeypatch, ("claude", "codex"))
+    logged_in("claude", "codex")
+    ran("claude", True, age_min=30)
+    ran("codex", True, first=["claude:m:medium"])
+    assert row("claude")["usable"] == "unknown" and row("codex")["usable"] == "yes"
+
+
+def test_a_long_run_counts_from_its_end(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    ran("claude", True, age_min=70, seconds=69 * 60)
+    assert row("claude")["usable"] == "yes"
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_a_known_quota_comes_before_an_unknown_one(monkeypatch, old):
     installed(monkeypatch, ("codex", "claude"))
     logged_in("codex", "claude")
     codex_quota(70)
+    if old:                                                                # an old reading is not quota left
+        claude_quota(0.2, age_min=300)
     answered("claude-x")
+    assert row("claude")["usable"] == "yes"
     assert available.pick(paths(), load_config(paths()))["agent"] == "codex"
 
 
@@ -507,6 +550,7 @@ SOON = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
 
 def test_antigravity_says_its_login_quota_and_models(monkeypatch, real_start, tmp_path):
     now, asked = agy(monkeypatch, tmp_path)
+    monkeypatch.delenv("CCX_NO_QUOTA_PROBE")
     r, got = now(refresh=False)            # nothing on this computer says its quota: asked without --refresh too
     assert asked()[0] == "login --status" and r["usable"] == "yes" and got["requests"] == []
     assert (r["installed"]["version"], r["login"]["state"], r["login"]["source"]) == ("1.6.2", "yes", "official_cli")
@@ -641,7 +685,7 @@ def test_pick_ranks_by_the_quota_the_models_use(monkeypatch):
     installed(monkeypatch, ())
 
     def r(agent, quota_, models):
-        return {"agent": agent, "installed": {"ok": True}, "models": {"list": models}, "quota": quota_, "usable": "yes", "why": agent}
+        return {"agent": agent, "installed": {"ok": True}, "models": {"list": models}, "quota": [{"at": time.time(), **q} for q in quota_], "usable": "yes", "why": agent}
     rows_ = [r("gemini", [{"used": 0.5}], ["m"]),
              r("antigravity", [{"used": 0.1, "group": "gemini"}, {"used": 1.0, "group": "3p"}], ["gemini-x-high"])]
     assert available.pick(paths(), load_config(paths()), rows_=rows_)["agent"] == "antigravity"
@@ -717,6 +761,16 @@ def test_handing_out_work_asks_only_when_the_reading_is_old_and_once(monkeypatch
     assert asked().count("usage --output-format json") == 1
     now(ask=False, refresh=True)                                           # asked for by a person: always
     assert asked().count("usage --output-format json") == 2
+
+
+def test_the_plain_command_asks_once_an_hour_and_not_when_that_is_switched_off(monkeypatch, real_start, tmp_path):
+    now, asked = agy(monkeypatch, tmp_path, usage="bad")
+    monkeypatch.setenv("CCX_NO_QUOTA_PROBE", "1")
+    assert now(refresh=False)[0]["usable"] == "unknown" and asked() == ["login --status"]
+    monkeypatch.delenv("CCX_NO_QUOTA_PROBE")
+    now(refresh=False)
+    now(refresh=False)                                                     # it failed: not again at every call
+    assert asked().count("usage --output-format json") == 1
 
 
 def test_the_account_is_never_shown():

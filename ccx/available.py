@@ -12,8 +12,9 @@ every fact with its source and the time it was read. What could not be found out
   tight   a window is above quota.avoid_above or on course to run out: still usable, but `pick` takes it last
 
 Only what is already on this machine is read. `ask=True` also starts the tool's own `--version` and login-status
-commands when the last answer is missing, out of date or contradicted (no model, no tokens), and its own quota command
-when that is the only place its quota can be read and the last answer is too old. With `refresh` a tool that
+commands when the last answer is missing, out of date or contradicted (no model, no tokens), and, unless
+quota.auto_refresh_min is 0, its own quota command (once a day also its list of models) when that is the only place
+its quota can be read and the last answer is too old. With `refresh` a tool that
 can say its quota and models itself is asked (an adapter's `ask_quota`, `ask_models`: no model either; the answers are
 kept in <hub>/ccx/agents-asked.jsonl), and only one that cannot, or did not answer, gets a tiny request to a model.
 ccx never reads or keeps a credential: login files are looked for, not opened."""
@@ -34,6 +35,7 @@ WINDOWS = {300: "five_hour", 10080: "seven_day"}       # Codex calls its windows
 LOGIN_SOURCE = {"doctor": "official_cli", "file existence": "login_file", "provider environment": "env"}
 WHY_MAX = 80
 MODELS_SHOWN = 5
+NO_ANSWER = ("auth", "capacity", "error", "model", "quota", "timeout")      # kinds of a run the service did not serve
 MODELS_AGE_S = 86400       # a tool's own list of models is asked for again after a day, or when its version changes
 
 
@@ -222,11 +224,13 @@ def _run(argv):
 
 # ---------------------------------------------------------------- what ccx already has on record
 def _last_runs(p) -> dict[str, dict]:
-    """agent -> {"ok": time of its last run that worked, "auth": time of its last run refused for its login,
-    "models": models that have worked here}, from the ledger and, for "ok", the tool's own conversations."""
+    """agent -> {"ok": when its last run that worked ended, "failed": when the service last did not serve it, "auth": when
+    it last refused it for its login, "models": models that have worked here}, from the ledger and, for "ok" and
+    "failed", the tool's own conversations."""
     from . import ledger, sessions
     from .rungs import split_rung
     out: dict[str, dict] = {}
+    now = time.time()
     try:
         rows_ = ledger.rows(p)
     except OSError:
@@ -235,24 +239,36 @@ def _last_runs(p) -> dict[str, dict]:
         if r.get("type") or not isinstance(r.get("rungs"), list) or not r["rungs"] or not quota._unix_seconds(r.get("ts")):
             continue
         try:
-            agent, model, _ = split_rung(r["rungs"][-1])       # the last one tried: the row's ok / kind are its
+            tried = [split_rung(x)[:2] for x in r["rungs"]]
         except ValueError:
             continue
-        got = out.setdefault(agent, {"ok": 0, "auth": 0, "models": set()})
+        agent, model = tried[-1]           # the last one tried: the row's ok / kind are its
+        took = r.get("seconds")            # `ts` is when the run began
+        at = max(r["ts"], min(now, r["ts"] + took)) if quota._unix_seconds(took) else r["ts"]
+        got = out.setdefault(agent, _no_runs())
         if r.get("ok"):
-            got["ok"] = max(got["ok"], r["ts"])
+            got["ok"] = max(got["ok"], at)
             got["models"].add(model)
-        elif r.get("kind") == "auth":
-            got["auth"] = max(got["auth"], r["ts"])
+        elif r.get("kind") in NO_ANSWER:
+            got["failed"] = max(got["failed"], at)
+            if r["kind"] == "auth":
+                got["auth"] = max(got["auth"], at)
+        for other in {a for a, _ in tried} - {agent}:          # another tool took over from it; the row does not say why
+            got = out.setdefault(other, _no_runs())
+            got["failed"] = max(got["failed"], at)
     for agent in sessions.readable():      # used without ccx: by the person, or as the lead
         try:
-            at = sessions.last_answer(agent, time.time() - LAST_RUN_DAYS * 86400)
+            last = sessions.last_answer(agent, now - LAST_RUN_DAYS * 86400)
         except OSError:
-            at = None
-        if at and at <= time.time():
-            got = out.setdefault(agent, {"ok": 0, "auth": 0, "models": set()})
-            got["ok"] = max(got["ok"], at)
+            last = None
+        if last and last[0] <= time.time():
+            got, key = out.setdefault(agent, _no_runs()), "ok" if last[1] else "failed"
+            got[key] = max(got[key], last[0])
     return out
+
+
+def _no_runs() -> dict:
+    return {"ok": 0, "failed": 0, "auth": 0, "models": set()}
 
 
 def _login(state: dict, ran: dict, now: float, max_age: float) -> dict:
@@ -397,7 +413,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         return end("yes", "avail_why_paid")
     # no current reading, but it answered just now: it can be used, and how much is left stays open. Not for a tool with
     # several quotas: which of them the answer came from is not on record
-    worked = mine == {None} and now - ran["ok"] <= _max_age(cfg) * 60
+    worked = mine == {None} and ran["ok"] > ran["failed"] and now - ran["ok"] <= _max_age(cfg) * 60
     if worked and (old or not known):
         return end("yes", "avail_why_worked", at=_clock(ran["ok"]))
     for g in sorted(mine - out_of, key=str):       # a quota nobody could read is not quota left, whatever another has
@@ -451,7 +467,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
     is never asked for its quota."""
     from .commands.common import provider_agents
     names = list(dict.fromkeys(names if names is not None else (*agents.NAMES, *provider_agents(cfg))))
-    none = {"ok": 0, "auth": 0, "models": set()}
+    none = _no_runs()
     ran = _last_runs(p)
     max_age = _max_age(cfg)
     states = agents.readiness(p, cfg, names, max_age_min=max_age)
@@ -469,13 +485,14 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
     def say_it(which) -> list[str]:        # with a login ccx knows of: a tool asked while logged out might start one
         return [a for a in names if a in agents.NAMES and a not in exclude and states[a]["installed"]
                 and which(agents.get(a)) and _login(states[a], ran.get(a, none), time.time(), max_age)["state"] == "yes"]
-    if ask and not refresh:                # nothing on this machine says this tool's quota but the tool
+    automatic = _auto_minutes(cfg) and os.environ.get("CCX_NO_QUOTA_PROBE") != "1"
+    if ask and not refresh and automatic:  # nothing on this machine says this tool's quota but the tool
         refreshed, _ = _refresh_official(p, cfg, say_it(lambda ad: ad.ask_quota and not ad.quota_source), True, max_age)
     if refresh:
         now = time.time()
         can = [a for a in quota.refresh_order() if a in names and a not in exclude and states[a]["installed"]
                and _login(states[a], ran.get(a, none), now, max_age)["state"] != "no"]
-        if refresh != "stale" or (_auto_minutes(cfg) and os.environ.get("CCX_NO_QUOTA_PROBE") != "1"):
+        if refresh != "stale" or automatic:
             can_say = say_it(lambda ad: ad.ask_quota or ad.ask_models)
             refreshed, answered = _refresh_official(p, cfg, can_say, refresh == "stale", max_age)
         can = [a for a in can if a not in answered and not _current(p, a, max_age)]
@@ -507,8 +524,8 @@ def rows(p, cfg: dict, names=None, **how) -> list[dict]:
 def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bool = False) -> dict:
     """{"agent": name or None, "usable": "yes" / "unknown" / "no", "why": one line}: who should take work now, for the
     caller that needs someone (a take-over). "unknown" = not known to be usable, worth a try.
-    Quota left first, then unknown, then tight; then official tools, then the one with most quota left. Never one
-    billed per token, nor one in `exclude`. It does not weigh the task: `ccx route` does.
+    Known quota left first, then one that just answered, then unknown, then tight; then official tools, then the one with
+    most quota left. Never one billed per token, nor one in `exclude`. It does not weigh the task: `ccx route` does.
     fresh=True: work is about to be handed out, so a reading that is too old is refreshed first, as `ccx run` does."""
     if rows_ is None:
         rows_ = rows(p, cfg, refresh="stale" if fresh else False, exclude=exclude)
@@ -525,10 +542,15 @@ def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bo
         lang = (cfg.get("ui") or {}).get("lang")
         none = say("avail_pick_none", lang=lang if lang in ("zh", "en") else "en")
         return {"agent": None, "usable": "no", "why": "; ".join([none, *(f"{r['agent']}: {r['why']}" for r in cannot)])[:240]}
-    best = min(can, key=lambda r: (bool(r.get("tight")), r["usable"] != "yes", agents.get(r["agent"]).support != "official",
-                                   max((q["used"] for q in r["quota"] if q["used"] is not None and (
-                                       not (mine := _groups(r["agent"], r["models"]["list"])) or q.get("group") in mine)), default=1),
-                                   agents.NAMES.index(r["agent"])))
+    now, max_age = time.time(), _max_age(cfg) * 60
+
+    def order(r) -> tuple:
+        mine = _groups(r["agent"], r["models"]["list"])
+        read = [q for q in r["quota"] if not mine or q.get("group") in mine]
+        current = bool(read) and all(q["used"] is not None and now - q["at"] <= max_age for q in read)
+        return (bool(r.get("tight")), r["usable"] != "yes", not current, agents.get(r["agent"]).support != "official",
+                max((q["used"] for q in read if q["used"] is not None), default=1), agents.NAMES.index(r["agent"]))
+    best = min(can, key=order)
     return {"agent": best["agent"], "usable": best["usable"], "why": best["why"]}
 
 

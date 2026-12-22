@@ -64,7 +64,8 @@ def _recent(since, home=None):
 
 def _last_answer(since, home=None):
     """From the ends of the newest conversations. The CLI writes a refusal ("limit reached", an API error) as a line of
-    the model `<synthetic>`; another vendor's model behind Claude Code says nothing about Claude's own service."""
+    the model `<synthetic>`; another vendor's model behind Claude Code says nothing about Claude's own service. Whether
+    a Claude model was reached through a gateway or an API key instead of the subscription is not told apart."""
     from ..config import loads_deep_safe
     from ..usage import _ts
     newest = (0.0, False)
@@ -84,10 +85,11 @@ def _last_answer(since, home=None):
                 at = _ts(e["timestamp"]) if model else 0
             except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
                 continue                   # a line cut at the start, or not an answer
-            if model and at:
-                newest = max(newest, (at, model.startswith("claude") and not e.get("isApiErrorMessage")))
+            refused = bool(e.get("isApiErrorMessage")) or model == "<synthetic>"
+            if at and (refused or model.startswith("claude")):
+                newest = max(newest, (at, not refused))
                 break
-    return newest[0] if newest[1] and newest[0] >= since else None
+    return newest if newest[0] >= since and newest[0] else None
 
 
 def _skill_loads(home, since):
