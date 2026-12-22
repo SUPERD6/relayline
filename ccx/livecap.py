@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import learn
+from . import learn, sessions
 
 EVERY = 5.0          # seconds between two looks
 
@@ -36,17 +36,16 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     if get(cli).usage_live == "stream":
         usage = get(cli).parse(stdout, "", 0, None).usage
         return [(None, usage, None)] if usage else []
-    if cli == "claude" and session:
-        from .recover import _claude_partial
-        from .reqstats import claude_request_usages
-        usage, lines = _claude_partial(session, cwd, since, home)
-        own = [(None, usage, claude_request_usages(lines))] if any(usage.values()) else []
+    by_request = getattr(sessions.of(cli), "by_request", None)
+    if by_request and session:
+        usage, requests = by_request(session, cwd, since, home)
+        own = [(None, usage, requests)] if any(usage.values()) else []
     else:
         usage = partial_usage(cli, session, stdout, cwd, since=since, before=before, home=home)[0]
         own = [(None, usage, None)] if usage else []
     if not own:                                   # no transcript (an ephemeral run): what its stream surely shows, its
         floor = stream_floor(cli, stdout)         # sub-agents' requests possibly among it
-        if floor and cli == "claude" and before is None:      # with its first turn's `result`, as on the receipt
+        if floor and get(cli).turns_after_result and before is None:      # with its first turn's, as on the receipt
             floor = at_least(get(cli).parse(stdout, "", 0, None).usage, floor)
         return [(None, floor, None)] if floor else []
     return own + (children(cli, session, cwd, since, home, kids) if session and kids is not None else [])
@@ -57,16 +56,12 @@ def at_least(usage: dict | None, floor: dict) -> dict:
     return {**(usage or {}), **{k: max(v, (usage or {}).get(k) or 0) for k, v in floor.items()}}
 
 
-def children(cli: str, session: str, cwd: Path, since: float, home: Path | None = None, kids: dict | None = None) -> list[tuple]:
-    """The same for the attempt's own sub-agents, whose requests are in files of their own."""
-    if cli == "claude":
-        from .subagents import claude_children
-        return [(c["model"] or None, c["usage"], [c["usage"]]) for c in claude_children(session, cwd, home, since)]
-    if cli == "codex":
-        from .agents.codex import _add_children
-        usage = _add_children({}, session, since, dict(kids or {}))
-        return [(None, usage, None)] if any(usage.values()) else []
-    return []
+def children(cli: str, session: str, cwd: Path, since: float, home: Path | None = None, kids: dict | None = None,
+             counted: bool = False) -> list[tuple]:
+    """The same for the attempt's own sub-agents, whose requests are in files of their own. `counted`: they go on the
+    receipt now, so a tool that keeps what it counted in `kids` notes them there."""
+    read = getattr(sessions.of(cli), "children", None)
+    return read(session, cwd, since, home, kids if counted else dict(kids or {})) if read else []
 
 
 def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: float, home: Path | None, kids: dict,
@@ -74,10 +69,7 @@ def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: 
     """(the usage read back for an attempt the cap stopped with its own sub-agents' added, their USD): the cap counted
     them, so the receipt and the ledger do, at the same price: Claude's each at its own model's, Codex's (their files
     are summed without a model) at the attempt's. Marks Codex's as counted in `kids`."""
-    parts = children(cli, session, cwd, since, home, kids) if session else []
-    if parts and cli == "codex":
-        from .agents.codex import _add_children
-        _add_children({}, session, since, kids)
+    parts = children(cli, session, cwd, since, home, kids, counted=True) if session else []
     out = dict(usage)
     for _model, u, _requests in parts:
         for k, v in u.items():

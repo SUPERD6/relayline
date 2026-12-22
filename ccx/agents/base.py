@@ -88,6 +88,8 @@ class Adapter:
                                       # it in the output so far; "" = only at its end (--max-usd then cannot stop it)
     ended: Callable | None = None     # #1616: (its output so far) -> has it done its work and is only slow to go: the
                                       # cap then no longer stops it (`ends_with` for one whose last line tells)
+    turns_after_result: bool = False  # #1616: it can print a result and go on for another turn: one stopped in that
+                                      # turn has used more than the result says
     ask_quota: Callable | None = None  # (argv, env) -> its quota as its own program gives it, without a model: a list
                                       # of {"window", "used", "resets_at", "window_minutes"[, "group"]} with every
                                       # window there is; raises ValueError / OSError. None = no such command
