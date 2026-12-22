@@ -40,7 +40,6 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `doctor` | check installs, logins and wiring. `--verbose`, `--codex-lead`, `--backfill-kinds` (one-off, see below) | Shipped |
 | `doctor --codex-rule` | print a rule that lets a sandboxed Codex lead run ccx outside its sandbox | Experimental (not yet checked on a real run) |
 | `run` | delegate one task to the other agent (all options below) | Measured: see [Measured](measured.md) |
-| `ask` | quick read-only second opinion (`--to`, `--from`, `--cwd`, `--brief-file`, `--model`, `--effort`, `--no-fallback`: hard pin, no model swap and no other vendor, it stops with an error instead) | Shipped |
 | `resume` | follow up in the same sub-session. `--bg --wait`, `--env-fixed`, `--model --effort`, `--review`, `--check`, `--tier`, `--no-escalate`, `--budget`, `--max-usd`, `--namecheck`, `--from`, `--brief-file`, `--user-task-file` | Shipped |
 | `stop` | stop a running delegation (its whole process tree). `--wait`. A run counts as stopped only when its process is confirmed gone; otherwise `status: stop_unknown`, exit 2, with what to check next (#1340). `--abandon`: stop tracking the run without ending its process, recorded as `abandoned` (experimental, fake CLIs only) | Shipped |
 | `undo` | put back the files a write run changed; a dry run unless `--apply`; `--wrong` also records a verdict; `--piece` for a merged batch run; `--apply` is refused while the run, or a run that goes on from it, is running (`ccx stop` it first; the dry run still works and says so; #888) | Shipped |
@@ -55,10 +54,10 @@ and [Measured](measured.md). They are historical results on older code, not a te
 
 | Command | What it is for | Label |
 |---|---|---|
-| `ctx` | per-project context file every sub-agent reads: `show`, `add`; to create it use `project init` (`ctx init` does the same) | Shipped |
+| `ctx` | per-project context file every sub-agent reads: `show`, `add`; to create it use `project init` (`ctx init` does the same and is not recommended) | Shipped |
 | `project` | the project layer (`.ccx/`): `init`, `status`, `compact` | Shipped |
 | `fresh` | hand a long conversation to a fresh one of the same tool: `--as`, `--session`, `--note`, `--no-model`, `--max-chars`, `--launch`; `--minutes`, `--b`, `--risk` only with `lead.model_by_task` | Shipped; the model-by-task part is Measured, not recommended (Unknown) |
-| `inbox` | keep a file or an email the user gave you in `.ccx/inbox` with one journal line: `--file`, `--name`, `--by` | Shipped |
+| `inbox` | not recommended (give the session the file's path instead): keep a file or an email the user gave you in `.ccx/inbox` with one journal line: `--file`, `--name`, `--by` | Shipped |
 | `skills` | `find` (search the shared library), `install` (`--apply`, `--replace`), `stats` | Shipped |
 
 ### Accounting and reports
@@ -87,15 +86,17 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `init` | create the shared hub: `--hub`, `--snapshot`, `--external-sync`, `--force` | Shipped |
 | `projects` | the catalog of your projects: `scan` (`--root`), `show` | Shipped |
 | `where` | which project a sentence is about: `--limit` | Shipped |
-| `intake` | tasks you file as issues in a PRIVATE GitHub repository: `status`, `list`, `pull`, `ask`, `done` (`--pr`, `--branch`, `--cost`, `--unverified`, `--close`) | Experimental (needs `intake.github`; not verified against a real repository) |
+| `intake` | not recommended (give the lead session the issue link instead): tasks you file as issues in a PRIVATE GitHub repository: `status`, `list`, `pull`, `ask`, `done` (`--pr`, `--branch`, `--cost`, `--unverified`, `--close`) | Experimental (needs `intake.github`; not verified against a real repository) |
 | `sync` | link skills, memory, hooks and MCP into both tools; dry run unless `--apply`; `--only skills,memory,hooks,mcp` | Shipped |
 | `config` | `set`, `get`, `list` | Shipped |
 | `uninstall` | remove ccx hooks, blocks and links; dry run unless `--apply` | Shipped |
 | `repair` | re-count ledger rows written before a counting fix; dry run unless `--apply` | Shipped |
 | `agents` | each agent CLI: vendor, abilities, tested version | Shipped |
-| `ability` | task-specific model evidence and your preferences: `show`, `rebuild`, `set VENDOR.MODEL TASK prefer\|avoid\|clear`, `--json`; advisory only | Shipped (preferences do not steer routing yet) |
+| `ability` | (`set` not recommended: it does not steer routing, pick with `run --to` / `--model`) task-specific model evidence and your preferences: `show`, `rebuild`, `set VENDOR.MODEL TASK prefer\|avoid\|clear`, `--json`; advisory only | Shipped (preferences do not steer routing yet) |
 | `roles` | opt-in role assignments: `show`, `set`, `unset`, `--cwd`, `--project`, `--ability` | Experimental (fake CLIs only); empty by default |
 | `relay` | quota handoff: `capture` and `continue` (`capture`: `--hook`, `--source`, `--session-id`, `--goal`, `--progress`, `--next-step`, `--check`; `continue`: `--to`, `--budget-seconds`, `--old-stopped`, `--launch`, `--force-unconfirmed`, `--check`, `--use-packet-check`, `--check-timeout-seconds`; both: `--cwd`, `--git-timeout-seconds`) | Experimental (opt-in, no transparent takeover; see [relay](relay.md)) |
+| `ask` | quick read-only second opinion (`--to`, `--from`, `--cwd`, `--brief-file`, `--model`, `--effort`, `--no-fallback`: hard pin, no model swap and no other vendor, it stops with an error instead) | Shipped |
+| `now` | show open work in this project, read-only | Experimental |
 
 `ccx q hold q1 --question "Keep the old parser?" --options yes,no` pauses that piece until answered.
 Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. Use its ID in
@@ -128,7 +129,7 @@ While the question is open, even `ccx q done q1 --ok 0` is refused. Answer with 
 | `trial` | a week of half-self, half-delegated tasks: `start` (`--days`, `--rate`, `--note`), `stop`, `tag`, `report` (`--markdown`) | Shipped |
 | `ab` | `done --ok 0\|1 AB_ID`: close an A/B self-run sample | Shipped |
 | `bench` | public benchmark data for routing: `sources`, `refresh` | Shipped |
-| `improve` | log a problem and its fix for a skill or tool: `add`, `list` | Shipped |
+| `improve` | not recommended (file a GitHub issue instead): log a problem and its fix for a skill or tool: `add`, `list` | Shipped |
 | `namecheck` | names no scope defines in changed Python functions: `--run`, `--base`, `--json`; exit 1 on a hit | Measured: [config note](../config/tiers.toml) (0 false positives on this repository and the standard library; one true hit in the r5 files) |
 
 ## `ccx run`: every option
@@ -262,6 +263,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | `board.github` (empty), `board.max_machine_turns` (6) | private-repository fallback between computers; machine messages in a row | Shipped |
 | `intake.github`, `intake.label` | private repository and label for `ccx intake` | Experimental (not verified against a real repository) |
 | `projects.roots` (empty) | where `ccx projects scan` looks | Shipped |
+| `projects.exclude` (empty) | folders the scan leaves out, with everything under them (`;`-separated; absolute paths, `~` expands; a relative one is not used; letter case matters outside Windows, so on macOS write the folder's exact case). Always skipped: folders under the system temp folder (unless a root is itself inside it), `pytest-of-*`, and `tmp` followed by exactly 8 letters, digits or `_` with at least one digit. If you run pytest with a custom `--basetemp` outside the system temp folder, add that folder to `projects.exclude`: its subfolders are not recognised by name | Shipped |
 | `autonomy.level` (`L1`) | L0 advise only, L1 read-only alone, L2 may merge small branches (file: `max_lines` 80, `max_files` 5, `protected`) | Shipped (L0/L1); L2 Experimental (auto-merge end to end is not verified) |
 | `relay.enabled` (`false`) | quota capture and explicit continuation | Experimental |
 | env `CCX_HUB`, `CCX_CONFIG` | use another hub, or another personal config file | Shipped |
