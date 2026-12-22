@@ -655,6 +655,11 @@ def backfill_kinds(p: Paths) -> dict:
     return {"done": True, "already": False, **st["kind_backfill"]}
 
 
+def _split_unusable(p: Paths, e: Exception) -> None:
+    print(f"note: the task-split skill at {_skill_file(p, 'split')} could not be used ({type(e).__name__}: {e}); "
+          "how long this run took was not recorded there", file=sys.stderr)
+
+
 def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
     """Feed every attempt of a run back into the skills. Failed earlier attempts count as failures of
     their rung; the last attempt counts as `final_ok`. Needs a difficulty b (from the rubric)."""
@@ -671,6 +676,8 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
             sp = module(p, "split")
         except FileNotFoundError:
             sp = None
+        except Exception as e:  # noqa: BLE001 — task-split is optional here: what routing learns does not need it
+            _split_unusable(p, e)
     atts = record.get("attempts", [])
     # #437: task-routing picks carry route.kind (--kind, else read mode -> read, else code). A pick fixed with
     # --tier / --model / --provider has none, so its kind comes from the run's mode the same way; --kind is not
@@ -702,6 +709,9 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
                     out.append({"split": sp.record(rung, float(route["minutes"]), ok)})
             except SystemExit:
                 pass                      # rung without a horizon prior: skip
+            except Exception as e:  # noqa: BLE001 — e.g. an older copy in the hub without `record`
+                _split_unusable(p, e)
+                sp = None
     if first_p is not None and record.get("caller") and hasattr(tr, "record_bias"):
         # the lead's estimate vs what happened: learns whether this lead tends to under- or over-estimate
         secs = sum(a.get("seconds") or 0 for a in atts)
