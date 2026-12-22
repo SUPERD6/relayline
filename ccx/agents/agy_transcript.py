@@ -130,6 +130,7 @@ def state(lines: list[str], st: dict | None = None) -> dict:
                           key=f"{e.get('step_index')}|{e.get('created_at') or ''}")
         elif kind == "PLANNER_RESPONSE":
             st["marks"] = True
+            st["why"] = ""                              # the model went on: an earlier tool error was not where it ended
             calls = _calls(e)
             if calls:
                 st["work"] = st["work"] or any(c in WORK for c in calls)
@@ -139,7 +140,8 @@ def state(lines: list[str], st: dict | None = None) -> dict:
         elif kind == "GENERIC" and st["turn"] == "open":
             # a tool came back; the agent goes on, or was cut off. A tool's error is not a stop (the model usually
             # goes on), so no turn here is ever taken as stopped: with no finish mark it may still be running, and the
-            # notice says so. An error that reads like a usage limit is said ("its usage limit was full").
+            # notice says so. An error that reads like a usage limit is said ("its usage limit was full") only while it
+            # is the last thing written: a command's output can say "quota" and the model then goes on.
             if e.get("status") == "ERROR":
                 err = e.get("error") if isinstance(e.get("error"), str) else json.dumps(e.get("error"))
                 st["why"] = "quota" if tk.looks_like_quota(err) else st["why"]

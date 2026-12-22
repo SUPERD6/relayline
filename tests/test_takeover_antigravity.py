@@ -105,6 +105,13 @@ class TestNotice(Base):
         self.assertIn(OPEN, out)
         self.assertIn("usage limit was full", out)
 
+    def test_quota_words_in_a_command_output_the_model_went_past_are_not_said(self):
+        self.conversation(user(ASK), step(EDIT), result(), step(RUN, i=3),
+                          result(i=4, error="exit 1: test_quota_reset failed"), step(EDIT, i=5), result(i=6))
+        out = self.delta()
+        self.assertIn(OPEN, out)
+        self.assertNotIn("usage limit was full", out)
+
     def test_a_new_request_is_offered_again_and_a_new_one_with_no_work_is_not(self):
         log = self.conversation(user(ASK), step(EDIT), result())
         self.assertIn(OPEN, self.delta())
@@ -182,12 +189,12 @@ class TestHandoff(Base):
         self.assertIn("no antigravity session file found", r.stdout)
 
     def test_a_failure_is_tied_only_to_the_command_just_before_it(self):
-        self.conversation(user(ASK), step(RUN), result(), step(READ, i=3), result(i=4, error="no such file"),
-                          step(RUN, READ, i=5), result(i=6, error="exit 1"))
+        self.conversation(user(ASK), step(RUN), result(), result(i=3, error="second result"),
+                          step(READ, RUN, i=5), result(i=6, error="exit 1"))
         r = self.handoff()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("no such file", r.stdout)
-        self.assertNotIn("exit 1", r.stdout)
+        self.assertNotIn("second result", r.stdout)                             # not the step just before
+        self.assertNotIn("exit 1", r.stdout)                                    # a step of two calls
 
     def test_mem_suggest_does_not_offer_it(self):
         r = self.ccx("mem", "suggest", "--from-transcript", "antigravity")

@@ -226,11 +226,12 @@ def _installed_readable() -> list[str]:
     return [a for a in _readable() if find_bin(a)]
 
 
-def _whose_session(agent: str | None) -> str:
+def _whose_session(agent: str | None, usage: bool = False) -> str:
     """What to say when no readable tool is named: the installed ones ccx can read, or that it cannot read any of
-    those installed (a person with neither Claude Code nor Codex is not told to use them; #1199 step 4)."""
+    those installed (a person with neither Claude Code nor Codex is not told to use them; #1199 step 4). `usage`:
+    only tools whose usage is read (`mem suggest`), not one read for handoffs alone."""
     from .. import sessions
-    have = _installed_readable()
+    have = [a for a in _installed_readable() if not usage or a in sessions.readable()]
     if have:
         return "say whose session: --from-transcript " + "|".join(have)
     if agent and agent != "user":
@@ -565,7 +566,7 @@ def cmd_mem(a) -> int:
         agent = a.from_transcript or _caller(None)
         from .. import sessions
         if agent not in sessions.readable():
-            raise ValueError(_whose_session(agent))
+            raise ValueError(_whose_session(agent, usage=True))
         exclude = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
         f = find_session(agent, Path.cwd(), exclude, a.session) or find_session(agent, root, exclude, a.session)
         if not f:
