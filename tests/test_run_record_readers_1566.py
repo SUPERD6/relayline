@@ -4,6 +4,7 @@ Path.read_text raising PermissionError a few times. Real git in a temp folder, a
 from __future__ import annotations
 
 import ast
+import contextlib
 import json
 import os
 import time
@@ -14,7 +15,8 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, ledger, pipeline, relay_lock, review, tokenflow, ui, ways, workspace
+from ccx import cli, learn, ledger, pipeline, relay_lock, review, tokenflow, ui, ways, workspace
+from ccx.commands import delegation
 from ccx.config import Paths
 from ccx.delegate import Request
 from ccx.review_task import assigned_task
@@ -354,10 +356,27 @@ def test_the_reader_tells_missing_from_damaged_from_refused(tmp_path, junk):
     assert ledger.look_record(f) == (None, ledger.DAMAGED)
 
 
+def test_the_one_time_backfill_leaves_no_run_out(env, monkeypatch):
+    _, p = env
+    f = write(p, "r1", {"route": {"b": 1.0}, "mode": "write", "learned": True, "attempts": [
+        {"agent": "codex", "model": "m", "effort": "low"}]})
+    state = {"counts": {"codex:m:low": 1}}
+    monkeypatch.setattr(learn, "module", lambda *_: SimpleNamespace(
+        _Lock=lambda _p: contextlib.nullcontext(), state_path=lambda: p.hub / "state.json",
+        load_state=lambda: state, save_state=lambda st: None))
+    with refused(f):
+        assert learn.backfill_kinds(p)["runs"] == 1
+
+
+def test_a_task_goes_on_from_its_last_run(env):
+    _, p = env
+    f = write(p, "r1", {"task": "t", "step": 1})
+    with refused(f):
+        assert [r["run_id"] for r in delegation._run_records(p)] == ["r1"]
+
+
 # (module, function) that parses run.json, or a path it is given that may be one, and why that is all right
 ALLOWED = {
-    ("learn.py", "backfill_kinds"): "waits for #1549, which edits the lines beside it",
-    ("commands/delegation.py", "_run_records"): "waits for #1551, which edits the lines beside it",
     ("ui.py", "json_file"): "reads any JSON file; run.json is handed to ledger.look_record first (tested above)",
 }
 READERS = {"read_record", "look_record", "load_run"}

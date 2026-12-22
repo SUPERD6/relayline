@@ -594,11 +594,12 @@ def backfill_kinds(p: Paths) -> dict:
     kind_counts), so nothing counts twice. Never more per rung than the skill counted. Done once (`kind_backfill` marks it).
     Run records are read before the state lock is taken (a lock held over 10 s is taken for stale by other writers);
     inside it only load, count and save."""
+    from .ledger import read_record       # a function import: ledger imports this module
     tr = module(p, "routing")
     records = []
     for f in sorted(p.runs.glob("*/run.json")):
         try:
-            rec = json.loads(f.read_text(encoding="utf-8"))
+            rec = read_record(f)
         except (OSError, ValueError):
             continue
         if isinstance(rec, dict) and isinstance(rec.get("route"), dict) and isinstance(rec.get("attempts"), list):

@@ -8,5 +8,4 @@
     its notes, instead of silently judging against the list of issues.
   - The page says that a run's record cannot be read instead of "no ccx run", counts such records above the run list,
     and shows child sessions as unknown instead of none, or of a resumed run's children counted twice.
-  - Not yet: `ccx doctor --backfill-kinds` and the search for a step's earlier runs by `ccx task resume`, which
-    still skip such a record.
+  - `ccx doctor --backfill-kinds` and `ccx task resume`'s search for a step's earlier runs wait for such a record too.
