@@ -88,6 +88,7 @@ class TestHooksSkipTheUI(unittest.TestCase):
         self.env.update(CCX_HUB=str(self.hub), CCX_CONFIG=str(t / "user-config.toml"), CLAUDE_CONFIG_DIR=str(t / "claude"),
                         CODEX_HOME=str(t / "codex"), CODEX_SQLITE_HOME=str(t / "codex"), DSH_HOME=str(t / "dsh"),
                         CCX_NO_BENCH_REFRESH="1", CCX_NO_QUOTA_PROBE="1", CCX_NO_START_ARCHIVE="1",
+                        CCX_NO_START_SUMMARY="1",      # no detached process left behind (#1689)
                         CCX_HOOK_TIMEOUT_S="60")
         subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
         state = self.hub / "ccx"

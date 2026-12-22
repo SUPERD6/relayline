@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 
 from pathlib import Path
 
@@ -477,6 +478,18 @@ def cmd_mem(a) -> int:
                 print(out)
             return 0
         from .. import now_hook
+        from .. import start_summary as ss    # #1689: counts and upkeep in a small process started right here
+        summary = ss.load(p)
+        busy = not a.peek and not ss.disabled() and ss.busy(p)      # the process is still counting: leave it be
+        late = ss.late(p, summary) if not a.peek and not busy else None   # an earlier one left without writing
+        stale = bool(summary) and not ss.fresh(summary)
+        if a.peek:
+            here = True                       # upkeep in this hook, as before #1689 (`maintain` skips it on peek)
+        elif busy:
+            here = False
+        else:                                 # late or stale: the upkeep here, the process only counts
+            here = late is not None or stale
+            here = not ss.schedule(p, counts_only=here) or here
         from ..lead_slim import minimal_context_on
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
@@ -491,7 +504,7 @@ def cmd_mem(a) -> int:
             if not a.peek:
                 takeover.commit(p)
                 from ..startup_maintenance import maintain
-                maintain(p)
+                maintain(p, upkeep_here=here)
             if hook is not None:
                 now_hook.append(slim, p, a.as_, hook, start=True, slim=True, peek=a.peek)
             if any(slim):
@@ -560,22 +573,28 @@ def cmd_mem(a) -> int:
                 parts.append(wq.unfinished_line(root))
             except Exception as e:  # noqa: BLE001 — never break session start
                 hooktimeout.note(e, "work queue")
+        counted_here: list[str] = []   # #1689: the numbers this start counted itself (said below, when it matters)
         try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
             hints(parts, a.as_)
             from ..lang import say
-            from ..waitcount import waiting_hint     # not ..ui: the web UI only when it counts again (#1686)
-            n = waiting_hint(p)                  # #1520: cached, not every run record at every start
+            from ..waitcount import waiting_count
+            t0 = time.time()
+            n, at = waiting_count(p)          # the cache while the ledger did not change and it is young, else now
+            if at >= t0:
+                counted_here.append("hint_summary_waiting")
             if n:
-                parts.append(say("hint_waiting", p, n=n))
+                parts.append(say("hint_waiting", p, n=n, at=ss.clock(at)))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "waiting items")
         try:                           # the project catalog: a project named without a path -> `ccx where`
             hints(parts, a.as_)
-            from .. import projects as pj
             from ..lang import say
-            n = len(pj.load(p).get("projects") or [])
+            t0 = time.time()
+            n, at = ss.projects_count(p, summary)
+            if at >= t0:
+                counted_here.append("hint_summary_projects")
             if n:
-                parts.append(say("hint_projects", p, n=n))
+                parts.append(say("hint_projects", p, n=n, at=ss.clock(at)))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "project catalog")
         cfg = None
@@ -609,9 +628,26 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "new models")
         hints(parts, a.as_)
+        try:                           # #1689: one line when the summary could not be used: why, what was counted here
+            from ..lang import say
+            why = None
+            if late is not None:
+                why = say("hint_summary_late", p, at=ss.clock(late))
+            elif busy:
+                since = ss.scheduled_at(p)
+                why = say("hint_summary_busy", p, at=ss.clock(since) if since else "?")
+            elif stale:
+                why = say("hint_summary_old", p, at=ss.clock(summary["at"]))
+            if why:
+                now = (say("hint_summary_now", p, what=say("hint_summary_sep", p).join(say(k, p) for k in counted_here))
+                       if counted_here else "")
+                parts.append(say("hint_summary", p, why=why, now=now))
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "start summary")
+        hints(parts, a.as_)
         if not a.peek:
             from ..startup_maintenance import maintain
-            maintain(p)
+            maintain(p, upkeep_here=here)
         if hook is not None:
             now_hook.append(parts, p, a.as_, hook, start=True, peek=a.peek)
         out = "\n\n".join(x for x in parts if x)

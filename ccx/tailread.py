@@ -128,19 +128,22 @@ def region_start(path, size: int, since: float, chunk: int = 1 << 20) -> int:
     return 0
 
 
-def _sweep(path: Path) -> None:
-    """Remove `<name>.<pid>.tmp` files whose writer is dead (a hook killed while writing leaves one behind)."""
+def _sweep(path: Path, keep_s: float | None = None) -> None:
+    """Remove `<name>.<pid>.tmp` files whose writer is dead (a hook killed while writing leaves one behind); with
+    `keep_s`, also those older than that whatever their pid says (a writer that gives up sooner, its pid reused)."""
     from .runners import pid_alive
     for old in path.parent.glob(f"{path.name}.*.tmp"):
         try:
             pid = int(old.name[len(path.name) + 1:-4])
         except ValueError:
             continue
-        if pid != os.getpid() and not pid_alive(pid):
-            try:
+        if pid == os.getpid():
+            continue
+        try:
+            if not pid_alive(pid) or (keep_s is not None and time.time() - old.stat().st_mtime > keep_s):
                 old.unlink()
-            except OSError:
-                pass
+        except OSError:
+            pass
 
 
 def read_json(path: Path) -> dict:

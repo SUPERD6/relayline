@@ -15,6 +15,7 @@ import os
 import sys
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 DEFAULT_S = 2.0
@@ -109,6 +110,18 @@ def note(error: BaseException | str, step: str = "", n: int = 1, *, prefix: str 
                 out.write(line)
     except Exception:  # noqa: BLE001 — recording never changes what the hook does; Exhausted still passes
         pass
+
+
+@contextmanager
+def recording(name: str, p):
+    """note() records under `name` here, without a time limit: for the start summary's own process (#1689), whose
+    failures `ccx doctor` should see as it sees a hook's."""
+    global _hook
+    before, _hook = _hook, (name, p)
+    try:
+        yield
+    finally:
+        _hook = before
 
 
 def run(name: str, fn, p, timeout: float | None = None, *, clock=time.monotonic) -> int:
