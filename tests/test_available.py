@@ -674,9 +674,9 @@ def test_the_account_is_never_shown():
         True, "Signed in as <account> (Google OAuth).")
     assert available.login_answer(0, "Signed in as o'brien@example.com") == (True, "Signed in as <account>")
     assert available.login_answer(1, "Not signed in.") == (False, "Not signed in.")
-    assert available.login_answer(3, "keyring locked for a@b.co") == (None, "keyring locked for <account>")
+    assert available.login_answer(3, "keyring locked for nobody@example.com") == (None, "keyring locked for <account>")
     for indent in (None, 2):                                               # JSON is read first, whatever else it names
-        out = json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "a@b.co", "orgName": "x"}, indent=indent)
+        out = json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "nobody@example.com", "orgName": "x"}, indent=indent)
         assert available.login_answer(0, out) == (True, "claude.ai")
 
 
