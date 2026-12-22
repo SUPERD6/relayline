@@ -1266,23 +1266,24 @@ model without a known price is refused, since its spend couldn't be counted agai
 a quota fallback or as a reviewer on their own; only DeepSeek through Claude Code is in automatic routing (it has
 calibration and prices), the others need `--provider` / `--to` until they are calibrated.
 
-**Antigravity CLI (`agy`, experimental).** Sub-agent only, written from Google's pages and tested with a stand-in;
-never run with a real `agy`, so treat every line here as to be checked. Install and sign in to `agy` yourself, take a
-model slug from `agy models`, then `ccx run "task" --to antigravity --model <slug>`. No model is built in: without
-`--model`, add `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
-own tiers.toml. Until then ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
-selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming it (`--to`, `--with`, a role) without a
-model says what to add. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
+**Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
+1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613); write
+tasks, and anything over ACP, have not been run with an account. It can also be driven over ACP, off
+as shipped ([what that is, how it differs, how to switch it on](acp.md)). Install and sign in to `agy` yourself, then
+`ccx run "task" --to antigravity`: it runs on the account's own model; `--model <slug>` (from `agy models`) picks one, and
+`antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
+own tiers.toml set one for good. Without such rows ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
+selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
 read-only guarantee, and ccx does not check whether a read run changed files). In that mode `agy` refuses every
-command, `git status` included, and stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
+command, `git status` included, and on its own flags stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
 tools only: give a task that needs a command to another agent. A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
 `--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
 and it also edits other git repositories outside the task's folder; set
 `[permissions.antigravity] write = ["--mode", "accept-edits"]` to keep edits inside it. ccx looks only at the
 task's folder, so it neither shows, reviews nor undoes a change made elsewhere. If a write run changes nothing,
 read `stderr.<n>.log` in its run folder: a warning that `auto` was not available lands there. A tool call that is not approved
-is denied while `agy` still exits 0, so give write tasks a `--check`. An API-key setup (`GEMINI_API_KEY`) needs that
+is denied, never approved by ccx, so give write tasks a `--check`. An API-key setup (`GEMINI_API_KEY`) needs that
 name in `security.env_pass`.
 
 ## Experimental, measured, not recommended
@@ -1553,7 +1554,8 @@ One line per installed tool: version, login, quota and the models ccx would use,
 when, and at the end who can take work, with a reason. `--json` gives the same as rows (`ccx/available.py`: `rows`,
 `pick`, for code that needs to know who can take over).
 
-- `usable` is `no` when it cannot run: not installed, logged out, no model configured, or a quota window used up.
+- `usable` is `no` when it cannot run: not installed, logged out, no model configured (Antigravity can do without one, below),
+  or a quota window used up.
   It is `unknown` when the login or the quota is not known, or a window's reading is older than
   `quota.auto_refresh_min` (60 minutes when that is off): an unknown quota is never taken as quota left. The one
   exception: a tool that answered within that time (a ccx run, or your own Claude Code conversation) and has not failed
@@ -1589,7 +1591,10 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
 - The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
-  you configure one or name one with `--model`.
+  you configure one or name one with `--model`. Antigravity without one can still be named: it then runs on the account's own model
+  (`by_name` in the rows; the last line never names it). Which of its two quotas that model uses is not known beforehand, so it
+  is `yes` only when both have some left, and `no` when both are used up, or
+  when `security.allowed_models` does not list `antigravity:default`.
 
 ### Real-use extras in the daily page (`ccx report --daily --real-use`, #541)
 
