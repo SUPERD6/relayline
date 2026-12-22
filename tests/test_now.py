@@ -111,6 +111,20 @@ def test_checkpoint_reports_only_state_and_step(project):
     assert not any(key in text for key in ("execution ", "delivery ", "check ", "review ", "decision ", "version unknown"))
 
 
+def test_checkpoint_saved_before_later_work_says_so(project):
+    task(project, "old", "done", "doing")
+    plan = project / ".ccx" / "tasks" / "old" / "plan.json"
+    at = time.time() - 2 * 86400
+    os.utime(plan, (at, at))
+    _run(paths(), project, "later-one", label="Follow-up")              # a run from after the checkpoint (#1550)
+    rows = now(project, "--json")["items"]
+    cp = next(r for r in rows if r["source"] == "checkpoint")
+    assert cp["later"] == 1 and "_saved" not in cp
+    assert "saved before 1 later run or PR on this card: may be out of date" in now(project, "--all")
+    os.utime(plan, None)                                                # saved again just now: current
+    assert "later" not in next(r for r in now(project, "--json")["items"] if r["source"] == "checkpoint")
+
+
 @pytest.mark.parametrize("accepted", [False, True])
 def test_queue_retry_folds_previous_run(project, accepted):
     p = paths()

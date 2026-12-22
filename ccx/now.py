@@ -213,7 +213,8 @@ def _checkpoints(root, items, reader):
                    "group": group, "status": state, "done": done, "total": len(steps),
                    "worker": current.get("agent") or plan.get("agent"),
                    "next": current.get("reason") or current.get("title"),
-                   "facts": {"state": state, "step": current.get("n")}}
+                   "facts": {"state": state, "step": current.get("n")},
+                   "_saved": (folder / "plan.json").stat().st_mtime}
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, SystemExit):
             reader.bad += 1
 
@@ -229,6 +230,7 @@ def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
     items.extend(prs)
     sessions, missing = now_sessions.collect(cwd, root, index["generated"], reader.sub_sessions)
     items.extend(sessions)
+    _mark_later(items)
     order = {name: n for n, name in enumerate(HEADINGS)}
     items.sort(key=lambda i: (order[i["group"]], -(i.get("at") or 0)))
     stamp = datetime.fromtimestamp(index["generated"], timezone.utc).isoformat(timespec="seconds")
@@ -236,6 +238,20 @@ def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
             "incomplete": index["incomplete"] + reader.bad + len(missing) + (github in now_github.INCOMPLETE),
             "incomplete_sessions": missing, "github": github, "github_merged_capped": merged_capped,
             "items": items, "notice": NOTICE}
+
+
+LATER_S = 600   # a run or PR this much newer than a checkpoint's last save counts as later work
+
+
+def _mark_later(items):
+    """A checkpoint saved before runs or PRs on the same card may no longer say where the work stands (#1550): its
+    row gets `later`, how many of them came after. Sessions do not count: the one asking is always newer."""
+    work = [i.get("at") for i in items if i["source"] in ("run", "github")]
+    for row in items:
+        saved = row.pop("_saved", None)
+        if row["source"] == "checkpoint" and isinstance(saved, (int, float)):
+            if n := sum(isinstance(at, (int, float)) and at > saved + LATER_S for at in work):
+                row["later"] = n
 
 
 def _short(value, size=60):
@@ -268,6 +284,9 @@ def _line(row):
             parts.append(f"{count} earlier attempt{'s' if count != 1 else ''}")
     if row.get("next"):
         parts.append("next: " + _short(row["next"]))
+    if n := row.get("later"):
+        parts.append(f"saved before {n} later run{'s' if n != 1 else ''} or PR{'s' if n != 1 else ''} on this card: "
+                     "may be out of date")
     return " · ".join(parts)
 
 

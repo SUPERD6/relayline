@@ -1,0 +1,1 @@
+- `ccx now`: a checkpoint task last saved before runs or PRs on the same card says it may be out of date, with how many came after (JSON `later`). (#1550)
