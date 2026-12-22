@@ -7,9 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from ccx import board, ledger, queue, ui, workbench
+from ccx import board, cli, ledger, queue, ui, workbench
 from ccx.config import Paths
+from ccx.workbench_actions import Refused
 from test_ui import pieces, put_run
+from test_workbench import _find, _job, _run, clerk, desk  # noqa: F401 - the workbench's fixtures
 
 CCX = Path(ui.__file__).resolve().parent
 STATIC = CCX / "ui_static"
@@ -154,6 +156,136 @@ def test_a_file_that_cannot_be_opened_is_counted(p, work):
     assert page.skipped[f] == desk.skipped[f] == 1
     f.rmdir()
     assert ui.board_entries(page, work) == [] and page.skipped[f] == 0       # no board is not a damaged one
+
+
+@pytest.fixture
+def locked(monkeypatch):
+    """Files in the returned set cannot be opened by the page (a scanner or another program holds them)."""
+    shut = set()
+
+    def opener(f, *a, **kw):
+        if f in shut:
+            raise PermissionError(13, "held by another program")
+        return open(f, *a, **kw)
+    monkeypatch.setattr(ui, "open", opener, raising=False)
+    return shut
+
+
+def test_a_file_that_stays_shut_keeps_showing_what_was_read(p, work, locked):
+    f = work / ".ccx" / "board.jsonl"
+    f.write_bytes(b"null\n" + MESSAGES[0] + b"\n" + MESSAGES[1])            # a damaged line; the last one has no newline
+    page, desk = ui.Reader(p), ui.Reader(p, keep_last=False)
+    assert [e["id"] for e in ui.board_entries(page, work)] == [1, 2] and ui.board_entries(desk, work)
+    with f.open("ab") as fh:
+        fh.write(b"\n" + j(id=3) + b"\n")
+    locked.add(f)
+    for _ in range(3):
+        assert [e["id"] for e in ui.board_entries(page, work)] == [1, 2] and page.skipped[f] == 2
+        assert ui.board_entries(desk, work) == [] and desk.skipped[f] == 1
+    locked.clear()
+    for rd in (page, desk):
+        assert [e["id"] for e in ui.board_entries(rd, work)] == [1, 2, 3] and rd.skipped[f] == 1
+
+
+def test_a_judged_run_does_not_wait_again_while_the_ledger_is_shut(p, work, locked):
+    for rid in ("r1", "r2"):
+        put_run(p.hub, rid, work)
+    verdict = j(type="verify", run_id="r1", ok=True, ts=1.0) + b"\n"
+    p.ledger.write_bytes(RUN1 + b"\n" + RUN2 + b"\n" + verdict)
+    rd = ui.Reader(p)
+    assert ui.waiting(p, rd=rd) == 1
+    with p.ledger.open("ab") as f:
+        f.write(j(type="verify", run_id="r2", ok=True, ts=2.0) + b"\n")
+    locked.add(p.ledger)
+    for _ in range(3):
+        ui.collect(p, work, rd=rd)
+        assert ui.waiting(p, rd=rd) == 1
+    locked.clear()                                                         # same size and times: only now readable
+    assert ui.waiting(p, rd=rd) == 0
+
+
+def test_the_session_start_count_parses_only_the_verdicts(p, work, monkeypatch):
+    put_run(p.hub, "r1", work)
+    p.ledger.write_bytes(RUN1 + b"\n" + BAD["a byte that is not UTF-8"] + b"\n" + RUN2 + b"\n"
+                         + j(type="verify", run_id="r1", ok=False) + b"\n" + BAD["not an object"] + b"\n"
+                         + j(type="verify", run_id="r1", ok=True))
+    assert ledger.read_verdicts(p) == ledger.last_verdicts(ledger.rows(p)) != {}
+    real, seen = ledger.read_row, []
+    monkeypatch.setattr(ledger, "read_row", lambda line: seen.append(line) or real(line))
+    assert ui.waiting(p) == 0
+    assert seen and all('"verify"' in line for line in seen)
+
+
+# ---- the page shows a damaged queue; nothing is written that the queue then refuses
+# What `queue.load` refuses, or reads otherwise than the page.
+REFUSED = {**{k: v for k, v in BAD.items() if k != "half a line"},
+           "an item with no time": j(ev="add", id="q2", title="Two"),
+           "an update with an odd time": j(ev="update", id="q1", status="failed", ts="now")}
+
+
+def _piece(desk, work):  # noqa: F811
+    _run(desk.p, work, label="q:q1", check={"passed": True})
+    queue.add(work, "One", "a")
+    queue.update(work, "q1", status="done", run="receipt")
+    return _find(desk, queue_id="q1")
+
+
+def _records(p, work):
+    return [f.read_bytes() for f in (p.runs / "receipt" / "run.json", p.ledger, queue.journal(work))]
+
+
+@pytest.mark.parametrize("end", [b"\n", b""], ids=["whole line", "no newline"])
+@pytest.mark.parametrize("case", REFUSED)
+def test_a_verdict_is_refused_before_a_damaged_queue_can_refuse_half_of_it(
+        tmp_path, desk, clerk, digits, case, end):  # noqa: F811
+    work = tmp_path / "work"
+    row = _piece(desk, work)
+    preview = clerk.prepare(_job(row))
+    with queue.journal(work).open("ab") as f:
+        f.write(REFUSED[case] + end)
+    before = _records(desk.p, work)
+    for action in ("accept", "reject"):
+        with pytest.raises(Refused, match="queue_unreadable|changed"):
+            clerk.prepare(_job(row, action))
+    with pytest.raises(Refused, match="queue_unreadable|changed"):
+        clerk.confirm({"nonce": preview["nonce"]})
+    assert _records(desk.p, work) == before
+    if end:
+        shown = _find(desk, queue_id="q1")                                 # still listed, with nothing to press
+        assert shown["title"] == "One" and shown["actions"] == [] and desk.snapshot()["incomplete"] == 1
+
+
+def test_a_refused_queue_is_named(tmp_path, desk, clerk):  # noqa: F811
+    row = _piece(desk, tmp_path / "work")
+    with queue.journal(tmp_path / "work").open("ab") as f:
+        f.write(b"null\n")
+    with pytest.raises(Refused, match="queue_unreadable"):
+        clerk.prepare(_job(row))
+    assert "queue_unreadable:[" in (STATIC / "workbench.js").read_text(encoding="utf-8")
+
+
+def test_a_line_queue_commands_skip_does_not_stop_a_verdict(tmp_path, desk, clerk):  # noqa: F811
+    work = tmp_path / "work"
+    _piece(desk, work)
+    with queue.journal(work).open("ab") as f:
+        f.write(BAD["half a line"] + b"\n")
+    row = _find(desk, queue_id="q1")
+    assert row["actions"] == ["accept", "reject"]
+    clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
+    assert queue.load(work)["items"]["q1"]["verdict"] is True
+
+
+def test_ccx_verify_refuses_before_it_writes(tmp_path, desk, monkeypatch, capsys):  # noqa: F811
+    """The page's `ccx verify` buttons: a queue's run whose piece the page could not read is listed on its own."""
+    work = tmp_path / "work"
+    _piece(desk, work)
+    with queue.journal(work).open("ab") as f:
+        f.write(b"null\n")
+    monkeypatch.chdir(tmp_path)
+    before = _records(desk.p, work)
+    assert cli.main(["verify", "receipt", "--ok", "1"]) != 0
+    assert "queue.jsonl line" in capsys.readouterr().out
+    assert _records(desk.p, work) == before
 
 
 @pytest.mark.parametrize("event", ["verify", "dismiss"])
