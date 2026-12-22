@@ -370,6 +370,11 @@ def subagent_switches(cfg: dict) -> dict:
     return {k: (c[k] if isinstance(c.get(k), bool) else d) for k, d in SUBAGENT_SWITCHES.items()}
 
 
+def codex_repo_settings_off(cfg: dict) -> bool:
+    """Whether a read-mode Codex run leaves out the task repository's own `.codex/` (default on)."""
+    return (cfg.get("codex_subagent") or {}).get("read_ignore_repo_settings", True) is not False
+
+
 def path_list(raw: str) -> list[str]:
     """`ccx config set` value for a list of folders: separated by ';' (a ':' is part of a Windows path)."""
     return [x.strip() for x in raw.replace("\n", ";").split(";") if x.strip()]
