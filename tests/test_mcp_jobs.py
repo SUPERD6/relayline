@@ -99,7 +99,20 @@ class TestJobs(AdapterEnv):
     def tearDown(self):
         for c in self.clients:
             c.close()
+        until = time.time() + 20                           # a job still writing would meet the removal of its folders
+        while (left := self._going()) and time.time() < until:
+            for rid in left:
+                self.ccx("stop", rid, "--wait", "5")
         super().tearDown()
+
+    def _going(self):
+        """The jobs a test really started (the made-up records have no bg.pid) and left behind."""
+        out = []
+        for d in Paths(self.hub).runs.glob("*/bg.pid"):
+            f = d.parent / "run.json"
+            if not f.exists() or ledger.read_record(f).get("state") == "running":
+                out.append(d.parent.name)
+        return out
 
     def client(self, level="write", *flags, actor="claude", **env):
         c = Client([*SERVER, "serve", "--state", str(self.state), "--room", "one", "--actor", actor, "--jobs", level, *flags],
@@ -313,6 +326,25 @@ class TestJobs(AdapterEnv):
         out = self.client("write", "--rules-ok").call("run", task="go on", after=rid, mode="read")
         self.assertEqual((out["state"], out["rules"]), ("needs the person", ["- Ask the owner for approval first."]))
         self.assertIn("another project (foo)", out["next"])
+
+    def test_a_look_into_a_project_inside_this_one_does_not_open_it_for_edits(self):
+        inner = self.repo / "foo"
+        inner.mkdir()
+        (inner / "AGENTS.md").write_text("# Foo\n- Keep it small.\n", encoding="utf-8")
+        for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
+                     ["add", "AGENTS.md"], ["commit", "-q", "-m", "foo"]):
+            subprocess.run(["git", *args], cwd=inner, check=True, capture_output=True)
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.repo)).returncode, 0)
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--mode", "write", "--worktree", "--cwd", str(inner), "--approved",
+                     "add half.py", env=self.env)
+        first = json.loads(r.stdout)["run_id"]
+        c = self.client("write", "--rules-ok")
+        look = c.call("run", task="and what does it do?", after=first, mode="read")
+        self.assertEqual(look["state"], "running", look)                   # level L1 lets it read
+        self.done(c, look["id"])
+        out = c.call("run", task="now change it", after=look["id"], mode="write")
+        self.assertEqual(out["state"], "needs the person", out)
+        self.assertIn('--project "foo"', out["next"])
 
     def test_the_list_holds_only_what_can_be_looked_at(self):
         for name in ("app", "other"):

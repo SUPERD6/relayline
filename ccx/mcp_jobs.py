@@ -215,7 +215,9 @@ class Jobs:
         if last:                                           # a job of a project inside this one: that one is asked too
             from .workspace import worktree_repo
             copy = worktree_repo(last["cwd"])
-            if not (copy and self._started_here(last["run_id"])):              # its own copy is of the bound project
+            # its own copy is of the repository around the bound project, when it was started here; every other folder is
+            # asked for, also one this connection has worked in before (a job there may have been let read, not write)
+            if not (copy and Path(copy).resolve() in self.project.parents and self._started_here(last["run_id"])):
                 places.append(Path(copy or last["cwd"]).resolve())
 
         def listed(place):                                 # the project may be a folder inside a listed one
