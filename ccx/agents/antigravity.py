@@ -141,7 +141,8 @@ def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = No
     result = result or {}
     out.session_id = result.get("conversation_id") or out.session_id
     usage = result.get("usage")
-    fresh, cached, made = _usage(usage) if isinstance(usage, dict) else steps   # killed: what the steps reported
+    total = _usage(usage) if isinstance(usage, dict) else ()
+    fresh, cached, made = total if any(total) else steps    # killed, or an error that gives no total: the steps' sum
     out.usage = usage_dict(fresh=fresh, cached=cached, out=made)
     # the result's counts are the conversation's: delegate takes these when it resumed
     out.own_usage = usage_dict(fresh=steps[0], cached=steps[1], out=steps[2])

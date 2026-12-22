@@ -2024,9 +2024,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc.usage, oc.cost_usd = grown
         if resume_id and oc.own_usage and oc.session_id == resume_id and not recovered:
             # #1691: Antigravity's result counts the conversation from its start. A total with no step that says what
-            # this process used: unknown, not the total (and nothing when the service refused it before it said a word)
-            if any(oc.usage.values()) and not any(oc.own_usage.values()):
-                partial = oc.kind not in learn.REFUSED_ON_THE_SPOT or bool(oc.raw_text)
+            # this process used: unknown, not the total
+            partial = partial or any(oc.usage.values()) and not any(oc.own_usage.values())
             oc.usage = oc.own_usage
         req_usages = None
         if cli == "claude" and not extra and oc.usage:

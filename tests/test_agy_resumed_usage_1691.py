@@ -44,6 +44,11 @@ class TestParse(unittest.TestCase):
         out = antigravity.parse_antigravity(result(5, 6, 7), "", 0)
         self.assertEqual((of(out.usage), of(out.own_usage)), ((5, 6, 7), (0, 0, 0)))
 
+    def test_an_error_without_a_total_gives_what_the_steps_added_up_to(self):
+        for own in (step(3, 2, 1), step(3, 2, 1) + "\n" + result(0, 0, 0)):
+            out = antigravity.parse_antigravity(own, "", 1)
+            self.assertEqual((of(out.usage), of(out.own_usage)), ((3, 2, 1), (3, 2, 1)))
+
 
 class TestRuns(AgyEnv):
     def record(self, run_id):
@@ -62,16 +67,14 @@ class TestRuns(AgyEnv):
 
     def test_a_resumed_round_that_gave_only_the_total_is_not_booked_with_it(self):
         out, _ = self.delegate()
-        quota = "RESOURCE_EXHAUSTED (code 429): quota exceeded"
-        for error, says, unknown in (("internal error", "", True), (quota, "", False), (quota, "reading", True)):
-            with self.subTest(error, says=says):
+        for error in ("internal error", "RESOURCE_EXHAUSTED (code 429): quota exceeded"):
+            with self.subTest(error):
                 r = self.ccx("resume", out["run_id"], "one more thing",
-                             env={"FAKE_STATUS_ANTIGRAVITY": "silent_total", "FAKE_AGY_ERROR": error,
-                                  "FAKE_AGY_SAYS": says})
+                             env={"FAKE_STATUS_ANTIGRAVITY": "silent_total", "FAKE_AGY_ERROR": error})
                 self.assertTrue(r.stdout, r.stderr)
                 a = self.record(json.loads(r.stdout)["run_id"])["attempts"][0]
                 self.assertEqual(of(a["usage"]), (0, 0, 0))
-                self.assertEqual(learn.cost_unknown(a), unknown, a)
+                self.assertTrue(learn.cost_unknown(a), a)
         _, rec = self.delegate(status="silent_total", code=2)
         self.assertEqual(of(rec["attempts"][0]["usage"]), ONE)          # a first run: the total is its own
 
