@@ -105,22 +105,6 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
     return spent if spent is not None else growth, total
 
 
-def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
-                    home: Path | None = None) -> tuple[dict, list[str]]:
-    """(usage summed from the assistant rows, the lines they were read from): the session's transcript, only the rows
-    stamped at or after `since` (this attempt's start; a resumed session's transcript also holds the earlier attempts,
-    #813; see reqstats.attempt_lines), `home` the CLI's config folder (CLAUDE_CONFIG_DIR) when not this process's.
-    Never the stream (#818): its output_tokens are placeholders written when a message starts. No transcript (no
-    session id, an ephemeral run, a file moved or gone) or nothing in the window: nothing, so the usage is unknown. The
-    lines also give each request's own usage (`close_dead` prices them per request)."""
-    if not (sid and cwd):
-        return usage_dict(), []
-    from .reqstats import attempt_lines
-    lines = attempt_lines("", sid, cwd, since, home)       # "": no stream to fall back on
-    from .agents.sessions_claude import _claude_usage
-    return _claude_usage(lines), lines
-
-
 def stream_floor(cli: str, stdout: str) -> dict:
     """#1240 review: what a stopped attempt whose transcript cannot be read surely spent at least, from its stream.
     Asked of the tool's own reader (`sessions` adapter field, #1199 step 4); {} for a tool without one, or whose
@@ -133,6 +117,7 @@ def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: fl
              before: dict | None, home: Path | None = None) -> tuple[dict, dict | None, list[str]]:
     """`partial_usage`'s result plus, for Claude, the lines the usage was read from (read once, not twice)."""
     if cli == "claude":
+        from .agents.sessions_claude import _claude_partial
         u, lines = _claude_partial(sid, cwd, since, home)
         return (u if any(u.values()) else {}), None, lines
     if cli == "codex" and sid:
