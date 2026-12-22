@@ -5,11 +5,13 @@ from __future__ import annotations
 import codecs
 import difflib
 import glob
+import hashlib
 import json
 import os
 import queue
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -1205,8 +1207,9 @@ def git_base(snap: dict) -> str:
     return str(snap.get("start_tree")) if _unborn(snap) and snap.get("start_tree") else str(snap.get("base"))
 
 
-def undo_snapshot(cwd: Path) -> dict | None:
-    """Before a write run: remember the exact working tree (incl. uncommitted edits) without touching it."""
+def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
+    """Before a write run: remember the exact working tree (incl. uncommitted edits) without touching it. Of the
+    untracked files it keeps the names and, with `marks`, what tells whether they changed (#1558), not their text."""
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
     if rc != 0:
         return None
@@ -1217,6 +1220,8 @@ def undo_snapshot(cwd: Path) -> dict | None:
         return None
     _, untracked = _untracked_record(Path(top))
     snap = {"repo": top, "base": base, "head": head, "untracked": untracked}
+    if marks and untracked:
+        snap["untracked_marks"], snap["taken"] = _untracked_marks(Path(top), untracked), time.time()
     # #1232: with no commit yet, `stash create` gives nothing and `base` is the word HEAD, which names no tree. Keep
     # one of the tracked files as they are now, so that what the run changes can still be told (review.diff_base);
     # undo and a resume read it for the base when there is no commit (git_base)
@@ -1275,9 +1280,134 @@ def _known(names: object) -> set[str]:
     return {_unquote(n) if _readable(n) else n for n in (names or []) if isinstance(n, str)}
 
 
+MARKS_MAX = 5000                # untracked files marked one by one; of the rest only a later write time counts
+MARK_HASH_BYTES = 1 << 20       # a longer file is marked by size and write time
+MARK_HASH_TOTAL = 32 << 20      # bytes read for all marks together, then size and write time too
+
+
+def _mark(f: Path, hashed: bool) -> str | list[int] | None:
+    """What tells whether a file is still the same: a hash of its bytes (of a link: where it points), or its size and
+    write time. None for a folder (a nested repository) and the like. OSError when it is gone."""
+    f = _undo_path(f)
+    st = os.lstat(f)
+    if stat.S_ISLNK(st.st_mode):
+        return "link " + hashlib.sha256(os.fsencode(os.readlink(f))).hexdigest()
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if hashed and st.st_size <= MARK_HASH_BYTES:
+        try:
+            return "sha256 " + hashlib.sha256(f.read_bytes()).hexdigest()
+        except PermissionError:                     # e.g. held by another program on Windows
+            pass
+    return [st.st_size, st.st_mtime_ns]
+
+
+def _behind_link(repo: Path, names: list[str]) -> set[str]:
+    """Those of these paths that lie below a folder that is a link (or a file) now: what is there is not the
+    repository's, and is never read."""
+    folders = {n.rstrip("/").rpartition("/")[0] for n in names} - {""}
+    blocked = tuple(b + "/" for b in _blocked_parents(repo, [d + "/." for d in folders]))
+    return {n for n in names if blocked and n.startswith(blocked)}
+
+
+def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list[int] | None]:
+    """{name as the record writes it: its _mark, None when nothing can be told about it}; a file that is not in it
+    (past MARKS_MAX) is told by its write time alone."""
+    left, real = MARK_HASH_TOTAL, {n: _unquote(n) for n in names if _readable(n)}
+    outside = _behind_link(repo, list(real.values()))
+    out = {n: None for n, r in real.items() if r in outside}
+    for n in names[:MARKS_MAX]:
+        if n not in real or n in out or real[n].startswith(".ccx/"):
+            continue
+        out[n] = None
+        try:
+            f = repo / real[n]
+            size = os.lstat(_undo_path(f)).st_size
+            out[n] = _mark(f, size <= left)
+        except (OSError, ValueError):
+            continue
+        left -= size if isinstance(out[n], str) else 0
+    return out
+
+
+def _marks_now(repo: Path, marks: dict) -> dict[str, str | list[int]]:
+    """The marks of the same files as they are now, each of the same kind as before; a file that is gone is left out."""
+    out = {}
+    outside = _behind_link(repo, [_unquote(n) for n in marks])
+    for n, was in marks.items():
+        try:
+            if was is not None and _unquote(n) not in outside:
+                out[n] = _mark(repo / _unquote(n), isinstance(was, str))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def _marks_for_next(snap: dict, ended: dict | None) -> None:
+    """A run that goes on from another one inherits its marks. A file that run left alone and someone changed after it
+    ended (`ended`: the marks at its end) gets the mark it has now: that edit is not the sub-agent's."""
+    start = snap.get("untracked_marks")
+    if isinstance(start, dict) and isinstance(ended, dict):
+        left_alone = {n: m for n, m in start.items() if m is not None and ended.get(n) == m}
+        now = _marks_now(Path(snap["repo"]), left_alone)
+        snap["untracked_marks"] = {**start, **{n: now.get(n) for n in left_alone}}
+
+
+def untracked_changed(snap: dict) -> dict[str, str]:
+    """{path: "changed" | "gone"} of the files that were untracked at the start, are not in git's index now either and
+    are not as they were (#1558). Empty for a snapshot of an older ccx, which kept only their names. One the run left
+    alone (its mark at the end is the one at the start) is not in it, whoever changed it since."""
+    marks, taken = snap.get("untracked_marks"), snap.get("taken")
+    if not isinstance(marks, dict) or not isinstance(taken, (int, float)):
+        return {}
+    repo, out = Path(snap["repo"]), {}
+    ended = snap.get("end_marks")
+    left_alone = {n for n, m in marks.items() if m is not None and isinstance(ended, dict) and ended.get(n) == m}
+    names = {raw: _unquote(raw) for raw in snap.get("untracked") or [] if _readable(raw) and raw not in left_alone}
+    outside = _behind_link(repo, list(names.values()))
+    for raw, n in names.items():
+        if n.startswith(".ccx/"):
+            continue
+        was = marks.get(raw)
+        if was is None and raw in marks:
+            continue
+        if n in outside:                            # its folder is a link now: the file that was there is gone
+            out[n] = "gone"
+            continue
+        try:
+            if was is None:
+                st = os.lstat(_undo_path(repo / n))
+                if stat.S_ISREG(st.st_mode) and st.st_mtime > taken:
+                    out[n] = "changed"
+            elif _mark(repo / n, isinstance(was, str)) != was:
+                out[n] = "changed"
+        except (FileNotFoundError, NotADirectoryError):
+            out[n] = "gone"
+        except (OSError, ValueError):
+            out[n] = "changed"                      # it could be read at the start
+    if out:                                         # one in the index now is told by git's own diff
+        rc, tracked = _git_z(repo, "ls-files", "--cached", "--full-name")
+        if rc == 0:
+            for n in tracked:                       # but not of one that was added and then deleted
+                if out.get(n) == "changed":
+                    del out[n]
+    return out
+
+
+def untracked_by_run(snap: dict) -> dict[str, bool]:
+    """{path: is it still as the run left it} of the files untracked before a finished run that it changed or removed,
+    by the marks at its start and at its end. One without a mark is not in it: nothing can be told about it."""
+    start, ended = snap.get("untracked_marks"), snap.get("end_marks")
+    if not isinstance(start, dict) or not isinstance(ended, dict):
+        return {}
+    ours = {n: m for n, m in start.items() if m is not None and _readable(n) and ended.get(n) != m}
+    now = _marks_now(Path(snap["repo"]), ours) if ours else {}
+    return {_unquote(n): now.get(n) == ended.get(n) for n in ours}
+
+
 def tree_state(cwd: Path) -> dict | None:
     """HEAD, the content of the working tree (tracked files, incl. uncommitted edits) and the untracked files."""
-    snap = undo_snapshot(cwd)
+    snap = undo_snapshot(cwd, marks=False)
     if not snap:
         return None
     rc, tree = _git(cwd, "rev-parse", git_base(snap) + "^{tree}")           # #1237: with no commit, the tracked files
@@ -1295,6 +1425,8 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
             # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole), to
             # tell a staged-then-deleted entry of the run from one made after it ended
             snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
+            if isinstance(snap.get("untracked_marks"), dict):
+                snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
             snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
             f.write_text(json.dumps(snap), encoding="utf-8")
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
@@ -1419,7 +1551,7 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
         state = tree_state(cwd)
         same = after == state
     else:
-        now = undo_snapshot(cwd)
+        now = undo_snapshot(cwd, marks=False)
         same = bool(inherited.get("head")) and bool(now) and inherited.get("head") == now.get("head")
     if not same:
         snap = undo_snapshot(cwd)
@@ -1438,7 +1570,9 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
         return snap
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
-    snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index")}
+    snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index",
+                                                            "end_marks")}
+    _marks_for_next(snap, inherited.get("end_marks"))
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap
 
@@ -1504,7 +1638,8 @@ def run_snapshot(p: Paths, record: dict, depth: int = 5) -> dict | None:
 
 def diffstat(snap: dict | None) -> str | None:
     """One line of what a write run changed since its snapshot: `git diff --shortstat` plus files that are new
-    since then (untracked). None when there is no snapshot or git can't answer: the lead then just has no line."""
+    since then (untracked), or were untracked before and are not as they were. None when there is no snapshot or git
+    can't answer: the lead then just has no line."""
     if not snap or _unborn(snap):                 # #1237: HEAD names no start (after the run's first commit, that commit)
         return None
     try:
@@ -1514,12 +1649,15 @@ def diffstat(snap: dict | None) -> str | None:
             return None
         rc, others = _untracked_record(repo)
         before = _known(snap.get("untracked"))
+        old = untracked_changed(snap)
     except (OSError, KeyError, TypeError, ValueError):       # git missing, odd snapshot
         return None
     new = [n for n in (_known(others) if rc == 0 else []) if n not in before and not n.startswith(".ccx/")]
     parts = [stat.strip()] if stat.strip() else []
     if new:
         parts.append(f"{len(new)} new untracked file{'s' if len(new) > 1 else ''}")
+    if old:
+        parts.append(f"{len(old)} changed file{'s' if len(old) > 1 else ''} that git did not track before the run")
     return "; ".join(parts) or "no changes"
 
 
@@ -1720,9 +1858,9 @@ def unchanged(snap: dict | None, since: float | None = None, *, timeout: float |
               require_content: bool = False) -> bool | None:
     """Did a write run leave the tree exactly as its undo snapshot found it? True only when HEAD is the same (a
     commit of the builder's own is a change), no tracked file differs from the snapshot's base, no untracked file is
-    new or gone, and no untracked file that was already there was written after `since` (the run's start; git keeps
-    no content of those). For writer attribution (`require_content`), names and mtimes cannot prove equality.
-    Not seen: files .gitignore'd or outside the repo (a run that writes only those looks
+    new or gone, and no untracked file that was already there is different (untracked_changed; with a snapshot of an
+    older ccx: was written after `since`, the run's start). For writer attribution (`require_content`), names and
+    mtimes cannot prove equality. Not seen: files .gitignore'd or outside the repo (a run that writes only those looks
     unchanged; the hint says so). None when there is no snapshot or git can't answer: then nothing is claimed."""
     if not snap or not snap.get("base"):
         return None
@@ -1756,6 +1894,10 @@ def unchanged(snap: dict | None, since: float | None = None, *, timeout: float |
             return False                        # a new untracked file
         if before - now:
             return False                        # an untracked file that was there is gone (deleted, moved, added)
+        if isinstance(snap.get("untracked_marks"), dict):
+            if untracked_changed(snap):
+                return False
+            now = {n for n in now if n.endswith("/")}       # a nested repository: only its folder's write time
         for n in now:
             if since is not None and (repo / n).stat().st_mtime > since:
                 return False
