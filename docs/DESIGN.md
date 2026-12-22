@@ -38,7 +38,9 @@ mechanism; the content stays on their own machine.
        say who did it), and once a job, its fix round included (where it also covers a quota stop).
        Whoever goes on is sent the task plus the relay packet (`ccx/relaypack.py`: files changed per git, last check,
        last words; 4000 characters at most), also after a quota stop with the setting off;
-     - `blocked` or `failed`: one rung up, in the same session.
+     - `blocked` or `failed`: one rung up, in the same session. A ladder that goes on on another vendor's agent
+       (DeepSeek's goes on on Claude) does not in a fix round when that vendor reviewed the job, or when it is not known
+       who did.
    - A *provider* is the same tool pointed at another API (e.g. DeepSeek through Claude Code, or through Codex with a
      `-c model_providers.<id>` override). Keys come only from the environment.
    - DeepSeek is a vendor of its own, whichever route: `dsh`, `deepseek` and `deepseek-codex` all say vendor =

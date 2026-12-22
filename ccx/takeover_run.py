@@ -59,6 +59,14 @@ def reviewers(prev: dict | None) -> tuple[str, ...]:
     return tuple(found)
 
 
+def may_climb(agent: str, writer: str, reviewed: tuple[str, ...], cfg: dict) -> bool:
+    """May the ladder of `writer`'s fix round go on on `agent` (DeepSeek's goes on on Claude, #1687)? Always on a tool
+    of the writer's own vendor; else not when that vendor reviewed the job, or when it is not known who did."""
+    from .agents import same_vendor
+    return same_vendor(agent, writer, cfg) or not (
+        NOT_KNOWN in reviewed or any(same_vendor(agent, x, cfg) for x in reviewed))
+
+
 def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: dict | None = None, no_task: bool = False,
             tried: tuple[str, ...] = (), reviewed: tuple[str, ...] = ()) -> str:
     """Why nobody went on. `listed`: what security.allowed_models said about the one that would have."""
