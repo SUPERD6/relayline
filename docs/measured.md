@@ -420,8 +420,8 @@ measured or extrapolated.
   bound: a lead with a long conversation re-reads its whole context on every request, so doing a task itself can
   cost more than either figure. `ccx ui`, `ccx report` and `ccx stats --summary` show the spend
   first and this estimate after it, labelled. A `ccx trial` with enough tasks replaces it with a measured value.
-- **Measured A/B:** about 10% of tasks that would have been delegated are randomly handed back to the lead
-  (`defaults.ab_self_rate`; 0 turns it off). Costs are compared at the same difficulty, which tests the estimate
+- **Measured A/B (off by default):** with `defaults.ab_self_rate` above 0 (e.g. 0.1), that share of the tasks that
+  would have been delegated is randomly handed back to the lead. Costs are compared at the same difficulty, which tests the estimate
   above.
 - **The lead's own usage** is read from each tool's session logs (Claude `~/.claude/projects`, Codex
   `~/.codex/sessions`). Sub-agent sessions are excluded so nothing is counted twice.

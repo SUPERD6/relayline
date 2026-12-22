@@ -33,7 +33,8 @@ mechanism; the content stays on their own machine.
      - quota or rate limit: one retry on the other agent;
      - with `[defaults] crash_fallback` on (off by default until it has been tried with the real CLIs): the program ended
        with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
-       agent goes on once from the files as they are (`takeover` in the result). Not while something it started still
+       agent goes on once from the files as they are (`takeover` in the result), picked among those that can take work now
+       (`ccx/available.py`). Not while something it started still
        runs, never a tool of the vendor that reviewed the job, and once a job, its fix round included (where it also
        covers a quota stop).
        Whoever goes on is sent the task plus the relay packet (`ccx/relaypack.py`: files changed per git, last check,
@@ -79,7 +80,7 @@ mechanism; the content stays on their own machine.
 7. **Accounting and dashboard** (`ccx/ledger.py`, `ccx/usage.py`, `ccx/report.py`):
    - Tokens are normalized to 4 buckets (fresh, cache write, cache read, output) and priced into API-equivalent USD.
    - The lead's own usage is read from the tools' session logs, excluding sub-agent sessions.
-   - Savings come two ways: a per-run estimate with a CI, and ~10% measured A/B samples.
+   - Savings come two ways: a per-run estimate with a CI, and measured A/B samples (off by default).
    - `ccx report` writes an offline one-file dashboard; `--publish` commits it to a private repo.
 8. **Reading compressed Codex sessions** (`ccx/zstdlines.py` decodes, `ccx/rolloutcache.py` caches; #904;
    experimental):
