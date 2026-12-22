@@ -8,7 +8,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import board, cli, ledger, queue, ui, workbench
+from ccx import board, cli, ledger, notify, queue, ui, workbench
 from ccx.config import Paths
 from ccx.workbench_actions import Refused
 from test_ui import pieces, put_run
@@ -300,6 +300,42 @@ def test_a_queue_that_stays_held_is_the_reason_given(tmp_path, desk, clerk, monk
     with pytest.raises(Refused, match="queue_unreadable"):
         clerk.prepare(_job(row))
     assert 0 < held.slept < 4 and _records(desk.p, work) == before
+
+
+def test_a_run_of_no_queue_can_be_judged_while_a_queue_is_held(tmp_path, desk, clerk, monkeypatch):  # noqa: F811
+    work = tmp_path / "work"
+    _piece(desk, work)
+    _run(desk.p, work, "alone", check={"passed": True})
+    row = _find(desk, run_id="alone")
+    Held(monkeypatch, queue.journal(work), 10 ** 6)
+    assert clerk.prepare(_job(row))["nonce"]
+
+
+def test_a_queue_with_half_a_line_that_is_held_for_a_moment(tmp_path, desk, clerk, monkeypatch):  # noqa: F811
+    work = tmp_path / "work"
+    _piece(desk, work)
+    with queue.journal(work).open("ab") as f:
+        f.write(BAD["half a line"] + b"\n")
+    row = _find(desk, queue_id="q1")
+    real, left = Path.read_text, [2]
+
+    def read_text(f, *a, **kw):
+        if f == queue.journal(work) and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "held by another program")
+        return real(f, *a, **kw)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    assert clerk.prepare(_job(row))["nonce"] and not left[0]
+
+
+def test_the_first_scan_of_notify_waits_for_a_held_queue(tmp_path, desk, monkeypatch):  # noqa: F811
+    work, sent = tmp_path / "work", []
+    _piece(desk, work)
+    Held(monkeypatch, queue.journal(work), 3)
+    watch = notify.Watcher(desk.p, {"hook_file": "", "hold_programs": [], "hold_seconds": 60}, sent.append)
+    for _ in range(2):
+        watch.poll(full=False)
+    assert watch.seen and not sent and not watch.pending
 
 
 def test_the_workbench_list_keeps_a_queue_it_cannot_open_just_now(tmp_path, desk, monkeypatch):  # noqa: F811

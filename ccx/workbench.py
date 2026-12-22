@@ -371,9 +371,9 @@ def _bound_run(item):
 def _writable(rd, root, q):
     """Whether queue commands read this queue as the page did. Only one with unreadable lines is read again:
     `queue.load` skips a half-written line and refuses others; then a verdict would reach the run and not its queue
-    item, so none is offered. No wait: a page or `ccx now` asks again soon."""
+    item, so none is offered. No wait, unless the reader has one: a page or `ccx now` asks again soon."""
     try:
-        return queue.journal(root) not in [f for f, n in rd.skipped.items() if n] or queue.load(root, wait=0) == q
+        return queue.journal(root) not in [f for f, n in rd.skipped.items() if n] or queue.load(root, rd.patience * 0.05) == q
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
 

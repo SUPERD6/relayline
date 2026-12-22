@@ -217,9 +217,11 @@ def test_queue_membership_must_be_readable_and_unique(tmp_path, desk):
     f = queue.journal(root)
     kept = f.rename(f.with_name("kept"))
     f.mkdir()                                       # there, but it cannot be opened (#1567: read by ui.Reader.records)
-    missing = _find(desk, run_id="receipt")
-    assert missing["status"] == "conflict" and not missing["actions"]
+    kept_row = _find(desk, queue_id="q1")           # as read before, with nothing to press
+    assert kept_row["status"] == "unverified" and not kept_row["actions"]
     assert desk.snapshot()["incomplete"] == 1
+    missing = _find(workbench.Desk(desk.p, desk.project, desk.days), run_id="receipt")      # nothing was read before
+    assert missing["status"] == "conflict" and not missing["actions"]
     f.rmdir()
     kept.rename(f)
     assert "accept" in _find(desk, queue_id="q1")["actions"]

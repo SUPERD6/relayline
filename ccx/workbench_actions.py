@@ -152,8 +152,9 @@ class Clerk:
         index, entries = workbench.collect(rd, self.project, self.days)
         entry = entries.get(key)
         # Without its queue a piece is not listed, or its run stands alone: "changed" would be the wrong reason.
-        held = {f for f in rd.shut if f == queue.journal(f.parents[2])}
-        if action != "reply" and (queue.journal(entry.root) in held if entry else held):
+        held = {root for f in rd.shut for root in f.parents if queue.journal(root) == f}
+        piece = entry and (entry.item or str((entry.record or {}).get("label") or "").startswith("q:"))
+        if action != "reply" and (piece and entry.root in held if entry else held):
             raise Refused("queue_unreadable")
         if entry is None:
             raise Refused("changed", now=None)
