@@ -2511,7 +2511,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 # the model picked that could not start, say a missing `rg`) is the model's problem and still climbs.
 # A full disk is the one plain error among them: every other rung would meet it too.
 DISK_FULL = ("no space left on device", "disk quota exceeded", "disc quota exceeded",      # ENOSPC, EDQUOT (macOS: Disc)
-             "[winerror 112]")                                                             # Windows: disk full
+             "[winerror 112]", "not enough space on the disk")            # Windows, as Python and as Rust print it
 ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
                "failed to launch setup helper",
                *DISK_FULL,
@@ -2560,10 +2560,10 @@ def disk_full(err: str | None) -> bool:
 
 
 def env_cause(err: str | None, agent: str | None = "codex") -> str:
-    """The receipt's name for a known environment failure ("" when ccx knows no name for it): Codex's sandbox setup
-    helper cancelled (orchestrator_helper_launch_canceled / "setup helper: 1223", Windows' "the operation was
-    cancelled by the user"), i.e. its elevation (UAC) prompt was cancelled. Codex's own launcher words, so other
-    agents get no such name (the hint, needs_lead and `ccx ui` agree on this)."""
+    """The receipt's name for a known environment failure ("" when ccx knows no name for it): a full disk, or Codex's
+    sandbox setup helper cancelled (orchestrator_helper_launch_canceled / "setup helper: 1223", Windows' "the operation
+    was cancelled by the user"), i.e. its elevation (UAC) prompt was cancelled. Those are Codex's own launcher words,
+    so other agents get no such name (the hint, needs_lead and `ccx ui` agree on this)."""
     err = err or ""
     if disk_full(err):
         return "the disk, or this user's disk quota, is full"

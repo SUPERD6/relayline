@@ -10,6 +10,7 @@ import json
 import sys
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from test_adapters import AdapterEnv
@@ -41,6 +42,8 @@ OUT_OF_QUOTA = [
     "Your organization's prepaid balance is insufficient. Please add funds.",
     "You have exhausted your capacity on this model. Your quota will reset after 2h3m4s.",
     "API error 402: Insufficient Balance",
+    "Daily token limit reached",                        # made up: the account's, unlike the output-token limit below
+    "You've hit your daily token limit",
 ]
 SAME_DAY = next(t for t in OUT_OF_QUOTA if "3:05 PM" in t)
 SPAN = next(t for t in OUT_OF_QUOTA if "111h1m51s" in t)
@@ -52,7 +55,9 @@ NOT_THE_ACCOUNT = [
     "Context limit reached",
     "Step limit reached",
     "You've hit your context limit",
+    "You've hit your context window limit",
     "You've hit your tool call limit",
+    "You've hit your tool use limit",
     "You've hit your output token limit",
     "ERROR codex_core::tools::router: error=payment test failed: Insufficient balance in wallet 7",
     "prompt is too long: 210000 tokens > 200000 maximum",
@@ -148,11 +153,14 @@ class TestRun(AdapterEnv):
 
     def test_a_full_disk_stops_for_the_person_and_is_not_tried_again(self):
         for message in ("OSError: [Errno 122] Disk quota exceeded: '/x/out.log'",
-                        "OSError: [Errno 28] No space left on device"):
+                        "OSError: [Errno 28] No space left on device",
+                        "There is not enough space on the disk. (os error 112)"):
             with self.subTest(message=message):
                 self.assertEqual(self.attempts(message, 2), [("codex", "env")])
                 self.assertIn("free space", self.out["hint"])
                 self.assertNotIn("sandbox", self.out["hint"])          # not Codex's Windows advice
                 self.assertIn("disk quota, is full", self.out["needs_lead"])
                 card = ui._act(self.rec(self.out["run_id"]), None, time.time(), None)
-                self.assertEqual(card["why"][0], "w_env")
+                self.assertEqual(card["why"][0], "w_env_disk")
+                strings = json.loads((Path(ui.__file__).parent / "ui_static" / "strings.json").read_text("utf-8"))
+                self.assertTrue(all("{err}" in strings[lang]["w_env_disk"] for lang in ("zh", "en")))
