@@ -173,8 +173,14 @@ ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state":
                                "step_type": "agent_response", "text_delta": response[:20]})
 ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state": "DONE",
                                "step_type": "agent_response", "text_delta": response[20:], "usage": USAGE})
+turns = 1                                   # the result counts the conversation from its start (1.6.2, #1691)
+if log:
+    with open(f"{log}.{cid}", "a+", encoding="utf-8") as f:
+        f.write("turn\n")
+        f.seek(0)
+        turns = len(f.readlines())
 result = {"conversation_id": cid, "status": "SUCCESS", "response": response, "duration_seconds": 1.2,
-          "num_turns": 2 if asked else 1, "usage": USAGE}
+          "num_turns": turns, "usage": {k: v * turns for k, v in USAGE.items()}}
 if mode not in ("response_only", "bad_schema"):
     result["structured_output"] = res
 ev("result", result=result)

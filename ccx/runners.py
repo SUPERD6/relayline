@@ -284,6 +284,9 @@ class Outcome:
     # is the session's `modelUsage` totals; None when `usage` came from `result.usage` alone (no modelUsage), which a
     # resumed session must not have an earlier total subtracted from
     cumulative_from: dict | None = None
+    # #1691 (never written to a record): what the steps of this process added up to, when `usage` is a total that counts
+    # a resumed conversation from its start (Antigravity's `result`)
+    own_usage: dict | None = None
     receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
     exit_code: int | None = None        # what the program ended with; None: it never started (never written to a record)
 
