@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, router, usage
+from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, tier_spec_safe
 from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run
@@ -1693,12 +1693,12 @@ def cmd_quota(a) -> int:
     if a.backfill:
         extra["backfilled"] = quota.backfill(p)
     if a.refresh:
-        extra["refresh"] = quota.refresh(p)
+        extra["refresh"] = quotaprobe.refresh(p)
         if a.probe:
             # the probe reads Claude Code's quota; without it installed there is nothing to probe (#1199)
             extra["probe_readings"] = (extra["refresh"].get("claude") or {}).get("readings", 0)
     elif a.probe:
-        extra["probe_readings"] = quota.probe(p)
+        extra["probe_readings"] = quotaprobe.probe(p)
     pr = quota.pressure(p)
     lam = {}
     try:
@@ -1888,7 +1888,7 @@ def _route_pick(a) -> dict:
     pool_note = pool_note if a.to == "auto" else None
     candidates = [ag for ag in pool if t.get(ag)] if a.to == "auto" else [a.to]
     given = parse_quota(a.quota)
-    quota.maybe_refresh(p, cfg, quota.refresh_order() if a.to == "auto" else [a.to], given)
+    quotaprobe.maybe_refresh(p, cfg, quota.refresh_order() if a.to == "auto" else [a.to], given)
     out = r.as_dict() | {"label": tier_words(p, t, r.tier, "label"), "when": tier_words(p, t, r.tier, "when"),
                          "note": "keyword heuristic; give the rubric flags for a calibrated pick",
                          "mode": apply_mode({"brief": " ".join(a.text or []), "mode": getattr(a, "mode", None)})}

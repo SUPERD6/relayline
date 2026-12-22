@@ -30,7 +30,7 @@ def codex(monkeypatch):
     installed(monkeypatch, ("codex",))
     logged_in("codex")
     monkeypatch.setattr(available, "_run", _doctor_run)
-    monkeypatch.setattr("ccx.quota._probe_agent", lambda p, agent: pytest.fail(f"a model request to {agent}"))
+    monkeypatch.setattr("ccx.quotaprobe._probe_agent", lambda p, agent: pytest.fail(f"a model request to {agent}"))
 
     def lists(*names):
         monkeypatch.setenv("FAKE_CODEX_MODELS", "\n".join(names))
