@@ -8,6 +8,7 @@ import re
 import sqlite3
 import sys
 import threading
+import time
 from pathlib import Path
 
 if __name__ == "__main__" and not __package__:
@@ -225,14 +226,26 @@ class Calls:
             threading.Thread(target=self._answer, args=(msg, rid, cancel), daemon=True).start()
         return True
 
+    def close(self, seconds=20):
+        """The client is gone. Waiting ends now; a job being started gets the moment it needs, so that it is not lost."""
+        self.api.jobs.closing.set()
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            with self.lock:
+                if not self.open:
+                    return
+            time.sleep(0.05)
+
     def _answer(self, msg, rid, cancel):
         try:
             response = self.api.handle(msg, cancel)
+            if response is not None and not cancel.is_set():      # a cancelled call gets no answer
+                self.send(response)
+        except OSError:                                           # nobody reads any more
+            pass
         finally:
             with self.lock:
                 self.open.pop(rid, None)
-        if response is not None and not cancel.is_set():          # a cancelled call gets no answer
-            self.send(response)
 
 
 def serve(box, jobs=None):
@@ -246,10 +259,11 @@ def serve(box, jobs=None):
             sys.stdout.buffer.flush()
 
     calls = Calls(api, send) if jobs else None
-    while line := stream.readline(MAX_LINE + 1):
-        if len(line) > MAX_LINE or not line.endswith(b"\n"):
+    most = MAX_LINE * (4 if jobs else 1)                          # a long task, each character written as \uXXXX
+    while line := stream.readline(most + 1):
+        if len(line) > most or not line.endswith(b"\n"):
             while line and not line.endswith(b"\n"):
-                line = stream.readline(MAX_LINE + 1)
+                line = stream.readline(most + 1)
             response = fault(None, -32700, "Invalid frame")
         else:
             try:
@@ -261,6 +275,8 @@ def serve(box, jobs=None):
                 response = fault(None, -32700, "Parse error")
         if response is not None:
             send(response)
+    if calls:
+        calls.close()
 
 
 def named_check(text):

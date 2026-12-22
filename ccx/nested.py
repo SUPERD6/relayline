@@ -6,6 +6,7 @@ parent and so on, that a running job's record names. When the tree cannot be rea
 from __future__ import annotations
 
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -53,7 +54,7 @@ def ancestors(pid: int | None = None) -> list[int] | None:
     return out
 
 
-def _running(p) -> list[dict]:
+def running(p) -> list[dict]:
     since, out = time.strftime("%Y%m%d", time.localtime(time.time() - DAYS * 86400)), []
     for d in p.runs.iterdir() if p.runs.exists() else ():
         if d.name[:8] < since:
@@ -67,9 +68,10 @@ def _running(p) -> list[dict]:
     return out
 
 
-def _same(pid, start) -> bool:
-    now = runners.proc_start(pid) if start else None
-    return not (start and now) or start == now          # a number another process has taken over is not the job's
+def _elsewhere(mine: str | None, start) -> bool:
+    """Was `start` (runners.proc_start) taken on this boot in another pid namespace? Its numbers mean nothing here."""
+    a, b = str(mine or "").split(":"), str(start or "").split(":")
+    return len(a) == len(b) == 5 and a[0] == b[0] == "linux" and a[1] == b[1] and a[2] != b[2]
 
 
 def inside_job(p) -> str | None:
@@ -83,9 +85,13 @@ def inside_job(p) -> str | None:
     ups = ancestors()
     if ups is None:
         return "ccx cannot tell here whether this AI is itself doing a ccx job (the process list is not readable)"
-    ups = set(ups)
-    for rec in _running(p):
+    ups, mine, here = set(ups), runners.proc_start(os.getpid()), socket.gethostname()
+    for rec in running(p):
+        if rec.get("host") not in (None, here):
+            continue
+        if _elsewhere(mine, rec.get("pid_start")):
+            return f"ccx cannot tell here whether this AI is itself doing the ccx job {rec.get('run_id')} (another container)"
         for key, start in (("pid", "pid_start"), ("ccx_pid", "ccx_start")):
-            if type(rec.get(key)) is int and rec[key] in ups and _same(rec[key], rec.get(start)):
+            if type(rec.get(key)) is int and rec[key] in ups and runners.same_process(rec[key], rec.get(start)):
                 return f"this AI is doing the ccx job {rec.get('run_id')}"
     return None

@@ -2,6 +2,10 @@
 import json
 import os
 import queue
+import shlex
+import shutil
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -12,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import ledger, mcp_handoff, mcp_jobs, nested
+from ccx import ledger, mcp_handoff, mcp_jobs, nested, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
 from test_adapters import AdapterEnv
@@ -138,8 +142,13 @@ class TestJobs(AdapterEnv):
         self.assertEqual(sorted(c.tools), ["ccx_decide", "ccx_note", "ccx_run", "ccx_show"])
         self.assertLess(len(json.dumps(list(c.tools.values()), ensure_ascii=False)), 3600)      # about 800 tokens
         c.call("note", to="codex", text="先看 half.py")
-        self.assertIn("claude: 先看 half.py", self.client("look", actor="codex").call("show")["notes"][0])
-        self.assertIn("先看", self.client("look", actor="codex").call("show") and "先看")
+        codex = self.client("look", actor="codex")
+        self.assertEqual(codex.call("show")["notes"], ["claude: 先看 half.py"])
+        self.assertIn("先看", codex.raw)                                    # as written, not as \\u escapes
+        for i in range(12):                                                # its own notes do not push the other's out
+            codex.call("note", to="claude", text=f"n{i}")
+        self.assertEqual(codex.call("show")["notes"], ["claude: 先看 half.py"])
+        self.assertEqual(c.call("show")["notes"][-1], "and 7 older ones")
 
     def test_looking_is_the_default_and_reading_jobs_change_nothing(self):
         look = self.client("look")
@@ -208,8 +217,11 @@ class TestJobs(AdapterEnv):
         self.assertEqual(self.rec(same["id"])["resumed_from"], first)
         other = c.call("run", task="finish it", after=first, to="claude")
         self.done(c, other["id"])
+        self.assertEqual(self.rec(same["id"])["mode"], "write")
         prompt = next(x["prompt"] for x in reversed(self.calls()) if "finish it" in (x.get("prompt") or ""))
-        self.assertIn("[ccx relay", prompt)
+        self.assertIn("[ccx relay: you go on from a job another agent finished", prompt)
+        self.assertIn("Done by: codex", prompt)
+        self.assertNotIn("did not finish", prompt)
         self.assertIn("half.py", prompt)
         self.assertEqual(self.rec(other["id"])["to"], "claude")
 
@@ -252,7 +264,7 @@ class TestJobs(AdapterEnv):
         rid = json.loads(r.stdout)["run_id"]
         c = self.client()
         self.assertEqual(c.call("show", id=rid)["state"], "done")
-        self.assertIn("only a job started", c.call("decide", True, id=rid, decision="stop")["error"])
+        self.assertIn("only a job you started", c.call("decide", True, id=rid, decision="stop")["error"])
         self.assertIn("note is required", c.call("decide", True, id=rid, decision="reject")["error"])
 
     def test_the_projects_own_rules_wait_for_the_person(self):
@@ -260,18 +272,177 @@ class TestJobs(AdapterEnv):
         self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
         out = self.client().call("run", task="add half.py", to="codex")
         self.assertEqual(out["state"], "needs the person", out)
-        self.assertIn("approval", out["rules"][0])
+        self.assertEqual(out["rules"], ["- Ask the owner for approval before any change."])
         self.assertEqual(self.runs(), [])
         out = self.client("write", "--rules-ok").call("run", task="add half.py", to="codex")
         self.assertEqual(out["state"], "needs the person", out)            # its rules are read; its level still counts
         self.assertIn("ccx autonomy set L2 --project", out["next"])
         self.assertEqual(self.runs(), [])
-        self.assertEqual(self.ccx(*out["next"].split("with: ccx ")[1].split(" --project ")[0].split(), "--project",
-                                  out["next"].split("--project ")[1]).returncode, 0)
+        self.assertEqual(self.ccx(*shlex.split(out["next"].split("with: ccx ")[1])).returncode, 0)
         out = self.client("write", "--rules-ok").call("run", task="add half.py", to="codex")
         self.assertEqual(out["state"], "running", out)
 
+    def test_going_on_waits_for_the_person_as_a_new_job_does(self):
+        (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
+        c = self.client()                                                  # level L1: reads go, edits wait
+        look = c.call("run", task="Compare how the three parsers treat broken input and list each difference",
+                      to="codex", mode="read")
+        self.done(c, look["id"])
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--mode", "write", "--cwd", str(self.repo), "--approved",
+                     "add half.py", env=self.env)
+        before = len(self.runs())
+        for after in (look["id"], json.loads(r.stdout)["run_id"]):         # a read turned into a write; an approved write
+            for to in ({}, {"to": "claude"}, {"plan_only": True}):
+                out = c.call("run", task="now change it", after=after, mode="write", **to)
+                self.assertEqual(out["state"], "needs the person", out)
+        (self.repo / "AGENTS.md").write_text("# Rules\n- Ask the owner for approval first.\n", encoding="utf-8")
+        self.assertEqual(c.call("run", task="and the others?", after=look["id"])["state"], "needs the person")
+        self.assertEqual(len(self.runs()), before)
+
+    def _record_of(self, **more):
+        p = Paths(self.hub)
+        rid = ledger.new_run_id(p)
+        ledger.write_record(p.runs / rid, {"run_id": rid, "cwd": str(self.repo), "to": "codex", "agent": "codex", "mode": "write",
+                                           "tier": "T2", "result": {"status": "done", "summary": "added"}, "attempts": [], "ts": time.time() - 90, **more})
+        return rid
+
+    def test_found_problems_and_no_fix_round_is_an_end(self):
+        """The cap was reached, or somebody stopped it: ccx gives a fix round 30 s to appear, then this is the result."""
+        rid = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s1",
+                              review={"verdict": "issues", "issues": ["half.py: x is wrong"], "by": "claude:haiku:low"})
+        c = self.client()
+        self.assertEqual(c.call("show", id=rid)["state"], "running")
+        old = time.time() - 40
+        os.utime(Paths(self.hub).runs / rid / "run.json", (old, old))
+        out = c.call("show", id=rid)
+        self.assertEqual((out["state"], out["review"], out["findings"]), ("review found problems", "issues", ["half.py: x is wrong"]), out)
+
+    def test_a_second_writer_without_git_is_told_to_wait(self):
+        shutil.rmtree(self.repo / ".git")
+        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="15")
+        first = c.call("run", task="add half.py", to="codex")
+        self.assertIn(first["id"] + " is changing files", c.call("run", True, task="add other.py", to="codex")["error"])
+        c.call("decide", id=first["id"], decision="stop")
+
+    def test_going_on_in_a_folder_another_job_is_changing_waits(self):
+        c = self.client(FAKE_HANG_S="15")
+        first = c.call("run", task="add half.py", to="codex")["id"]
+        self.done(c, first)
+        slow = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="15")
+        busy = slow.call("run", task="add other.py", to="codex")["id"]
+        self.assertIn(busy + " is changing files", slow.call("run", True, task="go on", after=first)["error"])
+        slow.call("decide", id=busy, decision="stop")
+
+    def _dead_start(self, request_id):
+        """As after a crash of the detached ccx before its record: an id in the table, a log, a process that is gone."""
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait()
+        p = Paths(self.hub)
+        rid = ledger.new_run_id(p)
+        (p.runs / rid / "bg.log").write_text("ccx: error: the disk is full\n", encoding="utf-8")
+        (p.runs / rid / "bg.pid").write_text(str(gone.pid), encoding="ascii")
+        import hashlib
+        digest = hashlib.sha256(json.dumps({"task": "add x", "to": "codex"}, sort_keys=True).encode()).hexdigest()
+        db = sqlite3.connect(self.state / "receipts.sqlite3")
+        with db:
+            db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) VALUES(?,?,?,?,?,?,?,?)",
+                       ("one", "claude", request_id, digest, time.time(), str(self.repo), 1, rid))
+        db.close()
+        return rid
+
+    def test_a_job_that_died_before_its_record_is_not_running_for_ever(self):
+        c = self.client()
+        ids = [self._dead_start(f"r{i}") for i in range(mcp_jobs.LIVE)]
+        out = c.call("show", id=ids[0])
+        self.assertEqual((out["state"], out["problem"]), ("failed", "it ended before it began: ccx: error: the disk is full"))
+        self.assertIn("never began", c.call("run", True, task="go on", after=ids[0])["error"])
+        again = c.call("run", task="add x", to="codex", request_id="r0")
+        self.assertEqual(again["state"], "running", again)
+        self.assertNotIn("own_copy", again)
+        self.done(c, again["id"])
+
+    def test_a_job_whose_ccx_is_gone_shows_as_interrupted_at_once(self):
+        gone = subprocess.Popen([sys.executable, "-c", ""])
+        gone.wait()
+        rid = self._record_of(state="running", ccx_pid=gone.pid, host=socket.gethostname())
+        self.assertEqual(self.client().call("show", id=rid)["state"], "interrupted")
+
+    def test_a_project_inside_a_repository_sees_its_own_copies(self):
+        inner = self.repo / "app"
+        inner.mkdir()
+        (inner / "a.txt").write_text("a", encoding="utf-8")
+        for args in (["add", "app"], ["commit", "-q", "-m", "app"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        self.state = self.top / "state2"
+        subprocess.run([*SERVER, "init", "--state", str(self.state), "--project", str(inner), "--room", "one",
+                        "--members", "claude", "codex"], check=True, capture_output=True)
+        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="20")
+        two = [c.call("run", task=f"add part {i}", to="codex") for i in range(2)]
+        self.assertIn("own_copy", two[1])
+        for x in two:
+            self.assertIn(c.call("decide", id=x["id"], decision="stop")["state"], ("stopped", "stopping"))
+
+    def test_a_cancelled_start_leaves_no_job_behind(self):
+        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="60")
+        gone = c.begin("run", task="add half.py", to="codex", request_id="r")
+        time.sleep(0.3)
+        c.send(method="notifications/cancelled", params={"requestId": gone})
+        until = time.time() + 30
+        while time.time() < until:
+            again = c.end(c.begin("show"))
+            db = sqlite3.connect(self.state / "receipts.sqlite3")
+            rows = db.execute("SELECT * FROM jobs").fetchall()
+            db.close()
+            if not rows:
+                break
+            time.sleep(0.3)
+        self.assertEqual(rows, [], again)
+        self.assertEqual([r for r in nested.running(Paths(self.hub))], [])
+
+    def test_a_client_that_leaves_does_not_lose_the_job_it_asked_for(self):
+        c = self.client()
+        c.begin("run", task="add half.py", to="codex", request_id="r")
+        c.close()
+        self.clients.remove(c)
+        c = self.client()
+        out = c.call("run", task="add half.py", to="codex", request_id="r")
+        self.assertEqual(out["state"], "already started")
+        self.assertEqual(self.done(c, out["id"])["state"], "done")
+
+    def test_a_client_that_leaves_ends_the_waiting(self):
+        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="20")
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        c.begin("show", id=rid, wait=50)
+        began = time.time()
+        c.close()                                                          # waits for the server to end
+        self.clients.remove(c)
+        self.assertLess(time.time() - began, 6)
+        self.client().call("decide", id=rid, decision="stop")
+
+    def test_a_long_task_arrives_whole(self):
+        c = self.client()
+        text = "把解析器改成能报告每一处错误。" * 1500                           # 22,500 characters, sent as \\uXXXX
+        self.done(c, c.call("run", task=text, to="codex", mode="write")["id"])
+        self.assertTrue(any(text in (x.get("prompt") or "") for x in self.calls()))
+
+    def test_one_part_of_a_job_still_running_says_so(self):
+        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="15")
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(c.call("show", id=rid, part="review")["state"], "running")
+        self.assertIn("only a job you started", self.client(actor="codex").call("decide", True, id=rid, decision="stop")["error"])
+        c.call("decide", id=rid, decision="stop")
+
     # ---- a sub-agent must not start jobs ----
+
+    def test_a_job_whose_record_comes_after_the_server_is_still_seen(self):
+        c = self.client()
+        self.assertIn("ccx_run", c.tools)
+        p = Paths(self.hub)
+        rid = ledger.new_run_id(p)
+        ledger.write_record(p.runs / rid, {"run_id": rid, "state": "running", "ccx_pid": os.getpid(), "cwd": str(self.repo)})
+        self.assertIn(f"doing the ccx job {rid}", c.call("run", True, task="add half.py", to="codex")["error"])
+        self.assertIn(f"doing the ccx job {rid}", c.call("decide", True, id=rid, decision="accept")["error"])
 
     def test_inside_a_job_by_its_variables(self):
         c = self.client(CCX_DEPTH="1")
@@ -315,7 +486,8 @@ def test_a_reused_process_number_is_not_the_job(tmp_path):
     clean = {k: v for k, v in os.environ.items() if k not in ("CCX_DEPTH", "CCX_ROLE")}
     with mock.patch.dict(os.environ, clean, clear=True):
         (p.runs / rid).mkdir(parents=True)
-        for start, inside in ((None, True), ("something else", False)):
+        mine = runners.proc_start(os.getppid())
+        for start, inside in ((None, True), (mine, True), (mine[:-1] + str((int(mine[-1]) + 1) % 10), False)):
             ledger.write_record(p.runs / rid, {"run_id": rid, "state": "running", "pid": os.getppid(), "pid_start": start})
             assert bool(nested.inside_job(p)) is inside
         ledger.write_record(p.runs / rid, {"run_id": rid, "state": "finished", "pid": os.getppid()})

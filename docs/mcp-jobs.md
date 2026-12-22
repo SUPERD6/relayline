@@ -8,7 +8,7 @@ follow it, and have a third one review it. They are a thin layer over `ccx run`,
 
 | Tool | What it does |
 |---|---|
-| `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself, `after` goes on from a finished job, `plan_only` starts nothing |
+| `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself, `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets a summary), `plan_only` starts nothing |
 | `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you |
 | `ccx_decide` | records this AI's view (accept or reject) or stops a job started from here |
 | `ccx_note` | leaves a short note for another AI |
@@ -43,10 +43,12 @@ AI that connects, by its name in ccx.
   wall against a program that sets out to get around it: a sub-agent that may run commands is held by its sandbox;
 - see or stop jobs of another project, or stop jobs it did not start;
 - run more than four jobs at once. A second job that changes files gets its own copy of the project (a git worktree),
-  named in the answer as `own_copy`; nothing is merged by itself.
+  named in the answer as `own_copy`; nothing is merged by itself. Without git commits, or when it goes on from a job in
+  that folder, it is told to wait.
 
 A project in ccx's catalog keeps its own level: at L1, the default, a job that may change files answers
-`needs the person` until you run `ccx autonomy set L2 --project NAME`. A small task can come back as `not started` with
+`needs the person` until you run `ccx autonomy set L2 --project NAME`. That also holds for a job that goes on from an
+earlier one. A small task can come back as `not started` with
 the reason that doing it yourself is cheaper.
 
 An accept or reject given here is a view. It is shown with the job and is not the person's verdict.
@@ -59,5 +61,5 @@ Waiting costs one call per `--wait-limit`, not a running commentary.
 ## How far it is tested
 
 Over real stdio with fake AI programs: the whole job, the same request sent twice, stopping while another call waits,
-cancelling, going on with the same and with another AI, two jobs that write, and the refusals above. Not yet tried with a
+cancelling, a client that leaves, a ccx process that dies, going on with the same and with another AI, two jobs that write, and the refusals above. Not yet tried with a
 real model or a desktop client. Unknown: how each client treats a long wait.
