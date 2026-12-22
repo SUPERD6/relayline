@@ -3,6 +3,7 @@ lines at a time, but gets the same rows as the owner, and a line nobody could re
 import ast
 import json
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
@@ -254,6 +255,25 @@ def test_a_verdict_is_refused_before_a_damaged_queue_can_refuse_half_of_it(
     if end:
         shown = _find(desk, queue_id="q1")                                 # still listed, with nothing to press
         assert shown["title"] == "One" and shown["actions"] == [] and desk.snapshot()["incomplete"] == 1
+
+
+@pytest.mark.parametrize("run, asks_on", [("receipt", False), ("resume", False), ("redo", False), ("other", True)])
+def test_the_check_stops_at_the_queue_the_verdict_goes_to(tmp_path, desk, monkeypatch, run, asks_on):  # noqa: F811
+    """The piece keeps its first run, was rejected with a resume of it and then redone: a verdict on any of the three
+    goes to its own queue, so a damaged one asked after it is no reason to refuse."""
+    mine, damaged = tmp_path / "work", tmp_path / "damaged"
+    _piece(desk, mine)
+    queue.update(mine, "q1", verdict=False, verdict_run="resume")
+    queue.add(damaged, "Another", "a")
+    with queue.journal(damaged).open("ab") as f:
+        f.write(b"null\n")
+    monkeypatch.setattr(queue, "_verdict_queues", lambda record: [(mine, "q1"), (damaged, "q1")])
+    rec = {"run_id": run, "label": "q:q1", "verdict": {"ok": True}, **({"resumed_from": "resume"} if run == "redo" else {})}
+    for step in (queue.check_run_verdict, lambda r, p: queue.record_run_verdict(r, p=p)):
+        with pytest.raises(ValueError) if asks_on else nullcontext():
+            step(rec, desk.p)
+    if run != "receipt":                            # that one was not the last word on the piece
+        assert queue.load(mine)["items"]["q1"]["verdict"] is (not asks_on)
 
 
 def test_a_refused_queue_is_named(tmp_path, desk, clerk):  # noqa: F811
