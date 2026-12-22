@@ -655,9 +655,16 @@ def backfill_kinds(p: Paths) -> dict:
     return {"done": True, "already": False, **st["kind_backfill"]}
 
 
-def _split_unusable(p: Paths, e: Exception) -> None:
-    print(f"note: the task-split skill at {_skill_file(p, 'split')} could not be used ({type(e).__name__}: {e}); "
-          "how long this run took was not recorded there", file=sys.stderr)
+_split_said: set[str] = set()
+
+
+def _split_unusable(f: Path, e: Exception) -> None:
+    """One line per process and file: `ccx verify --sweep` and a batch record many runs."""
+    if str(f) not in _split_said:
+        _split_said.add(str(f))
+        text = (f"note: the task-split skill ({f}) or its split-state.json could not be used "
+                f"({type(e).__name__}: {e}); its split estimate was not updated")
+        print(text.encode("utf-8", "backslashreplace").decode("utf-8"), file=sys.stderr)
 
 
 def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
@@ -673,11 +680,13 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
     sp = None
     if route.get("minutes"):
         try:
-            sp = module(p, "split")
+            skill = _skill_file(p, "split")
         except FileNotFoundError:
-            sp = None
+            skill = None
+        try:
+            sp = module(p, "split") if skill else None
         except Exception as e:  # noqa: BLE001 — task-split is optional here: what routing learns does not need it
-            _split_unusable(p, e)
+            _split_unusable(skill, e)
     atts = record.get("attempts", [])
     # #437: task-routing picks carry route.kind (--kind, else read mode -> read, else code). A pick fixed with
     # --tier / --model / --provider has none, so its kind comes from the run's mode the same way; --kind is not
@@ -710,7 +719,7 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
             except SystemExit:
                 pass                      # rung without a horizon prior: skip
             except Exception as e:  # noqa: BLE001 — e.g. an older copy in the hub without `record`
-                _split_unusable(p, e)
+                _split_unusable(skill, e)
                 sp = None
     if first_p is not None and record.get("caller") and hasattr(tr, "record_bias"):
         # the lead's estimate vs what happened: learns whether this lead tends to under- or over-estimate
