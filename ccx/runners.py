@@ -1090,8 +1090,17 @@ def proc_start(pid: int | None) -> str | None:
 
 
 def clock_base() -> float:
-    """The time of day this machine started at, by its clock now: less than earlier when the clock was set back since."""
+    """The time of day this machine started at, by its clock now: less than earlier when the clock was set back since.
+    Windows: always from the tick count, because time.monotonic reads another counter from Python 3.13 on."""
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.GetTickCount64.restype = ctypes.c_ulonglong
+        return round(time.time() - k.GetTickCount64() / 1000, 3)
     return round(time.time() - time.monotonic(), 3)
+
+
+CLOCK_BASE_AT_START = clock_base()          # of this process: its own start is compared with others' too (ccx.nested)
 
 
 def same_process(pid: int | None, recorded: str | None) -> bool:

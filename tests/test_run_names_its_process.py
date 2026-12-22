@@ -44,6 +44,19 @@ class TestFirstWrite(Beat1050):
         self.assertIn(rec["run_id"], asked[0] or "")
 
 
+    def test_a_clock_set_back_since_ccx_started_shows_in_its_first_write(self):
+        """A `ccx batch` starts its later jobs long after itself, and its own start is what they are compared with."""
+        with self.patched(), mock.patch.object(delegate, "CLOCK_BASE_AT_START", runners.clock_base() + 60):
+            rec = delegate.run(self.request(), Paths(self.hub))
+        self.assertGreater(self.record(rec["run_id"])["started_by"]["clock"], runners.clock_base() + 50)
+
+
+def test_the_clock_base_is_the_same_in_another_process():
+    out = subprocess.run([sys.executable, "-c", "from ccx import runners; print(runners.clock_base())"], check=True,
+                         capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(nested.__file__))).stdout
+    assert abs(float(out) - runners.clock_base()) < 0.5
+
+
 @pytest.fixture
 def hub(tmp_path):
     return Paths(hub=tmp_path / "hub")
