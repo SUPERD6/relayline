@@ -61,6 +61,14 @@ def checkpoint(text, on_saved=None):
         b.check()
 
 
+def hook_text(text: str, as_: str | None) -> str:
+    """What a session hook prints. Codex (0.164) reads hook output that starts with '[' or '{' as JSON, and when it
+    isn't, the hook counts as failed and nothing reaches the conversation (H7: every ccx line starts with '[ccx').
+    A plain first line keeps it text."""
+    if as_ == "codex" and text.lstrip()[:1] in ("[", "{"):
+        return "From ccx (shared memory and delegated work):\n" + text
+    return text
+
+
 def hints(parts, agent, on_saved=None):
-    from .commands.common import hook_text
     checkpoint(hook_text("\n\n".join(x for x in parts if x), agent), on_saved)
