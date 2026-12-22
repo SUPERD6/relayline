@@ -137,6 +137,7 @@ def _one(root, monkeypatch, answer, deny):
             block.__exit__(None, None, None)
 
 
+@contextmanager
 def _busy_lock(times=10 ** 9):
     real, left = wq._lock, [times]
 
@@ -147,22 +148,36 @@ def _busy_lock(times=10 ** 9):
             raise wq.LockBusy("queue lock still busy")
         with real(*a, **kw) as held:
             yield held
-    return mock.patch.object(wq, "_lock", lock)
+    with mock.patch.object(wq, "_lock", lock), mock.patch("time.sleep", lambda s: None):
+        yield
 
 
-# out of reach from then on, or only for one try of the queue code (a read asks 61 times) and free again right after:
-# the second is where the failure used to be written down
-OUT_OF_REACH = {"read": lambda: refused("queue.jsonl"), "write": lambda: refused("queue.jsonl", read=False),
-                "lock": _busy_lock, "one read": lambda: refused("queue.jsonl", times=61),
-                "one write": lambda: refused("queue.jsonl", read=False, times=1), "one lock": lambda: _busy_lock(1)}
-out_of_reach = pytest.mark.parametrize("deny", OUT_OF_REACH.values(), ids=OUT_OF_REACH)
-
-
-@out_of_reach
-@pytest.mark.parametrize("answer", [
+# out of reach from then on, or for a few tries of the queue code (one read asks 61 times) and free again after that
+FOR_GOOD = {"read": lambda: refused("queue.jsonl"), "write": lambda: refused("queue.jsonl", read=False),
+            "lock": _busy_lock}
+FOR_A_WHILE = {"read": lambda: refused("queue.jsonl", times=200), "lock": lambda: _busy_lock(3),
+               "write": lambda: refused("queue.jsonl", read=False, times=3)}
+for_good = pytest.mark.parametrize("deny", FOR_GOOD.values(), ids=FOR_GOOD)
+for_a_while = pytest.mark.parametrize("deny", FOR_A_WHILE.values(), ids=FOR_A_WHILE)
+answers = pytest.mark.parametrize("answer", [
     {"status": "done", "summary": "all of it"},
-    {"status": "blocked", "summary": "SPLIT: two parts", "next_step": json.dumps(SPLIT)}],
-    ids=["done", "split"])
+    {"status": "blocked", "summary": "SPLIT: two parts", "next_step": json.dumps(SPLIT)}], ids=["done", "split"])
+
+
+@for_a_while
+@answers
+def test_a_finished_run_is_written_down_once_the_queue_is_free_again(root, monkeypatch, answer, deny):
+    row = _one(root, monkeypatch, answer, deny)
+    got = items(root)
+    assert "not_recorded" not in row and got["q1"]["live"] is None and not got["q1"].get("failures")
+    if answer["status"] == "done":
+        assert (got["q1"]["status"], got["q1"]["run"]) == ("done", row["run"])
+    else:
+        assert got["q1"]["status"] == "split" and row["split_into"] == ["q2", "q3"] == list(got)[1:]
+
+
+@for_good
+@answers
 def test_a_finished_run_is_not_a_failure_when_the_queue_is_out_of_reach(root, monkeypatch, answer, deny):
     row = _one(root, monkeypatch, answer, deny)
     it = items(root)["q1"]
@@ -173,7 +188,7 @@ def test_a_finished_run_is_not_a_failure_when_the_queue_is_out_of_reach(root, mo
 
 
 def test_resume_takes_the_finished_run_and_runs_nothing_again(root, monkeypatch, capsys):
-    row = _one(root, monkeypatch, {"status": "done", "summary": "all of it"}, OUT_OF_REACH["one read"])
+    row = _one(root, monkeypatch, {"status": "done", "summary": "all of it"}, FOR_GOOD["read"])
     monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("the finished work was started again"))
     from ccx import cli
     monkeypatch.chdir(root)
@@ -185,7 +200,7 @@ def test_resume_takes_the_finished_run_and_runs_nothing_again(root, monkeypatch,
 
 
 def test_resume_leaves_a_piece_whose_run_it_cannot_read(root, monkeypatch, capsys):
-    row = _one(root, monkeypatch, {"status": "done", "summary": "all of it"}, OUT_OF_REACH["one read"])
+    row = _one(root, monkeypatch, {"status": "done", "summary": "all of it"}, FOR_GOOD["read"])
     monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("the finished work was started again"))
     from ccx import cli
     monkeypatch.chdir(root)
@@ -196,7 +211,7 @@ def test_resume_leaves_a_piece_whose_run_it_cannot_read(root, monkeypatch, capsy
     assert items(root)["q1"]["status"] == "doing" and items(root)["q1"]["live"] == row["run"]
 
 
-@out_of_reach
+@for_good
 def test_a_piece_that_could_not_be_started_has_not_failed(root, monkeypatch, deny):
     monkeypatch.setattr(workqueue, "resolve", lambda *a: ({"to": "codex"}, {}))
     monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started without its row in the queue"))
@@ -205,6 +220,67 @@ def test_a_piece_that_could_not_be_started_has_not_failed(root, monkeypatch, den
         row = workqueue._one(it, root, "claude", paths(), {})
     assert row["skipped"] and "status" not in row
     assert items(root)["q1"]["status"] == "todo" and not items(root)["q1"].get("failures")
+
+
+def test_resume_finds_a_run_named_long_before_its_row_was_written(root, monkeypatch):
+    """The run's folder is named first; the row waits for the lock and takes its time from then."""
+    p, started = paths(), time.time()
+    rid = time.strftime("%Y%m%d-%H%M%S", time.localtime(started - 60)) + "-0001"
+    wq.update(root, "q1", status="doing", live=rid)
+    _run_of(root, p, {"status": "done", "summary": "ok"})(SimpleNamespace(run_id=rid, label="q:q1"), p)
+    assert [r["run_id"] for r in workqueue.item_runs(p, root, items(root)["q1"])] == [rid]
+
+
+def test_resume_leaves_a_piece_whose_fix_round_it_cannot_read(root, monkeypatch, capsys):
+    p = paths()
+    now = time.strftime("%Y%m%d-%H%M%S")
+    first, fix = f"{now}-0001", f"{now}-0002"
+    wq.update(root, "q1", status="doing", live=first)
+    run = _run_of(root, p, {"status": "done", "summary": "ok"})
+    rec = run(SimpleNamespace(run_id=first, label="q:q1"), p)
+    (p.runs / first / "run.json").write_text(json.dumps({**rec, "ok": False, "kind": "review_issues"}), encoding="utf-8")
+    run(SimpleNamespace(run_id=fix, label="q:q1"), p)
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("the finished work was started again"))
+    from ccx import cli
+    monkeypatch.chdir(root)
+    real = Path.read_text
+
+    def read_text(self, *a, **kw):
+        if self.parent.name == fix:
+            raise DENIED
+        return real(self, *a, **kw)
+    with mock.patch.object(Path, "read_text", read_text), mock.patch("time.sleep", lambda s: None):
+        assert cli.main(["q", "resume"]) == 0
+    assert fix in json.loads(capsys.readouterr().out)["results"][0]["skipped"]
+    assert items(root)["q1"]["status"] == "doing"
+
+
+@pytest.mark.parametrize("args", [[], ["--lanes", "1"]], ids=["refill", "lanes"])
+def test_a_whole_q_run_says_how_its_piece_goes_on(root, monkeypatch, capsys, args):
+    """The queue stays out of reach until the command ends: its rows are lost, the way on is not."""
+    p, block = paths(), refused("queue.jsonl")
+    monkeypatch.setattr(workqueue, "resolve", lambda *a: ({"to": "codex"}, {}))
+    real = _run_of(root, p, {"status": "done", "summary": "ok"})
+
+    def run(req, q):
+        rec = real(req, q)
+        block.__enter__()
+        return rec
+    monkeypatch.setattr(workqueue, "run", run)
+    from ccx import cli
+    monkeypatch.chdir(root)
+    try:
+        assert cli.main(["q", "run", *args]) == 3
+    finally:
+        block.__exit__(None, None, None)
+    assert "ccx q resume" in json.loads(capsys.readouterr().out)["error"]
+    assert items(root)["q1"]["status"] == "doing" and workqueue.runner(root) is None
+
+
+def test_the_end_of_a_q_run_names_a_piece_it_could_not_write_down(root, monkeypatch):
+    wq.update(root, "q1", status="doing", live="r1")
+    out, _ = workqueue._finish(root, [{"id": "q1", "status": "doing", "run": "r1", "not_recorded": "x"}], None)
+    assert out["next"].startswith("q1: the run ended but was not written to the queue; `ccx q resume`")
 
 
 # ---- #1633: a lock that cannot be read is not a lock nobody holds
@@ -226,6 +302,13 @@ def test_a_live_lock_that_cannot_be_read_keeps_the_second_runner_out(root, capsy
     assert f.exists()
     answers = capsys.readouterr().out
     assert answers.count("cannot be read") == 2 and "None" not in answers
+
+
+def test_a_left_over_lock_that_cannot_be_removed_starts_nothing(root):
+    f = _lock_file(root, '{"pid": 0}')
+    with mock.patch.object(Path, "unlink", side_effect=DENIED):
+        assert "cannot be removed" in workqueue._claim(root)["unknown"]
+    assert f.exists()
 
 
 def test_a_lock_refused_for_a_moment_is_read_after_all(root):
