@@ -91,6 +91,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `uninstall` | 移除 ccx 的钩子、标记块和链接；不带 `--apply` 只演练 | 普通功能 |
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |
 | `agents` | 每个智能体 CLI：厂商、能做什么、测过的版本 | 普通功能 |
+| `models` | 每个工具现在用哪个模型；`use 新模型 --for 旧模型`（`--agent`）、`back`（`--agent`）、`--json`：见[功能详解](features.zh.md) | 实验性（只做过工程检查） |
 | `ability` | 按任务看模型证据和你的偏好：`show`、`rebuild`、`set 厂商.模型 任务 prefer\|avoid\|clear`、`--json`；只作参考 | 普通功能（偏好暂时不影响路由） |
 | `roles` | 可选的角色分配：`show`、`set`、`unset`、`--cwd`、`--project`、`--ability` | 实验性（只有假 CLI）；默认为空 |
 | `relay` | 额度接力：`capture` 和 `continue`（`capture`：`--hook`、`--source`、`--session-id`、`--goal`、`--progress`、`--next-step`、`--check`；`continue`：`--to`、`--budget-seconds`、`--old-stopped`、`--launch`、`--force-unconfirmed`、`--check`、`--use-packet-check`、`--check-timeout-seconds`；两者都有：`--cwd`、`--git-timeout-seconds`） | 实验性（需主动开启，不做透明接管；见 [relay](relay.zh.md)） |

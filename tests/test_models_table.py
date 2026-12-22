@@ -1,0 +1,303 @@
+"""`ccx models`: a model is replaced, and taken back, without a change in the program (ccx/modeltable.py). No CLI runs."""
+import json
+import os
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from ccx import doctor, learn, modeltable  # noqa: E402
+from ccx.config import load_config, paths  # noqa: E402
+
+SOL, NEW = "gpt-6.1-sol", "gpt-7-sol"
+USAGE = {"input_tokens": 1_000_000}
+
+
+@pytest.fixture
+def p():
+    return paths()
+
+
+def priors(p):
+    return learn.module(p, "routing").load_priors()
+
+
+def rungs(p, model, agent="codex"):
+    return {r["effort"]: r for r in priors(p)["rungs"] if (r["agent"], r["model"]) == (agent, model)}
+
+
+def use(p, new, old, agent=None):
+    return modeltable.use(p, load_config(p), new, old, agent)
+
+
+def back(p, agent=None):
+    return modeltable.back(p, load_config(p), agent)
+
+
+def publish(p, **prices):
+    f = learn.module(p, "routing").bench_path()
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"prices": {k.replace("__", "/"): {"input": v, "cache_read": v / 10, "output": v * 4}
+                                        for k, v in prices.items()}}), encoding="utf-8")
+
+
+def picked(p, b, agents=("codex",)):
+    got = learn.pick(p, b, list(agents), "save")
+    return [got["rung"], *got["ladder"]]
+
+
+def test_nothing_changes_without_the_file(p):
+    tr = learn.module(p, "routing")
+    assert tr.with_replacements(priors(p), {}) == priors(p)
+    assert not modeltable.path(p).exists()
+    assert not any(r.get("replaced_by") for r in priors(p)["rungs"])
+
+
+def test_both_tables_and_the_pick_follow_a_replacement_and_go_back(p):
+    before = load_config(p), priors(p)["rungs"], picked(p, 5)
+    assert any(f":{SOL}:" in r for r in before[2])
+    use(p, NEW, SOL)
+    cfg = load_config(p)
+    assert [cfg["tiers"][t]["codex"]["model"] for t in ("T1", "T2", "T3", "T4")] == \
+        ["gpt-6-luna", NEW, NEW, "gpt-6-astra"]
+    assert cfg["tiers"]["T2"]["codex"]["effort"] == "medium"
+    assert picked(p, 5) == [r.replace(SOL, NEW) for r in before[2]]
+    assert learn.ladder_after(p, f"codex:{NEW}:medium", 1) == [f"codex:{NEW}:high"]
+    back(p)
+    assert (load_config(p), priors(p)["rungs"], picked(p, 5)) == before
+
+
+def test_what_was_learned_of_the_old_model_is_not_the_new_ones(p):
+    tr = learn.module(p, "routing")
+    tr.save_state({"offsets": {f"codex:{SOL}:medium": -3.0}, "counts": {f"codex:{SOL}:medium": 9}, "outcomes": []})
+    use(p, NEW, SOL)
+    row = next(r for r in tr.route(5, priors(p), tr.load_state(), ["codex"])["rows"] if r["rung"] == f"codex:{NEW}:medium")
+    assert row["n"] == 0 and row["theta"] == rungs(p, SOL)["medium"]["theta"]
+    back(p)                              # and it is still there after going back
+    assert tr.load_state()["counts"] == {f"codex:{SOL}:medium": 9}
+
+
+def test_replacing_a_replacement_leaves_no_chain(p):
+    use(p, NEW, SOL)
+    use(p, "gpt-8-sol", NEW)
+    assert modeltable.in_use(p)["codex"] == {SOL: "gpt-8-sol", NEW: "gpt-8-sol"}
+    assert load_config(p)["tiers"]["T2"]["codex"]["model"] == "gpt-8-sol"
+    use(p, SOL, "gpt-8-sol")                        # by hand to where it started
+    assert load_config(p)["tiers"]["T2"]["codex"]["model"] == SOL
+    assert SOL not in modeltable.in_use(p)["codex"]
+    for want in ("gpt-8-sol", NEW, SOL):
+        back(p)
+        assert load_config(p)["tiers"]["T2"]["codex"]["model"] == want
+    with pytest.raises(ValueError, match="nothing to take back"):
+        back(p)
+
+
+def test_back_can_be_for_one_tool(p):
+    use(p, NEW, SOL)
+    use(p, "claude-opus-5-5", "opus")
+    assert back(p, "codex") == {"agent": "codex", "runs": {SOL: SOL}, "notes": []}
+    assert load_config(p)["tiers"]["T3"]["claude"]["model"] == "claude-opus-5-5"
+
+
+def test_a_model_the_priors_rate_themselves_keeps_its_own_rating_and_price(p):
+    own = rungs(p, "gpt-6.3-astra")
+    assert all(r["unmeasured"] for r in own.values())
+    assert use(p, "gpt-6.3-astra", "gpt-6-astra")["notes"] == []
+    assert learn.price_usd(p, "codex", "gpt-6.3-astra", USAGE) == 8.0
+    now = rungs(p, "gpt-6.3-astra")
+    assert {e: (r["theta"], r["price"]) for e, r in now.items()} == {e: (r["theta"], r["price"]) for e, r in own.items()}
+    assert not any(now[e].get("unmeasured") for e in rungs(p, "gpt-6-astra"))        # chosen by hand: not held back
+    assert picked(p, 9.5)[0].startswith("codex:gpt-6.3-astra:")
+
+
+@pytest.mark.parametrize("new", [NEW, SOL + "-next"])           # a name that contains the old one is no price either
+def test_a_price_nobody_knows_stays_unknown_until_it_is_published(p, new):
+    assert "unknown" in use(p, new, SOL)["notes"][0]
+    assert learn.price_usd(p, "codex", new, USAGE) is None
+    assert learn.price_usd(p, "codex", SOL, USAGE) == 2.0           # past runs keep theirs
+    assert learn.pick(p, 5, ["codex"], "save")["expected_usd"] > 0          # the pick estimates with the old one's
+    publish(p, **{"openai__" + new: 3})
+    assert learn.price_usd(p, "codex", new, USAGE) == 3.0           # nothing to run again
+    use(p, "gpt-8-sol", new)
+    assert learn.price_usd(p, "codex", new, USAGE) == 3.0           # replaced itself: what it cost stays known
+    assert learn.price_usd(p, "codex", new + "-fast", USAGE) == (2.0 if SOL in new else None)     # as without the file
+    back(p), back(p)
+    assert learn.price_usd(p, "codex", SOL, USAGE) == 2.0
+    assert learn.price_usd(p, "codex", new, USAGE) == 3.0           # taken back: the runs it had keep their price
+
+
+def test_an_estimated_price_is_no_other_models_price(p):
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+    assert learn.price_usd(p, "deepseek", "deepseek-v5-pro", USAGE) is None
+    use(p, NEW, SOL), use(p, NEW + "-fast", NEW), back(p)
+    assert learn.price_usd(p, "codex", NEW + "-fast", USAGE) is None
+
+
+def test_a_full_claude_name_is_still_priced_by_its_alias_and_says_so(p):
+    was = learn.price_usd(p, "claude", "claude-opus-5-5", USAGE)
+    assert use(p, "claude-opus-5-5", "opus")["notes"] == ["no price of its own published yet: priced as opus"]
+    use(p, "claude-opus-6", "claude-opus-5-5")
+    use(p, "claude-opus-7", "sonnet")               # whichever it runs for
+    for name in ("claude-opus-5-5", "claude-opus-6", "claude-opus-7"):
+        assert was and learn.price_usd(p, "claude", name, USAGE) == was
+
+
+def test_a_published_price_keeps_the_surcharge_on_long_prompts(p):
+    long = {"input_tokens": 151_000}
+
+    def cost():
+        return learn.price_usd(p, "claude", "claude-haiku-5-5", long, requests=[long])
+    was, flat = cost(), learn.price_usd(p, "claude", "claude-haiku-5-5", long)
+    publish(p, **{"anthropic__claude-haiku-5-5": priors(p)["prices"]["haiku"]["input"]})
+    use(p, "claude-haiku-5-5", "haiku")
+    assert cost() == pytest.approx(was) and was > flat * 4
+
+
+def test_a_tool_paid_per_token_without_rungs_of_its_own(p):
+    assert "refuses to run it" in use(p, "deepseek-flash-2", "deepseek-flash", "dsh")["notes"][0]
+    assert learn.price_usd(p, "dsh", "deepseek-flash-2", USAGE) is None
+    publish(p, deepseek__deepseek_flash_2=1)                        # another name: not this one's price
+    assert learn.price_usd(p, "dsh", "deepseek-flash-2", USAGE) is None
+    publish(p, **{"deepseek__deepseek-flash-2": 1})
+    assert learn.price_usd(p, "dsh", "deepseek-flash-2", USAGE) > 0
+
+
+def test_every_table_that_starts_a_model_follows(p):
+    cfg = load_config(p)
+    assert "codex:gpt-6-luna:high" in cfg["review"]["also"] and cfg["providers"]["deepseek"]["models"] == ["deepseek-flash"]
+    use(p, "gpt-7-luna", "gpt-6-luna")
+    use(p, "deepseek-flash-2", "deepseek-flash", "deepseek")
+    now = load_config(p)
+    assert now["review"]["also"] == [r.replace("gpt-6-luna", "gpt-7-luna") for r in cfg["review"]["also"]]
+    assert now["providers"]["deepseek"]["models"] == ["deepseek-flash-2"]
+    assert now["providers"]["deepseek-codex"]["models"] == ["deepseek-flash"]           # another tool: its own choice
+
+
+def test_the_strict_floor_knows_the_new_cheap_model(p):
+    from ccx.delegate import Request, _plan
+    use(p, "gpt-7-luna", "gpt-6-luna")
+    cfg = load_config(p)
+    cfg["routing"]["strict_escalate"] = True
+    cfg["tiers"]["T1"]["codex"] = {"model": SOL, "effort": "medium"}            # the person's own T1 is another one
+    for start in ("gpt-7-luna", "gpt-6-luna"):
+        req = Request(to="codex", tier="auto", model=start, effort="low", brief="must return exactly this", check="pytest")
+        assert _plan(req, p, cfg, 0)[0]["rung"] != f"codex:{start}:low"
+
+
+def test_the_old_model_goes_on_while_the_new_one_cannot_be_used(p, monkeypatch):
+    before, tr = picked(p, 5), learn.module(p, "routing")
+    monkeypatch.setattr(tr, "available_codex_models", lambda: {SOL, "gpt-6-luna", "gpt-6-astra"})
+    assert "does not have gpt-7-sol" in " ".join(use(p, NEW, SOL)["notes"])
+    assert picked(p, 5) == before
+    monkeypatch.setattr(tr, "available_codex_models", lambda: None)
+    assert picked(p, 5) != before
+    learn.mark_unavailable(p, "codex", NEW)
+    assert picked(p, 5) == before
+    assert learn.substitute(p, "codex", NEW, "medium") == (SOL, "medium")
+
+
+@pytest.mark.parametrize("new,old", [(NEW, SOL), ("gpt-6.3-astra", "gpt-6-astra")])    # its own are copies
+def test_a_copied_ability_moves_no_other_model(p, new, old):
+    tr = learn.module(p, "routing")
+    names = {SOL: 60, "gpt-6-luna": 40, "gpt-6-astra": 75}
+    rows = [{"benchmark": "frontiercode", "model": m, "effort": e, "score": s} for m, s in names.items()
+            for e in ("low", "medium", "high", "xhigh")] + [
+        {"benchmark": "frontiercode", "model": new, "effort": e, "score": 99} for e in ("medium", "xhigh")]
+    publish(p)
+    tr.bench_path().write_text(json.dumps({"prices": {}, "scores": rows}), encoding="utf-8")
+
+    def thetas():
+        return {tr.rung_key(r): r["theta"] for r in tr.with_benchmarks(tr.load_priors())["rungs"]}
+    was = thetas()
+    assert was[f"codex:{SOL}:medium"] != rungs(p, SOL)["medium"]["theta"]                 # the benchmark is in use
+    use(p, new, old)
+    now = thetas()
+    assert {k: v for k, v in now.items() if new not in k} == {k: v for k, v in was.items() if new not in k}
+    assert now[f"codex:{new}:xhigh"] > was[f"codex:{old}:xhigh"]
+
+
+def test_the_persons_list_of_models_comes_first(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[security]\nallowed_models = ["codex:gpt-6.3-astra"]\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="allowed_models"):
+        use(p, "gpt-7-astra", "gpt-6.3-astra")
+    assert not modeltable.in_use(p)
+    p.user_tiers.unlink()
+    use(p, "gpt-6.3-astra", "gpt-6-astra")
+    p.user_tiers.write_text('[security]\nallowed_models = ["codex:gpt-6.3-astra"]\n', encoding="utf-8")
+    assert "gpt-6-astra: not in security.allowed_models" in back(p)["notes"][0]
+    use(p, "claude-opus-5-5", "opus")               # a tool the list does not name is not limited
+
+
+def test_refusals_say_what_is_there(p):
+    with pytest.raises(ValueError, match="codex: gpt-6-astra, gpt-6-luna"):
+        use(p, NEW, "gpt-6.1-sool", "codex")
+    with pytest.raises(ValueError, match="add --agent"):
+        use(p, "deepseek-flash-2", "deepseek-flash")
+    with pytest.raises(ValueError, match="another one"):
+        use(p, SOL, SOL)
+    use(p, NEW, SOL)
+    with pytest.raises(ValueError, match="already runs"):
+        use(p, NEW, SOL)
+    assert use(p, SOL, "gpt-6-luna")["no_longer_replaced"] == {SOL: NEW}
+
+
+def test_a_routing_table_that_does_not_follow_is_said(p, monkeypatch, tmp_path):
+    monkeypatch.setenv("TASK_ROUTING_HOME", str(tmp_path / "elsewhere"))
+    assert "does not follow" in use(p, NEW, SOL)["notes"][0]
+    assert doctor.routing_prior(p)[0] == "WARN" and SOL in doctor.routing_prior(p)[1]
+    tr, shipped = learn.module(p, "routing"), priors(p)
+    monkeypatch.setattr(tr, "load_priors", lambda: shipped)                               # an older copy of the skill
+    for name in ("with_replacements", "published_prices", "listed_models"):
+        monkeypatch.delattr(tr, name)
+    assert "does not follow" in use(p, "deepseek-flash-2", "deepseek-flash", "dsh")["notes"][0]
+
+
+GOOD = '"use": {"codex": {"gpt-6.1-sol": "gpt-7-sol"}}, "seen": {}'
+
+
+@pytest.mark.parametrize("text", [
+    "{", "[]", "{}", '{"use": [], "seen": {}, "changes": []}', "{%s}" % GOOD, '{%s, "changes": "x"}' % GOOD,
+    '{%s, "changes": [{"agent": "codex"}]}' % GOOD, '{%s, "changes": [{"agent": "codex", "before": {"a": 7}}]}' % GOOD,
+    '{%s, "changes": [{"agent": 7, "before": {}}]}' % GOOD,
+    '{"use": {"codex": {"gpt-6.1-sol": "gpt-7-sol", "gpt-6-luna": ""}}, "seen": {}, "changes": []}'])   # one bad: none applies
+def test_a_damaged_file_is_said_and_not_written_over(p, text):
+    shipped = load_config(p), priors(p)
+    modeltable.path(p).parent.mkdir(parents=True, exist_ok=True)
+    modeltable.path(p).write_text(text, encoding="utf-8")
+    assert (load_config(p), priors(p)) == shipped
+    with pytest.raises(ValueError, match="damaged"):
+        use(p, NEW, SOL)
+    assert modeltable.path(p).read_text(encoding="utf-8") == text
+    assert doctor.routing_prior(p)[0] == "WARN"
+
+
+def test_two_at_once_lose_nothing(p):
+    cfg = load_config(p)
+    jobs = [threading.Thread(target=modeltable.use, args=(p, cfg, f"{old}-next", old, "codex"))
+            for old in (SOL, "gpt-6-luna", "gpt-6-astra")]
+    for j in jobs:
+        j.start()
+    for j in jobs:
+        j.join()
+    assert set(modeltable.in_use(p)["codex"]) == {SOL, "gpt-6-luna", "gpt-6-astra"}
+    assert len(modeltable.read(p)["changes"]) == 3
+
+
+def test_the_commands(p):
+    def ccx(*argv):
+        return subprocess.run([sys.executable, str(ROOT / "ccx.py"), "models", *argv], capture_output=True, text=True,
+                              encoding="utf-8", env={**os.environ, "PYTHONUTF8": "1"})
+    assert json.loads(ccx("use", NEW, "--for", SOL).stdout)["undo"] == "ccx models back --agent codex"
+    shown = ccx().stdout
+    assert f"T2 {NEW} medium" in shown and f"{NEW} runs in place of {SOL}" in shown
+    row = next(r for r in json.loads(ccx("--json").stdout)["models"] if r["agent"] == "codex")
+    assert row["replaced"] == {SOL: NEW}
+    assert json.loads(ccx("back").stdout) == {"agent": "codex", "runs": {SOL: SOL}, "notes": []}
+    r = ccx("back")
+    assert r.returncode == 1 and "nothing to take back" in r.stderr

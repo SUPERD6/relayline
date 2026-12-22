@@ -718,6 +718,23 @@ tier 表模型，why 写明实际模型和对应 tier。
 | T4 | 关键/研究级 | gpt-6-astra · xhigh | opus · max | pro |
 
 Gemini 用的是 CLI 的别名，新型号出来不用改配置；Gemini CLI 没有推理强度参数。
+
+**换新模型不用更新 ccx（实验性）。** `ccx models` 列出每个工具各级现在用哪个模型。
+`ccx models use gpt-7-sol --for gpt-6.1-sol`：凡是用来启动模型的表里写着旧模型的，都改跑新的：上面的分级（你自己的
+tiers.toml 也算）、按难度选模型用的那张表、`[review] also`、各 provider 的模型。`ccx models back` 退回上一次改动，再执行
+一次就再退一步；`--agent codex` 只管这一个工具。这个选择单独存在 `<hub>/ccx/models.json`，和程序分开；没有这个文件时一切照旧。
+- 新模型先按被它换掉的那个的能力估计起步，没有任何学到的结果。旧模型学到的东西留着，退回后继续算数。
+- 价格取自 ccx 自己的表，或 task-routing 本来就存着的公开价目（models.dev）；价目每次刷新都会重新查。两边都没有之前，
+  它的花费显示为未知，只有选模型时先按旧模型的价估；按 token 付费的工具会拒绝运行它。Claude 的全名（`claude-opus-5-5`）
+  在那之前按它的别名计价，和以前一样。
+- 新模型用不了时（Codex 自己的清单里没有，或账号被拒绝过），按难度选和换模型都会退回旧的那个（`dsh` 没有自己的能力档，
+  不会退回，看到的是它自己的报错）。ccx 不检查新模型好不好。
+- 你自己点名的模型（`--model`、角色）照点名的跑。设了 `security.allowed_models` 的，只有名单里的模型能换上，名单只有你能加；
+  没设名单时，agent 也能自己执行 `ccx models use`。
+- 不跟着换的：`[lead]` 和 `[lead_by_task]`（你自己的对话用什么模型），以及 task-split 里每个模型的时长估计
+  （`ccx plan size --rung` 不认识新模型）。
+- `opus`、`sonnet`、`haiku` 一直指 Claude Code 里最新的那个。想固定在某一版：`ccx models use claude-opus-5-5 --for opus`。
+
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
 **按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。

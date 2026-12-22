@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import learn, ledger
+from . import learn, ledger, modeltable
 from .config import Paths, daily_cap, next_tier, provider_env, provider_of, tier_spec
 from .rungs import split_rung, split_spec
 
@@ -200,7 +200,8 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     first = out[0]
     cheap = (cfg.get("tiers", {}).get("T1", {}).get(first["agent"]) or {})
     if not ((first["model"], first["effort"]) == (cheap.get("model"), cheap.get("effort"))
-            or (first["model"] == "gpt-6-luna" and first["effort"] == "low")):
+            or (first["model"] in ("gpt-6-luna", modeltable.in_use(p).get(first["agent"], {}).get("gpt-6-luna"))
+                and first["effort"] == "low")):
         return out
     stronger = out[1:]
     if not stronger:

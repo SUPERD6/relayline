@@ -1246,6 +1246,28 @@ not prove that a token remains valid. Configured providers retain their environm
 | T4 | critical / research | gpt-6-astra · xhigh | opus · max | pro |
 
 Gemini uses the CLI's aliases, so new model releases need no config change. Gemini CLI has no effort flag.
+
+**A new model without a new ccx (experimental).** `ccx models` shows which model each tool runs per tier.
+`ccx models use gpt-7-sol --for gpt-6.1-sol` runs the new one wherever a table that starts a model names the old one:
+the tiers above (your own tiers.toml included), the routing table a pick by difficulty uses, `[review] also`, and the
+models of a provider. `ccx models back` takes the last change back, and again the one before it; `--agent codex` limits
+it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the program; without that file nothing changes.
+- The new model starts from the ability guess of the one it replaces, with nothing learned yet. What was learned about
+  the old one is kept and counts again after `back`.
+- Its price comes from ccx's table or the published list task-routing already keeps (models.dev), looked up again each
+  time that list is refreshed. Until one of them has it, the cost of its runs shows as unknown and only the pick
+  estimates with the old model's price; a tool paid per token refuses to run it. A full Claude name
+  (`claude-opus-5-5`) is priced as its alias until then, as before.
+- While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
+  difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error). ccx
+  does not check that the new model is any good.
+- A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
+  that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.
+- Not followed: `[lead]` and `[lead_by_task]` (what your own conversation runs on) and task-split's time estimates per
+  model (`ccx plan size --rung` does not know a new one).
+- `opus`, `sonnet` and `haiku` always mean Claude Code's newest. `ccx models use claude-opus-5-5 --for opus` stays on
+  one version.
+
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
