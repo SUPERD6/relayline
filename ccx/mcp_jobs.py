@@ -97,7 +97,7 @@ class Jobs:
                     UNIQUE(room, sender, request_id))""")
         finally:
             box.db.close()
-        self.inside = nested.inside_job(self.p) if level != "look" else None
+        self.inside = nested.inside_job(self.p, lasting=True) if level != "look" else None
         self.level = "look" if self.inside else level
         self.instructions = INSTRUCTIONS + (f" No jobs can be started from here: {self.inside}." if self.inside else "")
         self.specs = {s["name"]: s for s in self._specs()}
@@ -316,8 +316,8 @@ class Jobs:
     def _live(self, rid: str) -> bool:
         try:
             return self._follow(rid)[1]
-        except (OSError, ValueError):
-            return False
+        except nested.UNREADABLE:
+            return nested.moving(self.p.runs / rid)
 
     def _apart_from(self, seq: int, folder: str, going_on: bool) -> bool:
         """Does this job need its own copy (a worktree), because an earlier one is changing files in the folder?"""
@@ -325,7 +325,10 @@ class Jobs:
 
         def same(rec):
             return rec.get("cwd") and Path(rec["cwd"]).resolve() == here
-        busy = next((r["run_id"] for r in nested.running(self.p) if r.get("mode") == "write" and same(r)), None)
+        jobs, unread = nested.look(self.p)
+        if unread:
+            raise Rejected(f"{unread[0]} cannot be read just now, and it may be changing files here; ask again in a moment")
+        busy = next((r["run_id"] for r in jobs if r.get("mode") == "write" and same(r)), None)
         if not busy:
             db = self._db()
             try:
@@ -335,7 +338,10 @@ class Jobs:
                 db.close()
             for r in rows:                                 # one that has no record yet, or is between two rounds
                 if self._live(r["run_id"]):
-                    rec = self._follow(r["run_id"])[0]
+                    try:
+                        rec = self._follow(r["run_id"])[0]
+                    except nested.UNREADABLE:
+                        rec = None
                     if not rec or same(rec):
                         busy = r["run_id"]
                         break
