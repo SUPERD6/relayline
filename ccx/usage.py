@@ -395,9 +395,10 @@ class RolloutFolder:
         elif typ == "event_msg" and (count := codex_log.token_count(pl)):
             cur, last = count
             if t is not None and (self.quota_since is None or t >= self.quota_since):
+                from .ledger import _is_finite_num as known
                 for win, used, minutes, resets in codex_log.rate_windows(pl) or ():
-                    if used is not None:
-                        self.quota.append((t, win, minutes, used, resets))
+                    if known(used):                        # a percent in another form is not one (quota.py counts it)
+                        self.quota.append((t, win, minutes if known(minutes) else None, used, resets if known(resets) else None))
             inherited = self.start is not None and t is not None and t < self.start
             if cur == {} or (cur is None and last == {}):
                 if self.gap is None:

@@ -322,6 +322,37 @@ def test_a_self_run_of_unknown_usage_is_left_out_of_a_trial(monkeypatch):
     assert ["form this ccx does not know" in x.get("unmeasured", "") for x in got] == [True, False]
 
 
+def test_a_self_run_of_unknown_cost_is_not_a_free_one_in_the_reports_ab_check():
+    from ccx import report
+    p = paths()
+    row = {"type": "selfrun", "ts": time.time() - 5, "agent": "codex", "ok": True, "b": 3, "usage4": usage.usage_dict(fresh=5),
+           "ae_usd": 1.0}
+    for r in (row, {**row, "usage4": {}, "ae_usd": None}, {**row, "b": 5, "usage4": {}, "ae_usd": None}):
+        ledger.append_event(p, r)
+    for rid, used in (("r1", GOOD), ("r2", FORMS["input renamed"])):
+        at = {"agent": "codex", "rung": "codex:gpt-6.1-sol:high", "model": "gpt-6.1-sol", "kind": "ok",
+              "started_at": time.time() - 9, "ae_usd": 0.5 if used is GOOD else None,
+              "usage": parse_codex(stdout({"type": "turn.completed", "usage": used}), "", 0, None).usage}
+        ledger.append(p, {"run_id": rid, "ts": time.time() - 5, "from": "claude", "to": "codex", "kind": "ok", "ok": True,
+                          "route": {"b": 3}, "attempts": [at]})
+    s = report.summarize(p, report.collect(p, 7))
+    assert s["ab"] == [{"b": 3, "self_n": 1, "delegated_n": 1, "self_mean": 1.0, "delegated_mean": 0.5,
+                        "self_unknown": 1, "delegated_unknown": 1}]
+    assert report.render_html(s).count("1 + 1 of unknown cost") == 2
+
+
+@pytest.mark.parametrize("ext", ["", ".zst"])
+def test_a_quota_percent_in_another_form_does_not_stop_the_report(monkeypatch, ext):
+    from ccx import report
+    packed(monkeypatch)
+    session(meta(), turn(), count(times(1), rate_limits=GOOD_LIMITS),
+            count(times(2), rate_limits={"primary": {**GOOD_LIMITS["primary"], "used_percent": "12", "resets_at": "soon"}}), ext=ext)
+    p = paths()
+    s = report.summarize(p, report.collect(p, 7, compressed=True), compressed=True)
+    assert len([e for e in report.collect(p, 7, compressed=True)["events"] if e["role"] == "lead"]) == 2      # its usage stays
+    assert [q["used_percent"] for q in s["quota"]] == [12.0] and "12%" in report.render_html(s)
+
+
 def test_the_model_of_a_pinned_run_is_not_the_turn_befores():
     session(meta(), turn("gpt-6-luna"), turn({"id": "gpt-6.1-sol"}))
     assert actual_model.read("codex", "", SID, 0.0, False, {}) is None
@@ -427,6 +458,10 @@ def test_cache_breaks_say_how_many_requests_could_not_be_read():
     assert got["unread_requests"] == 1 and "form this ccx does not know" in got["note"]
     f = session(meta(), turn(), count(info={"last_token_usage": times(30)}), count(info=None))
     assert "unread_requests" not in leadcost.cache_breaks(paths(), "codex", f)
+    zero = {k: 0 for k in times(1)}
+    f = session(meta(), turn(), count(info={"total_token_usage": zero}),
+                *(count(info={"total_token_usage": times(n), "latest_token_usage": times(60)}) for n in (60, 120)))
+    assert leadcost.cache_breaks(paths(), "codex", f)["unread_requests"] == 2
 
 
 GOOD_LIMITS = {"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": 2_000_000_000}, "secondary": None}
