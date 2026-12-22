@@ -155,6 +155,13 @@ def _bg_base_preview(a) -> dict:
     return prev
 
 
+def _look_at_words(a) -> None:
+    """Before --bg detaches: say here that the person's words cannot be read; the detached run tells only its log."""
+    if a.user_words_file:
+        from ..user_words import look
+        look(a.user_words_file)
+
+
 def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: list | None = None,
                    base: dict | None = None) -> int:
     """`--bg`: detach and print the run id. `--bg --wait N` (one call instead of `--bg` then `ccx show --wait`):
@@ -732,9 +739,7 @@ def _run_task(a, admission, held) -> int:
                     a.provider or (a.to if a.to != "auto" else None), a.reviewer, a.review)
     if a.bg and not auto and a.grant is None:
         _user_task(a)                            # a file that is not there fails here, not in the detached child (#1670)
-        if a.user_words_file:
-            from ..user_words import look
-            look(a.user_words_file)
+        _look_at_words(a)
         if a.proposal:
             # refuse a used-up, smaller or lapsed pre-authorisation here, before detaching: the detached child's
             # refusal would leave `ccx show <id> --wait` waiting (it checks again, and records a refusal, below)
@@ -850,6 +855,7 @@ def _run_task(a, admission, held) -> int:
             _out(stop)
             return 0
     if a.bg:
+        _look_at_words(a)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait, brief_warnings=brief_warnings,
                               base=_bg_base_preview(a))
     lead = lead_session_id(caller)

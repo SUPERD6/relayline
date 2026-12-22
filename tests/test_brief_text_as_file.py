@@ -54,15 +54,16 @@ def test_the_persons_words_given_as_text_are_missed_aloud(tmp_path, capsys, text
     assert "goes on without the person's own words" in err and len(err) < 500
 
 
+@pytest.mark.parametrize("how", [[], ["--autonomy", "L1", "--force", "--mode", "read"]], ids=["plain", "with a level"])
 @pytest.mark.parametrize("name, said", [("make it blue", True), ("words.txt", False)])
-def test_a_run_in_the_background_says_it_before_it_detaches(tmp_path, capsys, monkeypatch, name, said):
+def test_a_run_in_the_background_says_it_before_it_detaches(tmp_path, capsys, monkeypatch, name, said, how):
     """The detached run tells only its log."""
     from ccx.commands import delegation
     (tmp_path / "words.txt").write_text("make it blue", encoding="utf-8")
     monkeypatch.setattr(delegation, "_bg_maybe_wait", lambda *a, **kw: print("detached") or 0)
-    assert cli.main(["run", "--to", "codex", "--bg", "the task", "--user-words-file", name]) == 0
+    assert cli.main(["run", "--to", "codex", "--bg", "the task", *how, "--user-words-file", name]) == 0
     got = capsys.readouterr()
-    assert "detached" in got.out and ("goes on without the person's own words" in got.err) is said
+    assert "detached" in got.out and got.err.count("goes on without the person's own words") == said
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes")
