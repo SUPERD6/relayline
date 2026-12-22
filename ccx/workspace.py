@@ -2728,57 +2728,114 @@ def _copy_aside(src: Path, target: AbstractContextManager[Path]) -> None:
 
 
 def _json_or_none(f: Path):
-    """A run's own record as a dict-or-whatever, or None when it is missing or cannot be read (also a damaged, very
-    deeply nested one): the running check below never fails because of a record it cannot read."""
+    """A run's undo.json as a dict-or-whatever, or None when it is missing or cannot be read (also a damaged, very
+    deeply nested one): the checks that ask it never fail because of it. For run.json: _look_for_undo."""
     try:
         return json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return None
 
 
-def chain_running(p: Paths, run_id: str) -> str | None:
-    """A running run that goes on from this one (a resume or review fix round: resumed_from, followed back a few
-    links, or its undo snapshot's chain_from), or None. Undoing then would change files under a working agent.
+def _look_for_undo(run_dir: Path) -> tuple[dict | None, bool]:
+    """(the run's record or None, whether it could not be read and the run may be at work). #1566: "cannot be read" is
+    not "not running", but one record that stays unreadable must not block every undo for good either. So it blocks only
+    while there is a sign that its run is at work, by the rule that takes a silent run for gone (recover.STALE_SEC):
+    a heartbeat younger than that. ccx beats from the moment the record exists until its row is written. A record that
+    could not be opened also counts by its own age: it may be being replaced now, by a ccx that writes no heartbeat. A
+    damaged one does not: ccx replaces the file whole, so its date says when it was damaged, not that a run works."""
+    from .recover import STALE_SEC
+    f = run_dir / "run.json"
+    rec, why = ledger.look_record(f, ledger.SHOW_WAIT)
+    if why in (None, ledger.MISSING):
+        return rec, False
+
+    def recent(x: Path) -> bool:
+        try:
+            return time.time() - x.stat().st_mtime <= STALE_SEC
+        except FileNotFoundError:
+            return False
+        except OSError:                              # it is there, and its age cannot be told: not known to be old
+            return True
+    if recent(run_dir / "beat") or why == ledger.REFUSED and recent(f):
+        rec, why = ledger.look_record(f)             # worth the long wait: a run may be writing it
+        return rec, why not in (None, ledger.MISSING)
+    return None, False
+
+
+def chain_running(p: Paths, run_id: str) -> tuple[str, str | None] | None:
+    """(a running run that goes on from this one, None): a resume or review fix round, by resumed_from, followed back
+    a few links, or its undo snapshot's chain_from. Undoing then would change files under a working agent. Else (the
+    run that may be one, the run whose record cannot be read, so that nobody can tell), or None.
     Shared by `ccx ui` (the Undo button) and `ccx undo --apply` (#888): one judgment, not two."""
     if not p.runs.exists():
         return None
+    unsure = None
     for d in p.runs.iterdir():
-        rec = _json_or_none(d / "run.json")
-        if not isinstance(rec, dict) or rec.get("state") != "running" or d.name == run_id:
+        if d.name == run_id:
+            continue
+        rec, unread = _look_for_undo(d)
+        if unread:
+            unsure = unsure or (d.name, d.name)
+        if rec is None or rec.get("state") != "running":
             continue
         snap = _json_or_none(d / "undo.json")
         if isinstance(snap, dict) and snap.get("chain_from") == run_id:
-            return d.name
+            return d.name, None
         cur, seen = rec, 0
-        while isinstance(cur, dict) and cur.get("resumed_from") and seen < 6:
-            if cur["resumed_from"] == run_id:
-                return d.name
-            cur, seen = _json_or_none(p.runs / str(cur["resumed_from"]) / "run.json"), seen + 1
-    return None
+        while cur and cur.get("resumed_from") and seen < 6:
+            prev = str(cur["resumed_from"])
+            if prev == run_id:
+                return d.name, None
+            cur, why = ledger.look_record(p.runs / prev / "run.json")
+            if why in (ledger.REFUSED, ledger.DAMAGED):       # this run does work, on what is not known
+                unsure = unsure or (d.name, prev)
+            seen += 1
+    return unsure
 
 
-def undo_blocked_by(p: Paths, run_id: str) -> tuple[str, bool] | None:
-    """(the run that is running, whether it is this very run) when undoing `run_id` now would change files under a
-    working agent: its run.json says `running`, or a run that goes on from it does. None when nothing is running.
+def undo_blocked_by(p: Paths, run_id: str) -> tuple[str, bool, str | None] | None:
+    """(the run that is running, whether it is this very run, None) when undoing `run_id` now would change files under
+    a working agent: its run.json says `running`, or a run that goes on from it does. The third is the run whose record
+    cannot be read when that is why nobody can tell (#1566). None when nothing is in the way.
     `ccx undo --apply` refuses then (#888), as the page's Undo button always did."""
-    rec = _json_or_none(p.runs / run_id / "run.json")
-    if isinstance(rec, dict) and rec.get("state") == "running":
-        return run_id, True
+    rec, unread = _look_for_undo(p.runs / run_id)
+    if unread or rec and rec.get("state") == "running":
+        return run_id, True, run_id if unread else None
     busy = chain_running(p, run_id)
-    return (busy, False) if busy else None
+    return (busy[0], False, busy[1]) if busy else None
 
 
-def _undo_running_text(run_id: str, busy: str, own: bool) -> str:
+def _undo_running_text(run_id: str, busy: str, own: bool, unread: str | None = None) -> str:
     """Why `ccx undo --apply` is refused now, and the way out: `ccx stop` ends it. It usually closes a record whose
     ccx process is gone too (a crash, a power cut, a closed window); a case it does not close is #1045."""
+    again = f"run `ccx undo {run_id} --apply` again"
+    if unread and unread != busy:
+        return (f"run {busy} is running and goes on from run {unread}, but {ledger.cannot_read(unread)}, so ccx cannot "
+                f"tell whether run {busy} works on the files of run {run_id}. Stop it with `ccx stop {busy}` or wait "
+                f"until it has ended, then {again}")
+    if unread:
+        from .recover import STALE_SEC
+        n = STALE_SEC // 60
+        return (f"{ledger.cannot_read(unread)}, and that run gave a sign of life within the last {n} minutes: it may "
+                f"be working on these files now. Wait a moment and {again}. A record whose run has given none for {n} "
+                "minutes is no longer in the way")
     who = (f"run {run_id} is still running" if own
            else f"run {busy}, which goes on from run {run_id}, is still running")
     return (f"{who}: putting files back or moving them aside now would change them under a working agent. "
-            f"Stop it with `ccx stop {busy}`, wait until it has ended, then run `ccx undo {run_id} --apply` again. "
+            f"Stop it with `ccx stop {busy}`, wait until it has ended, then {again}. "
             f"`ccx stop {busy}` usually closes a record whose process is gone (a crash, a power cut, a closed window) "
             "too; if it still says running although the process is gone, see #1045. A run that died while still "
             "preparing (before its sub-agent started) is closed only after 10 minutes without any change in it: "
             "stop it again then")
+
+
+def undo_refused(run_id: str, blocked: tuple) -> dict:
+    """The answer to an --apply that undo_blocked_by stands in the way of; also of a grant that asks for one.
+    `running` names only a run that is known to be running, `unreadable` the one whose record cannot be read."""
+    busy, unread = blocked[0], blocked[2] if len(blocked) > 2 else None
+    return {"run_id": run_id, "applied": False, **({"running": busy} if busy != unread else {}),
+            **({"unreadable": unread} if unread else {}),
+            "refused": "not applied, nothing was changed: " + _undo_running_text(run_id, *blocked)}
 
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
@@ -2822,8 +2879,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     touched (a dry run still works and says so); `ccx stop` first, as the page's Undo button has always required."""
     busy_run = undo_blocked_by(p, run_id)
     if busy_run and apply:
-        return {"run_id": run_id, "applied": False, "running": busy_run[0],
-                "refused": "not applied, nothing was changed: " + _undo_running_text(run_id, *busy_run)}
+        return undo_refused(run_id, busy_run)
     declared = None
     if piece is not None:
         if wrong:
