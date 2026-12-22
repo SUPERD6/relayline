@@ -58,7 +58,8 @@ class Env(unittest.TestCase):
                     "CCX_CODEX_BIN": str(FAKES / "fake_codex.py"),
                     "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py"),
                     "FAKE_LOG": str(self.log), "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1",
-                    "CCX_CONFIG": str(t / "user-config.toml")}       # never the real ~/.ccx/config.toml
+                    "CCX_CONFIG": str(t / "user-config.toml"),       # never the real ~/.ccx/config.toml
+                    "CCX_AGY_HOME": str(t / "gemini")}               # nor Antigravity's own records (#1220)
         for k in ("CCX_DEPTH", "CCX_ROLE", "FAKE_STATUS", "TASK_SPLIT_HOME", "TASK_ROUTING_HOME",
                   "CHECKPOINT_ROOT", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
                   "CCX_LEAD_SESSION", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CCX_LEAD", "DSH_SESSION_ID",

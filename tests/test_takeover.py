@@ -850,3 +850,180 @@ class TestAnotherTool(Base):
         self.assertIn(STOPPED_CODEX, self.notice(reader="missing"))
         self.codex(codex_lines(*WORK, started("turn-2"), *WORK, QUOTA_CODEX, cwd=self.cwd))
         self.assertIn(STOPPED_CODEX, self.notice(reader="raises"))
+
+
+OWN_STOPPED = "an earlier {} conversation in this folder (not this one; it may be another window still open) stopped"
+OWN_OPEN = "an earlier {} conversation in this folder (not this one; it may be another window still open) is mid-task"
+
+
+class TestOwnEarlierSession(Base):
+    """#1693: a new conversation of the same tool is told its own earlier one stopped mid-task."""
+
+    def start(self, as_, sid="new-conversation-0001", source="startup"):
+        return self.delta(as_, hook={"hook_event_name": "SessionStart", "source": source, "session_id": sid})
+
+    def test_claude_is_told_its_own_earlier_stop_once(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        out = self.start("claude")
+        self.assertIn(OWN_STOPPED.format("claude"), out)
+        self.assertIn(f"--from-transcript claude --session {CSID} --to claude --print", out)
+        self.assertNotIn("earlier claude conversation", self.start("claude", sid="new-conversation-0002"))   # once
+
+    def test_an_open_turn_of_its_own_is_offered_read_only(self):
+        self.claude(claude_lines(*TOOL), age=20 * HOUR)
+        self.assertIn(OWN_OPEN.format("claude"), self.start("claude"))
+
+    def test_codex_is_told_its_own_earlier_stop(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertIn(OWN_STOPPED.format("codex"), self.start("codex"))
+
+    def test_the_conversation_now_starting_is_not_its_own_earlier_one(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        self.assertNotIn("earlier claude conversation", self.start("claude", sid=CSID))
+
+    def test_an_earlier_one_is_found_past_the_one_now_starting(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE), age=2 * HOUR)
+        self.claude(claude_lines(ask="hello", uuid="u-2"), age=5, sid="new-conversation-0001")
+        self.assertIn(OWN_STOPPED.format("claude"), self.start("claude"))
+
+    def test_resume_compact_and_no_session_id_say_nothing(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        self.assertNotIn("earlier claude conversation", self.start("claude", source="resume"))
+        self.assertNotIn("earlier claude conversation", self.start("claude", source="compact"))
+        self.assertNotIn("earlier claude conversation", self.delta("claude"))         # a manual run: no hook input
+        self.assertIn(OWN_STOPPED.format("claude"), self.start("claude"))                # still offered at a real new start
+
+    def test_its_own_turn_still_being_written_is_left_alone_and_a_later_stop_is_said(self):
+        f = self.claude(claude_lines(*TOOL), age=10)                      # another window, maybe still working
+        self.assertNotIn("earlier claude conversation", self.start("claude"))
+        self.claude(claude_lines(*TOOL), age=20 * 60)
+        self.assertIn(OWN_OPEN.format("claude"), self.start("claude", sid="new-conversation-0002"))
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE), age=10 * 60)       # the same turn then ended on its limit
+        self.assertIn(OWN_STOPPED.format("claude"), self.start("claude", sid="new-conversation-0003"))
+        self.assertTrue(f.exists())
+
+    def test_quiet_is_judged_by_when_the_file_was_written(self):
+        # a long command started 5 minutes ago whose result was just written: still another window at work
+        lines = [{**x, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 300))}
+                 for x in claude_lines(*TOOL)]
+        self.claude(lines, age=5)
+        self.assertNotIn("earlier claude conversation", self.start("claude"))
+
+    def test_the_real_hook_environment_does_not_hide_its_own_earlier_one(self):
+        # the start hook runs inside the conversation now starting: its variables are that conversation's
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        out = self.delta("claude", hook={"source": "startup", "session_id": "new-conversation-0001"},
+                         env={"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"})
+        self.assertIn(OWN_STOPPED.format("claude"), out)
+
+    def test_codex_hook_environment_too(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        out = self.delta("codex", hook={"source": "startup", "session_id": "new-conversation-0001"},
+                         env={"CODEX_THREAD_ID": "new-conversation-0001"})
+        self.assertIn(OWN_STOPPED.format("codex"), out)
+
+    def test_finished_or_stopped_by_the_person_says_nothing(self):
+        self.claude(claude_lines(*TOOL, DONE_CLAUDE))
+        self.assertNotIn("earlier claude conversation", self.start("claude"))
+
+
+class TestGoalPastContinue(Base):
+    """#1694: a session that only said "continue" does not hide the real goal in its handoff."""
+
+    NEW = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+    def handoff(self, agent, sid):
+        r = self.ccx("handoff", "--from-transcript", agent, "--session", sid, "--to", "any", "--print")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.split("## Plan", 1)[0]
+
+    def test_the_goal_comes_from_the_session_it_continued(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertIn(STOPPED_CODEX, self.delta("claude", hook={"source": "startup", "session_id": self.NEW}))
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="接着做"), age=60, sid=self.NEW)
+        goal = self.handoff("claude", self.NEW)
+        self.assertIn(f"## Goal (from codex session {SID}, which this session continued)", goal)
+        self.assertIn("fix the parser and add tests", goal)
+
+    def test_the_earlier_goal_wins_over_a_small_ask_after_continue(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.delta("claude", hook={"source": "startup", "session_id": self.NEW})
+        self.claude(claude_lines(*TOOL, {"type": "user", "uuid": "u-2", "message": {
+            "role": "user", "content": "also run the tests"}}, *TOOL, QUOTA_CLAUDE, ask="接着做"), age=60, sid=self.NEW)
+        goal = self.handoff("claude", self.NEW)
+        self.assertIn("fix the parser and add tests", goal)
+        self.assertIn('own first request beyond "continue": also run the tests', goal)
+
+    def test_an_earlier_session_that_cannot_be_read_is_pointed_at(self):
+        f = self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.delta("claude", hook={"source": "startup", "session_id": self.NEW})
+        f.unlink()
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="continue"), age=60, sid=self.NEW)
+        goal = self.handoff("claude", self.NEW)
+        self.assertIn("## Goal (not in this session)", goal)
+        self.assertIn(f"`ccx handoff --from-transcript codex --session {SID} --to any --print`", goal)
+
+    NEW2 = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+
+    def test_two_steps_back_the_first_goal_wins_over_a_small_ask_on_the_way(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=3 * HOUR)
+        self.delta("claude", hook={"source": "startup", "session_id": self.NEW})
+        self.claude(claude_lines(*TOOL, {"type": "user", "uuid": "u-2", "message": {
+            "role": "user", "content": "also run the tests"}}, *TOOL, QUOTA_CLAUDE, ask="接着做"), age=2 * HOUR,
+            sid=self.NEW)
+        self.assertIn("earlier claude conversation", self.delta("claude", hook={"source": "startup",
+                                                                                  "session_id": self.NEW2}))
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="好的，继续吧", uuid="u-9"), age=60, sid=self.NEW2)
+        goal = self.handoff("claude", self.NEW2)
+        self.assertIn(f"## Goal (from codex session {SID}, which this session continued)", goal)
+        self.assertIn("fix the parser and add tests", goal)
+        self.assertNotIn("a later request there", goal)
+
+    def test_a_small_ask_on_the_way_is_marked_when_no_first_goal_is_found(self):
+        f = self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=3 * HOUR)
+        self.delta("claude", hook={"source": "startup", "session_id": self.NEW})
+        f.unlink()
+        self.claude(claude_lines(*TOOL, {"type": "user", "uuid": "u-2", "message": {
+            "role": "user", "content": "also run the tests"}}, *TOOL, QUOTA_CLAUDE, ask="接着做"), age=2 * HOUR,
+            sid=self.NEW)
+        self.delta("claude", hook={"source": "startup", "session_id": self.NEW2})
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="继续", uuid="u-9"), age=60, sid=self.NEW2)
+        goal = self.handoff("claude", self.NEW2)
+        self.assertIn("(a later request there; ccx found no first goal before it) also run the tests", goal)
+
+    def test_an_earlier_session_that_only_said_continue_too_is_not_called_unreadable(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="continue"), age=2 * HOUR, sid=self.NEW)
+        self.assertIn("earlier claude conversation", self.delta("claude", hook={"source": "startup",
+                                                                                  "session_id": self.NEW2}))
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="接着做", uuid="u-9"), age=60, sid=self.NEW2)
+        goal = self.handoff("claude", self.NEW2)
+        self.assertIn("only asked to continue too", goal)
+        self.assertNotIn("could not read", goal)
+
+    def test_what_counts_as_only_continue(self):
+        from ccx.transcript import only_continue
+        for yes in ("continue", "Continue.", "please continue", "接着做", "继续吧", "好的，继续", "ok, go on",
+                    "继续刚才的", "go ahead", "好的，继续吧", "ok, continue please", "那继续吧", "请继续",
+                    "ok, please continue", "好，接着做一下", "okay, continue", "Okay, go on", "okay please continue",
+                    "好吧，继续", "好啊，接着做", "好呀，继续"):
+            self.assertTrue(only_continue(yes), yes)
+        for no in ("继续做 parser 的测试", "continue the parser work", "continue, and add docs", "好的", "ok",
+                   "fix the parser"):
+            self.assertFalse(only_continue(no), no)
+
+    def test_a_later_message_is_the_goal_when_the_first_only_says_continue(self):
+        self.claude(claude_lines(*TOOL, {"type": "user", "uuid": "u-2", "message": {
+            "role": "user", "content": "now also the docs for the parser"}}, *TOOL, QUOTA_CLAUDE, ask="continue"))
+        goal = self.handoff("claude", CSID)
+        self.assertIn('more than "continue"', goal)
+        self.assertIn("now also the docs for the parser", goal)
+
+    def test_said_plainly_when_the_earlier_session_is_not_known(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="接着做吧"))
+        goal = self.handoff("claude", CSID)
+        self.assertIn("## Goal (not in this session)", goal)
+        self.assertIn("only asks to continue", goal)
+
+    def test_a_real_first_message_is_still_the_goal(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="continue the parser work and add tests"))
+        self.assertIn("## Goal (the person's first message)\ncontinue the parser work", self.handoff("claude", CSID))

@@ -78,24 +78,6 @@ why = "a provider (another model behind a CLI) can only sit in Claude Code or Co
 count = 2
 
 [[allow]]
-file = "ccx/pickable.py"
-code = '''m.startswith(('claude', 'haiku', 'sonnet', 'opus'))'''
-kind = "own"
-why = "as above, Claude's model names"
-
-[[allow]]
-file = "ccx/pickable.py"
-code = '''m.startswith(('gemini', 'flash', 'pro'))'''
-kind = "own"
-why = "as above, Gemini's model names"
-
-[[allow]]
-file = "ccx/pickable.py"
-code = '''m.startswith(('gpt', 'o3', 'o4', 'codex'))'''
-kind = "own"
-why = "guesses a tool from a model name's family when no tiers column has it (gpt-*, claude-*, gemini-*)"
-
-[[allow]]
 file = "ccx/commands/delegation.py"
 code = '''caller != 'claude''''
 kind = "own"
@@ -419,6 +401,24 @@ file = "ccx/tiermodels.py"
 code = '''dict keys 'claude', 'codex''''
 kind = "own"
 why = "the built-in model names of the two tools that ship a tier table, used when tiers.toml gives none"
+
+[[allow]]
+file = "ccx/tiermodels.py"
+code = '''m.startswith(('claude', 'haiku', 'sonnet', 'opus'))'''
+kind = "own"
+why = "as above, Claude's model names"
+
+[[allow]]
+file = "ccx/tiermodels.py"
+code = '''m.startswith(('gemini', 'flash', 'pro'))'''
+kind = "own"
+why = "as above, Gemini's model names"
+
+[[allow]]
+file = "ccx/tiermodels.py"
+code = '''m.startswith(('gpt', 'o3', 'o4', 'codex'))'''
+kind = "own"
+why = "guesses a tool from a model name's family when no tiers column has it (gpt-*, claude-*, gemini-*)"
 
 [[allow]]
 file = "ccx/timeouts.py"

@@ -72,3 +72,28 @@ def _rung_of(agent: str, model: str, ladder: dict | None = None) -> str | None:
     hits = [r for r in (ladder or LADDER).get(agent, [])
             if r.lower() in m or r.lower().replace(".", "-") in m]
     return max(hits, key=len) if hits else None
+
+
+def by_name(model: str) -> str | None:
+    """Whose model a name in no table is, guessed from how it starts."""
+    m = model.lower()
+    if m.startswith(("gpt", "o3", "o4", "codex")):
+        return "codex"
+    if m.startswith(("claude", "haiku", "sonnet", "opus")):
+        return "claude"
+    if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
+        return "gemini"
+    return None
+
+
+def whose(p, cfg: dict, model: str) -> str | None:
+    """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
+    from .config import models_in_use
+    named_by = agent_of(cfg, model)
+    if named_by:
+        return named_by
+    was = [a for a, olds in models_in_use(p).items()          # a name `ccx models use` replaced is still its tool's; as
+           if model in olds and a in named()]                 # in agent_of, never a tool paid per token
+    if len(was) == 1:
+        return was[0]
+    return by_name(model)

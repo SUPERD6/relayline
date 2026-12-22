@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 
+from _own_procs import end_own
 from test_ccx import FAKES, Env
 
 from ccx import ledger
@@ -65,8 +66,8 @@ class StopEnv(Env):
         """Let the background ccx finish before the temp folder goes (Windows can't delete a process's cwd)."""
         rec = self.record(run_id)
         if not wait_for(lambda: not pid_alive(rec.get("ccx_pid")), 15):
-            kill_tree(rec.get("ccx_pid"))
-        kill_tree(rec.get("pid"))
+            end_own(rec.get("ccx_pid"), rec.get("ccx_start"))
+        end_own(rec.get("pid"), rec.get("pid_start"))     # it may have ended, and its number be someone else's
         wait_for(lambda: not pid_alive(rec.get("ccx_pid")) and not pid_alive(rec.get("pid")), 10)
 
 

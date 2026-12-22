@@ -13,13 +13,14 @@ from unittest import mock
 
 import pytest
 
+from _own_procs import end_own
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
 
 from ccx import delegate, ledger, sessionguard
 from ccx.config import Paths
 from ccx.recover import left_running
-from ccx.runners import kill_tree, pid_alive, proc_start, same_process
+from ccx.runners import kill_tree, pid_alive, proc_start
 
 ROOT = Path(__file__).resolve().parents[1]
 CODEX = ["run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--no-ab"]
@@ -69,8 +70,8 @@ class Base(AdapterEnv):
 
     def tearDown(self):
         for pid in self.pids:
-            if pid_alive(pid) and same_process(pid, self.starts.get(pid)):
-                kill_tree(pid)
+            if pid_alive(pid):
+                end_own(pid, self.starts.get(pid))
         for proc in self.procs:
             if proc.poll() is None:
                 kill_tree(proc.pid)
@@ -115,7 +116,7 @@ class TestLeftRunning(Base):
             return rec.get("pid") and rec.get("session_id") and pid_file.exists() and rec
         rec = wait_for(started)
         self.assertTrue(rec, "the background run never started its sub-agent")
-        self.pids += [rec["ccx_pid"], rec["pid"]]
+        self.keep(rec["ccx_pid"], rec["pid"])
         os.kill(rec["ccx_pid"], signal.SIGTERM if os.name == "nt" else signal.SIGKILL)    # ccx only, not its tree
         self.assertTrue(wait_for(lambda: not pid_alive(rec["ccx_pid"])))
         self.pids.remove(rec["ccx_pid"])
@@ -546,8 +547,8 @@ class TestOneAtATime(Base):
         self.assertEqual([(a["agent"], a["kind"]) for a in rec["attempts"]], [("codex", "quota"), ("claude", "ok")])
         self.assertTrue(out["ok"], out)
         self.assertIsNone(sessionguard.held_elsewhere(self.p, sid))           # let go after the run
-        # an explicit resume does not hand over on a quota stop (as before); it still lets go of the session
-        r = self.ccx("resume", first["run_id"], "z", "--review", "off", env={"FAKE_STATUS_CODEX": "quota"})
+        # a resume that may not hand over lets go of the session as well
+        r = self.ccx("resume", first["run_id"], "z", "--no-fallback", "--review", "off", env={"FAKE_STATUS_CODEX": "quota"})
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIsNone(sessionguard.held_elsewhere(self.p, sid))
         self.assertEqual(self.j("resume", first["run_id"], "z", "--review", "off")["ok"], True)

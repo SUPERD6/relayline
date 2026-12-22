@@ -283,7 +283,7 @@ def test_a_leaf_that_holds_no_pipe_is_reported_after_a_timeout(tmp_path, linux_p
         assert listed(out) == [pid] and "check-959-started" in Path(out["stdout_path"]).read_text(encoding="utf-8")
         assert out["seconds"] < 12, out
     finally:
-        clean_up(recorded(leaf))
+        clean_up(leaf)
 
 
 @pytest.mark.skipif(not LINUX, reason="Linux only (#959)")
@@ -312,7 +312,7 @@ def test_gnu_timeout_and_its_command_are_reported_after_a_stop(tmp_path, linux_p
         assert sorted(listed(out)) == sorted([leaf, parent]) and "comm=timeout" in out["tree_job"], out
         assert pid_alive(leaf) and pid_alive(parent)
     finally:
-        clean_up(recorded(ready))
+        clean_up(ready)
 
 
 @pytest.mark.skipif(not LINUX, reason="Linux only (#959)")
@@ -339,7 +339,7 @@ def test_two_checks_at_once_each_report_only_their_own(tmp_path, linux_proc_scan
         assert pid_alive(a) and pid_alive(b)
         assert os.environ.get(CHECK_TREE_VAR) == outer and given == before
     finally:
-        clean_up(recorded(tmp_path / "a" / "leaf-959.pid") + recorded(tmp_path / "b" / "leaf-959.pid"))
+        clean_up(tmp_path / "a" / "leaf-959.pid", tmp_path / "b" / "leaf-959.pid")
 
 
 # a check that ends normally and leaves a process in a session of its own, holding no pipe
@@ -393,4 +393,4 @@ def test_others_processes_are_not_listed_and_a_normal_end_reports_nothing(tmp_pa
         for p in mine:                              # our own children, by their Popen handles
             p.kill()
             p.wait(10)
-        clean_up(recorded(bg_dir / "bg-959.pid") + recorded(leaf))
+        clean_up(bg_dir / "bg-959.pid", leaf)

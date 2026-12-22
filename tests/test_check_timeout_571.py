@@ -1,10 +1,11 @@
 """#571: a --check that hangs must be stopped at its timeout, grandchildren included."""
 import os
-import subprocess
 import sys
 import time
 
-from ccx.runners import pid_alive
+from _own_procs import noted
+
+from ccx.runners import kill_tree, pid_alive
 from ccx.workspace import run_check
 
 PARENT = """\
@@ -18,7 +19,6 @@ time.sleep(120)
 
 def test_timeout_fires_on_time_and_kills_grandchild(tmp_path):
     (tmp_path / "parent_571.py").write_text(PARENT, encoding="utf-8", newline="")
-    grandchild = parent = None
     try:
         t0 = time.perf_counter()
         out = run_check(f'"{sys.executable}" parent_571.py', tmp_path, timeout=5)
@@ -35,9 +35,6 @@ def test_timeout_fires_on_time_and_kills_grandchild(tmp_path):
             time.sleep(0.1)
         assert not pid_alive(grandchild) and not pid_alive(parent)
     finally:
-        for pid in (grandchild, parent):           # our own recorded pids, cleaned up if the assertion failed
-            if pid and pid_alive(pid):
-                if os.name == "nt":
-                    subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
-                else:
-                    os.kill(pid, 9)
+        for name in ("grandchild_571.pid", "parent_571.pid"):
+            for pid in noted(tmp_path / name):     # our own recorded pids, cleaned up if the assertion failed
+                kill_tree(pid) if os.name == "nt" else os.kill(pid, 9)
