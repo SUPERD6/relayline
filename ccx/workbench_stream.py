@@ -89,17 +89,17 @@ def _format_event_line(raw: str) -> tuple[str, str, str | None]:
 
 
 def _read_part(path: Path, at: int, end: int, *, base: int, limit: int, used: int, hold: bool, skip: bool,
-               formatter) -> tuple[list[dict], int, int, bool]:
+               last: bool, formatter) -> tuple[list[dict], int, int, bool]:
     """Whole lines of one file from byte `at`, at most MAX_BYTES of them. `base`: where the file starts in the stream;
     `used`: JSON bytes already in this answer; `hold`: keep an unfinished last line back, its writer is still running;
-    `skip`: `at` is in the middle of a line. Returns (chunks, where to go on, used, stopped before the end)."""
+    `skip`: `at` is in the middle of a line; `last`: no file comes after this one. Returns (chunks, where to go on, used, stopped before the end)."""
     chunks: list[dict] = []
     with path.open("rb") as fh:
         fh.seek(at)
         # If we jumped into the middle of a huge file, advance past a bounded partial first line.
         if skip:
             skipped = fh.readline(MAX_EVENT_BYTES if formatter else MAX_LINE_CHARS * 4)
-            if skipped.endswith(b"\n") and at + len(skipped) < end:      # else that line is all there is to show
+            if skipped.endswith(b"\n") and not (last and at + len(skipped) >= end):   # else that line is all there is
                 at += len(skipped)
             else:
                 fh.seek(at)
@@ -156,10 +156,11 @@ def _read_parts(parts: list[tuple[Path, object]], *, after: int, limit: int, is_
     chunks: list[dict] = []
     offset, base, used, skip, first = start, 0, 0, truncated, None
     for (path, formatter), size in zip(parts, sizes):
+        last = path == parts[-1][0]
         if offset < base + size and len(chunks) < limit:
             got, at, used, stopped = _read_part(
                 path, offset - base, size, base=base, limit=limit - len(chunks), used=used, formatter=formatter,
-                hold=is_running and path == parts[-1][0], skip=skip)
+                hold=is_running and last, skip=skip, last=last)
             chunks += got
             offset, skip = base + at, False
             if first is None and got:
@@ -215,8 +216,9 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
     raw_state = rec.get("state")
     status = raw_state if isinstance(raw_state, str) and raw_state else "unknown"
     # After `ccx stop --abandon` the closed run's ccx, and its sub-agent, may still be writing.
+    pid = rec.get("ccx_pid")
     is_running = status == "running" or (
-        status == "abandoned" and rec.get("host") == socket.gethostname() and type(rec.get("ccx_pid")) is int
+        status == "abandoned" and rec.get("host") == socket.gethostname() and type(pid) is int and 0 < pid < 2**31
         and ccx_alive(rec))
     chunks: list[dict] = []
     start = 0

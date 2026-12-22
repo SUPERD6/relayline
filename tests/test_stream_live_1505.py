@@ -175,10 +175,16 @@ def test_an_agent_that_printed_nothing_leaves_the_error_visible(run_dir):
     assert texts(ws.read_stream(p, "r")) == ["ccx: could not start"]
 
 
-@pytest.mark.parametrize("pid, host, alive", [(os.getpid(), socket.gethostname(), True), ("abc", socket.gethostname(), False),
-                                              (os.getpid(), "another machine", False), (None, None, False)])
+@pytest.mark.parametrize("pid, host, alive", [
+    (os.getpid(), socket.gethostname(), True), ("exited", socket.gethostname(), False),
+    ("abc", socket.gethostname(), False), (10**20, socket.gethostname(), False),
+    (os.getpid(), "another machine", False), (None, None, False)])
 def test_an_abandoned_run_goes_on_until_its_ccx_is_gone(run_dir, pid, host, alive):
     p, d, _ = run_dir
+    if pid == "exited":
+        child = subprocess.Popen([sys.executable, "-c", ""])
+        child.wait()
+        pid = child.pid
     ledger.write_record(d, {"run_id": "r", "state": "abandoned", "to": "codex", "ccx_pid": pid, "host": host})
     (d / "bg.log").write_bytes(b"ccx: closed\n")
     (d / "events.0.log").write_bytes((says("one") + "\n").encode())
@@ -200,6 +206,16 @@ def test_a_last_event_longer_than_the_tail_is_not_an_empty_page(run_dir):
     (d / "events.0.log").write_text(says("one") + "\n" + says("y" * ws.MAX_TAIL_READ_BYTES) + "\n", encoding="utf-8")
     state("finished")
     assert ws.read_stream(p, "r")["chunks"]
+
+
+def test_a_tail_that_starts_in_an_attempts_last_line_goes_on_with_the_next_attempt(run_dir):
+    p, d, state = run_dir
+    (d / "events.0.log").write_text(says("one") + "\n" + says("x" * 500_000) + "\n", encoding="utf-8")
+    line = says("two") + "\n"
+    (d / "events.1.log").write_text(line * ((ws.MAX_TAIL_READ_BYTES - 250_000) // len(line)), encoding="utf-8")
+    state("finished")
+    chunks = ws.read_stream(p, "r")["chunks"]
+    assert chunks and {c["text"] for c in chunks} == {"two"}
 
 
 def test_bookkeeping_events_are_named_not_dumped():
