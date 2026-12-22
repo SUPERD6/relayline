@@ -14,11 +14,12 @@ from test_ccx import Env  # noqa: E402
 class TestWaitingCache(Env):
     def test_second_start_reads_no_run_record_until_the_ledger_changes_or_it_is_old(self):
         p = Paths(self.hub)
+        p.ledger.parent.mkdir(parents=True, exist_ok=True)
+        p.ledger.write_text(json.dumps({"kind": "run"}) + "\n", encoding="utf-8")   # a real hub has one already
         with mock.patch.object(ui, "waiting", return_value=3) as counted:
             self.assertEqual(ui.waiting_hint(p), 3)
             self.assertEqual(ui.waiting_hint(p), 3)
             self.assertEqual(counted.call_count, 1)              # the second start used the cache
-            p.ledger.parent.mkdir(parents=True, exist_ok=True)
             with open(p.ledger, "a", encoding="utf-8") as f:       # a verdict was recorded: count again
                 f.write(json.dumps({"kind": "verdict"}) + "\n")
             counted.return_value = 2
@@ -42,6 +43,23 @@ class TestWaitingCache(Env):
                 self.assertEqual(counted.call_count, 1)
         self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["n"], 1)
         self.assertEqual([x.name for x in f.parent.glob("waiting-count.json.*.tmp")], [])
+
+    def test_a_failed_count_caches_nothing_so_the_next_start_counts_and_logs_again(self):
+        p = Paths(self.hub)
+        with mock.patch.object(ui, "waiting", side_effect=RuntimeError("bad record")) as counted:
+            for _ in range(2):
+                with self.assertRaises(RuntimeError):
+                    ui.waiting_hint(p)
+            self.assertEqual(counted.call_count, 2)
+        self.assertFalse((p.state / "waiting-count.json").exists())
+
+    def test_a_deeply_nested_cache_is_counted_again(self):
+        p = Paths(self.hub)
+        f = p.state / "waiting-count.json"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+        with mock.patch.object(ui, "waiting", return_value=1):
+            self.assertEqual(ui.waiting_hint(p), 1)
 
     def test_a_failed_write_leaves_no_temp_file(self):
         import os
