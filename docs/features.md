@@ -1282,8 +1282,8 @@ it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the prog
 
 **Finding new models (experimental).** `ccx models --check` asks the tools' own programs which models your account has:
 Codex (`codex app-server`, model/list) and Antigravity 1.6.1 or newer (`agy models`). No model is asked. `ccx models` then
-shows under each tool a model that was not in an earlier list as "to try" for 30 days, and the other ones ccx does not
-use. Nothing found is ever used by itself: you try it with `--model` and put it in use with `ccx models use`.
+shows under each tool a model that was not in an earlier list, or only hidden there, as "to try" for 30 days, and the
+other ones ccx does not use. Nothing found is ever used by itself: you try it with `--model` and put it in use with `ccx models use`.
 - `ccx config set routing.find_models on` does the check once a day at session start, in the background (the session does
   not wait), and the next session start says once that there is a new one (not with
   `lead.slim_context`: look at `ccx models` there). Off as shipped.
