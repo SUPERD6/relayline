@@ -1005,7 +1005,7 @@ class TestGoalPastContinue(Base):
         for yes in ("continue", "Continue.", "please continue", "接着做", "继续吧", "好的，继续", "ok, go on",
                     "继续刚才的", "go ahead", "好的，继续吧", "ok, continue please", "那继续吧", "请继续",
                     "ok, please continue", "好，接着做一下", "okay, continue", "Okay, go on", "okay please continue",
-                    "好吧，继续", "好啊，接着做"):
+                    "好吧，继续", "好啊，接着做", "好呀，继续"):
             self.assertTrue(only_continue(yes), yes)
         for no in ("继续做 parser 的测试", "continue the parser work", "continue, and add docs", "好的", "ok",
                    "fix the parser"):

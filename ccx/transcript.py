@@ -513,7 +513,7 @@ _CONTINUE_WORDS = {"continue", "goon", "keepgoing", "resume", "carryon", "procee
                    "pickupwhereyouleftoff", "继续", "接着", "接着做", "继续做", "接着干", "继续干", "往下做", "继续往下做",
                    "接着往下做", "接着来", "继续下去", "接着上次", "接着上次的", "继续上次的", "continuewhereyouleftoff",
                    "goahead", "keepworking", "继续刚才的", "接着刚才的", "继续之前的", "接着之前的", "继续工作", "继续任务"}
-_CONTINUE_LEADS = tuple(sorted(("please", "ok", "okay", "yes", "好的", "好吧", "好啊", "好", "嗯", "那", "行", "请"),
+_CONTINUE_LEADS = tuple(sorted(("please", "ok", "okay", "yes", "好的", "好吧", "好啊", "好呀", "好嘞", "好", "嗯", "那", "行", "请"),
                                key=len, reverse=True))   # longest first: "okay" before "ok"
 
 
