@@ -10,7 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from ccx import context, learn, leadcost, quota, recover, relay_usage, reqstats, rolloutcache, trial, ui, usage
+from test_ccx import Env
+
+from ccx import actual_model, context, learn, leadcost, ledger, quota, recover, relay_usage, reqstats
+from ccx import rolloutcache, trial, ui, usage
 from ccx.agents.codex import parse_codex
 from ccx.config import Paths, codex_home, paths
 
@@ -115,6 +118,21 @@ def test_a_run_that_did_no_work_is_not_made_unknown(text, err):
     assert set(parse_codex(text, err, 1, None).usage.values()) == {0}
 
 
+class TestARunThroughCcx(Env):
+    def test_the_record_and_the_ledger_say_unknown_and_a_resume_catches_up(self):
+        r = self.ccx("run", "--from", "claude", "--tier", "T2", "x", env={"FAKE_USAGE_RENAMED": "1"})
+        run_id = json.loads(r.stdout)["run_id"]
+        rec = ledger.load_run(Paths(self.hub), run_id)
+        [a] = rec["attempts"]
+        assert a["ok"] and a["usage"] == {} and a["ae_usd"] is None and learn.cost_unknown(a)
+        [row] = [x for x in ledger.rows(Paths(self.hub)) if x.get("run_id") == run_id and not x.get("type")]
+        assert row["ae_unknown"] == 1
+        # the session's running total can be read again: it has both turns, so nothing is lost for good
+        out = json.loads(self.ccx("resume", run_id, "go on").stdout)
+        [b] = ledger.load_run(Paths(self.hub), out["run_id"])["attempts"]
+        assert b["usage"]["output_tokens"] == 300
+
+
 @forms
 def test_the_new_leads_usage_after_a_relay_is_unknown(bad):
     assert relay_usage.child_usage("codex", stdout({"type": "turn.completed", "usage": bad})) is None
@@ -199,8 +217,8 @@ def test_the_reports_say_that_a_session_could_not_be_read():
     session(meta(), turn(), count(times(1)), count(FORMS["output renamed"]))
     p = paths()
     data = report.collect(p, 7)
-    assert data["codex_format_unread"] == 1 and data["codex_compressed_unread"] == 0
-    assert "1 Codex session file(s) in this window record usage in a form this ccx does not know" in report.render_html(data)
+    assert data["codex_format_unread"] == 1 and "codex_compressed_unread" not in data
+    assert "1 Codex session file(s) in this window record usage in a form this ccx does not know" in report.render_html(report.summarize(p, data))
     unread = []
     assert len(context.sessions(p, unread=unread)) == 1 and len(unread) == 1
     assert "form this ccx does not know" in usage.unread_note(1)
@@ -216,6 +234,20 @@ def test_a_window_with_unreadable_usage_is_not_summed_as_a_smaller_one():
     assert usage.window_usage("codex", 0, None, set(), "another-session")["usage"]["output_tokens"] == 0
     got, _, why = relay_usage.old_lead_usage({"source": "codex", "source_session": SID, "captured_at": iso(time.time())})
     assert got is None and "form this ccx does not know" in why
+
+
+def test_a_self_run_of_unknown_usage_is_left_out_of_a_trial(monkeypatch):
+    row = {"type": "selfrun", "trial": "t1", "usage4": {}, "ae_usd": None, "ts": 1.0, "ok": True, "bucket": "b", "agent": "codex"}
+    monkeypatch.setattr(ledger, "rows", lambda p: [row, {**row, "usage4": usage.usage_dict(fresh=5), "ae_usd": 0.1}])
+    got = trial.samples(paths(), {"id": "t1"})
+    assert ["form this ccx does not know" in x.get("unmeasured", "") for x in got] == [True, False]
+
+
+def test_the_model_of_a_pinned_run_is_not_the_turn_befores():
+    session(meta(), turn("gpt-6-luna"), turn({"id": "gpt-6.1-sol"}))
+    assert actual_model.read("codex", "", SID, 0.0, False, {}) is None
+    session(meta(), turn({"id": "gpt-6-luna"}), turn("gpt-6.1-sol"))
+    assert actual_model.read("codex", "", SID, 0.0, False, {}) == "gpt-6.1-sol"
 
 
 # ------------------------------------------------------------------ a stopped run, its requests, its own sub-agents

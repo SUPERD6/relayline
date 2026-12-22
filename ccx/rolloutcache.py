@@ -19,11 +19,12 @@ from pathlib import Path
 from typing import Iterator
 
 from . import zstdlines
+from .agents.codex_log import SESSION_MARKS
 from .usage import RolloutFolder
 
-FOLD_VERSION = 3          # v2 let copied session metadata change the owner and start time (#1407)
+FOLD_VERSION = 4          # v3 took usage it could not read for 0 (#1564)
 LIMITS_VERSION = 1        # a limit in zstdlines.Limits changed: a file that was too big or too slow is tried again
-NEEDLES = ('"session_meta"', '"turn_context"', '"token_count"')
+NEEDLES = SESSION_MARKS
 RETRY_TRIES = 3           # a file that timed out or crashed the decoder is tried again this many times in a row,
 RETRY_AFTER_S = 86400     # and after that once a day
 NOTICE_FILES, NOTICE_BYTES = 20, 200 * 1000 * 1000      # more than this to decode: say so on stderr
@@ -86,6 +87,8 @@ def _fold(res: zstdlines.RolloutResult) -> dict:
     except (AttributeError, TypeError, ValueError, KeyError, OverflowError, RecursionError):
         return _fail("bad_record")           # JSON, but not the shape Codex writes: this file only
     rec = {"status": res.status, "why": res.why, "events": folder.events, "quota": folder.quota}
+    if res.status == "ok" and folder.missing is not None:
+        rec |= {"status": "partial", "why": "usage_form"}      # some usage in it cannot be read (#1564)
     if not folder.seen_meta:
         return _fail("no_meta")
     return rec if _well_formed(rec) else _fail("bad_record")

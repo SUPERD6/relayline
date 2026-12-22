@@ -8,13 +8,18 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from .agents.codex_log import UNKNOWN_FORM
+
 OLD_LOOKBACK = 7 * 86400     # the old lead's usage is read from the session files this far before the packet's capture
 
 
 def child_usage(target: str, stdout: str) -> dict | None:
     """The usage the child CLI printed on its own stdout (Claude: the final `result` event; Codex: `turn.completed`
-    events), as the normalized four-bucket dict; None when it printed none. Same parsers as a sub-agent run."""
+    events), as the normalized four-bucket dict; None when it printed none that can be read. Same parsers as a sub-agent run."""
     from .runners import parse_claude, parse_codex      # runners first: importing the agent modules alone is circular
+    if target == "codex":
+        used = parse_codex(stdout, "", 0, None).usage
+        return used if any(used.values()) else None
     events = []
     for line in stdout.splitlines():
         line = line.strip()
@@ -23,10 +28,6 @@ def child_usage(target: str, stdout: str) -> dict | None:
                 events.append(json.loads(line))
             except ValueError:
                 continue
-    if target == "codex":
-        if not any(e.get("type") == "turn.completed" and isinstance(e.get("usage"), dict) for e in events):
-            return None
-        return parse_codex(stdout, "", 0, None).usage
     if not any(e.get("type") == "result" and isinstance(e.get("usage"), dict) for e in events):
         return None
     return parse_claude(stdout, "", 0).usage
@@ -70,6 +71,8 @@ def old_lead_usage(packet: dict) -> tuple[dict | None, str, str]:
     if sessions.of(packet["source"]) is None:       # not read at all: said so, not "not found" (#1199)
         return None, "", sessions.not_read(packet["source"])
     w = usage_mod.window_usage(packet["source"], end - OLD_LOOKBACK, end, set(), session)
+    if w.get("unread"):
+        return None, "", f"its session file records {UNKNOWN_FORM}"
     if not w["messages"]:
         return None, "", "no turns of that session found in the CLI's own session files"
     return w["usage"], w.get("model") or "", ""

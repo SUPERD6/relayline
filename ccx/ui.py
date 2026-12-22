@@ -370,14 +370,15 @@ def _short(text: str) -> str:
 
 # ------------------------------------------------------------------ live usage from the sub-agent's session file
 def _fold_codex(state: dict, line: str) -> dict:
-    if '"token_count"' in line:
+    if agents.codex_log.COUNT_MARK in line:
         try:
-            info = ((json.loads(line).get("payload") or {}).get("info") or {})
+            total, last = agents.codex_log.token_count(json.loads(line).get("payload")) or (None, None)
         except ValueError:
             return state
-        tot = info.get("total_token_usage")
-        if tot:
-            state = {**state, "tokens": int(tot.get("input_tokens", 0) or 0) + int(tot.get("output_tokens", 0) or 0)}
+        if total:
+            state = {**state, "tokens": total["input"] + total["output"]}
+        elif total is not None or last is not None:      # used, but no total that can be read: unknown (#1564)
+            state = {**state, "tokens": None}
     return state
 
 
@@ -1061,18 +1062,11 @@ def _codex_leads(since: float, mine: set[str]) -> list[dict]:
             src = meta.get("source")
             if isinstance(src, dict) and src.get("subagent"):
                 continue
-            model = ""
-            for line in reversed(_tail_lines(f)):
-                if '"turn_context"' in line:
-                    try:
-                        model = ((json.loads(line).get("payload") or {}).get("model")) or ""
-                    except ValueError:
-                        continue
-                    break
             from .usage import codex_children
-            kids = codex_children(sid, since)
-            out.append({"agent": "codex", "model": model, "session": sid, "cwd": meta.get("cwd") or "",
-                        "last": mt, "helpers": [{"id": k[-8:], "model": ""} for k in kids]})
+            unread: list = []
+            kids = [*codex_children(sid, since, unread=unread), *unread]
+            out.append({"agent": "codex", "model": agents.codex_log.last_model(_tail_lines(f)), "session": sid,
+                        "cwd": meta.get("cwd") or "", "last": mt, "helpers": [{"id": k[-8:], "model": ""} for k in kids]})
     return out
 
 
@@ -1098,13 +1092,7 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
             if f:
                 model = _last_model(f) if agent == "claude" else ""
                 if agent == "codex":
-                    for line in reversed(_tail_lines(f)):
-                        if '"turn_context"' in line:
-                            try:
-                                model = ((json.loads(line).get("payload") or {}).get("model")) or ""
-                            except ValueError:
-                                continue
-                            break
+                    model = agents.codex_log.last_model(_tail_lines(f))
                 return {"agent": agent, "model": model, "title": _first_user_text(f, agent)}
         return {"agent": caller if _can_lead(caller) else None, "model": "", "title": ""}
     return rd.every(f"lead:{sid}", 30, look)
@@ -1113,7 +1101,7 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
 # ------------------------------------------------------------------ quota (readings only, never the probe)
 def _fold_rate(state: dict, line: str) -> dict:
     """Codex quota samples, as usage.codex_events reads them (token_count lines carry rate_limits)."""
-    if '"rate_limits"' not in line:
+    if agents.codex_log.LIMITS_MARK not in line:
         return state
     from .quota import _codex_sample, collect_lines
     state["bad"] += collect_lines([line], lambda e: _codex_sample(e, state["rows"], token_only=True))

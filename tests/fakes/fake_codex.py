@@ -292,6 +292,8 @@ if os.environ.get("FAKE_CHILD") and os.environ.get("CODEX_HOME"):
                                                               "output_tokens": 20 * i}}}} for i in range(1, n + 1)]
     with open(cf, "w", encoding="utf-8") as fh:
         fh.write("\n".join(json.dumps(r) for r in rows) + "\n")
+if os.environ.get("FAKE_USAGE_RENAMED"):     # #1564: a release that calls a usage field something else
+    usage["completion_tokens"] = usage.pop("output_tokens")
 print(json.dumps({"type": "turn.completed", "usage": usage}))
 if out_file:
     with open(out_file, "w", encoding="utf-8") as f:

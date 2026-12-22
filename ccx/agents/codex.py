@@ -12,6 +12,7 @@ from pathlib import Path
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
 from ..runners import (AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, decode_output,
                        match_hint, usage_dict)
+from . import codex_log
 from .base import Adapter
 from .modelargs import finder
 
@@ -108,7 +109,7 @@ WINDOWS_SHELL = ("[ccx note: Windows] Your shell is Windows PowerShell 5.1. File
 
 def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Outcome:
     out = Outcome(ok=False)
-    usage = {"input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0}
+    turns = []                       # what each finished turn used; {} for one whose usage cannot be read
     last_agent_msg, errors = "", []
     for line in stdout.splitlines():
         line = line.strip()
@@ -121,19 +122,18 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
         t = ev.get("type", "")
         if t == "thread.started":
             out.session_id = ev.get("thread_id")
-        elif t == "turn.completed":
-            for k in usage:
-                usage[k] += int((ev.get("usage") or {}).get(k, 0) or 0)
+        elif (used := codex_log.turn_usage(ev)) is not None:
+            turns.append(used)
         elif t == "item.completed":
             item = ev.get("item") or {}
             if item.get("type") in ("agent_message", "assistant_message"):
                 last_agent_msg = item.get("text") or last_agent_msg
-        elif t in ("turn.failed", "error"):
+        elif t in (codex_log.TURN_FAILED, "error"):
             msg = ev.get("message") or (ev.get("error") or {}).get("message") or json.dumps(ev)
             errors.append(str(msg))
-    # codex: cached_input_tokens is a subset of input_tokens
-    out.usage = usage_dict(fresh=max(0, usage["input_tokens"] - usage["cached_input_tokens"]),
-                           cached=usage["cached_input_tokens"], out=usage["output_tokens"])
+    if {} not in turns:              # else out.usage stays {}: unknown, not the part that could be read (#1564)
+        tot = {k: sum(u[k] for u in turns) for k in ("input", "cached", "output")}
+        out.usage = usage_dict(fresh=tot["input"] - tot["cached"], cached=tot["cached"], out=tot["output"])
     text = ""
     if last_file and last_file.exists():
         text = decode_output(last_file.read_bytes()).strip()     # UTF-8, else the locale's code page (#335)
@@ -143,6 +143,8 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
     joined = " ".join(errors[-3:] + [stderr[-500:]])
     out.auth_problem = match_hint(joined, AUTH_HINTS) is not None and out.result is None
     out.ok = rc == 0 and out.result is not None
+    if out.ok and not turns:
+        out.usage = {}               # it answered, so it used something, but no finished turn says how much
     if not out.ok:
         out.error = (errors[-1] if errors else stderr.strip()[-800:]) or f"exit code {rc}"
         out.kind = classify(" ".join(errors) + " " + stderr)
@@ -157,7 +159,7 @@ def parse_codex(stdout: str, stderr: str, rc: int, last_file: Path | None) -> Ou
 
 
 # ---- accounting for sub-runs (from delegate.py)
-# `codex exec resume` reports the session's running total in turn.completed, not the turn's own usage
+# `codex exec resume` reports the session's running total when a turn completes, not the turn's own usage
 # (codex-cli 0.164, checked against the rollout's last_token_usage 2026-10-23). Count only the growth.
 def _codex_total(u: dict) -> dict:
     return {"input": u.get("input_tokens", 0) + u.get("cached_input_tokens", 0),
@@ -173,10 +175,13 @@ def _add_children(usage: dict, session: str, since: float, kids: dict) -> dict:
     """Add what the session's own multi_agent children used since `since`: their tokens are not in its
     turn.completed. `kids` keeps each child's counted total, so a resumed session counts only the growth."""
     from ..usage import codex_children
+    unread: list = []
     try:
-        found = codex_children(session, since - 5)
+        found = codex_children(session, since - 5, unread=unread)
     except Exception:  # noqa: BLE001 — accounting must never break a run
         return usage
+    if unread:
+        return {}                    # a child's usage cannot be read (#1564): the sum is unknown, not the smaller one
     out = dict(usage)
     for child, tot in found.items():
         g = _codex_growth(tot, kids.get(child, {}))
