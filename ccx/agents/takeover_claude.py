@@ -57,14 +57,14 @@ def _main_here(f: Path, here: set[str]) -> bool:
     return cwd_seen
 
 
-def find(folders: list[Path], deadline: float) -> tuple[Path, str, float, int] | None:
+def find(folders: list[Path], deadline: float, skip=frozenset()) -> tuple[Path, str, float, int] | None:
     from ..config import claude_home
     from ..transcript import _resolved, claude_project_dirs
     here = {_resolved(x) for x in folders}
     dirs = list(dict.fromkeys(d for x in folders for d in claude_project_dirs(x, claude_home())))
     for mtime, size, f in tk.recent_files((e for d in dirs for e in tk.jsonl_entries(d)), "", time.time())[:MAX_FILES]:
         tk.check(deadline)
-        if _main_here(f, here):
+        if f.stem not in skip and _main_here(f, here):
             return f, f.stem, mtime, size
     return None
 
