@@ -604,6 +604,25 @@ def add_disallowed(perm: list[str], tools: tuple[str, ...]) -> None:
     perm[i] = f"{flag}={value}" if joined else value
 
 
+def stay_in_folder(perm: list[str], cfg: dict, cwd: Path) -> tuple[str, dict]:
+    """[claude_subagent] stay_in_folder: takes the bare file tools out of perm; (what run.json says, what the start of
+    Claude needs)."""
+    from . import stayin
+    from .workspace import _git, canonical
+    hit = _flag_at(perm, ("--allowed-tools", "--allowedTools"))
+    if hit is None:
+        if rules := stayin.narrow("", cfg):
+            perm += ["--allowed-tools", rules]
+    else:
+        i, flag, joined = hit
+        value = stayin.narrow(perm[i][len(flag) + 1:] if joined else perm[i], cfg)
+        perm[i] = f"{flag}={value}" if joined else value
+    here, own = canonical(cwd), _flag_at(perm, ("--settings",)) is not None
+    top = _git(here, "rev-parse", "--show-toplevel")[1]           # "" outside git; a part of a repository: all of it is inside
+    return ("on" if not own else "on, without the block on writes: your permissions pass --settings themselves",
+            {"stay_in": (canonical(top),) if top and canonical(top) != here else ()})
+
+
 def named_write_tools(perm: list[str]) -> list[str]:
     """The file-writing tools (READ_DENIED_TOOLS) that perm itself names in `--tools` or `--allowed-tools`
     (`--allowedTools`, `--flag=value` too), which a read run is about to lose to the deny (#734)."""
@@ -1827,6 +1846,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["read_repo_settings"] = "ignored"
             else:
                 record["read_repo_settings"] = "loaded: [codex_subagent] read_ignore_repo_settings = false"
+        from . import stayin
+        if cli == "claude" and stayin.wanted(cfg):
+            record["stay_in_folder"], more = stay_in_folder(perm, cfg, cwd)
+            kw.update(more)
         git_env_on = False
         if cli == "claude" and req.mode == "read":
             if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):

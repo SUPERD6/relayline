@@ -108,6 +108,7 @@ tools = [
     "quota_signals",
     "readguard",
     "readmcp",
+    "stayin",
     "reqstats",
     "rolloutcache",
     "runners",

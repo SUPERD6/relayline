@@ -108,8 +108,9 @@ def put_settings(inv: Invocation, data: dict) -> None:
 def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                       run_dir: Path, resume_id: str | None = None, lean: bool = False,
                       cache_ttl: str | None = None, clean: bool = False, read_guard: bool = False,
-                      read_guard_allow: tuple[str, ...] = (), repo_settings: bool = True) -> Invocation:
-    """cache_ttl: "5m" or "1h" sets Claude Code's `promptCacheTtl` for this run's main conversation (only ccx's
+                      read_guard_allow: tuple[str, ...] = (), repo_settings: bool = True, stay_in: tuple[Path, ...] | None = None) -> Invocation:
+    """stay_in: [claude_subagent] stay_in_folder is on (ccx/stayin.py); the folders that count as inside besides cwd.
+    cache_ttl: "5m" or "1h" sets Claude Code's `promptCacheTtl` for this run's main conversation (only ccx's
     one-shot reviewer, when `[review] cache_ttl` is set; None = Claude Code's own choice). Checked 2026-10-26 against
     code.claude.com/docs/en/prompt-caching ("Choose the TTL yourself": `promptCacheTtl` takes 5m or 1h, applies to
     -p runs, needs Claude Code v2.1.242+; local version 2.1.309)."""
@@ -141,12 +142,16 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
         # opt-in (an evaluation's clean room): which settings layers load, e.g. "project,local" leaves out the
         # user's ~/.claude/settings.json and its hooks (claude 2.1.309 --help: --setting-sources user,project,local)
         argv += ["--setting-sources", sources]
+    for folder in stay_in or ():
+        argv += ["--add-dir", str(folder)]
     if "--settings" not in argv:
         # ultracode (standing dynamic workflows) is session-scoped, set by the desktop app or --settings; a
         # sub-run must not inherit it or opt in through the keyword in a brief (checked against 2.1.309)
         settings = {**_extra_settings(), "ultracode": False, "workflowKeywordTriggerEnabled": False}
         if cache_ttl in ("5m", "1h"):
             settings["promptCacheTtl"] = cache_ttl
+        if stay_in is not None:
+            settings["permissions"] = {**(settings.get("permissions") or {}), "blockWritesOutsideWorkingDirectories": True}
         if read_guard:
             # read mode (#706): a PreToolUse hook checks each Bash command on its parsed arguments (ccx/readguard.py)
             # --settings sits above project and local settings, so a repo's `disableAllHooks: true` cannot switch
