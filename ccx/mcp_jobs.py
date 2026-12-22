@@ -219,8 +219,10 @@ class Jobs:
             return self._refused(out)
         out = self._started(rid, mode, why)
         if cancel.is_set():                                # nobody will read its id
-            (self.p.runs / rid / CANCELLED).touch()        # _reserve looks at it: the job may end long after this answer
-            self._ccx("stop", rid, "--wait", "10")
+            try:                                           # _reserve looks at it: the job may end long after this answer
+                (self.p.runs / rid / CANCELLED).touch()
+            finally:
+                self._ccx("stop", rid, "--wait", "10")
             raise Rejected("cancelled")
         if out["state"] == "not started":                  # nothing ran: the same request_id may be sent again
             self._forget(seq, rid)
@@ -333,12 +335,13 @@ class Jobs:
             return bool(self._never_began(rid))
 
     def _cancelled(self, rid: str) -> bool:
-        """Was the call that started it cancelled, and did the job stop for that? One that was done first is kept."""
+        """Was the call that started it cancelled, and did the job stop for that? One that had ended before is kept."""
         call = self.starting.get(rid)
         if not (call and call.is_set() or (self.p.runs / rid / CANCELLED).exists()):
             return False
         if self._live(rid):
-            raise Rejected("the call that started this job was cancelled and the job is being stopped; ask again in a moment")
+            raise Rejected(f"the call that started {rid} was cancelled and the job is being stopped; ask again in a moment, "
+                           "or look with ccx_show")
         try:
             return ledger.load_run(self.p, rid).get("kind") in ("user_stopped", "interrupted")
         except (OSError, ValueError):

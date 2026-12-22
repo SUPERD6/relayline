@@ -662,7 +662,9 @@ class TestJobs(AdapterEnv):
             if reply["isError"]:
                 self.assertIn("being stopped", again["error"])
         self.assertEqual(again["state"], "running", again)
-        self.assertEqual([r["run_id"] for r in nested.look(Paths(self.hub))[0]], [again["id"]])      # the new one alone
+        while time.time() < until and not (at := [r["run_id"] for r in nested.look(Paths(self.hub))[0]]):
+            time.sleep(0.3)                                                # it may answer before it has a record
+        self.assertEqual(at, [again["id"]])                                # the new one alone
         c.call("decide", id=again["id"], decision="stop")
 
     def test_the_request_id_of_a_cancelled_start_is_free_once_its_job_has_stopped(self):
