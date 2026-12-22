@@ -129,10 +129,10 @@ def test_a_new_model_counts_at_its_published_price(trial, capsys, monkeypatch):
     monkeypatch.setattr(tr, "published_prices", lambda: {"gpt-7-sol": {"input": 10.0, "cached": 1.0, "output": 60.0}})
     monkeypatch.setattr(learn, "module", lambda p, name, real=learn.module: tr if name == "routing" else real(p, name))
     a = SimpleNamespace(to="codex", model="gpt-7-sol", old="gpt-6-luna")
-    usage = {"input_tokens": 1_000_000, "cache_write_tokens": 100_000, "cached_input_tokens": 1_000_000,
-             "output_tokens": 100_000}
+    usage = {"input_tokens": 1_000_000, "cache_write_tokens": 200_000, "cache_write_1h_tokens": 100_000,
+             "cached_input_tokens": 1_000_000, "output_tokens": 100_000}
     usd, why = trial.cost(paths(), a, "gpt-7-sol", usage)
-    assert usd == pytest.approx(10 + 1.25 + 1 + 6) and "models.dev" in why
+    assert usd == pytest.approx(10 + 1.25 + 2 + 1 + 6) and "models.dev" in why
     trial.main(BOTH)
     assert "codex gpt-7-sol low: roughly $8.20 (at the price models.dev publishes)" in capsys.readouterr().out
     trial.main([*BOTH, "--budget", "0.0002"])                          # one run of it is over that
@@ -152,6 +152,25 @@ def test_a_new_model_of_a_family_is_not_silently_priced_as_that(trial, capsys, m
     one = {"model": "claude-opus-6", "ae_usd": opus, "usage": million}       # ccx's own figure is the family's
     assert trial.spent(p, new, "claude-opus-6", "waiting-evals", one) == 99
     assert trial.spent(p, new, "opus", "waiting-evals", {"model": "opus", "ae_usd": 7, "usage": million}) == 7
+
+
+def test_what_the_plan_says_about_the_names(trial, capsys):
+    p = paths()
+    cfg = trial.load_config(p)
+    use, notes = trial.names(p, cfg, SimpleNamespace(to="claude", model="claude-opus-6", old="claude-opus-5-5"))
+    assert (use, notes) == ("opus", [])                        # the name `ccx models use` knows it by
+    use, notes = trial.names(p, cfg, SimpleNamespace(to="claude", model="claude-opus-6", old="opus"))
+    assert use == "opus" and "both may be one model" in notes[0]
+    assert trial.main(["--to", "codex", "--model", "gpt-7-sol", "--for", "gpt-6-lunna", "--budget", "1"]) == 1
+    trial.main(["--to", "codex", "--model", "gpt-6-luna", "--for", "gpt-6-lunna"])
+    assert "note: no table of ccx names gpt-6-lunna for codex" in capsys.readouterr().out and trial.ran == []
+
+
+def test_an_answer_that_stays_behind_stops_it(trial, capsys, monkeypatch):
+    import r5
+    monkeypatch.setattr(r5.PF, "rmtree", lambda path: False)
+    assert trial.main([*BOTH, "--budget", "1000"]) == 1
+    assert "a model could read it" in capsys.readouterr().err and trial.ran == []
 
 
 def test_a_try_that_told_no_tokens_counts_as_estimated(trial):
@@ -195,7 +214,7 @@ def test_each_run_may_spend_only_what_is_left(trial, monkeypatch):
                                           (2, 0, "nothing speaks for using it"), (3, 2, "ccx models use")])
 def test_what_it_advises(trial, new, old, says):
     rows = [{"model": m, "ok": i < n} for m, n in (("NEW", new), ("OLD", old)) for i in range(5)]
-    assert says in trial.advice(rows, SimpleNamespace(model="NEW", old="OLD", to="codex"))
+    assert says in trial.advice(rows, SimpleNamespace(model="NEW", old="OLD", to="codex"), "OLD")
 
 
 @pytest.mark.parametrize("budget", ["nan", "inf", "0", "-1"])
