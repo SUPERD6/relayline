@@ -168,6 +168,16 @@ class TestJobs(AdapterEnv):
         out = self.done(c, c.call("run", task=long, to="claude")["id"])
         self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
 
+    def test_a_record_with_a_damaged_list_of_moves_is_still_shown(self):
+        jobs = self._jobs()
+        rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "read", "cwd": str(self.repo), "ok": False, "state": "finished",
+               "kind": "error", "attempts": [], "error": "x"}
+        for moves, says in (("x", None), ([3], None), ([3, {"action": "stop"}], "capacity")):
+            with self.subTest(moves=moves):
+                out = jobs._short("r1", {**rec, "capacity_recovery": moves}, False)
+                self.assertEqual((out["state"], "moved" in out), ("failed", False))
+                self.assertIn(says, out["not_moved"]) if says else self.assertNotIn("not_moved", out)
+
     def test_who_went_on_when_a_model_was_at_capacity_or_why_nobody_did(self):
         c = self.client("read", CCX_CODEX_BIN=str(Path(__file__).parent / "fakes" / "fake_capacity.py"), FAKE_CAPACITY_MODELS="all", FAKE_WRITE="",
                         FAKE_STATUS_CLAUDE="trickle", FAKE_HANG_S="6")

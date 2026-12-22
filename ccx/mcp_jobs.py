@@ -91,9 +91,14 @@ def _again(job) -> dict:
     return {"id": job["run_id"], "state": "running", "repeated": True, "next": "ccx_show"}
 
 
+def _capacity(rec: dict) -> list[dict]:
+    moves = rec.get("capacity_recovery")
+    return [m for m in moves if isinstance(m, dict)] if isinstance(moves, list) else []
+
+
 def _moved(rec: dict) -> dict:
     """{"from", "to"} of the last change to another AI, when somebody did take over."""
-    for m in reversed(rec.get("capacity_recovery") or []):                # a model at capacity; by rung
+    for m in reversed(_capacity(rec)):                     # a model at capacity; by rung
         if m.get("to") and not m.get("same_vendor") and not (rec.get("takeover") or {}).get("to"):
             return {"from": m["from"].split(":")[0], "to": m["to"].split(":")[0]}
     return next((m for k in ("takeover", "quota_fallback") if (m := rec.get(k) or {}).get("to")), {})
@@ -1069,7 +1074,7 @@ class Jobs:
         moved = _moved(res)
         took = rec.get("takeover") or {}
         stayed = took.get("then") or took
-        full = (rec.get("capacity_recovery") or [{}])[-1]                  # its model at capacity, and nobody went on
+        full = (_capacity(rec) or [{}])[-1]                  # its model at capacity, and nobody went on
         return _kept({
             **look, "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400),
@@ -1085,7 +1090,7 @@ class Jobs:
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
             "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why")
-                              or (full.get("why") if full.get("action") == "stop" else None), 500),
+                              or (full.get("why") or "its model is at capacity" if full.get("action") == "stop" else None), 500),
             "usd": round(self._usd(rec), 4), "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
             "cost_cap": _cap(res), "views": self._views(rec)})
 
@@ -1227,7 +1232,7 @@ class Jobs:
     def decide(self, a: dict, cancel) -> dict:
         self._sweep()
         # stop: also while it is open whether this AI is in a job, as ending one it started may be what settles that
-        self._may_start("nothing was done", sure=a["decision"] == "stop")
+        self._may_start("not done", sure=a["decision"] == "stop")
         if a["decision"] == "stop" and (row := self._waits(a["id"])):
             if row["sender"] != self.actor:
                 raise Rejected("only a job you asked for can be withdrawn here")
