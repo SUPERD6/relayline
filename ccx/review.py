@@ -896,9 +896,11 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     if isinstance(t1, dict) and t1.get("model"):
         known.append((agent, t1["model"], t1.get("effort") or "low"))
     known += [split_rung(x) for x in (rc.get("also") or []) if x and x.startswith(f"{agent}:")]
-    parts = (model or "").split(":")
-    if ":" in str(spec) and (not all(parts) or effort == "" or EFFORT_NAMES.intersection(parts)
-                             or len(parts) > 1 and model.rsplit(":", 1)[0] in [k[1] for k in known]):
+    # a mistyped effort ends up in the model (`claude:opus:hihg`): seen when the rest is a model of the settings
+    parts, tiers = (model or "").split(":"), [t.get(agent) for t in (cfg.get("tiers") or {}).values() if isinstance(t, dict)]
+    models = {k[1] for k in known} | {t.get("model") for t in tiers if isinstance(t, dict)}
+    if ":" in str(spec) and (not all(parts) or effort is None and (
+            EFFORT_NAMES.intersection(parts) or len(parts) > 1 and model.rsplit(":", 1)[0] in models)):
         raise ValueError(f"{say}write AGENT:MODEL:EFFORT, the effort one of {', '.join(sorted(EFFORT_NAMES))}")
     if model:
         verdict = allowlist.verdict(cfg, agent, model)

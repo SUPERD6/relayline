@@ -981,7 +981,7 @@ def _review_asked(p, row: dict) -> dict:
         row = ledger.load_run(p, row["run_id"])
     except (OSError, ValueError, KeyError):
         pass
-    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer")}
+    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer"), "reviewer_kept": True}
 
 
 def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
@@ -997,7 +997,7 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, provider=last.get("provider"),
                   pinned=bool(last.get("pinned")),
-                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"))
+                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True)
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     rec = run(req, p)
@@ -1298,7 +1298,7 @@ def _cmd_resume(a, admission=None) -> int:
         refuse_if_busy(p, prev, claims=True, not_agent=tuple(getattr(a, "not_agent", None) or ()))
         check_resumable(p, prev)                     # #1215: a run that never had a session, as the child would
         _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("provider") or prev.get("to"),
-                        a.reviewer or (prev.get("reviewer") if a.review != "off" else None), a.review)
+                        a.reviewer, a.review)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,

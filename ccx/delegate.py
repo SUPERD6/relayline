@@ -101,6 +101,7 @@ class Request:
     review: str | None = "auto"     # independent review by another vendor's cheap model: auto | on | off (F1);
                                     # None (a resume not given one): the resumed run's own setting
     reviewer: str | None = None     # who reviews, agent[:model[:effort]] (--reviewer); None: ccx picks (review.reviewers)
+    reviewer_kept: bool = False     # named for an earlier run of this work: when it cannot be asked, the review says so
     risk: str | None = None         # low | visible | critical (from the routing rubric): visible+ is reviewed
     review_round: int = 0           # 1 = this run fixes what a review found
     prior_issues: list[str] | None = None   # a fix round: the review issues it was handed ([review] fix_rereview)
@@ -1239,7 +1240,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if req.review != "off" and not req.side_message:
             if req.reviewer and req.review is None:
                 req.review = "on"         # named now: it wins over an `off` of the earlier run
-            req.reviewer = req.reviewer or prev.get("reviewer")
+            if not req.reviewer and prev.get("reviewer"):
+                req.reviewer, req.reviewer_kept = prev["reviewer"], True
         if req.review is None:
             req.review = prev.get("review_mode") or "auto"
         req.pinned = req.pinned or bool(prev.get("pinned"))
@@ -1260,8 +1262,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
-    if req.reviewer and not req.review_round:      # refused before a run folder or a worktree is made; in a fix round
-        # the work is already there: the review itself says when the named one cannot be asked any more
+    if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work
+        # already under way goes on, and its review says when the one named at the start cannot be asked any more
         from .review import check_reviewer
         check_reviewer(cfg, req)
     if req.pinned:                                  # here, after a resume inherited it

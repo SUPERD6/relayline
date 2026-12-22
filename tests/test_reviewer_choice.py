@@ -18,12 +18,14 @@ from test_adapters import AdapterEnv
 from test_delegate_v02 import CHECKPOINT
 
 CFG = {"review": {"by": {"codex": "claude:sonnet:medium"}, "also": ["codex:gpt-b:high"]},
-       "tiers": {"T1": {"codex": {"model": "gpt-a", "effort": "low"}, "claude": {"model": "haiku", "effort": "low"}}}}
+       "tiers": {"T1": {"codex": {"model": "gpt-a", "effort": "low"}, "claude": {"model": "haiku", "effort": "low"}},
+                 "T3": {"claude": {"model": "opus", "effort": "high"}}}}
 
 
 @pytest.mark.parametrize("spec,expected", [
     ("claude", ("claude", "sonnet", "medium")), ("codex", ("codex", "gpt-a", "low")),       # the cheap one before `also`
     ("codex:gpt-a", ("codex", "gpt-a", "low")), ("codex:x:free:low", ("codex", "x:free", "low")),
+    ("codex:x:high:medium", ("codex", "x:high", "medium")), ("codex:gpt-a:free:low", ("codex", "gpt-a:free", "low")),
     ("codex:gpt-b", ("codex", "gpt-b", "high")), ("codex:gpt-a:max", ("codex", "gpt-a", "max")),
     ("claude:opus", ("claude", "opus", "medium")), ("antigravity:some-model", ("antigravity", "some-model", "default"))])
 def test_what_the_text_leaves_out_is_filled_in(spec, expected):
@@ -34,7 +36,7 @@ def test_what_the_text_leaves_out_is_filled_in(spec, expected):
     ("nobody", True, "no such tool"), ("claude", False, "not installed"),
     ("antigravity", True, "name one: antigravity:MODEL"),
     ("codex:gpt-a:hihg", True, "the effort one of"), ("claude:opus:", True, "AGENT:MODEL:EFFORT"),
-    ("claude:high", True, "AGENT:MODEL:EFFORT"),
+    ("claude:opus:hihg", True, "the effort one of"), ("claude:high", True, "AGENT:MODEL:EFFORT"),
     ("codex:gpt-b:high:x", True, "the effort one of"),
     ("", True, "no such tool")])
 def test_one_that_cannot_be_used_is_refused_in_words(spec, installed, words):
@@ -124,6 +126,30 @@ class TestReviewerRun(AdapterEnv):
             out = json.loads(r.stdout)
             self.assertEqual(out["handoff"], "codex -> claude (quota)")
             self.assertEqual(self.rec(out["run_id"])[key], expected)
+
+    def test_one_named_earlier_that_cannot_be_asked_now_does_not_stop_the_work(self):
+        self.work = self.repo
+        self.assertEqual(self.ccx("config", "set", "review.mode", "tests").returncode, 0)
+        tid = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "long job", "--step", "part a"],
+                             cwd=self.work, capture_output=True, text=True, env=self.env).stdout.strip()
+        self.write("--no-fallback", "--task", tid, "--step", "1", "--reviewer", "claude", FAKE_STATUS_CODEX="quota")
+        r = self.ccx("task", "resume", tid, env={**self.env, "FAKE_WRITE": "half.py=x = 4"})      # claude writes now
+        self.assertTrue(r.stdout, r.stderr)
+        rec = self.rec(json.loads(r.stdout)["run_id"])
+        self.assertEqual((rec["to"], rec["review"]["verdict"], rec["review"]["independent"]), ("claude", "unknown", False))
+        again = self.ccx("resume", rec["run_id"], "more", env={**self.env, "FAKE_WRITE": "half.py=x = 5"})
+        self.assertEqual(self.rec(json.loads(again.stdout)["run_id"])["reviewer"], "claude")
+
+    def test_naming_one_wins_over_a_role_that_is_not_reviewed(self):
+        (self.repo / ".ccx").mkdir()
+        (self.repo / ".ccx" / "roles.toml").write_text(
+            '[roles]\nbuilder = "codex:gpt-6-luna:low"\n[roles.defaults.builder]\nreview = "off"\n', encoding="utf-8")
+        unnamed = json.loads(self.write("--role", "builder").stdout)
+        self.assertEqual(self.rec(unnamed["run_id"])["review_mode"], "off")
+        r = self.write("--role", "builder", "--reviewer", "claude:opus:high", FAKE_WRITE="half.py=x = 2")
+        self.assertEqual(self.rec(json.loads(r.stdout)["run_id"])["review"]["by"], "claude:opus:high", r.stdout + r.stderr)
+        r = self.write("--role", "builder", "--reviewer", "claude", "--review", "off")
+        self.assertIn("contradict", r.stdout + r.stderr)
 
     def test_refused_before_anything_starts(self):
         for args, words in ((("--reviewer", "nobody"), "no such tool"), (("--reviewer", "claude", "--review", "off"), "contradict"),
