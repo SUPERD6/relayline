@@ -326,7 +326,8 @@ def estimate(p: Paths, names: list[str], rounds: int, *, tier: str | dict = "T2"
             "usd_min_est": round(sum(short), 4) if known else None,
             "basis": {a: (f"measured: mean of {len(seen[a])} earlier discuss turn(s) on {a}:{m}:{e}" if seen[a]
                           else f"modelled: start-up overhead + brief at {m}'s price") for a, (m, e) in rungs.items()}
-            | ({"unknown": f"no price for {', '.join(missing)}: add prices to its [providers] entry"} if missing
+            | ({"unknown": f"no price for {', '.join(missing)}: add prices to its [providers] entry "
+                            "([pay_per_token.dsh] for dsh)"} if missing
                else {})}
 
 
