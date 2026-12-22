@@ -1668,6 +1668,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its
     default session-log upload to DeepSeek and its telemetry for these runs.
   - `--mode read` makes any of them analysis-only by request; Codex's is its read-only sandbox, Claude's is an allow-list with a pre-run command check (#706) and partial deny rules (#672), still not a write barrier (#650, #682); Gemini's plan mode and DeepSeek's read-only mode have not been tested as write barriers. Parallel writers go to separate git worktrees.
+- **Settings a repository brings itself** (hooks, MCP servers, command rules) can start programs. Read runs of Claude and
+  Codex leave them out. Antigravity and Gemini cannot, so ccx does not start them in a read run there until you have
+  looked at the files and typed `ccx held . --kind <tool> --ok`; a changed file asks again. A write run prints one line
+  with what they name; settings that an earlier run of ccx changed wait for your look first. Details:
+  [threat model](threat-model.md#settings-a-repository-brings-itself).
 - Worktree placement: `[worktree] location = "sibling"` keeps the existing default,
   `<repo parent>/.ccx-worktrees/<repo name>/<run_id>`. Set `ccx config set worktree.location inside` to put new
   worktrees in `<repo>/.ccx/worktrees/<run_id>`, within the project folder; set it back to `sibling` to restore the
