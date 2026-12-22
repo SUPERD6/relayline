@@ -1,0 +1,190 @@
+"""Which files git does not track are not as they were before a run: a mark of each at the start (its hash, or size and
+write time), compared with what is there now (#1558). Reads only, and never through a link."""
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+import subprocess
+from pathlib import Path
+
+from .gitpaths import _readable, _unquote, z_names
+from .runners import exe_path, real_objects
+
+MARKS_MAX = 5000                # untracked files marked one by one; of the rest only a later write time counts
+MARK_HASH_BYTES = 1 << 20       # a longer file is marked by size and write time
+MARK_HASH_TOTAL = 32 << 20      # bytes read for all marks together, then size and write time too
+
+
+def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
+    """Like _git for a command that lists paths: real (unquoted) names, split on NUL.
+
+    Decoded as UTF-8 (git on Windows and macOS always emits UTF-8). A POSIX name that is not valid UTF-8 still
+    cannot be restored; it failed before too (it was quoted), so this is a known limit, not a regression."""
+    r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
+                       stdin=subprocess.DEVNULL, env=real_objects())
+    return r.returncode, z_names(r.stdout)
+
+
+def _undo_path(path: Path) -> Path:
+    """#1467: use extended Windows names only for filesystem calls, never in Git or the undo result.
+    Prefix the absolute spelling as-is: resolving it first would follow the very links we need to check."""
+    if os.name != "nt" or not path.is_absolute():
+        return path
+    name = str(path)
+    # Directory creation can hit the limit before a file does. Windows counts UTF-16 code units.
+    if name.startswith(("\\\\?\\", "\\\\.\\")) or len(name.encode("utf-16-le", "surrogatepass")) < 2 * 248:
+        return path
+    if name.startswith("\\\\"):
+        return Path("\\\\?\\UNC\\" + name[2:])
+    return Path("\\\\?\\" + name)
+
+
+def _real_folder(st: os.stat_result) -> bool:
+    # On Windows a junction (and a container's WCI link, ...) looks like a folder to S_ISDIR. What they share is the
+    # "name surrogate" bit of lstat's st_reparse_tag: the entry stands for another place. A plain folder has tag 0,
+    # a cloud placeholder has a tag without the bit. (os.path.isjunction is 3.12+ and knows junctions only.)
+    name_surrogate = 0x20000000
+    return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_reparse_tag", 0) & name_surrogate
+
+
+def _blocked_parents(repo: Path, rels: list[str], *, strict: bool = False) -> list[str]:
+    """#895: what is in the way above these paths: folders that exist but are not real folders now (a file, a
+    symlink, a Windows junction or other link-like reparse point). `git checkout` would delete such a file without a
+    copy, or write through the link, outside the repository. Every level from the repository down, with lstat, so no
+    link is followed; a level that is not there at all is fine (the checkout makes it)."""
+    blocked: set[str] = set()
+    for rel in rels:
+        parts = rel.split("/")
+        for i in range(1, len(parts)):
+            above = "/".join(parts[:i])
+            try:
+                st = os.lstat(_undo_path(repo / above))
+            except OSError as exc:
+                if strict and not isinstance(exc, FileNotFoundError):
+                    raise
+                break
+            if not _real_folder(st):
+                blocked.add(above)
+                break
+    return sorted(blocked)
+
+
+def _mark(f: Path, hashed: bool) -> str | list[int] | None:
+    """What tells whether a file is still the same: a hash of its bytes (of a link: where it points), or its size and
+    write time. None for a folder (a nested repository) and the like. OSError when it is gone."""
+    f = _undo_path(f)
+    st = os.lstat(f)
+    if stat.S_ISLNK(st.st_mode):
+        return "link " + hashlib.sha256(os.fsencode(os.readlink(f))).hexdigest()
+    if not stat.S_ISREG(st.st_mode):
+        return None
+    if hashed and st.st_size <= MARK_HASH_BYTES:
+        try:
+            return "sha256 " + hashlib.sha256(f.read_bytes()).hexdigest()
+        except PermissionError:                     # e.g. held by another program on Windows
+            pass
+    return [st.st_size, st.st_mtime_ns]
+
+
+def _behind_link(repo: Path, names: list[str]) -> set[str]:
+    """Those of these paths that lie below a folder that is a link (or a file) now: what is there is not the
+    repository's, and is never read."""
+    folders = {n.rstrip("/").rpartition("/")[0] for n in names} - {""}
+    blocked = tuple(b + "/" for b in _blocked_parents(repo, [d + "/." for d in folders]))
+    return {n for n in names if blocked and n.startswith(blocked)}
+
+
+def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list[int] | None]:
+    """{name as the record writes it: its _mark, None when nothing can be told about it}; a file that is not in it
+    (past MARKS_MAX) is told by its write time alone."""
+    left, real = MARK_HASH_TOTAL, {n: _unquote(n) for n in names if _readable(n)}
+    outside = _behind_link(repo, list(real.values()))
+    out = {n: None for n, r in real.items() if r in outside}
+    for n in names[:MARKS_MAX]:
+        if n not in real or n in out or real[n].startswith(".ccx/"):
+            continue
+        out[n] = None
+        try:
+            f = repo / real[n]
+            size = os.lstat(_undo_path(f)).st_size
+            out[n] = _mark(f, size <= left)
+        except (OSError, ValueError):
+            continue
+        left -= size if isinstance(out[n], str) else 0
+    return out
+
+
+def _marks_now(repo: Path, marks: dict) -> dict[str, str | list[int]]:
+    """The marks of the same files as they are now, each of the same kind as before; a file that is gone is left out."""
+    out = {}
+    outside = _behind_link(repo, [_unquote(n) for n in marks])
+    for n, was in marks.items():
+        try:
+            if was is not None and _unquote(n) not in outside:
+                out[n] = _mark(repo / _unquote(n), isinstance(was, str))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def _marks_for_next(snap: dict, ended: dict | None) -> None:
+    """A run that goes on from another one inherits its marks. A file that run left alone and someone changed after it
+    ended (`ended`: the marks at its end) gets the mark it has now: that edit is not the sub-agent's."""
+    start = snap.get("untracked_marks")
+    if isinstance(start, dict) and isinstance(ended, dict):
+        left_alone = {n: m for n, m in start.items() if m is not None and ended.get(n) == m}
+        now = _marks_now(Path(snap["repo"]), left_alone)
+        snap["untracked_marks"] = {**start, **{n: now.get(n) for n in left_alone}}
+
+
+def untracked_changed(snap: dict) -> dict[str, str]:
+    """{path: "changed" | "gone"} of the files that were untracked at the start, are not in git's index now either and
+    are not as they were (#1558). Empty for a snapshot of an older ccx, which kept only their names. One the run left
+    alone (its mark at the end is the one at the start) is not in it, whoever changed it since."""
+    marks, taken = snap.get("untracked_marks"), snap.get("taken")
+    if not isinstance(marks, dict) or not isinstance(taken, (int, float)):
+        return {}
+    repo, out = Path(snap["repo"]), {}
+    ended = snap.get("end_marks")
+    left_alone = {n for n, m in marks.items() if m is not None and isinstance(ended, dict) and ended.get(n) == m}
+    names = {raw: _unquote(raw) for raw in snap.get("untracked") or [] if _readable(raw) and raw not in left_alone}
+    outside = _behind_link(repo, list(names.values()))
+    for raw, n in names.items():
+        if n.startswith(".ccx/"):
+            continue
+        was = marks.get(raw)
+        if was is None and raw in marks:
+            continue
+        if n in outside:                            # its folder is a link now: the file that was there is gone
+            out[n] = "gone"
+            continue
+        try:
+            if was is None:
+                st = os.lstat(_undo_path(repo / n))
+                if stat.S_ISREG(st.st_mode) and st.st_mtime > taken:
+                    out[n] = "changed"
+            elif _mark(repo / n, isinstance(was, str)) != was:
+                out[n] = "changed"
+        except (FileNotFoundError, NotADirectoryError):
+            out[n] = "gone"
+        except (OSError, ValueError):
+            out[n] = "changed"                      # it could be read at the start
+    if out:                                         # one in the index now is told by git's own diff
+        rc, tracked = _git_z(repo, "ls-files", "--cached", "--full-name")
+        if rc == 0:
+            for n in tracked:                       # but not of one that was added and then deleted
+                if out.get(n) == "changed":
+                    del out[n]
+    return out
+
+
+def untracked_by_run(snap: dict) -> dict[str, bool]:
+    """{path: is it still as the run left it} of the files untracked before a finished run that it changed or removed,
+    by the marks at its start and at its end. One without a mark is not in it: nothing can be told about it."""
+    start, ended = snap.get("untracked_marks"), snap.get("end_marks")
+    if not isinstance(start, dict) or not isinstance(ended, dict):
+        return {}
+    ours = {n: m for n, m in start.items() if m is not None and _readable(n) and ended.get(n) != m}
+    now = _marks_now(Path(snap["repo"]), ours) if ours else {}
+    return {_unquote(n): now.get(n) == ended.get(n) for n in ours}
