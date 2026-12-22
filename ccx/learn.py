@@ -702,7 +702,7 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
                     out.append({"split": sp.record(rung, float(route["minutes"]), ok)})
             except SystemExit:
                 pass                      # rung without a horizon prior: skip
-    if first_p is not None and record.get("caller") and hasattr(tr, "record_bias"):
+    if first_p is not None and record.get("caller") and hasattr(tr, "record_bias") and not route.get("b_from"):
         # the lead's estimate vs what happened: learns whether this lead tends to under- or over-estimate
         secs = sum(a.get("seconds") or 0 for a in atts)
         with tr._Lock(tr.state_path()):

@@ -812,7 +812,7 @@ def _cmd_run(a, admission=None) -> int:
     return 0 if exit_ok(rec) else 2
 
 
-ROUTE_KEYS = ("source", "b", "rung", "p", "chain_p", "tier", "stale", "mode", "trial", "cheaper_self", "role",
+ROUTE_KEYS = ("source", "b", "b_from", "rung", "p", "chain_p", "tier", "stale", "mode", "trial", "cheaper_self", "role",
               "role_effort_auto", "role_fallback", "why", "rubric", "difficulty", "role_effort_reason",
               "strict_escalate", "self_first", "cold_start")
 

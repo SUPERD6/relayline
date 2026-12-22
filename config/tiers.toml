@@ -188,6 +188,7 @@ require_ready = true      # prefer installed + login evidence; false restores or
 small_self = false        # ccx config set routing.small_self on
 small_self_run = false    # experimental: lead does small tasks itself; --force bypasses
 strict_escalate = false   # experimental: unchecked writes / strict interfaces skip cheapest rung
+guess_difficulty = false  # experimental: no difficulty given -> guessed from the words, so learned results pick / 实验性：没给难度时按字估一个，让学到的结果来选
 cold_start = false        # experimental (#426): no learned history -> first tier from [cold_start]; see below / 实验性：无历史时首档查起步表
 small_self_by = "files"   # files（#200 的规则，默认）| cost（实验：自己做贵不贵）
 small_self_overhead_usd = 0.035

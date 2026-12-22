@@ -204,6 +204,21 @@ def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
     return r.tier, r.as_dict()
 
 
+def _guessed_difficulty(p, cfg: dict, spec: dict, agents: list[str]) -> float | None:
+    """routing.guess_difficulty (experimental, off): a difficulty for a run nobody gave one, so that what was learned
+    picks its model too: the middle of the [cold_start] band of the tier the words of the task give. None: as without
+    the setting (it is off, a tier was named, the task is too small to hand over, or none of `agents` is rated)."""
+    from ..plan import difficulty_of_tier
+    from ..small_tasks import enabled
+    if (not enabled(cfg, "guess_difficulty") or spec.get("tier", "auto") != "auto" or spec.get("_sizing_only")
+            or spec.get("_no_guess")):
+        return None
+    tier, _ = _tier("auto", spec.get("brief", ""), int(spec.get("files") or 0))
+    if tier == "T0" and not spec.get("force") or not learn.rated(p, agents):
+        return None
+    return difficulty_of_tier(cfg, "T1" if tier == "T0" else tier)
+
+
 def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
     """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
     named = tiermodels.agent_of(cfg or {}, model)
@@ -523,9 +538,12 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                 "tier": "auto", "route": route}, route
     agents = None
     named_tier = None
+    guessed = _guessed_difficulty(p, cfg, spec, pool if to == "auto" else [to]) if "b" not in route else None
+    if guessed is not None:
+        route.update(b=guessed, b_from="keywords")
     if "b" in route and spec.get("tier", "auto") == "auto":
         agents = ((auto_agents(cfg, installed_agents()) or list(auto_routed()))
-                  + cash_ready(p, cfg, spec.get("quota") or {})
+                  + (cash_ready(p, cfg, spec.get("quota") or {}) if guessed is None else [])     # real money: not on a guess
                   if to == "auto" else [to])
         if to == "auto":
             # none of the agents ccx reads quota for is installed: the installed ones that can work on a
@@ -563,6 +581,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         try:
             pk = learn.pick(*pick_args, **pick_kw, allow=allow)
         except ValueError:
+            if guessed is not None:         # nothing task-routing can start: by the words of the task, as without a guess
+                return resolve({**spec, "_no_guess": True}, caller, p, cfg)
             if allow is None:
                 raise
             learn.pick(*pick_args, **pick_kw)       # without the list too: the error is not the list's, say it as it is
@@ -586,7 +606,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         if pk.get("advice") and not spec.get("force") and spec.get("person_to") \
                 and pk["advice"].startswith("do-it-yourself"):
             route["cheaper_self"] = PERSON_TO_NOTE
-        elif pk.get("advice") and not spec.get("force"):
+        elif pk.get("advice") and not spec.get("force") and guessed is None:      # a guess sends no work back
             route["advice"] = pk["advice"]
             return None, route
         from .. import trial
@@ -594,7 +614,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         # only the run of a proposal the person's picked tier pre-authorised skips the random A/B self-run and the
         # trial (the tier decided who does it). A plain --tradeoff (project-manager passes --tradeoff save) is a
         # model pick and keeps A/B and the H11 trial exactly as before
-        explicit = bool(spec.get("tier_preauth"))
+        explicit = bool(spec.get("tier_preauth")) or guessed is not None        # nor does it make a sample of it
         tr = (trial.active(p) if reads_lead(caller) and not spec.get("force") and not spec.get("no_ab")
               and not explicit else None)
         if tr:                                # H11: a formal comparison is running: balanced halves

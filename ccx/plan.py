@@ -281,6 +281,18 @@ def tier_for_difficulty(cfg: dict, kind: str, b: float) -> str | None:
     return tier
 
 
+def difficulty_of_tier(cfg: dict, tier: str) -> float | None:
+    """A difficulty that stands for `tier`: the middle of its [cold_start] default band (the first starts at 2, below
+    which nothing is handed over; the last is one above the last bound). None without a usable table."""
+    bands = (cfg.get("cold_start") or {}).get("default")
+    try:
+        bounds = [2.0, *(float(bands[t]) for t in COLD_START_TIERS[:-1])]
+    except (TypeError, ValueError, KeyError):
+        return None
+    i = COLD_START_TIERS.index(tier)
+    return (bounds[i] + bounds[i + 1]) / 2 if i + 1 < len(bounds) else bounds[-1] + 1
+
+
 def cold_start(p: Paths, cfg: dict, spec: dict, route: dict, pk: dict, agents: list[str],
                max_esc: int = 1) -> dict | None:
     """Experimental, off unless routing.cold_start is on (#426). When task-routing has no learned outcome yet of this
@@ -374,6 +386,7 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
         b, pr = route.get("b"), route.get("p")
         why_agent = (f"task-routing (tradeoff {route.get('tradeoff', 'save')}) among {cands}"
                      + (f": difficulty b={b:.2f}" if isinstance(b, (int, float)) else "")
+                     + (" guessed from the words of the task" if route.get("b_from") == "keywords" else "")
                      + (f", learned pass rate p={pr:.2f}" if isinstance(pr, (int, float)) else ""))
     else:
         # the rule of commands.common._target, stated as the code has it; then the swap resolve() makes when that

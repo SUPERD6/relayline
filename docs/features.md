@@ -1408,6 +1408,19 @@ trigger counts every piece; a follow-up and a spun-off run may be reviewed again
 code is 2 when any merged piece is not done (a piece run alone keeps `ccx run`'s exit code). An explicit `--merge`
 wins over `[lanes] default` and an explicit `--lanes` over `[merge] default`; both on the command line is an error.
 
+### Experimental: learned results without an estimate (`routing.guess_difficulty`, off until measured)
+
+What ccx learned from earlier runs picks the model only when a run has a difficulty (`--b`, `--minutes`, the rubric).
+A run without one, and every job given over MCP, goes by the words of the task to a tier and by the order of the
+tools. `ccx config set routing.guess_difficulty on` gives such a run the difficulty in the middle of that tier's
+`[cold_start]` band (2.5, 4, 6 and 8 as shipped), so the same pick as with `--b` follows, and its outcome is learned
+from. No model is asked. `route.b_from = "keywords"` and `rung_why` say that it was a guess.
+- A guess sends no work back: no "split" advice and no A/B sample. A task too small to hand over is told as before.
+- It never brings in an agent paid per token, and teaches nothing about how well the lead estimates.
+- `--tier`, `--model`, `--provider`, a role's model and a tool without ability rows (`antigravity`, `dsh`) stay as they were.
+- The words tell little about how hard a task is; an estimate of yours is better. Whether this picks better than the
+  tiers has not been measured.
+
 ### Experimental: cold-start table (`routing.cold_start`, off until measured)
 
 Off by default (`routing.cold_start = false`); with it off, every pick is byte for byte what it was before (locked
