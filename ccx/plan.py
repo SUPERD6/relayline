@@ -154,7 +154,7 @@ def careful(req: Request, p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
     route, review = req.route or {}, (req.label or "").startswith("review:")
     if req.pinned or not (review or req.risk == "critical" or route.get("careful") or route.get("role") == "review"):
         return plan
-    named = (req.model, req.effort)
+    named = (req.model, req.effort)          # a role can write an effort and leave the model to ccx
     if review:                     # ccx's own review run: its model and effort are named only where [review] writes them
         rc = cfg.get("review") or {}
         if (f"{req.to}:{req.model}:{req.effort}" not in [*(rc.get("by") or {}).values(), *(rc.get("also") or []),
@@ -163,7 +163,7 @@ def careful(req: Request, p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
     out = []
     for x in plan:
         effort = x["effort"]
-        if (x["model"], effort) != named:
+        if named is None or effort != named[1] or named[0] not in (None, x["model"]):
             effort = learn.not_routine(p, x["agent"], x["model"], effort)
         if effort != x["effort"]:
             x = {**x, **_rung_spec(f"{x['agent']}:{x['model']}:{effort}")}

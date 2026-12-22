@@ -579,6 +579,9 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                           max_esc=int(cfg["defaults"].get("max_escalations", 1)))
         if cold:
             pk = {**pk, **{k: cold[k] for k in ("rung", "agent", "model", "effort", "ladder")}}
+            if spec.get("risk") == "critical":
+                pk["effort"] = learn.not_routine(p, pk["agent"], pk["model"], pk["effort"])
+                pk["rung"] = f"{pk['agent']}:{pk['model']}:{pk['effort']}"
         route.update(source="task-routing", rung=pk["rung"], ladder=pk["ladder"], p=pk["p"],
                      chain_p=pk["chain_p"], expected_usd=pk.get("expected_usd"))
         if cold:

@@ -181,6 +181,7 @@ class TestGpt63Rung(unittest.TestCase):
             cfg["tiers"]["T2"]["codex"] = {"model": MODEL, "effort": "medium"}
             for extra in (dict(risk="critical"), dict(route={"careful": True}), dict(route={"role": "review"})):
                 self.assertEqual([rung(tier="T2")[0], rung(tier="T2", **extra)[0]], ["medium", "xhigh"])
+            self.assertEqual(rung(tier="T2", effort="low", route={"role": "review"})[0], "low")      # the role wrote it
             for risk, effort in (("low", "medium"), ("critical", "xhigh")):          # `--model` without `--effort`
                 self.assertEqual(resolve(dict(to="codex", model=MODEL, risk=risk), "claude", p, cfg)[0]["effort"], effort)
             self.assertEqual(rung(pinned=True, risk="critical", **named), ["low"])

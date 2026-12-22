@@ -2105,6 +2105,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if not prev or cont:
                 remaining, envs, fell_back = capacity.next_plan(
                     req, p, cfg, plan, i, record["attempts"], fell_back)
+                remaining = careful(req, p, cfg, remaining)
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the target is not in the list
             if stopped and not remaining:
                 _stopped_by_list(record, {**stopped, "step": f"the capacity switch from {spec['rung']}"})
