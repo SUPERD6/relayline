@@ -124,13 +124,21 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
     ups, mine, here = set(ups), runners.proc_start(os.getpid()), socket.gethostname()
     jobs, unread = look(p)
     for rec in jobs:
+        by, folder, job = rec.get("started_by"), p.runs / str(rec.get("run_id")), rec.get("run_id")
+        early = not rec.get("ccx_pid") and isinstance(by, dict)     # it does not name its sub-agent (yet)
+        if early:
+            rec = {**rec, "ccx_pid": by.get("pid"), "ccx_start": by.get("start"), "pid_start": by.get("start"),
+                   "host": by.get("host")}
         if _elsewhere(mine, rec.get("pid_start")):         # before the host name: a container has one of its own
-            return f"ccx cannot tell here whether this AI is itself doing the ccx job {rec.get('run_id')} (another container)"
+            return f"ccx cannot tell here whether this AI is itself doing the ccx job {job} (another container)"
         if rec.get("host") not in (None, here):
             continue
         for key, start in (("pid", "pid_start"), ("ccx_pid", "ccx_start")):
             if type(rec.get(key)) is int and rec[key] in ups and runners.same_process(rec[key], rec.get(start)):
-                return f"this AI is doing the ccx job {rec.get('run_id')}"
+                return f"this AI is doing the ccx job {job}"
+        # a sub-agent did start (it has spoken) and the process that would show it is gone
+        if early and any(folder.glob("events.*.log")) and not runners.ccx_alive(rec) and moving(folder):
+            unread.append(f"the sub-agent of job {job}, whose ccx process is gone,")
     if unread and not lasting:
         return (f"ccx cannot tell here whether this AI is itself doing a ccx job ({unread[0]} cannot be read just now; "
                 "ask again in a few minutes)")
