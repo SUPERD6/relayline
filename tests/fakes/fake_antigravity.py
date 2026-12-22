@@ -127,6 +127,9 @@ ev("step_update", step_update={"conversation_id": cid, "step_index": 0, "state":
 if mode == "quota":
     failed("RESOURCE_EXHAUSTED (code 429): quota exceeded for this model")
 if mode == "silent_total":                 # made up (#1691): the conversation's total, and no step gave counts
+    if os.environ.get("FAKE_AGY_SAYS"):
+        ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state": "DONE",
+                                       "step_type": "agent_response", "text_delta": os.environ["FAKE_AGY_SAYS"]})
     ev("result", result={"conversation_id": cid, "status": "ERROR", "response": "", "duration_seconds": 1,
                          "num_turns": 1, "error": os.environ.get("FAKE_AGY_ERROR", "internal error"), "usage": USAGE})
     sys.exit(1)

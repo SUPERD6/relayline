@@ -62,10 +62,12 @@ class TestRuns(AgyEnv):
 
     def test_a_resumed_round_that_gave_only_the_total_is_not_booked_with_it(self):
         out, _ = self.delegate()
-        for error, unknown in (("internal error", True), ("RESOURCE_EXHAUSTED (code 429): quota exceeded", False)):
-            with self.subTest(error):
+        quota = "RESOURCE_EXHAUSTED (code 429): quota exceeded"
+        for error, says, unknown in (("internal error", "", True), (quota, "", False), (quota, "reading", True)):
+            with self.subTest(error, says=says):
                 r = self.ccx("resume", out["run_id"], "one more thing",
-                             env={"FAKE_STATUS_ANTIGRAVITY": "silent_total", "FAKE_AGY_ERROR": error})
+                             env={"FAKE_STATUS_ANTIGRAVITY": "silent_total", "FAKE_AGY_ERROR": error,
+                                  "FAKE_AGY_SAYS": says})
                 self.assertTrue(r.stdout, r.stderr)
                 a = self.record(json.loads(r.stdout)["run_id"])["attempts"][0]
                 self.assertEqual(of(a["usage"]), (0, 0, 0))
