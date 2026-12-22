@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import board, ui
+from ccx import board, queue, ui
 from ccx.workbench_actions import Invalid
 from test_workbench import _find, _job, _run, clerk, desk  # noqa: F401 — desk and clerk are fixtures
 
@@ -136,3 +136,19 @@ def test_the_receipt_follows_the_language(tmp_path, desk, clerk):
         await click($("language")); seen.push(said());
         return seen;""", prepare=[[200, preview]], confirm=[[200, receipt]])
     assert shown == ["已记下验收（运行 receipt）。", False, "Accepted (run receipt).", True, "已记下验收（运行 receipt）。"]
+
+
+def test_a_finished_piece_still_on_its_branch_says_it_is_not_merged(tmp_path, desk):
+    root = tmp_path / "work"
+    _run(desk.p, root, check={"passed": True})
+    queue.add(root, "piece", "brief")
+    said = {}
+    for merged in (None, "abc123"):
+        queue.update(root, "q1", status="done", run="receipt", worktree="its-own", merged=merged)
+        key = _find(desk, run_id="receipt")["key"]
+        said[merged] = _page(_records(desk), f"""
+            await open("{key}"); const zh = $("detail").textContent;
+            await click($("language")); return [zh, $("detail").textContent];""")
+    zh, en = said[None]
+    assert "没有合并" in zh and "ccx q accept q1" in zh and "not merged" in en and "ccx q accept q1" in en
+    assert not any("ccx q accept" in x for x in said["abc123"])

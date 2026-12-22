@@ -479,9 +479,10 @@ def _undo(p, gid, op):
 def _queue(p, gid, op):
     args, root = op["payload"], Path(op["project"])
     ids = args.get("ids", [])
-    prepared = None
+    prepared, runs = None, {}
     if ids:
         raw, items = _items(p, root, ids, False)
+        runs = {i: items[i].get("latest_run") or items[i]["run"] for i in ids if items[i].get("run")}
         notes = workqueue.done_notes(p, {"items": items}, ids, args["ok"], args["notes"])
         loose = []
         updates = {i: workqueue.settlement(root, items[i], args["ok"], loose) for i in ids}
@@ -489,6 +490,8 @@ def _queue(p, gid, op):
 
     with ExitStack() as held:
         try:
+            for rid in sorted(set(runs.values())):  # the order of queue.decision_lock: verdicts first, then the queue
+                held.enter_context(verdicts.verdict_lock(p, rid, required=True))
             still_held = held.enter_context(wq._lock(root))
         except (RuntimeError, OSError) as exc:
             raise grants.Refused("lock") from exc
@@ -502,13 +505,14 @@ def _queue(p, gid, op):
             if not ids:
                 wq._append_many(root, [{"ev": "meta", "budget_usd": payload["usd"]}], check)
                 return {"budget_usd": payload["usd"]}, 0
-            events = [{"ev": "update", "id": i, **updates[i]} for i in payload["ids"]]
-            wq._append_many(root, events, check)
-            held.close()  # no nested queue locks, including parent/dependency updates
+            # The runs' verdicts first, then the queue, as `q done` without a grant. Cut off between the two, the queue
+            # still asks; it never says accepted over a run nobody judged (#1623).
             for i in payload["ids"]:
-                it = items[i]
-                if it.get("run"):
-                    verdicts.verify(p, it.get("latest_run") or it["run"], payload["ok"], notes[i])
+                if i in runs:
+                    check()
+                    verdicts.verify_locked(p, runs[i], payload["ok"], notes[i], "")
+            wq._append_many(root, [{"ev": "update", "id": i, **updates[i]} for i in payload["ids"]], check)
+            held.close()  # no nested queue locks, including parent/dependency updates
             return workqueue.finish_done(root, payload["ids"], loose), 0
 
         return _consume(p, gid, op, act, prepared=prepared, check=check)

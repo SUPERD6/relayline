@@ -84,7 +84,7 @@ option they work as before. A grant for dispatch or a recorded yes cannot author
 | Command | Kind | What must still match | Lock |
 |---|---|---|---|
 | `ccx verify RUN --ok 0\|1` | `verify` | Run record including any verdict | Verdict |
-| `ccx q done ID… --ok 0\|1` | `accept` | Named items, runs being judged and working tree contents | Queue |
+| `ccx q done ID… --ok 0\|1` | `accept` | Named items, runs being judged and working tree contents | The runs' verdicts, then the queue |
 | `ccx q accept ID…` | `merge` | Destination branch and commit, named items, runs, source commits and contents, each piece's own check | Merge |
 | `ccx undo RUN --apply` | `undo` | Undo snapshot, preview and project working tree | Merge |
 | `ccx q budget USD` | `budget_up` | Current limit, including whether one exists | Queue |
@@ -104,8 +104,8 @@ by another session invalidate the grant.
 Git and previews run outside the grant ledger and queue locks. Merge and undo hold the merge lock.
 `q done` reads working trees before locking the queue, recording a missing tree or non-Git folder explicitly.
 The queue lock cannot prevent a file edit between that read and the claim. Under the lock, ccx rechecks
-the items and runs and writes all queue verdicts together. Run verdicts and parent and dependency
-updates follow after release. Each working tree calculation has a 60-second timeout. A timeout during
+the items and runs, writes the runs' verdicts, then all queue verdicts together. Cut off in between, the
+queue still asks for the verdict. Parent and dependency updates follow after release. Each working tree calculation has a 60-second timeout. A timeout during
 preflight leaves the grant unused.
 
 Do not combine `--grant` with `--all-ready`, `--dry-run`, `--sweep`, `--sample`, `--list`, `--dismiss`,
