@@ -4,6 +4,7 @@ import ast
 import json
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -275,16 +276,17 @@ def test_a_line_queue_commands_skip_does_not_stop_a_verdict(tmp_path, desk, cler
     assert queue.load(work)["items"]["q1"]["verdict"] is True
 
 
-def test_ccx_verify_refuses_before_it_writes(tmp_path, desk, monkeypatch, capsys):  # noqa: F811
+@pytest.mark.parametrize("line, said", [(b"null", "queue.jsonl line"), (REFUSED["an item with no time"], "KeyError")])
+def test_ccx_verify_refuses_before_it_writes(tmp_path, desk, monkeypatch, capsys, line, said):  # noqa: F811
     """The page's `ccx verify` buttons: a queue's run whose piece the page could not read is listed on its own."""
     work = tmp_path / "work"
     _piece(desk, work)
     with queue.journal(work).open("ab") as f:
-        f.write(b"null\n")
+        f.write(line + b"\n")
     monkeypatch.chdir(tmp_path)
     before = _records(desk.p, work)
     assert cli.main(["verify", "receipt", "--ok", "1"]) != 0
-    assert "queue.jsonl line" in capsys.readouterr().out
+    assert said in capsys.readouterr().out
     assert _records(desk.p, work) == before
 
 
@@ -296,6 +298,15 @@ def test_a_verdict_that_names_no_run_is_unreadable(p, work, event, rid):
     assert [r["run_id"] for r in ledger.rows(p)] == ["r1"] and ledger.unreadable_lines(p) == 1
     assert ui.collect(p, work)["unreadable_lines"] == 1
     assert workbench.collect(ui.Reader(p), work, 7)[0]["incomplete"] == 1
+
+
+def test_the_card_does_not_wait_for_a_queue_file_that_is_in_use(p, work):
+    queue.add(work, "One", "a")
+    with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "in use")), \
+            mock.patch("ccx.queue.time.sleep") as sleep:
+        rd = ui.Reader(p, keep_last=False)
+        rd.skipped[queue.journal(work)] = 1
+        assert workbench._writable(rd, work, {"items": {}}) is False and not sleep.called
 
 
 def test_a_queue_event_of_an_unknown_kind_is_noticed(p, work):

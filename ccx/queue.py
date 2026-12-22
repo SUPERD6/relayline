@@ -464,7 +464,12 @@ def verdict_fields(it: dict, ok: bool) -> dict:
 def check_run_verdict(record: dict) -> None:
     """Call before a verdict is written: raises when `record_run_verdict` could not read the queue it has to update."""
     for root, item_id in _verdict_queues(record):
-        if load(root)["items"].get(item_id, {}).get("run") == record.get("run_id"):
+        try:
+            items = load(root)["items"]
+        except (KeyError, TypeError, AttributeError) as exc:      # an event without its time, or of another shape
+            raise ValueError(f"an entry in {journal(root)} has a form this ccx does not know ({type(exc).__name__}: "
+                             f"{exc}), so the verdict was not written") from exc
+        if items.get(item_id, {}).get("run") == record.get("run_id"):
             return
 
 
