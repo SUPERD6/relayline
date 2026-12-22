@@ -72,11 +72,7 @@ def test_every_frozen_command_option_and_positional_is_still_there():
         assert v["positionals"] == now[k]["positionals"][:len(v["positionals"])], k
 
 
-# `plan` passes everything after it to task-split (add_help=False), so `ccx plan -h` is not argparse's help
-OWN_HELP = {"plan"}
-
-
-@pytest.mark.parametrize("path", sorted(k for k in FROZEN if k and k not in OWN_HELP))
+@pytest.mark.parametrize("path", sorted(k for k in FROZEN if k))
 def test_every_frozen_command_still_parses_its_help(path, capsys):
     argv = path.split() + ["-h"]
     with pytest.raises(SystemExit) as e:
@@ -86,6 +82,15 @@ def test_every_frozen_command_still_parses_its_help(path, capsys):
 
 def test_plan_still_passes_its_words_on():
     assert cli.parse(["plan", "size", "x"]).args == ["size", "x"]
+    assert cli.parse(["plan", "size", "-h"]).args == ["size", "-h"]
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_plan_help_prints_usage(flag, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["plan", flag])
+    assert e.value.code == 0
+    assert capsys.readouterr().out.startswith("usage: ccx plan [-h]")
 
 
 @pytest.mark.parametrize("name", cli.DEV)
