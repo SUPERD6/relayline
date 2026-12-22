@@ -28,7 +28,7 @@ if real and "deepseek" in os.environ.get("ANTHROPIC_BASE_URL", ""):
         os._exit(9)
     if n > 1:
         os.environ["FAKE_STATUS_CLAUDE"] = os.environ["DS_FIX"]
-        os.environ["FAKE_WRITE"] = "a.py=x = 2"
+        os.environ["FAKE_WRITE"] = "a.py=x = 200"        # another size: Python then compiles it again
 sys.argv[0] = {fake!r}
 sys.path.insert(0, str(Path(sys.argv[0]).parent))
 runpy.run_path(sys.argv[0], run_name="__main__")
@@ -65,6 +65,7 @@ class TestFixRound(AdapterEnv):
         self.assertEqual(set(self.wrote()), {"deepseek"})
         self.assertIn("left out of the plan (claude reviewed this job)", " ".join(out["rung_why"]["changes"]))
         self.assertIn("claude:", " ".join(out["rung_why"]["changes"]))
+        return rec
 
     def test_the_claude_that_reviewed_does_not_go_on_after_a_crash(self):
         self.stays_with_deepseek("crash")
@@ -73,10 +74,10 @@ class TestFixRound(AdapterEnv):
         self.stays_with_deepseek("blocked")
 
     def test_nor_when_deepseek_says_it_failed(self):
-        self.stays_with_deepseek("failed")
+        self.assertEqual(self.stays_with_deepseek("failed")["result"]["status"], "failed")
 
     def test_nor_after_a_failed_check(self):
-        check = "python -c \"import a, sys; sys.exit(a.x == 2)\""
+        check = "python -c \"import a, sys; sys.exit(a.x == 200)\""
         _, rec = self.go("--check", check)
         self.assertTrue(rec["review_round"], rec)
         self.assertIs(rec["check"]["passed"], False, rec["check"])

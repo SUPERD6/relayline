@@ -128,6 +128,8 @@ status = "blocked" if _marks(prompt, sid) else "done"
 model = argv[argv.index("--model") + 1] if "--model" in argv else ""
 if mode == "blocked" or (mode == "blocked_then_done" and not resuming) or         model in (os.environ.get("FAKE_BLOCK_MODELS") or "").split(","):
     status = "blocked"
+if mode == "failed":
+    status = "failed"
 split_if = os.environ.get("FAKE_SPLIT_IF")
 if split_if and split_if in prompt:
     status = "blocked"
