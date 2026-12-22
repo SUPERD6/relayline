@@ -498,7 +498,8 @@ def cmd_mem(a) -> int:
                 print(hook_text("\n\n".join(x for x in slim if x), a.as_))
             return 0          # don't consume cursors or mark unseen context as read
         from .. import project
-        root = project.find_root()
+        git = project.git_dirs()                   # #1678: one git process for the whole start, passed down
+        root = project.find_root(git=git)
         shown: list[int] = []
         me = _lead_as(a.as_)
         by_kind = memory.by_kind_on(p)          # L2: off by default; decided by measurement (H11 voided)
@@ -527,7 +528,6 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "memory suggestions")
         hints(parts, a.as_)
-        root = project.find_root()
         from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
         hook = now_hook.start_input(p)             # None: the card is off, and the input is read only when needed
         hook_in: dict = {} if hook is None else {"in": hook}      # stdin can be read only once
@@ -545,14 +545,14 @@ def cmd_mem(a) -> int:
             parts.append(project.delta_text(root, a.as_, advance=not a.peek))
             hints(parts, a.as_)
         from ..relay_hint import pending_line      # #523: an unfinished relay packet waits (relay.enabled only)
-        relay = pending_line(Path.cwd(), a.as_, p)
+        relay = pending_line(Path.cwd(), a.as_, p, git=git)
         parts.append(relay)
         hints(parts, a.as_)
         parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in.get("in")))
         hints(parts, a.as_)
         if not a.peek:
             takeover.commit(p)                     # only once the notice is in the saved output
-        parts.append(_unfinished_tasks())
+        parts.append(_unfinished_tasks(git))
         hints(parts, a.as_)
         if root:
             try:
@@ -699,8 +699,10 @@ def cmd_mem(a) -> int:
     return 0
 
 
-def _unfinished_tasks() -> str:
-    """One line per unfinished task-checkpoint task in this repo; '' when none (hook stays silent)."""
+def _unfinished_tasks(git=None) -> str:
+    """One line per unfinished task-checkpoint task in this repo; '' when none (hook stays silent). `git`: the
+    start's `project.git_dirs` answer; the script then takes its root from it instead of asking git again (#1678),
+    by the script's own rule: CHECKPOINT_ROOT first, then the main checkout of a worktree, then the top."""
     import importlib.util
     script = data_dir("skills") / "task-checkpoint" / "scripts" / "checkpoint.py"
     if not script.exists():
@@ -709,6 +711,16 @@ def _unfinished_tasks() -> str:
         spec = importlib.util.spec_from_file_location("ccx_checkpoint", script)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        own_root = getattr(mod, "root", None)
+        if git is not None and git.cwd == Path.cwd().resolve() and callable(own_root):
+
+            def root() -> Path:
+                if os.environ.get("CHECKPOINT_ROOT"):
+                    return own_root()
+                if git.common is not None and git.common.name == ".git":
+                    return git.common.parent
+                return git.top if git.top is not None else git.cwd
+            mod.root = root
         import io
         import contextlib
         buf = io.StringIO()

@@ -69,16 +69,37 @@ class ProjectPaths:
         return self.root / ".ccx" / "inbox"
 
 
-def find_root(start: Path | None = None) -> Path | None:
-    """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees)."""
+@dataclass(frozen=True)
+class GitDirs:
+    """What one `git rev-parse` said about a folder: the shared git dir (main checkout's `.git` in a worktree) and
+    this working tree's top; None where git gave no answer (not a repo, inside `.git` itself, git missing)."""
+    cwd: Path
+    common: Path | None
+    top: Path | None
+
+
+def git_dirs(start: Path | None = None) -> GitDirs:
+    """One git process for both answers the session start needs (#1678): find_root wants the common dir, the relay
+    hint the top, the task-checkpoint lines either. Inside `.git` git prints the common dir and then fails on
+    `--show-toplevel`; the first line still counts, as it did when it was asked alone."""
     cwd = (start or Path.cwd()).resolve()
     try:
-        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=20)
-        common = Path(r.stdout.strip()) if r.returncode == 0 else None
+        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir",
+                            "--show-toplevel"], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=20)
+        lines = [x.strip() for x in r.stdout.splitlines() if x.strip()]
     except (OSError, subprocess.TimeoutExpired):
-        common = None
+        lines = []
+    common = Path(lines[0]) if lines else None
+    top = Path(lines[1]) if len(lines) > 1 and r.returncode == 0 else None
+    return GitDirs(cwd, common, top)
+
+
+def find_root(start: Path | None = None, *, git: GitDirs | None = None) -> Path | None:
+    """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees). `git`: the
+    answer of an earlier `git_dirs` for the same folder, so no second git process runs."""
+    cwd = (start or (git.cwd if git else None) or Path.cwd()).resolve()
+    common = (git if git is not None and git.cwd == cwd else git_dirs(cwd)).common
     candidates = [cwd, *cwd.parents]
     if common and common.name == ".git":
         candidates.append(common.parent)
