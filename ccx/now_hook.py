@@ -85,13 +85,13 @@ def _ref(row):
 def _line(row):
     from .now import _short
     label = f"{row['group']} · {_ref(row)}"
+    if row.get("later"):     # #1550, early and short: a turn's card has 300 characters and cuts a long line
+        label += " · may be out of date (newer runs or PRs)"
     if row["source"] == "session":
         edit = row["facts"]["edit_call"]   # None: not read (Antigravity), never "no edit call seen"
         edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
         return f"{label} · {edits} · {row['status']}"     # "not linked", or "not linked, busy" for Antigravity
     label += f" · {_short(row['title'])} · {row['status']}"
-    if row.get("later"):     # #1550, short: a turn's card has 300 characters and drops a line that is too long
-        label += " · may be out of date (newer runs or PRs)"
     if row["source"] == "github":
         return f"{label} · CI {row['facts']['ci']} · review {_short(row['facts']['review'] or 'none')}"
     blocked = ", ".join(map(str, row.get("blocked_by") or []))
@@ -151,7 +151,14 @@ def _render(card, rows, removed, start, slim):
         tail = [f"{left} more · ccx now --all"] if left else []
         # stdout translates every newline on Windows, including the one added by print.
         if len(os.linesep.join([*lines, line, *tail, NOTICE, ""])) > limit:
-            lines.append(f"{left + 1} more · ccx now --all")
+            # The first change is cut to fit rather than folded away, so a turn always says what changed first.
+            room = limit - len(os.linesep.join([*lines, "", *tail, NOTICE, ""]))
+            if len(lines) == 1 and room >= 40:
+                lines.append(_short(line, room))
+                if left:
+                    lines.append(f"{left} more · ccx now --all")
+            else:
+                lines.append(f"{left + 1} more · ccx now --all")
             break
         lines.append(line)
     return "\n".join([*lines, NOTICE])

@@ -1581,7 +1581,8 @@ def test_now_hook_line_says_what_ccx_now_says_for_unread_edits_and_later_work():
     task = {"source": "checkpoint", "group": "paused", "task": "t1", "title": "fix it", "status": "interrupted",
             "worker": "claude", "next": "step 3"}
     assert "may be out of date" not in now_hook._line(task)
-    assert "interrupted · may be out of date (newer runs or PRs) · worker claude" in now_hook._line(dict(task, later=2))
+    assert now_hook._line(dict(task, later=2)).startswith(
+        "paused · checkpoint t1 · may be out of date (newer runs or PRs) · fix it · interrupted · worker claude")
 
 
 def test_now_hook_turn_card_keeps_the_out_of_date_checkpoint_within_its_limit(project, hook):
@@ -1597,3 +1598,16 @@ def test_now_hook_turn_card_keeps_the_out_of_date_checkpoint_within_its_limit(pr
     _run(paths(), project, "later-two", label="Second follow-up")
     turn = hook("turn")                      # a second newer run is not news about the checkpoint
     assert "later-two" in turn and "paused-task1" not in turn and "more ·" not in turn
+
+
+def test_now_hook_turn_card_cuts_a_long_first_change_instead_of_folding_it():
+    from ccx import now_hook
+    card = {"project": "p", "incomplete": 0, "github": "stale"}
+    row = {"source": "checkpoint", "group": "stuck", "task": "t" * 64, "title": "x" * 80, "status": "interrupted",
+           "worker": "w" * 32, "next": "n" * 80, "later": 3}
+    text = now_hook._render(card, [row], [], False, False)
+    assert len(text.replace("\n", os.linesep) + os.linesep) <= 300
+    assert "may be out of date" in text and "more · ccx now --all" not in text
+    two = now_hook._render(card, [row, dict(row, task="other")], [], False, False)
+    assert len(two.replace("\n", os.linesep) + os.linesep) <= 300
+    assert "may be out of date" in two and "1 more · ccx now --all" in two
