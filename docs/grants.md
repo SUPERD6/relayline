@@ -137,6 +137,8 @@ The page shows the 10-second retry delay for a failed identity check. A verifica
 The server checks the chat role and template before the prompt and again after verification. If either has
 changed or the check cannot finish, the server discards the preview before prompting or refuses the grant
 after verification. Preview again even if you restore the original settings.
+For a button that starts an agent, the server does the same with the folder the agent would work in. If that path now
+leads to another folder, preview again. A folder replaced after the check and before the agent starts is not noticed.
 The undo preview lists every file that the command will restore, move aside or remove from the Git index.
 One file can appear on two lists. Index-only changes still require a terminal. The server checks the full
 plan before the prompt and again before offering a prepared undo command to copy. If you enabled desktop

@@ -93,7 +93,7 @@ from . import queue as wq
 from .config import Paths, claude_home, codex_home, current_snapshot, display_snapshot, load_config
 from .ledger import is_eval
 from .usage import _ts
-from .workspace import UndoRecordError, _names_of
+from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import exe_path, real_objects
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
@@ -467,6 +467,12 @@ def _chat_folder(root: Path) -> tuple[int, int] | None:
     return None
 
 
+def _folder_state(path) -> tuple[str, tuple[int, int] | None]:
+    """Where a path leads now and which directory is there, None when there is none."""
+    folder = canonical(path)
+    return str(folder), _chat_folder(folder)
+
+
 def _preview_argument(value: str) -> str:
     """Quote an argument for display and keep literal escapes distinct from invisible characters."""
     quoted = json.dumps(value, ensure_ascii=False)
@@ -525,6 +531,17 @@ def _button_key(argv: list[str]) -> tuple[str, ...]:
     if argv[1:3] == ["q", "--cwd"]:                  # ccx q --cwd ROOT resume
         words = ["q", *argv[4:5]]
     return tuple(words[:2] if words[:1] == ["q"] else words[:1])
+
+
+def _work_folders(p, argv: list[str]) -> list[tuple]:
+    """The folders a button's agent would work in, as they are now: a resume continues where its run was, which may be
+    a worktree beside the repository. Empty for a button that starts no agent."""
+    if _op(argv) != "spend":
+        return []
+    if argv[1] == "resume":
+        cwd = ledger.load_run(p, argv[2]).get("cwd") or "."
+        return [_folder_state(x) for x in (cwd, worktree_repo(cwd)) if x]
+    return [_folder_state(argv[argv.index("--cwd") + 1] if "--cwd" in argv else ".")]
 
 
 def _op(argv: list[str]) -> str | None:
@@ -3653,6 +3670,8 @@ class UI:
             raise LookupError("preview unavailable: preview again")
         try:
             current = argv[1] != "undo" or self._undo_current(job)
+            if not chat:
+                current = current and self._same_work_folders(job)
             if current and job.get("gid"):
                 current = ui_grants.preview_current(self.p, job["gid"], argv, job["grant_hash"])
         except Exception as exc:
@@ -3739,6 +3758,9 @@ class UI:
                     return not role or self.role_preview(job["root"], job["argv"]) == role
 
                 self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"], still_current=chat_current)
+            elif job["folders"]:
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"],
+                                     still_current=lambda: self._same_work_folders(job))
             else:
                 self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"])
         except grants.Refused as exc:
@@ -3774,7 +3796,7 @@ class UI:
         cmd = _action_preview(argv)
         if self.demo and b["spends"]:                 # U6: a demo hub never starts an agent; the command is shown
             return {"nonce": None, "cmd": cmd, "spends": True, "demo": True, "ttl_s": 0}
-        job = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg"))}
+        job = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg")), "folders": _work_folders(self.p, argv)}
         if enabled == "verify" and "undo" in extra:
             job["undo_hash"] = grants.content_hash({}, extra["undo"])
         details = self._save_preview("act", job, enabled == "verify")
@@ -3796,6 +3818,8 @@ class UI:
             raise LookupError("demo data: a command that starts an agent is shown, not run")
         if argv[1] == "undo" and not self._undo_current(job):  # a resume may have started since preparation
             raise LookupError("undo plan changed: preview again")
+        if not self._same_work_folders(job):
+            raise LookupError("content changed: preview again")
         with self._confirmed(job, enabled, "/api/act/run") as command:
             out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
             if job.get("gid"):
@@ -3890,6 +3914,12 @@ class UI:
         if selected != hint["mode"]:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
+
+    def _same_work_folders(self, job):
+        try:
+            return _work_folders(self.p, job["argv"]) == job["folders"]
+        except (OSError, ValueError, LookupError, RuntimeError):
+            return False                              # a run or folder that cannot be read is not the previewed one
 
     @staticmethod
     def _same_chat_folder(job):

@@ -2,6 +2,7 @@
 import json
 import os
 import shlex
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -1866,3 +1867,99 @@ def test_preview_and_receipt_show_the_same_literal_as_the_argument(page):
     code, out = confirm(srv, r)
     assert code == 200 and out["ok"], out
     assert out["cmd"] == r["cmd"] and "copy" not in out
+
+
+def button_argv(srv, root, command):
+    """A button command that starts an agent, and the folder that agent would work in."""
+    if command == "run":
+        return ["ccx", "run", "--mode", "write", "--cwd", str(root), "--to", "codex", "--tier", "T1", "--review",
+                "off", "inspect alpha"], root
+    if command == "queue":
+        queue.add(root, "alpha", "inspect alpha", to="codex", mode="read", minutes=5)
+        queue.set_budget(root, 8)
+        return ["ccx", "q", "--cwd", str(root), "resume"], root
+    folder = root
+    if command == "resume_worktree":                  # beside the repository: only the worktree is replaced
+        folder = root.with_name("side")
+        folder.mkdir()
+    put_run(srv.p.hub, "one", folder, session_id="session", brief="inspect alpha")
+    return ["ccx", "resume", "one", "go on"], folder
+
+
+def replace_folder(folder, change="new_folder"):
+    """Another directory at the same path, with the same files, so only its identity differs."""
+    old = folder.rename(folder.with_name(folder.name + "-original"))
+    target = folder.with_name("other") if change == "redirect" else folder
+    shutil.copytree(old, target)
+    if change == "redirect":
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(folder))
+        else:
+            folder.symlink_to(target, target_is_directory=True)
+
+
+@pytest.mark.parametrize("command", ["run", "resume", "resume_worktree", "queue"])
+def test_replacing_a_buttons_folder_during_the_prompt_rejects_the_grant(page, command):
+    srv, root, check = page
+    argv, folder = button_argv(srv, root, command)
+    r = preview(srv, argv)
+    gid, = rows(srv)
+
+    def swap():
+        replace_folder(folder)
+        return grants.VERIFIED
+
+    check.answer = swap
+    with mock.patch.object(ui, "execute") as execute:
+        code, out = confirm(srv, r)
+        execute.assert_not_called()
+    assert check.calls == [r["summary"]]
+    assert code == 403 and out == {"error": "changed"}
+    assert rows(srv)[gid]["state"] == "refused"
+
+
+@pytest.mark.parametrize("change", ["new_folder", "redirect"])
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_a_buttons_folder_replaced_after_the_preview_is_refused_before_any_prompt(page, mode, change):
+    srv, root, check = page
+    config.set_setting(srv.p, "ui.agent_friendly", mode)
+    r = preview(srv, button_argv(srv, root, "run")[0])
+    replace_folder(root, change)
+    with mock.patch.object(ui, "execute") as execute:
+        code, out = confirm(srv, r)
+        execute.assert_not_called()
+    assert code == 409 and out == {"error": "content changed: preview again"}
+    assert not check.calls
+
+
+def test_no_copied_command_for_a_buttons_replaced_folder(page):
+    """The person check cannot be used: the page offers the command to copy, but not for another folder."""
+    srv, root, check = page
+    argv, _ = button_argv(srv, root, "run")
+    kept = preview(srv, argv)
+    swapped = preview(srv, argv)
+    check.available = False
+    code, out = confirm(srv, kept)
+    assert code == 403 and "inspect alpha" in out["copy"]
+    replace_folder(root)
+    code, out = confirm(srv, swapped)
+    assert code == 409 and "copy" not in out
+
+
+@pytest.mark.parametrize("command", ["run", "resume", "resume_worktree", "queue"])
+def test_a_button_still_runs_in_its_unchanged_folder(page, command):
+    srv, root, check = page
+    argv, folder = button_argv(srv, root, command)
+    r = preview(srv, argv)
+
+    def work():
+        (folder / "new.txt").write_text("a change inside the folder", encoding="utf-8")
+        return grants.VERIFIED
+
+    check.answer = work
+    with mock.patch.object(ui, "execute", return_value={"started": True, "ok": True}) as execute, \
+            mock.patch.object(ui.ui_grants, "result", side_effect=lambda p, gid, out: out):
+        code, out = confirm(srv, r)
+    assert code == 200 and out["ok"], out
+    assert execute.call_count == 1
