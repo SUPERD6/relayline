@@ -128,7 +128,7 @@ def region_start(path, size: int, since: float, chunk: int = 1 << 20) -> int:
 
 def _sweep(path: Path) -> None:
     """Remove `<name>.<pid>.tmp` files whose writer is dead (a hook killed while writing leaves one behind)."""
-    from .runners import pid_alive
+    from .osproc import pid_alive
     for old in path.parent.glob(f"{path.name}.*.tmp"):
         try:
             pid = int(old.name[len(path.name) + 1:-4])
