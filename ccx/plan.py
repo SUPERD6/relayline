@@ -539,6 +539,7 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
                             (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
             if pk.get("not_considered"):
                 req.route.setdefault("fallback", {})["not_considered"] = pk["not_considered"]
+                print(f"ccx: the fallback: {pk['not_considered']}", file=sys.stderr)
             return _rung_spec(pk["rung"]) | {"why": ranked.get("why", "")}
         except learn.SkillError as e:       # #1565: the run goes on by tier; what broke is said and recorded
             req.route.setdefault("fallback", {})["routing_error"] = str(e)
@@ -561,15 +562,29 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     return None
 
 
-def _usable(p: Paths, spec: dict, allow=None) -> dict:
+def skill_failed(req: Request, e: learn.SkillError) -> None:
+    """#1565: a run goes on without an answer the installed skill broke on: said once on stderr and kept in the run
+    record (`route.routing_error`)."""
+    if req.route is None:
+        req.route = {}
+    had = req.route.get("routing_error")
+    if str(e) in (had or ""):
+        return
+    req.route["routing_error"] = f"{had}; {e}" if had else str(e)
+    print(f"ccx: the run goes on, but {e}", file=sys.stderr)
+
+
+def _usable(p: Paths, spec: dict, allow=None, req: Request | None = None) -> dict:
     """Swap a model this account is known not to have (learned from an earlier 'not supported' error).
     `allow` (security.allowed_models, #1059): a function (agent, model) -> bool; the swap is chosen among the models it
-    allows. None = no limit, which leaves the call as it was."""
+    allows. None = no limit, which leaves the call as it was. `req`: the run that notes a broken skill
+    (skill_failed)."""
     from .agents import NAMES
-    if spec["agent"] in NAMES and learn.is_unavailable(p, spec["agent"], spec["model"]):
+    said = {} if req is None else {"failed": lambda e: skill_failed(req, e)}
+    if spec["agent"] in NAMES and learn.is_unavailable(p, spec["agent"], spec["model"], **said):
         agent = spec["agent"]
-        sub = (learn.substitute(p, agent, spec["model"], spec["effort"]) if allow is None else
-               learn.substitute(p, agent, spec["model"], spec["effort"], allow=lambda m: allow(agent, m)))
+        sub = (learn.substitute(p, agent, spec["model"], spec["effort"], **said) if allow is None else
+               learn.substitute(p, agent, spec["model"], spec["effort"], allow=lambda m: allow(agent, m), **said))
         if sub:
             new = _rung_spec(f"{spec['agent']}:{sub[0]}:{sub[1]}")
             new["substituted_for"] = spec["rung"]

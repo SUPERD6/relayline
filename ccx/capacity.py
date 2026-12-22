@@ -50,7 +50,7 @@ def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[di
     if not fb:
         return [], None, fallback_used
     allow = allowlist.predicate(cfg)          # #1059: None = no list, and the call below is as it was
-    fb = _usable(p, fb) if allow is None else _usable(p, fb, allow)
+    fb = _usable(p, fb, allow, req)
     if allow is not None and not_listed(req, cfg, fb, "the capacity switch"):
         return [], None, fallback_used
     if (fb["agent"], fb["model"]) in seen:

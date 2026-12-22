@@ -663,6 +663,9 @@ def _cmd_run(a, admission=None) -> int:
     except ModelNotAllowed as e:          # #1059: nothing the list allows for the pick; under --bg a finished record too
         _bg_refused(p, a, caller, str(e), next_step=NOT_LISTED_NEXT)
         raise
+    except learn.SkillError as e:         # #1565: the installed skill is broken: the same
+        _bg_refused(p, a, caller, str(e), next_step=f"fix that script ({learn.RELINK}), then run it again")
+        raise
     route["mode"] = mode
     # Validate the command before admission consumes a one-use grant.
     fork = None
@@ -816,7 +819,7 @@ def _cmd_run(a, admission=None) -> int:
 
 ROUTE_KEYS = ("source", "b", "rung", "p", "chain_p", "tier", "stale", "mode", "trial", "cheaper_self", "role",
               "role_effort_auto", "role_fallback", "why", "rubric", "difficulty", "role_effort_reason",
-              "strict_escalate", "self_first", "cold_start", "not_considered")
+              "strict_escalate", "self_first", "cold_start", "not_considered", "routing_error")
 
 
 def _not_considered(route: dict) -> list[str]:
@@ -1407,13 +1410,14 @@ def cmd_batch(a) -> int:
         if git and not tidy:
             shared.append(t.get("id") or f"#{i}")
         return git and tidy
-    reqs, skipped, req_tasks = [], [], []
+    reqs, skipped, req_tasks, older = [], [], [], []
     for i, t in enumerate(tasks):
         try:
             kw, route = resolve({**t, "_user_force": getattr(a, "_user_force", False)}, caller, p, cfg)
         except ModelNotAllowed as e:          # #1059: the pick has nothing the list allows: this task only
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
+        older += _not_considered(route)
         if kw is None:
             skipped.append({"id": t.get("id"), "advice": route.get("advice")})
             continue
@@ -1438,9 +1442,8 @@ def cmd_batch(a) -> int:
     ignored = [t.get("id") or f"#{i}" for i, t in enumerate(tasks) if t.get("deps") or t.get("depends_on")]
     if ignored:                                  # said, not refused: whether to refuse is a separate decision (#928)
         extra["deps_ignored"] = {"ids": ignored, "why": DEPS_IGNORED_WHY}
-    older = dict.fromkeys(line for r in reqs for line in _not_considered(r.route or {}))
     if older:
-        extra["not_considered"] = list(older)
+        extra["not_considered"] = "; ".join(dict.fromkeys(older))
     threads = int(cfg["defaults"].get("max_parallel", 3))
     n = lanes.width(getattr(a, "lanes", None), cfg)
     use_merge, why = merge.choose(getattr(a, "merge", None), getattr(a, "lanes", None), cfg)
@@ -1954,7 +1957,7 @@ def cmd_propose(a) -> int:
     out.update(self_usd=row["self_usd"], delegate_usd=row["delegate_usd"], p=row["p"],
                lead_ctx_tokens=row["lead_ctx_tokens"], ctx_source=c.get("ctx_source"))
     if _not_considered(route):
-        out["not_considered"] = _not_considered(route)
+        out["not_considered"] = "; ".join(_not_considered(route))
     if route.get("small_self"):
         out["small_self"] = route["small_self"]
     if route.get("self_first"):

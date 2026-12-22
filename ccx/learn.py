@@ -96,6 +96,9 @@ def tier_plan(p: Paths, tradeoff, brief: str = "", minutes: float | None = None,
     return tr.tier_plan(tradeoff, brief, minutes, files, lead_ctx, policy)
 
 
+RELINK = "`ccx skills install --replace --apply` links ccx's own copy"
+
+
 class SkillError(RuntimeError):
     """A TypeError inside the installed skill script (#1565). A RuntimeError, so a command line prints it as its error
     (cli.main); the TypeError is its __cause__."""
@@ -106,23 +109,28 @@ def _skill_path(fn) -> str:
     return code.co_filename if code else repr(fn)
 
 
+# What the shipped script does when nothing is said (its defaults; a mode other than "read" changes nothing in it).
+_NOT_SAID = {"kind": "code", "risk": "low", "mode": "write", "lead_ctx": 0}
+
+
 def _call(fn, *args, **kw) -> tuple:
     """Call a skill function with those of `kw` its signature takes -> (result, names left out). An older installed
     copy takes fewer; no error is read as a sign of that, so the function is called once and its own error comes out
-    (#1565). One without a readable signature gets everything. None or {} says nothing, so leaving it out is not named."""
+    (#1565). One without a readable signature gets everything. None, {} or a default (_NOT_SAID) says nothing, so leaving
+    it out is not named."""
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
         params = None
     if params is None or any(x.kind is x.VAR_KEYWORD for x in params.values()):
         params = kw
-    left_out = [k for k, v in kw.items() if k not in params and v is not None and v != {}]
+    left_out = [k for k, v in kw.items() if k not in params and v not in (None, {}, _NOT_SAID.get(k))]
     try:
         return fn(*args, **{k: v for k, v in kw.items() if k in params}), left_out
     except TypeError as e:
         at = traceback.extract_tb(e.__traceback__)[-1]
         raise SkillError(f"the installed skill script {_skill_path(fn)} failed in {getattr(fn, '__name__', fn)}(): "
-                         f"TypeError: {e} (at {Path(at.filename).name}:{at.lineno})") from e
+                         f"TypeError: {e} (at {Path(at.filename).name}:{at.lineno}); {RELINK}") from e
 
 
 def _not_considered(fn, left_out: list[str]) -> dict:
@@ -131,8 +139,7 @@ def _not_considered(fn, left_out: list[str]) -> dict:
     if not left_out:
         return {}
     return {"not_considered": f"{getattr(fn, '__name__', fn)} did not consider: {', '.join(left_out)} (the installed "
-                              f"skill copy {_skill_path(fn)} is older and does not take them; `ccx skills install "
-                              "--replace --apply` links ccx's own copy)"}
+                              f"skill copy {_skill_path(fn)} is older and does not take them; {RELINK})"}
 
 
 def _listed(pri: dict, allow, keep: str | None = None) -> dict:
@@ -191,11 +198,11 @@ def self_vs_delegate(p: Paths, b: float, lead: str, best_rung: str, ctx_tokens: 
     pri, st = tr.load_priors(), tr.load_state()
     agent = best_rung.split(":", 1)[0]
     tradeoff = model_tradeoff(tradeoff)
-    res, _ = _call(tr.route, b, pri, st, [agent], tradeoff=tradeoff, ctx_tokens=0)
+    res, no_route = _call(tr.route, b, pri, st, [agent], tradeoff=tradeoff)
     best = next((x for x in res["rows"] if x["rung"] == best_rung), res["pick"])
     out, left_out = _call(tr.self_vs_delegate, b, pri, st, lead, best, ctx_tokens, remaining_turns,
-                          **({"lead_ctx": lead_ctx} if lead_ctx else {}))      # 0 = not known: nothing to leave out
-    return {**out, **_not_considered(tr.self_vs_delegate, left_out)}
+                          lead_ctx=lead_ctx)
+    return {**out, **_not_considered(tr.self_vs_delegate, no_route + left_out)}
 
 
 def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tokens: int, remaining_turns: int,
@@ -211,7 +218,7 @@ def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tok
     pri, st = _listed(tr.load_priors(), allow, lead), tr.load_state()
     out, left_out = _call(tr.three_way, b, pri, st, lead, delegate_agents, ctx_tokens, remaining_turns,
                           tradeoff=tradeoff, needs=tuple(needs), quota=q, kind=kind, risk=risk,
-                          **({"lead_ctx": lead_ctx} if lead_ctx else {}))
+                          lead_ctx=lead_ctx)
     out.update(_not_considered(tr.three_way, left_out))
     if allow is not None and out.get("recommend") == "delegate":
         agent, model, _ = split_rung(out["rung"])
@@ -326,19 +333,34 @@ def mark_unavailable(p: Paths, agent: str, model: str) -> None:
         tr.save_state(st)
 
 
-def is_unavailable(p: Paths, agent: str, model: str) -> bool:
-    """A mark made under another CLI version is dropped here, so routing stops skipping the model too."""
+def _off(tr, st: dict, agent: str, model: str, failed=None, **cli) -> bool:
+    """The skill's `unavailable`. When it breaks (#1565) nobody knows whether a mark still counts, so every mark does:
+    a model this account was seen not to have is not started on a guess. `failed` gets the error; without it, stderr."""
+    try:
+        return _call(tr.unavailable, st, agent, model, **cli)[0]
+    except SkillError as e:
+        if failed:
+            failed(e)
+        else:
+            print(f"ccx: {e}", file=sys.stderr)
+        return f"{agent}:{model}" in (st.get("unavailable") or {})
+
+
+def is_unavailable(p: Paths, agent: str, model: str, failed=None) -> bool:
+    """A mark made under another CLI version is dropped here, so routing stops skipping the model too. `failed`: see
+    _off."""
     try:
         tr = module(p, "routing")
         st, cli = tr.load_state(), cli_version(agent)
         key = f"{agent}:{model}"
-        if key in (st.get("unavailable") or {}) and not _with_cli(tr.unavailable, st, agent, model, cli=cli):
+        off = _off(tr, st, agent, model, failed, cli=cli)
+        if key in (st.get("unavailable") or {}) and not off:
             with tr._Lock(tr.state_path()):
                 st = tr.load_state()
                 st["unavailable"].pop(key, None)
                 tr.save_state(st)
             return False
-        return _with_cli(tr.unavailable, st, agent, model, cli=cli)
+        return off
     except Exception:  # noqa: BLE001
         return False
 
@@ -361,13 +383,13 @@ def _rated_rungs(pri: dict, agent: str) -> list[dict]:
     return sorted(own or [r for r in pri["rungs"] if r["agent"] == rated_as(agent)], key=lambda r: r["theta"])
 
 
-def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tuple[str, str] | None:
+def substitute(p: Paths, agent: str, model: str, effort: str, allow=None, failed=None) -> tuple[str, str] | None:
     """Cheapest rung of the same agent, at least as able as agent:model:effort, on a model this account can use.
     None for a model the price table has no rung for: its ability is unknown, so no rung is "at least as able" (#841).
     An agent the table rates under another name (`rated_as`, dsh: #885) is looked up there; which models this account
     can use is still its own (`unavailable` is keyed by `agent`).
     `allow` (security.allowed_models, #1059): a function model -> bool; a model it refuses is not a candidate, and the
-    order of the others is as it was. None = every model may be."""
+    order of the others is as it was. None = every model may be. `failed`: see _off."""
     tr = module(p, "routing")
     pri, st = tr.load_priors(), tr.load_state()
     rows = _rated_rungs(pri, agent)
@@ -379,7 +401,7 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tup
         return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
 
     def usable(r):
-        return (r["model"] != model and not tr.unavailable(st, agent, r["model"])
+        return (r["model"] != model and not _off(tr, st, agent, r["model"], failed)
                 and (allow is None or allow(r["model"])))
 
     for r in rows:

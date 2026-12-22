@@ -320,7 +320,8 @@ def route(b, pri, state, agents, ctx_tokens=0):
 
     def test_comparisons(self):
         self.install(OLD)
-        got = learn.three_way(self.p, 4, LEAD, ["codex"], 0, 10, quota=QUOTA, risk="critical", lead_ctx=9000)
+        got = learn.three_way(self.p, 4, LEAD, ["codex"], 0, 10, quota=QUOTA, kind="read", risk="critical",
+                              lead_ctx=9000)
         self.assertIn(got["recommend"], ("self", "builtin", "delegate"))
         for word in ("kind", "risk", "lead_ctx"):
             self.assertIn(word, got["not_considered"])

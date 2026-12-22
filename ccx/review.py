@@ -859,13 +859,18 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
             rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
     if p is not None:
         from . import learn
+        older = set()
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
             try:
-                rungs.append(learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read")["rung"])
+                pk = learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read")
+                rungs.append(pk["rung"])
+                older.add(pk.get("not_considered"))
             except learn.SkillError as e:       # #1565: a bug in the installed skill, not "no data": say it, go on
                 print(f"ccx: no routing pick for a {agent} reviewer: {e}", file=sys.stderr)
             except Exception:  # noqa: BLE001 — no routing data for it: the pinned ones still apply
                 pass
+        for line in sorted(filter(None, older)):
+            print(f"ccx: picking a reviewer: {line}", file=sys.stderr)
     out, pinned = [], set(filter(None, by.values()))
     allow = allowlist.predicate(cfg)       # #1059: a reviewer the list does not allow is not a candidate (the next is)
     for rung in filter(None, rungs + ([] if cheapest else list(rc.get("also") or []))):
