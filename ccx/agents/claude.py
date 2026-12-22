@@ -174,6 +174,7 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
     data = None
     s = stdout.strip()
     events = []
+    refused = window = None         # when the limit that stopped it ends / when the last window it named ends
     for line in s.splitlines():
         line = line.strip()
         if line.startswith("{"):
@@ -195,9 +196,11 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
             info = ev.get("rate_limit_info") or ev
             if not isinstance(info, dict):      # a string / list there says nothing; read the event itself (#1109)
                 info = ev
+            at = info.get("resetsAt") or info.get("resets_at")
             if str(info.get("status", "")).lower() in ("rejected", "exceeded", "blocked"):
                 out.kind = "quota"
-            out.retry_after = info.get("resetsAt") or info.get("resets_at") or out.retry_after
+                refused = at or refused
+            window = at or window
     results = [e for e in events if e.get("type") == "result" or "structured_output" in e]
     data = results[-1] if results else (events[-1] if events else None)
     if isinstance(data, dict):
@@ -242,6 +245,8 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
         out.kind = classify(joined)
     if out.ok:
         out.kind = "ok"
+    if out.kind == "quota":     # #1677: an answer names its window's end too, and nobody has to wait for that one
+        out.retry_after = refused or window
     return out
 
 
