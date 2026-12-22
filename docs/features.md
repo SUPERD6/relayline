@@ -240,6 +240,20 @@ when no snapshot can be shown. A cached snapshot must be a JSON object with a `p
 with their group and evidence (board messages have no run evidence). No model or read receipts.
 Tested offline with synthetic projects and a fake `gh`; the two `gh pr list` queries were also run read-only against a real repository with gh 2.106.1 (2026-12-19).
 
+`ccx config set lead.now_inject true` enables experimental hook summaries (off by default, untested in a real desktop app).
+`ccx mem delta` adds up to 1,200 characters at session start, or just group counts with `lead.slim_context`.
+`ccx turn` adds up to 300 characters of changes since that session's last card. It adds nothing when the session ID
+is missing or nothing changed. Both limits include the printed line endings. A change to a short session ID
+alone triggers no alert. Both hooks omit the reader's own session when the hook knows its id, and use only cached GitHub data.
+The card runs after startup maintenance within the hook's time limit (2 seconds by default). A turn's first
+change too long for its card is cut to fit; use `ccx now --all` for omitted items.
+If another hook for the same reader is still busy after 100 ms, the new hook skips the card
+and leaves pending changes for the next turn. Active readers refresh their saved state after a day even without
+changes. Periodic startup maintenance removes reader files in the hub's `ccx/now-readers/` older than 7 days
+and temporary writes older than one hour.
+For tools without a start hook, `ccx sync --only memory --apply` updates the managed block to suggest running `ccx now` at startup.
+After `ccx config set lead.now_inject false`, the next applied memory sync removes that line.
+
 A damaged record in the shared hub can mark every project's card incomplete, while a custom `CHECKPOINT_ROOT`
 or a subfolder's `.ccx/queue` can hide checkpoint tasks without warning.
 Only the `ccx.py` and `bin/` launchers suppress `__pycache__` writes for `now`.
@@ -333,7 +347,13 @@ adding `--from-transcript <current> --no-model` when the current lead's conversa
 code, never a model); the answer is the handoff file and the one line to give the other tool when you open it there
 (Claude Code and Codex also show the handoff once at session start; for DeepSeek the line tells it to read the file).
 Without that conversation file the handoff is a blank template, and the page says so before and after: fill it in
-first. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
+first. A handoff written for one tool that has not been shown to it at a session start yet is also shown when Claude
+Code or Codex starts in that folder: whole, marked "if you are taking this work over, it is for you", when nothing is
+addressed to the tool starting, else as one line under its own (so a sudden stop can be picked up by the other tool).
+Each tool is shown it once and the tool named still gets it; one written by the tool starting is shown only in a new
+conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek,
+Gemini CLI and Antigravity have no start hook: they are not shown these, and never mark one as shown, so one written
+to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
 write path on the page.
 **`ccx demo`** (or `ccx ui --demo`) shows all of this without an account: it writes made-up data (two projects, runs
 in every state with a real snapshot diff, one hand-off's full receipt — cost, the check ccx ran, the other vendor's
@@ -708,8 +728,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
      and the result says `max_usd: {cap, spent, stopped_before, note: "budget cap reached"}` with a `needs_lead`
      (`needs_lead=max_usd` in the recap). Such a run gets no automatic "probably right" and is no evidence for an L2
-     merge: you decide. It is checked between steps, so a running step finishes and the total can go over by one
-     step (an attempt, or one review with its reviewers). `ccx run` / `ccx resume` read it, and `ccx way --preset`
+     merge: you decide. It is checked between steps, and every 5 s while an attempt works (#1616): the attempt is stopped after
+     the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
+     undone, and `ccx resume` goes on in its session. So the total can go over by the requests that were under way. How the usage
+     of finished requests is read: Claude Code and Codex, their session files, those of
+     their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
+     reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
+     before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
+     (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
+     price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's. `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
@@ -891,8 +918,9 @@ check with `python scripts/benchmark_hook_report.py`; see [the results](research
 a task in a folder (usage limit, an error, a crash, a closed window) and the person opens Claude Code in the same
 folder, or the other way round, the session-start hook says so once, without the person naming ccx. It reads only the
 end of the other tool's newest main session file for this workspace (Codex `sessions/` from the last 30 days by start
-date; Claude Code `projects/<folder>/`; never a ccx-run or other delegated session; not when this tool was started by
-the other one). This workspace is the folder itself and, inside a repository, the top of this working tree: never the
+date; Claude Code `projects/<folder>/`; Antigravity's `brain/<conversation>/.system_generated/logs/transcript.jsonl`,
+found through its summary index, which says which folder a conversation belongs to (#1220, written from record shapes,
+not yet seen on a real stop); never a ccx-run or other delegated session; not when this tool was started by the other one). This workspace is the folder itself and, inside a repository, the top of this working tree: never the
 main checkout of a worktree, another worktree, a repository further up, or the home folder; a session counts only
 when it began in exactly one of those folders (its recorded `cwd`). The deciding part at
 most 0.5 s and 16 MB, no model, no network. It speaks only when that session's last turn changed files or ran
@@ -904,19 +932,34 @@ stopped). A finished turn, a turn the person stopped (Esc / Ctrl+C), one waiting
 person's answer, one that only read files, and a stop older than 72 hours say nothing. The notice quotes the person's
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
-git state; writes nothing, never starts a model). Shown once per stopped turn, only when a conversation starts
-(not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff or relay notice
-covers it leaves it for the next start); a
-sub-agent never sees it. This passes the person's words from one vendor's session to the other's model; switch it
+git state; writes nothing, never starts a model; when that session's first message only said "continue", the goal is taken from the
+session it continued, #1694). The same tool's own earlier conversation counts too when a new one starts: the one starting is left out by the
+id in the hook's input, so a run without one (by hand) looks only at other tools; its own unfinished turn counts
+only once its file was not written for 2 minutes (it may be another window still working), and the notice says it may
+be another window (#1693). So a conversation reopened within 2 minutes of a crash is not told, and since each tool's
+newest conversation is the one looked at, the crashed one is not offered later either; a stop on a usage limit or an
+error is offered at once. Shown once per stopped turn, only when a conversation starts
+(not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
+`any`, or a relay notice, covers it leaves it for the next start); a
+sub-agent ccx started never sees it (a CLI started by hand inside a session is not one). This passes the person's words from one vendor's session to the other's model; switch it
 off with `ccx config set hooks.takeover false` (`[relay]` is separate and unchanged). That switches off the automatic
 notice only: when the person says "continue", the task-checkpoint skill still has the model run the read command. Claude Code gets it from the
 plugin's hook or `ccx sync`; Codex from `ccx sync` (Codex can carry plugin hooks only after the person trusts them, so
-the plugin leaves Codex's hooks to `ccx sync`); without a hook, the task-checkpoint skill tells the model to run the
+the plugin leaves Codex's hooks to `ccx sync`); Antigravity, which cannot lead, from its own SessionStart hook once
+the person turns it on (`ccx config set hooks.antigravity_start true`, then `ccx sync --apply`: ccx adds only its own
+`ccx-takeover` group to `~/.gemini/config/hooks.json`; set back to `false` and synced again, or `ccx uninstall`, takes
+it out; experimental, #610, not yet run by a real Antigravity). That hook shows only the notice, a handoff to
+Antigravity or `any`, and one line when a handoff to another tool is unread, as `injectSteps`, and prints nothing at
+all when there is nothing to take over; its input has no `source`, so a conversation id it has
+seen before counts as resumed. Without a hook, the task-checkpoint skill tells the model to run the
 same command when the person says "continue". Two layers: the rules above live once in `ccx/takeover.py`; each tool
 only says where its sessions for a folder are and where the last turn stands (a reader named by `takeover` in its
-adapter, see `ccx/agents/_template.py`). Claude Code and Codex have readers; a tool without one is skipped, and a new
-tool needs only its reader (a test registers a made-up third tool that way). `ccx handoff --from-transcript` still
-reads only Claude Code and Codex, so for a new tool the notice comes but its read command does not work until #1220. The stop marks follow real files: on 2026-12-16 the local
+adapter, see `ccx/agents/_template.py`). Claude Code, Codex and Antigravity have readers; a tool without one is skipped, and a
+new tool needs only its reader (a test registers a made-up third tool that way). The read command reads a tool whose
+adapter names `sessions`, or `handoff` alone (Antigravity: its usage is not read). Antigravity's reader cannot yet
+tell a turn waiting on the person's approval, or one the person cancelled, from an unfinished one, and no stop record
+has been seen, so it only ever gives the read-only "may still be running, ask first" notice; on one machine's 51
+logs (2026-12-22, numbers only) nothing the person started was offered. The stop marks follow real files: on 2026-12-16 the local
 sessions of one machine were read without changing them (numbers only): Codex Desktop ends a usage-limit stop with
 `task_complete` carrying `error.codex_error_info = "usage_limit_exceeded"` (7 such stops in 26 sessions), and Claude
 Code's API-error record carries `error: "rate_limit"`. Run over that machine's main sessions of the last 14 days:
@@ -1209,8 +1252,8 @@ A missing launch time does not erase an author when the attempt shows usage or o
 If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
 
 A vendor can review if the handover shows it left no changes. When the tree verifiably matches the review base,
-later resumes and fixes stop tracing writers there. The diff and undo still use the original base. An existing
-untracked file has no recorded baseline content, so even an unchanged timestamp cannot clear its possible writer.
+later resumes and fixes stop tracing writers there. The diff and undo still use the original base. Of an
+existing untracked file at most a hash is recorded, so this handover check does not clear its possible writer.
 Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While either flag is present in the
 reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content
 differs from both HEAD and the file on disk. For example, a staged new file deleted from disk (`AD`) can still
@@ -1283,12 +1326,12 @@ and the models of a provider. `ccx models back` takes the last change back, and 
 codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the program; without that file nothing changes.
 - The new model starts from the ability guess of the one it replaces, with nothing learned yet. What was learned about
   the old one is kept and counts again after `back`.
-- Its price comes from ccx's table; if that does not have it, from your own `[providers.<name>] prices` (a provider
-  such as `deepseek`; not `codex`, `claude` or `dsh`), then from the published list task-routing already keeps
-  (models.dev), looked up again each time that list is refreshed. Until one of them has it, the cost of its runs shows
-  as unknown and only the pick estimates with the old model's price; a tool paid per token refuses to run it, and a
-  pick by difficulty stays on its old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then,
-  as before.
+- Its price comes from ccx's table; if that does not have it, from your own prices (`[providers.<name>] prices` for a
+  provider such as `deepseek`, `[pay_per_token.dsh] prices` for `dsh`; the others have none), then from the published
+  list task-routing already keeps (models.dev), looked up again each time that list is refreshed. Until one of them
+  has it, the cost of its runs shows as unknown, and only two places estimate with the old model's price: the pick, and
+  the cap on what a sub-agent's own sub-agents spend. A tool paid per token refuses to run it, and a pick by difficulty
+  stays on its old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then, as before.
 - While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
   difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error). ccx
   does not check that the new model is any good.
@@ -1299,6 +1342,21 @@ codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart
   you named a model yourself.
 - `opus`, `sonnet` and `haiku` always mean Claude Code's newest. `ccx models use claude-opus-5-5 --for opus` stays on
   one version.
+
+**Finding new models (experimental).** `ccx models --check` asks the tools' own programs which models your account has:
+Codex (`codex app-server`, model/list) and Antigravity 1.6.1 or newer (`agy models`). No model is asked. `ccx models` then
+shows under each tool a model that was not in an earlier list, or only hidden there, as "to try" for 30 days, and the
+other ones ccx does not use. Nothing found is ever used by itself: you try it with `--model` and put it in use with `ccx models use`.
+- `ccx config set routing.find_models on` does the check once a day at session start, in the background (the session does
+  not wait), and the next session start says once that there is a new one (not with
+  `lead.slim_context`: look at `ccx models` there). Off as shipped.
+- The first list is the starting point: what is in it is not called new. A tool you are not known to be logged in to is
+  not asked. Claude Code and Gemini CLI have no such list; `opus`, `sonnet`, `haiku` and `pro`, `flash` follow the
+  newest by themselves.
+- `ccx agents --now --refresh` reads the lists too, once a day. A list counts for up to 8 days: a tool with none of its
+  configured models in it, and none that has worked here, is `unknown` in `ccx agents --now` and a later choice to take over.
+- The lists are kept in `<hub>/ccx/agents-asked.jsonl`. Codex's answer was built from its published source and tested
+  with a fake, not on a real account yet.
 
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
@@ -1580,6 +1638,35 @@ keeps its original candidates; `quota.routing = "off"` restores the original sel
 
 A quota-classified stop records `quota_stop` evidence and tries one eligible other vendor, at most once,
 unless `--no-fallback` was set. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
+When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
+other agent with its own reason. The rules:
+
+- **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
+  at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
+  An agent those values do not rate (Antigravity) takes over what you set a model for in tiers.toml: the model you put in a
+  tier counts as good enough for that tier. The named one belongs to the lowest tier whose model of its own agent is no
+  weaker (one model in several tiers: to the highest of them); filled in at T4, Antigravity can take over whatever T4 covers. With no model there, the reason names the line to add.
+  Nobody able enough, or a model whose ability nothing says: no switch. What counts is the model that was at work when the
+  quota ran out, also when it had climbed or stood in for one the account lacks. When the account turns out not to have
+  the next agent's model either, another one of it that is as able is used, or the run stops (a job picked by its difficulty
+  gets the best one left).
+- A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
+  difficulty is picked by it again, unless it had climbed above that. `security.allowed_models` holds in every case. The
+  switch when a model is at capacity follows the same rules, but neither a resume nor a model named without a difficulty
+  moves to another vendor for that, as before (`why` in `capacity_recovery` says so).
+- **A `ccx resume` goes on elsewhere too**, with the task as first given, what was asked since and what the last run
+  reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
+  record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.
+  `ccx task resume` after a quota stop is a command to hand the step over: the other tool does it at T2, and `weaker` in
+  the answer says when that is less able than who had it. Being your command, it does so for a step started with
+  `--no-fallback` too; `--same` keeps the agent.
+- With `defaults.crash_fallback` on, a resume goes on elsewhere after a sudden stop as well, and a quota stop asks every
+  agent that can take work now, as a sudden stop does; off,
+  only Claude and Codex.
+- **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
+  vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
+  Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
+
 Auth errors, timeouts and other errors do not trigger this fallback. Every run stores a `quota_at_start`
 snapshot only in `run.json`. Taking the snapshot adds no ledger row, edits no existing run and never writes the
 Codex reading cache. Route/run share readings for one call, dropping them at its end; a probe replaces the
@@ -1593,7 +1680,8 @@ check; no improvement in task success or savings has been measured here.
 ### Which AI can take work now (`ccx agents --now`)
 
 One line per installed tool: version, login, quota and the models ccx would use, each with where it was read and
-when, and at the end who can take work, with a reason. `--json` gives the same as rows (`ccx/available.py`: `rows`,
+when, and at the end who can take work, with a reason. A share is always what is left ("weekly quota 36% left, resets
+12-26 17:33"), and an old reading is called one. `--json` gives the same as rows (`ccx/available.py`: `rows`,
 `pick`, for code that needs to know who can take over).
 
 - `usable` is `no` when it cannot run: not installed, logged out, no model configured (Antigravity can do without one, below),
@@ -1605,8 +1693,10 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   is known is picked before it. (A Claude model reached through a gateway or an API key looks the same to ccx.)
   When your own Claude Code conversation says that the limit is reached, after the last reading and the last answer, it
   is `no` until a newer reading or answer, or until that window resets; when the reset is not known, for as long as a
-  reading counts (at least an hour, at most five for the five-hour one). A refusal in words ccx does not know
-  makes it `unknown`.
+  reading counts (at least an hour, at most five for the five-hour one). When a run met one
+  limit and your own conversation the other, the one that ends later counts, as far as both
+  resets are known. A refusal in words ccx does not know makes it `unknown`. That and a refused login
+  count only when the last answer before it in that conversation came from a Claude model: another vendor's model can sit behind Claude Code.
   `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
   variable, and the last run or answer in your own conversation (one that worked counts for 7 days; one refused for its
@@ -1617,7 +1707,7 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   Antigravity leaves no quota on this computer, so its own quota command is started too when its last answer is that old
   (and its list of models, once a day); not when `auto_refresh_min` is 0.
 - `--refresh` reads the quota now. Codex (`codex app-server`) and Antigravity (`agy usage`, 1.6.1 or newer) say it
-  themselves, without a model, in 2 to 5 seconds; so does Antigravity its list of models (`agy models`, once a day).
+  themselves, without a model, in 2 to 5 seconds; and, once a day, their list of models.
   Only where that is not possible (Claude), or failed for Codex, and the reading is missing or old, is the tiny quota
   request described above sent; the output says to whom (`requests`). The answers are kept in `<hub>/ccx/agents-asked.jsonl`,
   without account, plan or address.
@@ -1628,9 +1718,9 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   and one that is unknown or tight only when none with quota left can go on (a reviewer you named with `--reviewer`
   is asked last, whatever its quota). With `quota.routing` or `routing.require_ready` off it chooses as before. The
   result says what was known about the one chosen (`takeover.chosen`), or about each when nobody could.
-- Whoever takes over gets its own model, also when you had named one for the first agent: by the job's difficulty,
-  else by the words of the task, from the nearest tier that has a model for it (one filled tier is enough, but
-  such a tool comes after those with a model in every tier).
+- Whoever takes over gets its own model by the rules under a quota stop, above: never a weaker one than you named; by the
+  job's difficulty; or from its tier or the nearest stronger one that has a model for that agent (one filled tier is
+  enough, but such a tool comes after those with a model in every tier).
 - What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
   models in your settings count; when one of two is used up, it stays usable and `tight`, and when one could not be
@@ -1638,7 +1728,8 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
 - The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
-  you configure one or name one with `--model`. Antigravity without one can still be named: it then runs on the account's own model
+  you configure one or name one with `--model`: the line then says "no model set" instead of "not usable", with how to set
+  one below it (`set_model` in the rows; "some tiers have no model" when others have one). Antigravity without one can still be named: it then runs on the account's own model
   (`by_name` in the rows; the last line never names it). Which of its two quotas that model uses is not known beforehand, so it
   is `yes` only when both have some left, and `no` when both are used up, or
   when `security.allowed_models` does not list `antigravity:default`.
@@ -1753,6 +1844,15 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   file longer than the 4000 characters a review is given of it, and a diff over `[review] max_diff_chars`, end with a
   line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
   reason.
+  A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
+  is not kept, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
+  same 4000 characters, with a line that says so. If a file with secrets is neither ignored nor tracked and a run
+  changes it, its text goes to the reviewer too, as with a new file: put such files in `.gitignore`.
+  A review that was asked for (`--review on` or `[review] mode = "on"`, or a task marked `visible` or `critical`) and
+  finds no change is recorded as `not-run` with the reason. Such a run is then reported as `PARTIAL` where it used to
+  say `DONE`; its exit code stays the same. ccx does not see files that `.gitignore` leaves out, untracked files outside
+  the folder of the run, anything outside the repository or in a repository nested in it, or anything in a folder
+  without git. Check those yourself.
   `ccx q accept` first compares what landing the piece would change in the project with the piece's own diff, from where
   its work started, and does not merge when they differ; it names the files and the steps to merge by hand (`--dry-run`
   says so too). A clean sync or rebase in the worktree passes. After a conflict, merge the project's branch into the

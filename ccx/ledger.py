@@ -454,17 +454,65 @@ def load_run(p: Paths, run_id: str) -> dict:
     return read_record(f)
 
 
-def read_record(f: Path) -> dict:
+_ASK_AGAIN = 0.05
+
+
+class Patience:
+    """What one look over many records may wait in all (#1566): with a wait for each, twenty locked ones would take a
+    minute. Counts the waiting only, not the time it takes to read them. Once it is used up, each further record is
+    still asked for a second time: a few that stay locked must not hide one that is being replaced just now."""
+    def __init__(self, seconds: float = 3.0):
+        self.left = round(seconds / _ASK_AGAIN)
+
+
+def read_record(f: Path, wait: float = 3.0, patience: Patience | None = None) -> dict:
     """run.json, read while its run may be replacing it: on Windows the open is refused for that moment (the read
-    side of write_record's retry; seen in CI on a test polling a live run)."""
-    for i in range(60):
+    side of write_record's retry; seen in CI on a test polling a live run). `wait`: how long to go on asking;
+    `patience`: shared by the records of one scan."""
+    left, first = round(wait / _ASK_AGAIN), True
+    while True:
         try:
             return json.loads(f.read_text(encoding="utf-8"))
         except PermissionError:
-            if i == 59:
+            if left <= 0 or patience and patience.left <= 0 and not first:
                 raise
-            time.sleep(0.05)
-    return {}
+            left, first = left - 1, False
+            if patience:
+                patience.left -= 1
+            time.sleep(_ASK_AGAIN)
+
+
+# Why look_record has no record (#1566). Only MISSING means that there is no such run.
+MISSING = "missing"
+REFUSED = "refused"             # there, but it could not be opened, not even after the wait
+DAMAGED = "damaged"             # opened, but not a JSON object: ccx replaces the file whole, so waiting does not help
+SHOW_WAIT = 0.2                 # for what is only shown (a page, a table over many runs): a replace takes milliseconds
+
+
+def look_record(f: Path, wait: float = 3.0, patience: Patience | None = None) -> tuple[dict | None, str | None]:
+    """(the record, None), or (None, why not: MISSING, REFUSED or DAMAGED). The one way to read a run.json where "there
+    but unreadable" is an answer of its own (#1566): never "no such run", "not running" or "costs nothing". One open
+    when the file can be read, like read_record."""
+    try:
+        rec = read_record(f, wait, patience)
+    except (FileNotFoundError, NotADirectoryError):
+        return None, MISSING
+    except OSError:
+        return None, REFUSED
+    except (ValueError, RecursionError):
+        return None, DAMAGED
+    return (rec, None) if isinstance(rec, dict) else (None, DAMAGED)
+
+
+def record_files(p: Paths) -> list[Path]:
+    """The run.json of every run folder, for look_record: also one that is not there (MISSING), and one in a folder
+    closed to this user, which `glob("*/run.json")` may leave out as if there were no such run (#1640)."""
+    return [d / "run.json" for d in sorted(p.runs.iterdir())] if p.runs.exists() else []
+
+
+def cannot_read(run_id: str) -> str:
+    """The words for a record that is there but gives no answer; the same wherever it is said."""
+    return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is locked, damaged or closed to this user)"
 
 
 def spent_today(p: Paths, agent: str) -> float:
@@ -780,13 +828,20 @@ def repair(p: Paths, apply: bool = False) -> dict:
     import time
     from . import learn
     from .agents.codex import _codex_growth, _session_total
-    recs, skipped = [], 0
-    for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
+    recs, skipped, patience, unread, refused = [], 0, Patience(), [], False
+    for f in record_files(p):
         try:
-            rec = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError, RecursionError):    # ValueError: bad JSON, an over-long integer (#1087), bytes that
-            continue                                    # are not UTF-8; RecursionError: nested too deeply (#1111)
-        if not _repairable(rec):    # not an object (#1082) or fields the loop below cannot read (#1102): left alone
+            rec = read_record(f, patience=patience)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except (OSError, ValueError, RecursionError) as e:    # ValueError: bad JSON, an over-long integer (#1087), bytes
+            unread.append(f.parent.name)                # that are not UTF-8; RecursionError: nested too deeply (#1111)
+            refused |= isinstance(e, OSError)
+            continue
+        if not isinstance(rec, dict):       # #1082, and damaged for look_record too
+            unread.append(f.parent.name)
+            continue
+        if not _repairable(rec):    # fields the loop below cannot read (#1102): left alone
             continue
         if _usage_readable(rec):
             recs.append((f, rec))
@@ -857,12 +912,22 @@ def repair(p: Paths, apply: bool = False) -> dict:
            "ae_after": round(sum(c["ae_after"] for c in changed), 5)}
     if skipped:                       # runs left alone because they could not be handled (#1111); absent when none
         out["skipped_runs"] = skipped
-    if not apply or not fixed:
+    if unread:                        # a later run of the same session would be charged for these too (#1566)
+        out["unreadable_runs"] = unread
+    stopped = refused and apply       # a damaged record stays damaged, so it does not stop the repair of the others
+    if stopped or not apply or not fixed:
         try:
             out["unreadable_lines"] = unreadable_lines(p)
-        except OSError:     # these two paths never read the ledger before the count was added: stay at 0, don't fail
+        except OSError:     # these paths never read the ledger before the count was added: stay at 0, don't fail
             pass
-        out["note"] = "dry run: add --apply" if not apply else "nothing to fix"
+        if stopped:
+            out.update(applied=False, locked=True, note="a run record is locked or closed to this user, so what later "
+                       "runs of its session used cannot be told; nothing was rewritten",
+                       next="run `ccx repair --apply` again")
+        else:
+            out["note"] = ("nothing to fix" + (" in the records that can be read" if unread else "") if apply else
+                           "dry run: add --apply" + ("; what the runs in unreadable_runs used is not taken off, so the "
+                                                     "amounts can be too high" if unread else ""))
         return out
     # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
     # `repair --apply` again recomputes and fixes the same rows (the other order would say "nothing to fix").
