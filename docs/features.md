@@ -1536,7 +1536,7 @@ check; no improvement in task success or savings has been measured here.
 
 One line per installed tool: version, login, quota and the models ccx would use, each with where it was read and
 when, and at the end who can take work, with a reason. `--json` gives the same as rows (`ccx/available.py`: `rows`,
-`pick`), which the code that hands work over uses too.
+`pick`, for code that needs to know who can take over).
 
 - `usable` is `no` when it cannot run: not installed, logged out, no model configured, or a quota window used up.
   It is `unknown` when the login or the quota is not known, or a window's reading is older than
@@ -1548,7 +1548,8 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
 - It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
   missing, older than `auto_refresh_min`, about another program file, or followed by a login error. `--refresh`
   also sends the tiny quota request described above to each logged-in subscription whose reading is missing or old.
-- When nobody is known to be usable, the last line says so and names the one worth a try (`pick.usable: unknown`).
+- The last line says when the one it names is only worth a try (`pick.usable: unknown`). An unknown one comes before
+  a tight one, as in routing.
 - `ccx route` and `ccx run` still choose as before: they share the "tight" line and the login answers, not `usable`.
 - Antigravity's and Gemini's login and quota cannot be read yet, so they stay `unknown`. The models come from your
   settings; `verified` says only that all of them have worked on this computer.

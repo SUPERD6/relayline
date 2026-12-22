@@ -949,7 +949,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 ### 现在哪几家 AI 能接活（`ccx agents --now`）
 
 装了的每家一行：版本、登录、额度、ccx 会用的模型，都写明从哪读的、什么时候读的；最后一行说现在可以派给谁和理由。
-`--json` 给出同样内容的数据（`ccx/available.py` 的 `rows`、`pick`），换人接手的代码用的也是它。
+`--json` 给出同样内容的数据（`ccx/available.py` 的 `rows`、`pick`，给需要知道「谁能接手」的代码用）。
 
 - `usable` 为 `no`：真用不了，没装、没登录、没配模型，或额度用完还没重置。为 `unknown`：登录或额度不明，或某个窗口的
   读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。`tight: true` 沿用派活时的线（`quota.avoid_above`，或照这
@@ -958,7 +958,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   7 天内算数；因登录被拒的算没登录，过了 `auto_refresh_min` 改为不明）。没登录就在官方工具里登录，ccx 不收密码。
 - 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了，或之后出过登录错误时，会运行各家自己的
   `--version` 和登录状态命令。加 `--refresh` 才会给已登录、没有读数或读数过期的订阅发一次上面说的极小请求。
-- 没有确认能用的时，最后一行会明说，并给出值得先试的一家（`pick.usable: unknown`）。
+- 最后一行给出的那家如果还没确认能用，会写明「可以先试」（`pick.usable: unknown`）。和派活一样，不明的排在额度紧的前面。
 - `ccx route` 和 `ccx run` 仍按原来的办法选：共用的是「额度紧」的线和登录结果，不看 `usable`。
 - Antigravity 和 Gemini 的登录与额度现在还读不到，只能写不明。模型来自你的设置；`verified` 只表示这些模型都在这台
   电脑上跑成功过。

@@ -1,5 +1,5 @@
-"""Which AI on this computer can take work now: one answer for `ccx agents --now`, the MCP tools, the page and the
-code that picks who takes over a broken-off run.
+"""Which AI on this computer can take work now: the answer behind `ccx agents --now`, written so that the MCP tools
+and the code that picks who takes over a broken-off run can ask here too (`rows`, `pick`).
 
 Each row (`rows`) says: installed and which version, logged in, the models ccx would use, the quota, and `usable`,
 every fact with its source and the time it was read. What could not be found out is `unknown`, never "has quota".
@@ -269,7 +269,7 @@ def _max_age(cfg: dict) -> float:
 def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str = False, exclude=()) -> dict:
     """{"agents": rows, "refreshed": {agent: "ok" or what went wrong}}. `names`: default every tool ccx knows, plus
     the pay-per-token providers whose key is set. ask: see the top of the file. refresh=True sends the quota request
-    where the newest reading is missing, too old or from before a reset; "stale" only where `ccx run` would
+    where there is no reading, or a window's is too old or from before its reset; "stale" only where `ccx run` would
     (quota.maybe_refresh: an existing reading that is too old, with its cool-down). A tool that is missing, logged out
     or in `exclude` is never asked for its quota."""
     from .commands.common import provider_agents
@@ -293,8 +293,10 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
         can = [a for a in quota.refresh_order() if a in names and a not in exclude and states[a]["installed"]
                and _login(states[a], ran.get(a, none), now, max_age)["state"] != "no"]
         if refresh != "stale":
-            can = [a for a in can if not any(w["used"] is not None and now - w["at"] <= max_age * 60
-                                             for w in _quota(p, a)[1].values())]
+            def current(a) -> bool:            # quota.refresh's own line: every window known and read lately
+                wins = _quota(p, a)[1].values()
+                return bool(wins) and all(w["used"] is not None and now - w["at"] <= max_age * 60 for w in wins)
+            can = [a for a in can if not current(a)]
         got = (quota.maybe_refresh(p, cfg, can) if refresh == "stale" else quota.refresh(p, can)) if can else {}
         refreshed = {a: str(r.get("error") or r.get("skipped") or "ok")[:160] for a, r in got.items()}
     lang = (cfg.get("ui") or {}).get("lang")
@@ -317,7 +319,7 @@ def rows(p, cfg: dict, names=None, **how) -> list[dict]:
 
 def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bool = False) -> dict:
     """{"agent": name or None, "usable": "yes" / "unknown" / "no", "why": one line}: who should take work now, for the
-    caller that needs someone (a take-over). "unknown" = nobody is known to be usable, this one is worth a try.
+    caller that needs someone (a take-over). "unknown" = not known to be usable, worth a try.
     Quota left first, then unknown, then tight; then official tools, then the one with most quota left. Never one
     billed per token, nor one in `exclude`. It does not weigh the task: `ccx route` does.
     fresh=True: work is about to be handed out, so a reading that is too old is refreshed first, as `ccx run` does."""

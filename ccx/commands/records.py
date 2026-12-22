@@ -529,7 +529,7 @@ def register(sub) -> None:
     ag.add_argument("--now", action="store_true", help="which of them can take work now: installed, version, login, "
                     "models, quota, each with its source and time, and who to give work to; asks no model")
     ag.add_argument("--refresh", action="store_true", help="--now, after one tiny model request to each subscription "
-                    "whose quota reading is old")
+                    "whose quota reading is missing or old")
     ag.add_argument("--json", action="store_true", help="--now as JSON (without --now the output is JSON already)")
     ag.set_defaults(fn=cmd_agents)
     tr = sub.add_parser("trial", help="a formal comparison over a week: half the delegable tasks done by the lead "

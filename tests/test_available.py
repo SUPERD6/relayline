@@ -326,7 +326,7 @@ def test_pick_says_when_it_is_only_worth_a_try(monkeypatch):
     got = available.survey(p, cfg)
     choice = available.pick(p, cfg, rows_=got["agents"])
     assert (choice["agent"], choice["usable"]) == ("claude", "unknown")
-    assert "none is known to be usable" in available.text(got, choice)
+    assert "worth a try, not known to be usable: claude" in available.text(got, choice)
 
 
 def test_models_the_person_does_not_allow_are_the_reason(monkeypatch):
@@ -344,6 +344,31 @@ def test_refresh_leaves_a_current_reading_alone(monkeypatch):
     codex_quota(20)
     claude_quota(0.2)
     assert available.survey(paths(), load_config(paths()), refresh=True)["refreshed"] == {}
+
+
+def test_one_old_or_reset_window_is_enough_for_refresh_and_a_failure_is_said(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: {"ts": time.time(), "agent": agent, "error": "no network"})
+    p, cfg = paths(), load_config(paths())
+    claude_quota(0.1)
+    assert available.survey(p, cfg, refresh=True)["refreshed"] == {}
+    with open(p.state / "quota.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": time.time() - 2 * 86400, "agent": "claude", "window": "seven_day", "used": 0.5,
+                             "resets_at": time.time() + 86400, "window_minutes": WEEK}) + "\n")
+    got = available.survey(p, cfg, refresh=True)
+    assert got["refreshed"] == {"claude": "no network"}
+    assert [q["used"] for r in got["agents"] if r["agent"] == "claude" for q in r["quota"]] == [0.1, 0.5]
+    claude_quota(0.1, resets_in_h=-0.1, age_min=0)                          # the 5-hour window has reset since
+    assert available.survey(p, cfg, refresh=True)["refreshed"] == {"claude": "no network"}
+
+
+def test_nothing_installed(monkeypatch):
+    installed(monkeypatch, ())
+    p, cfg = paths(), load_config(paths())
+    got = available.survey(p, cfg, ask=True)
+    text = available.text(got, available.pick(p, cfg, rows_=got["agents"]))
+    assert text.splitlines() == ["not installed: " + ", ".join(agents.NAMES), "nobody can take work by itself now"]
 
 
 def test_refresh_never_asks_a_tool_that_is_out_or_excluded(monkeypatch):
@@ -403,4 +428,4 @@ class TestCommand(Env):
         self.ccx("config", "set", "ui.lang", "zh")
         r = self.ccx("agents", "--now")
         self.assertIn("已登录", r.stdout)
-        self.assertIn("可以先试：codex，额度不明", r.stdout)
+        self.assertIn("可以先试（还没确认能用）：codex，额度不明", r.stdout)
