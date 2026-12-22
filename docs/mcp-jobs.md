@@ -65,7 +65,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 | `failed` | it ended without a usable result; `problem` says why |
 | `check failed` | the acceptance check did not pass |
 | `review found problems` | the reviewer found problems and they were not corrected; see `findings` |
-| `stopped` | stopped on request, withdrawn before it began, or cut short by its spending cap (`cap_reached` says what did not run) |
+| `stopped` | stopped on request, withdrawn before it began, or cut short by its spending cap (`cost_cap` says what did not run) |
 | `interrupted` | its ccx process ended in the middle |
 | `not started` | nothing ran; `why` says why. The same call may be sent again |
 

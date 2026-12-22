@@ -11,9 +11,9 @@ import uuid
 
 from pathlib import Path
 
-from .. import learn, ledger, quota, router, tiermodels
+from .. import learn, ledger, modeltable, quota, router
 from ..agents import auto_routed, reads_lead
-from ..config import DELEGATE_AGENTS
+from ..config import DELEGATE_AGENTS, paths
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..runners import find_bin, same_process
@@ -140,18 +140,7 @@ def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
 
 
 def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
-    """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
-    named = tiermodels.agent_of(cfg or {}, model)
-    if named:
-        return named
-    m = model.lower()
-    if m.startswith(("gpt", "o3", "o4", "codex")):
-        return "codex"
-    if m.startswith(("claude", "haiku", "sonnet", "opus")):
-        return "claude"
-    if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
-        return "gemini"
-    return None
+    return modeltable.whose(paths(), cfg or {}, model)
 
 
 CONTINUE_WINDOW_SEC = 3600      # the prompt cache lives 1 h: older sessions would be re-read at full price
@@ -166,6 +155,10 @@ def _session_keeps_mode(agent: str) -> bool:
     not edit (2026-10-25). Claude and Codex take their permission flags on every call."""
     from ..agents import NAMES, get
     return agent in NAMES and get(agent).run_env is not None
+
+
+# how a run ended whose session the next task does not go on in by itself; `ccx resume` still can
+CUT_SHORT = ("quota", "capacity", "auth", "timeout", "max_usd", "user_stopped", "interrupted", "env")
 
 
 def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None = None) -> str | None:
@@ -186,7 +179,7 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
             continue
         # env: a session whose sub-agent could not start a process here is not continued (the next task would meet
         # the same wall in it); the new run starts fresh, and a resume of that run needs --env-fixed
-        if r.get("kind") in ("quota", "capacity", "auth", "timeout", "user_stopped", "interrupted", "env") or not r.get("session_id")                 or r["run_id"] in gone:
+        if r.get("kind") in CUT_SHORT or not r.get("session_id") or r["run_id"] in gone:
             return None
         if int(r.get("continue_depth") or 0) + 1 >= CONTINUE_MAX_DEPTH:
             return None
@@ -303,7 +296,7 @@ def find_seat(p, seat: str, cwd: Path, to: str) -> str | None:
             continue
         if time.time() - (r.get("ts") or 0) > SEAT_WINDOW_SEC or r["run_id"] in gone or not r.get("session_id"):
             return None
-        if r.get("kind") in ("quota", "capacity", "auth", "timeout", "user_stopped", "interrupted", "env") or                 int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
+        if r.get("kind") in CUT_SHORT or int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
             return None
         return r["run_id"]
     return None

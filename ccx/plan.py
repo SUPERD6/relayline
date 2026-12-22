@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import learn, ledger
+from . import learn, ledger, modeltable
 from .config import Paths, daily_cap, next_tier, provider_env, provider_of, tier_spec
 from .rungs import split_rung, split_spec
 
@@ -130,8 +130,11 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
             keep.append(spec)
         elif learn.price_usd(p, ag, spec["model"], {"output_tokens": 1}) is None:
             why = why or (f"{ag}: no price for model {spec['model']!r}, so its daily_usd cap can't be kept; add "
-                          f"prices.\"{spec['model']}\" = {{ input = .., cached = .., output = .. }} (USD per 1M "
-                          f"tokens) to [providers.{ag}] in your tiers.toml")
+                          f"prices.\"{spec['model']}\" = {{ input = .., cached = .., output = .. }} (USD per 1M tokens) "
+                          f"to [{'providers' if provider_of(cfg, ag) else 'pay_per_token'}.{ag}] in your tiers.toml")
+        elif spec["model"] in modeltable.in_use(p).get(ag, {}).values() and not modeltable.followed(p):
+            why = why or (f"{ag}: the routing table in use has the old model's price for {spec['model']!r}, so its "
+                          f"daily_usd cap can't be kept: {modeltable.NOT_FOLLOWED}")
         elif ledger.spent_today(p, ag) >= cap:
             why = why or (f"{ag}: today's budget is used up (daily_usd = {cap:g}); raise it, wait until tomorrow, "
                           f"or pick another agent")
@@ -205,7 +208,8 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     first = out[0]
     cheap = (cfg.get("tiers", {}).get("T1", {}).get(first["agent"]) or {})
     if not ((first["model"], first["effort"]) == (cheap.get("model"), cheap.get("effort"))
-            or (first["model"] == "gpt-6-luna" and first["effort"] == "low")):
+            or (first["model"] in ("gpt-6-luna", modeltable.in_use(p).get(first["agent"], {}).get("gpt-6-luna"))
+                and first["effort"] == "low")):
         return out
     stronger = out[1:]
     if not stronger:
@@ -509,7 +513,10 @@ def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...]
     """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
     to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
     from .agents import has_any_model, others, same_vendor
+    from .takeover_run import NOT_KNOWN
     pool = others(agent, cfg, model=has_any_model) if takeover else others(agent, cfg)
+    if NOT_KNOWN in exclude:             # whoever that is may be any of them (#1677)
+        pool = []
     pool = [ag for ag in (pool if takeover else auto_quota_agents(cfg, pool))
             if not any(same_vendor(ag, x, cfg) for x in exclude)]
     ranked = quota_candidates(p, cfg, pool)
@@ -565,7 +572,7 @@ def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] =
                 why[ag] = "takes over only with defaults.crash_fallback on"
         for ag in empty:
             why.setdefault(ag, "takes over only with defaults.crash_fallback on, and " + unfit.get(ag, "with a model set up for it"))
-        return "; ".join(f"{ag}: {w}" for ag, w in why.items() if w) or None
+        return _each_reason(why)
     groups, known = _who_can_now(p, cfg, ranked, candidates)
     able = {ag for g in groups for ag in g}
     none = "no model is set up for it that ccx may use"
@@ -573,7 +580,16 @@ def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] =
            for ag in ranked["candidates"]}
     for ag in empty:
         why.setdefault(ag, unfit.get(ag, none))
-    return "; ".join(f"{ag}: {w}" for ag, w in why.items()) or None
+    return _each_reason(why)
+
+
+def _each_reason(why: dict[str, str | None]) -> str | None:
+    """"codex, gemini: <reason>; dsh: <reason>": a reason that several share is said once."""
+    said: dict[str, list[str]] = {}
+    for ag, w in why.items():
+        if w:
+            said.setdefault(w, []).append(ag)
+    return "; ".join(f"{', '.join(agents)}: {w}" for w, agents in said.items()) or None
 
 
 def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: tuple[str, ...] = (),
@@ -617,6 +633,8 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     if tier:                    # not the lower one of a cheap first attempt (dispatch.cheap_first)
         tier = max((t for t in (tier, req.tier, route.get("tier")) if t in cfg["tiers"]), key=list(cfg["tiers"]).index)
     named = _model_named(req)
+    if not tier and not named and (not req.resume_run or req.continued) and (b is None or route.get("source") == "tier"):
+        tier = next((t for t in (req.tier, route.get("tier")) if t in cfg["tiers"]), None)     # it ran on the account's own model
     if (b is not None and not named and route.get("source") != "tier"
             and not learn.stronger(p, failed["agent"], failed.get("model"), failed.get("effort"), route.get("rung"))):
         try:
@@ -678,7 +696,8 @@ def _tier_rungs(cfg: dict, tier: str | None, to: str) -> list[dict]:
 def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow) -> tuple[list[dict], str]:
     """(rungs of `to` that are not weaker than the model that stopped, what to say when none is taken). task-routing's
     ability values decide when they rate both; else the tiers do: a model the person put in a tier counts as good enough
-    for it. The job's tier is then the lowest whose model of the agent that stopped is no weaker than the one at work."""
+    for it. The job's tier is then the lowest whose model of the agent that stopped is no weaker than the one at work, or
+    the highest that has that same model: it was good enough for all of them."""
     from .agents import model_hint
     agent, model, effort = failed["agent"], failed.get("model") or "", failed.get("effort") or ""
     asked = f"{agent}:{model}:{effort}"
@@ -691,11 +710,14 @@ def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow) -> tuple[list[
     rows = {t: tier_spec(cfg, t, agent) for t in _working_tiers(cfg) if cfg["tiers"][t].get(agent)}
     tier = next((t for t, row in rows.items() if rank(row["effort"], 9) >= rank(effort, 0) and (
         row["model"] == model or learn.stronger(p, agent, row["model"], row["effort"], asked, or_equal=True))), None)
+    tier = next((t for t in reversed(rows) if tier and (rows[t]["model"], rows[t]["effort"]) == (
+        rows[tier]["model"], rows[tier]["effort"])), None)
     if tier is None:
         return [], (f"nothing says how able its models are next to {asked}: that is in no tier of tiers.toml, and above all of them "
                     "or not rated")
-    return ([r for r in _tier_rungs(cfg, tier, to) if not learn.is_unavailable(p, to, r["model"])],
-            f"no model is set up for it at {tier} or above, where {asked} is{model_hint(to, tier)}")
+    if rungs := _tier_rungs(cfg, tier, to):
+        return [r for r in rungs if not learn.is_unavailable(p, to, r["model"])], "this account lacks its model for the job"
+    return ([], f"no model is set up for it at {tier} or above, where {asked} is{model_hint(to, tier)}")
 
 
 def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow) -> dict | None:

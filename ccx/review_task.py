@@ -1,13 +1,14 @@
 """Separate saved user wording from the assigned task in experimental test review."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import re
 
+from . import ledger
+
 
 def assigned_task(p, req, record: dict) -> tuple[str, str]:
-    from .review import task_for_review
+    from .review import find_task
     for text, source in ((record.get("user_task"), "user_task (run.json)"),
                          (getattr(req, "user_task", None), "user_task (Request)")):
         if isinstance(text, str) and text.strip():
@@ -15,14 +16,16 @@ def assigned_task(p, req, record: dict) -> tuple[str, str]:
     rid, seen = req.resume_run, set()
     while rid and rid not in seen:
         seen.add(rid)
-        try:
-            prev = json.loads((p.runs / rid / "run.json").read_text(encoding="utf-8"))
-            if isinstance(prev.get("user_task"), str) and prev["user_task"].strip():
-                return prev["user_task"], "user_task (resumed run.json)"
-            rid = prev.get("resumed_from")
-        except (OSError, ValueError):
+        prev, why = ledger.look_record(p.runs / rid / "run.json")
+        if prev is None:
+            if why != ledger.MISSING:                # #1566: whether there is a user_task is not known
+                task, unread = find_task(p, req)
+                return task, f"assigned brief (fallback; {unread or ledger.cannot_read(rid) + ': no user_task found'})"
             break
-    return task_for_review(p, req), "assigned brief (fallback; no user_task)"
+        if isinstance(prev.get("user_task"), str) and prev["user_task"].strip():
+            return prev["user_task"], "user_task (resumed run.json)"
+        rid = prev.get("resumed_from")
+    return find_task(p, req)[0], "assigned brief (fallback; no user_task)"
 
 
 def inputs(p, req, record: dict, run_dir: Path) -> tuple[str, tuple[str, ...]]:

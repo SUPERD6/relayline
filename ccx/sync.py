@@ -183,12 +183,15 @@ def claude_memory_block(p: Paths) -> str:
 
 def lead_memory_block(p: Paths, agent: str) -> str:
     """For a lead whose context file can't @import: the snapshot inlined, naming the hub original (I6)."""
+    from . import agents, now_hook
     from .lead_slim import minimal_context_on
+    now = ""
+    if agent in agents.NAMES and not agents.get(agent).start_hook and now_hook.enabled(p):
+        now = "\n- 会话开始时运行 `ccx now` 查看当前项目的未结事项。"
     if minimal_context_on(p):
-        return minimal_memory_block()
+        return minimal_memory_block() + now
     snap = p.memory_index.read_text(encoding="utf-8") if p.memory_index.exists() else ""
-    from .agents import auto_routed
-    if agent in auto_routed():          # name the installed tools it delegates to (#1199)
+    if agent in agents.auto_routed():   # name the installed tools it delegates to (#1199)
         names = partners(agent)
         other = "、".join(short_name(n) for n in names) or "其他工具"
         delegate = _delegate_line(names)
@@ -200,7 +203,7 @@ def lead_memory_block(p: Paths, agent: str) -> str:
             f"{p.memory_index.as_posix()}）\n"
             f"- ccx 命令：`{ccx_command()}`（下文简写 ccx）\n"
             f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"一句话\" --by {agent}`\n"
-            + delegate + shared_line()
+            + delegate + shared_line() + now
             + ("\n" + slim if slim else "") + "\n\n" + _defang_block_markers(snap.strip(), "memory"))
 
 

@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import math
 import os
@@ -218,7 +219,7 @@ def with_benchmarks(pri: dict, kind: str = "code") -> dict:
         stamp = f.stat().st_mtime
     except OSError:
         return pri
-    key = (str(f), stamp, kind, id(pri.get("rungs")))
+    key = (str(f), stamp, kind, tuple((rung_key(r), r["theta"], r.get("guess_of")) for r in pri["rungs"]))
     if key not in _MERGE_CACHE:
         if str(HERE) not in sys.path:
             sys.path.insert(0, str(HERE))
@@ -244,7 +245,89 @@ def with_benchmarks(pri: dict, kind: str = "code") -> dict:
 
 def load_priors(path: Path = PRIORS) -> dict:
     with open(path, "rb") as f:
-        return tomllib.load(f)
+        pri = tomllib.load(f)
+    return with_replacements(pri, replacements()) if path == PRIORS else pri
+
+
+def replacements() -> dict:
+    """The table `ccx models use` keeps next to the learned state: {"use": {agent: {model the priors name: the one that
+    runs}}, "seen": ..., "changes": [...]} (ccx/modeltable.py has the format). {} without it, or when any of it cannot be used, as
+    there."""
+    try:
+        got = json.loads(state_path().with_name("models.json").read_text(encoding="utf-8"))
+        maps = [*got["use"].values(), *got["seen"].values(), *(c["before"] for c in got["changes"])]
+        return got if all(isinstance(m, str) and m for m in [*(c["agent"] for c in got["changes"]),
+                                                             *(m for olds in maps for m in olds.values())]) else {}
+    except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def published_prices() -> dict[str, dict]:
+    """{model: USD per 1M tokens} of the list models.dev publishes, from the copy kept with the benchmarks."""
+    try:
+        at = bench_path().stat()
+    except OSError:
+        return {}
+    return _published(bench_path(), at.st_mtime_ns, at.st_size)
+
+
+@functools.lru_cache(maxsize=2)
+def _published(path: Path, *_stamp) -> dict[str, dict]:
+    out = {}
+    for key, v in (bench().load(path).get("prices") or {}).items():
+        try:
+            out[key.split("/", 1)[1]] = {"input": float(v["input"]), "cached": float(v["cache_read"]),
+                                         "output": float(v["output"])}
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def family(pri: dict, agent: str, model: str) -> str | None:
+    """The name in the priors a full name belongs to and is priced by: "opus" for claude-opus-5-5."""
+    name = re.sub(r"\[[^\]]*\]$", "", model)                     # "opus[1m]": the same model with a longer context
+    return next((r["model"] for r in pri["rungs"] if r["agent"] == agent
+                 and (f"-{r['model']}-" in f"{name}-" or r["model"] == name != model)), None)
+
+
+def with_replacements(pri: dict, table: dict) -> dict:
+    """The priors with each replaced model's rungs taken over by the one that runs instead. It starts from the ability
+    guess of the model it replaces (`guess_of`), as a new rung with nothing learned yet, and with public benchmarks that
+    carry its name. The old rungs stay (a lead on that model, or past runs, are still priced by them) with
+    `replaced_by`: picks use those only while the new model cannot be used.
+    Every model ever put in use has an entry in "agent_prices" {agent: {model: ...}}: its published price, or None, not
+    known; the pick then estimates with the old model's (`price_assumed`)."""
+    if not table:
+        return pri
+    rungs, prices, aliases = [dict(r) for r in pri["rungs"]], dict(pri["prices"]), dict(pri.get("aliases") or {})
+    model_prices, agent_prices = pri.get("model_prices") or {}, {}
+    rated = {(r["agent"], r["model"]): r["price"] for r in rungs}
+    unpriced = [(a, model, old) for a, olds in table["seen"].items() for model, old in olds.items()
+                if (a, model) not in rated and model not in model_prices]
+    published = published_prices() if unpriced else {}
+    for agent, model, old in unpriced:
+        own = rated.get((agent, family(pri, agent, model)))          # its family's price, long prompts and all
+        if model in published:                           # what a maker charges for cache writes: as for the old one
+            like = prices.get(own or rated.get((agent, old), model_prices.get(old)), {})
+            key = f"{agent}:{model}"
+            prices[key] = {k: v for k, v in like.items() if own or k.startswith("cache_write")} | published[model]
+        else:
+            key = own
+        agent_prices.setdefault(agent, {})[model] = key
+    for agent, olds in table["use"].items():
+        for old, new in reversed(olds.items()):          # two models replaced by one: it starts from the later
+            own = {r["effort"]: r for r in rungs if r["agent"] == agent and r["model"] == new}
+            known = rated.get((agent, new)) or agent_prices.get(agent, {}).get(new, model_prices.get(new))
+            for r in [r for r in rungs if r["agent"] == agent and r["model"] == old]:
+                r["replaced_by"] = new
+                if r["effort"] in own:                   # the priors rate the new one themselves
+                    if not r.get("unmeasured") and own[r["effort"]].pop("unmeasured", None):
+                        own[r["effort"]]["guess_of"] = old
+                    continue
+                rungs.append({k: v for k, v in r.items() if k != "replaced_by"}    # `unmeasured` stays: held back
+                             | {"model": new, "guess_of": old} | ({"price": known} if known else {"price_assumed": True}))
+            aliases.setdefault(new, [[re.escape(re.sub(r"[^a-z0-9]", "", new.lower())), 1]])
+    return {**pri, "rungs": rungs, "prices": prices, "agent_prices": agent_prices, "aliases": aliases}
 
 
 def rung_key(r: dict) -> str:
@@ -478,6 +561,11 @@ def available_codex_models() -> set[str] | None:
 UNAVAILABLE_DAYS = 7       # re-try after a week: model access changes with rollouts and CLI versions
 
 
+def listed_models(agent: str) -> set[str] | None:
+    """The models an agent's own files on this computer say the account has; None when they do not say."""
+    return available_codex_models() if agent == "codex" else None
+
+
 def unavailable(state: dict, agent: str, model: str, cli: str | None = None) -> bool:
     """True while the mark is fresh. A mark made under another CLI version (`cli`) no longer counts."""
     e = (state.get("unavailable") or {}).get(f"{agent}:{model}")
@@ -522,13 +610,17 @@ def route(b: float, pri: dict, state: dict, agents: list[str], tradeoff: str = "
     a = pri["irt"]["a"]
     avail = available_codex_models()
     unknown_new = sorted(avail - {r["model"] for r in pri["rungs"]}) if avail else []
+    # a replacement (`ccx models use`) nobody has published a price for is refused by an agent paid per token, and one the
+    # caller left out (an allow list) is not there: the old one goes on
+    cash = set((pri.get("cash") or {}).get("agents", []))
+    there = {(r["agent"], r["model"]) for r in pri["rungs"] if not (r.get("price_assumed") and r["agent"] in cash)}
+    usable = lambda agent, model: (agent, model) in there and not (  # noqa: E731
+        agent == "codex" and avail is not None and model not in avail or unavailable(state, agent, model))
     rows = []
     for r in pri["rungs"]:
-        if r["agent"] not in agents:
+        if r["agent"] not in agents or not usable(r["agent"], r["model"]):
             continue
-        if r["agent"] == "codex" and avail is not None and r["model"] not in avail:
-            continue
-        if unavailable(state, r["agent"], r["model"]):
+        if r.get("replaced_by") and usable(r["agent"], r["replaced_by"]):
             continue
         k = rung_key(r)
         theta = r["theta"] + offset(state, pri, k)
@@ -682,7 +774,8 @@ def builtin_rungs(pri: dict, lead: str) -> list[dict]:
         base = next((x for x in pri["rungs"] if x["agent"] == agent and x["model"] == m and x["effort"] == e), None) \
             or next((x for x in pri["rungs"] if x["agent"] == agent and x["model"] == m), None)
         if base:
-            out.append({**base, "agent": f"{agent}-builtin"})
+            # the tool itself says which models its sub-agents run on: a replacement does not reach them
+            out.append({k: v for k, v in base.items() if k != "replaced_by"} | {"agent": f"{agent}-builtin"})
     return out
 
 

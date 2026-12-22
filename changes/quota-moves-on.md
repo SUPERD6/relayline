@@ -8,7 +8,13 @@
   one that is as able is used or the run stops and says so; only a job picked by its difficulty may still get a lesser one.
 - `ccx resume` goes on elsewhere as well when the quota runs out (with `defaults.crash_fallback` on: after a sudden stop too), with the first task, the follow-ups since and the last
   report. `--no-fallback` is now written into the record and holds for every later resume; older records, which do not
-  say, stay with their agent. New: `ccx resume --no-fallback`.
+  say, stay with their agent. New: `ccx resume --no-fallback`. A job of a provider (`--provider`) that went on with
+  another agent is followed up there, by a resume and by the round that fixes what its review found: before, the
+  provider was handed the other vendor's model name, and the finished job's answer was lost.
+- `ccx task resume` after a quota stop: when the agent that takes the step is rated below the one that stopped, the answer
+  says so (`weaker`) and how to give the step to a stronger one (#1709).
+- A job of a provider's model that you named and no table rates needs that model in a tier of tiers.toml to go on elsewhere:
+  otherwise nothing says how strong the next one has to be, and it stays, with that reason.
 - When nobody goes on after a quota stop, `quota_no_switch` always says why, in the record, the receipt and the answer of
   the MCP job tools (`not_moved`), each agent with its own reason.
 - With `defaults.crash_fallback` on, a quota stop asks every agent that can take work now, not only Claude and Codex.

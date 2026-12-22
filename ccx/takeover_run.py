@@ -8,6 +8,7 @@ import time
 PROMPT = "prompt-takeover.md"
 MOVED = "it has already moved to another vendor once"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
+NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (review.reviewer_receipt)
 
 
 def enabled(cfg: dict) -> bool:
@@ -54,13 +55,18 @@ def switched_before(prev: dict) -> bool:
 
 
 def reviewers(prev: dict | None) -> tuple[str, ...]:
-    """Agents that reviewed the earlier run: whoever takes its fix round over must be of another vendor."""
+    """Agents that reviewed the earlier run: whoever takes its fix round over must be of another vendor. NOT_KNOWN
+    among them: the receipt does not say who it was, so it may be anybody and nobody takes over (#1677)."""
     review = (prev or {}).get("review")
+    review = review if isinstance(review, dict) else {}
     found = []
     for key in ("by", "first_by"):            # "<agent>:<model>:<effort>"; first_by: a second look replaced it
-        rung = review.get(key) if isinstance(review, dict) else None
-        name = rung.split(":", 1)[0] if isinstance(rung, str) else ""
-        if name and name not in found:
+        rung = review.get(key)
+        if key == "first_by" and rung is None:
+            continue
+        name = rung.split(":", 1)[0].strip() if isinstance(rung, str) else ""
+        name = name or NOT_KNOWN
+        if name not in found:
             found.append(name)
     return tuple(found)
 
@@ -77,6 +83,21 @@ def stays(req, prev: dict | None, cfg: dict) -> str | None:
         if not enabled(cfg):
             return "a review's fix round moves to another vendor only with defaults.crash_fallback on"
     return None
+
+
+def provider(prev: dict, p=None, cfg: dict | None = None, model: str | None = None) -> str | None:
+    """The provider to go on with after an earlier run: none any more when that went on with another vendor's agent,
+    unless a model is named now that is the provider's, or in no list and not a subscription's by its name
+    (deepseek-v4-pro), and is not the one at work since. Without `p` and `cfg` there is no such model."""
+    from .modeltable import whose
+    name, used = prev.get("provider"), prev.get("attempts") or [{}]
+    if name == prev.get("to"):
+        return name
+    pv = ((cfg or {}).get("providers") or {}).get(name)
+    if not pv or not model or (used[-1].get("agent"), used[-1].get("model")) == (prev.get("to"), model):
+        return None
+    its = {*(pv.get("models") or []), *(pv.get("prices") or {}), *(a.get("model") for a in used if a.get("agent") == name)}
+    return name if model in its or not whose(p, cfg, model) else None
 
 
 def inherit(req, prev: dict) -> None:
@@ -100,6 +121,8 @@ def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: 
         return f"{', '.join(left)} still runs and may edit the files"
     if no_task:
         return "the task as first given could not be read"
+    if NOT_KNOWN in reviewed:
+        return "it is not known who reviewed this job, so it could be the one that would go on"
     from .plan import no_switch_reason
     off_list = f"{listed.get('wanted') or 'its model'} is not in security.allowed_models" if listed else ""
     why = no_switch_reason(p, cfg, agent, tried + reviewed, takeover,

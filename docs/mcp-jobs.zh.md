@@ -61,7 +61,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `failed` | 结束了，但没有能用的结果；原因看 `problem` |
 | `check failed` | 验收没过 |
 | `review found problems` | 审查找出问题，而且没改掉；看 `findings` |
-| `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（`cap_reached` 写明哪一步没做） |
+| `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（`cost_cap` 写明哪一步没做） |
 | `interrupted` | 做到一半，它的 ccx 进程没了 |
 | `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次 |
 

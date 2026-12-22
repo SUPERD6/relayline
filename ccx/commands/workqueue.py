@@ -631,7 +631,8 @@ def _tree_fields(rec: dict) -> tuple[dict, str | None]:
 
 def restored(old_run: str, rec: dict) -> str:
     """How an interrupted piece came back (OpenRig's taxonomy): resumed | fresh | decide | failed."""
-    if rec.get("kind") in ("quota", "capacity", "auth", "env", "needs_write", "over_budget", "user_stopped", "interrupted",
+    if rec.get("kind") in ("quota", "capacity", "auth", "env", "needs_write", "over_budget", "max_usd", "user_stopped",
+                               "interrupted",
                                "check_broken", "check_baseline_failed", "no_changes", "no_answer"):
         return "decide"                 # something only the user or the lead can settle
     if not rec.get("ok") or rec.get("kind") in ("check_failed", "timeout", "error"):
@@ -714,7 +715,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
-                          model_named=bool(spec.get("model")), resume_run=resume or warm, continued=bool(warm and not resume),
+                          resume_run=resume or warm, continued=bool(warm and not resume),
                           budget_usd=left, worktree=worktree, **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
