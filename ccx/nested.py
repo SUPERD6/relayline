@@ -32,8 +32,8 @@ def _parents() -> dict[int, int] | None:
                     except (OSError, ValueError, IndexError):
                         continue                        # it ended meanwhile
             return out or None
-        r = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, timeout=10,
-                           stdin=subprocess.DEVNULL)
+        r = subprocess.run(["/bin/ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=10, stdin=subprocess.DEVNULL)
         rows = [x.split() for x in r.stdout.splitlines()]
         return {int(x[0]): int(x[1]) for x in rows if len(x) == 2} if r.returncode == 0 and rows else None
     except (OSError, ValueError, subprocess.SubprocessError):
