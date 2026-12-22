@@ -2612,8 +2612,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 # the CLI's own stderr / error, never in the sub-agent's summary: a task *about* CreateProcess that a cheap model
 # fails must still climb. Only the launcher's own markers count; a generic "CreateProcess ... failed" (one command
 # the model picked that could not start, say a missing `rg`) is the model's problem and still climbs.
+# A full disk is the one plain error among them: every other rung would meet it too.
+DISK_FULL = ("no space left on device", "disk quota exceeded", "disc quota exceeded",      # ENOSPC, EDQUOT (macOS: Disc)
+             "[winerror 112]", "not enough space on the disk")            # Windows, as Python and as Rust print it
 ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
                "failed to launch setup helper",
+               *DISK_FULL,
                "ccx launch failed",      # runners.execute: the agent's own process could not be started (#585: WinError 206)
                "ccx launch refused")     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713, `!` #729) or a line past its length limit (#728)
 
@@ -2654,12 +2658,18 @@ _POLICY_SHAPE = re.compile(r"`\s*rejected:\s", re.IGNORECASE)    # "`<command>` 
 _UAC_CODE = re.compile(r":\s*1223(?![\w.])")
 
 
+def disk_full(err: str | None) -> bool:
+    return any(m in (err or "").lower() for m in DISK_FULL)
+
+
 def env_cause(err: str | None, agent: str | None = "codex") -> str:
-    """The receipt's name for a known environment failure ("" when ccx knows no name for it): Codex's sandbox setup
-    helper cancelled (orchestrator_helper_launch_canceled / "setup helper: 1223", Windows' "the operation was
-    cancelled by the user"), i.e. its elevation (UAC) prompt was cancelled. Codex's own launcher words, so other
-    agents get no such name (the hint, needs_lead and `ccx ui` agree on this)."""
+    """The receipt's name for a known environment failure ("" when ccx knows no name for it): a full disk, or Codex's
+    sandbox setup helper cancelled (orchestrator_helper_launch_canceled / "setup helper: 1223", Windows' "the operation
+    was cancelled by the user"), i.e. its elevation (UAC) prompt was cancelled. Those are Codex's own launcher words,
+    so other agents get no such name (the hint, needs_lead and `ccx ui` agree on this)."""
     err = err or ""
+    if disk_full(err):
+        return "the disk, or this user's disk quota, is full"
     if agent != "codex" or not ("launch_canceled" in err.lower() or (_UAC_CODE.search(err) and _ENV_RE.search(err))):
         return ""
     return "sub-agent environment problem: sandbox authorization was cancelled (Windows error 1223)"
@@ -2732,7 +2742,9 @@ def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
-    if cause:
+    if disk_full(why):
+        fix = "free space (or raise the quota) where this folder, the hub and the temp folder are"
+    elif cause:
         fix = ("the current (elevated) Windows sandbox mode needs one UAC approval: run `codex` once yourself in this "
                "folder and allow the prompt, or switch Codex to `[windows] sandbox = \"unelevated\"`; keep CODEX_HOME "
                "outside a temp folder")
@@ -2755,7 +2767,7 @@ def env_hint(record: dict) -> str:
     else:
         fix = f"check that `{agent}` can run shell commands in this folder on its own"
     return ((cause[0].upper() + cause[1:] + ". " if cause else "") +
-            f"{agent} could not start a process on this machine ({why}): an environment problem, not the task, so "
+            f"{agent} {'could not write' if disk_full(why) else 'could not start a process'} on this machine ({why}): an environment problem, not the task, so "
             f"ccx did not move up to a pricier model, retry or resume. Tell the person; once they fixed it: "
             f"{fix}; then `ccx resume {rid} --env-fixed`")
 

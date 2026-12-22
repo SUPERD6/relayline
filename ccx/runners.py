@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import locale
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -69,6 +70,15 @@ def decode_output(data: bytes) -> str:
 AUTH_HINTS = ("401", "unauthorized", "not logged in", "login", "authenticate", "api key")
 QUOTA_HINTS = ("429", "rate limit", "rate_limit", "usage limit", "quota", "resource_exhausted", "too many requests",
                "limit reached", "credits", "exhausted your capacity")
+# an account out of allowance or money, said without any of the words above: Claude Code's "You've hit your weekly limit"
+# (or daily, Opus, ...), Codex's "You hit your spend cap", agy's "prepaid balance is insufficient", Anthropic's "credit
+# balance is too low". DeepSeek's "Insufficient Balance" counts only with its 402: the words alone are everyday payment code
+_OUT_OF_ALLOWANCE = re.compile(r"hit your (?:\S+ ){0,2}(?:limit|cap)\b|prepaid balance|credit balance is too low"
+                               r"|\b402\b.{0,60}?insufficient balance", re.I)
+# limits that are no account's allowance, so nobody is out of quota ("Disk quota exceeded" is EDQUOT, "Disc" on macOS);
+# of the token limits only the one on a single answer: "daily token limit reached" is the account's
+_NOT_ACCOUNT = re.compile(r"\bdis[ck] quota\b|\b(?:tool[ -](?:calls?|use)|watch(?:er)?|context(?: window| length)?"
+                          r"|(?:output|max(?:imum)?)[ -]tokens?|steps?|turns?|file size) limit\b(?: reached\b)?", re.I)
 
 
 MODEL_HINTS = ("model is not supported", "is not supported when using", "model_not_found", "model not found",
@@ -99,10 +109,20 @@ def match_hint(text: str, hints: tuple[str, ...]) -> tuple[str, int] | None:
     return None
 
 
+def quota_hint(text: str) -> tuple[str, int] | None:
+    """The words that say the account is out of allowance, and where they are in `text`; None when nothing does."""
+    text = _NOT_ACCOUNT.sub(lambda m: " " * len(m.group()), text or "")        # same length: positions stay valid
+    hit = match_hint(text, QUOTA_HINTS)
+    if hit:
+        return hit
+    m = _OUT_OF_ALLOWANCE.search(text)
+    return (m.group().lower(), m.start()) if m else None
+
+
 def classify(text: str) -> str:
     if match_hint(text, MODEL_HINTS):
         return "model"          # this account can't use this model: try another model, not a stronger effort
-    if match_hint(text, QUOTA_HINTS):
+    if quota_hint(text):
         return "quota"
     if match_hint(text, AUTH_HINTS):
         return "auth"
@@ -1270,6 +1290,10 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             # kept as a timeout: every rule for a timeout (no climb, resumable, not learned as the model's
             # failure, ccx resume / ui / lanes / merge) applies unchanged; `stalled` says which kind of timeout
             oc.kind, oc.stalled = "timeout", True
+    if oc.kind == "quota" and not oc.retry_after and quota_hint(oc.error or ""):
+        # whatever the agent, but only from an error that is itself the quota one: a later error may name another time
+        from .quota_signals import parse_reset_time
+        oc.retry_after = parse_reset_time(oc.error)
     return oc, so, se
 
 
