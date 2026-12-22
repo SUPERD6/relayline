@@ -2875,8 +2875,8 @@ def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
     if record.get("git_held"):
         return ("the sub-agent's own answer is in the summary, its work is where it left it and nothing checked it; "
-                f"once a person has looked at .git/config and typed `ccx held --ok`: `ccx resume {rid}` goes on and "
-                f"checks it, or `ccx verify {rid} --ok 1|0` says what came of it")
+                "once a person has looked at .git/config and typed `ccx held --kind git --ok`: "
+                f"`ccx resume {rid}` goes on and checks it, or `ccx verify {rid} --ok 1|0` says what came of it")
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
     if disk_full(why):
@@ -3444,7 +3444,7 @@ def _next(record: dict) -> str:
     if record.get("auth_problem"):
         return f"run `{record.get('to')} login` (see hint)"
     if record.get("git_held"):
-        return "a person looks at .git/config, then types ccx held --ok (see hint)"
+        return "a person looks at .git/config, then types ccx held --kind git --ok (see hint)"
     if record.get("kind") == "env":
         return f"tell the person to fix the environment (see hint); after their fix ccx resume {record['run_id']} --env-fixed"
     return f"ccx show {record['run_id']}"

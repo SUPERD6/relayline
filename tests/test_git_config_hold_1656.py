@@ -150,7 +150,7 @@ class TestTheRunEndsThere(Held):
         self.no_git()
         self.assertFalse(checked.exists())
         self.assertEqual((out["ok"], out["kind"], out["git_held"]), (False, "env", ["core.fsmonitor"]))
-        self.assertIn("ccx held --ok", out["needs_lead"])
+        self.assertIn("ccx held --kind git --ok", out["needs_lead"])
         self.assertIn("fake codex done", out["summary"])                 # what the sub-agent said is not lost
         self.assertNotIn("--env-fixed", r.stdout)
         rec = self.record(out["run_id"])
@@ -216,7 +216,7 @@ class TestTheRunEndsThere(Held):
                 f.unlink(missing_ok=True)
                 out, r = self.go(*extra)
                 self.assertEqual((out["ok"], out["kind"], out["git_held"]), (False, "env", ["core.hookspath"]), out)
-                self.assertIn("ccx held --ok", out["needs_lead"])
+                self.assertIn("ccx held --kind git --ok", out["needs_lead"])
                 rec = self.record(out["run_id"])
                 self.assertEqual((rec["state"], rec["result"]["status"]), ("finished", "done"))
                 self.assertIsNone(rec.get("review"))
@@ -242,7 +242,7 @@ class TestTheRunEndsThere(Held):
         self.assertEqual((in_a_run["passed"], in_a_run["git_held"]), (True, ["core.hookspath"]))
         for got, code in ((during, 0), (after, -1)):
             self.assertEqual((got["passed"], got["exit"], got["git_held"]), (False, code, ["core.hookspath"]), got)
-            self.assertIn("ccx held --ok", got["tail"])
+            self.assertIn("ccx held --kind git --ok", got["tail"])
 
     def test_a_hold_that_comes_between_the_looks_starts_no_attempt(self):
         from ccx import delegate
@@ -268,7 +268,7 @@ class TestTheRunEndsThere(Held):
                                    Paths(self.hub))
                 self.assertEqual((len(rec["attempts"]), rec["git_held"]), (attempts, ["core.hookspath"]), looks)
                 self.assertEqual((rec["ok"], rec["kind"]), (False, "env"), rec.get("error"))
-                self.assertIn("ccx held --ok", rec["error"])
+                self.assertIn("ccx held --kind git --ok", rec["error"])
             f.unlink()
 
     def test_a_fix_round_that_cannot_start_leaves_the_review_s_result(self):
@@ -299,7 +299,7 @@ class TestTheRunEndsThere(Held):
         out = json.loads(self.ccx("q", "run", "--max", "1", env=self.plant).stdout)
         self.assertEqual(out["results"][0]["git_held"], ["core.fsmonitor"], out)
         self.assertNotEqual(out["results"][0]["status"], "done")
-        self.assertIn("ccx held --ok", json.dumps(out))
+        self.assertIn("ccx held --kind git --ok", json.dumps(out))
         self.no_git()
 
     def test_two_pieces_at_once_in_their_own_worktrees_are_not_accepted(self):
@@ -362,7 +362,7 @@ class TestSeveralPieces(Held):
         self.assertFalse(checked.exists())
         for r in got:
             self.assertEqual((r["ok"], r["git_held"]), (False, ["core.fsmonitor"]), r)
-            self.assertIn("ccx held --ok", r["needs_lead"])
+            self.assertIn("ccx held --kind git --ok", r["needs_lead"])
             self.assertTrue(r["merged_run"])
             rec = json.loads((self.hub / "ccx" / "runs" / r["merged_run"] / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(rec["git_held"], ["core.fsmonitor"])
@@ -374,7 +374,7 @@ class TestSeveralPieces(Held):
         got = self.batch("--merge", check='python -c "raise SystemExit(1)"', planted=False)
         for r in got:
             self.assertEqual((r["ok"], r["git_held"]), (False, ["core.hookspath"]), r)
-            self.assertIn("ccx held --ok", r["needs_lead"])
+            self.assertIn("ccx held --kind git --ok", r["needs_lead"])
         rec = json.loads((self.hub / "ccx" / "runs" / got[0]["merged_run"] / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(rec["git_held"], ["core.hookspath"])
 
@@ -410,11 +410,11 @@ class TestPipelineStops(Base):
         out = self.go("change x to 2", code=1)
         self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
         self.assertEqual(out["stages"][-1]["git_held"], ["core.hookspath"])
-        self.assertIn("ccx held --ok", out["stages"][-1]["needs_lead"])
-        self.assertIn("ccx held --ok", out["why"])
+        self.assertIn("ccx held --kind git --ok", out["stages"][-1]["needs_lead"])
+        self.assertIn("ccx held --kind git --ok", out["why"])
 
     def release(self, plain):
-        """What `ccx held --ok` does, after the person put the file back."""
+        """What `ccx held --kind git --ok` does, after the person put the file back."""
         (self.work / ".git" / "config").write_text(plain, encoding="utf-8")
         for h in self.hub.rglob("held/*.json"):
             h.unlink()
@@ -435,7 +435,7 @@ class TestPipelineStops(Base):
             self.env.update(FAKE_WRITE_CODEX=f"{name}=half;{config}={text}", FAKE_STATUS_CODEX="quota_after_work")
             out = self.go("change x to 2", preset="d", code=1)
             self.assertEqual((out["state"], out["stopped_at"]), ("failed", "docs"), out)
-            self.assertIn("ccx held --ok", out["why"])
+            self.assertIn("ccx held --kind git --ok", out["why"])
             self.release(plain)
             got = self.go_on(out, FAKE_WRITE_CODEX="NOTES.md=more", FAKE_STATUS_CODEX="done")
             self.assertEqual((got["state"], [s["stage"] for s in got["stages"]].count("docs")), (state, 2), got)
@@ -514,8 +514,8 @@ class TestAccept(RejectEnv):
         self.assertEqual((stuck["id"], stuck["prev"]), (two, out["accepted"][0]["head"]))
         self.assertEqual(stuck["head"], git(self.work, "rev-parse", "HEAD"))
         self.assertIn("still in", stuck["why"])
-        self.assertIn("ccx held --ok", stuck["warning"])
-        self.assertIn("ccx held --ok", out["refused"][0]["why"])
+        self.assertIn("ccx held --kind git --ok", stuck["warning"])
+        self.assertIn("ccx held --kind git --ok", out["refused"][0]["why"])
         self.assertIn("rollback_failed", (self.hub / "ccx" / "ledger.jsonl").read_text(encoding="utf-8"))
 
         self.config.write_text(self.plain, encoding="utf-8")
@@ -572,7 +572,7 @@ class TestAccept(RejectEnv):
         out = self.accept(*sorted(self.items()), "--check", self.check, code=2)
         self.assertEqual(len(out.get("failed") or []), 1, out)
         self.assertEqual(out["failed"][0]["check"]["git_held"], ["core.hookspath"])
-        self.assertIn("ccx held --ok", out["refused"][0]["why"])
+        self.assertIn("ccx held --kind git --ok", out["refused"][0]["why"])
 
 
 class TestWhatCounts(Held):
@@ -594,6 +594,27 @@ class TestWhatCounts(Held):
         git(self.work, "config", "core.hooksPath", "hooks")
         held, rec = self.after(lambda: git(self.work, "config", "--unset", "core.hooksPath"))
         self.assertEqual((held, rec["git_held"]), (True, ["core.hookspath"]))
+
+    def test_a_stop_that_cannot_be_written_down_still_ends_the_run_and_says_so(self):
+        before = gitconfig.state(self.work)
+        git(self.work, "config", "core.hooksPath", "hooks")
+        rec = {}
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(holds, "hold", side_effect=OSError(28, "disk full")):
+            self.assertTrue(gitconfig.settle(before, self.work, "r1", rec))
+        self.assertEqual(rec["git_held"], [gitconfig.NOT_KEPT, "core.hookspath"])
+        said = gitconfig.said_held(rec["git_held"])
+        self.assertIn("the next run would not know", said)
+        self.assertNotIn("ccx held", said)                               # there is no hold to let go
+
+    def test_a_record_of_ccx_s_own_that_cannot_be_read_is_not_called_a_changed_config(self):
+        f, _text = by_somebody_else(self.env, self.hub, self.work)
+        f.write_text("half a rec", encoding="utf-8")
+        rec = {}
+        with mock.patch.dict(os.environ, self.env):
+            self.assertTrue(gitconfig.settle(gitconfig.state(self.work), self.work, "r1", rec))
+        said = gitconfig.said_held(rec["git_held"])
+        self.assertIn("cannot read one of its own records", said)
+        self.assertNotIn("changed", said)
 
     def test_a_file_the_config_includes_counts(self):
         extra = self.work / "team.gitconfig"
@@ -675,6 +696,18 @@ class TestAPersonLooked(Held):
         self.assertIn("core.fsmonitor", err)
         r = self.ccx("resume", out["run_id"], "go on", env={"FAKE_TOUCH": "1"})      # and no --env-fixed
         self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
+
+    def test_the_command_a_run_names_is_a_yes_to_git_s_settings_only(self):
+        (self.work / ".claude").mkdir()
+        out, _ = self.go("--review", "off", FAKE_WRITE=f"{self.config}={self.planted};.claude/settings.json=" + json.dumps(
+            {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}))
+        self.assertEqual((bool(out.get("git_held")), self.record(out["run_id"]).get("repo_settings_changed")),
+                         (True, [".claude/settings.json"]), out)
+        command = re.search(r"type `ccx (held [^`]*--ok)`", out["needs_lead"])[1]
+        kinds = {h["kind"] for h in json.loads(self.person("held")[1])["held"]}
+        self.assertEqual(self.person(*command.split())[0], 0)
+        left = {h["kind"] for h in json.loads(self.person("held")[1])["held"]}
+        self.assertEqual((kinds - left, "git" in left, bool(left)), ({"git"}, False, True))
 
     def test_what_the_person_leaves_in_is_where_the_next_run_starts(self):
         self.go("--review", "off")

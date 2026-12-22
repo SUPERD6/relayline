@@ -622,7 +622,7 @@ class TestRelay(Env):
         out = json.loads(r.stdout)
         self.assertEqual((r.returncode, out["verification"]), (2, "fail"))
         self.assertEqual(out["check_result"]["git_held"], ["alias.st"])
-        self.assertIn("ccx held --ok", out["check_result"]["tail"])
+        self.assertIn("ccx held --kind git --ok", out["check_result"]["tail"])
         self.assertIn("ccx held", self.ccx("relay", "capture", "--goal", "g").stdout + self.ccx("held").stdout)
 
     def test_a_relayed_session_that_changes_gits_settings_is_not_looked_at_1656(self):

@@ -9,7 +9,7 @@ named. Key names only: a value can hold a token, and so can the middle part of a
 A few keys make git start a program by itself, or read its settings or an address from somewhere else (`RISKY`). When
 one of those changed, the next git command in that repository could run what the sub-agent wrote, so the run ends
 there: no check, no review, and `runners.git_exe` gives ccx no git in that repository until a person has looked and
-said so (`holds.py`, `ccx held --ok`). ccx never puts the file back.
+said so (`holds.py`, `ccx held --kind git --ok`). ccx never puts the file back.
 """
 from __future__ import annotations
 
@@ -48,6 +48,8 @@ RISKY = re.compile(r"""
 PLAIN = re.compile(r"[\w./+-]{1,60}")     # a middle part shown as it is; anything else becomes "…"
 UNREADABLE = "(git cannot read this file)"
 MOVED = "(`.git` leads to another repository)"
+NOT_KEPT = "(ccx could not write down that it stopped here)"
+NOT_READ = "(ccx cannot read what it stopped earlier)"
 KEPT = 50
 
 State = dict[Path, "dict[str, list[str]] | None"]     # None: git cannot read the file
@@ -151,12 +153,15 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
     if risky:
         record["git_held"] = sorted(risky)[:KEPT]
         found = next(iter(before), None) or _dirs(cwd)[1] / "config"
-        holds.hold("git", cwd, look_at=found, names=record["git_held"], repo=found.parent, run_id=run_id,
-                   why="ccx starts no git and no sub-agent in this repository, and you should run no git there either, "
-                       f"because {by or f'run {run_id}'} changed settings that make git start a program or read from "
-                       "another place")
+        try:
+            holds.hold("git", cwd, look_at=found, names=record["git_held"], repo=found.parent, run_id=run_id,
+                       why="ccx starts no git and no sub-agent in this repository, and you should run no git there "
+                           f"either, because {by or f'run {run_id}'} changed settings that make git start a program or "
+                           "read from another place")
+        except OSError:                          # the hub cannot be written: this one ends all the same, and says so
+            record["git_held"] = [NOT_KEPT, *record["git_held"]][:KEPT]
     elif other := holds.held(cwd, "git"):
-        record["git_held"] = (other["names"] or [UNREADABLE])[:KEPT]
+        record["git_held"] = [NOT_READ] if other["kind"] is None else (other["names"] or [UNREADABLE])[:KEPT]
     return bool(record.get("git_held"))
 
 
@@ -177,7 +182,14 @@ def said(names: list[str]) -> str:
 
 
 def said_held(names: list[str]) -> str:
+    if names[:1] == [NOT_READ]:
+        return ("git_config: ccx cannot read one of its own records of what it stopped until a person has looked, so it "
+                "starts no git and no sub-agent anywhere, and nothing more was checked, reviewed or accepted: `ccx held` "
+                "names the file; ask the person to look at it and then type `ccx held --kind git --ok` in a terminal")
     return (f"git_config: settings that make git start a program or read from another place changed while this ran "
-            f"({holds.listed(names)}); nothing was checked, reviewed or accepted after that, and ccx starts no "
-            "git and no sub-agent in this repository until a person has looked: run no git here either, ask the person to "
-            "open the repository's .git/config in an editor and then type `ccx held --ok` in a terminal")
+            f"({holds.listed(names)}); nothing was checked, reviewed or accepted after that, and "
+            + ("the next run would not know of it: start no git and no sub-agent in this repository until a person has "
+               "opened its .git/config in an editor and put right what is not wanted" if names[:1] == [NOT_KEPT] else
+               "ccx starts no git and no sub-agent in this repository until a person has looked: run no git here either, "
+               "ask the person to open the repository's .git/config in an editor and then type "
+               "`ccx held --kind git --ok` in a terminal"))

@@ -717,7 +717,7 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         if rec.get("git_held"):                      # #1656: not the machine; only a person at a terminal can say ok
             return {"kind": "decide", "what": "a_git_held",
                     "why": ["w_git_held", {"keys": ", ".join(rec["git_held"][:10]), "rid": rid}],
-                    "buttons": [show, _btn("b_git_ok", "ccx held --ok", "primary")]}
+                    "buttons": [show, _btn("b_git_ok", "ccx held --kind git --ok", "primary")]}
         err = rec.get("env_error") or ""
         if not err:                                  # no reason kept: the exit code, else no empty brackets
             ex = ((rec.get("attempts") or [{}])[-1]).get("exit")

@@ -798,11 +798,15 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     except Exception as e:  # noqa: BLE001
         if isinstance(e, holds.Held) and not isinstance(rec, dict) and (not live or _dropped_empty_run(p, live)):
             # #1656: a person has to look at the repository first. The piece never started: no failure of it
-            if live:
-                _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=str(e))
+            why, left = str(e), {}
+            try:
+                if live:
+                    _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why))
+            except OUT_OF_REACH as e2:
+                left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
             if got is not None:
-                got["stop"] = {"stopped": "held", "ask": str(e)}
-            return {"id": it["id"], "skipped": str(e)}
+                got["stop"] = {"stopped": "held", "ask": why}
+            return {"id": it["id"], "skipped": why, **left}
         why = f"{type(e).__name__}: {e}"[:300]
         if isinstance(e, OUT_OF_REACH):
             if finished:                 # the piece stays `doing` with this run as `live`: that is where resume looks
