@@ -13,6 +13,9 @@ from ccx.config import SETTINGS  # noqa: E402
 PAGES = ("docs/settings.md", "docs/settings.zh.md")
 UNSHIPPED = {"ui.lang"}          # `ccx config set` keys that have no line in tiers.toml: unset is the default
 FILES = (".toml", ".md", ".json", ".py")
+EVERYDAY = {"routing.mode", "defaults.tradeoff", "policy.picked", "review.mode", "autonomy.level", "run.max_usd",
+            "defaults.timeout_sec", "security.allowed_models", "projects.roots", "ui.lang",
+            "providers.<name>.daily_usd", "relay.enabled"}          # the rows #1569 asks for
 
 
 def keys_in(text: str) -> set[str]:
@@ -55,6 +58,13 @@ class TestSettingsPage(unittest.TestCase):
         self.assertEqual(keys_in(en), keys_in(zh))
         self.assertIn("](settings.zh.md)", en)
         self.assertIn("](settings.md)", zh)
+
+    def test_the_everyday_table_lists_every_required_key(self):
+        for page, text in self.text.items():
+            table = text.split("\n## ")[1]          # the first section: the everyday table
+            first_cells = [line.split("|")[1] for line in table.splitlines() if line.startswith("|")]
+            listed = set().union(*map(keys_in, first_cells))
+            self.assertEqual(sorted(EVERYDAY - listed), [], f"{page} lost a row from the everyday table")
 
     def test_a_key_that_does_not_exist_is_caught(self):
         self.assertEqual(keys_in("`review.no_such_key` in `tiers.toml`"), {"review.no_such_key"})

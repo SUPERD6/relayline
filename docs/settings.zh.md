@@ -14,12 +14,12 @@
 |---|---|---|---|
 | `routing.mode` | 派活总开关 | `auto` | 设 `off` 就不再派新活；审查和 `ccx ask` 照常 |
 | `defaults.tradeoff` | 按什么倾向选模型：`save`、`balanced`、`fast`、`cheapest`，或 0 到 1 | `save` | 宁可多花钱换速度 |
-| `policy.picked` | 你固定选定的档位；该档要派的活直接算你已同意，不再先提议 | 空 | 不想每次都确认 |
+| `policy.picked` | 你固定选定的档位：`save`、`balanced`、`fast`、`cheapest` 或 `none`。该档要派的活直接算你已同意，不再先提议；但项目自主级别是 `L0` 或 `L1`（默认 `L1`）时，改文件前仍会问 | 空 | 不想每次都确认 |
 | `review.mode` | 改动的独立审查（见下） | `read` | `on` 每次改动都审，`off` 不审 |
 | `autonomy.level` | 总管不问你能做多少：`L0` 只给建议，`L1` 只读的活自己派，`L2` 还能改文件、合并小分支（实验性） | `L1` | 想每件事都先批，或少批一点 |
-| `run.max_usd` | 一次派活的花费上限（API 等价美元），在两步之间检查 | `0`（不限） | 按 token 付费，或要硬上限 |
+| `run.max_usd` | 一次派活（`ccx run`、`resume`、`way --preset`）的花费上限（API 等价美元），在两步之间检查。`batch`、`q run`、不带 `--preset` 的 `way` 和 `task resume` 不读它 | `0`（不限） | 按 token 付费，或要硬上限 |
 | `defaults.timeout_sec` | 每次尝试的时限（秒） | `1800` | 长任务老超时 |
-| `security.allowed_models` | 子智能体只许用这些模型（`agent:model`，用 `;` 分隔） | 空（不限） | 有些模型不能用 |
+| `security.allowed_models` | 只限制列表里点名的那一家：它只能用列出的模型（`agent:model`，用 `;` 分隔）。没点名的**不受限**：只写了 `codex:` 的项时，`claude`、`dsh` 用什么模型都行 | 空（不限） | 有些模型不能用 |
 | `projects.roots` | 去哪些目录找你的项目（用 `;` 分隔） | 空 | 想让 `ccx projects`、`ccx where` 找得到 |
 | `ui.lang` | `ccx ui` 和 ccx 写进对话的话用 `zh` 还是 `en` | 不设（页面跟浏览器，写进对话的是英文） | 想要中文，或固定一种语言 |
 | `providers.<name>.daily_usd` | 按量付费的模型来源每天最多花多少美元 | `1.0` | 用了这类来源、想换上限 |
@@ -43,4 +43,5 @@
 | `dispatch.cheap_first` = `true` | **不推荐**：Fail，做对 2/6，自己做是 3/6（[实测](measured.zh.md#unified-round-1)） |
 | `subagent.clean` = `true` | **不推荐**：Fail，做对 27/30，基线 30/30（[实测](measured.zh.md#experimental-switches)） |
 | `review.fix_rereview` = `focus` | **不推荐**：回放门槛没过（[实测](measured.zh.md#other-experimental)） |
+| `subagent.codex_lean_tools` = `true` | **不推荐**：按登记规则 Fail，做对 29/30，基线 30/30；事后解读为未定（[实测](measured.zh.md#experimental-switches)） |
 | `review.context` = `true` | **不推荐**：回放里已知 bug 28 次抓到 11 次，不附时 19 次（[决策记录](DECISIONS.md) 2026-10-26；[维护](maintenance.zh.md)） |

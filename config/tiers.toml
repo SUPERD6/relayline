@@ -386,6 +386,7 @@ clean = false             # experimental（true 一侧实测 Fail）。true = "�
 # CODEX_HOME 不变，所以 ~/.codex 的 AGENTS.md、skills、memories 照常加载；登录、git 配置、rustup/cargo 等位置固定在原处）；
 # Claude 加 --disable-slash-commands 和 --setting-sources project,local（不加载用户 settings 和技能；MCP 仍按 --mcp / mcp 设置）；
 # 提示里加一句"结果用任务描述的语言写"；Claude 的 Agent 工具只在 --parallel 时才给；--fork 运行不受影响。可能丢掉个人技能带来的正确率
+# Not recommended / 不推荐 codex_lean_tools = true: Fail under the registered rule (post hoc undecided / 事后解读未定), docs/measured.md#experimental-switches
 codex_lean_tools = false  # experimental（true 一侧按规则 Fail、事后未定）。true = 写入任务（不含只读/调研）的 Codex 关掉用不上的工具：-c web_search="disabled"、
 # --disable image_generation、--disable goals，直连 OpenAI 时再加 --disable apps/plugins（codex-cli 0.164.0 核对过）。
 # 只读任务保留网页搜索；要查最新文档的写入任务会受影响
@@ -543,6 +544,7 @@ on_self_checked = "review"
 # on = 每次改了文件都审；off = 不审（ccx run --review 可以单次覆盖）。有问题时交回原会话改一轮，再审一次。
 # read = existing auto-triggered read review (default). tests = experimental:
 # independently write and execute task-derived tests. Legacy auto/on/off still work.
+# Not recommended / 不推荐 "tests": measured Fail, 0/15 confirmed catches, docs/test-review.md
 mode = "read"
 # Optional overrides for test review only; model or vendor:model[:effort].
 # A vendor pin still requires cross-vendor independence; it never enables same-vendor review.
