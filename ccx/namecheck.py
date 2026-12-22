@@ -403,6 +403,9 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
                     unread += 1
                 continue
             removed = defined_names(old) - defined_names(data)
+        elif rv.old_text_unknown(n, diff):                 # which functions are the run's cannot be told
+            skips.append(f"{n}: not tracked by git before the run, so what changed in it is not known")
+            continue
         else:
             lines, removed = None, set()                  # new file: every function is the run's
         out["files"] += 1

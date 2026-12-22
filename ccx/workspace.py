@@ -1309,33 +1309,58 @@ MARK_HASH_TOTAL = 32 << 20      # bytes read for all marks together, then size a
 
 def _mark(f: Path, hashed: bool) -> str | list[int] | None:
     """What tells whether a file is still the same: a hash of its bytes (of a link: where it points), or its size and
-    write time. None for a folder (a nested repository) and the like. OSError when it is gone or cannot be read."""
+    write time. None for a folder (a nested repository) and the like. OSError when it is gone."""
+    f = _undo_path(f)
     st = os.lstat(f)
     if stat.S_ISLNK(st.st_mode):
         return "link " + hashlib.sha256(os.fsencode(os.readlink(f))).hexdigest()
     if not stat.S_ISREG(st.st_mode):
         return None
     if hashed and st.st_size <= MARK_HASH_BYTES:
-        return "sha256 " + hashlib.sha256(f.read_bytes()).hexdigest()
+        try:
+            return "sha256 " + hashlib.sha256(f.read_bytes()).hexdigest()
+        except PermissionError:                     # e.g. held by another program on Windows
+            pass
     return [st.st_size, st.st_mtime_ns]
 
 
-def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list[int]]:
-    """{name as the record writes it: its _mark}; a file without one is told by its write time alone."""
+def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list[int] | None]:
+    """{name as the record writes it: its _mark, None when nothing can be told about it}; a file that is not in it
+    (past MARKS_MAX) is told by its write time alone."""
     out, left = {}, MARK_HASH_TOTAL
     for n in names[:MARKS_MAX]:
         if not _readable(n) or _unquote(n).startswith(".ccx/"):
             continue
+        out[n] = None
         try:
             f = repo / _unquote(n)
-            size = os.lstat(f).st_size
-            mark = _mark(f, size <= left)
+            size = os.lstat(_undo_path(f)).st_size
+            out[n] = _mark(f, size <= left)
         except (OSError, ValueError):
             continue
-        if mark is not None:
-            out[n] = mark
-            left -= size if isinstance(mark, str) else 0
+        left -= size if isinstance(out[n], str) else 0
     return out
+
+
+def _marks_now(repo: Path, marks: dict) -> dict[str, str | list[int]]:
+    """The marks of the same files as they are now, each of the same kind as before; a file that is gone is left out."""
+    out = {}
+    for n, was in marks.items():
+        try:
+            if was is not None:
+                out[n] = _mark(repo / _unquote(n), isinstance(was, str))
+        except (OSError, ValueError):
+            pass
+    return out
+
+
+def _marks_for_next(snap: dict, ended: dict | None) -> None:
+    """A run that goes on from another one inherits its marks. A file that run left alone and someone changed after it
+    ended (`ended`: the marks at its end) gets the mark it has now: that edit is not the sub-agent's."""
+    start = snap.get("untracked_marks")
+    if isinstance(start, dict) and isinstance(ended, dict):
+        left_alone = {n: m for n, m in start.items() if m is not None and ended.get(n) == m}
+        snap["untracked_marks"] = {**start, **_marks_now(Path(snap["repo"]), left_alone)}
 
 
 def untracked_changed(snap: dict) -> dict[str, str]:
@@ -1349,9 +1374,11 @@ def untracked_changed(snap: dict) -> dict[str, str]:
         if not _readable(raw) or (n := _unquote(raw)).startswith(".ccx/"):
             continue
         was = marks.get(raw)
+        if was is None and raw in marks:
+            continue
         try:
             if was is None:
-                st = os.lstat(repo / n)
+                st = os.lstat(_undo_path(repo / n))
                 if stat.S_ISREG(st.st_mode) and st.st_mtime > taken:
                     out[n] = "changed"
             elif _mark(repo / n, isinstance(was, str)) != was:
@@ -1363,8 +1390,9 @@ def untracked_changed(snap: dict) -> dict[str, str]:
     if out:                                         # one in the index now is told by git's own diff
         rc, tracked = _git_z(repo, "ls-files", "--cached", "--full-name")
         if rc == 0:
-            for n in tracked:
-                out.pop(n, None)
+            for n in tracked:                       # but not of one that was added and then deleted
+                if out.get(n) == "changed":
+                    del out[n]
     return out
 
 
@@ -1388,6 +1416,8 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
             # #1210: the index as the run left it (beside `after`, not in it: a resume compares `after` as a whole), to
             # tell a staged-then-deleted entry of the run from one made after it ended
             snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
+            if isinstance(snap.get("untracked_marks"), dict):
+                snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
             snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
             f.write_text(json.dumps(snap), encoding="utf-8")
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
@@ -1531,7 +1561,9 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
         return snap
     # chain_gap is about how *that* run broke away from its predecessor, not about this link
     # chain_gap_error is likewise about how that run broke away (#948), not about this link's own check
-    snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index")}
+    snap = {k: v for k, v in inherited.items() if k not in ("after", "chain_gap", "chain_gap_error", "end_index",
+                                                            "end_marks")}
+    _marks_for_next(snap, inherited.get("end_marks"))
     snap["chain_from"] = inherited.get("chain_from") or prev_id
     return snap
 
@@ -1856,7 +1888,7 @@ def unchanged(snap: dict | None, since: float | None = None, *, timeout: float |
         if isinstance(snap.get("untracked_marks"), dict):
             if untracked_changed(snap):
                 return False
-            now = set()
+            now = {n for n in now if n.endswith("/")}       # a nested repository: only its folder's write time
         for n in now:
             if since is not None and (repo / n).stat().st_mtime > since:
                 return False

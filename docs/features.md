@@ -1180,8 +1180,8 @@ A missing launch time does not erase an author when the attempt shows usage or o
 If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
 
 A vendor can review if the handover shows it left no changes. When the tree verifiably matches the review base,
-later resumes and fixes stop tracing writers there. The diff and undo still use the original base. An existing
-untracked file has no recorded baseline content, so even an unchanged timestamp cannot clear its possible writer.
+later resumes and fixes stop tracing writers there. The diff and undo still use the original base. Of an
+existing untracked file at most a hash is recorded, so this handover check does not clear its possible writer.
 Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While either flag is present in the
 reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content
 differs from both HEAD and the file on disk. For example, a staged new file deleted from disk (`AD`) can still
@@ -1638,10 +1638,14 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
   reason.
   A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
-  is not kept, so the reviewer is given the whole file as it is now, up to the same 4000 characters, with a line that
-  says so. A review that was asked for (`--review on`, or a task marked `visible` or `critical`) and finds no change is
-  recorded as `not-run` with the reason: ccx does not see files that `.gitignore` leaves out, files outside the
-  repository, or anything in a folder without git. Check those yourself.
+  is not kept, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
+  same 4000 characters, with a line that says so. If a file with secrets is neither ignored nor tracked and a run
+  changes it, its text goes to the reviewer too, as with a new file: put such files in `.gitignore`.
+  A review that was asked for (`--review on` or `[review] mode = "on"`, or a task marked `visible` or `critical`) and
+  finds no change is recorded as `not-run` with the reason. Such a run is then reported as `PARTIAL` where it used to
+  say `DONE`; its exit code stays the same. ccx does not see files that `.gitignore` leaves out, untracked files outside
+  the folder of the run, anything outside the repository or in a repository nested in it, or anything in a folder
+  without git. Check those yourself.
   `ccx q accept` first compares what landing the piece would change in the project with the piece's own diff, from where
   its work started, and does not merge when they differ; it names the files and the steps to merge by hand (`--dry-run`
   says so too). A clean sync or rebase in the worktree passes. After a conflict, merge the project's branch into the

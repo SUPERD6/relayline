@@ -3,10 +3,11 @@ asked for runs or says why it did not (#1558). Fake CLIs only."""
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
-from ccx import coverage, review, workspace
+from ccx import coverage, leadview, namecheck, review, workspace
 from ccx.config import Paths
 from test_ccx import Env
 
@@ -85,6 +86,45 @@ class TestRuns(Env):
         self.assertNotIn("review", rec)
 
 
+    def resumed(self, first, edit, second):
+        """The record of a run that goes on from one that wrote `first`; `edit` is done by the person in between."""
+        out, _ = self.run_ccx("--review", "off", write=first)
+        if edit:
+            (self.work / "half.py").write_text(edit, encoding="utf-8")
+        r = self.ccx("resume", out["run_id"], "--review", "on", "go on",
+                     env={"FAKE_WRITE_CODEX": f"{self.work}{os.sep}{second}" if second else ""})
+        self.assertIn(r.returncode, (0, 2), r.stderr)
+        new = json.loads(r.stdout)
+        return new, json.loads((Paths(self.hub).runs / new["run_id"] / "run.json").read_text(encoding="utf-8"))
+
+    def test_the_persons_own_edit_between_two_runs_is_not_the_sub_agents(self):
+        _, rec = self.resumed("a.py=x = 5\n", "mine = 333\n", "a.py=x = 6\n")
+        self.assertIn("x = 6", self.reviewer_saw())
+        self.assertNotIn("mine = 333", self.reviewer_saw())
+        self.assertNotIn("did not track", rec["diffstat"])
+
+    def test_a_resumed_run_still_shows_what_the_first_one_changed(self):
+        self.resumed("half.py=x = 222\n", None, "a.py=x = 6\n")
+        self.assertIn("x = 222", self.reviewer_saw())
+
+    def test_an_edit_by_the_resumed_run_counts_after_the_persons_own(self):
+        self.resumed("a.py=x = 5\n", "mine = 333\n", "half.py=x = 444\n")
+        self.assertIn("x = 444", self.reviewer_saw())
+
+    def test_the_receipt_of_a_review_that_found_no_change_is_partial(self):
+        check = f'"{sys.executable}" -c "print(1)"'
+        out, _ = self.run_ccx("--review", "on", "--check", check, write=None)
+        self.assertEqual(leadview.receipt_status({**out, "status": "done", "ok": True}), "partial")
+
+    def test_the_tests_kind_of_review_says_so_and_keeps_the_other_note(self):
+        tiers = Paths(self.hub).user_tiers
+        tiers.parent.mkdir(parents=True, exist_ok=True)
+        tiers.write_text('[review]\nmode = "tests"\n', encoding="utf-8")
+        out, _ = self.run_ccx("--review", "on", write=None)
+        self.assertEqual(out["review"]["verdict"], "unknown", out)
+        self.assertRegex(out["needs_lead"], "^no_changes: .*; test review Unknown: ccx saw no change")
+
+
 class TestWithoutGit(Env):
     def test_a_review_that_was_asked_for_says_why_it_did_not_run(self):
         r = self.ccx("run", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode", "write",
@@ -102,7 +142,7 @@ def repo(tmp_path):
 
 
 def write(f, text):
-    f.parent.mkdir(exist_ok=True)
+    f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text(text, encoding="utf-8")
 
 
@@ -179,3 +219,83 @@ def test_an_untracked_test_that_was_changed_counts_as_an_edited_test(repo):
     rows = review.name_status(repo, snap, names)
     assert sorted(rows) == [("?", "test_gone.py"), ("?", "test_half.py")]
     assert len(review.off_whitelist(rows)) == 2                    # never skipped as a clean change
+
+
+def test_only_untracked_files_in_the_folder_of_the_run_go_to_the_reviewer(repo):
+    for n in ("proj/in.py", "other/notes.txt", "project2/x.py"):
+        write(repo / n, "x = 1\n")
+    snap = workspace.undo_snapshot(repo / "proj")
+    for n in ("proj/in.py", "other/notes.txt", "project2/x.py"):
+        write(repo / n, "private = 2\n")
+    names, diff = review.changes(repo / "proj", snap)
+    assert names == ["proj/in.py"] and "notes" not in diff and "+private = 2\n" in diff
+    assert review.changes(repo / "proj", snap, names_only=True) == (["proj/in.py"], "")
+
+
+def test_a_nested_repository_is_still_told_by_its_folder(repo):
+    (repo / "sub").mkdir()
+    make_repo(repo / "sub")
+    snap = workspace.undo_snapshot(repo)
+    assert snap["untracked"] == ["sub/"] and snap["untracked_marks"] == {"sub/": None}
+    os.utime(repo / "sub", (1000, 1000))
+    assert workspace.unchanged(snap, since=2000) is True
+    os.utime(repo / "sub", (3000, 3000))
+    assert workspace.unchanged(snap, since=2000) is False
+
+
+def test_a_file_that_could_not_be_looked_at_before_is_not_called_deleted(repo, monkeypatch):
+    write(repo / "half.py", "x = 1\n")
+    monkeypatch.setattr(workspace, "_mark", lambda f, hashed: (_ for _ in ()).throw(FileNotFoundError()))
+    snap = workspace.undo_snapshot(repo)
+    assert snap["untracked_marks"] == {"half.py": None} and workspace.untracked_changed(snap) == {}
+
+
+def test_an_untracked_file_that_was_added_and_then_deleted_is_gone(repo):
+    write(repo / "half.py", "x = 1\n")
+    snap = workspace.undo_snapshot(repo)
+    git(repo, "add", "half.py")
+    (repo / "half.py").unlink()
+    assert workspace.untracked_changed(snap) == {"half.py": "gone"}
+
+
+def test_a_cache_or_log_next_to_the_tests_is_no_edited_test(repo):
+    for n in ("tests/__pycache__/test_x.pyc", "tests/out.log"):
+        write(repo / n, "1\n")
+    snap = workspace.undo_snapshot(repo)
+    for n in ("tests/__pycache__/test_x.pyc", "tests/out.log"):
+        write(repo / n, "2\n")
+    names, diff = review.changes(repo, snap)
+    assert len(names) == 2 and "its old text" in diff
+    assert review.edited_tests(diff) == [] == coverage.rewritten_tests(diff)
+
+
+def test_a_long_file_is_read_only_at_its_start(repo):
+    write(repo / "long.txt", "a\n" * 5000)
+    write(repo / "huge.txt", "a\n")
+    snap = workspace.undo_snapshot(repo)
+    write(repo / "long.txt", "b\n" * 5000)
+    write(repo / "huge.txt", "c\n" * (600 << 10))
+    diff = review.changes(repo, snap)[1]
+    assert "first 4000 of 10000 characters" in diff
+    assert diff.count("+c\n") == 2000
+    assert f"first 4000 characters of {os.stat(repo / 'huge.txt').st_size} bytes" in diff
+
+
+def test_the_undefined_name_check_does_not_blame_the_run_for_old_code(repo):
+    write(repo / "half.py", "def f():\n    return missing_name\n")
+    snap = workspace.undo_snapshot(repo)
+    write(repo / "half.py", "def f():\n    return missing_name\n\n\nx = 1\n")
+    out = namecheck.scan(repo, snap)
+    assert out["hits"] == [] and "not known" in out["not_checked"][0] and "could_not_check" not in out
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a right on Windows")
+def test_a_link_is_shown_as_a_link(repo, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside") / "secret.txt"
+    outside.write_text("hunter2\n", encoding="utf-8")
+    (repo / "link").symlink_to("a.py")
+    snap = workspace.undo_snapshot(repo)
+    (repo / "link").unlink()
+    (repo / "link").symlink_to(outside)
+    names, diff = review.changes(repo, snap)
+    assert names == ["link"] and "hunter2" not in diff and f"+{outside}\n" in diff

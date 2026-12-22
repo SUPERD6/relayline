@@ -3051,7 +3051,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["review"].update({k: rv[k] for k in ("review_mode", "tests_written", "tests_run", "tests_failed",
                                                    "unknown_reasons", "independent", "evidence") if k in rv})
             if rv.get("verdict") == "unknown":
-                out["needs_lead"] = "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240]
+                out["needs_lead"] = (((out["needs_lead"] + "; ") if out.get("needs_lead") else "")
+                                     + "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240])
         if rv.get("edited_tests"):                    # a builder that changed existing tests: the lead looks first
             out["edited_tests"] = rv["edited_tests"]
     if record.get("cost_chain_error"):
