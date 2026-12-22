@@ -126,8 +126,11 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
      说明记在哪）、`ccx roles unset review` 能删（当时加了 `--project` 的也要加）。只是从以往运行里看出的习惯：
      一句话建议，不自己去记；
    - 用户钉了型号（带不带推理强度都行）：写进这一块的 `"model"`（和 `"effort"`）。队列就用它跑，不让别的型号或别家顶上
-     （#941、#1599）；用不了时这一块停下并说明，由你去问用户。他换了型号：`ccx q done <id> --ok 0`，用新型号
-     重新 `ccx q add` 这一块，新的验收后再 `ccx q done <旧 id> --ok 1 --note "由 <新 id> 完成"`，放行等旧块的那些。这里只写用户钉的，不写路由的预估（那个是 `rung`）。
+     （#941、#1599）；用不了时这一块停下并说明，由你去问用户。他换了型号：`ccx q done <id> --ok 0`；
+     用 `ccx q add --plan` 重新加这一块（计划里只写它，保留 `depends_on`、`files`、`check`，换上新的 `model`）；新的验收后，
+     旧块有 worktree 就先删（`git worktree remove --force`），再 `ccx q done <旧 id> --ok 1 --note "由 <新 id> 完成"`，放行等
+     旧块的那些。不要对旧块 `q accept`，不管 `not_merged` 怎么提示：那会把旧块的半成品合到新块上面。（拆出来的子块：父块也要
+     同样 `q done --ok 1`。）这里只写用户钉的，不写路由的预估（那个是 `rung`）。
      只钉推理强度、不钉型号做不到；
    - 「互相审」：每个写代码的块后面加一个只读块（`"mode": "read"`，`depends_on` 指向被审的块，简报写「按 <那块的任务> 审
      <那块> 的改动，列出必须改的地方，带 file:line」）。谁来审也按上面的顺序（有 `review` 角色用它，否则另一家装了且
@@ -167,7 +170,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
   （这也会把那次运行记成做对，要在 note 里写明）。不管 `not_merged` 怎么提示，都不要 `q accept` 这块：会把失败那次的半成品合到
   你的版本上。放弃：`ccx q done <id> --ok 0`。
 - 额度或登录停了：`q run` 以 `stopped: backpressure` 结束，不再开新块。告诉用户是哪一家、几点恢复；恢复后 `ccx q run --max 1`
-  （崩了或窗口关了用 `ccx q resume`）。单次运行撞额度会自动换另一家试一次。
+  （崩了或窗口关了用 `ccx q resume`）。单次运行撞额度会自动换另一家试一次，点名了型号的块除外。
 - 用户改主意：`ccx q budget 0`（不再开新块），对每个还在跑的 `ccx stop <run_id>`，不要了的块 `ccx q done <id> --ok 0 --note
   "cancelled"`（队列没有删除；已经跑完的块这样做也会把那次运行记成做错，影响路由学习，要告诉用户）。还没合进来的 worktree 块不会进分支；已经合进来的是一个合并提交（`q accept` 输出里的 `head`），
   撤不撤由用户定。按新说法出新表；再跑之前把预算调到已花的之上（`ccx q ls --long` 里的 `spent_usd`）。

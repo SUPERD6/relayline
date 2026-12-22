@@ -45,7 +45,7 @@ does not hold them. It lives in `.ccx/queue/` (append-only), so a crash or a clo
 the next lead sees it at session start. A sub-agent that finds its piece too big replies `SPLIT:` with the parts;
 they become children (at most 3 levels, each with a share of the parent's `--budget`), routed and checked like the
 rest, and the parent is done when they all are. You decide per piece whether it needs a check or a review; the
-models are picked by routing. `ccx q budget <usd>` stops the whole queue at a spend.
+models are picked by routing, unless a piece names its `model`. `ccx q budget <usd>` stops the whole queue at a spend.
 
 ## Sub-agents and their own sub-agents (limits on spend and quota, not on head count)
 

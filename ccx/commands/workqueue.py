@@ -955,7 +955,7 @@ def _queue_stop(a) -> dict | None:
 
 def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
            shared: list | None = None, report=None) -> dict | None:
-    """Warm lanes: ready items for the same agent and mode share at most n sessions, one after another. An item is
+    """Warm lanes: ready items for the same agent, mode and named model share at most n sessions, one by one. An item is
     tried once per `q run` (one routing skipped stays todo and would otherwise be picked again and again). Writers
     of one round get worktrees (_place). A run that hit quota/auth: the lanes start nothing new (their next items
     stay todo), then it stops (`stopped: backpressure`)."""
@@ -1470,7 +1470,7 @@ def register(sub) -> None:
             r.add_argument("--reason", help="one line explaining the retry, recorded on the item")
         r.add_argument("--max", type=int, help="parallel runs (default: defaults.max_parallel)")
         r.add_argument("--once", action="store_true", help="one round only")
-        r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent share at "
+        r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent (and named model) share at "
                        "most N sub-sessions, one item after another (default: [lanes] default, 0 = off)")
         r.add_argument("--gate", action="store_true", help="an item's dependents start only after your verdict "
                        "on it (`ccx q done <id> --ok 1`), not as soon as its run reports done (default: off)")

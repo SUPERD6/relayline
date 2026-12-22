@@ -189,9 +189,12 @@ asking again; only step 2's one question and what step 7 lists stop you.
      notice in past runs: suggest it in a line, never set it yourself;
    - a model the person pinned (with or without an effort): write it into the piece as `"model"` (and `"effort"`). The
      queue runs exactly that and lets no other model or vendor take over (#941, #1599); when it cannot be used the
-     piece stops and says so, and you ask the person. With their new choice: `ccx q done <id> --ok 0`, `ccx q add` the
-     piece again with that model, and once the new one is accepted, `ccx q done <old id> --ok 1 --note "done as <new id>"`
-     releases what waits for the old one. Only a pin goes there, never routing's estimate (that is `rung`).
+     piece stops and says so, and you ask the person. With their new choice: `ccx q done <id> --ok 0`; add the piece again
+     with `ccx q add --plan` (a plan of that one piece with its `depends_on`, `files` and `check`, and the new `model`);
+     once the new one is accepted, remove the old one's worktree if it has one (`git worktree remove --force`), then
+     `ccx q done <old id> --ok 1 --note "done as <new id>"` releases what waits for it. Never `q accept` the old one,
+     whatever a `not_merged` hint says: it would merge its partial work over the new one's. (A part of a split piece:
+     its parent needs the same `q done --ok 1`.) Only a pin goes there, never routing's estimate (that is `rung`).
      An effort without a model cannot be pinned;
    - "互相审" / "review each other": for each piece that builds, add a read piece (`"mode": "read"`, `depends_on` that
      piece, brief "review the change made for <piece> against <its task>; list must-fix items with file:line"). Who
