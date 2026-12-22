@@ -97,6 +97,7 @@ from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import exe_path, real_objects
 from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
 from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
+from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a session start skips this module; ui.waiting_hint stays, #1686)
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
 INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
@@ -4442,36 +4443,6 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     n = sum(rid not in gone for rid in open_)
     if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
         rd._waiting = (key, n)
-    return n
-
-
-WAITING_TTL_S = 600     # the session-start line may be this old: counting reads every recent run record
-
-
-def waiting_hint(p: Paths, ttl: float = WAITING_TTL_S) -> int:
-    """`waiting(p)` for the session-start line, from a small cache in the hub when it is younger than `ttl`.
-    Counting reads every run record of the last 7 days; several sessions starting at once on a cold disk ran past
-    the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the ledger changed
-    (a run ended, a verdict or a dismissal was recorded). Changes that touch run records but not the ledger show
-    up at most `ttl` late: a run folder deleted or edited by hand, a project root removed, a run passing 7 days, a
-    resume just started (its run.json is written at once, the ledger line only when it ends). Never raises on a broken cache: it is counted again."""
-    from .tailread import write_json
-    f = p.state / "waiting-count.json"
-    try:
-        st = p.ledger.stat()
-        book = [st.st_mtime_ns, st.st_size]
-    except OSError:
-        book = None
-    try:
-        c = json.loads(f.read_text(encoding="utf-8"))
-        n = c.get("n") if isinstance(c, dict) else None
-        if (type(n) is int and n >= 0 and c.get("ledger") == book
-                and 0 <= time.time() - float(c.get("at", 0)) < ttl):
-            return n
-    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
-        pass
-    n = waiting(p)
-    write_json(f, {"n": n, "at": time.time(), "ledger": book})
     return n
 
 

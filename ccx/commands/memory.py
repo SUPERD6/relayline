@@ -563,7 +563,7 @@ def cmd_mem(a) -> int:
         try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
             hints(parts, a.as_)
             from ..lang import say
-            from ..ui import waiting_hint
+            from ..waitcount import waiting_hint     # not ..ui: the web UI only when it counts again (#1686)
             n = waiting_hint(p)                  # #1520: cached, not every run record at every start
             if n:
                 parts.append(say("hint_waiting", p, n=n))

@@ -1,0 +1,137 @@
+"""#1686: `ccx --version` imports no command module, a command line registers only the module that defines its
+command, and none of the four hooks (mem delta, turn, lead --hint, the StopFailure relay hook) imports the web UI
+(ccx/ui.py with http.server, email and ssl). Help texts and parsers stay the same."""
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from ccx import cli, commands  # noqa: E402
+
+# runs one ccx command line in this fresh process (through cli.main, as the hooks do) and reports what it imported
+PROBE = """
+import io, json, sys
+sys.path.insert(0, sys.argv[1])
+sys.stdin = io.TextIOWrapper(io.BytesIO(sys.argv[2].encode("utf-8")), encoding="utf-8")
+from ccx import cli
+try:
+    rc = cli.main(sys.argv[3:])
+except SystemExit as e:
+    rc = e.code
+mods = sorted(m for m in sys.modules if m.startswith("ccx") or m in ("http.server", "email", "ssl"))
+print("\\n@@" + json.dumps({"rc": rc, "modules": mods}))
+"""
+
+
+def _subs(ap):
+    return next(a for a in ap._actions if isinstance(a, argparse._SubParsersAction))
+
+
+def _helps(parser, path=()):
+    """Every help text of a parser and of its subparsers, by command path."""
+    out = {path: parser.format_help()}
+    sub = next((a for a in parser._actions if isinstance(a, argparse._SubParsersAction)), None)
+    for name, child in (sub.choices.items() if sub else ()):
+        out.update(_helps(child, path + (name,)))
+    return out
+
+
+class TestCommandTable(unittest.TestCase):
+    def test_the_table_is_what_each_module_registers(self):
+        for name in commands.NAMES:
+            with self.subTest(module=name):
+                ap = argparse.ArgumentParser()
+                sub = ap.add_subparsers(dest="cmd")
+                commands.module(name).register(sub)
+                self.assertEqual(tuple(sorted(sub.choices)), tuple(sorted(commands.BY_MODULE[name])))
+
+    def test_each_command_parses_and_helps_the_same_alone(self):
+        whole = _subs(cli.build_parser()).choices
+        for cmd, mod in commands.COMMANDS.items():
+            with self.subTest(command=cmd):
+                alone = _subs(cli.build_parser(only=(mod,))).choices
+                self.assertEqual(_helps(alone[cmd], (cmd,)), _helps(whole[cmd], (cmd,)))
+
+    def test_lines_that_need_the_whole_parser_get_it(self):
+        for argv in ([], ["-h"], ["advanced"], ["dev"], ["bogus"], ["--all", "-h"], ["--vers"]):
+            self.assertIsNone(cli._modules_for(argv), argv)
+        self.assertEqual(cli._modules_for(["--version"]), ())
+        self.assertEqual(cli._modules_for(["mem", "delta"]), ("memory",))
+        self.assertEqual(cli._modules_for(["relay", "capture", "--hook"]), ("relay",))
+
+    def test_the_old_names_still_work(self):
+        self.assertEqual(len(commands.MODULES), len(commands.NAMES))
+        from ccx.commands import memory
+        self.assertIs(commands.memory, memory)
+        from ccx import ui, waitcount
+        self.assertIs(ui.waiting_hint, waitcount.waiting_hint)
+        self.assertEqual(ui.WAITING_TTL_S, waitcount.WAITING_TTL_S)
+
+
+class TestHooksSkipTheUI(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        t = Path(tmp.name)
+        self.hub, self.work = t / "hub", t / "work"
+        self.work.mkdir()
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("CCX_", "CLAUDE", "CODEX_", "DSH_")) and k not in ("PYTHONPATH", "CHECKPOINT_ROOT")}
+        self.env.update(CCX_HUB=str(self.hub), CCX_CONFIG=str(t / "user-config.toml"), CLAUDE_CONFIG_DIR=str(t / "claude"),
+                        CODEX_HOME=str(t / "codex"), CODEX_SQLITE_HOME=str(t / "codex"), DSH_HOME=str(t / "dsh"),
+                        CCX_NO_BENCH_REFRESH="1", CCX_NO_QUOTA_PROBE="1", CCX_NO_START_ARCHIVE="1",
+                        CCX_HOOK_TIMEOUT_S="60")
+        subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
+        state = self.hub / "ccx"
+        state.mkdir(parents=True)
+        # the usual start: the waiting count and the history-wide upkeep were done a moment ago (#1520, #1288)
+        (state / "waiting-count.json").write_text(json.dumps({"n": 0, "at": time.time(), "ledger": None}),
+                                                  encoding="utf-8")
+        (state / "startup-upkeep.stamp").write_text(str(int(time.time())), encoding="utf-8")
+        r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "config", "set", "relay.enabled", "true"],
+                           cwd=self.work, env=self.env, capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def probe(self, *argv, stdin="{}"):
+        r = subprocess.run([sys.executable, "-c", PROBE, str(ROOT), stdin, *argv], cwd=self.work, env=self.env,
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        return json.loads(r.stdout.rsplit("\n@@", 1)[1])
+
+    def test_no_hook_imports_the_ui(self):
+        for argv in (["mem", "delta", "--as", "claude"], ["mem", "delta", "--as", "codex", "--peek"],
+                     ["turn", "--as", "claude"], ["lead", "--hint", "--as", "claude"],
+                     ["relay", "capture", "--hook"]):
+            with self.subTest(hook=" ".join(argv)):
+                got = self.probe(*argv)
+                self.assertEqual(got["rc"], 0)
+                for heavy in ("ccx.ui", "http.server", "ssl", "ccx.console"):
+                    self.assertNotIn(heavy, got["modules"])
+
+    def test_version_imports_no_command_module(self):
+        got = self.probe("--version")
+        self.assertEqual(got["rc"], 0)
+        self.assertEqual([m for m in got["modules"] if m.startswith("ccx.commands.")], [])
+        r = subprocess.run([sys.executable, str(ROOT / "ccx.py"), "--version"], cwd=self.work, env=self.env,
+                           capture_output=True, text=True, encoding="utf-8")
+        from ccx import __version__
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, f"ccx {__version__}"))
+
+    def test_a_count_due_again_still_counts(self):
+        (self.hub / "ccx" / "waiting-count.json").unlink()
+        got = self.probe("mem", "delta", "--as", "claude", "--peek")
+        self.assertEqual(got["rc"], 0)
+        self.assertIn("ccx.ui", got["modules"])          # counting the waiting runs is the UI's code, imported then
+        self.assertTrue((self.hub / "ccx" / "waiting-count.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
