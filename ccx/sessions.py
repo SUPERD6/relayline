@@ -40,7 +40,14 @@ class Sessions:
         (`ccx skills stats`); None = ccx cannot count them for this tool.
     last_answer(since, home=None) -> {"ok" / "failed" / "auth" / "spent" / "unsure": (time, quota window named or "")}:
         what the service last said in the person's own conversations since `since`: an answer; any error; a refused
-        login; that the quota is used up; a refusal that may mean that (`ccx agents --now`). What came before the last answer is left out."""
+        login; that the quota is used up; a refusal that may mean that (`ccx agents --now`). What came before the last answer is left out.
+    by_request(session, cwd, since, home=None) -> (usage, [the usage of each request]): what that conversation used
+        since `since`, while it is still being written, for `--max-usd` (ccx/livecap.py): a price can depend on the
+        size of one request; None = recover.partial_usage, without the single requests.
+    children(session, cwd, since, home, kids) -> [(model or None for the conversation's own, usage, [the usage of each
+        request] or None)]: the same for its own sub-agents, whose requests are not in its file. `kids` (a dict the
+        caller keeps) is for a tool that only gives running totals: it reads there what was counted before, and
+        writes there what it counts now; None = ccx cannot see them for this tool."""
     find: Callable
     read: Callable
     events: Callable
@@ -55,6 +62,8 @@ class Sessions:
     skill_loads: Callable | None = None
     live_file: Callable | None = None
     last_answer: Callable | None = None
+    by_request: Callable | None = None
+    children: Callable | None = None
 
 
 def _load(ref: str | None):

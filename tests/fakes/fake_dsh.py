@@ -1,7 +1,7 @@
 """Stand-in for `dsh --profile headless --json` (DeepSeek Harness 0.2.1-rc.3 event shapes, from
 packages/bundle/headless/src/json-stream.ts).
 
-FAKE_STATUS(_DSH): done | blocked | blocked_then_done | quota | auth
+FAKE_STATUS(_DSH): done | blocked | blocked_then_done | quota | auth | hang (after its first step, for a minute)
 """
 import json
 import os
@@ -48,6 +48,9 @@ ev(type="tool_call", callId="c1", tool="read", input={"path": "a.py"})
 ev(type="tool_result", callId="c1", status="completed", result="x = 1")
 ev(type="status", phase="step_end", turn=1, step=1,
    usage={"inputTokens": 1200, "outputTokens": 100, "cacheReadTokens": 3000, "totalTokens": 4300})
+if mode == "hang":
+    import time
+    time.sleep(60)
 ev(type="status", phase="step_start", turn=1, step=2)
 ev(type="text", text=json.dumps(res))
 ev(type="status", phase="step_end", turn=1, step=2,
