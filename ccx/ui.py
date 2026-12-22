@@ -121,6 +121,7 @@ class Reader:
         self.codex_source = {}
         self.keep_last = keep_last                  # False: a half-written file reads as None, not the last copy
         self._json: dict[Path, tuple] = {}
+        self._locked: dict[Path, tuple] = {}        # run.json -> its stamp when it stayed locked: waited for once
         self._tail: dict[tuple, dict] = {}
         self._busy: set[str] = set()
         self._found: dict[str, Path | None] = {}
@@ -146,10 +147,19 @@ class Reader:
         hit = self._json.get(f)
         if hit and hit[0] == key:
             return hit[1]
-        try:
-            val = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return hit[1] if hit and self.keep_last else None  # half-written: the last good copy, if kept
+        last = hit[1] if hit and self.keep_last else None      # half-written: the last good copy, if kept
+        if f.name == "run.json":                               # #1566: the one reader of run records
+            wait = 0 if last is not None or self._locked.get(f) == key else ledger.SHOW_WAIT
+            val, why = ledger.look_record(f, wait)
+            if why == ledger.REFUSED:
+                self._locked[f] = key
+            if why:
+                return last
+        else:
+            try:
+                val = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return last
         self._json[f] = (key, val)
         return val
 
@@ -796,14 +806,19 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
     run_dir = p.runs / run_id
-    rec = _read_json(run_dir / "run.json")
-    if not isinstance(rec, dict):
-        raise LookupError(f"no ccx run {run_id}")
+    patience = ledger.Patience()
+    rec, why = ledger.look_record(run_dir / "run.json", patience=patience)
+    if rec is None:
+        raise LookupError(f"no ccx run {run_id}" if why == ledger.MISSING else
+                          f"{ledger.cannot_read(run_id)}: reload in a moment, or `ccx undo {run_id}` in a terminal")
     if rec.get("state") == "running":
         raise LookupError("this run is running again: undo it after it has finished")
     if (run_dir / "undone.json").exists():
         raise LookupError("this run was undone already: reload")
-    busy = chain_running(p, run_id)
+    busy, unread = chain_running(p, run_id, patience) or (None, None)
+    if unread:
+        raise LookupError(f"{ledger.cannot_read(unread)}, so nobody can tell whether a run works on these files now: "
+                          f"try again in a moment, or `ccx undo {run_id}` in a terminal says more")
     if busy:
         raise LookupError(f"run {busy} goes on from this one and is running: undo after it has finished")
     try:
@@ -2095,6 +2110,22 @@ def _activity_ts(value) -> float | None:
     return float(value) if isinstance(value, (int, float)) else _ts(value) if isinstance(value, str) else None
 
 
+class RunUnreadable(FileNotFoundError):
+    """The run's record is there but cannot be read (#1566): answered like a missing one, but not called missing."""
+
+
+def _no_record(f: Path) -> FileNotFoundError:
+    rid = f.parent.name
+    try:
+        f.stat()                         # not `exists`: since Python 3.14 that says no for a closed folder too
+        there = True
+    except (FileNotFoundError, NotADirectoryError):
+        there = False
+    except OSError:                      # a folder closed to this user: nothing says that it is not there
+        there = True
+    return RunUnreadable(ledger.cannot_read(rid)) if there else FileNotFoundError(f"no ccx run {rid!r}")
+
+
 def _run_record(rd: Reader, rid: str) -> tuple[Path, dict]:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", rid or ""):
         raise ValueError("bad run id")
@@ -2103,7 +2134,7 @@ def _run_record(rd: Reader, rid: str) -> tuple[Path, dict]:
         raise ValueError("bad run id")
     rec = rd.json_file(d / "run.json")
     if not isinstance(rec, dict):
-        raise FileNotFoundError(f"no ccx run {rid!r}")
+        raise _no_record(d / "run.json")
     return d, {**rec, "run_id": rid}
 
 
@@ -2214,10 +2245,13 @@ def _cached_run_row(rd: Reader, f: Path) -> dict:
 def runs_view(rd: Reader, project: str = "", status: str = "", date: str = "", until: str = "",
               page: int = 0, limit: int = 200) -> dict:
     """All saved runs, including live and internal ones. Filters never hide a running record by age."""
-    rows, projects = [], {}
+    rows, projects, unread = [], {}, 0
     for f in rd.p.runs.glob("*/run.json"):
         try:
             row = _cached_run_row(rd, f)
+        except RunUnreadable:                    # whose and from when is not known: counted, whatever the filter
+            unread += 1
+            continue
         except (OSError, ValueError, KeyError, TypeError):
             continue
         projects[row["project"]] = row["project_name"]
@@ -2236,7 +2270,7 @@ def runs_view(rd: Reader, project: str = "", status: str = "", date: str = "", u
     total = len(rows)
     page = max(0, min(page, max(0, (total - 1) // limit)))
     return {"runs": rows[page * limit:(page + 1) * limit], "total": total, "page": page, "page_size": limit,
-            "has_next": (page + 1) * limit < total, "has_previous": page > 0,
+            "has_next": (page + 1) * limit < total, "has_previous": page > 0, "unreadable": unread,
             "projects": [{"id": k, "name": v} for k, v in projects.items() if k], "poll_s": 5}
 
 
@@ -2454,9 +2488,9 @@ def judge(p: Paths, run_id: str) -> dict:
     run_dir = (p.runs / run_id).resolve()
     if run_dir.parent != runs:
         raise ValueError("bad run id")
-    rec = _read_json(run_dir / "run.json")
-    if not isinstance(rec, dict):
-        raise FileNotFoundError(f"no ccx run {run_id!r}")
+    rec, _ = ledger.look_record(run_dir / "run.json", ledger.SHOW_WAIT)
+    if rec is None:
+        raise _no_record(run_dir / "run.json")
     res = rec.get("result") or {}
     said = [str(x) for x in (res.get("files_changed") or []) if str(x).strip()][:JUDGE_FILES_MAX]
     out = {"run_id": run_id,
@@ -2990,7 +3024,8 @@ def chat_result(rd: Reader, ident: str) -> dict:
         return ((route.get("policy") or {}).get("mode") or (route.get("choice") or {}).get("recommend")
                 or ("self" if route.get("tier") == "T0" else "not_delegated"))
     if rid:
-        rec = rd.json_file(rd.p.runs / rid / "run.json")
+        f = rd.p.runs / rid / "run.json"
+        rec = rd.json_file(f)
         if isinstance(rec, dict):
             if rec.get("kind") in ("not_delegated", "refused"):
                 route = rec.get("route") or {}
@@ -2998,6 +3033,8 @@ def chat_result(rd: Reader, ident: str) -> dict:
                         "decision": decision(route),
                         "reason": rec.get("error") or route.get("advice") or (rec.get("result") or {}).get("summary")}
             out["href"] = f"/runs/{rid}"
+        elif done and isinstance(_no_record(f), RunUnreadable):
+            out.update(ok=False, error=ledger.cannot_read(rid), href=f"/runs/{rid}")
         elif done:
             # Foreground CLI output is also understood for older/refusing entry points without a record.
             text = _run_text(rd.p.runs / rid, "bg.log")["text"]

@@ -333,7 +333,13 @@ adding `--from-transcript <current> --no-model` when the current lead's conversa
 code, never a model); the answer is the handoff file and the one line to give the other tool when you open it there
 (Claude Code and Codex also show the handoff once at session start; for DeepSeek the line tells it to read the file).
 Without that conversation file the handoff is a blank template, and the page says so before and after: fill it in
-first. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
+first. A handoff written for one tool that has not been shown to it at a session start yet is also shown when Claude
+Code or Codex starts in that folder: whole, marked "if you are taking this work over, it is for you", when nothing is
+addressed to the tool starting, else as one line under its own (so a sudden stop can be picked up by the other tool).
+Each tool is shown it once and the tool named still gets it; one written by the tool starting is shown only in a new
+conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek,
+Gemini CLI and Antigravity have no start hook: they are not shown these, and never mark one as shown, so one written
+to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
 write path on the page.
 **`ccx demo`** (or `ccx ui --demo`) shows all of this without an account: it writes made-up data (two projects, runs
 in every state with a real snapshot diff, one hand-off's full receipt — cost, the check ccx ran, the other vendor's
@@ -905,8 +911,8 @@ person's answer, one that only read files, and a stop older than 72 hours say no
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
 git state; writes nothing, never starts a model). Shown once per stopped turn, only when a conversation starts
-(not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff or relay notice
-covers it leaves it for the next start); a
+(not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
+`any`, or a relay notice, covers it leaves it for the next start); a
 sub-agent never sees it. This passes the person's words from one vendor's session to the other's model; switch it
 off with `ccx config set hooks.takeover false` (`[relay]` is separate and unchanged). That switches off the automatic
 notice only: when the person says "continue", the task-checkpoint skill still has the model run the read command. Claude Code gets it from the
@@ -1214,8 +1220,8 @@ A missing launch time does not erase an author when the attempt shows usage or o
 If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
 
 A vendor can review if the handover shows it left no changes. When the tree verifiably matches the review base,
-later resumes and fixes stop tracing writers there. The diff and undo still use the original base. An existing
-untracked file has no recorded baseline content, so even an unchanged timestamp cannot clear its possible writer.
+later resumes and fixes stop tracing writers there. The diff and undo still use the original base. Of an
+existing untracked file at most a hash is recorded, so this handover check does not clear its possible writer.
 Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While either flag is present in the
 reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content
 differs from both HEAD and the file on disk. For example, a staged new file deleted from disk (`AD`) can still
@@ -1758,6 +1764,15 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   file longer than the 4000 characters a review is given of it, and a diff over `[review] max_diff_chars`, end with a
   line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
   reason.
+  A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
+  is not kept, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
+  same 4000 characters, with a line that says so. If a file with secrets is neither ignored nor tracked and a run
+  changes it, its text goes to the reviewer too, as with a new file: put such files in `.gitignore`.
+  A review that was asked for (`--review on` or `[review] mode = "on"`, or a task marked `visible` or `critical`) and
+  finds no change is recorded as `not-run` with the reason. Such a run is then reported as `PARTIAL` where it used to
+  say `DONE`; its exit code stays the same. ccx does not see files that `.gitignore` leaves out, untracked files outside
+  the folder of the run, anything outside the repository or in a repository nested in it, or anything in a folder
+  without git. Check those yourself.
   `ccx q accept` first compares what landing the piece would change in the project with the piece's own diff, from where
   its work started, and does not merge when they differ; it names the files and the steps to merge by hand (`--dry-run`
   says so too). A clean sync or rebase in the worktree passes. After a conflict, merge the project's branch into the
