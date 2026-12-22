@@ -104,7 +104,6 @@ class TestJobs(AdapterEnv):
             for rid in left:
                 self.ccx("stop", rid, "--wait", "5")
             time.sleep(0.02)
-        left = self._going()
         super().tearDown()
         self.assertEqual(left, [], "still running after ccx stop")
 

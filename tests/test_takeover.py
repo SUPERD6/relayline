@@ -79,6 +79,13 @@ class Base(Env):
     def setUp(self):
         super().setUp()
         self.cwd = str(self.work.resolve())
+        # what is said, not how fast: past its half second (takeover.STEP_S) the notice is silently left out, and a busy
+        # machine can take that long
+        self.ccx_entrypoint = Path(self.tmp.name) / "ccx_in_no_hurry.py"
+        self.ccx_entrypoint.write_text(
+            f"import os, runpy, sys\nsys.path.insert(0, {str(ROOT)!r})\nfrom ccx import takeover\n"
+            "takeover.STEP_S = float(os.environ.get('TEST_STEP_S', 30))\n"
+            f"runpy.run_path({str(Env.ccx_entrypoint)!r}, run_name='__main__')\n", encoding="utf-8", newline="")
 
     def codex(self, lines, age=2 * HOUR, cwd=None, name=None, began=None):
         day = datetime.fromtimestamp(time.time() - (age if began is None else began))
@@ -448,6 +455,11 @@ class TestCodexToClaude(Base):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertEqual(self.hub_files(), before)
 
+    def test_a_step_out_of_time_says_nothing_and_does_not_use_it_up(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertNotIn("codex's session", self.delta("claude", env={"TEST_STEP_S": "-1"}))
+        self.assertIn(STOPPED_CODEX, self.delta("claude"))
+
     def test_the_hook_time_limit_ends_a_stuck_read(self):
         """A reader stuck in a read (a hung network drive): the session-start hook's own limit ends it, exit 0,
         nothing marked shown."""
@@ -816,7 +828,7 @@ class TestAnotherTool(Base):
         with mock.patch.dict(sys.modules, {"ccx.agents.tool3": mod}), \
                 mock.patch.object(agents, "NAMES", (*agents.NAMES, "tool3")), \
                 mock.patch.dict(os.environ, {**self.env, **(env or {})}, clear=True):
-            text = tk.notice("claude", [self.work.resolve()], paths(), hook={})
+            text = tk.notice("claude", [self.work.resolve()], paths(), hook={}, deadline=time.monotonic() + 30)
             tk.commit(paths())
             return text
 
