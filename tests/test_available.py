@@ -342,6 +342,39 @@ def test_another_conversations_error_does_not_hide_the_limit(monkeypatch):
     assert row("claude")["usable"] == "yes"
 
 
+def test_a_login_refused_in_the_persons_own_conversation(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    claude_quota(0.2)
+    answered("claude-x", ("Please run /login", "authentication_failed"))
+    r = row("claude")                                                      # not "logged in, it answered before"
+    assert (r["login"]["state"], r["login"]["source"], r["usable"]) == ("no", "last_run", "no")
+    answered(("Please run /login", "authentication_failed"))               # may be another vendor's key
+    assert row("claude")["login"]["state"] == "unknown"
+
+
+def test_the_weekly_limit_ends_when_the_weekly_reading_says(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    p = paths()
+    p.state.mkdir(parents=True, exist_ok=True)
+    (p.state / "quota.jsonl").write_text(json.dumps({
+        "ts": time.time() - 9000, "agent": "claude", "window": "seven_day", "used": 0.9,
+        "resets_at": time.time() + 86400, "window_minutes": WEEK}) + "\n", encoding="utf-8")
+    answered("claude-x", None, "deepseek-x", age_min=120, said="You've hit your weekly limit")     # longer ago than an hour
+    r = row("claude")
+    assert r["usable"] == "no" and r["why"].startswith("quota used up, back ")
+
+
+def test_a_five_hour_limit_never_holds_longer_than_that(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    cfg = load_config(paths())
+    cfg["quota"]["auto_refresh_min"] = 600
+    for age, usable in ((290, "no"), (310, "unknown")):
+        answered("claude-x", None, age_min=age, said=LIMIT)
+        assert available.rows(paths(), cfg, ["claude"])[0]["usable"] == usable
+
+
 @pytest.mark.parametrize("said, usable", [("session", "unknown"), ("weekly", "no")])
 def test_a_limit_is_over_when_the_window_it_names_has_reset(monkeypatch, said, usable):
     installed(monkeypatch, ("claude",))

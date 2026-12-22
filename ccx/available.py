@@ -227,7 +227,7 @@ def _last_runs(p) -> dict[str, dict]:
     """agent -> {"ok": when its last run that worked ended, "failed": when the service last did not serve it, "auth": when
     it last refused it for its login, "spent": (when it last said in the tool's own conversations that the quota is
     used up, the window it named), "unsure": when it refused there in words that may mean that, "models": models that
-    have worked here}, from the ledger and, for "ok" and "failed", those conversations too."""
+    have worked here}, from the ledger and, for "ok", "failed" and "auth", those conversations too."""
     from . import ledger, sessions
     from .rungs import split_rung
     out: dict[str, dict] = {}
@@ -336,7 +336,8 @@ def _stopped(p, agent: str, since: float, now: float, own: tuple[float, str], wi
     at, window = own
     # the reading before it says when the window it names resets
     ends = next((w["resets_at"] for (_, name), w in wins.items() if name == window and (w["resets_at"] or 0) > at), None)
-    seen = {"reset": ends} if at > since and (ends > now if ends else now - at < hold) else None
+    most = min(hold, 5 * 3600) if window == "five_hour" else hold
+    seen = {"reset": ends} if at > since and (ends > now if ends else now - at < most) else None
     row = next((r for r in reversed(quota.recent_stops(p, 50)) if isinstance(r, dict) and r.get("agent") == agent), None)
     if not row or not quota._unix_seconds(row.get("ts")) or row["ts"] <= since:
         return seen

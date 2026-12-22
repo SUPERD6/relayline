@@ -38,9 +38,9 @@ class Sessions:
         page's live view of a run; None = `session_file` is used.
     skill_loads(home, since) -> [(skill name, time)]: each time a shared skill was loaded in its conversations
         (`ccx skills stats`); None = ccx cannot count them for this tool.
-    last_answer(since, home=None) -> {"ok" / "failed" / "spent" / "unsure": (time, quota window named or "")}: what the
-        service last said in the person's own conversations since `since`: an answer; any error; that the quota is used
-        up; a refusal that may mean that (`ccx agents --now`). What came before the last answer is left out."""
+    last_answer(since, home=None) -> {"ok" / "failed" / "auth" / "spent" / "unsure": (time, quota window named or "")}:
+        what the service last said in the person's own conversations since `since`: an answer; any error; a refused
+        login; that the quota is used up; a refusal that may mean that (`ccx agents --now`). What came before the last answer is left out."""
     find: Callable
     read: Callable
     events: Callable

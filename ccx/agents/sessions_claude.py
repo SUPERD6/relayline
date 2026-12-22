@@ -118,19 +118,21 @@ def _file_answer(f) -> dict:
             return {**said, "ok": (at, "")}
         elif model != "<synthetic>":       # the CLI's own words without the mark are neither
             said = {}
-    said.pop("unsure", None)               # no model named: another vendor behind Claude Code can answer 429 too
-    return said
+    # no model named: another vendor behind Claude Code can answer 429 or refuse a key too
+    return {word: at for word, at in said.items() if word not in ("unsure", "auth")}
 
 
 def _refusal(e: dict) -> tuple[str, str]:
-    """(what an error line says about the quota, the window it names): "spent" in the CLI's own words, "unsure" for a
-    `rate_limit` in words ccx does not know, else "failed"."""
+    """(what an error line says about the quota, the window it names): "spent" in the CLI's own words, "auth" for a
+    refused login, "unsure" for a `rate_limit` in words ccx does not know, else "failed"."""
     from .takeover_claude import _text
     text = _text(e["message"].get("content"))
     if m := _SPENT.search(text):
         said = m.group(0).lower()
         return "spent", "five_hour" if "session" in said or "5-hour" in said or "5 hour" in said else (
             "seven_day" if "weekly" in said else "")
+    if e.get("error") == "authentication_failed":
+        return "auth", ""
     return "unsure" if e.get("error") == "rate_limit" and not _NOT_SPENT.search(text) else "failed", ""
 
 
