@@ -1742,7 +1742,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                            f"repository ({record['repo_settings_not_compared']})") if record.get("repo_settings_not_compared") else None)
         if held:
             record["repo_settings_stop"] = {"agent": to, "kind": cli, "why": held.why}
-            if words := repofiles.for_the_person(cli, cwd, held, lang.of_task(cfg, req.user_task or req.brief), not record["attempts"]):
+            if words := repofiles.for_the_person(
+                    cli, cwd, held, lang.of_task(cfg, prev and _task_text(p, prev) or req.user_task or req.brief),
+                    first=not record["attempts"] and not req.review_round):
                 record["repo_settings_stop"]["for_the_person"] = words
             if oc is None:
                 oc = Outcome(ok=False, kind="refused", error=held.why)

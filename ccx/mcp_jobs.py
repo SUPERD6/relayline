@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import config, ledger, nested, runners
 from .handoff_store import BODY, KEY, Mailbox, Rejected
+from .leadview import waits_for_the_person
 
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
@@ -88,7 +89,7 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
     out = {}
     if stop and stop.get("for_the_person"):
         out = {"for_the_person": stop["for_the_person"],
-               "next": "show the person for_the_person as it is: the line in it is for them to type, not for you. Once they have, start the task again. Or give it to another AI"}
+               "next": "show the person for_the_person as it is: the line in it is for them to type, not for you. Once they have, the task can be started again. Or give it to another AI"}
     if changed or unknown:
         out["settings_to_look_at"] = (f"this job changed {_cut(', '.join(changed), 200)}, which an AI tool loads from this repository: the "
                                       "person looks at them before that tool is started here again (ccx held)" if changed else
@@ -592,7 +593,7 @@ class Jobs:
         state = {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                  "review_issues": "review found problems"}.get(rec.get("kind"), state)
         look = _to_look_at(rec, ledger.load_run(self.p, rid) if rec.get("run_id") != rid else None)
-        if asks := "next" in look and rec.get("kind") in NOTHING_RAN:
+        if asks := waits_for_the_person(rec):
             state = "needs the person"
         return _kept({
             **look, "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),

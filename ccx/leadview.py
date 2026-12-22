@@ -145,8 +145,10 @@ def receipt_outcome(res: dict) -> str:
 
 def waits_for_the_person(rec: dict) -> str | None:
     """The lines for the person when a run (its record or its receipt) ended before anything was started, because they
-    have to look first. None when an attempt was made: what came of that is the news then."""
-    return (rec.get("repo_settings_stop") or rec).get("for_the_person") if rec.get("kind") == "refused" else None
+    have to look first. None when an attempt was made, or this was to correct what a review found: that is the news then."""
+    if rec.get("kind") != "refused" or rec.get("review_round") or rec.get("fixed_after_review_of"):
+        return None
+    return (rec.get("repo_settings_stop") or rec).get("for_the_person")
 
 
 def receipt_headline(res: dict) -> str:

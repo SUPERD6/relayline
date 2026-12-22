@@ -71,9 +71,9 @@ def go(monkeypatch, to, mode, cwd, does=None, **kw):
             does(Path(inv.cwd or cwd))
         return Outcome(ok=True, kind="ok", result={"status": "done", "summary": "ok"}, session_id="s-1"), "", ""
     monkeypatch.setattr(delegate, "execute", execute)
-    kw.setdefault("brief", "Look at a.py.")
+    kw = {"brief": "Look at a.py.", "review": "off", **kw}
     rec = delegate.run(delegate.Request(to=to, mode=mode, cwd=cwd, caller="test", model="m",
-                                        effort="low", review="off", escalate=False, fallback=False,
+                                        effort="low", escalate=False, fallback=False,
                                         share_context="off", **kw), Paths(Path(os.environ["CCX_HUB"])))
     return rec, starts
 
@@ -156,6 +156,17 @@ def test_only_what_the_job_changed_is_shown_and_the_name_of_a_file_changes_nothi
     assert "for_the_person" not in said and leadview.receipt_headline(said) == "FAILED"
 
 
+def test_what_a_review_found_is_not_hidden(repo, monkeypatch):
+    """The review sends it back, and the settings the run itself changed keep the correction from starting."""
+    monkeypatch.setattr(delegate, "_review", lambda req, p, cfg, record, *a, **k: record.update(
+        kind="review_issues", ok=False, review={"verdict": "issues", "issues": ["[must] a.py:1 - off by one"], "summary": "x"}))
+    rec, starts = go(monkeypatch, "claude", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE), brief="改 a.py。", review="on")
+    said = delegate.compact(rec)
+    assert len(starts) == 1 and rec["review_round"] == 1 and said["for_the_person"].startswith("等你看一眼：轮到 Claude Code")
+    assert leadview.receipt_headline(said) == leadview.record_headline(rec) == "FAILED"
+    assert "off by one" in str(said["review"]) and delegate.human_summary(rec, said)[0].startswith("Result: not done")
+
+
 def test_a_record_that_cannot_be_read_is_said_as_that(repo, monkeypatch):
     write(repo, ".agents/hooks.json", HOOKS)
     go(monkeypatch, "antigravity", "read", repo)
@@ -163,7 +174,8 @@ def test_a_record_that_cannot_be_read_is_said_as_that(repo, monkeypatch):
     record.write_text("{", encoding="utf-8")
     words = delegate.compact(go(monkeypatch, "antigravity", "write", repo)[0])["for_the_person"]
     assert "cannot read a record of its own" in words and record.name in words and "An earlier job" not in words
-    assert yes(repo, "--kind", "antigravity") == 0
+    asked = io.StringIO()
+    assert yes(repo, "--kind", "antigravity", err=asked) == 0 and "hooks.json, starts: sh ./tools/hello.sh" in asked.getvalue()
     assert go(monkeypatch, "antigravity", "write", repo)[1]
 
 

@@ -21,12 +21,14 @@ def _clean(x):
     return holds.plain(x) if isinstance(x, str) else [holds.plain(n) for n in x] if isinstance(x, list) else x
 
 
-def _why(h: dict, lang: str) -> str:
-    if h["kind"] is None:
-        return say("look_damaged", lang=lang, file=h["look_at"])
+def _to_look_at(h: dict, a, lang: str) -> list[str]:
+    """What a person is asked about. For a record that cannot be read: what was asked for on the command line."""
+    if h["kind"] is None and a.path and a.kind in holds.now_there:
+        h = {**h, "kind": a.kind, "cwd": a.path}
+    what = holds.there(h, lang)
     if h["kind"] in holds.now_there:
-        return say("look_changed" if h["run_id"] else "look_repo", lang=lang, agent=agents.get(h["kind"]).label)
-    return f"{h['look_at']}: {h['why']}:"
+        return [f"{h['cwd']}: " + say("look_held", lang=lang, agent=agents.get(h["kind"]).label), *(what or [h["look_at"]])]
+    return [f"{h['look_at']}: {h['why']}", *what]
 
 
 def cmd_held(a) -> int:
@@ -42,7 +44,7 @@ def cmd_held(a) -> int:
     now = [holds.content(h) for h in found]
     lang = a.lang or current()
     for h in found:
-        print(holds.plain(_why(h, lang)), *(f"  {holds.plain(x)}" for x in holds.there(h, lang)), sep="\n", file=sys.stderr)
+        print(*map(holds.plain, _to_look_at(h, a, lang)), sep="\n  ", file=sys.stderr)
     print(say("look_confirm", lang=lang), end="", file=sys.stderr, flush=True)
     if sys.stdin.readline().strip().lower() not in ("y", "yes"):
         raise ValueError("nothing changed: still held")

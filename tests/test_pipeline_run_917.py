@@ -141,7 +141,8 @@ class TestRun(Base):
         with mock.patch.dict(os.environ, {"CCX_HUB": str(self.hub)}):
             holds.hold("codex", self.work, look_at=settings, names=[".codex/config.toml"], why="x", run_id="gone")
         out = self.go("--check", f'"{sys.executable}" -c 0', "change x to 2", code=1)
-        self.assertEqual((out["state"], out["headline"]), ("failed", "WAITING_FOR_YOU"), out)
+        self.assertEqual((out["state"], out["headline"]), ("failed", "FAILED"), out)
+        self.assertEqual(out["stages"][-1]["headline"], "WAITING_FOR_YOU")
         self.assertIn("my-server", out["for_the_person"])
         self.assertIn(out["for_the_person"].splitlines()[0], pipeline.receipt_lines(out))
         with mock.patch.dict(os.environ, {"CCX_HUB": str(self.hub)}):

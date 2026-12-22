@@ -362,8 +362,8 @@ it may not read) cannot be allowed for a read run: ccx could not tell when it ch
 name (`repo_settings_note` in run.json). One exception: settings that a write run of ccx added or changed, anywhere in
 the repository, are held for the tool that loads them, in this run's next attempt too, until a person has looked
 (`repo_settings_changed`). Editing such a file yourself is not enough, type the `--ok`; putting it back as it was before
-the run, or deleting it, is. When an attempt was made before the one that was kept from starting, the run keeps that result and
-its headline, and the lines for you follow it. `ccx relay continue --launch` asks and compares too; there only the `--ok` ends it, or that
+the run, or deleting it, is. When an attempt was made before the one that was kept from starting, or a review found something to correct, the run keeps that
+result, and the lines for you follow it. `ccx relay continue --launch` asks and compares too; there only the `--ok` ends it, or that
 no such settings are left.
 
 ccx looks for these files in every folder of the repository, nearest to the top first and worktrees last, except `.git`,
