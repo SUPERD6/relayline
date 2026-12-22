@@ -1377,7 +1377,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     # lead's shared context attached; never ccx's read-only reviewer or a read task
     lead_note = LEAD_NOTE if shared and req.mode == "write" and not reviewer else ""
     guidance_line = GUIDANCE_LINE.format(path=guidance_path) if slim else ""
-    def make_fresh_prompt():
+    def make_fresh_prompt(brief=brief):
         return (PROMPT_SLIM if slim else PROMPT).format(
             guidance_line=guidance_line,
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief,
@@ -1483,6 +1483,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["requested_model"] = prev.get("requested_model") or first.get("model") or requested["model"]
         if prev.get("quota_fallback"):
             record["quota_fallback"] = dict(prev["quota_fallback"])
+        if (prev.get("takeover") or {}).get("to"):
+            record["takeover"] = dict(prev["takeover"])
     from .sessionguard import start
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -1560,6 +1562,29 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     stop_file=stop_file,
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None)
     want_review = req.mode == "write" and req.review != "off" and not req.ephemeral
+    from . import takeover_run as takeover
+    fix_round = bool(prev and req.review_round and not cont)
+    if fix_round and (prev.get("quota_fallback") or (prev.get("takeover") or {}).get("to")):
+        fell_back = True                 # one switch a job, its fix round included
+
+    def takeover_prompt() -> str | None:
+        """What another vendor's agent is sent when it goes on with this job: the task as first given plus the relay
+        packet (what changed so far, the last check, what a review found). None: a fix round whose first task text is
+        gone, which nobody else can go on with."""
+        from . import relaypack
+        first_task = relaypack.task_text(p, prev) if fix_round else (restart_brief or req.brief).strip()
+        if not first_task:
+            return None
+        body = brief if not fix_round else first_task
+        if req.mode == "write":
+            pack = relaypack.build(p, record, cwd, task=first_task,
+                                   review=(prev or {}).get("review") if fix_round else None,
+                                   spent_usd=req.chain_usd + _spent(record))
+            if any(pack.get(k) for k in ("changed", "check", "review", "said")):     # else there is nothing to pass on
+                body += "\n\n" + relaypack.render(pack, with_task=False)
+        if fix_round:
+            body += "\n\nWhat is left to do (an independent review asked for it):\n" + req.brief.strip()
+        return user_words.attach(make_fresh_prompt(body), words)
     # #427 [review] skip_when_clean (default off): whether the run is clean needs the check's real result and
     # sensitivity, so the review then waits for the check instead of running beside it. A run that cannot be clean
     # whatever the check says (--review on, a fix round, risk visible / critical, [review] mode = "on") keeps it
@@ -2053,8 +2078,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             prompt, session, dispatch_phase = fresh_prompt, None, "recovery"
             i += 1
             continue
-        if oc.kind == "quota" and req.fallback and not fell_back and (not prev or cont):
-            fb = _fallback_plan(req, p, cfg, spec)
+        if oc.kind == "quota" and req.fallback and not fell_back and (not prev or cont or fix_round):
+            fb = _fallback_plan(req, p, cfg, spec, exclude=takeover.reviewers(prev) if fix_round else ())
+            next_prompt = takeover_prompt() if fb else None
+            fb = fb if next_prompt else None
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the fallback is not in the list
             if stopped and not fb:
                 _stopped_by_list(record, {**stopped, "step": f"the quota fallback from {spec['rung']}"})
@@ -2078,7 +2105,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                 f"（{to} -> {fb['agent']}）")}
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
-                prompt, session = first_prompt, None      # fresh session on the other agent
+                prompt, session = next_prompt, None       # fresh session on the other agent, told how far it got
                 i += 1
                 continue
         if oc.kind == "quota" and cli == "codex" and to == "codex" and not extra                 and not req.ephemeral and req.caller != "ccx-review":
@@ -2239,6 +2266,28 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             dispatch_phase = "escalation"
             i += 1
             continue
+        if (req.fallback and not fell_back and (not prev or cont or fix_round) and not req.ephemeral
+                and takeover.stopped_midway(oc) and takeover.enabled(cfg) and not stop_file.exists()):
+            # the agent's program ended without a result (killed, crashed, never came up) and no rung of its own is
+            # left: once, another vendor's agent goes on from the files as they are
+            note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200]}
+            left = takeover.still_running(record)
+            fb = None if left else _fallback_plan(req, p, cfg, spec, takeover=True,
+                                                  exclude=takeover.reviewers(prev) if fix_round else ())
+            next_prompt = takeover_prompt() if fb else None
+            if fb and next_prompt:
+                fell_back = True
+                note["to"] = fb["agent"]
+                record["takeover"] = note
+                _write_record(run_dir, record)
+                plan = plan[:i + 1] + [fb]
+                dispatch_phase = "recovery"
+                prompt, session = next_prompt, None
+                i += 1
+                continue
+            note["not_switched"] = takeover.why_not(p, cfg, to, left, fb, takeover.reviewers(prev) if fix_round else ())
+            record["takeover"] = note
+            _write_record(run_dir, record)
         break
 
     if (run_dir / "final.lock").exists():     # --abandon can land during the last attempt's checks
@@ -2465,7 +2514,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               "Change only what the task needs; do not add checks or hardening it did not ask for."
                               + (REVIEW_LINE if req.finish_note else ""),
                               resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", risk=req.risk,
-                              review_round=req.review_round + 1, check=req.check, fallback=False, task=req.task,
+                              review_round=req.review_round + 1, check=req.check, fallback=req.fallback, task=req.task,
                               check_not_run=req.check_not_run, check_origin=req.check_origin,
                               check_spec=req.check_spec,
                               escalate=req.escalate,       # #1058: --no-escalate holds for the fix round too
@@ -2864,6 +2913,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["base_behind"] = record["base_behind"]
     if record.get("quota_fallback"):
         out["quota_fallback"] = record["quota_fallback"]
+    if record.get("takeover"):              # the agent stopped without a result: who went on, or why nobody did
+        out["takeover"] = record["takeover"]
     if record.get("quota_stop"):
         out["quota_stop"] = record["quota_stop"]
     if record.get("quota_no_switch"):

@@ -570,6 +570,8 @@ SETTINGS = {
     "defaults.ab_self_rate": (float, "share of routed tasks the lead does itself to measure savings (0 = off)"),
     "defaults.max_escalations": (int, "stronger rungs to try after a verified failure"),
     "defaults.capacity_fallback": (_bool, "true | false: skip models at capacity, at most two switches (default true)"),
+    "defaults.crash_fallback": (_bool, "true | false: when an agent's program ends without a result and it has no rung of "
+                                       "its own left, another vendor's agent goes on from its files, once (default true)"),
     "defaults.focused_retry": (_bool, "true | false: when ccx's --check fails after the sub-agent said done, the next "
                                       "attempt on the same agent continues its session with the failing command and "
                                       "~2000 characters of its output, told to fix only that (default false: the "
