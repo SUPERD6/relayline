@@ -112,20 +112,61 @@ def installed_hub(skills_dir: Path) -> Path | None:
 
 
 def load_state(p: Path | None = None) -> dict:
-    p = p or state_path()
-    if p.exists():
+    return _read_json(p or state_path()) or {"offsets": {}, "counts": {}, "last_decay": time.time(), "outcomes": []}
+
+
+def _read_json(path: Path) -> dict | None:
+    """The JSON object in `path`; None when there is no file. One that cannot be used is moved to `<name>.bad-<time>`
+    first, so the next write does not wipe what was learned. OSError when it cannot be moved either (Windows: another
+    process has it open). The same as ccx/tailread.py read_json, which this standalone script cannot import."""
+    problem: Exception | None = None
+    for i in range(6):
+        if i:
+            time.sleep(0.05)
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            pass
-    return {"offsets": {}, "counts": {}, "last_decay": time.time(), "outcomes": []}
+            obj = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(obj, dict):
+                return obj
+            problem = ValueError("not a JSON object")
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, RecursionError) as e:
+            problem = e
+        if i < 2:                     # an older copy of this script writes in place: it may be in the middle of that
+            continue
+        name, n = f"{path.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
+        kept = path.with_name(name)
+        while kept.exists():
+            n += 1
+            kept = path.with_name(f"{name}-{n}")
+        try:
+            os.rename(path, kept)
+        except OSError as e:
+            problem = e
+            continue
+        print(f"task-routing: {path.name} could not be read ({type(problem).__name__}); kept as {kept.name}, "
+              "starting a new one", file=sys.stderr)
+        return None
+    raise OSError(f"{path} could not be read or moved aside: {problem}")
 
 
 def save_state(s: dict, p: Path | None = None) -> None:
     p = p or state_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     s["outcomes"] = s.get("outcomes", [])[-1000:]
-    p.write_text(json.dumps(s, indent=1), encoding="utf-8")
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(s, indent=1), encoding="utf-8")
+        for i in range(60):           # Windows does not replace a file while someone reads it: wait up to 3 s
+            try:
+                os.replace(tmp, p)
+                break
+            except PermissionError:
+                if i == 59:
+                    raise
+                time.sleep(0.05)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def bench():

@@ -212,18 +212,15 @@ def _machine_turn(hook_input: dict) -> bool:
 
 
 SHOWN = "#shown"            # key in context-hints.json: {conversation: hints so far}
+HINTS_KEEP = 100            # conversations kept there, latest hint last; a dropped one starts over with a first hint
 
 
 def _hint_state(path: Path) -> tuple[dict, dict]:
     """(context-hints.json, its SHOWN part). A conversation's own entry stays the bare turn number of its last hint:
     an older ccx does int() on it, and failing there would drop everything its `ccx turn` had to say (#838).
-    A file or part that is not a JSON object counts as empty."""
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        state = {}
-    if not isinstance(state, dict):
-        state = {}
+    A part that is not a JSON object counts as empty; so does the file, which is kept beside it (tailread.read_json)."""
+    from . import tailread
+    state = tailread.read_json(path)
     shown = state.get(SHOWN)
     return state, shown if isinstance(shown, dict) else {}
 
@@ -247,7 +244,7 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
     comes `every` turns after the first, then after twice that gap each time (state in the hub). Nothing on a machine
     turn, which also leaves the schedule as it was. Advice for the lead only: a ccx sub-agent (CCX_DEPTH > 0)
     gets nothing, since handing over to a fresh conversation is not its call."""
-    from . import learn, sessions
+    from . import learn, oslock, sessions
     if not turn_hint_for(agent) or not hook_input.get("transcript_path") or _in_subagent():
         return ""
     got = sessions.of(agent).last_turn(Path(hook_input["transcript_path"]), p.state / "context-turns.json")
@@ -261,15 +258,37 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
     if not text or _machine_turn(hook_input):     # after the read: its saved offset moves on every turn
         return ""
     state_f = p.state / "context-hints.json"
-    state, shown = _hint_state(state_f)
     sid = hook_input.get("session_id") or hook_input["transcript_path"]
+    lock = None
+    try:
+        lock = oslock.take(state_f.with_suffix(".lock"), 0, BlockingIOError)
+    except oslock.Unlockable:
+        pass                                  # no locks here: as before there was one
+    except BlockingIOError:                   # another conversation is writing: this hint is not counted
+        return text if _hint_due(state_f, sid, turns, every, save=False) else ""
+    try:
+        return text if _hint_due(state_f, sid, turns, every) else ""
+    finally:
+        if lock:
+            oslock.let_go(lock)
+
+
+def _hint_due(state_f: Path, sid: str, turns: int, every: int, save: bool = True) -> bool:
+    """Is it time for this conversation's next hint? If so, write that down (`save`)."""
+    from . import tailread
+    try:
+        state, shown = _hint_state(state_f)
+    except OSError:                           # not to be written over: nothing to say until it can be read
+        return False
     last, n = state.get(sid), 0
     if type(last) is int and last >= 0:                 # anything else: as never shown
         n = _count(shown.get(sid))
         if turns - last < every << min(n - 1, 30):      # the cap only keeps a damaged count from a huge number
-            return ""
-    state[sid], shown[sid] = turns, n + 1
-    state[SHOWN] = shown
-    state_f.parent.mkdir(parents=True, exist_ok=True)
-    state_f.write_text(json.dumps(state), encoding="utf-8")
-    return text
+            return False
+    if save:
+        state.pop(SHOWN, None)
+        state.pop(sid, None)
+        state[sid], shown[sid] = turns, n + 1                       # the latest goes last
+        kept = dict(list(state.items())[-HINTS_KEEP:])
+        tailread.write_json(state_f, {**kept, SHOWN: {k: v for k, v in shown.items() if k in kept}})
+    return True

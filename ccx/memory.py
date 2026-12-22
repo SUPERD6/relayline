@@ -23,7 +23,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import hooktimeout
+from . import hooktimeout, tailread
 from .config import Paths
 
 NOTES_BEGIN = re.compile(r"<!--\s*ccx:notes begin seq=(\d+)\s*-->")
@@ -299,18 +299,11 @@ def _last_seq(p: Paths) -> int:
 
 
 def load_cursors(p: Paths) -> dict:
-    f = _cursors(p)
-    if f.exists():
-        try:
-            return json.loads(f.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            pass
-    return {}
+    return tailread.read_json(_cursors(p))
 
 
 def _save_cursors(p: Paths, c: dict) -> None:
-    _cursors(p).parent.mkdir(parents=True, exist_ok=True)
-    _cursors(p).write_text(json.dumps(c, indent=2), encoding="utf-8")
+    tailread.write_json(_cursors(p), c)        # lost on a full disk: the same notes are shown once more
 
 
 STALE_DAYS = 30

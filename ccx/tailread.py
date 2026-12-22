@@ -14,6 +14,8 @@ import hashlib
 import json
 import os
 import re
+import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -139,6 +141,42 @@ def _sweep(path: Path) -> None:
                 old.unlink()
             except OSError:
                 pass
+
+
+def read_json(path: Path) -> dict:
+    """The JSON object in `path`, for a file that is read, changed and written back (`write_json`). Only a missing file
+    is simply empty: one that cannot be used is moved to `<name>.bad-<time>` first, so the next write does not wipe it.
+    OSError when it cannot be moved either (Windows: another process has it open); the caller must not write then.
+    The standalone skill script skills/task-routing/scripts/task_routing.py has its own copy of this."""
+    problem: Exception | None = None
+    for i in range(6):
+        if i:
+            time.sleep(0.05)
+        try:
+            obj = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(obj, dict):
+                return obj
+            problem = ValueError("not a JSON object")
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, RecursionError) as e:
+            problem = e
+        if i < 2:                     # an older ccx writes in place: it may be in the middle of that
+            continue
+        name, n = f"{path.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
+        kept = path.with_name(name)
+        while kept.exists():
+            n += 1
+            kept = path.with_name(f"{name}-{n}")
+        try:
+            os.rename(path, kept)
+        except OSError as e:
+            problem = e
+            continue
+        print(f"ccx: {path.name} could not be read ({type(problem).__name__}); kept as {kept.name}, starting a new one",
+              file=sys.stderr)
+        return {}
+    raise OSError(f"{path} could not be read or moved aside: {problem}")
 
 
 def write_json(path: Path, obj) -> None:
