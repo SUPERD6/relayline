@@ -125,8 +125,9 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
                 continue
         elif it["status"] not in states:
             continue
-        pieces[i] = dict(title=it.get("title"), to=it.get("to") or "auto", status=it["status"],
-                         mode=workqueue._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
+        named = {k: it[k] for k in ("model", "effort") if it.get(k)}       # the person sees what they allow
+        pieces[i] = dict(title=it.get("title"), to=it.get("to") or ("" if named else "auto"), status=it["status"],
+                         **named, mode=workqueue._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
     if not live and not pieces:
         raise BatchNotReady("no pieces in this batch, check ccx q ls or add work with ccx q add")
     if not live:

@@ -149,7 +149,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--no-ab` | Shipped (L0/L1); `--autonomy L2` Experimental (auto-merge end to end is not verified); `--quota` Experimental (quota ordering and reassignment: fake CLIs and replayed samples only) |
 | Look first | `--dry-run`: the rungs it would try; runs nothing | Shipped |
 
-Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
+Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to --model --effort
 --budget --plan`), `q ls` (`--gate --long`), `q run` and `q resume` (`--max --once --lanes --gate --from --force --bg`), `q accept` (`--all-ready --check --dry-run
 --into-protected`), `q done` (`--ok --note`), `verify` spot checks (`--sweep --after-h --sample --list --days --project
 --state --include-evals --builtin --b --agent-id`), `route` and `propose` (`--lead --ctx-files --ctx-tokens --lead-ctx

@@ -334,7 +334,8 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0):
         parts.append(f"{skipped} option{'s' if skipped != 1 else ''} omitted, see page")
     for n, i in enumerate(order):
         item = pieces[i]
-        label = " ".join(str(x) for x in (i, item.get("title"), item.get("mode"), item.get("to")) if x)
+        label = " ".join(str(x) for x in (i, item.get("title"), item.get("mode"), item.get("to"), item.get("model"),
+                                           item.get("effort")) if x)
         if not fits([label, *omitted(len(order) - n - 1)]):
             parts.extend(omitted(len(order) - n))
             break

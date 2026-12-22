@@ -9,12 +9,12 @@ class TestDroppedFields(QEnv):
     def test_named_fields_are_warned_by_task(self):
         out = self.plan({"tasks": [
             {"id": "a", "brief": "look at a", "cwd": "sub", "tier": "T3", "review": True},
-            {"id": "b", "brief": "look at b", "model": "m", "effort": "high"},
+            {"id": "b", "brief": "look at b", "effort": "high"},
             {"id": "c", "brief": "look at c"}]})
         self.assertEqual(len(out["warnings"]), 1, out)
         w = out["warnings"][0]
         self.assertIn("a: cwd, tier, review", w)
-        self.assertIn("b: model, effort", w)
+        self.assertIn("b: effort", w)                                # without a model it would pin nothing (#1599)
         self.assertNotIn("c:", w)
         self.assertEqual(len(out["added"]), 3)                    # the warning drops nothing else
         self.assertNotIn("tier", self.items()[out["added"][0]])   # and it is true: the queue item has no such field

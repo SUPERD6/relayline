@@ -355,8 +355,9 @@ ccx archive --restore <run>           # retry a partial restore with the same ru
 ccx batch plan.json                   # independent tasks in parallel; parallel writers get separate worktrees
                                       # (with uncommitted changes they share the folder: commit first);
                                       # `deps` / `depends_on` are NOT read (output: deps_ignored): use `ccx q add --plan`
-                                      # (`ccx q add --plan` does not keep per-task cwd / tier / model / effort / review, and warns)
+                                      # (`ccx q add --plan` does not keep per-task cwd / tier / review, and warns)
 ccx q add "title" --brief "..." [--dep q1] [--check CMD] [--minutes 30] [--budget 1]   # the project's work queue
+                                      # --model M [--effort E] (or `model`, `effort` in a plan): exactly that model, else the piece stops
 ccx q run | resume | tree | done q3 --ok 1   # run every ready piece in parallel; a piece too big splits itself
 ccx q add --plan plan.json            # a whole plan: {"tasks": ...} or task-split's {"pieces": ...} (depends_on, files)
 ccx q run --gate                      # dependents start only after `ccx q done <id> --ok 1` (default off); parallel

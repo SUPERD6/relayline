@@ -41,6 +41,9 @@ def cmd_q(a) -> int:
     root = _root(a)
     if a.q_cmd == "add":
         if a.plan:
+            if a.model or a.effort:
+                raise ValueError("--model and --effort are for one typed piece: in a plan, write `model` and `effort` "
+                                 "in the task")
             plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
             out = wq.add_plan(root, plan)
             tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
@@ -49,11 +52,14 @@ def cmd_q(a) -> int:
                 out["warnings"] = [*out.get("warnings", []), *told]
             _out(out)
             return 0
+        if a.effort and not a.model:
+            raise ValueError("--effort goes with --model here: routing picks the effort together with the model")
         # a check typed here is the person's (or the lead's own command line): it runs as given. ccx notes that in its
         # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed)
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
-                    minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget)
+                    minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, model=a.model, effort=a.effort,
+                    budget_usd=a.budget)
         if a.check:
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
@@ -144,7 +150,7 @@ def cmd_q(a) -> int:
                 return _refused_batch(a, root, refusal, os.environ.get(BG))
         if info:
             q = wq.load(root)
-            ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
+            ready = [{"id": x["id"], "title": x.get("title"), **{k: x[k] for k in ("to", "model", "effort") if x.get(k)}}
                      for x in wq.ready(q, bool(getattr(a, "gate", False)))]
             plan = {"queue": str(root), "ready": ready}
             if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
@@ -638,6 +644,10 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 "to": it.get("to"), "minutes": it.get("minutes"), "kind": it.get("kind"), "mode": m["mode"],
                 "mode_source": m["source"], "mode_why": m["why"], "cwd": str(root), "force": True,
                 "_self_first_request_source": "queue", "_user_force": user_force}
+        pinned = {}
+        if it.get("model"):                                # as `ccx ask --no-fallback`: this model or a stop, no other
+            spec |= {"model": it["model"], "effort": it.get("effort")}
+            pinned = {"pinned": True, "fallback": False}
         if not spec["minutes"]:
             spec["clarity"] = "goal"                       # switch on routing even without an estimate
         kw, route = resolve(spec, caller, p, cfg)
@@ -684,7 +694,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
                           resume_run=resume or warm, continued=bool(warm and not resume),
-                          budget_usd=left, worktree=worktree, **kw), p)
+                          budget_usd=left, worktree=worktree, **{**kw, **pinned}), p)
         current = wq.load(root)["items"][it["id"]]
         if not _still_live(p, current, live):
             return stale()
@@ -945,7 +955,7 @@ def _queue_stop(a) -> dict | None:
 
 def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
            shared: list | None = None, report=None) -> dict | None:
-    """Warm lanes: ready items for the same agent and mode share at most n sessions, one after another. An item is
+    """Warm lanes: ready items for the same agent, mode and named model share at most n sessions, one by one. An item is
     tried once per `q run` (one routing skipped stays todo and would otherwise be picked again and again). Writers
     of one round get worktrees (_place). A run that hit quota/auth: the lanes start nothing new (their next items
     stay todo), then it stops (`stopped: backpressure`)."""
@@ -1006,7 +1016,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             if kind:
                 hit.setdefault("stop", _backpressure(kind, got.get("rec")))
             return res, got.get("rec")
-        done += lanes.run_lanes(lanes.split(batch, n, lambda it: (it.get("to"), it.get("mode"))), step,
+        done += lanes.run_lanes(lanes.split(batch, n, lambda it: (it.get("to"), it.get("mode"), it.get("model"))), step,
                                 lanes.limits(cfg), width)
         wq.close_parents(root)
         if hit:
@@ -1398,8 +1408,8 @@ def register(sub) -> None:
     qs = qp.add_subparsers(dest="q_cmd", required=True)
     ad = qs.add_parser("add", help="add a piece (or --plan plan.json with ids and deps)",
                        epilog="See also `ccx batch`: runs a plan file right away with no queue; it ignores `deps`, but "
-                       "reads per-task cwd, tier, model, effort and review, which the queue does not keep (--plan warns when "
-                       "a task names one: the queue routes each piece itself and leaves `review` at its default (auto)).")
+                       "reads per-task cwd, tier and review, which the queue does not keep (--plan warns when a task names "
+                       "one: the queue routes each piece that names no `model` and leaves `review` at its default (auto)).")
     ad.add_argument("title", nargs="?", default="")
     ad.add_argument("--brief")
     ad.add_argument("--dep", action="append", help="id it waits for (repeat)")
@@ -1409,9 +1419,13 @@ def register(sub) -> None:
     ad.add_argument("--mode", choices=["read", "write"])
     ad.add_argument("--kind", choices=["code", "read", "research", "write"])
     ad.add_argument("--to")
+    ad.add_argument("--model", help="run this piece on exactly this model: no other model or agent takes over; when it "
+                    "cannot be used the piece stops and says so (default: routing picks). Name the agent too (--to) when "
+                    "the name does not say whose it is")
+    ad.add_argument("--effort", help="reasoning effort, only together with --model")
     ad.add_argument("--budget", type=float, help="this item's budget (API-equivalent USD); split parts share it")
     ad.add_argument("--plan", help="plan JSON: {\"tasks\": [{id, title?, brief, deps?, check?, minutes?, mode?, kind?, "
-                    "to?, files?}]} or task-split's {\"pieces\": [{id, title, depends_on?, files?}]}; a dependency may "
+                    "to?, model?, effort?, files?}]} or task-split's {\"pieces\": [{id, title, depends_on?, files?}]}; a dependency may "
                     "name a later piece; an unknown id is an error")
     hold = qs.add_parser("hold", help="wait for an answer before dispatching a piece")
     hold.add_argument("id", help="piece id (q1 or 1)")
@@ -1456,7 +1470,7 @@ def register(sub) -> None:
             r.add_argument("--reason", help="one line explaining the retry, recorded on the item")
         r.add_argument("--max", type=int, help="parallel runs (default: defaults.max_parallel)")
         r.add_argument("--once", action="store_true", help="one round only")
-        r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent share at "
+        r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent (and named model) share at "
                        "most N sub-sessions, one item after another (default: [lanes] default, 0 = off)")
         r.add_argument("--gate", action="store_true", help="an item's dependents start only after your verdict "
                        "on it (`ccx q done <id> --ok 1`), not as soon as its run reports done (default: off)")

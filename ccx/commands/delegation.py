@@ -94,7 +94,7 @@ NO_CHECK_NUDGE = ("ccx: tip: this run may edit files and has no --check; add --c
 DEPS_IGNORED_WHY = ("`ccx batch` does not wait for dependencies: these tasks name `deps` / `depends_on`, which were "
                     "ignored, so they were not run after what they depend on. For tasks that must run in order use "
                     "`ccx q add --plan <plan.json>` and `ccx q run`, which wait for them (the queue does not keep a "
-                    "task's `cwd`, `tier`, `model`, `effort`, `review` or `reviewer`: it routes each piece itself and leaves `review` at its default (auto))")
+                    "task's `cwd`, `tier`, `review` or `reviewer`: it routes each piece that names no `model` and leaves `review` at its default (auto))")
 
 
 def _background(argv: list[str], p, procs: list | None = None) -> dict:
@@ -2257,7 +2257,7 @@ def register(sub) -> None:
     sp.set_defaults(fn=cmd_stop)
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
                        epilog="See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
-                       "waits for `deps`, which batch ignores; it does not keep per-task cwd, tier, model, effort or "
+                       "waits for `deps`, which batch ignores; it does not keep per-task cwd, tier or "
                        "review, and has no --merge (small pieces as one run). Its worktree pieces land with "
                        "`ccx q accept`.")
     b.add_argument("plan")

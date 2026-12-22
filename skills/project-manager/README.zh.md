@@ -85,7 +85,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 - 算，你来拆：「这个项目分工去做」「分工下去做」「几个一起做」「找几个人并行做完」「把这个文件拆成几个模块，分给几个人做」、
   "split this up and get it done"、"run it with a few agents in parallel"、"farm it out"；
 - 算，用户点名怎么分：「拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审」「全部给 Codex 写，Gemini 来审」、"split it in three: Codex does the
-  API, Claude the UI"。块数、谁做什么、先后都照他说的；做不到的（某家没装、他点的两块改同一个文件、钉了型号或推理强度：
+  API, Claude the UI"。块数、谁做什么、先后都照他说的；做不到的（某家没装、他点的两块改同一个文件、只钉推理强度没钉型号：
   第 5 步）当场说清楚，在表里写上换成什么；
 - 不算：只问（「怎么拆比较好？」"how should I split this?"「先给我个分工表看看，别动手」：用 task-split，只出计划）；
   代码层面的拆（「这个函数拆成两个」"split this file into modules"）；普通小改。一个大任务、没提分工：agent-delegate
@@ -108,8 +108,8 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
    `depends_on`、`files`、`check`、`mode`。块的 `check` 只有在用户把那条命令列进 `check.plan_commands` 时才跑命令；
    否则写成查文件的检查（`{"file_exists": "路径"}`、`{"file_contains": {"path": ..., "text": ...}}`、
    `{"changed_only": ["src/*"]}`），不然它不会跑（`check_not_run`）。不到 10 分钟的块并到邻块。只剩一块：不出表，派一次（agent-delegate）或自己做。
-5. 每块谁做，写进它的 `to`：队列只记哪一家、在这一家里选型号，所以表里的「哪一家」作数，型号只是路由的预估（实际用的
-   看第 11 步）。不给任何一种活固定配哪家；按下面的顺序定，先答上的算：
+5. 每块谁做，写进它的 `to`：没钉型号时，队列只记哪一家、在这一家里选型号，所以表里的「哪一家」作数，型号只是路由的预估
+   （实际用的看第 11 步）。不给任何一种活固定配哪家；按下面的顺序定，先答上的算：
    1. 用户这次点名的：那一家，`"by": "person"`；
    2. 用户让你记下的偏好：`ccx roles`（项目的 `.ccx/roles.toml` 优先于 hub 的），一种活一个角色，名字由用户定（`build`、
       `review`、`ui`、`backend`、`docs` 等）；用角色里的那一家，`"by": "role"`；`other`（ccx 里指「不是最近一次 build 运行的那家」）在这里按「不是被审那块的那家」理解；
@@ -125,10 +125,14 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
      比如 `gemini`；`ui Y:auto`；他说「这个项目」就加 `--project`），并用一句话告诉他记了什么、`ccx roles` 能看（每行的 `source`
      说明记在哪）、`ccx roles unset review` 能删（当时加了 `--project` 的也要加）。只是从以往运行里看出的习惯：
      一句话建议，不自己去记；
-   - 用户钉了型号或推理强度：队列只保留「哪一家」（#941），要说明型号由路由定。只有不和别的块共用文件、也没有块等它的那一块，
-     才可以放到队列外：表里照列、注明在队列外，但交给队列的计划里拿掉它（不拿掉会跑两次）；用
-     `ccx run --to <那家> --model <m> --effort <e> --worktree --bg --check "CMD"` 跑，查过后按 `commit_state.next` 提交、
-     合并它的分支 `ccx/<run_id>`，再 `ccx verify <run_id> --ok 1|0`。只钉推理强度、不钉型号做不到；
+   - 用户钉了型号（带不带推理强度都行）：写进这一块的 `"model"`（和 `"effort"`）。队列就用它跑，不让别的型号或别家顶上
+     （#941、#1599）；用不了时这一块停下并说明，由你去问用户。他换了型号：`ccx q done <id> --ok 0`；
+     用 `ccx q add --plan` 重新加这一块（计划里只写它，保留 `files`、`check`，换上新的 `model`；`depends_on` 写队列编号，如
+     `q2`，就是 `ccx q ls --long` 里旧块的 `deps`）；新的验收后，旧块有 worktree、又没有别的未验收的块在用，就先删
+     （`git worktree remove --force`），再 `ccx q done <旧 id> --ok 1 --note "由 <新 id> 完成"`，放行等
+     旧块的那些。不要对旧块 `q accept`，不管 `not_merged` 怎么提示：那会把旧块的半成品合到新块上面。（拆出来的子块：父块也要
+     同样 `q done --ok 1`。）这里只写用户钉的，不写路由的预估（那个是 `rung`）。
+     只钉推理强度、不钉型号做不到；
    - 「互相审」：每个写代码的块后面加一个只读块（`"mode": "read"`，`depends_on` 指向被审的块，简报写「按 <那块的任务> 审
      <那块> 的改动，列出必须改的地方，带 file:line」）。谁来审也按上面的顺序（有 `review` 角色用它，否则另一家装了且
      `can_work` 的）。只有一家：同一家、新会话审，表里写明不是跨家审查。默认的审查（`--review` auto）不会每块都审。
@@ -167,7 +171,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
   （这也会把那次运行记成做对，要在 note 里写明）。不管 `not_merged` 怎么提示，都不要 `q accept` 这块：会把失败那次的半成品合到
   你的版本上。放弃：`ccx q done <id> --ok 0`。
 - 额度或登录停了：`q run` 以 `stopped: backpressure` 结束，不再开新块。告诉用户是哪一家、几点恢复；恢复后 `ccx q run --max 1`
-  （崩了或窗口关了用 `ccx q resume`）。单次运行撞额度会自动换另一家试一次。
+  （崩了或窗口关了用 `ccx q resume`）。单次运行撞额度会自动换另一家试一次，点名了型号的块除外。
 - 用户改主意：`ccx q budget 0`（不再开新块），对每个还在跑的 `ccx stop <run_id>`，不要了的块 `ccx q done <id> --ok 0 --note
   "cancelled"`（队列没有删除；已经跑完的块这样做也会把那次运行记成做错，影响路由学习，要告诉用户）。还没合进来的 worktree 块不会进分支；已经合进来的是一个合并提交（`q accept` 输出里的 `head`），
   撤不撤由用户定。按新说法出新表；再跑之前把预算调到已花的之上（`ccx q ls --long` 里的 `spent_usd`）。

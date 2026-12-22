@@ -132,7 +132,7 @@ asking.
   "split this up and get it done", "run it with a few agents in parallel", "farm it out";
 - yes, the person names the split: "拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审", "全部给 Codex 写，Gemini 来审",
   "split it in three: Codex does the API, Claude the UI". Keep their number of pieces, who does what and the order; what cannot be done (a vendor
-  not installed, two of their pieces on one file, a pinned model or effort: step 5) you say at once, with what replaces
+  not installed, two of their pieces on one file, a pinned effort without a model: step 5) you say at once, with what replaces
   it, in the table;
 - no: a question ("怎么拆比较好？", "how should I split this?", "先给我个分工表看看，别动手": task-split, a plan only); a
   split in code ("这个函数拆成两个", "split this file into modules"); a small edit. A large task with no word about
@@ -164,8 +164,8 @@ asking again; only step 2's one question and what step 7 lists stop you.
    `{"file_contains": {"path": ..., "text": ...}}`, `{"changed_only": ["src/*"]}`) or it does not run
    (`check_not_run`). A piece under ~10 minutes joins a neighbour. One
    piece left: no table, one delegation (agent-delegate) or do it yourself.
-5. Who does each piece, written into its `to`: the queue keeps only the vendor and routes inside it, so the
-   table's vendor holds and its model is routing's estimate (the report says what ran, step 11). No
+5. Who does each piece, written into its `to`: the queue routes inside that vendor unless the piece names a `model`, so
+   the table's vendor holds and a model from routing is an estimate (the report says what ran, step 11). No
    vendor is set for a kind of work; decide in this order, the first that answers wins:
    1. what the person said this time: that vendor, `"by": "person"`;
    2. what they asked you to remember: `ccx roles` (a project's `.ccx/roles.toml` wins over the hub's), one role per
@@ -187,12 +187,16 @@ asking again; only step 2's one question and what step 7 lists stop you.
      it (each row's `source` says where) and `ccx roles unset review` removes it (with `--project` for one recorded
      with it). A habit you only
      notice in past runs: suggest it in a line, never set it yourself;
-   - a model or effort the person pinned: the queue keeps only the vendor (#941), so say the model is routing's. Only
-     a piece that shares no file and that nothing waits on may go outside the queue: keep it in the table, marked
-     outside the queue, but leave it out of the plan you queue (queued too, it would run twice); run it with
-     `ccx run --to <vendor> --model <m> --effort <e> --worktree --bg --check "CMD"`; after checking, commit as its
-     `commit_state.next` says, merge its branch `ccx/<run_id>` and `ccx verify <run_id> --ok 1|0`. An effort
-     without a model cannot be pinned;
+   - a model the person pinned (with or without an effort): write it into the piece as `"model"` (and `"effort"`). The
+     queue runs exactly that and lets no other model or vendor take over (#941, #1599); when it cannot be used the
+     piece stops and says so, and you ask the person. With their new choice: `ccx q done <id> --ok 0`; add the piece again
+     with `ccx q add --plan` (a plan of that one piece with its `files` and `check`, its `depends_on` as queue ids such as
+     `q2`: the old piece's `deps` in `ccx q ls --long`, and the new `model`); once the new one is accepted, remove the
+     old one's worktree if it has one that no other unaccepted piece shares (`git worktree remove --force`), then
+     `ccx q done <old id> --ok 1 --note "done as <new id>"` releases what waits for it. Never `q accept` the old one,
+     whatever a `not_merged` hint says: it would merge its partial work over the new one's. (A part of a split piece:
+     its parent needs the same `q done --ok 1`.) Only a pin goes there, never routing's estimate (that is `rung`).
+     An effort without a model cannot be pinned;
    - "互相审" / "review each other": for each piece that builds, add a read piece (`"mode": "read"`, `depends_on` that
      piece, brief "review the change made for <piece> against <its task>; list must-fix items with file:line"). Who
      reviews follows the same order (a `review` role, else another installed vendor with `can_work`). Only one
@@ -242,7 +246,7 @@ asking again; only step 2's one question and what step 7 lists stop you.
   says: it would merge the failed run's partial work over yours. Given up: `ccx q done <id> --ok 0`.
 - A quota or login stop: `q run` ends with `stopped: backpressure` and starts nothing new. Tell the person which
   vendor and when it resets; then `ccx q run --max 1` (after a crash or a closed window: `ccx q resume`). One run that
-  hits a quota retries once on the other vendor by itself.
+  hits a quota retries once on the other vendor by itself, unless its model was named.
 - The person changes their mind: `ccx q budget 0` (no new piece starts), `ccx stop <run_id>` for each live one,
   `ccx q done <id> --ok 0 --note "cancelled"` for each piece no longer wanted (the queue has no delete; on a run
   that already finished this also records it as wrong for routing: say so to the person). A worktree

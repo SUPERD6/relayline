@@ -11,7 +11,7 @@ dispatches the pieces, collects them, checks them and reports.
 
 **You decide the split.** Say how: "split it into 4 sub-sessions, Codex writes the backend, Claude the UI, then they
 review each other". The assistant keeps your number of pieces, who does what and the order. What it cannot do (a
-vendor that is not installed, two of your pieces on the same file, a pinned model the queue does not keep yet, #941)
+vendor that is not installed, two of your pieces on the same file)
 it says at once and writes the replacement into the table.
 
 **You let it decide.** Say only "split this up and get it done" (or "这个项目分工去做", "几个一起做"). The assistant splits,
@@ -48,8 +48,9 @@ No check (done is judged by reading): docs.
 Critical path: api -> docs (about 56.0 min of work).
 ```
 
-What the table guarantees is the vendor: the queue keeps only that and picks the model inside it when the piece
-starts (a model shown, like `claude:haiku:low`, is routing's estimate, #941); the report at the end says which model
+What the table guarantees is the vendor, and the model where you named one (the piece then stops rather than run on
+another). For the others the queue picks the model inside the vendor when the piece starts (a model shown, like
+`claude:haiku:low`, is routing's estimate, #941); the report at the end says which model
 each piece actually ran on. The table comes from
 `python skills/task-split/scripts/split_plan.py check .ccx/split-plan.json --table` (`--table zh` for Chinese
 headings); the plan lives under `.ccx/` so it does not make the project folder look changed. The same plan goes to `ccx q add --plan`, and `ccx q run` keeps pieces that share a file apart. At
