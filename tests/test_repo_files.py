@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import b3_capture as B  # noqa: E402
 from ccx import agents, cli, delegate, desk_events, holds, leadview, repofiles, ui  # noqa: E402
 from ccx.agents.codex import codex_invocation, without_repo_settings  # noqa: E402
+from ccx.commands import held  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.runners import Outcome  # noqa: E402
 
@@ -165,6 +166,25 @@ def test_what_a_review_found_is_not_hidden(repo, monkeypatch):
     assert len(starts) == 1 and rec["review_round"] == 1 and said["for_the_person"].startswith("等你看一眼：轮到 Claude Code")
     assert leadview.receipt_headline(said) == leadview.record_headline(rec) == "FAILED"
     assert "off by one" in str(said["review"]) and delegate.human_summary(rec, said)[0].startswith("Result: not done")
+
+
+def test_the_question_is_about_what_is_there_now_in_the_folder_named(repo, monkeypatch):
+    """The worktree a job changed settings in is gone, its files are in the main folder by now."""
+    rec, _ = go(monkeypatch, "codex", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE), worktree=True)
+    write(repo, ".claude/settings.json", CLAUDE)
+    git(repo, "worktree", "remove", "--force", rec["cwd"])
+    asked = io.StringIO()
+    assert yes(repo, "--kind", "claude", answer="n\n", err=asked) == 3
+    assert "An earlier job of ccx changed" in asked.getvalue() and str(repo / ".claude" / "settings.json") in asked.getvalue()
+    assert "is left here" not in asked.getvalue()
+    asked = io.StringIO()
+    assert yes("--kind", "claude", answer="n\n", err=asked) == 3 and "settings.json: " in asked.getvalue()      # no folder named
+    with monkeypatch.context() as m:
+        m.setattr(held, "say", lambda key, **k: (key == "look_confirm" and write(repo, ".claude/settings.json", CLAUDE + " "), key)[1])
+        assert yes(repo, "--kind", "claude") == 2 and holds.holds("claude")      # changed while they were asked
+    (repo / ".claude" / "settings.json").unlink()
+    asked = io.StringIO()
+    assert yes(repo, "--kind", "claude", err=asked) == 0 and "nothing that Claude Code loads is left here" in asked.getvalue()
 
 
 def test_a_new_task_in_an_old_session_is_asked_about_in_its_own_language(repo, monkeypatch):
