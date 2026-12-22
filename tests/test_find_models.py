@@ -176,7 +176,7 @@ def test_a_model_that_reviews_is_not_called_unused():
     p, now = paths(), time.time()
     wrote(p, "codex", (now - 9000, [SOL]), (now - 60, [SOL, "gpt-7-sol", "gpt-7-luna", "gpt-7-mini"]))
     cfg = load_config(p)
-    cfg["review"] = {**cfg["review"], "by": {"claude": "codex:gpt-7-sol:high"}, "also": ["codex:gpt-7-luna:low"]}
+    cfg["review"] = {**cfg["review"], "by": {"claude": "codex:gpt-7-sol:high"}, "also": ["codex:gpt-7-luna:low", "x"]}
     assert list(newmodels.not_used(p, cfg, "codex")["new"]) == ["gpt-7-mini"]
 
 

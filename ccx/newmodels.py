@@ -16,14 +16,14 @@ def not_used(p, cfg: dict, agent: str, now: float | None = None) -> dict | None:
     """What the tool's own list has and no table of ccx names (nor was ever put in use): {"new": {model: when it turned
     up}, "other": [the ones that were there from the first look, or came more than NEW_DAYS ago]}. None: never asked."""
     from . import available, learn
-    from .rungs import split_rung
     offered = available.offered(p, agent)
     if offered is None:
         return None
     table, now, review = modeltable.read(p), now or time.time(), cfg.get("review") or {}
-    named = [split_rung(r) for r in [*(review.get("by") or {}).values(), *(review.get("also") or [])] if r]
+    named = [str(r).partition(":") for r in [*(review.get("by") or {}).values(), *(review.get("also") or [])]]
     known = {*modeltable._named(p, cfg).get(agent, ()), *table.get("seen", {}).get(agent, ()),
-             *modeltable.in_use(p).get(agent, ()), *(r[1] for r in named if r[0] == agent),
+             *modeltable.in_use(p).get(agent, ()),
+             *(rest.rpartition(":")[0] for who, _, rest in named if who == agent),
              *(r["model"] for r in learn.module(p, "routing").load_priors()["rungs"] if r["agent"] == agent)}
     left = {m: at for m, at in offered.items() if m not in known}
     new = {m: at for m, at in left.items() if at and now - at < NEW_DAYS * 86400}
