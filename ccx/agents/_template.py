@@ -89,6 +89,9 @@ ADAPTER = Adapter(
     takeover=None,                        # "ccx.agents.takeover_<name>:READER" once ccx can read its sessions: a
                                           # takeover.Reader with find / read / parent_env (see ccx/takeover.py and
                                           # ccx/agents/takeover_codex.py); the shared flow then covers it unchanged
+    context=None,                         # "ccx.agents.context_<name>:READER" (a ccx.context_share.Reader) once ccx can
+                                          # read what its open session is about; `events` alone will do when sessions=
+                                          # is filled in; None: `ccx peek` says it is not supported
     command="",                           # the program's name when it is not NAME ("" = NAME)
     needs_tier_model=False,               # True: no model shipped; picked on its own only with a tiers.toml row
     # #1199: what the core reads instead of spelling out tool names; empty = ccx skips that item for this tool

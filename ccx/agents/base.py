@@ -55,6 +55,9 @@ class Adapter:
                                       # rungs) when that is not `name` (#885: dsh's are under the DeepSeek provider's);
                                       # "" = under `name`. Only the lookup for a model swap reads
                                       # it: what learns, picks and prices an agent stays under its own name
+    context: str | None = None        # "module:NAME" of its context_share.Reader: what its open session is about, for
+                                      # the other tools (`ccx run --context`, `ccx peek`, the per-turn line);
+                                      # None = `ccx peek` says it is not supported, the hook leaves it out
     model_aliases: tuple = ()         # ((alias, prefix), ...): `--model alias` runs a model whose reported name
                                       # starts with prefix (#917: a pinned alias is not marked as another model);
                                       # prefix "": the alias switches model by phase, so it cannot be checked

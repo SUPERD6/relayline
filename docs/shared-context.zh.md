@@ -26,6 +26,9 @@ Claude Code、Codex、DeepSeek 各有各的上下文窗口，谁也读不到别�
 | Codex 0.164 | `sessions/**/rollout-*.jsonl` | UserMessage、AgentMessage、FileChange、update_plan、apply_patch |
 | dsh 0.2.1-rc.3 | `~/.dsh/sessions/<文件夹>/<会话>/session.v4.jsonl.zstd` | user/message、assistant/message 文字、edit / write、todo_write |
 
+每一行是这家的适配器用 `context` 指定的读取器（`ccx.context_share.Reader`），再加一家只要写它自己的读取器，这里不用改。
+没有读取器的工具，`ccx peek` 会直说不支持，每轮 hook 不提它。
+
 dsh 用 zstd 压缩会话文件，Python 3.11 标准库读不了。ccx 用 Node ≥ 22.15（`CCX_NODE`，或 PATH 上的 `node`）解，
 或者用 dsh 自带的 Electron 当 Node 跑（从 `CCX_DSH_BIN` 指的启动脚本里找到）。两样都没有时，`ccx peek deepseek` 会直说。
 Windows 上 dsh 的文件夹名重复整个项目路径，会超过 260 字符，ccx 用长路径名去读。

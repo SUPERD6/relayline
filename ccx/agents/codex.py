@@ -249,6 +249,7 @@ ADAPTER = Adapter(
     login_argv=("login", "status"), home=codex_home,
     session_files="<CODEX_HOME>/sessions/YYYY/MM/DD/rollout-*.jsonl (session_meta has cwd and, for its own "
                   "sub-agents, the parent thread)",
+    context="ccx.context_share:CODEX",
     takeover="ccx.agents.takeover_codex:READER",
     sessions="ccx.agents.sessions_codex:SESSIONS",
     context_file="AGENTS.md", start_hook="config.toml [hooks] SessionStart (trust once in /hooks)",

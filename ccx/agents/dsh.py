@@ -153,6 +153,7 @@ ADAPTER = Adapter(
     build=dsh_invocation, parse=parse_dsh,
     login_argv=None, home=dsh_home,
     session_files="<DSH_HOME>/... (not read by ccx yet)",
+    context="ccx.context_share:DSH",
     context_file="AGENTS.md", start_hook=None,      # no command hooks in 0.2.1-rc.3: it reads $DSH_HOME/AGENTS.md
     permissions="DSH_PERMISSION_MODE=read-only | workspace-write (set by ccx per run)",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
