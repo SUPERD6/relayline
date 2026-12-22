@@ -818,8 +818,10 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
         holder = None
         if pid in table:
             holder = _win_start_int(pid)
-            if holder is None:
-                return []                      # something holds the number and cannot be read: nothing to compare with
+            # Not readable: it left the system after the snapshot, as if it had never been in it (#1636), or something
+            # holds the number and refuses. pid_alive says no to both; a new snapshot tells them apart.
+            if holder is None and pid in (_win_table() or {pid: None}):
+                return []                      # nothing to compare with
             if holder == s0 and pid_alive(pid):
                 return []                      # the sub-agent itself is still there: nothing was left
             holder = None if holder == s0 else holder
