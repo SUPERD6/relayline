@@ -69,7 +69,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 编号开工；`ccx_decide` 用 `stop` 可以撤回。它不会自己开工，`ccx now` 和网页现在也还不显示它，要靠派活的 AI 告诉你。
 
 `request_id` 是派活方自己取的编号。同样的请求带同一个 `request_id` 再发，得到的还是原来那件（回答里有 `repeated`），超时或重启以后也一样；
-只想问这个编号后来怎样了，用 `ccx_show` 带 `request_id`，不用再发一遍任务。只有什么都没跑成的活，再发才会重新开工。
+只想问这个编号后来怎样了，用 `ccx_show` 带 `request_id`，不用再发一遍任务。只有什么都没跑成的活，或者刚开工就被你取消的，再发才会重新开工。
 
 ## 跟进度
 

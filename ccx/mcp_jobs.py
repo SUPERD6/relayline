@@ -103,7 +103,7 @@ class Jobs:
                     UNIQUE(room, sender, request_id))""")
                 box.db.execute("""CREATE TABLE IF NOT EXISTS waiting (seq INTEGER PRIMARY KEY, room TEXT, sender TEXT,
                     request_id TEXT, digest TEXT, created REAL, run_id TEXT UNIQUE, mode TEXT, after TEXT, title TEXT,
-                    withdrawn INTEGER DEFAULT 0, UNIQUE(room, sender, request_id))""")
+                    refused TEXT, withdrawn INTEGER DEFAULT 0, UNIQUE(room, sender, request_id))""")
                 # the state each job was last seen in; `changed` counts up over all of them, so no clock is compared
                 # (no row is ever removed: about 100 bytes a job, and a job without one would be told as new)
                 box.db.execute("CREATE TABLE IF NOT EXISTS states (room TEXT, run_id TEXT, state TEXT, title TEXT, "
@@ -194,8 +194,9 @@ class Jobs:
             if refusal and plan["state"] == "plan":
                 plan |= {"needs the person": refusal["why"], **{k: refusal[k] for k in ("decide", "only_the_person")}}
             return plan
-        if refusal:
-            return self._put_off(a, mode, refusal)
+        if refusal:                                        # not asked about a job ccx would turn down after the yes
+            turned_down = self._plan(a, mode, why, last)
+            return turned_down if turned_down["state"] == "not started" else self._put_off(a, mode, refusal)
         folder = str(Path(last["cwd"]) if last else self.project)
         seq, rid, known = self._reserve(a, folder, mode == "write")
         if known:
@@ -210,21 +211,22 @@ class Jobs:
                 raise Rejected("ccx did not answer in time; nothing was started") from None
         except BaseException as exc:
             if not self._detached(rid):
-                self._forget(seq, rid)
+                self._forget(seq, rid, why={"why": str(exc)} if isinstance(exc, Rejected) and not cancel.is_set() else None)
                 raise
             out = {"run_id": rid}                          # it did start; only what ccx said about it was lost
             if not isinstance(exc, Rejected):
                 raise
         if not self._detached(rid):
-            self._forget(seq, rid)
-            return {"id": rid} | self._refused(out)
+            refused = self._refused(out)
+            self._forget(seq, rid, why=refused)
+            return {"id": rid} | refused
         out = self._started(rid, mode, why)
         if cancel.is_set():                                # nobody will read its id
             if self._ccx("stop", rid, "--wait", "10").get("stopped"):
                 self._forget(seq, rid, "stopped")
             raise Rejected("cancelled")
         if out["state"] == "not started":                  # nothing ran: the same request_id may be sent again
-            self._forget(seq, rid)
+            self._forget(seq, rid, why=out)
         return out
 
     def _consent(self, mode: str, last: dict | None) -> dict | None:
@@ -359,6 +361,7 @@ class Jobs:
                     return gone
                 job = self._held_id(db, a, digest)
                 if job:
+                    db.execute("UPDATE waiting SET created=?, refused=NULL WHERE run_id=?", (time.time(), job))
                     self._saw(db, job, "needs the person")         # again, when the person had agreed and took it back
                 else:
                     job = ledger.new_run_id(self.p)
@@ -396,15 +399,22 @@ class Jobs:
                 pass
             if not (last or {}).get("cwd"):
                 return out | {"state": "not started", "why": f"the job it was to go on from, {row['after']}, is gone"}
-        return out | (self._consent(row["mode"], last) or
-                      {"state": "not started", "why": "nothing is in its way any more", "next": "send the same call again"})
+        return out | (self._consent(row["mode"], last) or {"state": "not started"} | json.loads(
+            row["refused"] or '{"why": "nothing is in its way any more", "next": "send the same call again"}'))
 
-    def _forget(self, seq: int, rid: str, state: str = "not started") -> None:
+    def _forget(self, seq: int, rid: str, state: str = "not started", why: dict | None = None) -> None:
+        """Its place is free again. One that had waited for the person keeps `why` ccx did not start it after all; one
+        that did start and was stopped waits no longer."""
         db = self._db()
         try:
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("DELETE FROM jobs WHERE seq=?", (seq,))
+                if state == "stopped":
+                    db.execute("DELETE FROM waiting WHERE run_id=?", (rid,))
+                elif why:
+                    db.execute("UPDATE waiting SET refused=? WHERE run_id=?",
+                               (json.dumps({k: why[k] for k in ("why", "next") if why.get(k)}), rid))
                 self._saw(db, rid, state)
         finally:
             db.close()
@@ -763,6 +773,8 @@ class Jobs:
                 raise ValueError
             rec, running = self._follow(rid)
         except (OSError, ValueError):
+            if (self.p.runs / rid / "run.json").exists() and self._started_here(rid):
+                raise Rejected(f"the record of {rid} cannot be read just now; ask again in a moment") from None
             raise Rejected(f"no job {rid} in this project") from None
         return rec or {"run_id": rid, "state": "running"}, running
 
@@ -810,8 +822,8 @@ class Jobs:
                 return out
         try:
             rec, running = self._record(a["id"])
-        except Rejected:
-            if (row := self._told(a["id"])) and not a.get("part"):
+        except Rejected as exc:
+            if (row := self._told(a["id"])) and not a.get("part") and "just now" not in str(exc):
                 return row
             raise
         while running and time.monotonic() < until and not self.closing.is_set() and not cancel.wait(min(1.0, max(0.0, until - time.monotonic()))):
@@ -880,7 +892,9 @@ class Jobs:
             began = rec.get("ts")
             chain = (rec.get("max_usd_chain") or [0])[0]                       # of the job and review before a fix round
             usd, unknown = round(chain + self._usd(rec), 4), self._no_price(rec)
-            return _kept({"id": rid, "state": state, "by": rec.get("actual_first_rung") or rec.get("first_rung"),
+            now = rec.get("current") or {}                 # after a takeover: who is at work, not who began
+            by = now.get("rung") if (rec.get("takeover") or rec.get("quota_fallback") or {}).get("to") == now.get("agent") else None
+            return _kept({"id": rid, "state": state, "by": by or rec.get("actual_first_rung") or rec.get("first_rung"),
                           "seconds": int(time.time() - began) if began else None, "step": self._step(rec) if began else None,
                           "usd_so_far": usd if usd or ledger.attempts_of(rec) and not unknown else None,
                           "steps_without_price": unknown, "usd_cap": rec.get("max_usd_cap")})
@@ -905,6 +919,8 @@ class Jobs:
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved.get("to") else None,
+            "not_moved": _cut((rec.get("takeover") or {}).get("not_switched") or (rec.get("quota_no_switch") or {}).get("why"), 300)
+            if not moved.get("to") else None,
             "usd": round(self._usd(rec), 4), "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
             "cap_reached": f"the {rec['max_usd'].get('stopped_before')} did not run" if rec.get("max_usd") else None, "views": self._views(rec)})
 
@@ -1006,6 +1022,7 @@ class Jobs:
             rows = db.execute("SELECT sender, message FROM notes WHERE room=? AND recipient=? AND reply IS NULL AND "
                               "claim_id IS NULL AND expires>? ORDER BY seq DESC", (self.room, self.actor, int(time.time()))
                               ).fetchall()
+            titles = dict(db.execute("SELECT run_id, title FROM states WHERE room=? AND title<>''", (self.room,)).fetchall())
         finally:
             db.close()
         held = [f"{r['run_id']} {self._still_waiting(r)['state']}: {r['title']}" for r in put_off[:5]]
@@ -1016,7 +1033,7 @@ class Jobs:
                 state = self._state(*self._record(i["run_id"]))
             except (Rejected, ValueError, KeyError, TypeError, AttributeError):       # one damaged record hides no other job
                 state = "(record cannot be read)"
-            held.append(f"{i['run_id']} {state} {i.get('worker') or ''}: {_cut(i['title'], 70)}")
+            held.append(f"{i['run_id']} {state} {i.get('worker') or ''}: {titles.get(i['run_id']) or _cut(i['title'], 70)}")
         lines = held
         if len(items) > 10:
             lines.append(f"and {len(items) - 10} more")

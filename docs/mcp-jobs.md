@@ -74,8 +74,8 @@ nothing is in its way, and the same call sent again starts it under that id. `cc
 does not start by itself, and `ccx now` and the web page do not show it yet: the AI that asked has to tell you.
 
 `request_id` is an id of the caller's own. The same call with the same `request_id` gives the same job (`repeated`), also
-after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran
-is started anew.
+after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran,
+or whose start you cancelled, is started anew.
 
 ## Follow the work
 

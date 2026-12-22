@@ -312,12 +312,13 @@ class TestJobs(AdapterEnv):
             out = c.call("show", since=upto, wait=10)
             upto = out["upto"]
             states.extend(j["state"] for j in out.get("jobs", []))
-        ask = dict(task="add half.py", to="codex", reviewer="nobody")
+        ask = dict(task="add half.py", to="codex")
         rid = c.call("run", **ask)["id"]
         news()
         self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
         news()                                                             # the person agreed: told without a call for that job
         self.assertEqual(states, ["needs the person", "not started"])
+        self.assertEqual(self.ccx("config", "set", "routing.mode", "off").returncode, 0)
         self.assertEqual(c.call("run", **ask)["state"], "not started")     # it could not start after all
         news()
         self.assertEqual(states[-1], "not started")
@@ -649,6 +650,28 @@ class TestJobs(AdapterEnv):
         self.assertNotEqual(again["id"], rid)
         self.done(c, again["id"])
 
+    def test_the_person_is_not_asked_about_a_job_that_would_be_turned_down(self):
+        self._waits_for_the_person()
+        c = self.client(CCX_GEMINI_BIN="none")
+        for bad, why in ((dict(to="gpt"), "no such AI"), (dict(to="codex", reviewer="nobody"), "nobody"),
+                         (dict(to="codex", reviewer="gemini"), "gemini"), (dict(task="fix typo"), "costs more than the task")):
+            with self.subTest(**bad):
+                self.assertIn(why, str(c.call("run", bad.get("to") == "gpt", **{"task": "add half.py", "mode": "write", **bad})))
+        self.assertEqual((c.call("show")["jobs"], self.runs()), ([], []))
+
+    def test_a_job_turned_down_after_the_person_agreed_says_why(self):
+        self._waits_for_the_person()
+        c = self.client()
+        ask = dict(task="add half.py", to="codex", request_id="r")
+        rid = c.call("run", **ask)["id"]
+        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
+        self.assertEqual(self.ccx("config", "set", "routing.mode", "off").returncode, 0)
+        out = c.call("run", **ask)
+        self.assertEqual((out["id"], out["state"]), (rid, "not started"), out)
+        self.assertEqual(c.call("show", id=rid), out)                      # and not: send the same call again
+        self.assertEqual(self.ccx("config", "set", "routing.mode", "auto").returncode, 0)
+        self.assertEqual((c.call("run", **ask)["id"], self.done(c, rid)["state"]), (rid, "done"))
+
     def test_a_job_that_waits_for_the_person_can_be_withdrawn(self):
         self._waits_for_the_person()
         c = self.client()
@@ -659,15 +682,6 @@ class TestJobs(AdapterEnv):
         self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
         self.assertEqual(c.call("run", task="add half.py", to="codex", request_id="r")["state"], "stopped")
         self.assertEqual(self.runs(), [])
-
-    def test_a_start_that_failed_after_the_person_agreed_keeps_its_place(self):
-        self._waits_for_the_person()
-        c = self.client()
-        ask = dict(task="add half.py", to="codex", reviewer="nobody", request_id="r")
-        rid = c.call("run", **ask)["id"]
-        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
-        self.assertIn("no such tool", c.call("run", **ask)["why"])
-        self.assertEqual((c.call("show", id=rid)["state"], c.call("run", **ask)["state"]), ("not started", "not started"))
 
     def test_a_job_that_waited_keeps_its_request_id(self):
         self._waits_for_the_person()

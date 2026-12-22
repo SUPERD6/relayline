@@ -104,6 +104,27 @@ class TestPractice(unittest.TestCase):
         again = self.client("--ask")                                       # a restart: the folder keeps what was done
         self.assertEqual(again.call("show", request_id="r1")["state"], "done")
 
+    def test_a_job_that_was_agreed_to_and_cancelled_at_its_start_waits_no_longer(self):
+        c = self.client("--ask")
+        ask = dict(task="add a file. practice: slow 20", to="codex", mode="write", request_id="r1")
+        rid = c.call("run", **ask)["id"]
+        subprocess.run(self.argv("--agree"), env=self.env, capture_output=True, timeout=90, stdin=subprocess.DEVNULL)
+        upto, record = c.call("show")["upto"], self.folder / "hub" / "ccx" / "runs" / rid / "bg.log"
+        sent = c.begin("run", **ask)
+        until = time.time() + 30
+        while not record.exists() and time.time() < until:
+            time.sleep(0.05)
+        c.send(method="notifications/cancelled", params={"requestId": sent})
+        while (out := c.call("show", id=rid))["state"] == "running" and time.time() < until:
+            time.sleep(0.3)
+        if "usd" not in out and out["state"] != "stopped":                 # it was cancelled before anything ran
+            self.assertEqual(out["state"], "not started", out)
+            return
+        self.assertEqual(out["state"], "stopped", out)
+        self.assertEqual([j["state"] for j in c.call("show", since=upto)["jobs"]], ["stopped"])
+        self.assertEqual(sum(rid in line for line in c.call("show")["jobs"]), 1)
+        self.assertNotEqual(c.call("run", **ask)["id"], rid)
+
     def test_the_example_of_the_guide_starts_also_where_the_person_was_asked(self):
         example = json.loads(re.search(r'for example `(\{"task".*?\})`', (ROOT / "docs" / "mcp-jobs.md").read_text(encoding="utf-8"))[1])
         self.assertIn(json.dumps(example), (ROOT / "docs" / "mcp-jobs.zh.md").read_text(encoding="utf-8"))

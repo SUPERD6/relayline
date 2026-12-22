@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import site
 import subprocess
 import sys
@@ -38,6 +39,8 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
     validate_id(actor)
     if actor in OURS:
         raise Rejected(f"{actor} is a name ccx uses itself; choose another --actor")
+    if not shutil.which("git"):
+        raise Rejected("practice needs git, and there is none on PATH")
     mark = folder / MARK
     if folder.exists() and (not folder.is_dir() or any(folder.iterdir()) and not mark.is_file()):
         raise Rejected(f"{folder} holds something else; practice needs a new or empty folder")
@@ -83,8 +86,11 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
 
 
 def _run(*argv: str, cwd: Path) -> None:
-    r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
-                       stdin=subprocess.DEVNULL)
+    try:
+        r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Rejected(f"practice: {argv[0]} could not be run: {exc}") from None
     if r.returncode:
         raise Rejected(f"practice: {argv[0]} ended with {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}\n"
                        "Try once more; if this stays, delete the practice folder and start again.")
