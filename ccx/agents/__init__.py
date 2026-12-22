@@ -34,6 +34,12 @@ def leads() -> tuple[str, ...]:
     return tuple(a.name for a in all_adapters() if a.can_lead)
 
 
+def start_notices() -> tuple[str, ...]:
+    """Tools that cannot lead but whose session-start hook shows the takeover notice (`start_notice`, #610): also
+    `ccx mem delta --as` choices."""
+    return tuple(a.name for a in all_adapters() if a.start_notice and not a.can_lead)
+
+
 def can_ask(name: str, version: str | None) -> bool:
     """Its login, quota and model commands exist in this version (what `--version` printed). An older program can take
     them for something else, e.g. a login-status question for a login."""
@@ -110,10 +116,14 @@ def has_any_model(name: str, cfg: dict) -> bool:
         has_model(name, cfg, t) for t, row in (cfg.get("tiers") or {}).items() if row.get("delegate") is not False)
 
 
-def model_hint(name: str) -> str:
-    """What to add to a "no model configured" message for an adapter that ships none; "" for the others."""
+def model_hint(name: str, tier: str | None = None) -> str:
+    """What to add to a "no model configured" message for an adapter that ships none; "" for the others. `tier`: the one
+    that lets it take over the job at hand."""
     if name not in NAMES or not get(name).needs_tier_model:
         return ""
+    if tier:
+        return (f': add {name} = {{ model = "<model>", effort = "default" }} under [tiers.{tier}] in tiers.toml (the ccx folder '
+                "of your hub) and it can take over")
     return (f': add {name} = {{ model = "<model>", effort = "default" }} under [tiers.T1] .. [tiers.T4] in '
             "tiers.toml (the ccx folder of your hub), or give --model")
 

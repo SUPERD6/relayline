@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from _own_procs import noted
 from test_stopped_receipt_848 import stopped
 
 from ccx import automerge, check_baseline, ledger, ui, ways
@@ -20,7 +21,7 @@ from ccx.check_shell import find_bash
 from ccx.commands.memory import session_runs
 from ccx.config import Paths
 from ccx.delegate import compact, human_summary, recap, stop_check_state
-from ccx.runners import pid_alive
+from ccx.runners import kill_tree, pid_alive
 from ccx.workspace import run_check
 
 # the check and a child of its own; both pids are written once the output before the stop is flushed
@@ -90,13 +91,12 @@ def still_alive(pids: list[int], wait: float = 10) -> list[int]:
     return [p for p in pids if pid_alive(p)]
 
 
-def clean_up(pids: list[int]) -> None:
-    for pid in pids:                           # our own recorded pids, left only if an assertion failed
-        if pid_alive(pid):
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
-            else:
-                os.kill(pid, 9)
+def clean_up(*files: Path) -> None:
+    for pid in [p for f in files for p in noted(f)]:      # our own recorded pids, left only if an assertion failed
+        if os.name == "nt":
+            kill_tree(pid)
+        else:
+            os.kill(pid, 9)
 
 
 @functools.lru_cache(maxsize=None)
@@ -202,7 +202,7 @@ def stop_a_running_check(cmd: str, cwd: Path) -> tuple[dict, float, list[int]]:
         assert still_alive(pids) == [], "processes left after the stop"
         return out, returned - at[0], pids
     finally:
-        clean_up(recorded(ready))
+        clean_up(ready)
 
 
 def assert_interrupted(out: dict) -> None:
@@ -304,7 +304,7 @@ def test_a_stop_during_the_baseline_leaves_it_unknown(tmp_path):
         assert base["status"] == "Unknown" and base["check"]["stopped"] is True
         assert "ccx stop" in base["reason"] or "cleanup_path" in base
     finally:
-        clean_up(recorded(ready))
+        clean_up(ready)
 
 
 def test_the_receipt_says_interrupted_not_failed():
@@ -452,7 +452,7 @@ def test_a_process_holding_the_pipes_does_not_delay_the_return(tmp_path, how, jo
         if job == "nojob":
             assert out["tree_job"] == "unavailable (made unavailable by the test)", out
     finally:
-        clean_up(recorded(ready) + recorded(leaf))
+        clean_up(ready, leaf)
         if caller.poll() is None:
             caller.kill()
 
@@ -474,7 +474,7 @@ def test_an_orphan_in_a_git_bash_check_is_ended(tmp_path, windows_job):
         assert still_alive(recorded(leaf) + recorded(ready)) == [], "processes left after the timeout"
         assert "leaf-911-started" in stdout_of(out)
     finally:
-        clean_up(recorded(ready) + recorded(leaf))
+        clean_up(ready, leaf)
 
 
 # A check that ends normally and leaves a background process behind: its parent has exited and its output goes to
@@ -506,7 +506,7 @@ def test_a_background_process_outlives_a_check_that_ended_normally(tmp_path):
         time.sleep(1)
         assert recorded(bg) and all(pid_alive(p) for p in recorded(bg)), "the background process was ended"
     finally:
-        clean_up(recorded(bg))
+        clean_up(bg)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects only")
