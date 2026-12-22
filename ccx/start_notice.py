@@ -82,8 +82,6 @@ def text(p, me: str, data: dict, peek: bool = False) -> str:
     """What the hook shows, or ''. Unless `peek`, marks it shown and the conversation seen, only once the output is
     saved for a hook cut off at its time limit (as on the lead's path, #1509)."""
     from . import hookbudget, project, takeover
-    from .agents import leads
-    from .relay_hint import pending_line
     cid = data.get("session_id") or ""
     if not cid:
         return ""                                       # no id: a manual run, or not this tool's hook
@@ -100,9 +98,7 @@ def text(p, me: str, data: dict, peek: bool = False) -> str:
         for_me = True
     elif root and (others := project.unread_for_others(root, me)):
         parts.append(project._others_line(root, others))  # one line; the addressee still gets it whole
-    relay = pending_line(cwd, me, p) if me in leads() else ""     # relay packets go to leads only: no git call
-    parts.append(relay)
-    parts.append(takeover.start_line(me, cwd, p, skip=bool(for_me or relay), hook=hook))
+    parts.append(takeover.start_line(me, cwd, p, skip=for_me, hook=hook))
     out = "\n\n".join(x for x in parts if x).strip()
 
     def shown():
