@@ -233,7 +233,8 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | `handoff.auto_wake` (`false`) | opt-in directed next-turn hook notice on `ccx handoff` (off by default; refuses `--to any`, self-wake, and receipts; #1499) | Experimental (automated tests only; live two-client verification pending) |
 | `output.lead` (`line`) | what the lead gets back: one JSON line or the full result | Shipped |
 | `hooks.timeout_s` (2.0) | seconds a session hook may run | Experimental (the live hook timeout is not verified) |
-| `hooks.takeover` (`true`) | at session start, say once that the other tool's session in this workspace stopped mid-task (`false` turns off only this automatic notice) | Experimental (stop marks checked on one machine's real sessions, #1201) |
+| `hooks.antigravity_start` (`false`) | `ccx sync` puts ccx's SessionStart group into Antigravity's `~/.gemini/config/hooks.json`, so a new Antigravity conversation is told where work stopped mid-task (`false` plus a sync, or `ccx uninstall`, takes it out; #610) | Experimental (not run by a real Antigravity) |
+| `hooks.takeover` (`true`) | at session start, say once that another tool's session in this workspace, or this tool's own earlier conversation (#1693), stopped mid-task (`false` turns off only this automatic notice) | Experimental (stop marks checked on one machine's real sessions, #1201) |
 
 ### Prompt, context and memory
 

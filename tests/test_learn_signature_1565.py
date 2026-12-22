@@ -6,7 +6,6 @@ import io
 import json
 import shutil
 import sys
-import types
 import unittest
 from contextlib import redirect_stderr
 from unittest import mock

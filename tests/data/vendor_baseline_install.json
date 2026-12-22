@@ -172,7 +172,7 @@
     "pay_per_token": false,
     "context_file": "AGENTS.md",
     "start_hook": null,
-    "session_files": "not read by ccx yet (experimental adapter, #612)"
+    "session_files": "brain/<id>/.system_generated/logs/transcript.jsonl: read for takeover and handoff only (#1220); usage not read (#612)"
    },
    {
     "agent": "deepseek",
