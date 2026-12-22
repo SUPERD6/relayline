@@ -736,7 +736,7 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 `ccx run "任务" --to antigravity` 就行：用账号里设的那个型号。`--model <型号名>`（从 `agy models` 里取）能另外指定；想固定用一个，就在自己的 tiers.toml 里给
 `[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。没加时 ccx 不会自己挑它
 （`ccx way`、`ccx discuss`、`other` 角色、`ccx selftest`）；只加了 T1 一行时，它只可能被请去审查、以及被 `ccx selftest` 跑到。点名一个价格表里没有评分的智能体（它，还有 `dsh`：它的型号按另一个名字评分）并给了难度（`--b`、量表参数或 `--minutes`）时，按难度在 `[cold_start]` 档位表里对应的那一档运行（不论 `routing.cold_start` 开没开都读这张表；界限是暂定值，见下），型号取 `[tiers]` 里给它配的；`route.unrated` 会写明原因。那一档它没配型号时，用离得最近、配了型号的一档；`security.allowed_models` 仍然限制型号（型号被挡的那一档跳过；都被挡就拒绝，退出码 3）。ccx 只找 `agy` 这个程序，从不用 `antigravity` 命令（可能是 IDE 的启动器）。
-只读运行传 `--mode plan --sandbox`（plan 不保证只读，ccx 目前也不检查只读运行有没有改文件）。这个模式下 `agy` 会拒绝一切命令（连 `git status` 也算），并且不给答案就结束（1.6.1 上见到），
+只读运行传 `--mode plan --sandbox`（plan 不保证只读，ccx 目前也不检查只读运行有没有改文件）。这个模式下 `agy` 会拒绝一切命令（连 `git status` 也算），用它自己的参数时还会不给答案就结束（1.6.1 上见到），
 所以 ccx 会叫它只用读文件的工具：要跑命令才能做的任务请派给别的智能体。可写运行传 `--mode auto`：`accept-edits` 会拒绝一切命令（包括跑测试），
 `--dangerously-skip-permissions` 是全部放行。`auto` 需要 CLI 的终端沙箱和个人账号，而且会改任务目录之外的其他 git 仓库；
 想只让它改任务目录，设 `[permissions.antigravity] write = ["--mode", "accept-edits"]`。ccx 只看任务目录，
@@ -960,7 +960,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 装了的每家一行：版本、登录、额度、ccx 会用的模型，都写明从哪读的、什么时候读的；最后一行说现在可以派给谁和理由。
 `--json` 给出同样内容的数据（`ccx/available.py` 的 `rows`、`pick`，给需要知道「谁能接手」的代码用）。
 
-- `usable` 为 `no`：真用不了，没装、没登录、没配模型，或额度用完还没重置。为 `unknown`：登录或额度不明，或某个窗口的
+- `usable` 为 `no`：真用不了，没装、没登录、没配模型（Antigravity 可以不配，见下），或额度用完还没重置。为 `unknown`：登录或额度不明，或某个窗口的
   读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。只有一个例外：这段时间内
   刚成功回答过（ccx 派的活，或你自己的 Claude Code 对话）、之后没有出错或被拒的，说明用得了，算 `yes`，理由里写明
   剩多少不明；额度已知的排在它前面。（经网关或 API key 用 Claude 型号的，ccx 分不出来。）
@@ -979,7 +979,8 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 - Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
   一份时仍算能用，标 `tight`；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
 - 模型来自你的设置；`verified` 表示每个型号都在官方工具自己的型号表里，或在这台电脑上跑成功过；`at` 是读到那张表的时间。一个都没配时列出官方
-  工具给的型号（`source: official_cli`），`usable` 仍是 `no`，直到你配好或派活时写 `--model`。
+  工具给的型号（`source: official_cli`），`usable` 仍是 `no`，直到你配好或派活时写 `--model`。Antigravity 没配型号时也能点名用，跑的是账号自己的型号（数据里标 `by_name`，
+  最后一行不会推荐它）；事先不知道那个型号用哪份额度，所以两份都有剩才写 `yes`，两份都用完才写 `no`。
 
 ### 每日页里的额度事件（`ccx report --daily --quota-events`，#480）
 

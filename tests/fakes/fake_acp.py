@@ -5,7 +5,7 @@ fake_antigravity.py starts it when its first argument is `acp`.
 FAKE_STATUS_ANTIGRAVITY: done | response_only | bad_schema | partial | denied | tries_write | question | always_asks |
 no_login | quota | bad_model | timeout | dies | broken | garbage | hang | no_modes | old_mode | changes_model |
 changes_mode | draft_then_asks | draft_then_tool | odd_lines | no_login_stderr |
-silent (FAKE_SILENT_S, then done) | silent_tool (the same with a tool running) | silent_forever |
+silent (FAKE_SILENT_S, then done) | silent_tool (the same with a tool running) | silent_forever | tool_then_silent |
 other_requests | only_allow. `done` / `partial` write their file unless the mode is plan.
 """
 import json
@@ -145,7 +145,11 @@ def prompt(rid, text):
             update(sessionUpdate="tool_call", toolCallId="t9", name="run_command", kind="execute", title="make",
                    status="in_progress")
         time.sleep(float(os.environ["FAKE_SILENT_S"]))
-    if status == "silent_forever":
+    if status == "tool_then_silent":         # done, and one more update that does not repeat it
+        call = tool("run_command", "execute", "make")
+        update(sessionUpdate="tool_call_update", **{**call, "status": "completed"})
+        update(sessionUpdate="tool_call_update", toolCallId=call["toolCallId"], content=[])
+    if status in ("silent_forever", "tool_then_silent"):
         children()
         time.sleep(120)
     if status == "draft_then_asks" and turns == 1:

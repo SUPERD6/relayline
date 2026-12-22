@@ -70,7 +70,7 @@ python scripts/compare_ways.py --yes       # 每种接法跑一件小事，再�
 - **额度用完时，走 ACP 的 agy 不会说出来。** 替身一直返回 HTTP 429 时，它不出声地重试了 280 多秒；用它自己的参数时约 22 秒就放弃。所以 ACP 出厂是关的。
   ccx 补了一手：一分钟没动静、也没有工具在跑，就去问 `agy usage`（不用模型、不花 token）；隔一分钟连问两次都说这个型号的额度用完了，
   就按「额度用完」结束，好让别家接着做，大约要两分钟，不是 22 秒。只是没动静、额度还有剩、或答案读不懂，都不会结束它。这一手只用替身测过；
-  用 API key 时 `agy usage` 用不了，那就只有时限能结束（`defaults.timeout_sec`，出厂 30 分钟；`run.stall_minutes` 出厂是关的）。
+  用 API key 时 `agy usage` 用不了，那就只有时限能结束（`defaults.timeout_sec`，出厂 30 分钟；`run.stall_minutes` 出厂是关的；设成 2 或更小时会抢先按 `timeout` 结束）。
 - agy 在任何模式下（包括 `plan`）写系统临时目录都不问。`plan` 不保证只读，ccx 也不检查只读运行有没有改文件。
 - `accept-edits` 模式下，任务目录里的修改能做，命令一律被拒，包括跑测试。
 

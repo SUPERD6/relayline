@@ -37,6 +37,8 @@ if argv == ["usage", "--output-format", "json"]:
     # FAKE_AGY_USAGE: {bucket id: [remaining_fraction or null, reset_time or null]}; "bad" = no JSON; "slow" = no answer
     usage = os.environ.get("FAKE_AGY_USAGE") or '{"gemini-weekly": [0.4, "2099-01-01T00:00:00Z"], "3p-weekly": [1, null]}'
     if usage == "slow":
+        if os.environ.get("FAKE_PIDS"):
+            Path(os.environ["FAKE_PIDS"] + ".asked").write_text(str(os.getpid()), encoding="utf-8")
         time.sleep(60)
     if usage == "bad":
         print("Could not load the quota of nobody@example.com")

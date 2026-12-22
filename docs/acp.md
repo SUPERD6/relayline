@@ -82,7 +82,7 @@ whichever way it is started. The difference is that a refused request no longer 
   the model's quota is used up, twice, a minute apart, the run ends as `quota`, so another agent can go on: about two
   minutes instead of 22 seconds. Silence alone, quota that is left or an answer it cannot read never ends a run. Checked
   with fakes only; `agy usage` does not work with an API key, and there the time limit is what ends the run
-  (`defaults.timeout_sec`, 30 minutes as shipped; `run.stall_minutes` is off unless you set it).
+  (`defaults.timeout_sec`, 30 minutes as shipped; `run.stall_minutes` is off unless you set it; at 2 or less it ends such a run first, as `timeout`).
 - agy writes to the system's temporary folder without asking in every mode, `plan` included. `plan` is not a read-only
   guarantee; ccx does not check whether a read run changed files.
 - In `accept-edits`, edits inside the task's folder go through and commands are refused, tests included.

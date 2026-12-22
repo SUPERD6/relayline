@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -243,11 +244,11 @@ class TestSilence(Direct):
     """Out of quota an agent may retry without a word. A run ends as "quota" only when its program says so when asked."""
     SPENT = '{"gemini-weekly": [0, "2099-01-01T00:00:00Z"], "gemini-5h": [1, null], "3p-weekly": [1, null]}'
 
-    def silent(self, status, usage, seconds="3", **env):
+    def silent(self, status, usage, seconds="3", stop=None, **env):
         env = {"FAKE_AGY_USAGE": usage, "FAKE_AGY_VERSION": "1.6.2", "FAKE_AGY_OWN": str(self.state / "asked"),
                "FAKE_SILENT_S": seconds, **env}
         with mock.patch.dict(os.environ, env), mock.patch.object(acp, "CLIENT", FAKES / "quick_acp_client.py"):
-            return self.go(status, timeout=30)
+            return self.go(status, timeout=30, stop=stop)
 
     def asked(self):
         f = self.state / "asked"
@@ -272,6 +273,36 @@ class TestSilence(Direct):
     def test_a_running_tool_is_not_silence(self):
         self.assertTrue(self.silent("silent_tool", self.SPENT).ok)
         self.assertEqual(self.asked(), [])
+
+    def test_a_tool_that_is_done_is_not_running_any_more(self):
+        oc = self.silent("tool_then_silent", self.SPENT)
+        self.assertEqual((oc.ok, oc.kind), (False, "quota"), oc.error)
+        self.all_gone()
+
+    @unittest.skipIf(os.name == "nt", "Windows ends the tree by its parents (taskkill /T)")
+    def test_a_stop_ends_the_question_too(self):
+        asking, stop = Path(f"{self.pids}.asked"), self.state / "stop"
+
+        def press():
+            end = time.monotonic() + 20
+            while time.monotonic() < end and not (asking.exists() and asking.read_text(encoding="utf-8")):
+                time.sleep(0.05)
+            stop.write_text("", encoding="utf-8")
+        threading.Thread(target=press, daemon=True).start()
+        oc = self.silent("silent_forever", "slow", stop=stop)
+        self.assertEqual(oc.kind, "user_stopped", oc.error)
+        pid, end = int(asking.read_text(encoding="utf-8")), time.monotonic() + 5
+        while time.monotonic() < end and not gone(pid):
+            time.sleep(0.05)
+        self.assertTrue(gone(pid))
+
+    def test_a_model_name_that_does_not_say_its_quota_is_not_guessed(self):
+        with mock.patch.dict(os.environ, {"CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py"), "FAKE_AGY_USAGE":
+                                          '{"gemini-weekly": [0, "2099-01-01T00:00:00Z"], "3p-weekly": [0, "2099-01-01T00:00:00Z"]}'}), \
+                mock.patch("ccx.runners.ASK_IN_OWN_GROUP", True):
+            for name, says in (("gemini-x-high", True), ("gpt-z-low", True), ("default", False), ("auto", False),
+                               ("Gemini 3.6 Flash", False), (None, False)):
+                self.assertEqual(bool(acp_client.quota_used_up("antigravity", name, "1.6.2")), says, name)
 
     def test_a_version_that_may_not_know_the_question_is_not_asked(self):
         self.assertTrue(self.silent("silent", self.SPENT, "2", FAKE_ACP_VERSION="1.5.31").ok)

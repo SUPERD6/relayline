@@ -210,7 +210,7 @@ def review_permission(cli: str) -> str:
 # relevant tests", it ran `Get-ChildItem; git status; python -m unittest`, was denied, and returned response "" with
 # status SUCCESS). So it is told to use its file tools and run nothing. The permissions stay as they are.
 READ_ANTIGRAVITY = ("run no command at all, git and tests included, even where the task asks for one: here any command "
-                    "is refused and ends your run with no answer. Read with your file tools (view a file, list a "
+                    "is refused and may end your run with no answer. Read with your file tools (view a file, list a "
                     "folder, find files, search text), and say in verification what you could not check that way")
 SELFCHECK_READ_ANTIGRAVITY = (ANSWER + "Before you finish, re-read your answer against the task. Leave commands_run empty "
                               "and say in verification what you read and what you could not check without a command; put "

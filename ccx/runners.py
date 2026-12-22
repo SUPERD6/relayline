@@ -326,6 +326,7 @@ def group_flags() -> dict:
 
 
 ASK_TIMEOUT = 15                # seconds for one such question (seen: 2 to 4.3)
+ASK_IN_OWN_GROUP = True         # False in agents/acp_client.py, itself a run's process: what stops the run ends the question too
 
 
 def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: float) -> list[str]:
@@ -350,7 +351,8 @@ def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: flo
     with tempfile.TemporaryDirectory(prefix="ccx-ask-", ignore_cleanup_errors=True) as tmp:
         until = time.monotonic() + timeout
         proc = subprocess.Popen(argv, cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", **group_flags())
+                                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                **(group_flags() if ASK_IN_OWN_GROUP else {}))
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         out: list[str] = []

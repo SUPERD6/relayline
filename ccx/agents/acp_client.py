@@ -25,12 +25,14 @@ model stand-in, no account). So a turn that ended that way without a JSON answer
 Out of quota it can go on retrying without a word for minutes. With --quota NAME (a ccx agent whose program tells its own
 quota, no model asked: Adapter.ask_quota) a silent run asks for it, and ends as "quota" only when the answer says the
 model's quota is used up, twice, SILENT_S apart, with nothing heard since and no tool running. Silence alone, an answer
-that cannot be read or quota that is left never ends a run: a model may think for as long as it likes."""
+that cannot be read or quota that is left never ends a run: while there is some, a model may think for as long as it
+likes."""
 from __future__ import annotations
 
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import sys
@@ -128,11 +130,12 @@ def quota_used_up(name: str, model: str | None, version: str) -> dict | None:
     try:
         import_ccx()
         from ccx.agents import can_ask, get
-        from ccx.runners import bin_argv
+        from ccx import runners
+        runners.ASK_IN_OWN_GROUP = False
         ad = get(name)
-        if not ad.ask_quota or not model or not can_ask(name, version):
-            return None
-        rows = ad.ask_quota(bin_argv(name), dict(os.environ))
+        if not ad.ask_quota or not can_ask(name, version) or not re.fullmatch(r"[a-z][\w.]*-[\w.-]+", model or ""):
+            return None                      # "default" or a name for people does not say which quota it is on
+        rows = ad.ask_quota(runners.bin_argv(name), dict(os.environ))
         group = ad.quota_group(model) if ad.quota_group else None
         spent = [r for r in rows if (group is None or r.get("group") == group) and r["used"] >= 1
                  and (r.get("resets_at") or time.time() + 1) > time.time()]
@@ -368,7 +371,12 @@ class Client:
                              "question": True}
                     self.refused.append(asked)
                     emit("denied", **asked)
-            (self.running.discard if u.get("status") in ("completed", "failed") else self.running.add)(u.get("toolCallId"))
+            # an update carries only what changed: one without a status says nothing about whether it still runs
+            call, status = str(u.get("toolCallId")), u.get("status")
+            if status in ("completed", "failed"):
+                self.running.discard(call)
+            elif status or kind == "tool_call":
+                self.running.add(call)
             emit("tool", id=u.get("toolCallId"), tool=_short(u.get("name") or u.get("kind"), 80),
                  kind=u.get("kind"), title=_short(u.get("title")), status=u.get("status"))
         elif kind == "usage_update":

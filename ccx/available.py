@@ -365,6 +365,8 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         row["installed"].update(version=saved["version"], at=round(saved["at"]))
     row["login"] = _login(state, ran, now, _max_age(cfg))
     models = row["models"]["list"] = _models(cfg, agent)
+    # it can still be named: then it runs on the account's own model, and which that is nobody knows beforehand
+    by_name = agent in agents.NAMES and not _models(cfg, agent, limited=False) and agents.own_model(agent)
     offered = _asked(p, agent)["models"]
     row["models"]["verified"] = bool(models) and set(models) <= ran["models"] | set(offered["models"] if offered else ())
     if offered:                            # when that list was read
@@ -375,7 +377,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         row["models"] = {"list": [m for m in offered["models"] if allowed is None or allowed(agent, m)],
                          "source": "official_cli", "verified": True, "at": round(offered["ts"])}
     row["quota"], wins = _quota(p, agent)
-    mine = _groups(agent, models)
+    mine = set(GROUPS) if by_name and ad.quota_group else _groups(agent, models)
     if mine:                               # only the quotas its configured models use count
         wins = {key: w for key, w in wins.items() if key[0] in mine}
     mine = mine or {None}
@@ -390,7 +392,13 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
                 "reset": _clock(w["resets_at"]) if w["resets_at"] else "?", **more}
     if row["login"]["state"] == "no":
         return end("no", "avail_why_login", cmd=ad.login_hint() if ad else cli)
-    if not models:
+    if by_name:
+        from . import allowlist
+        allowed = allowlist.predicate(cfg)
+        if allowed is not None and not allowed(agent, by_name["model"]):
+            return end("no", "avail_why_own_not_allowed", agent=agent)
+        row["by_name"] = True
+    elif not models:
         return end("no", "avail_why_not_allowed" if _models(cfg, agent, limited=False) else "avail_why_model")
     newest = max((w["at"] for w in wins.values()), default=0)
     old = {name: w for name, w in known.items() if now - w["at"] > _max_age(cfg) * 60}
@@ -398,6 +406,8 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     spent = [(n, w) for n, w in known.items() if w["used"] >= 1 and (w["resets_at"] or n not in old)]
     # one of several quotas used up: the models of the others still run (and `tight` puts it last)
     out_of = {n[0] for n, _ in spent}
+    if spent and mine - out_of and by_name:        # nobody knows which of them its model is on
+        return end("unknown", "avail_why_spent", **window(*max(spent, key=lambda x: x[1]["resets_at"] or 0)))
     if spent and mine - out_of:
         known, old, wins = ({n: w for n, w in part.items() if n[0] not in out_of} for part in (known, old, wins))
     elif spent:
@@ -407,7 +417,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         return end("no", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
     if row["login"]["state"] == "unknown":
         return end("unknown", "avail_why_login_unknown")
-    if offered and not set(models) & (set(offered["models"]) | ran["models"]):
+    if offered and models and not set(models) & (set(offered["models"]) | ran["models"]):
         return end("unknown", "avail_why_not_offered")
     if pv is not None or (ad and ad.pay_per_token):
         return end("yes", "avail_why_paid")
@@ -423,6 +433,8 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     name, w = max((old or known).items(), key=lambda x: (quota.is_tight(x[1], limit), x[1]["used"]))
     if old:
         return end("unknown", "avail_why_stale", **window(name, w))
+    if by_name:
+        return end("yes", "avail_why_own", **window(name, w))
     # "on course to run out" is the reason only when the share used is not already over the line
     return end("yes", "avail_why_pace" if quota.is_tight(w, limit) and w["used"] <= limit else "avail_why_used",
                **window(name, w))
@@ -525,7 +537,7 @@ def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bo
     """{"agent": name or None, "usable": "yes" / "unknown" / "no", "why": one line}: who should take work now, for the
     caller that needs someone (a take-over). "unknown" = not known to be usable, worth a try.
     Known quota left first, then one that just answered, then unknown, then tight; then official tools, then the one with
-    most quota left. Never one billed per token, nor one in `exclude`. It does not weigh the task: `ccx route` does.
+    most quota left. Never one billed per token, nor one with no model in the settings (`by_name`), nor one in `exclude`. It does not weigh the task: `ccx route` does.
     fresh=True: work is about to be handed out, so a reading that is too old is refreshed first, as `ccx run` does."""
     if rows_ is None:
         rows_ = rows(p, cfg, refresh="stale" if fresh else False, exclude=exclude)
@@ -537,7 +549,7 @@ def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bo
         ad = agents.get(name)
         if ad.pay_per_token or not ad.can_work or not r["installed"]["ok"]:
             continue
-        (cannot if r["usable"] == "no" else can).append(r)
+        (cannot if r["usable"] == "no" or r.get("by_name") else can).append(r)
     if not can:
         lang = (cfg.get("ui") or {}).get("lang")
         none = say("avail_pick_none", lang=lang if lang in ("zh", "en") else "en")
