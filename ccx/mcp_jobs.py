@@ -586,7 +586,7 @@ class Jobs:
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved.get("to") else None,
-            "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why"), 300),
+            "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why"), 500),
             "usd": round(self._usd(rec), 4), "views": self._views(rec)})
 
     def _files(self, rec: dict) -> tuple[list[str], str | None]:

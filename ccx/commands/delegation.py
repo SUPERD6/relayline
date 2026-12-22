@@ -1077,7 +1077,7 @@ def cmd_ask(a) -> int:
     rec = run(req, p)
     c = compact(rec)
     _out({**{k: c.get(k) for k in ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens", "kind",
-                                   "hint") if k in c or k not in ("kind", "hint")},
+                                   "hint", "quota_no_switch") if k in c or k not in ("kind", "hint", "quota_no_switch")},
           **({"note": note} if note else {})})
     return 0 if c["ok"] else 2
 

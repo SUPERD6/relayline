@@ -58,6 +58,8 @@ if argv[:2] == ["mcp", "add-json"]:
     sys.exit(0)
 
 mode = os.environ.get("FAKE_STATUS_CLAUDE") or os.environ.get("FAKE_STATUS", "done")
+if "--model" in argv and argv[argv.index("--model") + 1] in os.environ.get("FAKE_QUOTA_MODELS", "").split(","):
+    mode = "quota"
 resuming = "--resume" in argv
 sid = argv[argv.index("--resume") + 1] if resuming else str(uuid.uuid4())
 stream = "stream-json" in argv

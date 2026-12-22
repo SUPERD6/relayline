@@ -51,7 +51,7 @@ def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[di
             why[""] = MOVED
         return [], None, fallback_used
     if ((req.route or {}).get("b") is None and plan[index].get("tier") not in cfg["tiers"]
-            and (req.resume_run or _model_named(req))):
+            and ((req.resume_run and not req.continued) or _model_named(req))):
         if why is not None:        # a crowd may be over in a moment, and nothing here waits and asks that model again
             why[""] = "a model named without a difficulty is not moved to another vendor because it is at capacity; try again later"
         return [], None, fallback_used

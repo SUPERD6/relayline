@@ -93,6 +93,11 @@ class TestANamedModel(Moves):
             _, rec = self.go("run", "--from", "user", "--to", "antigravity", "--tier", tier, "--mode", "read", "--new", "look",
                              env={"FAKE_STATUS_ANTIGRAVITY": "quota"})
             self.assertEqual(self.rungs(rec), ["antigravity:default:default", rung], rec.get("quota_no_switch"))
+        again = ("run", "--from", "user", "--to", "antigravity", "--tier", "T2", "--mode", "read", "--seat", "s", "look")
+        self.go(*again)
+        _, rec = self.go(*again, env={"FAKE_STATUS_ANTIGRAVITY": "quota"})        # a new task in the session it already has
+        self.assertTrue(rec["continued"])
+        self.assertEqual(self.rungs(rec), ["antigravity:default:default", "codex:gpt-6.1-sol:medium"], rec.get("quota_no_switch"))
 
     def test_a_model_the_account_is_known_to_lack_is_not_said_to_be_missing(self):
         self.antigravity(("T4",))
@@ -101,6 +106,14 @@ class TestANamedModel(Moves):
             p = Paths(self.hub)
             got = plan._no_weaker(p, load_config(p), {"agent": "claude", "model": "opus", "effort": "max"}, "antigravity", None)
         self.assertEqual(got, ([], "this account lacks its model for the job"))
+
+    def test_one_reason_for_several_is_said_once_and_ask_says_it_too(self):
+        self.env["CCX_GEMINI_BIN"] = str(FAKES / "fake_gemini.py")
+        self.antigravity(())
+        r = self.ccx("ask", "--from", "user", "--to", "claude", "--model", "fable", "--effort", "high", "why?", env=OUT)
+        why = json.loads(r.stdout)["quota_no_switch"]["why"]
+        self.assertEqual(why.count("nothing says how able"), 1, why)
+        self.assertRegex(why, r"^codex, \w+(, \w+)?: nothing says how able its models are")
 
     def test_nobody_able_enough_is_said(self):
         out, rec = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "max", "--mode", "read",
@@ -163,6 +176,11 @@ class TestANamedModel(Moves):
         self.assertGreater(len(first["attempts"]), 1, first["attempts"])
         rec = self.go("resume", first["run_id"], "go on", env=OUT)[1]
         self.assertEqual(self.rungs(rec), ["claude:sonnet:medium", "codex:gpt-6.1-sol:medium"])
+
+    def test_nor_does_one_that_climbed_to_a_model_this_account_turned_out_to_lack(self):
+        rec = self.go("run", "--from", "user", "--to", "claude", "--tier", "T1", "--mode", "read", "look", env={
+            "FAKE_BLOCK_MODELS": "haiku", "FAKE_UNSUPPORTED_CLAUDE": "sonnet", "FAKE_QUOTA_MODELS": "opus"})[1]
+        self.assertEqual(self.rungs(rec), ["claude:haiku:low", "claude:sonnet:medium", "claude:opus:high", "codex:gpt-6.1-sol:medium"])
 
     def test_the_tier_of_a_job_counts_before_its_size(self):
         for size in ([], ["--minutes", "5"]):
@@ -330,11 +348,23 @@ class TestTheReviewer(Moves):
                      ["commit", "-q", "--allow-empty", "-m", "start"]):
             subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
 
+    def test_the_round_that_fixes_what_it_found_gives_the_reason_the_resume_had(self):
+        rid = self.go("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "write", "--no-worktree", "--review", "off",
+                      "write half.py", env={"FAKE_WRITE": "half.py=x = 1"})[1]["run_id"]
+        f = self.hub / "ccx" / "runs" / rid / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        del rec["no_fallback"]
+        f.write_text(json.dumps(rec), encoding="utf-8")
+        self.go("resume", rid, "--review", "on", "go on", env={"FAKE_WRITE": "half.py=x = 2", "FAKE_REVIEW": "issues,pass"})
+        recs = [json.loads(x.read_text(encoding="utf-8")) for x in (self.hub / "ccx" / "runs").glob("*/run.json")]
+        fix, = [r for r in recs if r.get("review_round")]
+        self.assertIn("does not say whether another vendor may take over", fix["stays"])
+
     def test_the_same_quota_is_not_tried_twice_and_nobody_else_is_said(self):
         out, review, asked = self.reviewed()
         self.assertEqual(len(asked), 1)
         self.assertEqual(review["verdict"], "not-run")
-        self.assertIn("not reviewed: claude out of quota and no reviewer on another quota is set up", review["error"])
+        self.assertIn("not reviewed: claude out of quota and no reviewer on another quota may be asked", review["error"])
         self.assertEqual(out["review"]["error"], review["error"])
 
     def test_another_vendor_is_asked_next(self):

@@ -569,7 +569,7 @@ def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] =
                 why[ag] = "takes over only with defaults.crash_fallback on"
         for ag in empty:
             why.setdefault(ag, "takes over only with defaults.crash_fallback on, and " + unfit.get(ag, "with a model set up for it"))
-        return "; ".join(f"{ag}: {w}" for ag, w in why.items() if w) or None
+        return _each_reason(why)
     groups, known = _who_can_now(p, cfg, ranked, candidates)
     able = {ag for g in groups for ag in g}
     none = "no model is set up for it that ccx may use"
@@ -577,7 +577,16 @@ def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] =
            for ag in ranked["candidates"]}
     for ag in empty:
         why.setdefault(ag, unfit.get(ag, none))
-    return "; ".join(f"{ag}: {w}" for ag, w in why.items()) or None
+    return _each_reason(why)
+
+
+def _each_reason(why: dict[str, str | None]) -> str | None:
+    """"codex, gemini: <reason>; dsh: <reason>": a reason that several share is said once."""
+    said: dict[str, list[str]] = {}
+    for ag, w in why.items():
+        if w:
+            said.setdefault(w, []).append(ag)
+    return "; ".join(f"{', '.join(agents)}: {w}" for w, agents in said.items()) or None
 
 
 def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: tuple[str, ...] = (),
@@ -621,7 +630,7 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     if tier:                    # not the lower one of a cheap first attempt (dispatch.cheap_first)
         tier = max((t for t in (tier, req.tier, route.get("tier")) if t in cfg["tiers"]), key=list(cfg["tiers"]).index)
     named = _model_named(req)
-    if not tier and not named and not req.resume_run and (b is None or route.get("source") == "tier"):
+    if not tier and not named and (not req.resume_run or req.continued) and (b is None or route.get("source") == "tier"):
         tier = next((t for t in (req.tier, route.get("tier")) if t in cfg["tiers"]), None)     # it ran on the account's own model
     if (b is not None and not named and route.get("source") != "tier"
             and not learn.stronger(p, failed["agent"], failed.get("model"), failed.get("effort"), route.get("rung"))):
