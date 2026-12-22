@@ -140,6 +140,18 @@ def test_a_scan_of_the_folder_above_does_not_depend_on_the_one_we_are_in(tmp_pat
     assert ([e["path"] for e in cat["projects"]], cat["roots"]) == ([str(tmp_path / "work" / "api")], [str(tmp_path / "work")])
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows takes the .. away before it follows the link")
+def test_a_scan_above_a_link_is_not_taken_for_the_folder_beside_it(tmp_path):
+    for d in ("other/x", "other/proj", "here/proj"):
+        (tmp_path / d).mkdir(parents=True)
+    git(tmp_path / "other" / "proj", "init", "-q")
+    (tmp_path / "here" / "link").symlink_to(tmp_path / "other" / "x", target_is_directory=True)
+    cat = projects.refresh(paths(), {}, [str(tmp_path / "here" / "link" / "..")])
+    assert "proj" in [e["name"] for e in cat["projects"]]
+    assert projects.find(cat, str(tmp_path / "other" / "proj"))["name"] == "proj"
+    assert projects.find(cat, str(tmp_path / "here" / "proj")) is None
+
+
 @pytest.mark.skipif(os.name != "nt", reason="only Windows has paths without a drive")
 def test_a_path_without_a_drive_is_not_read_from_the_drive_we_are_on(tmp_path):
     (tmp_path / "api").mkdir()

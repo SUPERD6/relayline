@@ -404,11 +404,11 @@ def scan(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] | None
 
 
 def _full(path: str) -> Path:
-    """The whole path, because the catalog is read from other folders. A link stays as given; a ".." goes, unless it
-    follows a link and leads elsewhere."""
+    """The whole path without "..", because the catalog is read from other folders and compared as text. A link stays as
+    given, unless a ".." after it leads elsewhere: then the real folder."""
     p = Path(path).expanduser().absolute()
     flat = Path(os.path.normpath(p))
-    return flat if os.path.realpath(flat) == os.path.realpath(p) else p
+    return flat if os.path.realpath(flat) == os.path.realpath(p) else Path(os.path.realpath(p))
 
 
 def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] | None = None) -> dict:
