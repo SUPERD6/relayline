@@ -92,6 +92,17 @@ class TestRun(AdapterEnv):
         self.assertIn("[ccx relay:", kept.read_text(encoding="utf-8"))
         self.assertNotIn("[ccx relay:", (kept.parent / "prompt.md").read_text(encoding="utf-8"))
 
+    def test_a_read_run_whose_settings_name_a_writing_tool_is_taken_over_too(self):
+        """Claude's read run is refused that tool; the names of such tools were once taken for the reviewer's."""
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("codex", "fake_codex.py", ())
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text('[claude_subagent]\ntools_read = "Read,Write"\n', encoding="utf-8")
+        r = self.ccx("run", "--from", "user", "--to", "claude", "--mode", "read", "--cwd", str(self.repo), "look around")
+        self.assertIn("read mode refuses Write", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(json.loads(r.stdout)["takeover"]["to"], "codex", r.stdout + r.stderr)
+
     def test_an_agent_whose_model_was_named_is_taken_over_too(self):
         self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
         self.crashing("codex", "fake_codex.py", ())
@@ -225,12 +236,20 @@ class TestRun(AdapterEnv):
             f'[tiers.{t}]\nantigravity = {{ model = "demo-model", effort = "default" }}\n' for t in ("T1", "T2", "T3", "T4")),
             encoding="utf-8")
 
-    def fix_round(self):
+    def test_the_cap_says_it_when_the_one_that_goes_on_has_no_price(self):
+        """The first plan named only models with a price, so nothing was said before the start (#1616)."""
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        r = self.fix_round("--max-usd", "5")
+        self.assertEqual(self.rec(json.loads(r.stdout)["run_id"])["takeover"]["to"], "antigravity", r.stderr)
+        self.assertEqual(r.stderr.count("no price for antigravity:demo-model"), 1, r.stderr)
+
+    def fix_round(self, *args):
         """codex writes, claude's review finds a problem, codex is cut off in the fix round."""
         self.crashing("codex", "fake_codex.py", tuple(range(2, 9)))
         self.crashing("claude", "fake_claude.py", ())
         env = {**self.env, "FAKE_REVIEW": "issues,pass"}
-        return self.write("--review", "on", env=env)
+        return self.write("--review", "on", *args, env=env)
 
     def quota_in_the_fix_round(self, third=True):
         if third:
