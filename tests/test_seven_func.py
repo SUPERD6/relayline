@@ -11,6 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 EVAL = Path(__file__).resolve().parent.parent / "scripts" / "eval"
 sys.path.insert(0, str(EVAL))
 
@@ -158,6 +160,7 @@ class TestResumeCheck(unittest.TestCase):
         with mock.patch.object(seven_func, "CCX", [sys.executable, str(fake), str(sol)]),                 mock.patch.dict(os.environ, {"FAKE_RESUME_MODE": mode}):
             return seven_func.check_resume(SimpleNamespace(kill_after=2.0), tmp / "work"), tmp / "work"
 
+    @pytest.mark.serial
     def test_resume_mechanism_and_task(self):
         r, work = self.check(seven_func.by_id("inventory")["solution"])
         self.assertEqual((r["ok"], r["mechanism_ok"], r["task_ok"]), (True, True, True), r)
@@ -168,6 +171,7 @@ class TestResumeCheck(unittest.TestCase):
         seen = set((work / "hubs-seen.txt").read_text(encoding="utf-8").split())
         self.assertEqual({Path(h).resolve() for h in seen}, {(work / "hub").resolve()})
 
+    @pytest.mark.serial
     def test_wrong_code_fails_the_task_not_the_mechanism(self):
         sol = dict(seven_func.by_id("inventory")["solution"])
         # what the hidden test catches and the visible one does not: remove_stock never refuses
@@ -175,12 +179,14 @@ class TestResumeCheck(unittest.TestCase):
         r, _ = self.check(sol)
         self.assertEqual((r["ok"], r["mechanism_ok"], r["task_ok"]), (True, True, False), r)
 
+    @pytest.mark.serial
     def test_restart_of_a_run_killed_before_its_session(self):
         # killed before its session began: ccx restarts the step in a new session, keeping label, check and review
         r, _ = self.check(seven_func.by_id("inventory")["solution"], mode="restart")
         self.assertEqual((r["ok"], r["mechanism_ok"], r["same_session"]), (True, True, None), r)
         self.assertEqual(r["inherited"], {"label": True, "check": True, "review": True})
 
+    @pytest.mark.serial
     def test_session_must_be_reported_by_the_cli(self):
         # the record's top-level id is copied forward; a resumed CLI that reported no session did not continue it
         r, _ = self.check(seven_func.by_id("inventory")["solution"], mode="silent")
