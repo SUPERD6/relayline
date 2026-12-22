@@ -1382,8 +1382,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
     report = resources.Report("ccx q run")         # #1259: who waited for whom over a port, database or file
     try:
         # A verdict, or the loop above, can have finished the last part of a split piece without closing it (#1629):
-        # with nothing else ready, no round below would, and what waits on the whole piece would never start.
-        wq.close_parents(root)
+        # with nothing else ready, no round below would, and what waits on the whole piece would never start. Not one
+        # with a failed part: `--retry` may be about to run that part again.
+        wq.close_parents(root, failed=False)
         if n:
             stop = _waves(a, root, caller, p, cfg, width, n, done, shared, report)
         else:

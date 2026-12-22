@@ -130,7 +130,7 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
     if not live:
         ready = 1  # a specific retry already passed _check_retry
         if retry is None:
-            view = wq.view(wq.judged(p, q), wq.failure_limit(load_config(p)))
+            view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))
             ready = len(wq.ready(view, args.get("gate", False)))
             if not ready and not any(it["status"] == "doing" for it in pieces.values()):
                 raise BatchNotReady("no ready pieces, check ccx q ls for dependencies and unanswered questions")

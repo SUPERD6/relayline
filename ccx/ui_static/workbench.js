@@ -910,8 +910,11 @@
     if (out.action==="reply") return again+t("已写进留言板（#"+out.posted.id+"，回给 "+name(out.posted.to)+"）。对方读没读，这里不知道。",
       "Written to the board (#"+out.posted.id+", to "+name(out.posted.to)+"). Whether they read it is unknown.");
     const q = out.queue_id ? t("，队列 "+out.queue_id+(out.verdict ? " 标为完成" : " 标为失败"),", queue item "+out.queue_id+(out.verdict ? " done" : " failed")) : "";
+    // Written, but split pieces and what waits on this one are not up to date (the queue was locked).
+    const late = out.not_updated ? t("排队里等它的活还没更新："+out.not_updated.why+"。不用再确认一次，下次 ccx q run 会补上。",
+      " What waits on it in the queue is not updated yet: "+out.not_updated.why+". No need to confirm again; the next ccx q run does it.") : "";
     return again+(out.verdict ? t("已记下验收（运行 "+out.run_id+q+"）。","Accepted (run "+out.run_id+q+").") :
-      t("已记下退回（运行 "+out.run_id+q+"），没有自动派返工。","Returned (run "+out.run_id+q+"). No rework was started."));
+      t("已记下退回（运行 "+out.run_id+q+"），没有自动派返工。","Returned (run "+out.run_id+q+"). No rework was started."))+late;
   }
   async function commit() {
     if (!job || saving) return;

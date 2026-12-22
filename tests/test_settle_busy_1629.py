@@ -5,7 +5,7 @@ import io
 import json
 from unittest import mock
 
-from ccx import cli
+from ccx import cli, grant_dispatch
 from ccx import queue as wq
 from test_verdict_interrupted_1623 import VerdictEnv
 
@@ -90,3 +90,36 @@ class TestSettleBusy(VerdictEnv):
         with mock.patch.object(wq, "propagate", side_effect=ERRORS[0]):         # only the second half failed
             out = wq.settle(self.work)
         self.assertEqual((out["closed_parents"], sorted(out)), ([whole], ["closed_parents", "not_updated"]))
+
+    def test_a_nested_split_half_closed_says_what_was_closed(self):
+        i, whole = self.split("inner")
+        outer = wq.add(self.work, "outer", "in parts")["id"]
+        wq.update(self.work, outer, status="split")
+        wq._append(self.work, {"ev": "update", "id": whole, "parent": outer})
+        real = wq.update
+
+        def full(root, item, **fields):
+            if item == outer:
+                raise ERRORS[1]
+            return real(root, item, **fields)
+        with mock.patch.object(wq, "update", full):
+            out = wq.settle(self.work)
+        self.assertEqual((out["closed_parents"], "not_updated" in out), ([whole], True))
+        self.assertEqual(wq.settle(self.work)["closed_parents"], [outer])
+
+    def test_the_next_q_run_can_be_a_granted_one(self):
+        """Nothing is ready until that run closes the split piece: its grant must not be refused for that."""
+        i, _ = self.split("granted")
+        wq.update(self.work, i, verdict=True)
+        wq.set_budget(self.work, 5)
+        preview = {}
+        grant_dispatch.target(self.p, {"project": str(self.work), "executor": "q run", "payload": {}}, preview=preview)
+        self.assertEqual(preview["ready_count"], 1)
+
+    def test_a_failed_part_about_to_be_retried_does_not_fail_the_whole(self):
+        i, whole = self.split("again")
+        wq.update(self.work, i, status="failed")
+        wq.close_parents(self.work, failed=False)
+        self.assertEqual(wq.load(self.work)["items"][whole]["status"], "split")
+        wq.close_parents(self.work)
+        self.assertEqual(wq.load(self.work)["items"][whole]["status"], "failed")

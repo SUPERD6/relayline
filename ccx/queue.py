@@ -988,25 +988,37 @@ def children(q: dict, item_id: str) -> list[dict]:
     return [q["items"][i] for i in q["order"] if q["items"][i].get("parent") == item_id]
 
 
-def close_parents(root: Path) -> list[str]:
-    """A split item is done when every child is; failed when a child failed. Repeats up the tree."""
-    closed = []
-    while True:
-        q = load(root)
-        changed = False
-        for it in q["items"].values():
-            if it["status"] != "split":
-                continue
-            kids = children(q, it["id"])
-            if kids and all(k["status"] == "done" for k in kids):
-                update(root, it["id"], status="done", summary=f"all {len(kids)} parts done")
-                closed.append(it["id"])
-                changed = True
-            elif any(k["status"] == "failed" for k in kids):
-                update(root, it["id"], status="failed", summary="a part failed")
-                changed = True
-        if not changed:
-            return closed
+def _closable(q: dict, failed: bool = True) -> list[tuple[str, str, str]]:
+    """The split pieces whose parts now decide them: (id, status, summary)."""
+    out = []
+    for it in q["items"].values():
+        kids = children(q, it["id"]) if it["status"] == "split" else []
+        if kids and all(k["status"] == "done" for k in kids):
+            out.append((it["id"], "done", f"all {len(kids)} parts done"))
+        elif failed and any(k["status"] == "failed" for k in kids):
+            out.append((it["id"], "failed", "a part failed"))
+    return out
+
+
+def close_parents(root: Path, *, failed: bool = True, closed: list[str] | None = None) -> list[str]:
+    """A split item is done when every child is; failed when a child failed (not with failed=False). Repeats up the
+    tree. `closed`: the list to fill, for a caller that wants to know what was closed when a write fails."""
+    closed = [] if closed is None else closed
+    while found := _closable(load(root), failed):
+        for i, status, summary in found:
+            update(root, i, status=status, summary=summary)
+            if status == "done":
+                closed.append(i)
+    return closed
+
+
+def with_parents_closed(q: dict) -> dict:
+    """The queue as the start of `ccx q run` leaves it (close_parents), without writing."""
+    q = {**q, "items": dict(q["items"])}
+    while found := _closable(q, failed=False):
+        for i, status, _ in found:
+            q["items"][i] = {**q["items"][i], "status": status}
+    return q
 
 
 def settle(root: Path) -> dict:
@@ -1016,7 +1028,7 @@ def settle(root: Path) -> dict:
     two only when there are any"""
     out: dict = {"closed_parents": []}
     try:
-        out["closed_parents"] = close_parents(root)
+        close_parents(root, closed=out["closed_parents"])
         out.update({k: v for k, v in propagate(root).items() if v})
     except (OSError, RuntimeError) as e:            # what _lock and the write raise
         out["not_updated"] = {"why": str(e), "next": "this command did what it was asked and wrote it down; only "
