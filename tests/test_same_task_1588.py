@@ -140,6 +140,9 @@ class TestSameTask(Env):
                            capture_output=True, encoding="utf-8", timeout=60)
         out = json.loads(r.stdout)
         self.assertIn("DEEPSEEK_API_KEY", json.dumps(out))
+        r = self.ccx("resume", rid, "--from", "claude", "--model", "deepseek-flash", "go on")
+        self.assertIn("was refused before it started", r.stdout + r.stderr)
+        self.assertEqual(self.runs(), [rid])                        # and no second record of nothing
 
     def test_whoever_waits_for_a_run_that_did_not_start_is_told(self):
         from types import SimpleNamespace

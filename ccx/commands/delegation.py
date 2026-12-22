@@ -557,8 +557,8 @@ def _nothing_came(p, a, rid: str, error=None) -> None:
     except OSError:
         if not (folder / "run.json").exists():
             with suppress(OSError):              # what ended the run is said by the run itself
-                _write_refused(p, a, rid, _caller(a.caller), str(error or "it ended before a sub-agent was started"),
-                               next_step="put right what the error says, then run the task again")
+                _write_refused(p, a, rid, _caller(a.caller), str(error or "") or "it ended before a sub-agent was started",
+                               next_step="run the task again, after putting right what stopped it")
 
 
 def _still_going(p, a, held) -> tuple[bool, str | None]:
