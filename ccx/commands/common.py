@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import learn, ledger, quota, router, tiermodels
 from ..agents import auto_routed, reads_lead
-from ..config import DELEGATE_AGENTS, tier_spec_safe
+from ..config import DELEGATE_AGENTS, paths, tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..runners import find_bin, same_process
@@ -144,6 +144,11 @@ def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
     named = tiermodels.agent_of(cfg or {}, model)
     if named:
         return named
+    from .. import modeltable                       # a name `ccx models use` replaced is still its tool's; as in
+    was = [a for a, olds in modeltable.in_use(paths()).items()                # agent_of, never a tool paid per token
+           if model in olds and a in tiermodels.named()]
+    if len(was) == 1:
+        return was[0]
     m = model.lower()
     if m.startswith(("gpt", "o3", "o4", "codex")):
         return "codex"
