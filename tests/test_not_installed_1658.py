@@ -98,14 +98,19 @@ class TestNotInstalled(AdapterEnv):
                           if json.loads(f.read_text(encoding="utf-8"))["state"] != "finished"], [])
 
     def test_a_task_of_a_batch_is_left_out_and_the_others_run(self):
+        """And the exit code still says that not all of the plan ran."""
         f = Path(self.tmp.name) / "plan.json"
         f.write_text(json.dumps({"tasks": [
             {"id": "ok", "to": "codex", "tier": "T2", "mode": "read", "brief": "review a.py"},
             {"id": "no", "to": "gemini", "tier": "T2", "mode": "read", "brief": "review b.py"}]}), encoding="utf-8")
-        out = self.j("batch", str(f), "--from", "user", env=self.without("gemini"))
-        self.assertEqual([x["agent"] for x in out["results"]], ["codex"])
-        self.assertEqual([(x["id"], x["refused"]) for x in out["do_yourself"]], [("no", "not_installed")])
-        self.assertIn("gemini CLI not found on PATH", out["do_yourself"][0]["advice"])
+        for extra in ((), ("--lanes", "1"), ("--merge",)):
+            with self.subTest(extra=extra):
+                r = self.ccx("batch", str(f), "--from", "user", *extra, env=self.without("gemini"))
+                out = json.loads(r.stdout)
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertEqual([x["ok"] for x in out["results"]], [True])
+                self.assertEqual([(x["id"], x["refused"]) for x in out["do_yourself"]], [("no", "not_installed")])
+                self.assertIn("gemini CLI not found on PATH", out["do_yourself"][0]["advice"])
 
     def test_a_way_does_not_begin_when_a_later_step_cannot(self):
         self.refused(self.ccx("way", "--risk", "visible", "--with", "gemini,codex", "do x", env=self.without("gemini")),
