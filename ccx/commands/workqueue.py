@@ -524,13 +524,13 @@ LEFT_DOING = "`ccx q resume` takes over the result of a piece that ended well an
 def _until_in_reach(step):
     """step(), one read or one write of the queue after a run has ended, tried again while the queue is out of reach."""
     end = time.monotonic() + REACH_WAIT_S
-    for left in reversed(range(12)):
+    while True:
         try:
             return step()
         except OUT_OF_REACH:
-            if not left or time.monotonic() > end:
+            if time.monotonic() > end:
                 raise
-            time.sleep(2)
+        time.sleep(2)
 
 
 def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[dict]:
@@ -717,9 +717,10 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if rec.get("kind") == "stale_receipt":
             # Our worker finished without a usable result. A plain q run can resume it next time.
             # Charge this dispatch's work, but never write back over a newer dispatch.
-            _write_back(p, root, it["id"], live, status="todo", run=rec["run_id"], resume=True,
-                        live=None, why="stale_receipt", cost_usd=round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6),
-                        **({"cost_unknown": True} if _cost_unknown(p, rec) else {}))
+            back = {"status": "todo", "run": rec["run_id"], "resume": True, "live": None, "why": "stale_receipt",
+                    "cost_usd": round(float(it.get("cost_usd") or 0) + _item_cost(rec), 6),
+                    **({"cost_unknown": True} if _cost_unknown(p, rec) else {})}
+            _until_in_reach(lambda: _write_back(p, root, it["id"], live, **back))
             return stale()
         if not _current_receipt(p, current, rec):
             return stale()
@@ -773,22 +774,25 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     except DispatchStopped as e:
         # No attempt was made. Leave the piece available without consuming a retry.
         _dropped_empty_run(p, live)
+        why = str(e)
+        left = {}
         try:
-            _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=str(e))
-        except OUT_OF_REACH:
-            pass                                 # it stays `doing` with no run to find: resume makes it todo again
+            _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why))
+        except OUT_OF_REACH as e2:
+            left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
         if got is not None:
-            got["stop"] = {"stopped": "dispatch stopped", "ask": str(e)}
-        return {"id": it["id"], "skipped": str(e)}
+            got["stop"] = {"stopped": "dispatch stopped", "ask": why}
+        return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
         why = f"{type(e).__name__}: {e}"[:300]
         if isinstance(e, OUT_OF_REACH):
             if finished:                 # the piece stays `doing` with this run as `live`: that is where resume looks
-                if got is not None:
-                    got["rec"] = rec                        # a quota or auth limit it hit still stops the batch
+                more = ("the run ended and its record is kept, but the queue could not be updated. Once nothing holds "
+                        f"the queue file open, {LEFT_DOING}")
+                if got is not None:      # start nothing new: what this run cost is missing in the budget
+                    got.update(rec=rec, stop={"stopped": "queue out of reach", "ask": f"{it['id']}: {more}"})
                 return {"id": it["id"], "status": "doing", "run": rec.get("run_id") or live, "not_recorded": why,
-                        "next": "the run ended and its record is kept, but the queue could not be updated. Once "
-                                f"nothing holds the queue file open, {LEFT_DOING}"}
+                        "next": more}
             if not published:                               # no attempt was made
                 _dropped_empty_run(p, live)
                 return {"id": it["id"], "skipped": why}
@@ -1326,7 +1330,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         # resumed = same session; fresh = started again; decide = needs you; finished = it had finished already
         out["restored"] = back
     kept = [r["id"] for r in done if r.get("not_recorded") and q["items"].get(r["id"], {}).get("status") == "doing"]
-    actions = [f"{', '.join(kept)}: the run ended but was not written to the queue; {LEFT_DOING}"] if kept else []
+    actions = [f"{', '.join(kept)}: how it ended was not written to the queue; {LEFT_DOING}"] if kept else []
     actions += [f"answer: ccx q decide {question['id']} --answer <text>" for question in questions.values()]
     if batch:
         need = {r["id"] for r in done if r.get("skipped") == "needs approval"}
@@ -1420,7 +1424,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     unread if runs and runs[-1].get("kind") == "review_issues" else [])
                 if lost:
                     done.append({"id": it["id"], "skipped": f"the record of run {', '.join(lost)} cannot be read now, so "
-                                 "how this piece ended is not known: try `ccx q resume` again"})
+                                 "how this piece ended is not known: try `ccx q resume` again, or look at its work and "
+                                 f"settle it with `ccx q done {it['id']} --ok 1` (or `--ok 0`)"})
                     continue
                 spent = _runs_cost(runs)                     # never reached the item: run() didn't return
                 cost = round(float(it.get("cost_usd") or 0) + spent, 6)
@@ -1466,7 +1471,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
             stop = _refill(a, root, caller, p, cfg, width, done, shared, report)
         return _finish(root, done, stop, gate, shared, report, batch)
     except OUT_OF_REACH as e:                      # the rows of this run are lost with it: say how its pieces go on
-        raise type(e)(f"{e}. A piece this `ccx q {a.q_cmd}` leaves as `doing`: {LEFT_DOING}") from e
+        raise type(e)(f"stopped, the queue is out of reach. If a piece is left as `doing`: {LEFT_DOING}. {e}") from e
     finally:
         resources.drop_waiting(p)                  # the places held in the line end with this run
 
