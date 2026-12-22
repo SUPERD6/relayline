@@ -127,7 +127,7 @@ def _save_readiness(p, data: dict) -> None:
 
 def cache_login(p, agent: str, logged_in: bool) -> None:
     """Keep only doctor's boolean result, never its output, tokens or credential contents."""
-    from ..workspace import canonical
+    from ..gitpaths import canonical
     data = _login_cache(p)
     data[agent] = {"ts": time.time(), "home": str(canonical(get(agent).home())),
                    "logged_in": logged_in, "source": "doctor", **_kept_version(data.get(agent))}
@@ -166,7 +166,7 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
     """
     from ..config import provider_of
     from ..runners import find_bin
-    from ..workspace import canonical
+    from ..gitpaths import canonical
     if max_age_min is None:
         max_age_min = float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)
     interval = max(0, max_age_min) * 60

@@ -18,13 +18,13 @@ import json
 import math
 import os
 import re
-import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import hooktimeout
 from .config import Paths
+from .logfile import (append_separator, collect_lines, loads_line, log_lines, open_append,  # noqa: F401
+                      read_log_text, say_skipped, write_log_text)    # moved (#1589); some still ask for them here
 
 NOTES_BEGIN = re.compile(r"<!--\s*ccx:notes begin seq=(\d+)\s*-->")
 NOTES_END = "<!-- ccx:notes end -->"
@@ -63,94 +63,6 @@ def _journal(p: Paths) -> Path:
 
 def _cursors(p: Paths) -> Path:
     return p.state / "cursors.json"
-
-
-def append_separator(path: Path) -> str:
-    """Return the missing record separator without writing it (#987, #1446). Hold the log lock through the append."""
-    try:
-        with open(path, "rb") as f:
-            if f.seek(0, os.SEEK_END):
-                f.seek(-1, os.SEEK_END)
-                return "" if f.read(1) == b"\n" else "\n"
-    except FileNotFoundError:
-        pass
-    return ""
-
-
-def open_append(path: Path):
-    """Append on a new line under the caller's lock. Keep even a cut-off last record byte-for-byte."""
-    separator = append_separator(path)
-    f = open(path, "a", encoding="utf-8")
-    if separator:
-        f.write(separator)
-    return f
-
-
-_BAD_BYTE = re.compile("[\udc80-\udcff]")      # what `surrogateescape` makes of a byte that is not UTF-8
-
-
-def read_log_text(path: Path) -> str:
-    """A JSON-lines log as text (#997). A byte that is not UTF-8 (a last line cut in the middle of a multi-byte
-    character, a bad disk block) must not make the whole file unreadable: it comes back as a lone surrogate, which
-    `loads_line` refuses, so only that line is a damaged record. The text writes back to the same bytes with
-    `write_log_text`. Raises OSError as `read_text` does. Never print or store a line before `loads_line` took it."""
-    return path.read_text(encoding="utf-8", errors="surrogateescape")
-
-
-def write_log_text(path: Path, text: str) -> None:
-    """The counterpart of `read_log_text`: lines it handed out go back to the file as the bytes they were read from."""
-    path.write_text(text, encoding="utf-8", errors="surrogateescape")
-
-
-def log_lines(text: str) -> list[str]:
-    """The lines of a JSON-lines log, cut at "\\n" and nowhere else (#1002). `str.splitlines()` also cuts at U+2028,
-    U+2029, U+0085 and a few control characters, and `json.dumps(ensure_ascii=False)` writes the first three as they
-    are: a record with one of them in its text was read as two halves, neither of them JSON. `read_log_text` reads in
-    text mode, which already turns "\\r\\n" into "\\n"; a "\\r" before the "\\n" of text handed in some other way is
-    dropped here as a safeguard only; a "\\r" in the middle of a line stays (JSON escapes it, so a record has none). Blank lines are kept as empty strings, as `splitlines`
-    gave them; the last, empty piece after a final "\\n" is not a line."""
-    lines = [ln[:-1] if ln.endswith("\r") else ln for ln in text.split("\n")]
-    if lines and lines[-1] == "":
-        lines.pop()
-    return lines
-
-
-def loads_line(line: str):
-    """`json.loads` for one line of `read_log_text`. A line with a byte that was not UTF-8 is damaged even when the
-    rest parses (that byte could sit inside a string), so it raises `json.JSONDecodeError` like any damaged line:
-    callers skip it as they skip other damaged lines, and no surrogate reaches print, JSON output or another file.
-    A line nested so deep that `json.loads` runs out of recursion (RecursionError, not a ValueError) is damaged too
-    (#1033): it raises `json.JSONDecodeError` as well, without the line's text."""
-    if _BAD_BYTE.search(line):
-        raise json.JSONDecodeError("not valid UTF-8", "", 0)
-    try:
-        return json.loads(line)
-    except RecursionError:
-        raise json.JSONDecodeError("nested too deep", "", 0) from None
-    except json.JSONDecodeError:
-        raise
-    except ValueError:
-        # An integer with more than `sys.get_int_max_str_digits()` digits (4300 by default, Python 3.11+) is a plain
-        # ValueError, not a JSONDecodeError, and most callers catch only the latter (#1087): the line is damaged too.
-        raise json.JSONDecodeError("number too long", "", 0) from None
-
-
-def collect_lines(lines, collect) -> int:
-    """Pass each decoded log record to collect and return the number of damaged lines.
-
-    collect returns False for a bad shape, even if it kept usable parts of the record.
-    I/O errors propagate so the caller can distinguish a failed read from an empty log.
-    """
-    bad = 0
-    for line in lines:
-        try:
-            record = loads_line(line)
-        except ValueError:
-            bad += 1
-            continue
-        if not collect(record):
-            bad += 1
-    return bad
 
 
 @contextmanager
@@ -270,15 +182,6 @@ def _shown(e: dict) -> dict:
     if isinstance(out.get("supersedes"), (list, dict)):
         del out["supersedes"]
     return out
-
-
-def say_skipped(what: str, errors: list[str]) -> None:
-    """One stderr line per error type for the damaged records of one batch: type names and counts, never content."""
-    for name in dict.fromkeys(errors):
-        n = errors.count(name)
-        said = f"a damaged {what} was" if n == 1 else f"{n} damaged {what}s were"
-        print(f"ccx: {said} skipped ({name})", file=sys.stderr)
-        hooktimeout.note(name, f"damaged {what}", n)
 
 
 def readable(es: list[dict]) -> list[dict]:

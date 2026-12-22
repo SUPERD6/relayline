@@ -435,7 +435,7 @@ def verdict_fields(it: dict, ok: bool) -> dict:
 def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
     """Persist an explicit verify on the exact unverified piece, including later changes of verdict. The answer is
     None, or what to do when a merge was left out because another one is running."""
-    from .workspace import worktree_repo
+    from .gitpaths import worktree_repo
 
     label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
     if not isinstance(label, str) or not label.startswith("q:") or not cwd or not rid:

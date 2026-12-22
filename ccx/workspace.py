@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import ledger, printed
 from .config import Paths, check_no_cwd_exe, load_config, worktree_location
+from .gitpaths import SIBLING_WORKTREE_DIR, canonical, worktree_repo
 from .verdicts import _hard_verdict, verify
 from .runners import exe_path, real_objects
 
@@ -30,43 +31,12 @@ from .runners import exe_path, real_objects
 _WT_RACE = re.compile(r"worktrees[\\/][^\\/\r\n]+[\\/](commondir|gitdir)")
 _WT_LOCKS: dict[str, threading.Lock] = {}
 _WT_LOCKS_GUARD = threading.Lock()
-SIBLING_WORKTREE_DIR = ".ccx-worktrees"
-
-
-def canonical(path: str | Path) -> Path:
-    """Resolve aliases while keeping paths usable by Git (Windows can return an extended-length prefix)."""
-    resolved = str(Path(path).resolve())
-    if resolved.startswith("\\\\?\\UNC\\"):
-        resolved = "\\\\" + resolved[8:]
-    elif resolved.startswith("\\\\?\\"):
-        resolved = resolved[4:]
-    return Path(resolved)
-
-
 def worktree_path(root: Path, run_id: str, location: str = "sibling") -> Path:
     """The configured layout for a new worktree, with one spelling for symlinks and Windows short names."""
     root = canonical(root)
     if location == "inside":
         return canonical(root / ".ccx" / "worktrees" / run_id)
     return canonical(root.parent / SIBLING_WORKTREE_DIR / root.name / run_id)
-
-
-def worktree_repo(cwd: str | Path | None, *, root_only: bool = False) -> Path | None:
-    """Repository owning a ccx worktree in either layout, regardless of today's location setting.
-    Resolve aliases without requiring the worktree to exist: saved runs and the UI also need this after removal.
-    root_only preserves check statistics' historic treatment of a worktree's subdirectories."""
-    if not cwd:
-        return None
-    parts = canonical(str(cwd).replace("\\", "/")).parts
-    compared = tuple(p.casefold() for p in parts) if os.name == "nt" else parts
-    for i in range(len(parts) - 2, -1, -1):
-        if root_only and i + 3 != len(parts):
-            continue
-        if compared[i] == SIBLING_WORKTREE_DIR and i + 2 < len(parts):
-            return canonical(Path(*parts[:i]) / parts[i + 1])
-        if compared[i:i + 2] == (".ccx", "worktrees") and i + 2 < len(parts):
-            return canonical(Path(*parts[:i]))
-    return None
 
 
 def _worktree_lock(root: Path) -> threading.Lock:

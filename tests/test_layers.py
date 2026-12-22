@@ -20,7 +20,7 @@ class TheRepository(unittest.TestCase):
     def test_no_new_wrong_way_import_and_every_module_has_a_layer(self):
         wrong, _ = layers.check(*layers.imports(), REAL)
         self.assertEqual(wrong, [], "\n".join(wrong))
-        self.assertLessEqual(len(REAL["known"]) + len(REAL["moving"]), 51,
+        self.assertLessEqual(len(REAL["known"]) + len(REAL["moving"]), 46,
                              "the lists of old wrong-way imports in scripts/layers.toml only get shorter")
 
     def test_the_command_line_may_not_import_an_optional_feature(self):
