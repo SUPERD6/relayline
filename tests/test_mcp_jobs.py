@@ -415,6 +415,24 @@ class TestJobs(AdapterEnv):
         self.assertEqual((out["files"], out.get("files_from")), (["half.py"], None))
         self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
 
+    def test_a_file_git_did_not_track_before_the_job_is_told_apart_too(self):
+        """#1558: in the diff when the job changed it; not when only the person did, after the job."""
+        (self.repo / "notes.txt").write_text("before\n", encoding="utf-8")
+        (self.repo / "half.py").write_text("x = 0  # half\n", encoding="utf-8")
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.done(c, rid)["files"], ["half.py"])
+        said = c.call("show", id=rid, part="diff")["diff"]
+        self.assertIn("half.py", said)
+        self.assertNotIn("edited after", said)
+        (self.repo / "notes.txt").write_text("a private line of mine\n", encoding="utf-8")
+        said = c.call("show", id=rid, part="diff")["diff"]
+        self.assertNotIn("private", said)
+        self.assertNotIn("notes.txt", said)
+        (self.repo / "half.py").write_text("x = 3  # by hand\n", encoding="utf-8")
+        self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
+        self.assertEqual(c.call("show", id=rid)["files"], ["half.py"])
+
     def test_a_job_whose_copy_was_removed_can_still_be_looked_at(self):
         slow = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
         first, second = [slow.call("run", task=f"add part {i}", to="codex") for i in range(2)]

@@ -1383,12 +1383,15 @@ def _marks_for_next(snap: dict, ended: dict | None) -> None:
 
 def untracked_changed(snap: dict) -> dict[str, str]:
     """{path: "changed" | "gone"} of the files that were untracked at the start, are not in git's index now either and
-    are not as they were (#1558). Empty for a snapshot of an older ccx, which kept only their names."""
+    are not as they were (#1558). Empty for a snapshot of an older ccx, which kept only their names. One the run left
+    alone (its mark at the end is the one at the start) is not in it, whoever changed it since."""
     marks, taken = snap.get("untracked_marks"), snap.get("taken")
     if not isinstance(marks, dict) or not isinstance(taken, (int, float)):
         return {}
     repo, out = Path(snap["repo"]), {}
-    names = {raw: _unquote(raw) for raw in snap.get("untracked") or [] if _readable(raw)}
+    ended = snap.get("end_marks")
+    left_alone = {n for n, m in marks.items() if m is not None and isinstance(ended, dict) and ended.get(n) == m}
+    names = {raw: _unquote(raw) for raw in snap.get("untracked") or [] if _readable(raw) and raw not in left_alone}
     outside = _behind_link(repo, list(names.values()))
     for raw, n in names.items():
         if n.startswith(".ccx/"):
@@ -1417,6 +1420,17 @@ def untracked_changed(snap: dict) -> dict[str, str]:
                 if out.get(n) == "changed":
                     del out[n]
     return out
+
+
+def untracked_by_run(snap: dict) -> dict[str, bool]:
+    """{path: is it still as the run left it} of the files untracked before a finished run that it changed or removed,
+    by the marks at its start and at its end. One without a mark is not in it: nothing can be told about it."""
+    start, ended = snap.get("untracked_marks"), snap.get("end_marks")
+    if not isinstance(start, dict) or not isinstance(ended, dict):
+        return {}
+    ours = {n: m for n, m in start.items() if m is not None and _readable(n) and ended.get(n) != m}
+    now = _marks_now(Path(snap["repo"]), ours) if ours else {}
+    return {_unquote(n): now.get(n) == ended.get(n) for n in ours}
 
 
 def tree_state(cwd: Path) -> dict | None:
