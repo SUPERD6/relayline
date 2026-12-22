@@ -83,7 +83,7 @@ import sys
 import threading
 import time
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
@@ -567,8 +567,9 @@ def _work_folders(p, argv: list[str]) -> list[str]:
             doing = it["status"] == "doing"
             if doing or it.get("resume"):
                 runs = item_runs(p, root, it) if doing else []
-                if it.get("run") and (p.runs / it["run"] / "run.json").is_file():
-                    runs.append(ledger.load_run(p, it["run"]))
+                if it.get("run"):
+                    with suppress(OSError, ValueError):     # that piece cannot go on, the others can
+                        runs.append(ledger.load_run(p, it["run"]))
                 found += [r["cwd"] for r in runs if r.get("cwd")]
     return list(dict.fromkeys(str(x) for cwd in found for x in (cwd, worktree_repo(cwd)) if x))
 
@@ -3743,14 +3744,19 @@ class UI:
             # A failed draft may be incomplete. Never expose storage details or an unchecked command.
             raise LookupError("preview unavailable: preview again") from exc
 
+    def _drop_expired(self, now):
+        """Also from the watcher: a preview nobody confirmed keeps its folders open, so a disk could not be ejected."""
+        for jobs in (self.pending, self.chats):
+            for key in [k for k, v in jobs.items() if v["until"] <= now]:
+                del jobs[key]
+
     def _save_preview(self, kind, job, verify):
         """Reserve capacity before drafting. Neither git nor ledger I/O holds the dashboard lock."""
         jobs = self.chats if kind == "chat" else self.pending
         ttl = CHAT_TTL_S if kind == "chat" and not verify else ACT_TTL_S
         with self.lock:
             now = time.time()
-            for key in [k for k, v in jobs.items() if v["until"] <= now]:
-                del jobs[key]
+            self._drop_expired(now)
             if len(jobs) + self.preparing[kind] >= 20:
                 raise LookupError("too many unconfirmed commands" if kind == "chat"
                                   else "too many unconfirmed actions: wait a minute")
@@ -4276,6 +4282,8 @@ class UI:
     def _watch(self):
         observed = 0.0
         while not self._done.wait(1.0):
+            with self.lock:
+                self._drop_expired(time.time())
             if not self.workbench and time.time() - observed >= 5:
                 try:
                     self.observe_runs()

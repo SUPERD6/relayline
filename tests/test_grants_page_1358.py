@@ -1884,10 +1884,12 @@ def button_argv(srv, root, command):
         folder.mkdir(parents=True)
         if command == "resume_repository":            # the worktree stays, the repository behind it is replaced
             folder = root
-    put_run(srv.p.hub, "one", cwd, session_id="session", brief="inspect alpha", label="q:q1")
-    if command == "queue_worktree":                   # the piece that `q resume` goes on with was cut off there
+    run = time.strftime("%Y%m%d-%H%M%S-one") if command == "queue_doing" else "one"
+    put_run(srv.p.hub, run, cwd, session_id="session", brief="inspect alpha", label="q:q1")
+    if command in ("queue_worktree", "queue_doing"):  # the piece that `q resume` goes on with was cut off there
         argv, _ = button_argv(srv, root, "queue")
-        queue.update(root, "q1", run="one", resume=True)
+        queue.update(root, "q1", **({"status": "doing", "live": run} if command == "queue_doing" else
+                                    {"run": "one", "resume": True}))
         return argv, folder
     return ["ccx", "resume", "one", "go on"], folder
 
@@ -1912,7 +1914,8 @@ def replace_folder(folder, change="new_folder"):
             folder.symlink_to(target, target_is_directory=True)
 
 
-FOLDER_BUTTONS = ["run", "resume", "resume_worktree", "resume_repository", "queue", "queue_worktree"]
+FOLDER_BUTTONS = ["run", "resume", "resume_worktree", "resume_repository", "queue", "queue_worktree",
+                  "queue_doing"]
 
 
 @pytest.mark.parametrize("command", FOLDER_BUTTONS)
@@ -1970,6 +1973,23 @@ def test_a_chat_folder_deleted_and_made_again_is_refused(page):
     replace_folder(root, "deleted")
     code, _ = confirm(srv, r, "chat")
     assert code == 409 and not check.calls
+
+
+def test_an_unreadable_run_of_one_piece_does_not_block_the_queue(page):
+    srv, root, _ = page
+    argv, _ = button_argv(srv, root, "queue_worktree")
+    (srv.p.runs / "one" / "run.json").write_text("{", encoding="utf-8")
+    assert list(srv._bind_folders(argv)["folders"]) == [str(root)]
+
+
+@pytest.mark.parametrize("kind", ["pending", "chats"])
+def test_an_expired_preview_is_dropped_without_another_preview(page, kind):
+    srv, _, _ = page
+    jobs = getattr(srv, kind)
+    with srv.lock:
+        jobs.update(old={"until": time.time() - 1}, new={"until": time.time() + 60})
+    wait_until(lambda: "old" not in jobs)
+    assert "new" in jobs
 
 
 def test_a_used_preview_lets_go_of_its_folder(page):
