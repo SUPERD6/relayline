@@ -488,7 +488,7 @@ def _writable(p) -> bool:
         return False
 
 
-def start_line(me: str | None, cwd: Path, p, skip: bool = False, hook: dict | None = None) -> str:
+def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict | None = None) -> str:
     """`notice` for the session-start hook in folder `cwd`: '' when switched off, for a sub-agent, outside a
     workspace (`scope`), or on any failure (noted, never raised). `skip`: a handoff to me or a relay notice already
     covers it; nothing is shown or marked (it comes at a later start). `hook`: the hook's input if already read."""
