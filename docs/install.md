@@ -429,7 +429,7 @@ ccx projects | projects show <name>      # list them / one: path, summary, rules
 ccx where "the desk pet"                # which project a sentence is about: one clear pick, else the candidates and why
                                          # a linked worktree is listed under its repository; two clones of one remote stay two, marked `same_repo_as`; a deleted folder is skipped
 ccx run --project "the desk pet" "brief"   # delegate into it (its rules first; approval rules quoted, then --rules-ok)
-                                         # counts as a manager's dispatch: a very small task is turned back, also when a person names --to (not with --model or --provider too)
+                                         # counts as a manager's dispatch: a very small task is turned back, also when a person names --to (not with --model, --provider or --tier too)
                                          # --force gets past the size check and other routing advice, not past the autonomy level (L1: --approved before edits; L0: proposes)
 ccx autonomy --project desk-pet            # how much the manager does without asking: L0 / L1 (default) / L2
 ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file mail.eml   # project layer (not recommended: `ccx ctx init`, use `project init`; `ccx inbox`, give the session the file's path)

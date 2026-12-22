@@ -75,6 +75,9 @@ class TestFirstDelegation(FirstEnv):
         self.assertEqual(len(self.calls()), 1)
         self.assertNotIn("delegated", self.j(*small, "--cwd", str(root / "alpha")))      # a plain call there starts
         self.assertEqual(len(self.calls()), 2)
+        for n, more in enumerate((("--tier", "T1"), ("--model", "gpt-6-luna")), 3):      # and so does a named choice
+            self.assertNotIn("delegated", self.j(*small, "--project", "alpha", *more), more)
+            self.assertEqual(len(self.calls()), n)
 
     def test_the_cheaper_self_note_needs_a_person_and_a_very_small_task(self):
         # #741: README promises the stderr note only for a person at a terminal with a task that scores T0
