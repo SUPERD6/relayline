@@ -523,7 +523,7 @@ def _is_dir(path: str) -> bool:
 
 def _worktree_home(path: str) -> str | None:
     """The repository whose linked worktree (`git worktree add`) this folder is, or None. It is the judgement the
-    live workbench uses to show a worktree under its repository (`workbench._group`): a file read, no git process;
+    live workbench uses to show a worktree under its repository (`gitpaths._group`): a file read, no git process;
     a submodule, a bare repository's worktree and a broken `.git` file are not worktrees here."""
     from .gitpaths import _group
     home = Path(path)

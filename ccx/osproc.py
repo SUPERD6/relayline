@@ -1,5 +1,5 @@
-"""Finding a helper program and asking whether a process still runs: two questions about this computer, not about any
-AI tool. ccx/runners.py keeps these names too."""
+"""Finding a helper program, running one for its text, and asking whether a process still runs: about this computer, not
+about any AI tool. ccx/runners.py keeps the names it had: `which`, `exe_path` and `pid_alive`."""
 from __future__ import annotations
 
 import os

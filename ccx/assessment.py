@@ -1,6 +1,6 @@
 """Read-only interpretation of stored run evidence (#1134, #1175). Never executes a check, writes a file,
 changes a record or grants an action. Every function takes one run record as read from `runs/<id>/run.json`
-and never raises on a malformed one: what it cannot read is "unknown" (`exit_ok` alone needs a record with an `ok`).
+and never raises on a malformed one: what it cannot read is "unknown".
 
 positive_self_report(text) -> bool
     True only when every non-blank line of the self-report is, in full, a passing pytest summary
@@ -55,6 +55,9 @@ why_stop(assessment, *, ok) -> str | None   "the previous step did not pass: doe
     a value added later, or a missing key, stops it. No check and no review, a weak or self-written check, a
     provisional decision and an unknown revision do not stop it: this answers "did it fail or stay unfinished",
     not "was it verified".
+
+exit_ok(record) -> bool              does `ccx run` / `resume` exit with 0? The one function here that needs a record with
+    an `ok` and raises without it.
 """
 from __future__ import annotations
 
