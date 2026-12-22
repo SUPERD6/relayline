@@ -68,11 +68,13 @@ class TestJ0Real(ReportEnv):
         (x / "rollout-exec-1.jsonl").write_text(json.dumps({"timestamp": iso(now), "type": "session_meta",
                                                             "payload": {"id": "exec-1", "originator": "codex_exec"}})
                                                 + "\n", encoding="utf-8")
+        (x / "rollout-exec-2.jsonl").write_text(json.dumps({"timestamp": iso(now), "type": "session_meta", "payload": {
+            "id": "exec-2", "originator": "Codex Desktop", "source": "exec"}}) + "\n", encoding="utf-8")   # #1537
         r = self.real()
         lead = r["lead"]["claude"]
         self.assertEqual((lead["sessions"], lead["requests"]), (1, 3))
         self.assertEqual(lead["median_request_tokens"], 300_010)
-        self.assertEqual(r["left_out"]["headless_sessions"], 2)                      # sdk-cli + codex exec
+        self.assertEqual(r["left_out"]["headless_sessions"], 3)              # sdk-cli + two codex exec runs
         self.assertEqual(r["left_out"]["other_ledger_sessions"], 1)
         self.assertIn("lead_cache", lead)
         old = self.real(keep_headless=True)["lead"]["claude"]                          # PR #6's reading
