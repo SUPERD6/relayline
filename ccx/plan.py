@@ -178,7 +178,12 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
                     "rung": f"{req.to}:{spec['model']}:{effort}"})
         tier = next_tier(tier)
     if not out:
-        from .agents import model_hint
+        from .agents import model_hint, own_model
+        own = own_model(req.to)
+        if own:        # one rung: there is no stronger one to climb to when the account picks the model
+            if req.effort and (req.route or {}).get("role"):       # as above for a tier row
+                own["effort"] = req.effort
+            return [{"agent": req.to, **own, "lean": False, "rung": f"{req.to}:{own['model']}:{own['effort']}"}]
         raise ValueError(f"tier {req.tier} has no {req.to} model configured{model_hint(req.to)}")
     return _strict_start(req, p, cfg, out)
 
@@ -411,7 +416,9 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
     elif src == "task-routing":
         why_model = f"task-routing pick (tradeoff {route.get('tradeoff', 'save')})"
     elif tier:
-        why_model = f"tiers.{tier}.{agent} in tiers.toml (tier {tier} from {tier_src})"
+        from .agents import own_model
+        why_model = (f"tiers.{tier}.{agent} in tiers.toml (tier {tier} from {tier_src})"
+                     + ("; the account's own model when it has no row there" if own_model(agent) else ""))
     else:
         why_model = "routing"
     if given.get("effort"):
@@ -768,7 +775,11 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
         return kw, route
     agent = kw["to"]
     tier = kw.get("tier")
-    base = tier_spec(cfg, tier, agent) if tier in cfg.get("tiers", {}) and tier != "T0" else kw
+    from .agents import own_model
+    if tier in cfg.get("tiers", {}) and tier != "T0":
+        base = (None if cfg["tiers"][tier].get(agent) else own_model(agent)) or tier_spec(cfg, tier, agent)
+    else:
+        base = kw
     effort = spec.get("effort") or (role["effort"] if role["effort"] != "auto" else base.get("effort"))
     model = fixed or kw.get("model") or base.get("model")
     if different and model == different:

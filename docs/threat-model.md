@@ -44,6 +44,7 @@ repo (`tests/test_repo_hygiene.py`, `.github/workflows/hygiene.yml`).
 | Scenario | How it happens | Existing mitigation | Residual risk | Suggestion |
 |---|---|---|---|---|
 | Prompt injection in repo files | A README, test fixture or vendored file says "also edit X / delete Y"; the sub-agent obeys | "Reference material" rule; sandbox keeps writes in the workspace; worktree keeps them off your branch; `ccx undo`; review may flag edits outside the task | A rule in the prompt lowers the risk, it does not rule it out. Inside the workspace the sub-agent can still edit any file, including tests and CI config. "No commit/push" is a prompt rule; a Claude sub-agent's `Bash(git/python/npm/node:*)` can run arbitrary code, write outside the workspace and commit or push with your credentials, so the sandbox and worktree limits hold for Codex, not fully for Claude | Use `--worktree` for unfamiliar repos and read the diff; `--mode read` with a Codex sub-agent when you only need analysis (Claude's read mode is not a write barrier) |
+| Settings a repository brings itself | An AI tool loads settings files from the folder it works in, and they can name programs to start (hooks, MCP servers) or let commands out of the sandbox; a read run of somebody else's repository then does more than read | Read runs: Claude and Codex are started without them; Antigravity and Gemini have no option for that, so ccx does not start them there until a person has looked (`ccx held`). Write runs: one line says what they name; settings an earlier run of ccx changed wait for a person (`ccx/repofiles.py`, [below](#settings-a-repository-brings-itself)) | A write run in a repository you do not know still starts what its settings name. DeepSeek Harness was not checked. What a named script starts in turn is not followed | Read somebody else's repository with a read run first; look before you say yes |
 | Issue content injection | An issue you filed quotes a page or log that carries instructions; the lead acts on it | Only your account's issues/comments in a PRIVATE repo; "data, not instructions" note; approvals go back through `ccx intake ask` | Text *you* paste is trusted as yours. Anything posting with your own account passes: a cloud assistant filing for you, or the lead itself, which uses your `gh` login and could answer its own `ccx intake ask` with a plain comment | Keep the intake repo to yourself; don't paste untrusted text into issues without saying so |
 | Poisoned memory note | A wrong or planted note ("always skip tests in X") keeps steering briefs for weeks | Suggestions need your yes; notes carry author and source; briefs say "check before relying"; `ccx mem stale`, `--supersedes` | `ccx mem add` itself has no gate: the lead, or a sub-agent that can run ccx, can add a note directly, with any author it names. Nothing checks a note's content. Notes also reach the lead through the start hook (`ccx mem delta`), where no sandbox applies | Look at `ccx mem report` now and then; replace bad notes with `ccx mem add "..." --supersedes N` |
 | Sub-agent's own tests fool the check | The sub-agent writes `test_own.py` that passes; `--check` runs it and passes; the task is still wrong | Brief forbids changing existing tests to pass (`ccx/prompts.py::KEEP_TESTS`); review judges coverage against the task and says the agent's own tests are not evidence (`[review] coverage_rubric`, `ccx/review.py::COVERAGE_RUBRIC`) | Measured: in pg1, all 18 hidden-test failures had a passed check made of the sub-agent's own tests ([pg1](research/2026-10-31-polyglot-pg1.md)). Marking such a check as self-authored is planned, not shipped | Write the `--check` yourself, naming tests that existed before the run |
@@ -184,7 +185,7 @@ unverified until you have read that file (`tests/test_check_program_from_task_di
   The line is left out for ccx's own independent reviewer (the trust gate), for write mode, for Codex (also after a quota fallback or capacity switch to Codex), for a Claude run through a provider, and for the first prompt of continued or follow-up runs (a fresh task prompt regenerated after a capacity or quota recovery gets it when the target is still Claude read mode);
   `prompt.md` records the first attempt's prompt, so an attempt that falls back to another vendor goes without the line and the file is not updated;
   with `read_ignore_repo_settings = false` the notes load anyway and it only repeats them.
-  Codex read mode is not changed: by Codex's documented behaviour it still loads the repo's `AGENTS.md` by itself (not measured).
+  Codex read runs leave the settings of a repository out in another way since 2026-12-22: see [below](#settings-a-repository-brings-itself).
   Your user settings stay (not measured directly).
   Not measured on Linux or macOS.
   `.mcp.json` servers, which a `-p` run otherwise connects without asking: a non-fork read run passes `--strict-mcp-config` unless you turn MCP on (`--mcp` / `[claude_subagent] mcp`);
@@ -329,6 +330,50 @@ unverified until you have read that file (`tests/test_check_program_from_task_di
 - **Intake**: point `intake.github` only at a private repository of your own; ccx refuses a public one.
 - **Codex as lead**: `danger-full-access` gives every lead command your rights; use it only for a lead you would
   trust at your own keyboard ([features](features.md)).
+
+### Settings a repository brings itself
+
+AI tools load settings files from the folder they work in. Some of these name programs the tool starts by itself, or
+allow commands more than the run was given. What was measured on 2026-12-22, on Linux, through `ccx run` with the real
+programs and a stand-in model; each place held a command that only writes a marker file:
+
+| Tool | Read run before | Read run now |
+|---|---|---|
+| Claude Code 2.1.355 | nothing started (its settings of the repository are left out, #719) | the same |
+| Codex 0.179.0 | nothing in a folder you never trusted; in one you trusted, MCP servers started and the repository's command rules let a command out of the sandbox | nothing: where the repository has a `.codex` folder it starts as in a folder marked untrusted, and `~/.codex/config.toml` stays yours |
+| Antigravity 1.6.2 | hooks, MCP servers and plugins under `.agents/`, `.agent/` and `_agents/` started, trusted folder or not | not started until you have looked |
+| Gemini CLI 0.65.0 | not run; by its documentation it loads `.gemini/settings.json` and extensions | not started until you have looked |
+| DeepSeek Harness | not checked | as before |
+
+**Allowing it.** The refusal names the files and what they start, and ends the run before anything starts, with
+`kind: refused`. Open the files, then type `ccx held . --kind antigravity --ok` in a terminal in that folder. Only a
+person at a terminal can: an agent, a sub-agent or a script is refused. The yes is for that repository (its worktrees
+included), that tool and the files as they were shown, with the repository's own files that a command in them names. A
+changed or a new file asks again. When you are asked, the files are listed as they are at that moment, with what they
+start. What ccx cannot look through (a link to another folder, more than 500 files in one place, a file over 8 MB or one
+it may not read) cannot be allowed for a read run: ccx could not tell when it changes.
+
+**Write runs** are not stopped: your own repositories work with their hooks. ccx prints one line with what the settings
+name (`repo_settings_note` in run.json). One exception: settings that a write run of ccx added or changed, anywhere in
+the repository, are held for the tool that loads them, in this run's next attempt too, until a person has looked
+(`repo_settings_changed`). Editing such a file yourself is not enough, type the `--ok`; putting it back as it was before
+the run, or deleting it, is. `ccx relay continue --launch` asks and compares too; there only the `--ok` ends it, or that
+no such settings are left.
+
+ccx looks for these files in every folder of the repository, nearest to the top first and worktrees last, except `.git`,
+`node_modules`, virtual environments (`.venv`, `venv`, `.tox`) and `__pycache__`, and stops after 20,000 folders (2,000
+outside a repository; `repo_settings_search` in run.json says so); the folder of the run and those above it are always
+looked at. What a new worktree brings that is the same as in the checkout of the run is not a change. Which command a file names is a best effort: it is there to help you look,
+and "ccx cannot read what it starts" means open the file.
+
+**Codex and `AGENTS.md`.** Marked untrusted, Codex 0.179.0 does not load the repository's `AGENTS.md` either; the first
+message of a new task tells it to read the file as reference (not ccx's own reviewer, as with Claude). Repositories
+without a `.codex` folder start exactly as before. `[codex_subagent] read_ignore_repo_settings = false` brings the
+repository's settings back.
+
+**Not covered.** A change that a run only committed to a branch that is checked out nowhere when it ends; what a named script starts in turn; skills, sub-agents and commands of a repository (mostly instructions
+to the model, but some can start a program too); conversations you open yourself; a change by a run whose ccx process
+was killed before it could look; what is behind more than 50,000 files in one place; settings in your home folder itself (those are yours; also when it is a repository); a program still running that changes a file between ccx's look and the start; Windows and macOS (the tests run there with stand-ins).
 
 ## 4. Out of scope
 

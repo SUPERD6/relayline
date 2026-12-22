@@ -14,7 +14,7 @@ import pytest
 import test_resume_safety_1213 as t13
 from ccx import learn, ledger, stop
 from ccx.recover import left_running
-from ccx.runners import _proc_scan_unavailable, pid_alive, proc_start, unreaped
+from ccx.runners import _proc_scan_unavailable, _win_table, pid_alive, proc_start, unreaped
 
 CLAUDE = ["run", "--from", "codex", "--to", "claude", "--model", "sonnet", "--effort", "low", "--no-ab"]
 LINUX = sys.platform.startswith("linux")
@@ -134,6 +134,7 @@ GROUP = ("import subprocess, sys, time\n"
          "time.sleep(60)\n")
 
 
+@pytest.mark.serial
 class TestWhatTheSubAgentLeftOnWindows(t13.Base):
     """Windows has no process group to ask for: what is left is found through the processes that name the sub-agent as
     their parent (and theirs). The number can be reused, so it is only ever named, never ended (#1236)."""
@@ -160,6 +161,9 @@ class TestWhatTheSubAgentLeftOnWindows(t13.Base):
         proc.kill()                                     # the leader only: its child is left, as when a sub-agent ends
         proc.wait(timeout=20)
         self.assertFalse(pid_alive(proc.pid))
+        # An ended process can stay in the system's list for a moment. This process started the leader, so while it is
+        # listed its child counts as this process's own (win_left never names those). A ccx that asks did not start it.
+        self.assertTrue(wait_for(lambda: proc.pid not in _win_table()), "the ended leader stays in the process list")
 
     def test_a_leader_gone_with_its_child_running_is_named_with_the_child_not_ended(self):
         proc, (child,) = self.leader()

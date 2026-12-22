@@ -32,8 +32,8 @@ def cmd_held(a) -> int:
         raise ValueError("only a person at a terminal can say they looked: ask them to type `ccx held --ok`")
     now = [holds.content(h) for h in found]
     for h in found:
-        print(holds.plain(f"{h['look_at']}: {h['why']}{': ' + ', '.join(h['names']) if h['names'] else ''}"),
-              file=sys.stderr)
+        what = holds.there(h)
+        print(holds.plain(f"{h['look_at']}: {h['why']}{': ' + ', '.join(what) if what else ''}"), file=sys.stderr)
     print("You have looked, and all of it may stay as it is now? [y/N] ", end="", file=sys.stderr, flush=True)
     if sys.stdin.readline().strip().lower() not in ("y", "yes"):
         raise ValueError("nothing changed: still held")

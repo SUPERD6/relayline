@@ -213,7 +213,7 @@ ccx run "任务" --from claude --files 3 --coupling cross --clarity goal   # 按
 ccx run "任务" --model gpt-6.1-sol --effort high                       # 自己指定模型和强度
 ccx run "任务" --tier T2                                               # 按固定分级
 ccx run "任务" --check "pytest -q" --review on                        # ccx 自己重跑验收；另一家的模型独立审查改动
-     [--mode read] [--check CMD] [--review auto|on|off] [--worktree] [--task <id> --step <n>] [--minutes 60] [--no-fallback] [--force] [--no-ab]
+     [--mode read] [--check CMD] [--review auto|on|off] [--reviewer 哪家[:型号[:强度]]] [--worktree] [--task <id> --step <n>] [--minutes 60] [--no-fallback] [--force] [--no-ab]
 ccx verify <run_id> --ok 1|0 [--note "说明"]  # 主导验收结论：校准选模型/拆分，并关掉 checkpoint 这一步
 ccx resume <run_id> "追问"          # 在同一个子会话里继续；中断后也用它接着做
 ccx stop <run_id>                   # 连同子任务一起停；停整批队列用 ccx q ls --long 中的 runner.run_id

@@ -272,7 +272,7 @@ ccx run "task" --from claude --files 3 --coupling cross --clarity goal   # route
 ccx run "task" --model gpt-6.1-sol --effort high                         # explicit model and effort
 ccx run "task" --tier T2                                                 # fixed tier
      [--mode read] [--check "pytest -q tests/test_x.py"] [--kind code|read|research|write] [--minutes 60]
-     [--review auto|on|off] [--risk visible] [--seat reviewer] [--worktree] [--task <id> --step <n>] [--no-subagents] [--no-fallback] [--force] [--bg [--wait 540]]
+     [--review auto|on|off] [--reviewer AGENT[:MODEL[:EFFORT]]] [--risk visible] [--seat reviewer] [--worktree] [--task <id> --step <n>] [--no-subagents] [--no-fallback] [--force] [--bg [--wait 540]]
 ccx quota [--probe]                   # each subscription window projected to its reset (what routing prices quota at)
 ccx bench [refresh]                   # the public benchmark data routing uses, its age and credits
 ccx run "task" --to gemini --tier T2                         # Gemini CLI as the sub-agent
