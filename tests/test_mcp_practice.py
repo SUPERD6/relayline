@@ -1,4 +1,5 @@
 """`mcp_handoff.py practice`: the MCP job tools with the pretend AIs that ship with ccx, over real stdio."""
+import json
 import os
 import re
 import shutil
@@ -18,15 +19,29 @@ class TestPractice(unittest.TestCase):
     def setUp(self):
         self.top = Path(tempfile.mkdtemp())
         self.folder = self.top / "practice 练习"
-        # nothing of this machine may be used: a real program or key here would show in the answers
+        # what a person's machine may hold: programs on PATH, git hooks that call one, a signer, a repository in GIT_DIR
+        home, self.reached = self.top / "home", self.top / "reached"
+        (home / "hooks").mkdir(parents=True)
+        (home / "bin").mkdir()
+        names = ["claude", "codex", "gemini", "dsh", "agy"]
+        for f in [home / "bin" / n for n in names] + [home / "hooks" / n for n in ("pre-commit", "post-commit", "post-checkout")]:
+            f.write_text(f'#!/bin/sh\necho "$0" >> "{self.reached.as_posix()}"\n', encoding="utf-8", newline="\n")
+            f.chmod(0o755)
+        (home / ".gitconfig").write_text(f"[core]\n\thooksPath = {(home / 'hooks').as_posix()}\n[commit]\n\tgpgsign = true\n"
+                                         "[gpg]\n\tprogram = no-such-signer\n", encoding="utf-8")
+        self.own = self.top / "own"
+        subprocess.run(["git", "init", "-q", str(self.own)], check=True)
         self.env = {**os.environ, "CCX_HUB": str(self.top / "own-hub"), "CCX_CODEX_BIN": str(self.top / "real-codex"),
-                    "ANTHROPIC_API_KEY": "real"}
+                    "ANTHROPIC_API_KEY": "real", "HOME": str(home), "USERPROFILE": str(home), "GIT_DIR": str(self.own / ".git"),
+                    "PATH": str(home / "bin") + os.pathsep + os.environ["PATH"]}
         self.clients = []
 
     def tearDown(self):
         for c in self.clients:
             c.close()
         self.assertFalse((self.top / "own-hub").exists())
+        self.assertFalse(self.reached.exists(), self.reached.read_text() if self.reached.exists() else "")
+        self.assertFalse(list((self.own / ".git" / "refs" / "heads").iterdir()), "a commit in the person's own repository")
         for _ in range(40):                                # Windows: a job that has just ended still holds its folder
             shutil.rmtree(self.top, ignore_errors=True)
             if not self.top.exists():
@@ -58,8 +73,10 @@ class TestPractice(unittest.TestCase):
             with self.subTest(task, **more):
                 out = self.end(c, task, **more)
                 self.assertEqual(out["state"], state, out)
-        out = self.end(c, "practice: no-quota", mode="read")
-        self.assertEqual((out["state"], out.get("moved")), ("done", "codex -> claude"), out)
+                self.assertEqual(bool(out.get("files")), more.get("mode") != "read" and state not in ("blocked", "failed"), out)
+        out = self.end(c, "practice: no-quota")
+        self.assertEqual((out["state"], out.get("moved"), out["review"]), ("done", "codex -> claude", "pass"), out)
+        self.assertNotIn("files", self.end(c, "look at it", to="claude", mode="read"))
 
     def test_a_slow_one_can_be_followed_and_stopped(self):
         c = self.client()
@@ -96,12 +113,28 @@ class TestPractice(unittest.TestCase):
         self.assertEqual([f.name for f in self.folder.iterdir()], ["mine.txt"])
 
     def test_no_other_ai_program_can_be_reached(self):
-        out = self.client().call("run", task="look at it", to="gemini", mode="read")
-        self.assertNotEqual(self.end_of(out)["state"], "done", out)
+        c = self.client()
+        self.assertEqual([x.split(":")[0] for x in c.call("show", part="agents")["agents"]], ["codex", "claude"])
+        for agent in ("gemini", "dsh", "antigravity"):
+            self.assertIn(f"{agent} is not installed", c.call("run", True, task="look at it", to=agent, mode="read")["error"])
 
-    def end_of(self, out):
-        c = self.clients[-1]
-        return c.call("show", id=out["id"], wait=40) if out["state"] == "running" else out
+    def test_a_first_start_that_was_cut_short_is_made_good(self):
+        (self.folder / "project").mkdir(parents=True)
+        (self.folder / "ccx-practice.txt").write_text("Made for --actor home-brain\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q", str(self.folder / "project")], check=True)
+        c = self.client()
+        first, second = (c.call("run", task="practice: slow 3", to="codex", mode="write") for _ in range(2))
+        self.assertTrue(second.get("own_copy"), second)                    # which needs a commit to start from
+        for out in (first, second):
+            self.assertEqual(c.call("show", id=out["id"], wait=50)["state"], "done")
+
+    def test_what_cannot_work_is_said_plainly(self):
+        self.client()
+        for flags, said in ((("--actor", "other"), "was made for --actor home-brain"), (("--actor", "user"), "uses itself"),
+                            (("--wait-limit", "99999"), "0 to 3600"), (("--folder", __file__), "new or empty folder")):
+            r = subprocess.run(self.argv(*flags), env=self.env, capture_output=True, text=True, encoding="utf-8", timeout=60,
+                               stdin=subprocess.DEVNULL)
+            self.assertIn(said, r.stderr)
 
     def test_the_guide_names_every_word(self):
         for doc in ("mcp-jobs.md", "mcp-jobs.zh.md"):

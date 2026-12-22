@@ -4,48 +4,71 @@ from __future__ import annotations
 
 import os
 import re
+import site
 import subprocess
 import sys
 from pathlib import Path
 
-from . import config
+from . import config, demo
 from .handoff_store import Rejected, init, validate_id
+from .mcp_jobs import OURS
+from .runners import exe_path
 
 MARK = "ccx-practice.txt"
 ROOM = "practice"
-# what could lead to a real AI, its login or this machine's own ccx
-OWN = re.compile(r"(CCX|CLAUDE|CODEX|ANTHROPIC|OPENAI|GEMINI|GOOGLE|DSH|ANTIGRAVITY)|.*_(API_KEY|TOKEN|BASE_URL)$", re.I)
+# what could lead to a real AI, its login, this machine's own ccx or a repository of the person's
+OWN = re.compile(r"(CCX|CLAUDE|CODEX|ANTHROPIC|OPENAI|GEMINI|GOOGLE|DSH|ANTIGRAVITY|GIT|XDG)_|CLAUDECODE$|.*_(API_KEY|TOKEN|BASE_URL)$",
+                 re.I)
+GIT = """[user]
+\tname = practice
+\temail = practice@example.invalid
+[commit]
+\tgpgsign = false
+[core]
+\thooksPath = {none}
+\tautocrlf = false
+"""
 
 
 def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> tuple[Path, dict]:
     """Make the folder, or take up an earlier one, and point this process at it. (state, checks) for the server."""
     folder = folder.resolve()
     validate_id(actor)
-    if folder.exists() and any(folder.iterdir()) and not (folder / MARK).is_file():
-        raise Rejected(f"{folder} holds other files; practice needs a new or empty folder")
+    if actor in OURS:
+        raise Rejected(f"{actor} is a name ccx uses itself; choose another --actor")
+    mark = folder / MARK
+    if folder.exists() and (not folder.is_dir() or any(folder.iterdir()) and not mark.is_file()):
+        raise Rejected(f"{folder} holds something else; practice needs a new or empty folder")
+    made_for = mark.read_text(encoding="utf-8").split()[-1] if mark.is_file() else actor
+    if actor not in (made_for, "claude", "codex"):
+        raise Rejected(f"{folder} was made for --actor {made_for}: use that name or a new folder")
     project, state = folder / "project", folder / "state"
-    for d in ("hub", "codex", "claude", "dsh", "project"):
-        (folder / d).mkdir(parents=True, exist_ok=True)
-    (folder / MARK).write_text("Made by ccx for practice with pretend AIs. Delete the folder when you are done.\n", encoding="utf-8")
+    own = demo.env(folder)
+    home = folder / "homes" / "person"                     # git, and whatever else looks there, finds nothing of the person's
+    for d in (project, home, *map(Path, own.values())):
+        d.mkdir(parents=True, exist_ok=True)
+    mark.write_text("Made by ccx for practice with pretend AIs. Delete the folder when you are done.\n"
+                    f"Made for --actor {made_for}\n", encoding="utf-8")
+    (home / ".gitconfig").write_text(GIT.format(none=os.devnull), encoding="utf-8")
+    base = site.getuserbase()                              # where a `pip install --user` of ccx is: under the real home
     for name in [n for n in os.environ if OWN.match(n)]:
         del os.environ[name]
     pretend = str(Path(__file__).with_name("practice_ai.py"))
-    os.environ.update({f"CCX_{a.upper()}_BIN": pretend if a in ("codex", "claude") else str(folder / "not-installed")
-                       for a in config.DELEGATE_AGENTS})
+    os.environ.update({f"CCX_{a.upper()}_BIN": pretend if a in ("codex", "claude") else "none" for a in config.DELEGATE_AGENTS})
     os.environ.update({
-        "CCX_HUB": str(folder / "hub"), "CCX_CONFIG": str(folder / "config.toml"), "CODEX_HOME": str(folder / "codex"),
-        "CODEX_SQLITE_HOME": str(folder / "codex"), "CLAUDE_CONFIG_DIR": str(folder / "claude"), "DSH_HOME": str(folder / "dsh"),
+        **own, "CCX_CONFIG": str(folder / "config.toml"), "HOME": str(home), "USERPROFILE": str(home), "PYTHONUSERBASE": base,
+        "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
         "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1", "CCX_NO_LOCATE": "1", "CCX_NO_AUTO_ARCHIVE": "1",
         "CCX_PRACTICE": "run the command of this practice server once more with --agree at its end"})
-    if not (project / ".git").exists():
+    if subprocess.run([exe_path("git"), "rev-parse", "--verify", "-q", "HEAD"], cwd=project, capture_output=True,
+                      stdin=subprocess.DEVNULL).returncode or not (project / ".git").exists():       # also after a first start cut short
         (project / "README.md").write_text("A project to practise on.\n", encoding="utf-8")
         for name, code in (("passes", "print('ok')"), ("fails", "raise SystemExit('practice: this check always fails')")):
             (project / f"{name}.py").write_text(code + "\n", encoding="utf-8")
-        for args in (["init", "-q"], ["add", "."], ["-c", "user.name=practice", "-c", "user.email=practice@example.invalid",
-                                                    "commit", "-qm", "start"]):
-            _run("git", *args, cwd=project)
+        for args in (["init", "-q"], ["add", "README.md", "passes.py", "fails.py"], ["commit", "-qm", "start"]):
+            _run(exe_path("git"), *args, cwd=project)
     if not state.exists():
-        init(state, ROOM, project, sorted({actor, "claude", "codex"}))
+        init(state, ROOM, project, sorted({made_for, "claude", "codex"}))
     if ask and not (config.Paths(folder / "hub").state / "projects.json").exists():
         _run(*config.ccx_argv(), "projects", "scan", "--root", str(folder), cwd=project)      # listed, so its level is asked for
     if agree:

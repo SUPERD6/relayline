@@ -9,6 +9,7 @@ import uuid
 from pathlib import Path
 
 WORDS = ("partial", "blocked", "failed", "no-quota", "slow", "issues", "issues-stay")
+CORRECTED = "pretend: corrected"           # what the reviewer looks for in the change
 
 
 def main() -> int:
@@ -29,7 +30,7 @@ def main() -> int:
         asked = json.loads(memory.read_text(encoding="utf-8"))
     memory.parent.mkdir(exist_ok=True)
     memory.write_text(json.dumps(asked), encoding="utf-8")
-    write = not review and ('sandbox_mode="read-only"' not in argv if codex else "plan" not in argv)
+    write = not review and ('sandbox_mode="workspace-write"' if codex else "acceptEdits") in argv
     say(codex, session)
     if "slow" in asked and not review:
         for left in range(int(asked["slow"] or 20), 0, -1):
@@ -44,11 +45,11 @@ def main() -> int:
     if write and status != "blocked":
         name = f"practice-{session[:8]}.txt"
         fixing = Path(name).exists()
-        Path(name).write_text(f"{'codex' if codex else 'claude'} (practice)\n{'corrected' if fixing else 'first try'}\n", encoding="utf-8")
+        Path(name).write_text(f"{'codex' if codex else 'claude'} (practice)\n{CORRECTED if fixing else 'first try'}\n", encoding="utf-8")
         files = [name]
     summary = f"pretend: {status}"
     if review:
-        bad = "issues-stay" in asked or "issues" in asked and "corrected" not in prompt
+        bad = "issues-stay" in asked or "issues" in asked and CORRECTED not in prompt
         questions = ["[must] practice.txt:1 - a pretend problem"] if bad else []
         summary = "REVIEW: issues" if bad else "REVIEW: pass"
     answer = {"status": status, "summary": summary, "files_changed": files, "commands_run": [], "verification": "not-run",

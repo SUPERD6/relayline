@@ -117,8 +117,9 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 
 Give it to your program as the MCP server's command. Everything but the two AIs is the real ccx: ids, states, checks, reviews,
 stops, news. It works in the folder you name (new or empty, or the one of an earlier practice) on a small project of its own,
-uses no login, key or network, and does not touch your own ccx; the other AI tools count as not installed. Delete the folder when you are done.
-Say in the task what should happen:
+uses no login, key or network, and touches neither your own ccx nor your git settings; the other AI tools count as not installed. Delete the folder when you are done.
+Name the AI in `to` (a task of a few words without it is answered with "do it yourself", as in the real ccx), and say in the task what
+should happen, for example `{"task": "practice: issues", "to": "codex", "mode": "write"}`:
 
 | In the task | What the pretend AI does |
 |---|---|
@@ -130,7 +131,7 @@ Say in the task what should happen:
 | `practice: no-quota` | `codex` has no quota left and `claude` takes over (`moved`) |
 
 Two checks can be named: `passes` and `fails`. With `--ask`, jobs that change files answer `needs the person` first; run the same command
-once with `--agree` to be the person who agrees. The costs shown are made up. It shows whether your program handles the answers, not how good a real AI's work is.
+once with `--agree` to be the person who agrees. That holds for the folder from then on; to be asked again, take a new one. The costs shown are made up. It shows whether your program handles the answers, not how good a real AI's work is.
 
 ## What it does not let an AI do
 

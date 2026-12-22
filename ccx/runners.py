@@ -192,6 +192,8 @@ def path_bin(agent: str) -> str | None:
 
 def find_bin(agent: str) -> str | None:
     override = os.environ.get(f"CCX_{agent.upper()}_BIN")
+    if override == "none":                    # as if it were not installed (practice.py), whatever is on PATH
+        return None
     if override:
         if os.name == "nt" and not os.path.isabs(override) and not any(c in override for c in "/\\:"):
             return which(override)             # a bare program name: PATH decides, never the current directory

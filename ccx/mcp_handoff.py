@@ -321,6 +321,8 @@ def main():
     if args.command == "practice":
         from ccx import practice
         try:
+            if not 0 <= args.wait_limit <= 3600:
+                raise Rejected("--wait-limit goes from 0 to 3600")
             args.state, checks = practice.enter(args.folder, args.actor, args.ask or args.agree, args.agree)
         except Rejected as exc:
             sys.exit(f"ccx-handoff: {exc}")

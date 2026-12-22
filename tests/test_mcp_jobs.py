@@ -418,6 +418,11 @@ class TestJobs(AdapterEnv):
         with mock.patch.object(jobs, "_items", return_value=[]):           # also when the list no longer shows it
             self.assertEqual(self._told(jobs), [(rid, "done")])
 
+    def test_an_ai_that_is_not_installed_is_refused_at_once(self):
+        c = self.client(CCX_GEMINI_BIN="none")
+        self.assertIn("gemini is not installed", c.call("run", True, task="look", to="gemini", mode="read")["error"])
+        self.assertEqual(self.runs(), [])
+
     def test_a_start_given_up_for_a_new_one_is_not_told_as_running(self):
         jobs, ask = self._jobs(), {"task": "add half.py", "to": "codex", "request_id": "r"}
         dead = self._in_env(jobs._reserve, ask, str(self.repo), True)[1]   # the server dies here
@@ -1071,6 +1076,9 @@ class TestJobs(AdapterEnv):
         ids = [self._dead_start(f"r{i}") for i in range(mcp_jobs.LIVE)]
         out = c.call("show", id=ids[0])
         self.assertEqual((out["state"], out["why"]), ("not started", "it ended before it began: ccx: error: the disk is full"))
+        (Paths(self.hub).runs / ids[1] / "bg.log").write_text(
+            'ccx: a note {x}\n' + json.dumps({"ok": False, "error": "no model for it"}, indent=2) + "\n", encoding="utf-8")
+        self.assertEqual(c.call("show", id=ids[1])["why"], "it ended before it began: no model for it")
         self.assertEqual(c.call("show", id=ids[0], part="diff")["diff"], "none")
         self.assertIn("never began", c.call("run", True, task="go on", after=ids[0])["error"])
         again = c.call("run", task="add x", to="codex", request_id="r0")

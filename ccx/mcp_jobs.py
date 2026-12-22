@@ -427,10 +427,15 @@ class Jobs:
             return None
         try:
             from .transcript import redact
-            said = redact((d / "bg.log").read_text(encoding="utf-8", errors="replace")[-2000:]).strip().splitlines()
+            log = (d / "bg.log").read_text(encoding="utf-8", errors="replace")[-20000:].strip()
         except OSError:
-            said = []
-        return "it ended before it began" + (f": {_cut(said[-1], 240)}" if said else "")
+            log = ""
+        said = log.splitlines()[-1:]
+        try:                                               # ccx ends with its answer as JSON, over several lines
+            said = [json.loads(log[re.search(r"^\{", log, re.M).start():])["error"]]
+        except (AttributeError, ValueError, KeyError, TypeError):
+            pass
+        return "it ended before it began" + (f": {_cut(redact(str(said[0])), 240)}" if said else "")
 
     def _nothing_ran(self, rid: str) -> bool:
         if not (self.p.runs / rid).exists():               # removed: it is not known, so it is not done again
@@ -483,6 +488,8 @@ class Jobs:
         known = config.DELEGATE_AGENTS
         if agent and agent not in known:
             raise Rejected(f"to: no such AI {agent!r}; one of {', '.join(known)}")
+        if agent and not runners.find_bin(agent):
+            raise Rejected(f"to: {agent} is not installed on this machine; ccx_show with part agents says who can work")
         if last and agent in ("", last.get("agent") or last.get("to")) and mode == last.get("mode"):
             argv = ["resume", last["run_id"]]
         else:
