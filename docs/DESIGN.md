@@ -69,7 +69,7 @@ mechanism; the content stays on their own machine.
      (`memory.for_brief`, ~300 tokens at most). No shared word, no note.
    - Each use (shown at a start, found by a search, put in a brief) is logged with who saw it and in which project;
      `ccx mem report --days 14` prints who wrote the notes that were used and who used them.
-   - The project layer (`.ccx/`) works the same way. A file or email given to one side is archived by `ccx inbox`,
+   - The project layer (`.ccx/`) works the same way. A file or email given to one side is archived by `ccx inbox` (now not recommended: give the session the file's path),
      and the other side reads one line about it.
 6. **Sync** (`ccx/sync.py`):
    - Each skill is one real copy, linked into the other tool (junction on Windows, symlink elsewhere). MCP servers are
@@ -195,7 +195,7 @@ On your own machine:
 | A2 | Claude → Codex | `ccx selftest --agents codex`, then delegate one real small task from Claude Code |
 | A3 | Codex → Claude | `ccx selftest --agents claude`, then delegate one real small task from Codex |
 | A4 | memory increments only | `ccx mem add` on one side; a new session on the other side sees just that line |
-| A5 | project layer shared | `ccx inbox "…" --file mail.eml`; the other side's next session shows one line |
+| A5 | project layer shared | `ccx inbox "…" --file mail.eml` (not recommended: give the session the file's path); the other side's next session shows one line |
 | A6 | skills on both sides | both tools list the same skill |
 | A7 | MCP on both sides | both tools list the same MCP server |
 | A8 | dashboard | `ccx report` shows lead/sub and Claude/Codex tokens and AE$ |
