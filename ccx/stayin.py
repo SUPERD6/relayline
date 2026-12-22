@@ -20,7 +20,6 @@ _TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit")
 # before Claude Code 2.1.317 `Read(*)` meant the same as `Read`
 BARE = {f"{t}{end}" for t in _TOOLS for end in ("", "(*)", "(**)")}
 ALLOWED = ("--allowed-tools", "--allowedTools")
-OPEN = ("bypassPermissions", "auto")      # the permission modes that do not leave a path outside unanswered
 BLOCKS_WRITES = (2, 1, 314)       # the first Claude Code with blockWritesOutsideWorkingDirectories
 
 
@@ -90,8 +89,8 @@ def holds(perm: list[str], version: tuple[int, ...] | None) -> str:
     """What run.json says of it: "on", with what it does not hold here."""
     not_held = []
     if "--dangerously-skip-permissions" in perm or \
-            any(a.partition("=")[2] in OPEN or a in OPEN and perm[i - 1] == "--permission-mode" for i, a in enumerate(perm)):
-        not_held.append("reading: your permissions let every question through")
+            any("bypassPermissions" in a for a in perm) or re.search(r"--permission-mode[ =]auto\b", " ".join(perm)):
+        not_held.append("reading: your permissions let such questions through")
     if "--settings" in perm:
         not_held.append("writing by Claude Code's own block: your permissions pass --settings themselves")
     elif version is None or version < BLOCKS_WRITES:

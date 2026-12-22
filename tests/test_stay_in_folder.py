@@ -127,8 +127,9 @@ def test_the_record_says_what_is_not_held():
     assert stayin.holds([], NEW) == "on"
     assert "2.1.314, this is 2.1.300" in stayin.holds([], (2, 1, 300)) and "unknown version" in stayin.holds([], None)
     for perm in (["--dangerously-skip-permissions"], ["--permission-mode", "bypassPermissions"], ["--permission-mode=bypassPermissions"],
-                 ["--permission-mode", "auto"]):
+                 ["--permission-mode", "auto"], ["--settings", '{"permissions": {"defaultMode": "bypassPermissions"}}']):
         assert stayin.holds(perm, NEW).startswith("on, without reading"), perm
+    assert stayin.holds(["--output-format", "auto"], NEW) == "on"
     assert "--settings themselves" in stayin.holds(["--settings", "{}"], None)
 
 
@@ -141,6 +142,9 @@ def test_a_run_says_and_records_what_is_not_held(monkeypatch, capsys):
     monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.300 (Claude Code)")
     start()
     assert "this is 2.1.300" in seen[-1] and capsys.readouterr().err.count("stay_in_folder is on, without writing") == 1
+    got = B.capture("codex", "write", tiers_extra=ON, results=[{"_kind": "quota"}], req_kw={"fallback": True})    # then Claude
+    assert len(got["attempts_argv"]) == 2 and "--allowed-tools" in got["attempts_argv"][1]
+    assert capsys.readouterr().err.count("stay_in_folder is on, without writing") == 1
 
 
 def test_the_projects_context_file_above_the_folder_can_be_read(monkeypatch, tmp_path):
