@@ -97,6 +97,20 @@ def test_many_finished_runs_that_cannot_be_read_share_one_wait(hub, archived):
     assert out["unreadable_runs"] == many
 
 
+def test_what_an_old_failure_row_leaves_open_shares_that_wait_too(hub):
+    """A row from before `failed_agents` names no tool: the run's record is asked, under the same lock."""
+    many = [f"old{n:02}" for n in range(10)]
+    for rid in many:
+        write(hub, rid, {"state": "finished", "attempts": [{"agent": "codex", "session_id": rid}]})
+    state = archive._ArchiveState(hub)
+    state.legacy_failures = {rid: {rid} for rid in many}
+    one = ledger.Patience()
+    with refused({record_of(hub, rid) for rid in many}, FOREVER) as seen:
+        assert all(state.tried(hub, ("dsh", rid), one) for rid in many)       # not known: it is tried again
+    assert seen.waited < 4
+    assert not state.tried(hub, ("dsh", "old00"), one) and state.tried(hub, ("codex", "old00"), one)
+
+
 def test_a_run_asked_for_by_name_that_cannot_be_read_is_a_failure(hub, archived):
     with refused(record_of(hub, "other"), FOREVER):
         assert archive.archive(hub, ["other"])["failed"] == []

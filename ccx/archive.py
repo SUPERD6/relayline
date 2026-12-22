@@ -207,7 +207,7 @@ class _ArchiveState:
             else:
                 self.legacy_failures.setdefault(sid, set()).add(entry["run_id"])
 
-    def tried(self, p: Paths, key: tuple[str, str]) -> bool:
+    def tried(self, p: Paths, key: tuple[str, str], patience: ledger.Patience) -> bool:
         """A missing workspace is normal only before this session has used it in any run."""
         if key in self.attempted:
             return True
@@ -216,7 +216,7 @@ class _ArchiveState:
         agent, sid = key
         for rid in self.legacy_failures.get(sid, ()):
             try:
-                run = ledger.load_run(p, rid)
+                run = ledger.read_record(p.runs / rid / "run.json", patience=patience)
             except (OSError, ValueError, RecursionError):
                 return True
             owners = [a.get("agent") or run.get("to") for a in ledger.attempts_of(run)
@@ -828,7 +828,7 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
                 if apply:
                     ok, msg = dsh_mark(sid, archived=True)
                     if msg == NO_DSH_WORKSPACE:
-                        if not state.tried(p, (agent, sid)):
+                        if not state.tried(p, (agent, sid), patience):
                             rows.append({"run_id": run_id, "agent": agent, "session": sid, "action": msg})
                             continue
                         msg = "workspace.json is missing. Retry --apply when it is available"
