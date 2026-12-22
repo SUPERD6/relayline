@@ -8,7 +8,8 @@ import time
 from test_stop import StopEnv
 
 from ccx import ledger, leadview
-from ccx.delegate import compact, human_summary, stop_note, stopped_hint
+from ccx.receipt import compact, human_summary, stop_note
+from ccx.stop import stopped_hint
 from ccx.stop import stop
 
 RID = "20261202-000000-867a"

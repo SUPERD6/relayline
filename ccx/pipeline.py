@@ -791,7 +791,7 @@ def _drop_listings(folder: Path) -> None:
 def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: float | None, runner) -> dict:
     from . import review as rv
     from .assessment import why_stop
-    from .delegate import compact
+    from .receipt import compact
     from .leadview import receipt_headline
     from .ways import _attempts, _diff, _save_record, _unknown_n, _usd
     from .workspace import full_tree

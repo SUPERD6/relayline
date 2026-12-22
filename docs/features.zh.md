@@ -337,7 +337,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
    默认还会新增日志保存行为与字段 `stdout_path`、`stderr_path`、`stdout_truncated`、`stderr_truncated`、
    `failed_cases`：每次检查的 stdout/stderr 合计最多 2 × 256 KiB，基线比较关闭时也生效。
    已有 `tail` 含义不变，详见[检查记录](check-baseline.zh.md)。
-   `ok` 保持执行层面的含义：`ccx/delegate.py` 的 `compact()` 根据 `exit_ok(record)` 计算，
+   `ok` 保持执行层面的含义：`ccx/receipt.py` 的 `compact()` 根据 `exit_ok(record)` 计算，
    再排除子智能体的 blocked/failed 状态和环境失败。`exit_ok()` 排除审查问题、审查失败、检查无法执行、
    没有改动和没有回答，却不排除 `check_failed`。所以 `ok=true`、检查失败和退出码 0 可以同时出现。
    `status` 是子智能体报告加已有收据调整，也不代表独立正确性判定。验收须看 `check`、`kind`、审查和未完成事项，

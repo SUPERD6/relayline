@@ -604,7 +604,7 @@ class Jobs:
         return self._short(a["id"], rec, running)
 
     def _short(self, rid: str, rec: dict, running: bool) -> dict:
-        from .delegate import compact
+        from .receipt import compact
         if running:
             began = rec.get("ts")
             return _kept({"id": rid, "state": "running", "by": rec.get("actual_first_rung") or rec.get("first_rung"),

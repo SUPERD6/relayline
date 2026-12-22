@@ -252,7 +252,7 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
     refusal / not-delegated record, or the crash that left none."""
     from . import ledger
     from .fixrounds import follow_chain
-    from .delegate import compact, recap
+    from .receipt import compact, recap
     try:
         rec, _ = follow_chain(p, ledger.load_run(p, run_id))
     except Exception:  # noqa: BLE001 — no readable record: said below

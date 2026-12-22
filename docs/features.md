@@ -498,7 +498,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    Check output retention is also a default addition: `stdout_path`, `stderr_path`, `stdout_truncated`,
    `stderr_truncated`, and `failed_cases`, with at most 2 × 256 KiB of stdout/stderr per check, even with
    baseline comparison off. The existing `tail` is unchanged; see [check records](check-baseline.md).
-   `ok` retains its execution meaning: `compact()` in `ccx/delegate.py` derives it from `exit_ok(record)`,
+   `ok` retains its execution meaning: `compact()` in `ccx/receipt.py` derives it from `exit_ok(record)`,
    excluding worker statuses `blocked` / `failed` and environment failures. `exit_ok()` rejects review issues,
    failed reviews, broken checks, no changes and no answer, but does **not** reject `check_failed`.
    A run can therefore have `ok=true`, a failed check, and exit code 0. `status` is the worker's report with

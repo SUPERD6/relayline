@@ -14,11 +14,12 @@ from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as w
 from ..assessment import assess
 from ..budget_hold import Holds
 from ..config import load_config, paths
-from ..delegate import Request, compact, run
+from ..delegate import Request, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import _no_price, cost_unknown
 from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
+from ..receipt import compact
 from ..stop import DispatchStopped, queue_runner
 from ..verdicts import receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
@@ -697,7 +698,7 @@ def _dropped_empty_run(p, run_id: str) -> bool:
         return False
 
 
-# an attempt that hit these (runners.py: rate limits are `quota`; delegate.env_failure: the sub-agent could not
+# an attempt that hit these (runners.py: rate limits are `quota`; envfail.env_failure: the sub-agent could not
 # start a process on this machine, which every later item meets too): start nothing new
 PRESSURE_KINDS = ("quota", "auth", "env")
 

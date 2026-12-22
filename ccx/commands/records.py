@@ -7,11 +7,12 @@ from pathlib import Path
 from .. import hooktimeout, leadview, ledger, ledger_repair, recover, report
 from ..config import SETTINGS, daily_cap, load_config, paths, set_setting
 from ..agents import leads
-from ..delegate import compact, recap, undo
+from ..delegate import undo
 from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, _fix_round, fix_round_due, fix_round_finishing,
                          follow_chain)
 from ..pickable import provider_agents
 from .common import _out, lead_out, lead_session_id
+from ..receipt import compact, recap
 from ..usage import unread_note
 
 

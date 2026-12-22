@@ -226,7 +226,7 @@ def with_assessment(res: dict, assessment: dict) -> dict:
 
 def with_headline(res: dict) -> dict:
     """Add a display field; retain every existing value and keep recap last. A whole run record (`ccx show`) also
-    gets its `assessment`, computed now and never written back; a receipt has it from `delegate.compact`."""
+    gets its `assessment`, computed now and never written back; a receipt has it from `receipt.compact`."""
     if "attempts" in res:
         headline, res = record_headline(res), with_assessment(res, assess(res))
     else:

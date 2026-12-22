@@ -455,8 +455,8 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         return {"kind": "decide", "what": "a_auth", "why": ["w_auth", {"agent": rec.get("to")}],
                 "buttons": [_btn("b_login", f"{rec.get('to')} login", "primary")]}
     if kind == "env":
-        # the machine, not the task (delegate.env_failure): trying again meets the same wall, so no "Try again";
-        # the fix (delegate.env_hint's, in the page's language) says what to do, doctor checks the setup (copy only,
+        # the machine, not the task (envfail.env_failure): trying again meets the same wall, so no "Try again";
+        # the fix (envfail.env_hint's, in the page's language) says what to do, doctor checks the setup (copy only,
         # not run from the page), and ccx resume continues once it is fixed
         agent = rec.get("to") or ""
         err = rec.get("env_error") or ""
@@ -465,7 +465,7 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
             err = f"exit {ex}" if ex not in (None, "") else ""
         why = (("w_env_codex" if agent == "codex" else "w_env") if err else
                ("w_env_codex_noerr" if agent == "codex" else "w_env_noerr"))
-        from .delegate import disk_full, env_cause
+        from .envfail import disk_full, env_cause
         if disk_full(err):
             why = "w_env_disk"
         elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
@@ -1764,7 +1764,7 @@ def run_detail(p: Paths, run_id: str) -> dict:
     """One run for the side panel's 'details': compact facts, no logs."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise ValueError("bad run id")
-    from .delegate import compact
+    from .receipt import compact
     from .ledger import load_run
     rec = load_run(p, run_id)
     cfg = load_config(p)

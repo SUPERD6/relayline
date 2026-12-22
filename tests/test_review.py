@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import review  # noqa: E402
+from ccx import assessment, review  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 
@@ -347,7 +347,7 @@ class TestCheckReceipt(unittest.TestCase):
         from ccx import delegate
         record, out, text = self.receipt("check_failed", False, 1)
         self.assertTrue(out["ok"])
-        self.assertTrue(delegate.exit_ok(record))
+        self.assertTrue(assessment.exit_ok(record))
         self.assertIn("status=partial outcome=check_failed check=failed (exit 1)", text)
         self.assertNotIn("ok=true", text)
 
@@ -355,7 +355,7 @@ class TestCheckReceipt(unittest.TestCase):
         from ccx import delegate
         record, out, text = self.receipt("check_broken", False, 5)
         self.assertFalse(out["ok"])
-        self.assertFalse(delegate.exit_ok(record))
+        self.assertFalse(assessment.exit_ok(record))
         self.assertIn("status=partial outcome=check_broken check=broken (exit 5)", text)
         self.assertNotIn("ok=true", text)
 
@@ -363,7 +363,7 @@ class TestCheckReceipt(unittest.TestCase):
         from ccx import delegate
         record, out, text = self.receipt("ok_self_checked", True, 0, "done")
         self.assertTrue(out["ok"])
-        self.assertTrue(delegate.exit_ok(record))
+        self.assertTrue(assessment.exit_ok(record))
         self.assertIn("status=done ok=true check=passed", text)
         self.assertIn("check not independently verified (self-checked)", text)
 
@@ -371,7 +371,7 @@ class TestCheckReceipt(unittest.TestCase):
         from ccx import delegate
         record, out, text = self.receipt("ok", True, 0, "done")
         self.assertTrue(out["ok"])
-        self.assertTrue(delegate.exit_ok(record))
+        self.assertTrue(assessment.exit_ok(record))
         self.assertEqual(text, "ccx run check: status=done ok=true check=passed review=none cost=~$0.0000; "
                                "next: ccx show check")
 

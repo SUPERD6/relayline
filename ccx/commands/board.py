@@ -136,14 +136,15 @@ def push_codex(root: Path, e: dict, thread: str | None, wait: int) -> dict:
 
 def resume_answer(root: Path, e: dict, run_id: str) -> dict:
     """Continue a headless sub-session with the message and put its answer back on the board."""
-    from ..delegate import Request, compact, run
+    from ..delegate import Request, run
+    from ..receipt import compact
     req = Request(to="codex", brief=pushed_text(e, posted_for_you=True), resume_run=run_id, caller=board.vendor_of(e["from"]),
                   escalate=False, cwd=root, side_message=True)
     rec = run(req, paths())
     out = compact(rec)
     answer, who = out.get("summary") or "", board.vendor_of(out.get("agent") or "")
     # exit_ok, not out["ok"]: a "blocked" answer is still posted, as before compact's ok said no to it
-    from ..delegate import exit_ok
+    from ..assessment import exit_ok
     if exit_ok(rec) and answer and who in board.VENDORS:
         try:
             out["answer"] = board.post(root, who, e["from"], answer, reply_to=e["id"], via=f"ccx-run:{run_id}",

@@ -20,7 +20,8 @@ from ccx import automerge, check_baseline, ledger, ui, ways
 from ccx.check_shell import find_bash
 from ccx.commands.memory import session_runs
 from ccx.config import Paths
-from ccx.delegate import compact, human_summary, recap, stop_check_state
+from ccx.receipt import compact, human_summary, recap
+from ccx.stop import stop_check_state
 from ccx.runners import kill_tree, pid_alive
 from ccx.workspace import run_check
 
