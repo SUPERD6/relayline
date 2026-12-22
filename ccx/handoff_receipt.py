@@ -21,6 +21,7 @@ import contextlib
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Callable
 
@@ -496,12 +497,15 @@ def _write_receipt_file(root: Path, *, by: str, to: str, body: str, ref_id: str,
     rel = own.relative_to(root).as_posix()
     pp = project.ProjectPaths(root)
     if pp.memory_index.exists():
-        memory.add(
-            pp,
-            memory.defang(f"Handoff receipt {by} -> {to} ({state}, ref={ref_id}, transfer_lead=false; full: {rel})"),
-            by,
-            "handoff_receipt",
-        )
+        try:
+            memory.add(
+                pp,
+                memory.defang(f"Handoff receipt {by} -> {to} ({state}, ref={ref_id}, transfer_lead=false; full: {rel})"),
+                by,
+                "handoff_receipt",
+            )
+        except memory.Busy as e:    # #1526: the receipt file is written and tracked; only its journal line is missing
+            print(f"ccx: receipt journal line not written ({e}); the receipt is in {rel}", file=sys.stderr)
     return own, len(doc)
 
 

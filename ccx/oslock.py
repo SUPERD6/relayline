@@ -6,7 +6,9 @@ then and says so. Each caller keeps its own wait, wording and note of who holds 
 which waits as long as it takes) is a separate one."""
 import errno
 import os
+import sys
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 # What locking a byte another process holds raises: Windows _locking (EACCES, EDEADLOCK), POSIX flock (EWOULDBLOCK).
@@ -18,6 +20,11 @@ HELD_ERRNOS = {e for e in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getatt
 class Unlockable(Exception):
     """The lock file could not be made, written or locked for a reason other than another holder (the text says
     which)."""
+
+
+class Busy(RuntimeError):
+    """`hold`: another process held the lock for the whole wait; nothing was done under it. A RuntimeError, so a
+    command line prints it as its error (cli.main)."""
 
 
 def lock_step(f) -> None:
@@ -83,3 +90,27 @@ def take(path: Path, wait: float, held):
         else:
             f.close()
         raise
+
+
+@contextmanager
+def hold(path: Path, wait: float, what: str):
+    """A with-block under the lock at `path` for files several ccx processes write (#1526: shared and project memory,
+    the board, the routing state). Waits up to `wait` seconds, inside a session hook far less (hookbudget.lock_wait),
+    then raises Busy: never takes the lock away from its holder, never goes on without it because it was busy. A lock
+    this file system cannot give (Unlockable) is said in one stderr line and the block runs without it, as with the
+    other callers of take()."""
+    from . import hookbudget
+    wait = hookbudget.lock_wait(wait)
+    try:
+        f = take(path, wait, lambda: Busy(f"{what} is busy: another ccx process held {path.name} for {wait:g}s; "
+                                          "nothing was written, try again"))
+    except Unlockable as e:
+        print(f"ccx: {what}: no lock here ({e}); going on without it", file=sys.stderr)
+        from . import hooktimeout
+        hooktimeout.note("Unlockable", f"{what} lock")
+        f = None
+    try:
+        yield
+    finally:
+        if f is not None:
+            let_go(f)

@@ -47,3 +47,27 @@ def checkpoint(text):
 def hints(parts, agent):
     from .commands.common import hook_text
     checkpoint(hook_text("\n\n".join(x for x in parts if x), agent))
+
+
+HOOK_LOCK_WAIT_S = 0.5      # #1526: the longest a session hook waits for a busy lock (oslock.hold); then it skips
+
+
+def in_hook() -> bool:
+    """True while a session hook command runs (`ccx mem delta`, `ccx turn`, `ccx lead --hint`): its worker thread has
+    a budget, and with `[hooks] timeout_s = 0` (no limit) hooktimeout.run still marks the command."""
+    if getattr(_local, "budget", None) is not None:
+        return True
+    from . import hooktimeout
+    return hooktimeout._hook is not None
+
+
+def lock_wait(wait: float) -> float:
+    """How long a lock may be waited for: `wait` outside a hook; inside one at most HOOK_LOCK_WAIT_S, and never more
+    than half of what is left of the hook's time, so a busy lock costs a skipped step, not the whole hook."""
+    if not in_hook():
+        return wait
+    wait = min(wait, HOOK_LOCK_WAIT_S)
+    b = getattr(_local, "budget", None)
+    if b is not None and b.deadline is not None:
+        wait = min(wait, max(0.0, (b.deadline - b.clock()) / 2))
+    return wait

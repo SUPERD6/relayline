@@ -141,7 +141,12 @@ def inbox_add(root: Path, src: Path | None, note: str, by: str, text: str | None
         dst = pp.inbox / f"{stamp}-{_slug(name or 'note')}.md"
         dst.write_text(text or "", encoding="utf-8")
     rel = dst.relative_to(root).as_posix()
-    entry = memory.add(pp, memory.defang(f"{note} (original: {rel})"), by=by, topic="inbox")
+    try:
+        entry = memory.add(pp, memory.defang(f"{note} (original: {rel})"), by=by, topic="inbox")
+    except memory.Busy as e:        # #1526: the file is kept; a second run would keep a second copy, so say it here
+        entry = {"seq": None, "not_written": str(e),
+                 "next": f"the file is kept; to have the other agent's start mention it: ccx mem add --project "
+                         f"\"... (original: {rel})\""}
     return {"saved": rel, "journal": entry}
 
 
@@ -221,8 +226,14 @@ def handoff(root: Path, by: str, to: str, text: str) -> dict:
         f.write_text(doc, encoding="utf-8")
     rel = own.relative_to(root).as_posix()
     first = next((l.strip("-# ").strip() for l in body.splitlines() if l.strip("-# ").strip()), "")
-    memory.add(pp, memory.defang(f"Handoff {by} -> {to}: {first[:160]} (full text: {rel})"), by, "handoff")
+    journal_skipped = None
+    try:
+        memory.add(pp, memory.defang(f"Handoff {by} -> {to}: {first[:160]} (full text: {rel})"), by, "handoff")
+    except memory.Busy as e:        # #1526: the handoff is saved and its start still lists it; only the journal line
+        journal_skipped = str(e)    # is missing. An error here would make the caller write a second handoff
     result = {"handoff": str(own), "latest": str(f if latest_skipped is None else own), "chars": len(doc), "to": to}
+    if journal_skipped is not None:
+        result["journal_skipped"] = journal_skipped
     if latest_skipped is not None:
         result["latest_skipped"] = latest_skipped
     return result

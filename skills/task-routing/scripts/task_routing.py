@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import math
 import os
@@ -72,32 +73,77 @@ def state_path() -> Path:
     return Path.home() / ".task-routing" / "state.json"
 
 
+class LockBusy(RuntimeError):
+    """Another process held the state lock for the whole wait; nothing was written."""
+
+
 class _Lock:
-    """Tiny cross-process lock so two agents recording at once don't lose an update."""
-    def __init__(self, target: Path):
-        self.path = target.with_suffix(target.suffix + ".lock")
+    """Cross-process lock so two agents recording at once don't lose an update (#1526). An OS lock on byte 0 of
+    `<state file>.os.lock` (msvcrt.locking / fcntl.flock, as ccx/oslock.py): the system lets go of it when its holder
+    dies however it dies, so it is never deleted or taken away. ccx (learn.state_lock) takes the same file the same
+    way. Not `<state file>.lock`: an older copy of this script makes and deletes that one after 10 s. LockBusy after
+    `wait` seconds; a file system that refuses locks is said on stderr and the block runs without one."""
+    HELD = {e for e in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getattr(errno, "EDEADLK", None),
+                        getattr(errno, "EDEADLOCK", None)) if e is not None}
+
+    def __init__(self, target: Path, wait: float = 10.0):
+        self.path = target.with_name(target.name + ".os.lock")
+        self.wait = wait
+        self.f = None
+
+    @staticmethod
+    def _step(f, unlock: bool = False) -> None:
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_UN if unlock else fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        t0 = time.time()
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            f = open(self.path, "a+b")
+        except OSError as e:
+            print(f"task-routing: no lock at {self.path} ({type(e).__name__}); going on without it", file=sys.stderr)
+            return self
+        end = time.monotonic() + self.wait
         while True:
             try:
-                self.fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-                return self
-            except FileExistsError:
-                if time.time() - t0 > 10:          # stale lock from a crashed writer
-                    try:
-                        self.path.unlink()
-                    except FileNotFoundError:
-                        pass
-                time.sleep(0.05)
+                self._step(f)
+                break
+            except OSError as e:
+                if e.errno not in self.HELD:
+                    f.close()
+                    print(f"task-routing: this file system refuses locks ({type(e).__name__}); going on without one",
+                          file=sys.stderr)
+                    return self
+                if time.monotonic() >= end:
+                    f.close()
+                    raise LockBusy(f"the learned state {self.path.name} is busy: another process held it for "
+                                   f"{self.wait:g}s; nothing was written, try again") from None
+                time.sleep(0.02)
+        try:                    # a byte to lock, written only once the lock is held (#1503)
+            f.seek(0, os.SEEK_END)
+            if f.tell() == 0:
+                f.write(b"0")
+                f.flush()
+        except OSError:
+            pass
+        self.f = f
+        return self
 
     def __exit__(self, *exc):
-        os.close(self.fd)
+        f, self.f = self.f, None
+        if f is None:
+            return
         try:
-            self.path.unlink()
-        except FileNotFoundError:
-            pass
+            self._step(f, unlock=True)
+        except OSError:
+            pass                # closing the file lets go of it as well
+        finally:
+            f.close()
 
 
 def installed_hub(skills_dir: Path) -> Path | None:
@@ -928,10 +974,14 @@ def main(argv=None) -> int:
                           "outcomes": len(state.get("outcomes", []))}, indent=2))
         return 0
     if a.cmd == "record":
-        with _Lock(state_path()):
-            state = load_state()            # re-read under the lock: the other agent may have written
-            out = record(a.rung, a.b, bool(a.ok), pri, state, a.cost_usd)
-            save_state(state)
+        try:
+            with _Lock(state_path()):
+                state = load_state()            # re-read under the lock: the other agent may have written
+                out = record(a.rung, a.b, bool(a.ok), pri, state, a.cost_usd)
+                save_state(state)
+        except LockBusy as e:
+            print(json.dumps({"ok": False, "error": str(e)}))
+            return 3
         print(json.dumps(out))
         return 0
     items = [a.coupling, a.clarity, a.risk, a.novelty]

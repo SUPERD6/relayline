@@ -10,6 +10,7 @@ Learned state lives in the hub (CCX_HUB/ccx/routing-state.json, split-state.json
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -18,7 +19,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import readscope
+from . import oslock, readscope
 from .config import Paths, data_dir
 from .runners import cli_version
 from .runners import exe_path
@@ -57,6 +58,17 @@ def module(p: Paths, name: str):
     # calls) is looked up once per call (readscope: in memory, that call only; outside one, every time as before, so
     # a long-running process never keeps an old location).
     return readscope.held(("skill-module", str(p.hub), name), lambda: _load(str(_skill_file(p, name)), str(p.hub)))
+
+
+# #1526: the learned state files (routing, split) are written by ccx and by the task-routing script's own `record`:
+# one OS lock per file, `<state file>.os.lock`, the name the script's _Lock uses too (an older copy of the script makes
+# and deletes `<state file>.lock` after 10 s, and must not delete this one). ccx takes it here, not through the
+# installed script copy, so an older copy in the hub still meets the same rule. Busy after `timeout` (a hook: far less).
+Busy = oslock.Busy
+
+
+def state_lock(target: Path, timeout: float = 10.0):
+    return oslock.hold(target.with_name(target.name + ".os.lock"), timeout, f"the learned state {target.name}")
 
 
 # ------------------------------------------------------------------ routing
@@ -288,7 +300,7 @@ def _with_cli(fn, *args, cli: str):
 
 def mark_unavailable(p: Paths, agent: str, model: str) -> None:
     tr = module(p, "routing")
-    with tr._Lock(tr.state_path()):
+    with state_lock(tr.state_path()):
         st = tr.load_state()
         _with_cli(tr.mark_unavailable, st, agent, model, cli=cli_version(agent))
         tr.save_state(st)
@@ -301,12 +313,15 @@ def is_unavailable(p: Paths, agent: str, model: str) -> bool:
         st, cli = tr.load_state(), cli_version(agent)
         key = f"{agent}:{model}"
         if key in (st.get("unavailable") or {}) and not _with_cli(tr.unavailable, st, agent, model, cli=cli):
-            with tr._Lock(tr.state_path()):
+            with state_lock(tr.state_path()):
                 st = tr.load_state()
                 st["unavailable"].pop(key, None)
                 tr.save_state(st)
             return False
         return _with_cli(tr.unavailable, st, agent, model, cli=cli)
+    except Busy as e:       # #1526: the mark is from another CLI version, so it no longer counts either way
+        print(f"ccx: an old 'unavailable' mark for {agent}:{model} not dropped yet ({e})", file=sys.stderr)
+        return False
     except Exception:  # noqa: BLE001
         return False
 
@@ -592,8 +607,8 @@ def backfill_kinds(p: Paths) -> dict:
     skipped: they are in kind_counts already (the run record says `kind_noted`; without that mark, learned
     within an hour of `kind_since` / the date #437 shipped or later, or no usable start time, when the state holds any
     kind_counts), so nothing counts twice. Never more per rung than the skill counted. Done once (`kind_backfill` marks it).
-    Run records are read before the state lock is taken (a lock held over 10 s is taken for stale by other writers);
-    inside it only load, count and save."""
+    Run records are read before the state lock is taken (others wait at most 10 s for it); inside it only load,
+    count and save."""
     tr = module(p, "routing")
     records = []
     for f in sorted(p.runs.glob("*/run.json")):
@@ -603,7 +618,7 @@ def backfill_kinds(p: Paths) -> dict:
             continue
         if isinstance(rec, dict) and isinstance(rec.get("route"), dict) and isinstance(rec.get("attempts"), list):
             records.append(rec)
-    with tr._Lock(tr.state_path()):
+    with state_lock(tr.state_path()):
         st = tr.load_state()
         if not isinstance(st, dict):
             return {"done": False, "already": False, "added": 0, "skipped": 0, "runs": 0, "bad_state": True}
@@ -664,7 +679,7 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
     if b is None:
         return out
     tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    pri = tr.load_priors()
     sp = None
     if route.get("minutes"):
         try:
@@ -677,13 +692,20 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
     # kept on those records. Without this the run would count as "unknown kind", i.e. history for every kind
     kind = route.get("kind") or task_kind(record.get("mode"))
     first_p = None
-    for i, a in enumerate(atts):
-        if a.get("kind") in NOT_ABILITY:
-            continue                      # not the model's fault: says nothing about ability
-        rung = f"{a['agent']}:{a['model']}:{a['effort']}"
-        ok = final_ok if i == len(atts) - 1 else False
-        cost = a.get("cost_usd") if a.get("cost_usd") is not None else a.get("ae_usd")
-        with tr._Lock(tr.state_path()):
+    if all(a.get("kind") in NOT_ABILITY for a in atts):
+        return out                            # nothing to learn: no state read, no lock taken (as before)
+    # #1526: both state locks first (routing, then split: no other code takes them the other way round), so a busy
+    # lock (Busy) stops this before anything is learned and the caller can try the whole run again, never half of it
+    with contextlib.ExitStack() as held:
+        held.enter_context(state_lock(tr.state_path()))
+        if sp is not None:
+            held.enter_context(state_lock(sp.state_path()))     # batch runs record from several threads
+        for i, a in enumerate(atts):
+            if a.get("kind") in NOT_ABILITY:
+                continue                      # not the model's fault: says nothing about ability
+            rung = f"{a['agent']}:{a['model']}:{a['effort']}"
+            ok = final_ok if i == len(atts) - 1 else False
+            cost = a.get("cost_usd") if a.get("cost_usd") is not None else a.get("ae_usd")
             st = tr.load_state()
             try:
                 r = tr.record(rung, float(b), ok, pri, st, cost_usd=cost, seconds=a.get("seconds"))
@@ -693,19 +715,17 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
             if kind:
                 record["kind_noted"] = True              # #440: the backfill must not count this run again
             tr.save_state(st)
-        if first_p is None:
-            first_p = r.get("predicted_p")
-        out.append(r)
-        if sp is not None:
-            try:
-                with tr._Lock(sp.state_path()):          # batch runs record from several threads
+            if first_p is None:
+                first_p = r.get("predicted_p")
+            out.append(r)
+            if sp is not None:
+                try:
                     out.append({"split": sp.record(rung, float(route["minutes"]), ok)})
-            except SystemExit:
-                pass                      # rung without a horizon prior: skip
-    if first_p is not None and record.get("caller") and hasattr(tr, "record_bias"):
-        # the lead's estimate vs what happened: learns whether this lead tends to under- or over-estimate
-        secs = sum(a.get("seconds") or 0 for a in atts)
-        with tr._Lock(tr.state_path()):
+                except SystemExit:
+                    pass                      # rung without a horizon prior: skip
+        if first_p is not None and record.get("caller") and hasattr(tr, "record_bias"):
+            # the lead's estimate vs what happened: learns whether this lead tends to under- or over-estimate
+            secs = sum(a.get("seconds") or 0 for a in atts)
             st = tr.load_state()
             tr.record_bias(st, record["caller"], final_ok, float(first_p), route.get("rubric"),
                            route.get("minutes"), secs)

@@ -273,9 +273,12 @@ class Clerk:
             if now != seen or sum(e["id"] == row["message_id"] for e in shown) != 1:
                 raise Refused("changed", now=None)
 
-        sent = board.post(entry.root, "user", row["to"], job["text"], thread=row["thread"],
-                          reply_to=row["message_id"], via="ui", max_machine=ui._max_machine(ui.Reader(self.p).cfg()),
-                          guard=guard)
+        try:
+            sent = board.post(entry.root, "user", row["to"], job["text"], thread=row["thread"],
+                              reply_to=row["message_id"], via="ui", max_machine=ui._max_machine(ui.Reader(self.p).cfg()),
+                              guard=guard)
+        except board.Busy:      # #1526: the lock was never taken, so nothing was written: the page previews again
+            raise Refused("busy") from None
         try:
             back = [e for e in board.entries(entry.root) if e.get("id") == sent["id"]]
         except (OSError, ValueError) as e:

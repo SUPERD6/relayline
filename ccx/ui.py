@@ -3403,7 +3403,7 @@ class UI:
                     if e.code == "outcome_unknown":
                         return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
                     return self._send(403, json.dumps({"error": e.code}).encode())
-                except (LookupError, FileNotFoundError) as e:
+                except (LookupError, FileNotFoundError, board.Busy) as e:     # #1526 Busy: nothing written, retry
                     return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
                 except (ValueError, TypeError, KeyError) as e:
                     return self._send(400, json.dumps({"error": str(e)[:300]}).encode())
@@ -3933,11 +3933,14 @@ class UI:
                 out = ui_grants.result(self.p, job["gid"], out)
             if not out.get("ok"):
                 return out
-            board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")
-            if out.get("run_id"):
-                rec = {"run_id": out["run_id"], "caller": "user", "to": argv[argv.index("--to") + 1] if "--to" in argv else "auto",
-                       "label": argv[-1], "via": "ui"}
-                board.post_run(root, rec, "started", via="ui")
+            try:        # #1526: the command has run; a busy board costs its notice, never a "failed" that invites a rerun
+                board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")
+                if out.get("run_id"):
+                    rec = {"run_id": out["run_id"], "caller": "user", "to": argv[argv.index("--to") + 1] if "--to" in argv else "auto",
+                           "label": argv[-1], "via": "ui"}
+                    board.post_run(root, rec, "started", via="ui")
+            except board.Busy as e:
+                out = {**out, "board_note": str(e)}
             return out
 
     def observe_runs(self) -> None:
@@ -3956,9 +3959,13 @@ class UI:
             if root and root.is_dir():
                 via = "ui" if rid in ui_runs else "ccx"
                 rec = {**rec, "label": rec.get("label") or _short(_visible_brief(f.parent))}
-                board.post_run(root, rec, "started", via=via)
-                if state != "running":
-                    board.post_run(root, rec, "finished", via=via)
+                try:
+                    board.post_run(root, rec, "started", via=via)
+                    if state != "running":
+                        board.post_run(root, rec, "finished", via=via)
+                except board.Busy as e:     # #1526: not marked seen, so the next pass posts it (post_run dedupes)
+                    print(f"ccx ui: run notice for {rid} not posted ({e})", file=sys.stderr)
+                    continue
             self.run_seen[rid] = state
 
     def _copy_version(self, root: Path, cwd: Path) -> str | None:

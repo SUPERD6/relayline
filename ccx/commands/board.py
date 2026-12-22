@@ -148,7 +148,7 @@ def resume_answer(root: Path, e: dict, run_id: str) -> dict:
         try:
             out["answer"] = board.post(root, who, e["from"], answer, reply_to=e["id"], via=f"ccx-run:{run_id}",
                                        max_machine=_max_machine())
-        except board.LoopLimit as x:
+        except (board.LoopLimit, board.Busy) as x:       # #1526: busy for 10 s: the answer is in `summary`
             out["not_posted"] = str(x)
     return out
 
@@ -209,7 +209,13 @@ def sync_in_background(root: Path) -> bool:
     import subprocess
     from ..config import ccx_argv
     from ..winproc import BACKGROUND
-    if not _github() or not board.sync_due(root, claim=True):
+    if not _github():
+        return False
+    try:
+        if not board.sync_due(root, claim=True):
+            return False
+    except board.Busy as e:         # #1526: from a hook: the pull is due again at the next turn
+        hooktimeout.busy("board sync", e)
         return False
     subprocess.Popen([*ccx_argv(), "board", "--sync", "--force", "--cwd", str(root)], stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **BACKGROUND)
@@ -283,7 +289,10 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
                 reader = f"{agent}:{sid}" if sid else agent
                 if (root / ".ccx" / "board.jsonl").exists() and not str(data.get("prompt") or "").lstrip() \
                         .startswith(board.MARK):
-                    board.human_turn(root, reader)                   # a person typed this turn
+                    try:
+                        board.human_turn(root, reader)               # a person typed this turn
+                    except board.Busy as e:     # #1526: the count of machine messages starts again next time
+                        hooktimeout.busy("person's turn mark", e)
                 if not minimal:
                     parts.append(board.turn_text(root, reader))
                     hints(parts + late, agent)

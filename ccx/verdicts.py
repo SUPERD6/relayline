@@ -2,6 +2,7 @@
 draws from the evidence (H13) (from delegate.py)."""
 from __future__ import annotations
 
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -91,6 +92,8 @@ def _write_soft(p: Paths, record: dict, ok: bool, reason: str, note: str) -> Non
         try:
             learn.record_outcomes(p, record, final_ok=ok)
             record["learned"] = "soft"
+        except learn.Busy:
+            raise       # #1526: nothing learned nor written: the run stays unjudged and a later sweep does all of it
         except Exception:  # noqa: BLE001 — learning is best effort
             pass
     _write_record(p.runs / record["run_id"], record)
@@ -185,7 +188,7 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
             agent = rung.split("-")[0]
             cost = round(sum(learn.price_usd(p, agent, e["model"], e["usage"]) or 0 for e in mine), 6)
     tr = learn.module(p, "routing")
-    with tr._Lock(tr.state_path()):
+    with learn.state_lock(tr.state_path()):        # #1526: Busy after 10 s, before anything is written
         pri, st = tr.load_priors(), tr.load_state()
         if hasattr(tr, "builtin_rungs"):                 # built-in rungs are not in the priors file itself
             pri = {**pri, "rungs": pri["rungs"] + tr.builtin_rungs(pri, rung.replace("-builtin", "", 1))}
@@ -216,7 +219,7 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str) -> di
     record["verdict"] = {"ok": ok, "note": note, "reason": reason, "ts": time.time(),
                          **({"run_status": "partial"} if partial else {})}
     record.pop("dismissed", None)                     # a real verdict counts again (ledger._mark_dismissed too)
-    learned = []
+    learned, learn_skipped = [], None
     how = record.get("learned")
     # #1123: what the run taught when it ended (delegate.py: `... and check_passed is not False`): a check that failed
     # (not broken, not stopped) already taught "not right". Records without `check` count as no failed check.
@@ -236,9 +239,16 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str) -> di
             or (how in ("auto", "soft") and provisional_ok != learn_ok)   # the provisional record was wrong: correct it
             or (how == "lead" and prev and prev.get("ok") != ok     # the lead changed its mind (and it changes
                 and prev_learn_ok != learn_ok)):                    # what was learned: partial 0 <-> 1 does not)
-        learned = learn.record_outcomes(p, record, final_ok=learn_ok)
-        if (record.get("route") or {}).get("b") is not None:
-            record["learned"] = "lead"
+        try:
+            learned = learn.record_outcomes(p, record, final_ok=learn_ok)
+            if (record.get("route") or {}).get("b") is not None:
+                record["learned"] = "lead"
+        except learn.Busy as e:
+            # #1526: the verdict is the person's or the lead's decision and is written all the same (callers such as
+            # `ccx accept` or `ccx undo --wrong` have done their part already); what routing would learn from it is
+            # not, `learned` stays as it was, and the answer says so.
+            learn_skipped = str(e)
+            print(f"ccx: verdict written, not learned ({e})", file=sys.stderr)
     if record.get("task") and record.get("step"):
         cwd = Path(record["cwd"])
         if ok:
@@ -256,6 +266,7 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str) -> di
     except Exception:  # noqa: BLE001
         pass
     return {"run_id": run_id, "verdict": ok, "learned": learned, **({"reason": reason} if reason else {}),
+            **({"learn_skipped": learn_skipped} if learn_skipped else {}),
             **({"note": "work accepted; the sub-agent reported partial, so this run is not counted as done right"}
                if partial and ok else {})}
 

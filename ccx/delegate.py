@@ -475,6 +475,8 @@ def board_run(record: dict, phase: str) -> None:
             return
         lab = str(record.get("label") or "").strip()      # a brief that starts with a blank line
         board.post_run(root, {**record, "label": lab or None}, phase)
+    except board.Busy as e:     # #1526: a view; the run goes on, and says the notice is missing
+        print(f"ccx: run notice not posted on the board ({e})", file=sys.stderr)
     except Exception:  # noqa: BLE001 — the board is a view; it never fails the run
         pass
 
@@ -500,7 +502,10 @@ def _brief_notes(p: Paths, cfg: dict, to: str, brief: str, cwd: Path) -> str:
         return ""
     if not notes:
         return ""
-    memory.mark_used(p, [e["seq"] for e in notes], by=to, project=cwd.name, via="brief")   # via brief: a sub-agent
+    try:
+        memory.mark_used(p, [e["seq"] for e in notes], by=to, project=cwd.name, via="brief")   # via brief: a sub-agent
+    except memory.Busy as e:    # #1526: the notes still go into the brief; only their use count is missing
+        print(f"ccx: memory use not recorded ({e})", file=sys.stderr)
     return "Shared notes that may bear on this task (facts recorded earlier; check before relying on them):\n" + \
         "".join(f"- #{e['seq']} ({memory.defang(memory.topic_line(e.get('topic')))}): {e['text']}\n" for e in notes)
 
@@ -2095,7 +2100,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # this account can't use the model: remember it, move to the cheapest usable model at least as able.
             # Fresh session (the failed one holds nothing), and drop later rungs on the same model.
             try:
-                learn.mark_unavailable(p, to, spec["model"])
+                try:
+                    learn.mark_unavailable(p, to, spec["model"])
+                except learn.Busy as e:     # #1526: the swap below needs no mark; only the next run asks again
+                    print(f"ccx: {to}:{spec['model']} not remembered as unavailable ({e})", file=sys.stderr)
                 listed = allowlist.predicate(cfg)
                 sub = None if req.pinned else learn.substitute(
                     p, to, spec["model"], spec["effort"],
@@ -2368,6 +2376,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         try:
             learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
             record["learned"] = "auto" if (record.get("route") or {}).get("b") is not None else None
+        except learn.Busy as e:     # #1526: nothing learned; `learned` stays unset, so `ccx verify` or the sweep learns it
+            print(f"ccx: this run's outcome not learned yet ({e})", file=sys.stderr)
         except Exception:  # noqa: BLE001 — learning is best effort
             pass
     if req.mode == "write":

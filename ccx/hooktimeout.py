@@ -111,6 +111,13 @@ def note(error: BaseException | str, step: str = "", n: int = 1, *, prefix: str 
         pass
 
 
+def busy(step: str, error: BaseException) -> None:
+    """#1526: a hook step whose lock was busy (oslock.Busy) is skipped: one stderr line (the lock's own words: which
+    lock, how long) and one hook-errors line (`ccx doctor`). The hook goes on with the rest."""
+    print(f"ccx: {step} skipped this time ({error})", file=sys.stderr)
+    note(error, step)
+
+
 def run(name: str, fn, p, timeout: float | None = None, *, clock=time.monotonic) -> int:
     """Run fn() (the command) under the hook limit; returns its exit code, or leaves the process after the limit."""
     global _hook

@@ -5,7 +5,7 @@ import os
 import stat as statmod
 import time
 
-from . import hooktimeout
+from . import hooktimeout, oslock
 
 # #1288: the two steps below read the whole history of runs (each unjudged run's record; two `stat`s per run), so
 # their time grows without limit with the ledger, and they ran at every session start. The ability table is
@@ -52,6 +52,8 @@ def maintain(p) -> None:
             soft_verdicts(p)
             from .ability import after_verdict
             after_verdict(p)
+    except oslock.Busy as e:    # #1526: the learned state was busy: that run and the rest wait for a later sweep
+        hooktimeout.busy("implicit verdicts", e)
     except Exception as e:  # noqa: BLE001 — never break session start
         hooktimeout.note(e, "implicit verdicts")
     if os.environ.get("CCX_NO_START_ARCHIVE") != "1":

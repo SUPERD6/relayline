@@ -8,8 +8,10 @@ repository is an optional fallback for a second computer.
 
 ## Data
 
-`<project>/.ccx/board.jsonl`, one JSON object per line, append-only (written under a lock file and `fsync`ed, the
-same way as the project journal):
+`<project>/.ccx/board.jsonl`, one JSON object per line, append-only (written under an OS lock and `fsync`ed, the
+same way as the project journal). The lock is `.ccx/board.os.lock`: the system releases it when its holder dies, a
+command that cannot get it within 10 s stops with an error and writes nothing, and a session hook (`ccx turn`) waits
+at most half a second, then skips that step for this turn and says so on stderr:
 
 | field | meaning |
 |---|---|
