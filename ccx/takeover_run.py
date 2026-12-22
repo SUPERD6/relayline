@@ -53,18 +53,16 @@ def reviewers(prev: dict | None) -> tuple[str, ...]:
     return tuple(found)
 
 
-def why_not(p, cfg: dict, agent: str, *, left: list[str], listed: dict | None, no_task: bool,
-            tried: tuple[str, ...], reviewed: tuple[str, ...]) -> str:
+def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: dict | None = None, no_task: bool = False,
+            tried: tuple[str, ...] = (), reviewed: tuple[str, ...] = ()) -> str:
     """Why nobody went on. `listed`: what security.allowed_models said about the one that would have."""
     if left:
-        why = f"{', '.join(left)} still runs and may edit the files"
-    elif listed:
-        why = f"{listed.get('agent') or 'the other tool'} {listed.get('why') or 'is not in security.allowed_models'}"
-    elif no_task:
-        why = "the task as first given could not be read"
-    else:
-        from .plan import no_switch_reason
-        why = no_switch_reason(p, cfg, agent, tried + reviewed, True) or (
-            f"no other tool is set up and allowed, besides {', '.join(reviewed)} which reviewed this job" if reviewed
-            else "no other tool is set up and allowed")
-    return f"nobody took over: {why}"
+        return f"{', '.join(left)} still runs and may edit the files"
+    if listed:
+        return f"{listed.get('agent') or 'the other tool'} {listed.get('why') or 'is not in security.allowed_models'}"
+    if no_task:
+        return "the task as first given could not be read"
+    from .plan import no_switch_reason
+    return no_switch_reason(p, cfg, agent, tried + reviewed, True) or (
+        f"no other tool is set up and allowed, besides {', '.join(reviewed)} which reviewed this job" if reviewed
+        else "no other tool is set up and allowed")

@@ -1083,9 +1083,11 @@ def _task_text(p: Paths, prev: dict) -> str | None:
         if text.strip():
             return text.strip()
         try:
-            rid = ledger.load_run(p, rid).get("resumed_from")
+            rec = ledger.load_run(p, rid)
         except (OSError, ValueError):
             return None
+        # a continued run (a new task in an old session) had a task of its own; what it continued was another one
+        rid = None if rec.get("continued") else rec.get("resumed_from")
     return None
 
 
@@ -1401,7 +1403,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if fresh_prompt is not None:
         fresh_prompt = user_words.attach(fresh_prompt, words)
     (run_dir / "prompt.md").write_text(first_prompt, encoding="utf-8")
-    if not prev or restart:
+    if not prev or restart or cont:
         # the person's own brief: `ccx task resume` restarts from it when the run was killed before its session began
         # (#1215: and `ccx resume`; a restart keeps what its new session was sent, so a restart of it finds the task)
         (run_dir / "brief.md").write_text(restart_brief or req.brief, encoding="utf-8")
@@ -1579,9 +1581,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             return None
         body = brief if not fix_round else first_task
         if req.mode == "write":
+            raw, err = (oc.raw_text or "").strip(), (oc.error or "").strip()
+            said = (oc.result or {}).get("summary") or ("" if raw[:200] == err[:200] else raw)     # not the refusal itself
             chk = {**early_check[1], "stale": early_check[0] < len(record["attempts"])} if early_check else None
             pack = relaypack.build(p, record, cwd, task=first_task, check=chk,
-                                   said=(oc.result or {}).get("summary") or oc.raw_text,
+                                   said=said,
                                    spent_usd=req.chain_usd + _spent(record))
             # nothing to pass on: it was refused before it did anything (a quota stop at once)
             if pack["changed_from"] == "unreadable" or any(pack.get(k) for k in ("changed", "check", "said")):
@@ -2089,18 +2093,19 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if oc.kind == "quota" and req.fallback and not fell_back and (not prev or cont or fix_round):
             fb = _fallback_plan(req, p, cfg, spec, exclude=reviewed_by, takeover=fix_round)
             next_prompt = takeover_prompt(oc) if fb else None
-            fb = fb if next_prompt else None
+            no_task, fb = bool(fb and not next_prompt), fb if next_prompt else None
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the fallback is not in the list
             if stopped and not fb:
                 _stopped_by_list(record, {**stopped, "step": f"the quota fallback from {spec['rung']}"})
                 _write_record(run_dir, record)
             if not fb and not stopped:
                 from .plan import no_switch_reason
-                why = no_switch_reason(p, cfg, to, reviewed_by, fix_round)
+                why = (takeover.why_not(p, cfg, to, no_task=no_task, reviewed=reviewed_by) if fix_round
+                       else no_switch_reason(p, cfg, to))
                 if why:             # the other tool is logged out: said, not only "stopped on its quota" (#1199)
                     # its own key: quota_fallback means it did switch (daily stats count it so)
                     record["quota_no_switch"] = {"from": to, "why": why,
-                                                 "message": f"{to} 限额已停；另一家没登录，所以没有改派（{why}）"}
+                                                 "message": f"{to} 限额已停；{'没有能接的另一家' if fix_round else '另一家没登录'}，所以没有改派（{why}）"}
                     _write_record(run_dir, record)
             if fb:
                 fell_back = True
@@ -2296,7 +2301,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 continue
             if listed:
                 _stopped_by_list(record, {**listed, "step": f"the takeover from {spec['rung']}"})
-            record["takeover"] = {**note, "not_switched": takeover.why_not(
+            record["takeover"] = {**note, "not_switched": "nobody took over: " + takeover.why_not(
                 p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=tried, reviewed=reviewed_by)}
             _write_record(run_dir, record)
         break

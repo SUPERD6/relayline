@@ -202,9 +202,10 @@ class TestRun(AdapterEnv):
         env = {**self.env, "FAKE_REVIEW": "issues,pass"}
         return self.write("--review", "on", env=env)
 
-    def quota_in_the_fix_round(self):
-        self.crashing("antigravity", "fake_antigravity.py", ())
-        self.antigravity_model()
+    def quota_in_the_fix_round(self, third=True):
+        if third:
+            self.crashing("antigravity", "fake_antigravity.py", ())
+            self.antigravity_model()
         self.crashing("codex", "fake_codex.py", ())
         self.crashing("claude", "fake_claude.py", ())
         wrapper = self.tmp2 / "codex_crash.py"
@@ -222,7 +223,29 @@ class TestRun(AdapterEnv):
             (self.tmp2 / f).unlink(missing_ok=True)
         rec = self.quota_in_the_fix_round()
         self.assertNotIn("quota_fallback", rec)
+        self.assertNotIn("quota_no_switch", rec)
         self.assertEqual(self.calls_of("antigravity"), 0)
+
+    def test_a_quota_stop_in_the_fix_round_nobody_can_take_says_why(self):
+        rec = self.quota_in_the_fix_round(third=False)
+        self.assertIn("besides claude which reviewed this job", rec["quota_no_switch"]["why"])
+
+    def test_the_fix_round_of_a_continued_run_passes_on_that_runs_task(self):
+        """A new task in an old session: what the old session was first asked is another job, long finished."""
+        self.crashing("codex", "fake_codex.py", tuple(range(3, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        first = json.loads(self.write("--review", "off").stdout)["run_id"]
+        for args in (["add", "half.py"], ["commit", "-q", "-m", "first task"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        from ccx.delegate import Request, run
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_REVIEW": "issues,pass"}, clear=True):
+            run(Request(to="codex", tier="T2", brief="SECOND TASK: add bbb.py", mode="write", review="on", worktree=False,
+                        cwd=self.repo, resume_run=first, continued=True), Paths(self.hub))
+        prompt = next(c["prompt"] for c in self.calls() if c.get("agent") == "antigravity")
+        self.assertIn("SECOND TASK", prompt)
+        self.assertNotIn("write half.py", prompt)
 
     def test_the_reviewer_never_takes_over_the_fix_round(self):
         r = self.fix_round()
@@ -291,7 +314,7 @@ def test_what_counts_as_the_jobs_one_switch(prev, expected):
 def test_the_model_list_is_named_when_it_is_the_reason():
     why = takeover_run.why_not(None, {}, "codex", left=[], no_task=False, tried=("codex",), reviewed=(),
                                listed={"agent": "claude", "why": "is not in security.allowed_models"})
-    assert why == "nobody took over: claude is not in security.allowed_models"
+    assert why == "claude is not in security.allowed_models"
 
 
 def test_a_tool_of_the_reviewers_vendor_is_left_out(tmp_path):
