@@ -95,6 +95,8 @@ from .ledger import is_eval
 from .usage import _ts
 from .workspace import UndoRecordError, _names_of
 from .runners import exe_path, real_objects
+from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
+from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
 INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
@@ -230,26 +232,6 @@ def _verdict_rows(state: dict, line: str) -> dict:
         if isinstance(r, dict) and r.get("type") == "verify" and r.get("run_id"):
             state[r["run_id"]] = r                  # the last one wins
     return state
-
-
-def project_root(cwd: str | None) -> Path | None:
-    """The project a run worked in: worktrees fold back into their repo, then the nearest folder with a .ccx
-    folder or a .git; else the folder itself. No subprocess, no writes."""
-    from .workspace import worktree_repo
-    if not cwd:
-        return None
-    try:
-        c = Path(cwd).resolve()                     # one spelling per folder (Windows short names, symlinks)
-    except OSError:
-        c = Path(cwd)
-    c = worktree_repo(c) or c
-    home = Path.home().resolve()
-    for d in (c, *c.parents):
-        if d == home and c != home:                 # ~/.ccx is ccx's own settings, not a project
-            break
-        if (d / ".ccx" / "context.md").exists() or (d / ".ccx" / "queue").is_dir() or (d / ".git").exists():
-            return d
-    return c
 
 
 def _log_failure(path: str) -> None:
@@ -1579,11 +1561,6 @@ def brief_notes(rd: Reader, run_dir: Path) -> list[int]:
                 seqs.append(int(m.group(1)))
     rd._notes[f] = (key, seqs)
     return seqs
-
-
-# a run that ended for one of these reasons says nothing about whether the work (or a note it carried) was right
-NOT_WRONG = {"env", "quota", "capacity", "user_stopped", "over_budget", "max_usd", "policy", "needs_write", "timeout", "no_answer",
-             "check_baseline_failed"}
 
 
 def _hard(rec: dict, verdict: dict | None) -> dict | None:

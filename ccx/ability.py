@@ -10,7 +10,7 @@ import tempfile
 import time
 import tomllib
 from collections import Counter, defaultdict
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from enum import Enum
 from pathlib import Path
 from statistics import median
@@ -19,7 +19,8 @@ from . import ledger
 from .agents import vendor as agent_vendor
 from .config import Paths, load_config, toml_string
 from .rungs import split_rung
-from .ui import NOT_WRONG  # Share stop reasons (including max_usd), rather than keeping a drifting copy.
+from .oslock import wait_lock as _lock  # noqa: F401  (ability._lock: the same lock, now in oslock, #1527)
+from .stopreasons import NOT_WRONG  # Shared with ui (including max_usd), rather than a drifting copy.
 
 
 class TaskType(str, Enum):
@@ -218,36 +219,6 @@ def _observation(p: Paths, row: dict, event: dict, cfg: dict) -> dict | None:
     if cost_only:
         result["cost_only"] = True
     return result
-
-
-@contextmanager
-def _lock(p: Paths, *, name: str = "ability.lock", timeout: float = 10.0):
-    """An OS lock: concurrent commands cannot lose a verdict or an override; a crash releases it."""
-    p.state.mkdir(parents=True, exist_ok=True)
-    with open(p.state / name, "a+b") as f:
-        deadline = time.monotonic() + timeout
-        while True:
-            try:
-                f.seek(0)
-                if os.name == "nt":
-                    import msvcrt
-                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("ability table is busy; try again")
-                time.sleep(0.02)
-        try:
-            yield
-        finally:
-            f.seek(0)
-            if os.name == "nt":
-                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(f, fcntl.LOCK_UN)
 
 
 def _write(path: Path, text: str) -> None:

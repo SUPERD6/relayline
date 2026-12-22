@@ -465,7 +465,7 @@ def board_run(record: dict, phase: str) -> None:
         return
     try:
         from . import board
-        from .ui import project_root
+        from .runroot import project_root
         root = project_root(record.get("cwd"))
         if not root or not root.is_dir():
             return

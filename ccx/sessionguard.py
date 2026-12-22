@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from threading import local
 
 from . import oslock
-from .ability import _lock
+from .oslock import wait_lock as _lock  # not from ability: that would import it (and more) for one lock, #1527
 
 _held = local()
 

@@ -2,11 +2,14 @@
 (sessionguard.hold_session). The system lets go of it when the process ends however it ends, so a killed holder never
 keeps anyone out and no process id is trusted for it. A lock another process holds is told apart from one that cannot
 be taken at all (the file cannot be made or written, or the file system refuses locks): the caller goes on without it
-then and says so. Each caller keeps its own wait, wording and note of who holds it; ability._lock (the ability table's,
-which waits as long as it takes) is a separate one."""
+then and says so. Each caller keeps its own wait, wording and note of who holds it. `wait_lock` below (the ability
+table's, also taken for the ledger, hook errors and archiving; ability._lock is the same function) is a separate one:
+it waits up to its timeout and raises TimeoutError, with no Unlockable. It lives here, not in ability, so that taking
+it does not import ability and the web UI (#1527)."""
 import errno
 import os
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 # What locking a byte another process holds raises: Windows _locking (EACCES, EDEADLOCK), POSIX flock (EWOULDBLOCK).
@@ -83,3 +86,34 @@ def take(path: Path, wait: float, held):
         else:
             f.close()
         raise
+
+
+@contextmanager
+def wait_lock(p, *, name: str = "ability.lock", timeout: float = 10.0):
+    """An OS lock on `p.state / name` (p: config.Paths): concurrent commands cannot lose a verdict or an override; a
+    crash releases it. TimeoutError after `timeout` seconds of another holder."""
+    p.state.mkdir(parents=True, exist_ok=True)
+    with open(p.state / name, "a+b") as f:
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                f.seek(0)
+                if os.name == "nt":
+                    import msvcrt
+                    msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("ability table is busy; try again")
+                time.sleep(0.02)
+        try:
+            yield
+        finally:
+            f.seek(0)
+            if os.name == "nt":
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(f, fcntl.LOCK_UN)

@@ -16,6 +16,7 @@ from collections import defaultdict
 from contextlib import ExitStack
 from pathlib import Path
 
+from . import oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .memory import loads_line, log_lines, open_append, read_log_text, write_log_text
 from .rungs import model_of
@@ -226,13 +227,12 @@ def _dumps(obj, strict: bool = False, **kw) -> str:
 
 
 def _append_row(p: Paths, row: dict) -> None:
-    from .ability import _lock
     line = _dumps(row, strict=True) + "\n"
     # final.lock only guards one run. Serialize the tail check through close across all writers.
     with ExitStack() as stack:
         why = ""
         try:
-            stack.enter_context(_lock(p, name="ledger.lock"))
+            stack.enter_context(oslock.wait_lock(p, name="ledger.lock"))
         except TimeoutError:
             # A finalized run has no later retry. Only lock acquisition can fall back (TimeoutError is an OSError: first).
             why = "was busy"
@@ -272,11 +272,10 @@ def append_once(p: Paths, record: dict) -> bool | None:
     (two sweeps at once write it once). True: written. False: it was there already. None: the lock could not be had
     (or the ledger not be read or written): nothing is written, and the next sweep tries again (unlike `append`, nothing
     here is the last chance)."""
-    from .ability import _lock
     line = _dumps(_slim(record, load_config(p)), strict=True) + "\n"
     rid = record.get("run_id")
     try:
-        with _lock(p, name="ledger.lock"):
+        with oslock.wait_lock(p, name="ledger.lock"):
             if any(not r.get("type") and r.get("run_id") == rid for r in _read_rows(p)):
                 return False
             with open_append(p.ledger) as f:
@@ -868,7 +867,6 @@ def repair(p: Paths, apply: bool = False) -> dict:
     # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
     # `repair --apply` again recomputes and fixes the same rows (the other order would say "nothing to fix").
     if p.ledger.exists():
-        from .ability import _lock
         # Worked out before the lock (it only needs the run.json files; made in the loop above, so that a run whose
         # row cannot be made is skipped): the locked part below is read, apply, replace.
         slim_by_id = {rec["run_id"]: row for _, rec, row in fixed}
@@ -878,7 +876,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
         with ExitStack() as stack:
             why = ""
             try:
-                stack.enter_context(_lock(p, name="ledger.lock", timeout=REPAIR_LOCK_TIMEOUT))
+                stack.enter_context(oslock.wait_lock(p, name="ledger.lock", timeout=REPAIR_LOCK_TIMEOUT))
             except TimeoutError:
                 why = "the ledger is busy (another ccx process holds its lock)"
             except OSError as e:
