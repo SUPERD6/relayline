@@ -1578,9 +1578,14 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   exception: a tool that answered within that time (a ccx run, or your own Claude Code conversation) and has not failed
   or refused since can be used, so it is `yes`, and the reason says that nobody knows how much is left. One whose quota
   is known is picked before it. (A Claude model reached through a gateway or an API key looks the same to ccx.)
+  When your own Claude Code conversation says that the limit is reached, after the last reading and the last answer, it
+  is `no` until a newer reading or answer, or until that window resets; when the reset is not known, for as long as a
+  reading counts (at least an hour, at most five for the five-hour one). A refusal in words ccx does not know
+  makes it `unknown`.
   `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
-  variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after
+  variable, and the last run or answer in your own conversation (one that worked counts for 7 days; one refused for its
+  login means logged out, after
   `auto_refresh_min` unknown). When it is logged out, log in with the tool itself; ccx takes no password.
 - It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
   missing, older than `auto_refresh_min`, about another program file, followed by a login error, or was "logged out".
@@ -1668,6 +1673,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its
     default session-log upload to DeepSeek and its telemetry for these runs.
   - `--mode read` makes any of them analysis-only by request; Codex's is its read-only sandbox, Claude's is an allow-list with a pre-run command check (#706) and partial deny rules (#672), still not a write barrier (#650, #682); Gemini's plan mode and DeepSeek's read-only mode have not been tested as write barriers. Parallel writers go to separate git worktrees.
+- **Settings a repository brings itself** (hooks, MCP servers, command rules) can start programs. Read runs of Claude and
+  Codex leave them out. Antigravity and Gemini cannot, so ccx does not start them in a read run there until you have
+  looked at the files and typed `ccx held . --kind <tool> --ok`; a changed file asks again. A write run prints one line
+  with what they name; settings that an earlier run of ccx changed wait for your look first. Details:
+  [threat model](threat-model.md#settings-a-repository-brings-itself).
 - Worktree placement: `[worktree] location = "sibling"` keeps the existing default,
   `<repo parent>/.ccx-worktrees/<repo name>/<run_id>`. Set `ccx config set worktree.location inside` to put new
   worktrees in `<repo>/.ccx/worktrees/<run_id>`, within the project folder; set it back to `sibling` to restore the

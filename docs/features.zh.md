@@ -967,8 +967,10 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。只有一个例外：这段时间内
   刚成功回答过（ccx 派的活，或你自己的 Claude Code 对话）、之后没有出错或被拒的，说明用得了，算 `yes`，理由里写明
   剩多少不明；额度已知的排在它前面。（经网关或 API key 用 Claude 型号的，ccx 分不出来。）
+  你自己的 Claude Code 对话在最近一次读数和回答之后说额度用完了，就算 `no`，直到有更新的读数或回答，或那个窗口重置；
+  不知道何时重置时，保持到读数会过期的时长（至少一小时，五小时额度最多五小时）。被拒的说法 ccx 认不出时算 `unknown`。
   `tight: true` 沿用派活时的线（`quota.avoid_above`，或照这速度撑不到重置）：还能用，但排最后。
-- 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行（成功过的
+- 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行或你自己对话里的回答（成功过的
   7 天内算数；因登录被拒的算没登录，过了 `auto_refresh_min` 改为不明）。没登录就在官方工具里登录，ccx 不收密码。
 - 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了、之后出过登录错误，或上次答的是没登录时，会运行各家自己的
   `--version` 和登录状态命令。Antigravity 不在这台电脑上留额度记录，所以上次的回答过期时也会运行它自己的额度命令
@@ -1013,6 +1015,9 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 ## 安全边界
 
 - 子智能体默认**可以改文件**（Codex `workspace-write` 沙箱；Claude `acceptEdits` 加工具白名单，只放行 git/python/pytest/npm/node 命令）。只想让它分析时加 `--mode read`（Codex 的是沙箱；Claude 的是允许清单，加执行前的命令检查（#706）和部分禁止规则（#672），仍不是写入屏障，见 #650、#682）。多个并行写任务自动放进不同 git worktree。
+- **仓库自带的设置**（hooks、MCP 服务器、命令规则）能启动程序。Claude 和 Codex 的只读任务不加载它们。Antigravity 和 Gemini
+  做不到，所以在这种仓库里，你看过那些文件并输入 `ccx held . --kind <工具> --ok` 之前，ccx 不用它们跑只读任务；文件变了重新问。
+  写任务会打印一行，说明里面写了要启动什么；上一次 ccx 运行改过的设置要先等你看过。详见[威胁模型](threat-model.zh.md#仓库自带的设置)。
 - Worktree 位置：`[worktree] location = "sibling"` 保留原默认目录
   `<repo 父目录>/.ccx-worktrees/<repo 名>/<run_id>`。用 `ccx config set worktree.location inside` 把新 worktree 放到
   `<repo>/.ccx/worktrees/<run_id>`，位于项目文件夹内；设回 `sibling` 即恢复默认。复用 hub 的覆盖顺序
