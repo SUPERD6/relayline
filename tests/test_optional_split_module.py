@@ -26,6 +26,7 @@ def rig():
 COPIES = [
     (None, ""), ("def (\n", "SyntaxError"), ("def main(args):\n    pass\n", "AttributeError"),
     ("raise RuntimeError('no')\n", "RuntimeError: no"),
+    ("raise SystemExit('needs Python 3.99')\n", "SystemExit: needs"),
     ("open(__file__ + '.toml')\n", "FileNotFoundError")]          # a copy without its data file
 
 
@@ -52,7 +53,7 @@ def said(r, says):
 @pytest.mark.parametrize("copy, says", COPIES)
 def test_a_run_learns_once_without_a_working_task_split(rig, copy, says):
     install(rig, copy)
-    r = rig.ccx("run", "codex", "do it", "--from", "claude", "--files", "1", "--minutes", "20", "--check",
+    r = rig.ccx("run", "do it", "--from", "codex", "--to", "claude", "--files", "1", "--minutes", "20", "--check",
                 "python -c pass")
     assert r.returncode == 0, r.stdout + r.stderr
     assert record(rig, json.loads(r.stdout)["run_id"])["learned"] == "auto"
@@ -62,7 +63,7 @@ def test_a_run_learns_once_without_a_working_task_split(rig, copy, says):
 @pytest.mark.parametrize("copy, says", COPIES)
 def test_a_verdict_is_saved_and_learned_once_without_a_working_task_split(rig, copy, says):
     install(rig, copy)
-    r = rig.ccx("run", "codex", "do it", "--from", "claude", "--files", "1", "--minutes", "20")
+    r = rig.ccx("run", "do it", "--from", "codex", "--to", "claude", "--files", "1", "--minutes", "20")
     assert r.returncode == 0, r.stdout + r.stderr
     rid = json.loads(r.stdout)["run_id"]
     assert record(rig, rid).get("learned") is None and outcomes(rig) == []       # nothing proved it yet

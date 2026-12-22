@@ -658,7 +658,7 @@ def backfill_kinds(p: Paths) -> dict:
 _split_said: set[str] = set()
 
 
-def _split_unusable(f: Path, e: Exception) -> None:
+def _split_unusable(f: Path, e: BaseException) -> None:
     """One line per process and file: `ccx verify --sweep` and a batch record many runs."""
     if str(f) not in _split_said:
         _split_said.add(str(f))
@@ -685,7 +685,7 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
             skill = None
         try:
             sp = module(p, "split") if skill else None
-        except Exception as e:  # noqa: BLE001 — task-split is optional here: what routing learns does not need it
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — optional here: what routing learns does not need it
             _split_unusable(skill, e)
     atts = record.get("attempts", [])
     # #437: task-routing picks carry route.kind (--kind, else read mode -> read, else code). A pick fixed with
