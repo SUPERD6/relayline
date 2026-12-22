@@ -11,7 +11,7 @@ from test_available import claude_quota, codex_quota, logged_in  # noqa: E402
 from test_third_vendor import _path_with_only_python_and_git  # noqa: E402
 from vendor_combo import installed  # noqa: E402
 
-from ccx import review  # noqa: E402
+from ccx import agents, review  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 
 ASTRA, LUNA = "gpt-6.3-astra", "gpt-6-luna"
@@ -48,6 +48,16 @@ def test_no_list_or_a_listed_t1_model_changes_nothing():
     for cfg in (settings(), settings(f"codex:{LUNA}")):
         assert review.reviewers(cfg, "claude", both, paths(), cheapest=True) == [CODEX]
         assert review.reviewers(cfg, "claude", both, paths())[0] == CODEX
+
+
+def test_a_listed_t1_model_at_a_guessed_effort_is_asked_once():
+    for effort in ("low", "xhigh"):
+        cfg = settings(f"codex:{ASTRA}")
+        cfg["tiers"] = {**cfg["tiers"], "T1": {**cfg["tiers"]["T1"], "codex": {"model": ASTRA, "effort": effort}}}
+        assert review.reviewers(cfg, "claude", lambda a: a == "codex", paths()) == [("codex", ASTRA, "xhigh")]
+    cfg["tiers"]["T1"]["codex"]["effort"] = "low"
+    cfg["review"]["by"] = {"claude": f"codex:{ASTRA}:low"}                    # written in the settings: kept
+    assert review.reviewers(cfg, "claude", lambda a: a == "codex", paths(), cheapest=True) == [("codex", ASTRA, "low")]
 
 
 def test_the_same_vendor_fallback_uses_a_listed_model_too():
@@ -93,6 +103,14 @@ def test_a_reviewer_short_of_quota_goes_behind_the_others(monkeypatch):
     claude_quota(0.95)
     got, why = review.with_room_first(p, named, [CODEX, CLAUDE, GEMINI])
     assert got == [GEMINI, CLAUDE, CODEX] and [w.split(":")[0] for w in why] == ["codex"]      # claude stays second
+
+
+def test_one_logged_out_goes_last(monkeypatch):
+    installed(monkeypatch, ["codex", "gemini"])
+    codex_quota(40)
+    agents.cache_login(paths(), "codex", False)
+    got, why = review.with_room_first(paths(), settings(), [CODEX, GEMINI])
+    assert got == [GEMINI, CODEX] and len(why) == 1
 
 
 def test_the_reason_is_the_quota_also_when_the_login_is_unknown(monkeypatch):
@@ -155,8 +173,7 @@ class TestTheReceipt(Base):
         codex_quota(used)
         who = who or ("--to", "claude", "--tier", "T2")
         r = self.ccx("run", "--from", "user", *who, "--mode", "write", "--review", "on", "change x in a.py",
-                     env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n",
-                                                 "FAKE_REVIEW_BY": "codex", **env})
+                     env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW_BY": "codex", **env})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return json.loads(r.stdout)
 
@@ -190,9 +207,17 @@ class TestTheReceipt(Base):
     def test_a_test_review_says_that_the_list_left_nobody(self):
         self.allow("codex:an-unpriced-model", "gemini:an-unpriced-model")
         self.j("config", "set", "review.mode", "tests")
-        rv = self.reviewed(40)["review"]
-        self.assertEqual(rv["verdict"], "unknown")
+        out = self.reviewed(40)
+        rv = out["review"]
+        self.assertEqual((rv["verdict"], out["assessment"]["review"]), ("unknown", "unknown"))
         self.assertIn("security.allowed_models", rv["unknown_reasons"][0])
+
+    def test_a_named_test_reviewer_is_asked_whatever_its_quota(self):
+        self.j("config", "set", "review.mode", "tests")
+        self.j("config", "set", "review.tests_model", LUNA)
+        rv = self.reviewed(100)["review"]
+        self.assertNotIn("passed_over", rv)
+        self.assertEqual({c["agent"] for c in self.calls()}, {"claude", "codex"})
 
     def only_codex(self, model):
         for name in ("CCX_GEMINI_BIN", "CCX_CLAUDE_BIN"):

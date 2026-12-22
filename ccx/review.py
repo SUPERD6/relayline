@@ -869,7 +869,10 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
         if isinstance(t1, dict) and t1.get("model"):
             if p is not None and allow is not None and not allow(agent, t1["model"]):
                 rungs += _routed(p, agent, allow)
-            rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
+            rung = f"{agent}:{t1['model']}:{t1.get('effort', 'low')}"
+            if p is not None and rung not in [*by.values(), *(rc.get("also") or [])]:    # as it will run (plan.careful)
+                rung = f"{agent}:{t1['model']}:{learn.not_routine(p, agent, t1['model'], t1.get('effort', 'low'))}"
+            rungs.append(rung)
     if p is not None and not cheapest:
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
             rungs += _routed(p, agent, allow)
@@ -891,8 +894,8 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
     """(`cands` in the order to ask them now, why the first two of them lost their place). Those with quota left keep
     their order; then the ones close to a limit, unless [review] by names them or quota.routing is off; last the ones
     that cannot run (quota used up, logged out). Still asked when nobody else is there: what is on record can be old,
-    and the tool's refusal then says why nobody reviewed. Nobody is asked for a reading here (`ccx agents --now`
-    without --refresh)."""
+    and the tool's refusal then says why nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now`
+    without --refresh), and a run keeps the readings it began with."""
     from . import available
     from .agents import vendor
     from .plan import quota_routing
