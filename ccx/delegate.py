@@ -1563,6 +1563,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"parallel_fork_turns": fork_turns} if fork_turns else {}),
         **({"base_note": stale_base} if stale_base else {}),
         **base_info,
+        # whose run this is, from the first write on, for ccx.nested alone: `ccx_pid` / `pid` come with the sub-agent, and
+        # that one write can be refused (Windows). The sweep, `ccx stop` and the others go by those two, as before
+        "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname()},
     }
     if req.review_round and prev:
         first = (prev.get("attempts") or [{}])[0]
@@ -3209,7 +3212,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["review"].update({k: rv[k] for k in ("review_mode", "tests_written", "tests_run", "tests_failed",
                                                    "unknown_reasons", "independent", "evidence") if k in rv})
             if rv.get("verdict") == "unknown":
-                out["needs_lead"] = "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240]
+                out["needs_lead"] = (((out["needs_lead"] + "; ") if out.get("needs_lead") else "")
+                                     + "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240])
         if rv.get("edited_tests"):                    # a builder that changed existing tests: the lead looks first
             out["edited_tests"] = rv["edited_tests"]
     if record.get("cost_chain_error"):
