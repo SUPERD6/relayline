@@ -2310,7 +2310,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             listed = (req.allowlist_note or {}).pop("stopped", None)      # #1059: the one to go on is not in the list
             next_prompt = takeover_prompt(oc) if fb else None
             if next_prompt:
-                fell_back, moving = True, {**note, "to": fb["agent"]}
+                fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
                 prompt = first_prompt = fresh_prompt = next_prompt

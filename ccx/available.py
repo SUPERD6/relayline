@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from itertools import groupby
 from pathlib import Path
 
 from . import agents, quota
@@ -317,6 +318,19 @@ def rows(p, cfg: dict, names=None, **how) -> list[dict]:
     return survey(p, cfg, names, **how)["agents"]
 
 
+def by_preference(rows_: list[dict]) -> list[list[dict]]:
+    """The rows of the tools that can take work, best first, in groups: quota left, not known, tight; inside a group
+    official tools, then the one with most quota left. Whoever also weighs price or models does so inside a group, so
+    that a cheap one with little quota left never goes before one with room."""
+    def group(r):
+        return bool(r.get("tight")), r["usable"] != "yes"
+
+    def order(r):
+        return (*group(r), agents.get(r["agent"]).support != "official",
+                max((q["used"] for q in r["quota"] if q["used"] is not None), default=1), agents.NAMES.index(r["agent"]))
+    return [list(g) for _, g in groupby(sorted((r for r in rows_ if r["usable"] != "no"), key=order), key=group)]
+
+
 def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bool = False) -> dict:
     """{"agent": name or None, "usable": "yes" / "unknown" / "no", "why": one line}: who should take work now, for the
     caller that needs someone (a take-over). "unknown" = not known to be usable, worth a try.
@@ -338,9 +352,7 @@ def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bo
         lang = (cfg.get("ui") or {}).get("lang")
         none = say("avail_pick_none", lang=lang if lang in ("zh", "en") else "en")
         return {"agent": None, "usable": "no", "why": "; ".join([none, *(f"{r['agent']}: {r['why']}" for r in cannot)])[:240]}
-    best = min(can, key=lambda r: (bool(r.get("tight")), r["usable"] != "yes", agents.get(r["agent"]).support != "official",
-                                   max((q["used"] for q in r["quota"] if q["used"] is not None), default=1),
-                                   agents.NAMES.index(r["agent"])))
+    best = by_preference(can)[0][0]
     return {"agent": best["agent"], "usable": best["usable"], "why": best["why"]}
 
 

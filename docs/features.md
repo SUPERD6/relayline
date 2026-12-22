@@ -1551,6 +1551,9 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
 - The last line says when the one it names is only worth a try (`pick.usable: unknown`). An unknown one comes before
   a tight one, as in routing.
 - `ccx route` and `ccx run` still choose as before: they share the "tight" line and the login answers, not `usable`.
+  Only a takeover (`defaults.crash_fallback`) asks here: one with `usable: no` is not started, and one that is unknown
+  or tight only when none with quota left can go on. The result says what was known about the one chosen
+  (`takeover.chosen`), or about each when nobody could.
 - Antigravity's and Gemini's login and quota cannot be read yet, so they stay `unknown`. The models come from your
   settings; `verified` says only that all of them have worked on this computer.
 

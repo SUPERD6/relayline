@@ -509,9 +509,21 @@ def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...]
     return ranked, [ag for ag in ranked["eligible"] if ag not in out], out
 
 
+def _who_can_now(p: Paths, cfg: dict, pool: list[str], fresh: bool = False) -> tuple[list[list[str]], dict[str, str]]:
+    """(those of `pool` that can take work now, in groups, best first; agent -> what is known about it), from the one
+    answer `ccx agents --now` gives too. fresh: a quota reading that is too old is read again first, as `ccx run` does."""
+    from . import available
+    rows = available.rows(p, cfg, pool, refresh="stale" if fresh else False)
+    return [[r["agent"] for r in g] for g in available.by_preference(rows)], {r["agent"]: r["why"] for r in rows}
+
+
 def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (), takeover: bool = False) -> str | None:
-    """Why a stop of `agent` did not switch, when it is that every other tool is known to be logged out."""
-    _, candidates, out = _switch_candidates(p, cfg, agent, exclude, takeover)
+    """Why a stop of `agent` did not switch, when it is that no other tool can take work now (a takeover), or that every
+    other tool is known to be logged out."""
+    ranked, candidates, out = _switch_candidates(p, cfg, agent, exclude, takeover)
+    if takeover and ranked["candidates"]:
+        groups, why = _who_can_now(p, cfg, ranked["candidates"])
+        return None if groups else "; ".join(f"{ag}: {w}" for ag, w in why.items())
     return None if candidates or not out else f"{', '.join(out)} not logged in"
 
 
@@ -521,27 +533,45 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     installed ones that can work (I4); without a difficulty, the first of them. With security.allowed_models (#1059)
     the pick is among the models the list allows, and the tier fallback takes the first agent whose tier model it
     allows; without a list both are as they were. Those known to be logged out are left out first (#1199): when that
-    leaves none the run says `quota_no_switch`; when only the list does, `model_allowlist` (never both)."""
+    leaves none the run says `quota_no_switch`; when only the list does, `model_allowlist` (never both).
+    A takeover asks who can take work now (`_who_can_now`): one that cannot is never tried, and one whose quota is
+    unknown or nearly gone only when none with quota left can be used."""
     from . import allowlist
     allow = allowlist.predicate(cfg)
     ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"], exclude, takeover)
 
-    if not candidates:
+    groups, known = _who_can_now(p, cfg, ranked["candidates"], fresh=True) if takeover else ([candidates], {})
+    if not any(groups):
         return None
     if ranked.get("why") and req.route is not None:
         req.route["fallback"] = {"candidates": ranked["candidates"], "why": ranked["why"]}
+    left_out = None
+    for group in groups:
+        spec, turned_down = _rung_among(req, p, cfg, failed, group, allow, every=takeover)
+        if spec:
+            return spec | {"why": known.get(spec["agent"]) or ranked.get("why", "")}
+        left_out = left_out or turned_down
+    if left_out:        # the list is what left no fallback: the run record says so (the first candidate it turned down)
+        not_listed(req, cfg, left_out, "the fallback to another agent")
+    return None
+
+
+def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: list[str], allow,
+                every: bool = False) -> tuple[dict | None, dict | None]:
+    """(the rung to go on with on one of `candidates`, the first model security.allowed_models turned down). every: the
+    next one is tried when the first has no model at this tier."""
     to = candidates[0]
     b = (req.route or {}).get("b")
     if b is not None:
         try:
             pk = learn.pick(p, float(b), candidates,
                             (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
-            return _rung_spec(pk["rung"]) | {"why": ranked.get("why", "")}
+            return _rung_spec(pk["rung"]), None
         except Exception:  # noqa: BLE001
             pass
     tier = failed.get("tier") or req.tier
     left_out = None
-    for to in (candidates if allow is not None else [to]):
+    for to in (candidates if every or allow is not None else [to]):
         if tier in cfg["tiers"] and cfg["tiers"][tier].get(to):
             spec = tier_spec(cfg, tier, to)
             if allow is not None and not allow(to, spec["model"]):
@@ -549,10 +579,8 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
                 continue
             return {"agent": to, "model": spec["model"], "effort": spec["effort"],
                     "lean": bool(spec.get("lean", False)), "tier": tier,
-                    "rung": f"{to}:{spec['model']}:{spec['effort']}", "why": ranked.get("why", "")}
-    if left_out:        # the list is what left no fallback: the run record says so (the first candidate it turned down)
-        not_listed(req, cfg, left_out, "the fallback to another agent")
-    return None
+                    "rung": f"{to}:{spec['model']}:{spec['effort']}"}, None
+    return None, left_out
 
 
 def _usable(p: Paths, spec: dict, allow=None) -> dict:

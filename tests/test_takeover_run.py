@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -86,6 +87,20 @@ class TestRun(AdapterEnv):
         self.assertIn("- half.py", prompt)                     # from git, not from what the agent said
         self.assertIn("[ccx relay:", prompt)
         self.assertEqual(out["takeover"]["to"], "claude")
+        self.assertTrue(out["takeover"]["chosen"])             # what was known about it when it was picked
+
+    def test_one_whose_quota_is_used_up_is_not_started_and_the_reason_is_said(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        state = Paths(self.hub).state
+        state.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        (state / "quota.jsonl").write_text(json.dumps({"ts": now, "agent": "claude", "window": "five_hour", "used": 1.0,
+                                                       "resets_at": now + 7200, "window_minutes": 300}) + "\n")
+        r = self.write("--review", "off")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.calls_of("claude"), 0)
+        self.assertRegex(json.loads(r.stdout)["takeover"]["not_switched"], "claude: .*used up")
 
     def test_off_by_default_and_never_with_no_fallback(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
@@ -337,6 +352,40 @@ def test_a_tool_of_the_reviewers_vendor_is_left_out(tmp_path):
     with mock.patch("ccx.agents.others", return_value=["claude", "gemini", "antigravity"]):
         _, got, _ = plan._switch_candidates(Paths(tmp_path), {}, "codex", ("gemini",), True)
     assert got == ["claude"]
+
+
+def row(agent, usable="yes", tight=False, used=0.2):
+    return {"agent": agent, "installed": {"ok": True}, "usable": usable, "quota": [{"used": used}], "why": f"{agent} {usable}",
+            **({"tight": True} if tight else {})}
+
+
+@pytest.mark.parametrize("rows, b, cheapest, expected", [
+    ([row("claude", "no"), row("gemini", "unknown")], None, None, "gemini"),
+    ([row("claude", tight=True), row("gemini")], 0.3, "claude", "gemini"),      # the cheap one has little quota left
+    ([row("claude"), row("gemini")], 0.3, "gemini", "gemini"),                  # both have room: price decides
+    ([row("claude", used=0.7), row("gemini", used=0.1)], None, None, "claude"),       # official before the rest
+    ([row("antigravity"), row("claude", tight=True)], None, None, "claude"),   # the first has no model at this tier
+    ([row("claude", "no"), row("gemini", "no")], None, None, None)])
+def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expected):
+    from types import SimpleNamespace
+    from ccx import plan
+    p, names = Paths(tmp_path), [r["agent"] for r in rows]
+    cfg = load_config(p)
+    cfg["tiers"]["T2"].setdefault("gemini", cfg["tiers"]["T2"]["claude"])
+    cfg["tiers"]["T2"].pop("antigravity", None)
+    req = SimpleNamespace(route={"b": b}, tier="T2", mode="write", allowlist_note=None)
+
+    def cheap(p, b, candidates, *a, **kw):
+        return {"rung": f"{cheapest if cheapest in candidates else candidates[0]}:m:high"}
+    with mock.patch("ccx.agents.others", return_value=names), mock.patch("ccx.available.rows", return_value=rows), \
+            mock.patch.object(plan, "quota_candidates", return_value={"candidates": names, "eligible": names}), \
+            mock.patch.object(plan.learn, "pick", cheap):
+        got = plan._fallback_target(req, p, cfg, {"agent": "codex", "tier": "T2"}, takeover=True)
+        why = plan.no_switch_reason(p, cfg, "codex", takeover=True)
+    assert (got or {}).get("agent") == expected
+    assert why == (None if expected else "claude: claude no; gemini: gemini no")
+    if got:
+        assert got["why"] == next(r["why"] for r in rows if r["agent"] == expected)
 
 
 def pack(tmp_path, **rec):
