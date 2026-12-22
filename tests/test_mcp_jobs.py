@@ -1042,6 +1042,22 @@ class TestJobs(AdapterEnv):
                                            "tier": "T2", "result": {"status": "done", "summary": "added"}, "attempts": [], "ts": time.time() - 90, **more})
         return rid
 
+    def test_a_record_that_cannot_be_read_holds_jobs_back_only_for_now(self):
+        rid = self._record_of(state="running")
+        d = Paths(self.hub).runs / rid
+        (d / "run.json").write_text('{"state": "runn', encoding="utf-8")
+        c = self.client()                                       # starts while it cannot be read: the tools stay
+        with self.assertRaisesRegex(AssertionError, "ask again in a few minutes"):
+            c.call("run", task="add half.py", to="codex")
+        jobs = self._jobs()
+        self.assertTrue(jobs._live(rid))
+        with self.assertRaisesRegex(Rejected, rid):             # it may be changing files in the folder
+            jobs._apart_from(1, str(self.repo), False)
+        for f in d.iterdir():
+            os.utime(f, (time.time() - nested.QUIET - 60,) * 2)
+        self.assertFalse(jobs._live(rid))
+        self.assertEqual(self.done(c, c.call("run", task="add half.py", to="codex")["id"])["state"], "done")
+
     def test_found_problems_and_no_fix_round_is_an_end(self):
         """The cap was reached, or somebody stopped it: ccx gives a fix round 30 s to appear, then this is the result."""
         rid = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s1",
@@ -1137,7 +1153,7 @@ class TestJobs(AdapterEnv):
                 break
             time.sleep(0.3)
         self.assertEqual(rows, [], again)
-        self.assertEqual([r for r in nested.running(Paths(self.hub))], [])
+        self.assertEqual([r for r in nested.look(Paths(self.hub))[0]], [])
 
     def test_a_client_that_leaves_does_not_lose_the_job_it_asked_for(self):
         c = self.client()
@@ -1230,6 +1246,51 @@ def test_a_reused_process_number_is_not_the_job(tmp_path):
             ledger.write_record(p.runs / rid, {"run_id": rid, "state": "running", "pid": os.getppid(), "pid_start": start})
             assert bool(nested.inside_job(p)) is inside
         ledger.write_record(p.runs / rid, {"run_id": rid, "state": "finished", "pid": os.getppid()})
+        assert nested.inside_job(p) is None
+
+
+@pytest.mark.parametrize("held", ["refused", "damaged", "no object", "deep"])
+def test_a_job_whose_record_cannot_be_read_counts_as_one_this_may_be_inside(tmp_path, held):
+    p = Paths(tmp_path)
+    clean = {k: v for k, v in os.environ.items() if k not in ("CCX_DEPTH", "CCX_ROLE")}
+    with mock.patch.dict(os.environ, clean, clear=True):
+        rid = ledger.new_run_id(p)
+        d = p.runs / rid
+        ledger.write_record(d, {"run_id": rid, "state": "running", "pid": os.getppid()})
+        assert "is doing the ccx job" in nested.inside_job(p)
+        real = ledger.read_record
+
+        def refuse(f):                                     # Windows: another program has the file open
+            if f.parent.name == rid:
+                raise PermissionError(13, "in use")
+            return real(f)
+        if held != "refused":
+            (d / "run.json").write_text({"damaged": '{"state": "runn', "no object": "[]", "deep": "[" * 200_000}[held],
+                                        encoding="utf-8")
+        with mock.patch.object(ledger, "read_record", refuse if held == "refused" else real):
+            why = nested.inside_job(p)
+            assert why and "cannot tell" in why and rid in why
+            assert nested.inside_job(p, lasting=True) is None
+            for away in (-nested.QUIET - 60, 86400):       # nothing was written there for a while (a live run does,
+                for f in d.iterdir():                      # `beat`), or the clock was set back since
+                    os.utime(f, (time.time() + away,) * 2)
+                assert nested.inside_job(p) is None
+
+
+def test_a_folder_of_jobs_that_cannot_be_listed_counts_as_inside(tmp_path):
+    p = Paths(tmp_path)
+    p.runs.mkdir(parents=True)
+    (p.runs / "notes").mkdir()                             # not a job's folder
+    clean = {k: v for k, v in os.environ.items() if k not in ("CCX_DEPTH", "CCX_ROLE")}
+    with mock.patch.dict(os.environ, clean, clear=True):
+        real = os.listdir
+
+        def refuse(d="."):
+            if d == p.runs:
+                raise PermissionError(13, "no")
+            return real(d)
+        with mock.patch.object(nested.os, "listdir", refuse):
+            assert "the list of jobs cannot be read" in nested.inside_job(p)
         assert nested.inside_job(p) is None
 
 
