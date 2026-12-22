@@ -187,23 +187,25 @@ def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
     i = it["id"]
     settled = wq.verdict_fields(it, ok)
     if ok and it.get("worktree") and not it.get("merged"):
-        from ..accept import branch_landed, landed_head
+        from ..accept import _top, branch_landed, landed_head
+        from ..autonomy import landing_busy
         if it["status"] == "unverified" or wq.awaiting_merge(it):
             head = landed_head(root, it)
             if head:
                 settled["merged"] = head
             else:
                 loose.append(i)
-        elif not branch_landed(root, it):
-            loose.append(i)
+        elif landing_busy(paths(), _top(root)) or not branch_landed(root, it):
+            loose.append(i)             # in the branch now, but a running accept may still take it back
     return settled
 
 
 def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
     out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
     if loose:   # recorded as asked; but their work is still only on their branches
-        out["not_merged"] = {"ids": loose, "next": "their branches are not in the checked-out branch: "
-                             "land them with `ccx q accept " + " ".join(loose) + "`"}
+        from ..accept import merge_running
+        out["not_merged"] = {"ids": loose, "next": merge_running(root, loose) or (
+            "their branches are not in the checked-out branch: land them with `ccx q accept " + " ".join(loose) + "`")}
     out["closed_parents"] = wq.close_parents(root)
     moved = wq.propagate(root)
     out.update({k: v for k, v in moved.items() if v})

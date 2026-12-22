@@ -338,7 +338,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             continue                       # unconfirmed: no sign it failed; redoing it could undo good work
         # a run of its own, in the folder the merged run worked in (a worktree stays that worktree), with the
         # piece's own settings and ladder; the follow-up above was its one shared chance
-        own = run(dataclasses.replace(r, cwd=cwd, worktree=False, resume_run=None, merge_of=first), p)
+        own = run(dataclasses.replace(r, cwd=cwd, worktree=False, resume_run=None, merge_of=first,
+                                      reviewer_kept=True), p)     # named for this work: gone by now, its review says so
         x["spun_off"] = own["run_id"]
         spun[n] = own
     if fix_id or spun:

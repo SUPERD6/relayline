@@ -323,9 +323,13 @@ ccx archive                           # preview finished sub-sessions. By defaul
                                       # sessions.archive = after_run | hours | off
 ccx archive --apply                   # archive them or retry failed archives
                                       # Shared Claude archives must be readable. Put missing copies back before retrying.
-                                      # Reuse and restore check the file ID where available. If the saved file changed,
-                                      # keep both files and return the original to the archive path. A copy can have a different ID.
-                                      # An older journal without an ID can only check the file seen at the first reuse.
+                                      # Reuse and restore know the saved file by its size and first and last 64 KB, so an archive
+                                      # copied to another disk or back from a backup still restores. Damage only in the middle
+                                      # of a larger file is not noticed. A file that is cut off or another one is refused: keep
+                                      # it and return the original to the archive path. An entry of an older version has only the
+                                      # file ID until the next clean-up. If only a copy is left for such an entry and
+                                      # nothing is at the original path, copy it there and run --restore, which then keeps the
+                                      # archived copy as a .bak file. Never copy it over a newer conversation there.
                                       # A file back at the live path blocks reuse, even if identical. Check both copies,
                                       # move the live file aside and retry --apply to keep the existing archive.
                                       # For a new archive, move any different file at the archive path aside first.
@@ -408,7 +412,7 @@ ccx run --context auto|on|off ...     # attach the lead's recent work to a deleg
 ccx config set board.github owner/repo   # optional: mirror the board to a PRIVATE repo of yours (ccx board --sync)
 ccx skills find pdf table             # search the shared skill library before writing a new skill
 ccx skills install [--replace] [--apply]   # link this repo's skills into the hub (dry run first), so `git pull` upgrades them
-ccx improve add <skill> "concrete problem" --fix "what to change"   # log real problems only
+ccx improve add <skill> "concrete problem" --fix "what to change"   # not recommended: file a GitHub issue instead
 ccx mem add "one sentence" --by claude    # shared memory
 ccx mem delta --as codex                  # the other side's new lines (the hook runs this)
 ccx mem compact                           # fold the journal into the snapshot
@@ -417,12 +421,13 @@ ccx mem add "..." --kind pitfall          # preference|constraint|fact|pitfall|e
 ccx mem compact --by project              # one short block per project in memory/scenes.md
 ccx ctx add "…" | show                    # project background file (create it with ccx project init)
 ccx config set projects.roots "DIR;DIR" ; ccx projects scan   # catalog of your projects (hub, this machine only)
+ccx config set projects.exclude "DIR;DIR"      # leave these out (absolute paths); temp folders are skipped anyway
 ccx projects | projects show <name>      # list them / one: path, summary, rules to read first, recent work
 ccx where "the desk pet"                # which project a sentence is about: one clear pick, else the candidates and why
                                          # a linked worktree is listed under its repository; two clones of one remote stay two, marked `same_repo_as`; a deleted folder is skipped
 ccx run --project "the desk pet" "brief"   # delegate into it (its rules first; approval rules quoted, then --rules-ok)
 ccx autonomy --project desk-pet            # how much the manager does without asking: L0 / L1 (default) / L2
-ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file mail.eml   # project layer (`ccx ctx init` also does the init)
+ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file mail.eml   # project layer (not recommended: `ccx ctx init`, use `project init`; `ccx inbox`, give the session the file's path)
 ccx sync [--apply] [--only skills,memory,hooks,mcp] ; ccx doctor ; ccx uninstall [--apply]
 ```
 

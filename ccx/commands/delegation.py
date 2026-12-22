@@ -1143,8 +1143,8 @@ def _cmd_verify(a) -> int:
     from .. import queue
     p = paths()
     result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-    queue.record_run_verdict(ledger.load_run(p, a.run_id))
-    _out(result)
+    waits = queue.record_run_verdict(ledger.load_run(p, a.run_id))
+    _out({**result, "not_merged": waits} if waits else result)
     return 0
 
 
@@ -2189,8 +2189,10 @@ def register(sub) -> None:
     vadv.add_argument("--agent-id", help="with --builtin: the sub-agent's id, so its real cost is read and learned")
     v.set_defaults(fn=cmd_verify)
     pl = sub.add_parser("plan", help="task-split: size / check / template / record / show",
-                        add_help=False)
-    pl.add_argument("args", nargs=argparse.REMAINDER)
+                        epilog="Everything from the first word on goes to task-split: `ccx plan size -h` (or check / "
+                        "record) lists that command's options.")
+    pl.add_argument("args", nargs=argparse.REMAINDER,
+                    help="size / check / template / record / show, then its options")
     pl.set_defaults(fn=cmd_plan)
     rs = sub.add_parser("resume", help="follow up in the same sub-session (it keeps its context)")
     rs.add_argument("run_id", help="a run id, or a pipeline id (w-..., from `ccx way --preset`; experimental): go on "

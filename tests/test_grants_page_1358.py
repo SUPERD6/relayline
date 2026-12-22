@@ -2,6 +2,7 @@
 import json
 import os
 import shlex
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -10,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, grant_actions, grants, ledger, personcheck, queue, ui, ui_grants
+from ccx import config, grant_actions, grants, ledger, personcheck, queue, ui, ui_grants, workspace
 from test_ccx import FAKES
 from test_ui import put_run
 from test_ui_agent_mode_1356 import agent_words, server  # noqa: F401
@@ -1866,3 +1867,171 @@ def test_preview_and_receipt_show_the_same_literal_as_the_argument(page):
     code, out = confirm(srv, r)
     assert code == 200 and out["ok"], out
     assert out["cmd"] == r["cmd"] and "copy" not in out
+
+
+def button_argv(srv, root, command):
+    """A button command that starts an agent, and the folder that agent would work in."""
+    if command == "run":
+        return ["ccx", "run", "--mode", "write", "--cwd", str(root), "--to", "codex", "--tier", "T1", "--review",
+                "off", "inspect alpha"], root
+    if command == "queue":
+        queue.add(root, "alpha", "inspect alpha", to="codex", mode="read", minutes=5)
+        queue.set_budget(root, 8)
+        return ["ccx", "q", "--cwd", str(root), "resume"], root
+    cwd = folder = root
+    if command != "resume":                           # in a ccx worktree beside the repository
+        cwd = folder = root.parent / workspace.SIBLING_WORKTREE_DIR / root.name / "one"
+        folder.mkdir(parents=True)
+        if command == "resume_repository":            # the worktree stays, the repository behind it is replaced
+            folder = root
+    run = time.strftime("%Y%m%d-%H%M%S-one") if command == "queue_doing" else "one"
+    put_run(srv.p.hub, run, cwd, session_id="session", brief="inspect alpha", label="q:q1")
+    if command in ("queue_worktree", "queue_doing"):  # the piece that `q resume` goes on with was cut off there
+        argv, _ = button_argv(srv, root, "queue")
+        queue.update(root, "q1", **({"status": "doing", "live": run} if command == "queue_doing" else
+                                    {"run": "one", "resume": True}))
+        return argv, folder
+    return ["ccx", "resume", "one", "go on"], folder
+
+
+def replace_folder(folder, change="new_folder"):
+    """Another directory at the same path, with the same files, so only its identity differs."""
+    if change == "deleted":                           # ext4 and tmpfs give the freed number to the next folder
+        kept = folder.with_name("kept")
+        shutil.copytree(folder, kept)
+        shutil.rmtree(folder)
+        folder.mkdir()
+        shutil.copytree(kept, folder, dirs_exist_ok=True)
+        return
+    old = folder.rename(folder.with_name(folder.name + "-original"))
+    target = folder.with_name("other") if change == "redirect" else folder
+    shutil.copytree(old, target)
+    if change == "redirect":
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(target), str(folder))
+        else:
+            folder.symlink_to(target, target_is_directory=True)
+
+
+FOLDER_BUTTONS = ["run", "resume", "resume_worktree", "resume_repository", "queue", "queue_worktree",
+                  "queue_doing"]
+
+
+@pytest.mark.parametrize("command", FOLDER_BUTTONS)
+def test_replacing_a_buttons_folder_during_the_prompt_rejects_the_grant(page, command):
+    srv, root, check = page
+    argv, folder = button_argv(srv, root, command)
+    r = preview(srv, argv)
+    gid, = rows(srv)
+
+    def swap():
+        replace_folder(folder)
+        return grants.VERIFIED
+
+    check.answer = swap
+    with mock.patch.object(ui, "execute") as execute:
+        code, out = confirm(srv, r)
+        execute.assert_not_called()
+    assert check.calls == [r["summary"]]
+    assert code == 403 and out == {"error": "changed"}
+    assert rows(srv)[gid]["state"] == "refused"
+
+
+@pytest.mark.parametrize("change", ["new_folder", "deleted", "redirect"])
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_a_buttons_folder_replaced_after_the_preview_is_refused_before_any_prompt(page, mode, change):
+    srv, root, check = page
+    config.set_setting(srv.p, "ui.agent_friendly", mode)
+    r = preview(srv, button_argv(srv, root, "run")[0])
+    replace_folder(root, change)
+    with mock.patch.object(ui, "execute") as execute:
+        code, out = confirm(srv, r)
+        execute.assert_not_called()
+    assert code == 409 and out == {"error": "content changed: preview again"}
+    assert not check.calls
+
+
+def test_no_copied_command_for_a_buttons_replaced_folder(page):
+    """The person check cannot be used: the page offers the command to copy, but not for another folder."""
+    srv, root, check = page
+    argv, _ = button_argv(srv, root, "run")
+    kept = preview(srv, argv)
+    swapped = preview(srv, argv)
+    check.available = False
+    code, out = confirm(srv, kept)
+    assert code == 403 and "inspect alpha" in out["copy"]
+    replace_folder(root)
+    code, out = confirm(srv, swapped)
+    assert code == 409 and "copy" not in out
+
+
+def test_a_chat_folder_deleted_and_made_again_is_refused(page):
+    srv, root, check = page
+    code, r = post(srv, "/api/chat/prepare", {"text": "ccx run --to codex --tier T1 --review off -- inspect alpha"})
+    assert code == 200, r
+    replace_folder(root, "deleted")
+    code, _ = confirm(srv, r, "chat")
+    assert code == 409 and not check.calls
+
+
+def test_an_unreadable_run_of_one_piece_does_not_block_the_queue(page):
+    srv, root, _ = page
+    argv, _ = button_argv(srv, root, "queue_worktree")
+    (srv.p.runs / "one" / "run.json").write_text("{", encoding="utf-8")
+    assert list(srv._bind_folders(argv)["folders"]) == [str(root)]
+
+
+@pytest.mark.parametrize("kind", ["pending", "chats"])
+def test_an_expired_preview_is_dropped_without_another_preview(page, kind):
+    srv, _, _ = page
+    jobs = getattr(srv, kind)
+    with srv.lock:
+        jobs.update(old={"until": time.time() - 1}, new={"until": time.time() + 60})
+    wait_until(lambda: "old" not in jobs)
+    assert "new" in jobs
+
+
+def test_a_used_preview_lets_go_of_its_folder(page):
+    srv, root, _ = page
+    job = srv._bind_folders(button_argv(srv, root, "run")[0])
+    fds = list(job["held"].fds)
+    assert bool(fds) == (os.name == "posix")
+    del job
+    for fd in fds:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
+@pytest.mark.parametrize("broken", ["folder", "record"])
+def test_a_button_whose_folder_cannot_be_looked_at_has_no_preview(page, broken):
+    srv, root, _ = page
+    argv, folder = button_argv(srv, root, "resume_worktree")
+    if broken == "folder":
+        folder.rmdir()
+    with mock.patch.object(srv, "find_button", return_value={"argv": argv, "person": True, "label": "b_x",
+                                                             "spends": True}):
+        if broken == "record":
+            (srv.p.runs / "one" / "run.json").write_text("{", encoding="utf-8")
+        code, out = post(srv, "/api/act/prepare", {})
+    assert code == 409 and "nonce" not in out
+    assert out["error"] == ("the folder this task works in is not there" if broken == "folder"
+                            else "preview unavailable: preview again")
+
+
+@pytest.mark.parametrize("command", FOLDER_BUTTONS)
+def test_a_button_still_runs_in_its_unchanged_folder(page, command):
+    srv, root, check = page
+    argv, folder = button_argv(srv, root, command)
+    r = preview(srv, argv)
+
+    def work():
+        (folder / "new.txt").write_text("a change inside the folder", encoding="utf-8")
+        return grants.VERIFIED
+
+    check.answer = work
+    with mock.patch.object(ui, "execute", return_value={"started": True, "ok": True}) as execute, \
+            mock.patch.object(ui.ui_grants, "result", side_effect=lambda p, gid, out: out):
+        code, out = confirm(srv, r)
+    assert code == 200 and out["ok"], out
+    assert execute.call_count == 1

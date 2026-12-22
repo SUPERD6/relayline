@@ -105,7 +105,7 @@ class TestReviewerRun(AdapterEnv):
 
     def test_naming_one_on_a_resume_wins_over_an_earlier_review_off(self):
         first = json.loads(self.write("--review", "off").stdout)["run_id"]
-        r = self.ccx("resume", first, "--reviewer", "claude:opus:high", "more", env={**self.env, "FAKE_WRITE": "half.py=x = 2"})
+        r = self.ccx("resume", first, "more", "--reviewer", "claude:opus:high", env={**self.env, "FAKE_WRITE": "half.py=x = 2"})
         self.assertEqual(self.rec(json.loads(r.stdout)["run_id"])["review"]["by"], "claude:opus:high", r.stdout + r.stderr)
 
     def test_a_board_answer_in_its_session_does_not_inherit_it(self):
@@ -165,7 +165,7 @@ class TestReviewerRun(AdapterEnv):
 
     def test_a_resume_in_the_background_refuses_at_once_too(self):
         first = json.loads(self.write().stdout)["run_id"]
-        r = self.ccx("resume", first, "--bg", "--reviewer", "nobody", "more")
+        r = self.ccx("resume", first, "more", "--bg", "--reviewer", "nobody")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no such tool", r.stdout + r.stderr)
 
@@ -184,6 +184,19 @@ class TestReviewerRun(AdapterEnv):
         self.assertTrue(rec["ok"], rec)
         self.assertEqual(rec["review"]["verdict"], "not-run")
         self.assertIn("no such tool", rec["review"]["error"])
+
+    def test_a_resume_goes_on_without_one_that_is_no_longer_allowed_and_says_so(self):
+        first = json.loads(self.write("--reviewer", "claude:opus:high").stdout)["run_id"]
+        self.assertEqual(self.rec(first)["review"]["by"], "claude:opus:high")
+        self.assertEqual(self.ccx("config", "set", "security.allowed_models",
+                                  f"codex:{self.rec(first)['attempts'][-1]['model']};claude:haiku").returncode, 0)
+        for more in ((), ("--review", "auto")):
+            self.env["FAKE_WRITE"] = f"half.py=x = {len(more) + 7}"
+            r = self.ccx("resume", first, *more, "and the other half")
+            rec = self.rec(json.loads(r.stdout)["run_id"])
+            self.assertTrue(rec["ok"], rec)
+            self.assertEqual((rec["review_mode"], rec["review"]["verdict"]), ("on", "not-run"))
+            self.assertIn("allowed_models", rec["review"]["error"])
 
     def test_pieces_with_different_reviewers_do_not_share_a_run(self):
         a, b = (Request(to="codex", brief="x", cwd=self.repo, mode="write", reviewer=who) for who in ("claude", "codex"))
