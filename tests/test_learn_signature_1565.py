@@ -12,7 +12,7 @@ from contextlib import redirect_stderr
 from unittest import mock
 
 from test_ccx import Env
-from ccx import learn, plan, review
+from ccx import delegate, learn, plan, queue, review
 from ccx.config import data_dir, load_config, paths
 
 # Appended to a copy of the shipped script. `_new` holds the functions as shipped, with the globals they had, so a
@@ -52,6 +52,14 @@ def unavailable(state, agent, model, cli=None):
         raise TypeError("boom in unavailable")
     return False
 """
+# The same with a second bug: a model cannot be marked as unavailable either.
+BROKEN_MARK = BROKEN + """
+def mark_unavailable(state, agent, model, cli=None):
+    CALLS.append("mark_unavailable")
+    raise TypeError("boom in mark_unavailable")
+"""
+# A bug every call meets, whatever ccx asks.
+BROKEN_ALL = BROKEN_MARK.replace("if quota:", "if True:").replace("if cli:", "if True:")
 # An older copy: the arguments added since are not there.
 OLD = SHIPPED + """
 def route(b, pri, state, agents, tradeoff="balanced", verifiable=True, ctx_tokens=0, max_escalations=2):
@@ -160,6 +168,105 @@ class TestErrorInsideTheSkill(SkillCopy):
         self.assertIn("boom in route", err.getvalue())
 
 
+LUNA = "gpt-6-luna"
+NAMED = ("run", "--from", "claude", "--to", "codex", "--model", LUNA, "--effort", "low", "--mode", "read", "--new")
+
+
+class TestModelNotAvailable(SkillCopy):
+    """The two places a run asks the skill about a model this account cannot use: the run goes on, a model known to be
+    missing is still swapped, and stderr and the run record say what broke."""
+
+    def run_one(self, brief: str, env=None):
+        r = self.ccx(*NAMED, brief, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        rec = json.loads((self.p.runs / out["run_id"] / "run.json").read_text(encoding="utf-8"))
+        return out, rec, r.stderr
+
+    def test_a_model_marked_before_the_skill_broke_is_still_swapped(self):
+        for extra in (BROKEN, BROKEN_ALL):
+            with self.subTest(always=extra is BROKEN_ALL):
+                shutil.rmtree(self.p.skills / "task-routing", ignore_errors=True)
+                self.run_one("a", {"FAKE_UNSUPPORTED": LUNA})                # the shipped copy marks it
+                self.install(extra)
+                out, rec, err = self.run_one("b", {"FAKE_UNSUPPORTED": LUNA})
+                self.assertEqual([a["substituted_for"] for a in rec["attempts"]], [f"codex:{LUNA}:low"])
+                self.assertNotEqual(rec["attempts"][0]["model"], LUNA)
+                for where in (rec["route"]["routing_error"], out["route"]["routing_error"], err):
+                    self.assertIn("boom in unavailable", where)
+                    self.assertIn(str(self.script), where)
+
+    def test_a_model_found_missing_during_the_run_is_still_swapped(self):
+        self.install(BROKEN_MARK)
+        out, rec, err = self.run_one("a", {"FAKE_UNSUPPORTED": LUNA})
+        self.assertEqual([a["kind"] for a in rec["attempts"]], ["model", "ok"])
+        self.assertEqual(rec["attempts"][1]["substituted_for"], f"codex:{LUNA}:low")
+        for where in (rec["route"]["routing_error"], out["route"]["routing_error"], err):
+            self.assertIn("boom in mark_unavailable", where)
+
+    def test_a_model_with_no_mark_is_used_and_the_skill_asked_once(self):
+        self.install(BROKEN)
+        tr = learn.module(self.p, "routing")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA))
+        self.assertEqual(self.made("unavailable"), 1)
+        self.assertIn("boom in unavailable", err.getvalue())
+        tr.save_state({**tr.load_state(), "unavailable": {f"codex:{LUNA}": {"ts": 0, "cli": ""}}})
+        with redirect_stderr(err):
+            self.assertTrue(learn.is_unavailable(self.p, "codex", LUNA))
+        self.assertEqual(self.made("unavailable"), 2)
+        self.assertIn(f"codex:{LUNA}", tr.load_state()["unavailable"])       # not dropped on a guess
+
+    def test_a_later_run_does_not_carry_the_error_on(self):
+        """A resume shares the route of the run it goes on from; that run's record keeps its own."""
+        old = {"b": 4.0, "routing_error": "old"}
+        req = delegate.Request(brief="x", to="codex", model=LUNA, effort="low", mode="read", cwd=self.work, route=old)
+        delegate.first_plan(req, self.p, load_config(self.p), 1)
+        self.assertNotIn("routing_error", req.route)
+        self.assertEqual(old["routing_error"], "old")
+
+
+class TestCommandsWithABrokenSkill(SkillCopy):
+    def setUp(self):
+        super().setUp()
+        self.install(BROKEN_ALL)
+
+    def test_a_detached_run_leaves_a_finished_record(self):
+        r = self.ccx("run", "--from", "claude", "--to", "codex", "--b", "4", "--bg", "--wait", "60", "add a helper")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual((out.get("kind"), out["ok"]), ("refused", False), out)
+        rec = json.loads((self.p.runs / out["run_id"] / "run.json").read_text(encoding="utf-8"))
+        self.assertIn("boom in route", rec["error"])
+        self.assertIn("ccx skills install", rec["result"]["next_step"])
+        self.assertEqual(self.calls(), [])
+
+    def test_the_queue_stops_and_counts_no_failure(self):
+        for lanes in ((), ("--lanes", "1")):
+            with self.subTest(lanes=lanes):
+                r = self.ccx("q", "add", "--to", "codex", "--minutes", "20", "add a helper")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                r = self.ccx("q", "run", *lanes)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                out = json.loads(r.stdout)
+                self.assertEqual((out["stopped"], out["kind"]), ("backpressure", "env"))
+                self.assertIn("boom in route", out["ask"])
+                items = queue.load(self.work)["items"].values()
+                self.assertEqual({(i["status"], i.get("failures") or 0) for i in items}, {("todo", 0)}, items)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_handoff_goes_on_without_the_summary_by_a_model(self):
+        from ccx.commands.memory import _handoff_by_model
+        f = self.work / "session.jsonl"
+        f.write_text("not a session\n", encoding="utf-8")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertIsNone(_handoff_by_model(self.p, self.work, "codex", f))
+        self.assertIn("boom in route", err.getvalue())
+        self.assertEqual(self.calls(), [])
+
+
 class TestOlderCopy(SkillCopy):
     """(b) it works, and the answer names what was not considered."""
 
@@ -178,6 +285,38 @@ class TestOlderCopy(SkillCopy):
         self.assertEqual(learn.module(self.p, "routing").CALLS, [("route", "read", QUOTA)])
         self.assertIn("risk, kind", got["not_considered"].replace("kind, risk", "risk, kind"))
         self.assertNotIn("quota", got["not_considered"])
+
+    def test_what_nobody_asked_for_is_not_named(self):
+        self.install(OLD)
+        with mock.patch("ccx.learn.known_quota", return_value={}):
+            for mode in (None, "write"):                    # code, low risk: what a copy without the arguments does
+                self.assertNotIn("not_considered", learn.pick(self.p, 4, ["codex"], "save", mode=mode))
+            self.assertNotIn("not_considered", learn.three_way(self.p, 4, LEAD, ["codex"], 0, 10))
+            got = learn.pick(self.p, 4, ["codex"], "save", mode="read")
+        self.assertIn("did not consider: mode, kind (", got["not_considered"])
+
+    def test_the_tradeoff_of_the_lead_comparison(self):
+        self.install(SHIPPED + """
+def route(b, pri, state, agents, ctx_tokens=0):
+    return _new["route"](b, pri, state, agents, ctx_tokens=ctx_tokens)
+""")
+        got = learn.self_vs_delegate(self.p, 4, LEAD, RUNG, 0, 10, tradeoff="fast")
+        self.assertIn("tradeoff", got["not_considered"])
+
+    def test_the_picks_inside_a_run_say_so(self):
+        self.install(OLD)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            got = review.reviewers(load_config(self.p), "claude", lambda a: a == "codex", self.p)
+        self.assertTrue(got)
+        self.assertIn("did not consider: mode, kind", err.getvalue())
+        req = types.SimpleNamespace(route={"b": 4.0, "tradeoff": "save"}, mode="read", tier="T2")
+        ranked = {"candidates": ["codex"], "eligible": ["codex"]}
+        err = io.StringIO()
+        with mock.patch.object(plan, "_switch_candidates", return_value=(ranked, ["codex"], [])), redirect_stderr(err):
+            plan._fallback_target(req, self.p, load_config(self.p), {"agent": "claude", "tier": "T2"})
+        self.assertIn("did not consider", req.route["fallback"]["not_considered"])
+        self.assertIn("did not consider", err.getvalue())
 
     def test_comparisons(self):
         self.install(OLD)
@@ -212,7 +351,8 @@ class TestOlderCopy(SkillCopy):
         self.assertIn("quota", text)
         self.assertIn("lead_ctx", text)
         out, _ = j("propose", *ROUTE[1:], "--lead", LEAD, "--lead-ctx", "9000", "a task")
-        self.assertIn("quota", " ".join(out["not_considered"]))
+        self.assertIsInstance(out["not_considered"], str)                  # one kind of value in every answer
+        self.assertIn("quota", out["not_considered"])
         for args in (("--dry-run",), ()):
             out, err = j("run", *ROUTE[1:], "--force", *args, "add a helper")
             self.assertIn("quota", out["route"]["not_considered"])
@@ -220,8 +360,14 @@ class TestOlderCopy(SkillCopy):
         (self.work / "plan.json").write_text(json.dumps({"tasks": [
             {"brief": "add a helper", "to": "codex", "b": 4, "risk": "critical", "force": True}]}), encoding="utf-8")
         out, _ = j("batch", "plan.json")
-        self.assertIn("risk", " ".join(out["not_considered"]))
-        j("q", "add", "--to", "codex", "--minutes", "20", "add a helper")
+        self.assertIsInstance(out["not_considered"], str)
+        self.assertIn("risk", out["not_considered"])
+        (self.work / "plan.json").write_text(json.dumps({"tasks": [
+            {"brief": "add a helper", "to": "codex", "b": 1, "risk": "critical"}]}), encoding="utf-8")
+        out, _ = j("batch", "plan.json", "--from", "claude")               # advised to do it yourself: said there too
+        self.assertEqual((len(out["do_yourself"]), out["results"]), (1, []), out)
+        self.assertIn("risk", out["not_considered"])
+        j("q", "add", "--to", "codex", "--minutes", "20", "--mode", "read", "read a file")
         out, _ = j("q", "run")
         self.assertIn("kind", json.dumps(out))
         self.assertIn("not_considered", json.dumps(out))
