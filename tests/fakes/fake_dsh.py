@@ -33,7 +33,7 @@ ev(type="session", sessionId=sid, cwd=os.getcwd())
 ev(type="status", phase="turn_start", turn=1)
 if mode in ("quota", "auth"):
     msg = {"quota": "429 Too Many Requests: rate limit exceeded", "auth": "401 invalid api key"}[mode]
-    ev(type="status", phase="turn_end", turn=1, reason="error")
+    ev(type="status", phase="turn_end", turn=1, reason={"kind": "error"})
     ev(type="final", text="")
     print(f"dsh: LLM_ERROR: {msg}", file=sys.stderr)
     sys.exit(1)
@@ -55,5 +55,5 @@ ev(type="status", phase="step_start", turn=1, step=2)
 ev(type="text", text=json.dumps(res))
 ev(type="status", phase="step_end", turn=1, step=2,
    usage={"inputTokens": 300, "outputTokens": 200, "cacheReadTokens": 4200, "cacheWriteTokens": 50})
-ev(type="status", phase="turn_end", turn=1, reason="completed")
+ev(type="status", phase="turn_end", turn=1, reason={"kind": "completed"})
 ev(type="final", text=json.dumps(res))
