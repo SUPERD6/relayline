@@ -5,6 +5,8 @@ of this text) or over ACP (`agy acp`, ccx/agents/acp.py; with "antigravity" in t
 Linux with the real binary 1.6.2 against a local stand-in for the model on 2026-12-22 (no account, nothing spent):
 docs/acp.md has what was seen. With an account, on Windows, only read runs on the headless flags so far (1.6.0, 1.6.1).
 
+The questions at the end of this file (login, quota, models) were seen from a real, signed-in 1.6.2.
+
 The headless way was written from the official pages. Checked on 2026-12-16 against
 antigravity.google/docs/{cli/headless, cli/reference, cli/modes, permissions, install, getting-started, changelog}
 (latest CLI in the changelog: 1.5.31, 2026-12-15):
@@ -46,10 +48,13 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from datetime import datetime
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict, which
+from ..runners import (ASK_TIMEOUT, Invocation, Outcome, _json_from_text, bin_argv, classify, converse, usage_dict,
+                       which)
 from . import acp
 from .base import Adapter
 from .modelargs import finder
@@ -172,6 +177,48 @@ def antigravity_home() -> Path:
     return Path.home() / ".gemini" / "antigravity-cli"
 
 
+# ---------------------------------------------------------------- its own answers, without a model
+# Seen with a real, logged-in agy 1.6.2 on Windows (2026-12-22): `agy usage --output-format json` (2.6 s, token usage
+# all 0) and `agy models` (2 s, `slug<TAB>name` a line; it has no JSON form). Both came with 1.6.1.
+WINDOW_MINUTES = {"weekly": 10080, "5h": 300}
+
+
+def ask_quota(argv: list[str], env: dict) -> list[dict]:
+    """One quota for Gemini models and one for the others, each with a weekly and a 5-hour window."""
+    try:
+        got = loads_deep_safe("\n".join(converse([*argv, "usage", "--output-format", "json"], [], lambda line: False,
+                                                  env=env, timeout=ASK_TIMEOUT)))
+        groups = got["command"]["data"]["groups"]
+        out = []
+        for group in groups:
+            rows = []
+            for b in group["buckets"]:
+                name, _, _ = b["id"].rpartition("-")
+                left, reset = b.get("remaining_fraction"), b.get("reset_time")      # no reset_time while it is full
+                if type(left) not in (int, float):
+                    rows = []              # a share it does not give is not a full one: say nothing about this group
+                    break
+                rows.append({"window": b["id"], "group": name, "used": round(1 - left, 4),
+                             "resets_at": datetime.fromisoformat(reset).timestamp() if reset else None,
+                             "window_minutes": WINDOW_MINUTES.get(b.get("window"))})
+            out += rows
+        return out
+    except (KeyError, TypeError, AttributeError, ValueError) as e:
+        raise ValueError("no quota in the answer of `agy usage`") from e
+
+
+def quota_group(model: str) -> str:
+    return "gemini" if model.startswith("gemini") else "3p"
+
+
+def ask_models(argv: list[str], env: dict) -> list[str]:
+    lines = converse([*argv, "models"], [], lambda line: False, env=env, timeout=ASK_TIMEOUT)
+    out = [slug for slug, tab, _ in (line.partition("\t") for line in lines) if tab and re.fullmatch(r"[\w.:/-]{1,80}", slug)]
+    if not out:
+        raise ValueError("no models in the answer of `agy models`")
+    return out
+
+
 # Model arguments (#1081, security.allowed_models): `--model <slug>` / `--model=<slug>`; the pages list no short form
 MODEL_ARGS = finder(long=("--model",))
 
@@ -179,20 +226,20 @@ ADAPTER = Adapter(
     name="antigravity", vendor="google", support="community", tested_version="1.5.31",
     build=antigravity_invocation, parse=parse_antigravity,
     # antigravity.google/docs/install ("Authenticate", read 2026-12-16): `agy login` signs in through the browser
-    # (`--no-browser` prints a URL instead); `agy login --status` is said to exit 0 if signed in, 1 otherwise. Not
-    # run here, and the pages do not say what it prints nor since which version it exists (`agy login` itself:
-    # 1.5.28 in the changelog). So ccx does not run it by itself yet: an older agy could take it for a plain
-    # `agy login` and open a browser, and a non-zero exit would be recorded as "not logged in" and steer routing.
-    # login_argv stays None (the login state shows Unknown) until the real-machine check (#613) confirms it.
+    # (`--no-browser` prints a URL instead); `agy login --status` exits 0 if signed in, 1 otherwise. Run for real
+    # on 1.6.2 (2026-12-22): exit 0 and "Signed in as <email> (Google OAuth)."; available.login_answer takes the
+    # address out. The pages do not say since which version it exists, and an older agy could take it for a plain
+    # `agy login` and open a browser: asks_since keeps ccx from running it there (the login state shows Unknown).
     # Credentials live in the OS keyring, so there is no login file (login_files=()), and an API key needs
     # modelProvider in settings.json too, so a variable alone proves nothing (login_env=()).
-    login_argv=None, login_how=("agy login",),
+    login_argv=("login", "--status"), asks_since=(1, 6, 1), login_how=("agy login",),
     home=antigravity_home,
     session_files="not read by ccx yet (experimental adapter, #612)",
     context_file="AGENTS.md", start_hook=None,
     permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity]); over ACP every "
                 "request the mode leaves open is refused",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
+    ask_quota=ask_quota, quota_group=quota_group, ask_models=ask_models,     # for `ccx agents --now`; --to auto reads no quota here
     live_cost=False, turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
     command="agy", needs_tier_model=True, account_model=True, over_acp=True,
     used_model=acp.model_of,                # its own flags report none

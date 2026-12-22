@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import time
 
 from ..config import DELEGATE_AGENTS
@@ -31,6 +32,14 @@ def leads() -> tuple[str, ...]:
     """Agents that can sit in the lead's chair (`can_lead`: a start hook and memory wiring): the `--as` choices.
     A tool becomes a possible lead by saying so in its adapter, not by an edit to each command."""
     return tuple(a.name for a in all_adapters() if a.can_lead)
+
+
+def can_ask(name: str, version: str | None) -> bool:
+    """Its login, quota and model commands exist in this version (what `--version` printed). An older program can take
+    them for something else, e.g. a login-status question for a login."""
+    since = get(name).asks_since
+    m = re.search(r"\d+(?:\.\d+)+", version or "")
+    return not since or bool(m) and tuple(map(int, m.group(0).split("."))) >= since
 
 
 def quota_readers() -> tuple[str, ...]:
@@ -168,7 +177,8 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
     when given: with auto_refresh_min = 0 routing uses no kept answer, `ccx agents --now` still has to).
 
     Credential paths are stat'ed on every file-based check, never read. No CLI or network calls.
-    A fresh doctor result also covers OS keychains. A newer login file invalidates that result.
+    A fresh doctor result also covers OS keychains. A newer login file invalidates that result; for a tool without one,
+    "logged out" counts 5 minutes at most.
     Missing files mean Unknown: a keychain or environment login may exist. Presence is not token validity.
     """
     from ..config import provider_of
@@ -188,7 +198,9 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
         cached = data.get(agent)
         cached = cached if isinstance(cached, dict) else {}
         try:
-            fresh = 0 <= now - float(cached.get("ts", 0)) < interval
+            # "logged out" goes stale when the person logs in. With a login file that shows; without one it holds briefly
+            told_no = cached.get("logged_in") is False and ad is not None and not ad.login_files
+            fresh = 0 <= now - float(cached.get("ts", 0)) < (min(interval, 300) if told_no else interval)
         except (TypeError, ValueError):
             fresh = False
         login_mtime = None

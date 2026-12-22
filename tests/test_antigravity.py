@@ -164,7 +164,8 @@ class TestFindingTheCli(unittest.TestCase):
         self.assertEqual((ad.support, ad.vendor, ad.can_lead, ad.can_work, ad.can_resume),
                          ("community", "google", False, True, True))
         self.assertIn("experimental", ad.permissions)
-        self.assertIsNone(ad.login_argv)
+        self.assertEqual((ad.login_argv, ad.asks_since), (("login", "--status"), (1, 6, 1)))
+        self.assertFalse(ad.quota_readable)         # `ccx agents --now` reads it; --to auto still does not pick by it
 
 
 class OnPath(unittest.TestCase):
