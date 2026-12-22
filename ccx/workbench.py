@@ -16,7 +16,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import board, decisions as queue_decisions, desk_seen, ledger, queue, runners, runroot, ui, viewdata
+from . import board, decisions as queue_decisions, desk_seen, ledger, queue, runners, runroot, viewdata, viewreader
 from . import workbench_history, workspace
 from .assessment import assess
 from .gitpaths import _group
@@ -293,7 +293,7 @@ class Entry:
             return None
         return f"ccx q accept {viewdata._q(str(it['id']))} --cwd {viewdata._q(str(self.root))}"
 
-    def detail(self, rd: ui.Reader, entries: dict) -> dict:
+    def detail(self, rd: viewreader.Reader, entries: dict) -> dict:
         if self.parent:
             # Keep the parent and its last direct human receipt together, even on a long thread.
             answer = next((m for m in reversed(self.messages) if m.get("reply_to") == self.parent["id"]
@@ -375,7 +375,7 @@ def _writable(rd, root, q):
         return False
 
 
-def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *, scratch=None):
+def collect(rd: viewreader.Reader, project: Path | None, days: float | None, now=None, *, scratch=None):
     """Return a small public index plus private lookup entries. No writes, polling agents or CLI calls."""
     now = time.time() if now is None else now
     since = now - days * 86400 if days is not None else float("-inf")
@@ -469,7 +469,7 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
         work = [e for e in rows if e.row["status"] != "history" and (e.item or {}).get("status") != "split"]
         progress = {"total": len(work), "accepted": sum(e.row["status"] == "accepted" for e in work)}
         try:
-            es = ui.board_entries(rd, root)
+            es = viewreader.board_entries(rd, root)
             said = thread_messages(es)
             incomplete += sum(e.get("kind") != "run" for e in es) - len(said)      # a message with no thread or writer
             rows.extend(_threads(rd, root, said, since, cfg))
@@ -505,7 +505,7 @@ class Desk:
 
     def __init__(self, p, project, days):
         self.p, self.project, self.days = p, project, days
-        self.reader = ui.Reader(p, keep_last=False)     # a half-written record shows as unreadable, not old
+        self.reader = viewreader.Reader(p, keep_last=False)     # a half-written record shows as unreadable, not old
         self.lock = threading.Lock()
         self.entries = {}
         self.project_roots = {}                         # 32-hex project key -> canonical repository Path

@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import ledger, printed, runroot, ui, viewdata, workbench
+from . import ledger, printed, runroot, viewdata, viewreader, workbench
 from .agents import now_github, now_sessions
 from .config import data_dir
 
@@ -18,7 +18,7 @@ NOTICE = "Computed from records and other agents' words. Information only, not i
 LIMIT = 1200
 
 
-class _Reader(ui.Reader):
+class _Reader(viewreader.Reader):
     """Also counts the damaged JSON files the polling reader skips (`Reader.skipped` counts the journal lines)."""
 
     def __init__(self, p):

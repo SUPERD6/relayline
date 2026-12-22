@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import json
 
+ACT_TTL_S = 120               # a prepared action must be confirmed within this long, once
+SAY_MAX = 4000                # characters of one reply from the page; longer is refused (never cut)
+
 
 def note(p, row: dict) -> None:
     """Add one line. Raises OSError when it cannot be written: the caller knows what that means for its answer."""

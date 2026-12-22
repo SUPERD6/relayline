@@ -609,7 +609,7 @@ def test_a_task_goes_on_from_its_last_run(env):
 
 # (module, function) that parses run.json, or a path it is given that may be one, and why that is all right
 ALLOWED = {
-    ("ui.py", "json_file"): "reads any JSON file; run.json is handed to ledger.look_record first (tested above)",
+    ("viewreader.py", "json_file"): "reads any JSON file; run.json is handed to ledger.look_record first (tested above)",
 }
 READERS = {"read_record", "look_record", "load_run"}
 PARSERS = {"loads", "load", "loads_deep_safe", "loads_line"}      # json's two, and ccx's own around them

@@ -2,7 +2,7 @@
 check and undo state, a board's waiting questions, a project's handoffs. The web page, `ccx now`, the workbench, the
 desk events and the token panel all show these, so they read them here instead of from the page (`ui`). Reads only.
 
-`rd` is the page's reader (`ui.Reader`): it keeps what was read from a growing file, so nothing is read twice."""
+`rd` is the page's reader (`viewreader.Reader`): it keeps what was read from a growing file, so nothing is read twice."""
 from __future__ import annotations
 
 import functools
@@ -21,7 +21,7 @@ from .usage import _ts
 
 if TYPE_CHECKING:
     from .config import Paths
-    from .ui import Reader
+    from .viewreader import Reader
 
 INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
 STALE_MIN = 10                # a running run with no write for this long may be stuck

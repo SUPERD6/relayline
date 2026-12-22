@@ -8,14 +8,11 @@ known = [
     "agents.now_sessions -> context_share",
     "config -> agents",
     "config -> agents.acp",
-    "desk_events -> ui",
-    "now -> ui",
     "project -> handoff_receipt",
     "queue -> accept",
     "queue -> autonomy",
     "queue -> verdicts",
     "user_words -> context_share",
-    "workbench -> ui",
     "zstdlines -> context_share",
 ]
 
@@ -218,6 +215,7 @@ views = [
     "report",
     "tokenflow",
     "viewdata",
+    "viewreader",
     "workbench",
     "workbench_history",
     "workbench_stream",

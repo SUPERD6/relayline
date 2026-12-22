@@ -8,7 +8,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import agents, board, ledger, ui, viewdata
+from . import agents, board, ledger, viewdata, viewreader
 
 
 def _decision(entry, summary):
@@ -154,7 +154,7 @@ def _scratch_roots(p):
 def collect(p, project, days):
     """Decorate just the command's rows. The page's three fingerprints and its write rules stay untouched."""
     from . import workbench
-    index, entries = workbench.collect(ui.Reader(p, keep_last=False, wait=3), project, days, scratch=_scratch_roots(p))
+    index, entries = workbench.collect(viewreader.Reader(p, keep_last=False, wait=3), project, days, scratch=_scratch_roots(p))
     for entry in entries.values():
         entry.row["event"] = _event(p, entry, index["generated"])
     return index
