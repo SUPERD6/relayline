@@ -137,6 +137,11 @@ class TestModeAndModel(Direct):
         self.assertEqual((oc.ok, oc.kind), (False, "error"))
         self.assertIn("changed its mode from plan to auto", oc.error)
 
+    @unittest.skipIf(os.name == "nt", "Windows cannot find what an agent that is gone had started")
+    def test_what_a_crashed_agent_had_started_is_ended(self):
+        self.assertFalse(self.go("dies").ok)
+        self.all_gone()
+
     def test_the_model_it_ran_on_is_written_as_it_was_asked_for(self):
         for asked, used in (("gemini-4-hydrogen-low", "gemini-4-hydrogen-low"), ("some-model", "some-model")):
             so = self.stdout("done", "--model", asked)
@@ -190,7 +195,9 @@ class TestStream(Direct):
         with mock.patch.dict(os.environ, env), mock.patch.object(acp_client, "HANDSHAKE_S", 1), \
                 mock.patch.object(acp_client, "EXIT_GRACE_S", 0.2), \
                 mock.patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"x"))), mock.patch.object(sys, "stdout", out):
-            code = acp_client.main(["--", sys.executable, str(FAKES / "fake_antigravity.py"), "acp"])
+            with mock.patch.object(os, "killpg", create=True) as killpg:      # called in here, it has no group of its own
+                code = acp_client.main(["--", sys.executable, str(FAKES / "fake_antigravity.py"), "acp"])
+            killpg.assert_not_called()
         oc = acp.parse(acp.Spec(), out.buffer.getvalue().decode("utf-8"), "", code)
         self.assertEqual((code, oc.ok, oc.kind), (1, False, "error"))
         self.assertIn("did not answer initialize within 1s", oc.error)

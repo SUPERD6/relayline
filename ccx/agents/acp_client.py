@@ -118,7 +118,8 @@ def deny(params: dict) -> tuple[dict, dict]:
 class Agent:
     """The agent process and its JSON-RPC line stream."""
 
-    def __init__(self, argv: list[str]):
+    def __init__(self, argv: list[str], own_group: bool = False):
+        self.own_group = own_group        # this program leads a process group with nothing else of anyone's in it
         if os.name == "nt" and argv[0].lower().endswith((".cmd", ".bat")):
             sys.path.insert(0, str(Path(__file__).resolve().parents[2]))      # -I: ccx itself is not importable yet
             from ccx.semantic_cli import launch_argv
@@ -187,10 +188,10 @@ class Agent:
     def abort(self) -> None:
         """End it now, with the commands it is running: ccx sees this program end by itself and so kills nothing, and
         may start the next attempt in the same folder. On POSIX that is this program's own process group, which ccx
-        made for this run; started another way (not its leader), only the agent itself is ended."""
+        made for this run; without one (imported, or not its leader) only the agent itself is ended."""
         if os.name == "nt":
             self._taskkill()
-        elif os.getpgrp() == os.getpid():
+        elif self.own_group:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             os.killpg(os.getpgrp(), signal.SIGTERM)
         self.close(0.5)
@@ -494,7 +495,7 @@ def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
     return opts, argv[i + 1:]
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], own_group: bool = False) -> int:
     opts, command = parse_args(argv)
     emit("start")                         # from here on the stream is this program's: without acp.result it was cut off
     task = sys.stdin.buffer.read().decode("utf-8", "replace").replace("\r\n", "\n")
@@ -504,7 +505,7 @@ def main(argv: list[str]) -> int:
         if bad:
             raise Failed(f"{bad[0]} approves everything by itself; ccx does not start an agent over ACP with it. Take it "
                          "out of [permissions] in tiers.toml", "refused")
-        agent = Agent(command)
+        agent = Agent(command, own_group)
         client = Client(agent, opts)
         client.run(task)
         return 0
@@ -524,4 +525,4 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    sys.exit(main(sys.argv[1:], own_group=os.name != "nt" and os.getpgrp() == os.getpid()))

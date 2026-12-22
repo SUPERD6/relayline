@@ -52,4 +52,9 @@ def test_nothing_starts_without_yes_or_off_the_model_list(compare, tmp_path):
         '[security]\nallowed_models = ["antigravity:some-model"]\n', encoding="utf-8", newline="")
     r = compare("done", "--yes")
     assert (r.returncode, "allowed_models" in r.stdout) == (3, True), r.stdout + r.stderr
+    (tmp_path / "hub" / "ccx" / "tiers.toml").write_text(
+        '[security]\nallowed_models = ["antigravity:default"]\n[permissions.antigravity]\n'
+        'write = ["--mode", "auto", "--model", "other"]\n', encoding="utf-8", newline="")
+    r = compare("done", "--yes")
+    assert (r.returncode, "[permissions].antigravity.write" in r.stdout) == (3, True), r.stdout + r.stderr
     assert not compare.log.exists()
