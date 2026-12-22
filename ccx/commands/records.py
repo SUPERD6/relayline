@@ -101,7 +101,7 @@ def _fix_may_start(rec: dict) -> bool:
     the lead has given a verdict or dismissed it (that rewrites run.json, which says nothing about a fix round)."""
     from ..delegate import FIX_ROUND_STEP
     return (rec.get("state") != "running" and rec.get("kind") == "review_issues" and bool(rec.get("session_id"))
-            and not rec.get("verdict") and not rec.get("dismissed")
+            and not rec.get("verdict") and not rec.get("dismissed") and not rec.get("fix_round_not_started")    # #1687
             and not any((x or {}).get("step") == FIX_ROUND_STEP         # #1059: the model list refused it: none will start
                         for x in [rec.get("model_allowlist"), *(rec.get("model_allowlist_earlier") or [])]))
 

@@ -79,6 +79,7 @@ class TestFixRound(AdapterEnv):
         check = "python -c \"import a, sys; sys.exit(a.x == 2)\""
         _, rec = self.go("--check", check)
         self.assertTrue(rec["review_round"], rec)
+        self.assertIs(rec["check"]["passed"], False, rec["check"])
         self.assertEqual({a["agent"] for a in rec["attempts"]}, {"deepseek"})
         self.assertNotIn("claude", self.wrote())
 
@@ -109,6 +110,12 @@ class TestFixRound(AdapterEnv):
         out, rec = self.go()
         self.assertEqual((rec["kind"], rec["review"]["verdict"]), ("review_issues", "issues"), out)
         self.assertIn("budget is used up", out["fix_round_not_started"])
+        self.assertIn("left out of the plan (claude reviewed this job)", out["fix_round_not_started"])
+        from ccx.commands.records import _fix_may_start
+        self.assertTrue(_fix_may_start({**rec, "fix_round_not_started": None}))
+        self.assertFalse(_fix_may_start(rec))                       # `ccx show --wait` and the MCP job end at once
+        shown = json.loads(self.ccx("show", rec["run_id"], "--wait", "--json").stdout or "{}")
+        self.assertNotIn("fix_round", shown)
         self.assertEqual(self.wrote(), ["deepseek"])
         self.assertEqual(len(list((self.hub / "ccx" / "runs").iterdir())), 2)          # the run and its review
 
@@ -121,3 +128,24 @@ def test_who_may_climb(agent, reviewed, may):
     from ccx.config import Paths, load_config
     cfg = load_config(Paths(Path(__file__).parent / "no-such-hub"))
     assert takeover_run.may_climb(agent, "deepseek", reviewed, cfg) is may
+
+
+def test_what_claude_wrote_after_climbing_stays_with_claude(tmp_path, monkeypatch):
+    """DeepSeek was blocked, Claude did the work, another Claude session reviewed it (nobody else is installed). `to` is
+    still deepseek in the fix round, but Claude is the writer: it fixes its own work, as before."""
+    from ccx.config import Paths, load_config
+    from ccx.delegate import Request, first_plan
+    from ccx.plan import NoRungLeft
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-test")
+    p = Paths(tmp_path)
+    cfg = load_config(p)
+
+    def rungs(writer, reviewed):
+        req = Request(to="deepseek", model="sonnet", effort="high", mode="write", brief="fix it", resume_run="r1",
+                      review_round=1, route={"ladder": ["claude:sonnet:high"]}, fix_writer=writer, reviewed_by=reviewed)
+        return [x["rung"] for x in first_plan(req, p, cfg, 1)[0]]
+
+    for reviewed in (("claude",), ("unknown",), ("codex",)):
+        assert "claude:sonnet:high" in rungs("claude", reviewed), reviewed
+    with pytest.raises(NoRungLeft, match="claude reviewed this job"):
+        rungs("deepseek", ("claude",))

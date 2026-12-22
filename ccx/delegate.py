@@ -129,6 +129,7 @@ class Request:
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
     restart_task: str | None = None  # original brief checked for a granted resume without a session
     reviewed_by: tuple[str, ...] = ()   # a fix round: who reviewed the run it fixes (takeover_run.reviewers)
+    fix_writer: str | None = None       # #1687 ... and who wrote it last (it may have climbed away from `to`)
     reviewer_rungs: list[str] | None = None     # #1687: the rungs first_plan left out of a fix round for that
 
 
@@ -1005,14 +1006,19 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
             req.allowlist_note = note
     if req.reviewed_by:                      # #1687: a fix round never climbs onto the one that asked for the fix
         from .takeover_run import may_climb
-        kept = [x for x in plan if may_climb(x["agent"], req.to, req.reviewed_by, cfg)]
+        kept = [x for x in plan if may_climb(x["agent"], req.fix_writer or req.to, req.reviewed_by, cfg)]
         req.reviewer_rungs = [x["rung"] for x in plan if x not in kept]
         if not kept:
             raise NoRungLeft(_reviewer_rungs_text(req))
         plan = kept
     pv_env = _provider_envs(cfg, plan)       # missing key for the first rung -> clear error before anything runs
     before_budget = list(plan)
-    plan = _within_budget(p, cfg, plan)
+    try:
+        plan = _within_budget(p, cfg, plan)
+    except NoRungLeft as e:
+        if not req.reviewer_rungs:
+            raise
+        raise NoRungLeft(f"{e}; {_reviewer_rungs_text(req)}") from None
     return plan, requested, cheap_dispatch, pv_env, before_budget
 
 
@@ -1252,7 +1258,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         not_held = getattr(hold, "not_held", None)   # #1216: this file system takes no lock: the run goes on as before
     cont = bool(prev and req.continued)      # new task, old session: keep the new task's own settings
     from . import takeover_run as takeover
-    req.reviewed_by = takeover.reviewers(prev) if prev and req.review_round and not cont else ()
+    if prev and req.review_round and not cont:
+        req.reviewed_by, req.fix_writer = takeover.reviewers(prev), prev.get("agent")
     # #1215: the run to go on with was cut off before its sub-agent began a session: there is nothing to continue, so a
     # new session gets the task as first given (its brief.md) with these words; without that text, refuse
     restart = bool(prev and not cont and not prev.get("session_id"))
