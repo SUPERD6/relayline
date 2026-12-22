@@ -902,6 +902,13 @@ class TestOwnEarlierSession(Base):
         self.assertIn(OWN_STOPPED.format("claude"), self.start("claude", sid="new-conversation-0003"))
         self.assertTrue(f.exists())
 
+    def test_quiet_is_judged_by_when_the_file_was_written(self):
+        # a long command started 5 minutes ago whose result was just written: still another window at work
+        lines = [{**x, "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 300))}
+                 for x in claude_lines(*TOOL)]
+        self.claude(lines, age=5)
+        self.assertNotIn("earlier claude conversation", self.start("claude"))
+
     def test_the_real_hook_environment_does_not_hide_its_own_earlier_one(self):
         # the start hook runs inside the conversation now starting: its variables are that conversation's
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))

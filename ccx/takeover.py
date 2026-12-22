@@ -103,7 +103,7 @@ def readers(me: str, own: bool = False) -> list[tuple[str, Reader]]:
     import importlib
     from . import agents
     out = []
-    for name in sorted(agents.NAMES, key=lambda n: n == me):       # its own last: other tools first within the time
+    for name in sorted(agents.NAMES, key=lambda n: n == me):       # its own last
         if name == me and not own:
             continue
         try:
@@ -471,8 +471,8 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
         if v is None or age > MAX_AGE_S:
             continue
         own = other == me
-        if own and v == "open" and age < OWN_QUIET_S:
-            continue                                    # likely another window of the same tool, still working
+        if own and v == "open" and time.time() - mtime < OWN_QUIET_S:
+            continue                                    # written just now: likely another window, still working
         key = digest(f"{other}|{sid or f.name}|{st['key'] or (size if v == 'stopped' else 'open')}"
                      + ("|open" if own and v == "open" else ""))   # its own: a later stop of that turn is said again
         if key in _seen(p):
