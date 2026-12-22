@@ -425,9 +425,9 @@ _var_names.__name__ = "list of variable names"
 def _allowed_models(raw: str) -> list[str]:
     """`ccx config set` value for security.allowed_models: agent:model texts separated by ';'. Only the shape is checked
     here (no [providers] in reach); whether the agent is one ccx knows is checked when the list is read (allowlist.load)."""
-    from . import allowlist
+    from .rungs import parse_list
     items = path_list(raw)
-    allowlist.parse_list(items)
+    parse_list(items)
     return items
 
 

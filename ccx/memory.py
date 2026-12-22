@@ -23,8 +23,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .config import Paths
+from .hooktimeout import say_skipped
 from .logfile import (append_separator, collect_lines, loads_line, log_lines, open_append,  # noqa: F401
-                      read_log_text, say_skipped, write_log_text)    # moved (#1589); some still ask for them here
+                      read_log_text, write_log_text)    # moved (#1589); some still ask for them here
 
 NOTES_BEGIN = re.compile(r"<!--\s*ccx:notes begin seq=(\d+)\s*-->")
 NOTES_END = "<!-- ccx:notes end -->"

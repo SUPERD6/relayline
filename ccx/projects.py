@@ -249,7 +249,7 @@ def _commands(d: Path, files: set[str]) -> list[str]:
 
 
 def _journal_tail(d: Path, n: int = 3, limit: int = 400000) -> list[str]:
-    from .memory import log_lines          # cut at the newline only: a record with U+2028 in it is one line (#1002)
+    from .logfile import log_lines          # cut at the newline only: a record with U+2028 in it is one line (#1002)
     out = []
     for line in log_lines(_read_tail(d / ".ccx" / "journal.jsonl", limit))[-n:]:
         try:

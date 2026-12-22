@@ -17,6 +17,8 @@ import threading
 import time
 from datetime import datetime, timedelta, timezone
 
+from .logfile import loads_line, log_lines, read_log_text
+
 DEFAULT_S = 2.0
 LOG_DAYS = 7              # what `ccx doctor` counts; a full error log last written before this starts again
 ERROR_LOG_CAP = 1_000_000                       # bytes of hook-errors.jsonl: full, it takes no more lines
@@ -111,6 +113,15 @@ def note(error: BaseException | str, step: str = "", n: int = 1, *, prefix: str 
         pass
 
 
+def say_skipped(what: str, errors: list[str]) -> None:
+    """One stderr line per error type for the damaged records of one batch: type names and counts, never content."""
+    for name in dict.fromkeys(errors):
+        n = errors.count(name)
+        said = f"a damaged {what} was" if n == 1 else f"{n} damaged {what}s were"
+        print(f"ccx: {said} skipped ({name})", file=sys.stderr)
+        note(name, f"damaged {what}", n)
+
+
 def run(name: str, fn, p, timeout: float | None = None, *, clock=time.monotonic) -> int:
     """Run fn() (the command) under the hook limit; returns its exit code, or leaves the process after the limit."""
     global _hook
@@ -171,7 +182,6 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
 
 
 def recent(p, days: int = LOG_DAYS) -> list[dict]:
-    from .logfile import loads_line, log_lines, read_log_text      # here, not on top: logfile imports this module
     try:
         lines = log_lines(read_log_text(log_file(p)))
     except OSError:

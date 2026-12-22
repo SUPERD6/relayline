@@ -119,6 +119,7 @@ records = [
     "decisions",
     "desk_seen",
     "grants",
+    "handoff_files",
     "handoff_items",
     "handoff_store",
     "learn",
