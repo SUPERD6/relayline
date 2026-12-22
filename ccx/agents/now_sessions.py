@@ -264,7 +264,10 @@ def _agy_folders(uris) -> list[str]:
         return []
     out = []
     for u in items if isinstance(items, list) else []:
-        s = urlsplit(str(u))
+        try:
+            s = urlsplit(str(u))
+        except ValueError:                           # e.g. "file://[abc"
+            continue
         if s.scheme != "file" or s.netloc not in ("", "localhost"):
             continue
         path = unquote(s.path)
@@ -274,53 +277,63 @@ def _agy_folders(uris) -> list[str]:
     return out
 
 
-def _agy_open(db: Path):
-    """Read only. A WAL database opened `mode=ro` makes its `-wal` and `-shm` files when they are not there
-    (Antigravity closed) and leaves them behind; so unless the `-wal` file holds writes not yet folded into the
-    database, the file is read as it is (`immutable=1`: nothing written, nothing locked). With pending writes (an
-    Antigravity session at work) both files exist, and the read-only open sees them; SQLite then updates its own
-    read marks in `-shm`, as any reader does."""
+def _agy_open(db: Path, bad: list | None = None):
+    """Read only, writing nothing next to the file. A WAL database (header bytes 18-19 are 2) opened `mode=ro` makes
+    its `-wal` and `-shm` files when they are not there (Antigravity closed) and leaves them behind; so a WAL file
+    with no pending writes is read as it is (`immutable=1`: nothing written, nothing locked). With pending writes and
+    its `-shm` there (an Antigravity session at work) `mode=ro` sees them; SQLite then updates its own read marks in
+    `-shm`, as any reader does. Pending writes without `-shm` are not read: the index is read as it is and counted in
+    `bad`. A database in another journal mode is opened `mode=ro`, which creates nothing."""
     import sqlite3
     from urllib.parse import quote
-    wal, shm = db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm")
+    with open(db, "rb") as f:
+        head = f.read(20)
+    wal_mode = len(head) == 20 and head[18] == 2 and head[19] == 2
     try:
-        live = shm.exists() and wal.stat().st_size > 0
+        pending = db.with_name(db.name + "-wal").stat().st_size > 0
     except OSError:
-        live = False
-    return sqlite3.connect(f"file:{quote(db.as_posix())}?{'mode=ro' if live else 'immutable=1'}", uri=True,
-                           timeout=0.2)
+        pending = False
+    shm = db.with_name(db.name + "-shm").exists()
+    if wal_mode and pending and not shm and bad is not None:
+        bad.append(db.parent.name)
+    how = "immutable=1" if wal_mode and not (pending and shm) else "mode=ro"
+    return sqlite3.connect(f"file:{quote(db.as_posix())}?{how}", uri=True, timeout=0.2)
 
 
 def _antigravity(folders, now, excluded, bad: list | None = None) -> dict[str, tuple[float, str]]:
     """Antigravity's conversations opened in this workspace in the last day, from its own summary index
     (`conversation_summaries.db`, read only): id -> (last change, state). The conversations themselves are
     protocol-buffer records and are not read, so whether one edited files is unknown (edit_call None).
-    Sub-conversations (a parent id) and ccx's own runs (`excluded`) are left out. A row that cannot be read is
-    skipped and counted in `bad`; an index that cannot be opened, or has another layout, raises. Checked against
-    Antigravity CLI 1.6.1's index."""
+    Sub-conversations (a parent id) and ccx's own runs (`excluded`) are left out. A store that cannot be read, or a
+    row of this workspace that cannot be, is skipped and counted in `bad`; rows of other workspaces are not looked at
+    further. Checked against Antigravity CLI 1.6.1's index."""
     out: dict[str, tuple[float, str]] = {}
+    bad = [] if bad is None else bad
     for store in AGY_STORES:
         db = _agy_home() / store / "conversation_summaries.db"
         if not db.is_file():
             continue
-        con = _agy_open(db)
         try:
-            rows = con.execute("SELECT conversation_id, last_modified_time, workspace_uris, killed, not_fully_idle, "
-                               "parent_conversation_id FROM conversation_summaries").fetchall()
-        finally:
-            con.close()
-        for sid, changed, uris, killed, busy, parent in rows:
-            if parent or sid in excluded:
-                continue
+            con = _agy_open(db, bad)
             try:
+                rows = con.execute("SELECT conversation_id, last_modified_time, workspace_uris, killed, "
+                                   "not_fully_idle, parent_conversation_id FROM conversation_summaries").fetchall()
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001 — a damaged or changed store hides only itself
+            bad.append(store)
+            continue
+        for sid, changed, uris, killed, busy, parent in rows:
+            try:
+                if parent or sid in excluded or not any(_here(f, folders) for f in _agy_folders(uris)):
+                    continue
                 if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
                     raise ValueError("invalid session id")
                 at = _agy_time(changed)
-            except ValueError:
-                if bad is not None:
-                    bad.append(store)
+            except (ValueError, TypeError, OSError, RuntimeError):
+                bad.append(store)
                 continue
-            if at < now - RECENT_SECONDS or not any(_here(f, folders) for f in _agy_folders(uris)):
+            if at < now - RECENT_SECONDS:
                 continue
             state = "stopped" if killed else "busy" if busy else "idle"
             if sid not in out or out[sid][0] < at:

@@ -195,7 +195,7 @@ attempted, even if it failed. JSON uses `source: "session"`, `group: "active"` a
 logs without Python's built-in zstd decoder. Other results remain visible.
 Antigravity conversations (experimental, checked against Antigravity CLI 1.6.1) come from Antigravity's own index,
 `conversation_summaries.db` in `~/.gemini/antigravity-cli` and `~/.gemini/antigravity`, read only: a conversation
-counts when its workspace is this folder and the index says it changed in the last 24 hours. Its status reads
+counts when its workspace is this folder or its project root and the index says it changed in the last 24 hours. Its status reads
 `not linked, idle|busy|stopped`; the conversations themselves are not read, so the card says "edits not read" and
 JSON has `facts.edit_call: null`. Sub-conversations are left out; an unreadable row marks Antigravity incomplete.
 

@@ -133,3 +133,46 @@ def test_reading_a_wal_index_writes_nothing_next_to_it(tmp_path):
     assert before == ["conversation_summaries.db"]
     assert set(now_sessions._antigravity([here.resolve()], time.time(), set())) == {"wal00001"}
     assert sorted(x.name for x in d.iterdir()) == before
+
+
+def test_a_broken_store_hides_only_itself(tmp_path):
+    here = tmp_path / "repo"
+    (here / ".git").mkdir(parents=True)
+    _index("antigravity-cli", [("cli00001", "", _when(20), _uri(here), 0, 0, "")])
+    d = Path(os.environ["CCX_AGY_HOME"]) / "antigravity"
+    d.mkdir(parents=True)
+    (d / "conversation_summaries.db").write_bytes(b"not a database")
+    rows, incomplete = now_sessions.collect(here, here, time.time(), set())
+    assert [r["session_id"] for r in rows if r["worker"] == "antigravity"] == ["cli00001"]
+    assert "antigravity" in incomplete
+
+
+def test_an_index_being_written_shows_its_pending_rows(tmp_path):
+    here = tmp_path / "repo"
+    here.mkdir()
+    d = Path(os.environ["CCX_AGY_HOME"]) / "antigravity-cli"
+    d.mkdir(parents=True)
+    w = sqlite3.connect(d / "conversation_summaries.db")
+    try:
+        w.execute("PRAGMA journal_mode=WAL")
+        w.execute("PRAGMA wal_autocheckpoint=0")
+        w.execute(f"CREATE TABLE conversation_summaries ({COLS})")
+        w.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)",
+                  ("live0001", "", _when(20), _uri(here), 0, 1, ""))
+        w.commit()                                       # in -wal only, the writer still open
+        assert (d / "conversation_summaries.db-wal").stat().st_size > 0
+        got = now_sessions._antigravity([here.resolve()], time.time(), set())
+        assert got.keys() == {"live0001"} and got["live0001"][1] == "busy"
+    finally:
+        w.close()
+
+
+def test_bad_rows_of_other_workspaces_are_not_counted(tmp_path):
+    here, other = tmp_path / "repo", tmp_path / "other"
+    here.mkdir(), other.mkdir()
+    _index("antigravity-cli", [("ok000001", "", _when(20), _uri(here), 0, 0, ""),
+                               ("old-bad1", "", "yesterday-ish", _uri(other), 0, 0, ""),
+                               ("ipv6-bad", "", _when(20), '["file://[abc/x"]', 0, 0, "")])
+    bad = []
+    assert now_sessions._antigravity([here.resolve()], time.time(), set(), bad).keys() == {"ok000001"}
+    assert bad == []

@@ -166,7 +166,7 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 和 `facts.edit_call` 表示。遇到读不了的会话（例如 Python 缺少内置 zstd 解码器，无法读取压缩的
 Codex 或 DeepSeek 日志），`incomplete_sessions` 会列出受影响的工具，其余结果照常显示。
 Antigravity 的对话（实验性，按 Antigravity CLI 1.6.1 核对过）来自它自己的索引：`~/.gemini/antigravity-cli` 和
-`~/.gemini/antigravity` 里的 `conversation_summaries.db`，只读。工作区是当前目录、且索引记的修改时间在最近
+`~/.gemini/antigravity` 里的 `conversation_summaries.db`，只读。工作区是当前目录或项目根目录、且索引记的修改时间在最近
 24 小时内的才算。状态显示为 `not linked, idle|busy|stopped`；对话内容本身不读，所以卡片写“edits not read”，
 JSON 里 `facts.edit_call` 为 `null`。子对话不列；有读不了的行时，Antigravity 记为读取不完整。
 
