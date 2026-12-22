@@ -962,5 +962,3 @@ def write_record(run_dir: Path, record: dict) -> None:
     tmp = run_dir / "run.json.tmp"
     tmp.write_text(_dumps(record, indent=2), encoding="utf-8")      # a part too deep to write is a note: the run keeps its final record (#1037)
     replace(tmp, run_dir / "run.json")      # ccx's own file: atomic replace is fine here
-
-
