@@ -118,6 +118,7 @@ class Request:
     given: dict | None = None       # what the person named (to/model/effort/tier/provider): rung reasons only (#379)
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
+    rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
@@ -964,6 +965,14 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     pv_env = _provider_envs(cfg, plan)       # missing key for the first rung -> clear error before anything runs
     before_budget = list(plan)
     plan = _within_budget(p, cfg, plan)
+    # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
+    gone = [x for x in plan if x["agent"] != (req.provider or req.to) and not_installed(cfg, x["agent"])]
+    req.rungs_not_installed = [x["rung"] for x in gone]
+    plan = [x for x in plan if x not in gone]
+    if not plan:
+        raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget, "
+                           f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
+                           f"{not_installed(cfg, gone[0]['agent'])}")
     return plan, requested, cheap_dispatch, pv_env, before_budget
 
 
@@ -980,25 +989,38 @@ def _stopped_by_list(record: dict, item: dict) -> None:
 
 
 def check_listed(req: Request, p: Paths, cfg: dict) -> None:
-    """security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
+    """#1658: raise NotInstalled when the agent asked for has no program on this machine, list or no list.
+    security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
     words run() would use. Before spending a grant, check the whole first plan even without a list and propagate
     every refusal. Otherwise leave other refusals to the real call. Use a copy as first_plan sets fields. For
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
+    require_installed(cfg, req.provider or req.to)
     if not req.before_start and allowlist.predicate(cfg) is None:
         return
     try:
         # first_plan writes into the route, which a resume shares with the run's record
         route = {"route": dict(req.route)} if req.route is not None else {}
         first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
-    except ModelNotAllowed:
+    except (ModelNotAllowed, NotInstalled):
         raise
     except ValueError:
         if req.before_start:
             raise
 
 
-def _not_installed(cfg: dict, agent: str) -> str | None:
+class NotInstalled(FileNotFoundError):
+    """#1658: the program of the agent asked for is not on this machine. Nothing was written, claimed or started."""
+
+
+def require_installed(cfg: dict, agent: str) -> None:
+    """Raise NotInstalled when it is not. For a caller that spends something before check_listed: a one-time yes."""
+    why = not_installed(cfg, agent)
+    if why:
+        raise NotInstalled(why)
+
+
+def not_installed(cfg: dict, agent: str) -> str | None:
     """runners.missing for the program this agent runs on (a provider runs on another agent's); a name no adapter has
     is left to the checks that know it."""
     from .runners import missing
@@ -1272,9 +1294,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
-    not_there = _not_installed(cfg, req.provider or req.to)
-    if not_there:                # #1658: later, it would leave a record that says `running` with nobody working
-        raise FileNotFoundError(not_there)
     if req.before_start:
         req.before_start(req, prev, not_held)
         req.before_start = None
@@ -1424,9 +1443,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         (run_dir / "brief.md").write_text(restart_brief or req.brief, encoding="utf-8")
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
-    # #1658: a rung of ccx's own choosing on a program that is not here is passed over; the one asked for is
-    gone = [x["rung"] for x in plan if _not_installed(cfg, x["agent"])]
-    plan = [x for x in plan if x["rung"] not in gone] or plan
     from . import quota
     quota.maybe_refresh(p, cfg, [req.to], (req.route or {}).get("quota"))
     if req.route and req.route.get("role_effort_auto"):
@@ -1439,7 +1455,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "task_id": task_id, "dispatch_id": run_id,
         "requested_agent": requested["agent"], "requested_model": requested["model"],
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
-        **({"rungs_not_installed": gone} if gone else {}),
+        **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev else None,

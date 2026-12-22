@@ -299,7 +299,7 @@ def steps_of(choice: dict) -> list[tuple[str, str, str]]:
 def check_listed(p: Paths, cfg: dict, choice: dict, cwd: Path, caller: str) -> None:
     """security.allowed_models (#1059): refuse the whole way before its first step when any step would be given a model
     the list does not allow. Without this the planner would run (and cost) and the builder's refusal come after it.
-    No list: returns at once."""
+    #1658: also when a step's agent has no program on this machine, list or no list."""
     from .delegate import ModelNotAllowed, Request, check_listed as first_rung_listed
     for step, agent, mode in steps_of(choice):
         try:

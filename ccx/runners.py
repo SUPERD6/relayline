@@ -204,8 +204,8 @@ def find_bin(agent: str) -> str | None:
 
 
 def missing(agent: str) -> str | None:
-    """What to tell the person when this agent's program is not on this machine, else None. Every way of handing out
-    work asks here before it writes or starts anything (#1658)."""
+    """What to tell the person when this agent's program is not on this machine, else None. delegate.check_listed
+    asks here before a run writes, claims or starts anything (#1658)."""
     if find_bin(agent):
         return None
     return f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN."

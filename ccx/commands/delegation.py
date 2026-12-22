@@ -17,7 +17,8 @@ from pathlib import Path
 from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
-from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
+from ..delegate import (ModelNotAllowed, NotInstalled, Request, check_listed, compact, exit_ok, human_summary, recap,
+                        require_installed, run, verify)
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import exe_path, find_bin
 from ..rungs import split_rung
@@ -778,6 +779,8 @@ def _run_task(a, admission, held) -> int:
                                  "only be copied within the same tool); other directions get the context via the brief")
             fork = os.environ["CLAUDE_CODE_SESSION_ID"]
         subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
+        if not dry_run:
+            require_installed(cfg, kw.get("provider") or kw["to"])       # #1658: also before a yes is used up
     # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
     person_proposal = a.proposal if not preauth and not tier_self else None
     approved = bool(admission or a.approved or person_proposal)
@@ -1527,6 +1530,9 @@ def cmd_batch(a) -> int:
             check_listed(r, p, cfg)      # exception that ends the batch with no results)
         except ModelNotAllowed as e:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
+            continue
+        except NotInstalled as e:                # #1658: the same for one whose program is not here
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "not_installed"})
             continue
         r.worktree = isolate(i, t)
         req_tasks.append(t)
