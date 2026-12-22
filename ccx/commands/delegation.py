@@ -484,11 +484,12 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
             if path := getattr(a, key, None):
                 payload[key] = str(canonical(path))
         options = ("caller", "model", "effort", "tier", "check", "provider", "role", "review", "worktree", "base",
-                   "budget", "max_usd", "max_tokens", "no_escalate", "no_fallback", "no_subagents", "subagents", "parallel",
+                   "budget", "max_usd", "no_escalate", "no_fallback", "no_subagents", "subagents", "parallel",
                    "mcp", "context", "seat", "new", "fork", "force", "autonomy", "task", "step", "risk", "namecheck")
     payload.update({key: getattr(a, key, None) for key in options})
-    if getattr(a, "reviewer", None):          # only when named: a yes given before this option existed stays valid
-        payload["reviewer"] = a.reviewer
+    for key in ("reviewer", "max_tokens"):    # only when given: a yes from before the option existed stays valid
+        if getattr(a, key, None) is not None:
+            payload[key] = getattr(a, key)
     return {"kind": "cli_dispatch", "project": project or cwd, "executor": executor, "payload": payload}
 
 

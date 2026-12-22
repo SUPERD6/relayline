@@ -3302,7 +3302,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        + (f"; {out['hint']}" if out.get("hint") else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
         out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
-                           {"usd": _spent(record), **_tokens(record)}.items()}
+                           # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
+                           {"usd": _spent(record), **({} if record.get("pipeline") else _tokens(record))}.items()}
     unpriced = unpriced_cap(record)
     if unpriced:                                  # #1060: the cap cannot fully hold; nothing is stopped because of it
         out[KEY_UNPRICED] = unpriced

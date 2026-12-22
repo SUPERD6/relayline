@@ -69,6 +69,8 @@ class TestTokens(CapEnv):
             own = livecap.tokens([a["usage"] for a in rec["attempts"]])
             self.assertEqual(out["cap_used"]["tokens"], own["tokens"] + used["tokens"])
             self.assertGreater(out["cap_used"]["usd"], 0)
+        from ccx.delegate import compact                    # a stage of `ccx way` knows the dollars before it only
+        self.assertEqual(list(compact({**rec, "pipeline": {"id": "w-1", "stage": "build"}})["cap_used"]), ["usd"])
 
     def test_the_review_does_not_start_over_the_cap(self):
         self.repo()
@@ -103,6 +105,19 @@ class TestTokens(CapEnv):
         late = json.loads(r.stdout)["max_usd_late"]
         self.assertEqual((late["agents"], late["max_tokens"]), (["gemini"], 7))
         self.assertTrue(late["note"].startswith("--max-tokens cannot stop gemini"))
+
+    def test_a_yes_given_before_the_option_existed_stays_valid(self):
+        from ccx import cli
+        from ccx.commands.delegation import dispatch_op
+        from ccx.grant_dispatch import operation
+
+        def both(*args):
+            a = cli.parse(["run", "--to", "codex", *args, "x"])
+            return (dispatch_op(a, self.work, executor="codex", mode="read", brief="x")["payload"],
+                    operation(Paths(self.hub), a)["payload"])
+        for without, given in zip(both(), both("--max-tokens", "7")):
+            self.assertNotIn("max_tokens", without)
+            self.assertEqual(given["max_tokens"], 7)
 
     def test_the_page_offers_as_many_again(self):
         out = self.go("codex", None, "--max-tokens", "100")
