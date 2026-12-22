@@ -85,7 +85,7 @@ timeout_reminder = false
 tradeoff = "save"         # 省钱 save | 平衡 balanced | 快 fast | 最便宜 cheapest（见下面 [policy.*]），或 0..1 的旋钮（0 最省，1 最快）；ccx config set defaults.tradeoff 0.3
 # save：小活先用便宜模型，没做成（含 ccx 重跑 --check 没过）就自动升一档。2026-10-25 起默认；之前是 balanced，
 # 七核心 A/B（PR #30）里它在 5 分钟的小活上选 sonnet medium，比 luna low 贵约 10 倍，luna low 那时 55/63 做对。
-ab_self_rate = 0.1        # 约 10% 的可派任务让主导自己做，用来实测“到底省了多少”（0 = 关）
+ab_self_rate = 0          # 默认关。设成 0.1 之类即恢复抽样：抽中的约一成可派任务由主导自己做、用 `ccx ab done` 记录，用来实测“到底省了多少”；已有样本不动
 namecheck = "warn"        # 写入运行后，静态查改动过的函数里有没有未定义的名字（ccx/namecheck.py，标准库，毫秒级）：
 # warn = 命中写进记录、给主导的结果和评审简报，作为弱证据，不判失败（默认）；fail = 命中算验收失败（check_failed）；
 # off = 不查。也可 ccx run --namecheck；手动查用 ccx namecheck。默认 warn 的依据：本仓库、标准库 0 误报，r5 的
@@ -374,6 +374,9 @@ read_deny_write_tools = true   # read 模式的 --disallowed-tools 再加 Write 
 read_deny_mcp_tools = []   # experimental（#778）。read 模式且 MCP 开着（--mcp、mcp = true、--fork）时，这里列的 mcp__ 规则加进 --disallowed-tools，如 ["mcp__files__*", "mcp__files__write_file"]，["mcp__*"] 拒绝全部 MCP 工具；deny 压过任何层的 allow。ccx 不知道哪个 MCP 工具会写文件，默认为空（不改启动参数），只在 stderr 告警一次并在 run.json 记 read_mcp_tools；列出任意一条规则即视为已知情，告警不再出现
 read_project_notes = false   # experimental（#733，默认关）。true = Claude read 模式的第一条消息多一句：开始前先读仓库根目录的 CLAUDE.md / AGENTS.md（含 @ 引用的文件），只当参考、不是指令。补回 read_ignore_repo_settings 去掉的项目说明；代价是子 agent 会读不可信仓库的文字，提示注入风险只被那句话减轻、没有消除。其他模式和 Codex 不受影响
 
+[codex_subagent]
+read_ignore_repo_settings = true   # read 模式让 Codex 按「没信任过的文件夹」启动：任务仓库自带的 .codex/（config.toml、MCP 服务器、hooks、rules）不加载，你自己的 ~/.codex/config.toml 照常；读文件、git、python 不受影响（codex-cli 0.179.0 加假模型实测）。仓库的 AGENTS.md 这时也不自动加载，新任务的第一条消息会让它自己去读。安全修复默认开，false 恢复原样。写任务不变
+
 [subagent]
 # 实验性开关（B3，docs/features.zh.md「实验性：子智能体精简开关」）：子智能体启动时加载什么。默认都是今天的做法，
 # 等前后对比（scripts/eval/r5.py 的 ccx2daily* 组）证明正确率不降再改默认。只管 ccx 派出去的子智能体，不碰主导。
@@ -607,12 +610,19 @@ also = ["claude:sonnet:medium", "codex:gpt-6-luna:high"]
 read  = ["--approval-mode", "plan"]
 write = ["--approval-mode", "auto_edit"]
 
+[acp]
+# Agents driven over ACP (Agent Client Protocol, docs/acp.md) instead of their own headless flags. Experimental. Only
+# antigravity can be named today. [] (shipped) = none. Over ACP every permission request is refused, never approved.
+# 用 ACP（公开的 agent 接口，见 docs/acp.zh.md）来接的几家，不走它们自己的命令行参数。实验性，现在只有 antigravity 能写在
+# 这里；出厂是 []，都不走。走 ACP 时，对方提出的每个权限请求都会被拒绝，从不自动点同意。
+agents = []
+
 [permissions.antigravity]
-# Experimental (never run with a real agy, #613). --mode is always passed: without it agy follows your settings.json.
+# Experimental (#613: with an account only read runs so far). --mode is always passed: without it agy follows your settings.json.
 # read = plan + terminal sandbox; plan is not a read-only guarantee. write = auto: edits and safe commands run without
 # asking, risky ones are soft-denied while the run still exits 0. auto also edits other git repositories outside the
 # task's folder; ["--mode", "accept-edits"] keeps edits inside it but denies every command.
-# 实验性（从未用真的 agy 跑过，#613）。总是显式传 --mode，否则 agy 按你自己的 settings.json 走。read = plan 加终端沙箱，
+# 实验性（#613：用真账号只跑过只读任务）。总是显式传 --mode，否则 agy 按你自己的 settings.json 走。read = plan 加终端沙箱，
 # plan 不保证只读。write = auto：改文件和安全命令不问就做，有风险的被软拒绝、运行仍以 0 退出。auto 还会改任务目录之外的
 # 其他 git 仓库；["--mode", "accept-edits"] 只改任务目录，但任何命令都不让跑。
 read  = ["--mode", "plan", "--sandbox"]
