@@ -306,8 +306,8 @@ def compare(p, table: dict, agent: str, old: str, pieces: list[dict] | None = No
     """How the model that runs for `old` has done since it was put in use, next to the one before it: judged pieces of
     real work not right the first time, like with like (kind of work and effort). {"new", "before", "judged": pieces of
     the new one so far, "n" and "bad": of them at the last look (every LOOK_EVERY pieces), "old_n": pieces of the old
-    one, "expected": how many of the `n` it would have got wrong at its rates, "worse"}; "worse" None: too few to
-    say."""
+    one, "expected": how many of the `n` would be wrong if both were equally good, "waiting": later pieces left out for
+    now, "worse"}; "worse" None: too few to say."""
     from . import ways
     from .verdicts import SOFT_AFTER_H
     if not (found := _since(table, agent, old)):
@@ -325,17 +325,17 @@ def compare(p, table: dict, agent: str, old: str, pieces: list[dict] | None = No
             continue
         if model == before and x["judged"] and at - OLD_DAYS * 86400 <= ts < at:
             theirs.setdefault(group, []).append(wrong)
-        elif model == new and ts >= at:
+        elif model == new and ts >= at and group in theirs:
             # wrong work is judged at once, good work often by itself after SOFT_AFTER_H: not past a piece still waiting
             waiting = waiting or not x["judged"] and now - ts < SOFT_AFTER_H * 3600
             if x["judged"] and not waiting:
                 mine.append((group, wrong))
-    mine = [x for x in mine if x[0] in theirs]
     look = mine[:len(mine) // LOOK_EVERY * LOOK_EVERY]
     groups = {g: ([w for k, w in look if k == g], theirs[g]) for g in {g for g, _ in look}}
     out = {"new": new, "before": before, "judged": len(mine), "n": len(look), "bad": sum(w for _, w in look),
            "old_n": sum(len(o) for _, o in groups.values()),
-           "expected": round(sum(len(n) * sum(o) / len(o) for n, o in groups.values()), 1), "worse": None}
+           "expected": round(sum(len(n) * (sum(n) + sum(o)) / (len(n) + len(o)) for n, o in groups.values()), 1),
+           "waiting": waiting, "worse": None}
     if look and out["old_n"] >= OLD_MIN:
         out["worse"] = _chance(out["bad"], [(len(n), len(o), sum(n) + sum(o)) for n, o in groups.values()]) <= CHANCE
     return out
@@ -343,13 +343,15 @@ def compare(p, table: dict, agent: str, old: str, pieces: list[dict] | None = No
 
 def said(got: dict, agent: str) -> str:
     """`compare` in words."""
+    wait = "; later ones wait for work not judged yet" if got["waiting"] else ""
     if got["worse"] is None:
         return (f"{got['judged']} judged pieces of work that {got['before']} was judged on too; compared with it from "
-                f"{LOOK_EVERY} on" + (f", which needs {OLD_MIN} of its own ({got['old_n']})" if got["n"] else ""))
-    counts = (f"ot right the first time: {got['bad']} of {got['n']} pieces; {got['before']} at the same work, about "
-              f"{got['expected']:g} (from {got['old_n']})")
+                f"{LOOK_EVERY} on" + (f", which needs {OLD_MIN} of its own ({got['old_n']})" if got["n"] else "")
+                + wait)
+    counts = (f"ot right the first time: {got['bad']} of {got['n']} pieces; if it were as good as {got['before']}, "
+              f"about {got['expected']:g} (from {got['old_n']} of its pieces)")
     return (f"looks worse than {got['before']}. N{counts}. Go back: ccx models back --agent {agent}"
-            if got["worse"] else "n" + counts)
+            if got["worse"] else "n" + counts + wait)
 
 
 def after_verdict(p, record: dict) -> str | None:

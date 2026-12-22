@@ -57,8 +57,8 @@ def test_a_clearly_worse_model_is_said_once_and_stays_in_use(swapped, capsys):
     assert compared()["worse"] is None and "9 judged pieces of work" in shown(capsys)
     last = did(NEW, 1, 0, 1, judged=False)
     note = judge(last, "0", capsys)
-    assert note == (f"{NEW} looks worse than {OLD}. Not right the first time: 5 of 10 pieces; {OLD} at the same work, "
-                    "about 1 (from 40). Go back: ccx models back --agent codex")
+    assert note == (f"{NEW} looks worse than {OLD}. Not right the first time: 5 of 10 pieces; if it were as good "
+                    f"as {OLD}, about 1.8 (from 40 of its pieces). Go back: ccx models back --agent codex")
     assert note.removeprefix(f"{NEW} ") in shown(capsys)
     assert modeltable.in_use(paths()) == {"codex": {OLD: NEW}}
     assert judge(did(NEW, 1, 0, 1, judged=False), "0", capsys) is None                # the same look: not again
@@ -74,7 +74,7 @@ def test_as_good_as_the_old_one_or_only_a_little_worse_is_not_a_warning(swapped,
     did(NEW, 7, 3, 5)
     assert compared()["worse"] is False
     out = shown(capsys)
-    assert f"not right the first time: 3 of 10 pieces; {OLD} at the same work, about 1.8 (from 22)" in out
+    assert f"not right the first time: 3 of 10 pieces; if it were as good as {OLD}, about 2.2 (from 22" in out
     assert "looks worse" not in out
 
 
@@ -111,13 +111,14 @@ def test_a_failed_first_try_another_tool_saved_counts_and_is_said(swapped, capsy
     assert "10 of 10" in judge(did(NEW, 1, 0, 4, judged=False, **taken_over), "1", capsys)
 
 
-def test_it_waits_for_good_work_that_is_not_judged_yet(swapped):
+def test_it_waits_for_good_work_that_is_not_judged_yet(swapped, capsys):
     did(OLD, 36, 4, 30)
     did(NEW, 0, 4, 0.2)
     did(NEW, 30, 0, 0.1, judged=False)
     did(NEW, 6, 0, 0.05)
     p = paths()
-    assert compared()["judged"] == 4
+    did(NEW, 1, 0, 0.3, judged=False, kind="read")             # not compared: nothing waits for it
+    assert compared()["judged"] == 4 and "wait for work not judged yet" in shown(capsys)
     later = modeltable.compare(p, modeltable.read(p), "codex", OLD, now=time.time() + DAY)
     assert later["judged"] == 10                      # nobody will judge those 30 any more
 
@@ -129,6 +130,15 @@ def test_harder_work_is_not_a_worse_model(swapped):
     did(NEW, 4, 4, 5)
     got = compared()
     assert (got["bad"], got["expected"], got["worse"]) == (4, 4, False)
+
+
+def test_one_old_piece_of_a_kind_does_not_blur_the_rest(swapped):
+    did(OLD, 0, 1, 30, kind="read")
+    did(OLD, 38, 2, 30)
+    did(NEW, 9, 1, 5, kind="read")
+    did(NEW, 4, 6, 4)
+    got = compared()                                           # read: 10 x 2/11, code: 10 x 8/50
+    assert (got["bad"], got["n"], got["expected"], got["worse"]) == (7, 20, 3.4, True)
 
 
 def test_put_in_use_again_it_starts_anew(swapped, capsys):
