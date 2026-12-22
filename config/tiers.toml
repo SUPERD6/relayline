@@ -435,6 +435,9 @@ slim = true
 # 一趟尝试干活途中也每 5 秒看一次，到数就停（改过的文件留着，ccx resume 接着做）；正在跑的审查会跑完（ccx way --preset 的审查段除外，它也会停）。
 # 只在结束时报用量的（Gemini CLI）和没有价格的型号途中管不住，开工前会说明，靠时间上限 defaults.timeout_sec 兜底。
 max_usd = 0
+# 同一个上限，按 token 数算：新读的输入 + 缓存写入 + 缓存读取 + 输出，各算一次；没有价格的型号也管得住。两个都设时先到的先停。0 = 不限（默认）。
+# 每次可用 ccx run/resume --max-tokens 覆盖；ccx way、batch、q run、task resume 不读。
+max_tokens = 0
 # Experimental: stop an attempt whose CLI printed no event (stdout line) for this many minutes; 0 = off (default).
 # 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；
 # 0 = 关（默认，行为与以前完全一样）。可写小数。见 docs/timeouts.zh.md。

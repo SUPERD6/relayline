@@ -1,0 +1,105 @@
+"""`--max-tokens` (#1616): the cap of `--max-usd` counted in tokens, for a model without a price too. Fake CLIs only."""
+import json
+import subprocess
+import time
+import unittest
+
+from test_live_cap_1616 import CapEnv
+
+from ccx import livecap, ui
+
+FREE = ("--to", "antigravity", "--model", "gemini-4-hydrogen-medium")            # no price: --max-usd cannot stop it
+
+
+class TestTokens(CapEnv):
+    def repo(self):
+        """Something to review needs a repository."""
+        for argv in (["init", "-q"], ["add", "-A"], ["commit", "-qm", "init", "--allow-empty"]):
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *argv], cwd=self.work, check=True)
+
+    def test_a_working_one_is_stopped_and_can_go_on(self):
+        for who, env in (("claude", {"FAKE_TRANSCRIPT_OUT": "900"}), ("codex", {}), ("dsh", {}),
+                         ("antigravity", {"FAKE_STATUS_ANTIGRAVITY": "timeout"})):
+            with self.subTest(who):
+                out = self.go(who, None, "--max-tokens", "100", "--review", "on", mode="write", env=env)
+                self.assertLess(self.took, 40)
+                self.assertEqual((out["ok"], out["kind"]), (False, "max_usd"))
+                cap = out["max_usd"]
+                self.assertEqual((cap["cap"], cap["unit"], cap["stopped_before"]), (100, "tokens", "rest of the attempt"))
+                self.assertEqual(cap["spent"], out["cap_used"]["tokens"])
+                self.assertIn("--max-tokens <tokens for the follow-up>", out["hint"])
+                self.assertIn("100 tokens", out["hint"])
+                rec = self.record(out)
+                self.assertTrue(rec["session_id"])
+                self.assertEqual(len(rec["attempts"]), 1)
+                self.assertNotIn("verdict", rec.get("review") or {})
+
+    def test_a_model_without_a_price(self):
+        r = self.ccx("run", "--from", "user", *FREE, "--mode", "read", "--force", "--max-tokens", "5000", "look at a.py",
+                     env={"FAKE_STATUS_ANTIGRAVITY": "timeout"})
+        out = json.loads(r.stdout)
+        self.assertEqual((out["max_usd"]["unit"], out["cap_used"]), ("tokens", {"usd": 0.0, "tokens": 9300, "cache_reads": 6000}))
+        self.assertNotIn("no price", r.stderr)
+
+    def test_under_the_cap_it_says_what_was_used(self):
+        self.repo()
+        for flag, much in (("--max-tokens", "9000000"), ("--max-usd", "50")):
+            out = self.go("codex", None, flag, much, "--review", "on", mode="write", env={"FAKE_STATUS": "done", "FAKE_TOUCH": "1"})
+            self.assertTrue(out["ok"], out)
+            rec = self.record(out)
+            used = rec["review"]["used"]
+            self.assertGreater(used["tokens"], 0)                       # the review counts, as its dollars do
+            own = livecap.tokens([a["usage"] for a in rec["attempts"]])
+            self.assertEqual(out["cap_used"]["tokens"], own["tokens"] + used["tokens"])
+            self.assertGreater(out["cap_used"]["usd"], 0)
+
+    def test_the_review_does_not_start_over_the_cap(self):
+        self.repo()
+        out = self.go("codex", None, "--max-tokens", "1", "--review", "on", mode="write",
+                      env={"FAKE_STATUS": "done", "FAKE_TOUCH": "1"})
+        self.assertEqual((out["max_usd"]["unit"], out["max_usd"]["stopped_before"]), ("tokens", "review"))
+        self.assertIn("1 tokens", self.ccx("show", out["run_id"]).stdout + json.dumps(out))
+
+    def test_the_default_and_what_is_refused(self):
+        self.assertEqual(self.ccx("config", "set", "run.max_tokens", "100").returncode, 0)
+        out = self.go("codex", None)
+        self.assertEqual(out["max_usd"]["cap"], 100)
+        self.assertNotEqual(self.ccx("config", "set", "run.max_tokens", "-1").returncode, 0)
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--max-tokens", "-5", "look")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--max-tokens", r.stderr + r.stdout)
+
+    def test_a_cli_that_reports_only_at_its_end(self):
+        r = self.ccx("run", "--dry-run", "--from", "user", "--to", "gemini", "--model", "flash", "--mode", "read", "--force",
+                     "--max-tokens", "7", "look at a.py")
+        late = json.loads(r.stdout)["max_usd_late"]
+        self.assertEqual((late["agents"], late["max_tokens"]), (["gemini"], 7))
+        self.assertTrue(late["note"].startswith("--max-tokens cannot stop gemini"))
+
+    def test_the_page_offers_as_many_again(self):
+        out = self.go("codex", None, "--max-tokens", "100")
+        act = ui._act(self.record(out), None, time.time(), None)
+        self.assertIn(["ccx", "resume", out["run_id"], "--max-tokens", "100"], [b.get("argv") for b in act["buttons"]], act)
+
+
+class TestCount(unittest.TestCase):
+    def test_each_token_once_and_what_was_spent_before(self):
+        u = {"input_tokens": 10, "cache_write_tokens": 5, "cached_input_tokens": 100, "output_tokens": 3}
+        self.assertEqual(livecap.tokens([u, None, u]), {"tokens": 236, "cache_reads": 200})
+        cap = livecap.Cap(None, 0.0, None, lambda text: [(None, u, None)] * text.count("x"), (300, 100))
+        cap.add("x")
+        self.assertIsNone(cap.watch())
+        cap.add("x")
+        self.assertEqual(cap.watch()[0], "max_usd")
+        self.assertEqual(cap.hit, {"cap": 300, "spent": 336, "unit": "tokens"})
+
+    def test_whichever_is_reached_first(self):
+        u = {"input_tokens": 10}
+        for usd, most, unit in ((1.0, 1000, None), (50.0, 10, "tokens")):
+            cap = livecap.Cap(usd, 0.0, lambda part: 2.0, lambda text: [(None, u, None)], (most, 0))
+            cap.watch()
+            self.assertEqual(cap.hit.get("unit"), unit)
+
+
+if __name__ == "__main__":
+    unittest.main()

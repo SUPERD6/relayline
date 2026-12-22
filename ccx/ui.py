@@ -704,6 +704,10 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
                 "why": ["w_" + name, {"at": ra}],
                 "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
     if kind in ("over_budget", "max_usd"):
+        cap = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
+        if cap.get("unit") == "tokens" and isinstance(cap.get("cap"), int):        # as many again; no form for a number
+            return {"kind": "decide", "what": "a_over_budget", "why": ["w_max_usd", {}], "buttons": [show, _btn(
+                "b_resume", ["ccx", "resume", rid, "--max-tokens", str(cap["cap"])], "primary")]}
         return {"kind": "decide", "what": "a_over_budget", "why": ["w_" + kind, {}], "buttons": [show, _btn(
             "b_more_budget", ["ccx", "resume", rid, "--budget" if kind == "over_budget" else "--max-usd", "{usd}"], "primary")]}
     if rec.get("auth_problem"):

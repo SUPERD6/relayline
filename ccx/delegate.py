@@ -111,6 +111,9 @@ class Request:
     merge_of: str | None = None     # a follow-up / spun-off run of a merged run (`ccx batch --merge`): that run's id
     max_usd: float | None = None    # P0-15 --max-usd: cap on this whole delegation (attempts, review, fix round)
     chain_usd: float = 0.0          # what the chain spent before this run (a fix round: its first run + review)
+    max_tokens: int | None = None   # #1616 --max-tokens: the same cap counted in tokens (livecap.tokens)
+    chain_tokens: int = 0           # as chain_usd, in tokens
+    chain_cache_reads: int = 0      # how many of those were cache reads (for the receipt)
     chain_unknown: int = 0          # #1060: attempts of those earlier runs whose cost is unknown (learn.cost_unknown)
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
@@ -265,18 +268,15 @@ def read_project_notes(cfg: dict) -> bool:
 
 
 def _capped(req: Request, record: dict, before: str) -> bool:
-    """P0-15 --max-usd: the chain has spent its cap, so `before` (the next attempt, the review, the fix round) does
+    """P0-15 --max-usd, #1616 --max-tokens: the chain has spent its cap, so `before` (the next attempt, the review, the fix round) does
     not start; record["max_usd"] says so. Called only where that step would really start (the review: in review_run,
     once it decided to review). This is the check between steps; a running attempt is stopped by ccx/livecap.py
     where its usage can be read. So the chain can end over the cap by one review with its reviewers, or by an attempt whose
     usage is known only at its end. API-equivalent $ (ae_usd), as the receipt's."""
-    if getattr(req, "max_usd", None) is None:
-        return False
-    spent = getattr(req, "chain_usd", 0.0) + _spent(record)
-    if spent < req.max_usd:
-        return False
-    record["max_usd"] = {"cap": req.max_usd, "spent": round(spent, 4), "stopped_before": before}
-    return True
+    hit = livecap.reached(req, record, _spent(record), _tokens(record)["tokens"])
+    if hit:
+        record["max_usd"] = {**hit, "stopped_before": before}
+    return bool(hit)
 
 
 def _cli_said_why(oc: Outcome, stderr: str) -> bool:
@@ -1441,7 +1441,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         (run_dir / "brief.md").write_text(restart_brief or req.brief, encoding="utf-8")
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
-    late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60)
+    late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60, req.max_tokens)
     for said in (late_cap, livecap.unpriced(p, req.max_usd, plan, timeout / 60)):      # #1616: before anything is spent, too
         if said:
             print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
@@ -1494,6 +1494,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
            if req.max_usd is not None else {}),
+        # #1616: with either cap, for the receipt's `cap_used`
+        **({"cap_chain": {"usd": req.chain_usd, "tokens": req.chain_tokens, "cache_reads": req.chain_cache_reads}}
+           if req.max_usd is not None or req.max_tokens is not None else {}),
         **({"max_usd_late": late_cap} if late_cap else {}),
         "mode_source": req.mode_source, "mode_why": req.mode_why, "check_cmd": req.check, "risk": req.risk,
         **({"check_not_run": req.check_not_run} if req.check_not_run else {}),
@@ -1918,8 +1921,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             p, req.max_usd, req.chain_usd + _spent(record), to, cli, spec["model"],
             lambda text, _s=resume_id, _f=forking, _b=seen.get(resume_id): livecap.so_far(
                 cli, livecap.session_now(record, _s, _f), text, cwd, t0, _b,
-                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0)
-        late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60)
+                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0,
+            tokens=(req.max_tokens, req.chain_tokens + _tokens(record)["tokens"]))
+        late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60, req.max_tokens)
         if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
             print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)
             record["max_usd_late"] = late_now
@@ -2087,9 +2091,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if oc.kind == "stale_receipt":
             break
         if oc.kind == "max_usd":                 # #1616: stopped while it worked; what follows is the lead's to decide
-            spent = req.chain_usd + _spent(record)
-            record["max_usd"] = {"cap": req.max_usd, "spent": round(max(spent, cap.total or 0), 4),
-                                 "stopped_before": livecap.REST}
+            spent = (req.chain_tokens + _tokens(record)["tokens"] if cap.hit.get("unit")
+                     else round(req.chain_usd + _spent(record), 4))
+            record["max_usd"] = {**cap.hit, "spent": max(spent, cap.hit["spent"]), "stopped_before": livecap.REST}
             break
         if oc.kind == "quota":
             try:                       # H2: what made this a quota stop, kept to check the call later
@@ -2612,6 +2616,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               merge_of=req.merge_of or (run_id if req.finish_note else None),
                               finish_note=req.finish_note, max_usd=req.max_usd,
                               chain_usd=req.chain_usd + _spent(record),
+                              max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
+                              chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
                               chain_unknown=req.chain_unknown + _unknown(record)), p)
         except DispatchStopped:
             record["stop_requested"] = True
@@ -3176,10 +3182,14 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["max_usd"] = {**m, "note": "budget cap reached"}
         out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
-        out["hint"] = (f"budget cap reached (${m['spent']:.4f} of ${m['cap']:g}): the {m['stopped_before']} did not "
+        out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                        "run; check the work yourself, or go on with "
-                       f"`ccx resume {record['run_id']} \"...\" --max-usd <USD for the follow-up>`"
+                       f"`ccx resume {record['run_id']} \"...\" {livecap.flag(m)} "
+                       f"<{'tokens' if m.get('unit') else 'USD'} for the follow-up>`"
                        + (f"; {out['hint']}" if out.get("hint") else ""))
+    if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
+        out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
+                           {"usd": _spent(record), **_tokens(record)}.items()}
     unpriced = unpriced_cap(record)
     if unpriced:                                  # #1060: the cap cannot fully hold; nothing is stopped because of it
         out[KEY_UNPRICED] = unpriced
@@ -3296,6 +3306,12 @@ def _spent(record: dict) -> float:
     """This run's own $: its attempts and its review (no fix round). An `attempts` of another shape is no attempts
     (#1140, #1153)."""
     return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((record.get("review") or {}).get("usd") or 0)
+
+
+def _tokens(record: dict) -> dict:
+    """The same in tokens (livecap.tokens); the review's are kept only when a cap was set."""
+    mine = livecap.tokens([a.get("usage") for a in ledger.attempts_of(record)])
+    return {k: v + int(((record.get("review") or {}).get("used") or {}).get(k) or 0) for k, v in mine.items()}
 
 
 def _usd(record: dict, res: dict) -> float:

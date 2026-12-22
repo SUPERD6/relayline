@@ -252,6 +252,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
     from . import learn
     from .delegate import Request, run
     from .ledger import attempts_of
+    from .livecap import tokens
     from .review import (UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, review_overlap,
                          reviewer_receipt, writer_vendor)
     from .rungs import split_rung
@@ -308,6 +309,9 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                                         share_context="off", finish_note=FINISH, label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(rev)
                 out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in attempts), 6)
+                if req.max_usd is not None or req.max_tokens is not None:              # #1616: for the cap in tokens
+                    was = out.get("used") or {}
+                    out["used"] = {k: was.get(k, 0) + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
                 n_unpriced = sum(1 for a in attempts if learn.cost_unknown(a))
                 if n_unpriced and req.max_usd is not None:          # #1060: only with a cap (the receipt's marker)
                     out["usd_unknown"] = out.get("usd_unknown", 0) + n_unpriced

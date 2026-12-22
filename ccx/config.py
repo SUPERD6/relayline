@@ -630,6 +630,10 @@ SETTINGS = {
                                   "the default; `ccx way --preset` reads it as the whole pipeline's cap, which its own --max-usd "
                                   "overrides; batch, q run, way without --preset and task resume do not read it)",
                            before=partial(_not_negative, float, "0 (no limit) or a positive amount")),
+    "run.max_tokens": Setting(int, "default --max-tokens of ccx run / resume: the same cap counted in tokens (fresh input, cache "
+                                   "writes, cache reads and output), so it also holds for a model without a price (0 = no "
+                                   "limit, the default; ccx way, batch, q run and task resume do not read it)",
+                              before=partial(_not_negative, int, "0 (no limit) or a positive whole number")),
     "run.preflight_files": (_bool, "true | false: ccx run stops before any agent starts when a file the brief "
                                    "(Read/Inspect/Open/Summarise...) or a git pathspec in --check names does not exist "
                                    "(default false; --no-preflight-files skips it for one run)"),

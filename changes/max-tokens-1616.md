@@ -1,0 +1,2 @@
+- `ccx run` / `ccx resume --max-tokens N` (default `[run] max_tokens`, 0 = no limit) caps a delegation in tokens: fresh input, cache writes, cache reads and output, each counted once. It is looked at together with `--max-usd`, between the steps and while an attempt works, and also holds for a model without a price (most Antigravity ones). The stop is reported as `max_usd` with `unit: "tokens"` (#1616).
+- With either cap the receipt says what the delegation used in both units: `cap_used: {usd, tokens, cache_reads}` (#1616).

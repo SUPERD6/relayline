@@ -389,6 +389,14 @@ def max_usd(a, cfg: dict) -> float | None:
     return v if v else None
 
 
+def max_tokens(a, cfg: dict) -> int | None:
+    """#1616: --max-tokens, else [run] max_tokens; 0 = no limit (None). A negative one is an error."""
+    v = a.max_tokens if getattr(a, "max_tokens", None) is not None else (cfg.get("run") or {}).get("max_tokens")
+    if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
+        raise ValueError("--max-tokens / [run] max_tokens must be 0 (no limit) or a positive whole number")
+    return v or None
+
+
 def dry_run_flag(a) -> bool:
     return bool(getattr(a, "dry_run", False))
 
@@ -465,7 +473,7 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
             if path := getattr(a, key, None):
                 payload[key] = str(canonical(path))
         options = ("caller", "model", "effort", "tier", "check", "provider", "role", "review", "worktree", "base",
-                   "budget", "max_usd", "no_escalate", "no_fallback", "no_subagents", "subagents", "parallel",
+                   "budget", "max_usd", "max_tokens", "no_escalate", "no_fallback", "no_subagents", "subagents", "parallel",
                    "mcp", "context", "seat", "new", "fork", "force", "autonomy", "task", "step", "risk", "namecheck")
     payload.update({key: getattr(a, key, None) for key in options})
     return {"kind": "cli_dispatch", "project": project or cwd, "executor": executor, "payload": payload}
@@ -541,7 +549,7 @@ def _cmd_run(a, admission=None) -> int:
     role = getattr(a, "role", None)
     if not role and getattr(a, "mode", None) != "read" and _refused_off(p, cfg, a, "ccx run"):
         return 0                                 # --mode read (a review, a second opinion) edits nothing: it runs
-    max_usd(a, cfg)                     # a bad cap fails here, before --bg detaches anything
+    max_usd(a, cfg), max_tokens(a, cfg)          # a bad cap fails here, before --bg detaches anything
     proj = None
     if a.project:                                # into a project from the catalog (ccx/commands/projects.py)
         from .projects import for_run
@@ -751,7 +759,7 @@ def _cmd_run(a, admission=None) -> int:
                   namecheck=getattr(a, "namecheck", None),
                   brief_warnings=brief_warnings,
                   subagents=subagents, budget_usd=a.budget,
-                  max_usd=max_usd(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
+                  max_usd=max_usd(a, cfg), max_tokens=max_tokens(a, cfg), parallel=True if a.parallel else None, share_context=a.context,
                   user_words_file=str(Path(a.user_words_file).resolve()) if a.user_words_file else None,
                   user_words_text=admission.files.get("user_words_file") if admission else None,
                   before_start=admission.start if admission else None,
@@ -836,7 +844,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     why = rung_why(req, plan, requested, cheap, before_budget)
     minutes = int(cfg["defaults"].get("timeout_sec", 1800)) / 60
     unpriced = livecap.unpriced(p, req.max_usd, plan, minutes)
-    late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes)
+    late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes, req.max_tokens)
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
@@ -1197,7 +1205,7 @@ def _pipeline_resume(a, p) -> int:
         ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
         ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--model", a.model),
-        ("--effort", a.effort), ("--budget", a.budget is not None),
+        ("--effort", a.effort), ("--budget", a.budget is not None), ("--max-tokens", a.max_tokens is not None),
         ("--review", a.review), ("--check", a.check), ("--namecheck", a.namecheck)) if on]
     if given:
         raise ValueError(f"{', '.join(given)} can't go with a pipeline id: `ccx resume {a.run_id}` takes only --yes and "
@@ -1233,7 +1241,7 @@ def _cmd_resume(a, admission=None) -> int:
     from ..recover import sweep
     if getattr(a, "wait", None) is not None and not getattr(a, "bg", False):
         raise ValueError("--wait N goes with --bg (a foreground resume already waits until it is done)")
-    max_usd(a, load_config(p))                       # a bad cap fails before --bg detaches anything
+    max_usd(a, load_config(p)), max_tokens(a, load_config(p))        # a bad cap fails before --bg detaches anything
     refused = _env_refused(p, a)                     # before --bg detaches anything: nothing is spent
     if refused is not None:
         return refused
@@ -1258,7 +1266,7 @@ def _cmd_resume(a, admission=None) -> int:
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, check=a.check,
-                  max_usd=max_usd(a, load_config(p)),
+                  max_usd=max_usd(a, load_config(p)), max_tokens=max_tokens(a, load_config(p)),
                   namecheck=getattr(a, "namecheck", None), progress=not os.environ.get("CCX_RUN_ID"))
     if a.check:                         # replaces the stored check (one that named a missing file, say)
         prev = ledger.load_run(p, a.run_id)
@@ -2045,6 +2053,9 @@ def register(sub) -> None:
                      "no limit); an attempt with no price that used "
                      "tokens, or ran and reported no usage, counts as unknown, not stopped: the cap then holds for "
                      "the known part only, and the preview and receipt say so")
+    adv.add_argument("--max-tokens", type=int, metavar="N", help="the same cap counted in tokens: fresh input, cache "
+                     "writes, cache reads and output, each once; it also holds for a model without a price. Whichever cap "
+                     "is reached first stops it (default [run] max_tokens, 0 = no limit)")
     adv.add_argument("--parallel", action="store_true", help="tell it explicitly to use sub-agents for independent "
                    "parts (only with this flag: a brief that lists several items does not add it)")
     r.add_argument("--review", choices=["auto", "on", "off"], default="auto", help="independent review of the diff "
@@ -2164,6 +2175,8 @@ def register(sub) -> None:
     radv.add_argument("--max-usd", type=float, metavar="USD", help="cap on this follow-up as a whole, as for ccx run "
                       "(default [run] max_usd, 0 = no limit). With a pipeline id: the cap of the whole pipeline, what "
                       "it spent so far included (default: the cap it was started with)")
+    radv.add_argument("--max-tokens", type=int, metavar="N", help="the same cap in tokens, as for ccx run (default [run] "
+                      "max_tokens, 0 = no limit); not with a pipeline id")
     rs.add_argument("--review", choices=["auto", "on", "off"], default=None, help="independent review of what this "
                     "follow-up changed, as for ccx run (default: the resumed run's own setting, auto for older runs)")
     rs.add_argument("--check", metavar="CMD", help="replace the run's acceptance command from here on (e.g. one "

@@ -1280,7 +1280,7 @@
     const cap = r.max_usd && (typeof r.max_usd === "number" ? r.max_usd : r.max_usd.cap);
     const before = r.max_usd && r.max_usd.stopped_before;
     let status = r.max_usd ? t(before && before !== "review" ? "runs_budget_step" : "runs_budget_stop", {
-      u: typeof cap === "number" ? usd(cap) : t("runs_unknown"),
+      u: typeof cap !== "number" ? t("runs_unknown") : r.max_usd.unit === "tokens" ? cap.toLocaleString("en-US") + " tokens" : usd(cap),
       step: before === "attempt" ? t("runs_next_attempt") : before === "fix round" ? t("runs_fix_round")
         : before === "rest of the attempt" ? t("runs_rest_attempt") : before})
       : r.review_error ? t("runs_review_error", {e: r.review_error}) : esc(r.status);

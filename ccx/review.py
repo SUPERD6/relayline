@@ -1366,6 +1366,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc,
                     covers=covers or _covers(chk or None, cwd, snap, edited, diff))
+    from .livecap import tokens
+    used = tokens([])                         # for --max-tokens and the receipt (#1616)
     usd, tried, unknown = 0.0, [], 0          # unknown (#1060, #1124): attempts with no price, learn.cost_unknown
     for agent, model, effort in cands[:2]:
         if cancel is not None and cancel.is_set():
@@ -1375,6 +1377,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                           ephemeral=True, label=f"review:{record['run_id']}"), p)
         attempts = attempts_of(rev)
         usd += sum(a.get("ae_usd") or 0 for a in attempts)
+        used = {k: used[k] + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
         unknown += sum(1 for a in attempts if learn.cost_unknown(a))
         tried.append(f"{agent}:{model}:{effort}")
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
@@ -1403,6 +1406,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                    allow_subagents=False, ephemeral=True, label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(crev)
                 usd += sum(a.get("ae_usd") or 0 for a in attempts)
+                used = {k: used[k] + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
                 unknown += sum(1 for a in attempts if learn.cost_unknown(a))
                 tried.append(f"{agent}:{model}:{effort}")
                 cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
@@ -1417,7 +1421,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         v = rv.downgrade(v)               # whatever still has no repro does not start a fix round
         repro_note["downgraded"] = v.get("downgraded", 0)
     record["review"] = {**v, "reason": why, **(adopted or first), "run_id": reviewed["run_id"], "usd": round(usd, 4),
-                        **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {})}
+                        **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {}),
+                        **({"used": used} if req.max_usd is not None or req.max_tokens is not None else {})}
     same, unknown_review = review_overlap(writers, reviewed, wrote_tests=False)
     if same:
         note = SAME_VENDOR_NOTE
