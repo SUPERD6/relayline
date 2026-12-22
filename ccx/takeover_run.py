@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import time
 
+PROMPT = "prompt-takeover.md"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
+NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (review.reviewer_receipt)
 
 
 def enabled(cfg: dict) -> bool:
@@ -33,6 +35,16 @@ def still_running(pid: int | None, pid_start: str | None, wait: float = WAIT_S) 
         time.sleep(0.25)
 
 
+def keep_prompt(run_dir, text: str) -> str | None:
+    """Keep what the agent that goes on was sent, with secrets masked; the file's name, None when it could not be written."""
+    from .transcript import redact
+    try:
+        (run_dir / PROMPT).write_text(redact(text), encoding="utf-8", errors="replace")
+        return PROMPT
+    except OSError:
+        return None
+
+
 def switched_before(prev: dict) -> bool:
     """Did the earlier run already go on with another vendor's agent (quota, sudden stop, model at capacity)?"""
     moves = prev.get("capacity_recovery")
@@ -42,13 +54,18 @@ def switched_before(prev: dict) -> bool:
 
 
 def reviewers(prev: dict | None) -> tuple[str, ...]:
-    """Agents that reviewed the earlier run: whoever takes its fix round over must be of another vendor."""
+    """Agents that reviewed the earlier run: whoever takes its fix round over must be of another vendor. NOT_KNOWN
+    among them: the receipt does not say who it was, so it may be anybody and nobody takes over (#1677)."""
     review = (prev or {}).get("review")
+    review = review if isinstance(review, dict) else {}
     found = []
     for key in ("by", "first_by"):            # "<agent>:<model>:<effort>"; first_by: a second look replaced it
-        rung = review.get(key) if isinstance(review, dict) else None
-        name = rung.split(":", 1)[0] if isinstance(rung, str) else ""
-        if name and name not in found:
+        rung = review.get(key)
+        if key == "first_by" and rung is None:
+            continue
+        name = rung.split(":", 1)[0].strip() if isinstance(rung, str) else ""
+        name = name or NOT_KNOWN
+        if name not in found:
             found.append(name)
     return tuple(found)
 
@@ -62,7 +79,11 @@ def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: 
         return f"{listed.get('agent') or 'the other tool'} {listed.get('why') or 'is not in security.allowed_models'}"
     if no_task:
         return "the task as first given could not be read"
+    if NOT_KNOWN in reviewed:
+        return "it is not known who reviewed this job, so it could be the one that would go on"
     from .plan import no_switch_reason
-    return no_switch_reason(p, cfg, agent, tried + reviewed, True) or (
+    if why := no_switch_reason(p, cfg, agent, tried + reviewed, True):
+        return why + (f"; {', '.join(reviewed)} reviewed this job" if reviewed else "")
+    return (
         f"no other tool is set up and allowed, besides {', '.join(reviewed)} which reviewed this job" if reviewed
         else "no other tool is set up and allowed")

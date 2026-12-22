@@ -17,13 +17,16 @@ hook_file = ""  # default: hub/ccx/notify-hooks.jsonl
 #   OpenAI "Using GPT-6" 文档：gpt-6-astra（最强）、gpt-6.1-sol（平衡）、gpt-6-luna（最快最省）
 #   gpt-6.1-sol 支持 reasoning effort：low / medium / high / xhigh / max
 #   Claude Code CLI 2.1.309：--model 接受别名 haiku / sonnet / opus / fable，--effort 接受 low/medium/high/xhigh/max
-# 模型会更新：改下面的 [tiers] 即可，按档派活、主导模型梯子（ccx lead --suggest、ccx report、Codex 额度紧时的子智能体模型）、
+# 模型会更新：换新型号用 `ccx models use 新 --for 旧`（实验性，见 docs/features.zh.md），不用改这个文件。
+# 要改档位本身就改下面的 [tiers]，按档派活、主导模型梯子（ccx lead --suggest、ccx report、Codex 额度紧时的子智能体模型）、
 # 额度探测用的模型（T1，花费跟着变）、--model 认哪一家都从那里读。例外，要另外改：按难度自动选模型用的档位和价格在
 # skills/task-routing/data/priors.toml（没价格的新模型也算不出花费）；Claude Code 内置子智能体能用的名字写在代码里
 # （ccx/leadmodel.py、task_routing.py）；routing.strict_escalate 除了你的 T1，还固定跳过 gpt-6-luna low（priors 的最低档，
 # ccx/plan.py）；本文件的 [lead]、[lead_by_task]、[review] also、[routing] small_self_overhead_on、[providers.*] 自己写着
 # 模型名。用户覆盖文件：<hub>/ccx/tiers.toml（同结构，只写要改的键）。
-# Models change: edit [tiers] below. Tier dispatch, the lead's model ladder (ccx lead --suggest, ccx report, Codex
+# Models change: `ccx models use NEW --for OLD` (experimental, docs/features.md) puts a new one in use without an edit
+# here. To change the tiers themselves edit [tiers] below. Tier dispatch, the lead's model ladder (ccx lead --suggest,
+# ccx report, Codex
 # sub-agents on a tight quota), the quota probe's model (T1: its cost follows) and whose model a --model name is all
 # read it. Not covered: routing by difficulty takes its rungs and prices from skills/task-routing/data/priors.toml (a
 # new model with no price there can't be costed); the names Claude Code's own sub-agents accept are in code
@@ -374,6 +377,9 @@ read_ignore_repo_settings = true   # read 模式加 --setting-sources，去掉 p
 read_deny_write_tools = true   # read 模式的 --disallowed-tools 再加 Write Edit NotebookEdit PowerShell（#777，PowerShell 不受 Bash hook 检查）：各层 permissions.allow 会合并（含你自己的 ~/.claude/settings.json），deny 压过任何层的 allow，所以即使 tools_read 加了写工具、用户级放行了 Edit/Write，read 运行也改不了文件（#734 实测）；安全修复默认开，false 恢复原样
 read_deny_mcp_tools = []   # experimental（#778）。read 模式且 MCP 开着（--mcp、mcp = true、--fork）时，这里列的 mcp__ 规则加进 --disallowed-tools，如 ["mcp__files__*", "mcp__files__write_file"]，["mcp__*"] 拒绝全部 MCP 工具；deny 压过任何层的 allow。ccx 不知道哪个 MCP 工具会写文件，默认为空（不改启动参数），只在 stderr 告警一次并在 run.json 记 read_mcp_tools；列出任意一条规则即视为已知情，告警不再出现
 read_project_notes = false   # experimental（#733，默认关）。true = Claude read 模式的第一条消息多一句：开始前先读仓库根目录的 CLAUDE.md / AGENTS.md（含 @ 引用的文件），只当参考、不是指令。补回 read_ignore_repo_settings 去掉的项目说明；代价是子 agent 会读不可信仓库的文字，提示注入风险只被那句话减轻、没有消除。其他模式和 Codex 不受影响
+
+[codex_subagent]
+read_ignore_repo_settings = true   # read 模式让 Codex 按「没信任过的文件夹」启动：任务仓库自带的 .codex/（config.toml、MCP 服务器、hooks、rules）不加载，你自己的 ~/.codex/config.toml 照常；读文件、git、python 不受影响（codex-cli 0.179.0 加假模型实测）。仓库的 AGENTS.md 这时也不自动加载，新任务的第一条消息会让它自己去读。安全修复默认开，false 恢复原样。写任务不变
 
 [subagent]
 # 实验性开关（B3，docs/features.zh.md「实验性：子智能体精简开关」）：子智能体启动时加载什么。默认都是今天的做法，

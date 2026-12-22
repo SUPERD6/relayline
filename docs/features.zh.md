@@ -685,7 +685,7 @@ selfrun 行（`ae_usd` 写进账本）。另一类本来就是假设性估算：
 如果无法确认测试作者与实现方相互独立，测试审查会停止并返回 `unknown`。
 
 交接时能确认没有留下改动的厂商仍可审查。若能确认工作树已回到审查基线，后续续跑和返修只追溯此后参与的厂商。
-查看差异和撤销仍使用原来的基线。原先就有的未跟踪文件没记录初始内容，即使修改时间相同，也要保留可能改写过它的厂商。
+查看差异和撤销仍使用原来的基线。原先就有的未跟踪文件最多只记了哈希，即使修改时间相同，也要保留可能改写过它的厂商。
 Git 可能漏报带有 `assume-unchanged` 或 `skip-worktree` 标记的文件改动。交接时，审查范围内只要有这类标记，
 就无法确认作者没有留下改动。暂存内容与当前提交和磁盘文件都不同时也一样。例如，新文件暂存后又从磁盘移除
 （`AD`），下一位作者仍可从暂存区恢复它。如果这次尝试期间 HEAD 指向的提交变了，或快照缺少起始提交，
@@ -740,6 +740,24 @@ tier 表模型，why 写明实际模型和对应 tier。
 | T4 | 关键/研究级 | gpt-6-astra · xhigh | opus · max | pro |
 
 Gemini 用的是 CLI 的别名，新型号出来不用改配置；Gemini CLI 没有推理强度参数。
+
+**换新模型不用更新 ccx（实验性）。** `ccx models` 列出每个工具各级现在用哪个模型。
+`ccx models use gpt-7-sol --for gpt-6.1-sol`：凡是用来启动模型的表里写着旧模型的，都改跑新的：上面的分级（你自己的
+tiers.toml 也算）、按难度选模型用的那张表、`[review] by` 和 `also`、各 provider 的模型。`ccx models back` 退回上一次改动，再执行
+一次就再退一步；`--agent codex` 只管这一个工具。这个选择单独存在 `<hub>/ccx/models.json`，和程序分开；没有这个文件时一切照旧。
+- 新模型先按被它换掉的那个的能力估计起步，没有任何学到的结果。旧模型学到的东西留着，退回后继续算数。
+- 价格先看 ccx 自己的表；没有就看你自己写的 `[providers.<名字>] prices`（只对 `deepseek` 这类 provider 有用，
+  不要给 `codex`、`claude`、`dsh` 写），再看 task-routing 本来就存着的公开价目
+  （models.dev，每次刷新都会重新查）。都没有之前，它的花费显示为未知，只有选模型时先按旧模型的价估；按 token 付费的工具
+  会拒绝运行它，按难度选时仍用旧的。Claude 的全名（`claude-opus-5-5`）在那之前按它的别名计价，和以前一样。
+- 新模型用不了时（Codex 自己的清单里没有，或账号被拒绝过），按难度选和换模型都会退回旧的那个（`dsh` 没有自己的能力档，
+  不会退回，看到的是它自己的报错）。ccx 不检查新模型好不好。
+- 你自己点名的模型（`--model`、角色）照点名的跑。设了 `security.allowed_models` 的，只有名单里的模型能换上，名单只有你能加；
+  没设名单时，agent 也能自己执行 `ccx models use`。
+- 不跟着换的：`[lead]` 和 `[lead_by_task]`（你自己的对话用什么模型），以及 task-split 里每个模型的时长估计
+  （`ccx plan size --rung` 不认识新模型）；还有你自己点名写了模型的 `[review] tests_model` 和 preset 里的各步。
+- `opus`、`sonnet`、`haiku` 一直指 Claude Code 里最新的那个。想固定在某一版：`ccx models use claude-opus-5-5 --for opus`。
+
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
 
 **按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
@@ -977,8 +995,10 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。只有一个例外：这段时间内
   刚成功回答过（ccx 派的活，或你自己的 Claude Code 对话）、之后没有出错或被拒的，说明用得了，算 `yes`，理由里写明
   剩多少不明；额度已知的排在它前面。（经网关或 API key 用 Claude 型号的，ccx 分不出来。）
+  你自己的 Claude Code 对话在最近一次读数和回答之后说额度用完了，就算 `no`，直到有更新的读数或回答，或那个窗口重置；
+  不知道何时重置时，保持到读数会过期的时长（至少一小时，五小时额度最多五小时）。被拒的说法 ccx 认不出时算 `unknown`。
   `tight: true` 沿用派活时的线（`quota.avoid_above`，或照这速度撑不到重置）：还能用，但排最后。
-- 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行（成功过的
+- 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行或你自己对话里的回答（成功过的
   7 天内算数；因登录被拒的算没登录，过了 `auto_refresh_min` 改为不明）。没登录就在官方工具里登录，ccx 不收密码。
 - 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了、之后出过登录错误，或上次答的是没登录时，会运行各家自己的
   `--version` 和登录状态命令。Antigravity 不在这台电脑上留额度记录，所以上次的回答过期时也会运行它自己的额度命令
@@ -988,7 +1008,13 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   没报成，并且没有读数或读数过期，才发一次上面说的极小请求，输出里写明发给了谁（`requests`）。回答存在
   `<hub>/ccx/agents-asked.jsonl`，不含账号、套餐和邮箱。
 - 最后一行给出的那家如果还没确认能用，会写明「可以先试」（`pick.usable: unknown`）。和派活一样，不明的排在额度紧的前面。
-- `ccx route` 和 `ccx run` 仍按原来的办法选：共用的是「额度紧」的线和登录结果，不看 `usable`。
+- `ccx route` 和 `ccx run` 仍按原来的办法选：共用的是「额度紧」的线和登录结果，不看 `usable`。只有断掉换人
+  （`defaults.crash_fallback`）按这里当时的答案挑：`usable: no` 的不启动，不明的和额度紧的，等没有额度够的能接时才用
+  （你用 `--reviewer` 点名的审查者不管额度多少都排最后）。`quota.routing` 或 `routing.require_ready` 关着时，仍按原来的办法选。
+  结果里写明选中的那家当时是什么情况（`takeover.chosen`）；没人能接时，写明每一家为什么不行。
+- 接手的那家用它自己的型号，你给第一家点了名也一样：按这件活的难度，没有难度就按任务的文字，从离得最近、给它配了型号的那一档
+  取（配了一档就够，但排在每档都配了的后面）。
+- 发给它的原文存成 `prompt-takeover.md`，和这次运行的 `prompt.md` 放在一起，密钥已遮掉（`takeover.prompt`、`quota_fallback.prompt`）。
 - Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
   一份时仍算能用，标 `tight`；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
 - 模型来自你的设置；`verified` 表示每个型号都在官方工具自己的型号表里，或在这台电脑上跑成功过；`at` 是读到那张表的时间。一个都没配时列出官方
@@ -1017,6 +1043,9 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 ## 安全边界
 
 - 子智能体默认**可以改文件**（Codex `workspace-write` 沙箱；Claude `acceptEdits` 加工具白名单，只放行 git/python/pytest/npm/node 命令）。只想让它分析时加 `--mode read`（Codex 的是沙箱；Claude 的是允许清单，加执行前的命令检查（#706）和部分禁止规则（#672），仍不是写入屏障，见 #650、#682）。多个并行写任务自动放进不同 git worktree。
+- **仓库自带的设置**（hooks、MCP 服务器、命令规则）能启动程序。Claude 和 Codex 的只读任务不加载它们。Antigravity 和 Gemini
+  做不到，所以在这种仓库里，你看过那些文件并输入 `ccx held . --kind <工具> --ok` 之前，ccx 不用它们跑只读任务；文件变了重新问。
+  写任务会打印一行，说明里面写了要启动什么；上一次 ccx 运行改过的设置要先等你看过。详见[威胁模型](threat-model.zh.md#仓库自带的设置)。
 - Worktree 位置：`[worktree] location = "sibling"` 保留原默认目录
   `<repo 父目录>/.ccx-worktrees/<repo 名>/<run_id>`。用 `ccx config set worktree.location inside` 把新 worktree 放到
   `<repo>/.ccx/worktrees/<run_id>`，位于项目文件夹内；设回 `sibling` 即恢复默认。复用 hub 的覆盖顺序
@@ -1053,6 +1082,12 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   只是项目那边这时变了，或者 git 一时读不出提交的内容时，拒绝说明会让你把同一条合并命令再跑一次。
   改动大小和审查看到的 diff 按运行起点的 `.gitattributes` 算（要 git 2.41 以上；更旧的 git 按现在的文件算），大小不会比按现在的属性算更小。
   新文件超过审查材料里给的 4000 字、或 diff 超过 `[review] max_diff_chars` 时，末尾有一行写明只显示了多少。git 读不出改动时，这次审查记 `not-run` 并写明原因。
+  运行前 git 还没跟踪的文件，被这次运行改了或删了也算改动（#1558）。它原来的内容没有留存，只记了哈希（或
+  大小和写入时间），所以审查者拿到的是它现在的全文（同样最多 4000 字），并有一行说明。含密钥的文件如果既没忽略也没跟踪，
+  被运行改了以后，内容也会像新文件一样发给审查者：请把它写进 `.gitignore`。
+  要求了审查（`--review on` 或 `[review] mode = "on"`，或任务标了 `visible`、`critical`）却没找到改动时，记 `not-run`
+  并写明原因。这样的运行以前显示 `DONE`，现在显示 `PARTIAL`，退出码不变。ccx 看不到的有：`.gitignore` 排除的文件、
+  运行所在文件夹以外的未跟踪文件、仓库外或嵌套在里面的另一个仓库里的改动、没有 git 的文件夹里的改动，这些要自己检查。
   `ccx q accept` 合并前先核对：合进去后项目里变的，和这一块从起点算起自己的改动是否一致。不一致时不合并，列出文件和手动合
   的步骤（`--dry-run` 也会说）。在 worktree 里做的没有冲突的同步或 rebase 照常能过。报冲突后，由你自己把项目分支合进
   worktree 解掉，再 accept；如果是运行解的（`ccx resume` 也算），或运行又改了它从项目同步来的那一行，就看过后手动合。
