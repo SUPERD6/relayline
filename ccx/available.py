@@ -287,8 +287,9 @@ def _run(argv):
 # ---------------------------------------------------------------- what ccx already has on record
 def _last_runs(p) -> dict[str, dict]:
     """agent -> {"ok": when its last run that worked ended, "failed": when the service last did not serve it, "auth": when
-    it last refused it for its login, "models": models that have worked here}, from the ledger and, for "ok" and
-    "failed", the tool's own conversations."""
+    it last refused it for its login, "spent": (when it last said in the tool's own conversations that the quota is
+    used up, the window it named), "unsure": when it refused there in words that may mean that, "models": models that
+    have worked here}, from the ledger and, for "ok", "failed" and "auth", those conversations too."""
     from . import ledger, sessions
     from .rungs import split_rung
     out: dict[str, dict] = {}
@@ -320,17 +321,18 @@ def _last_runs(p) -> dict[str, dict]:
             got["failed"] = max(got["failed"], at)
     for agent in sessions.readable():      # used without ccx: by the person, or as the lead
         try:
-            last = sessions.last_answer(agent, now - LAST_RUN_DAYS * 86400)
+            said = sessions.last_answer(agent, now - LAST_RUN_DAYS * 86400)
         except OSError:
-            last = None
-        if last and last[0] <= time.time():
-            got, key = out.setdefault(agent, _no_runs()), "ok" if last[1] else "failed"
-            got[key] = max(got[key], last[0])
+            continue
+        for word, (at, window) in said.items():
+            if at <= time.time():
+                got = out.setdefault(agent, _no_runs())
+                got[word] = max(got[word], (at, window) if word == "spent" else at)
     return out
 
 
 def _no_runs() -> dict:
-    return {"ok": 0, "failed": 0, "auth": 0, "models": set()}
+    return {"ok": 0, "failed": 0, "auth": 0, "spent": (0, ""), "unsure": 0, "models": set()}
 
 
 def _login(state: dict, ran: dict, now: float, max_age: float) -> dict:
@@ -389,16 +391,23 @@ def _quota(p, agent: str) -> tuple[list[dict], dict]:
             for (g, name), w in named.items()], named
 
 
-def _stopped(p, agent: str, since: float, now: float) -> dict | None:
-    """The last quota stop of this agent when nothing newer (a reading, a run that worked) has replaced it and its
-    window has not reset: {"reset": epoch or None, "model": the one it was stopped on}."""
+def _stopped(p, agent: str, since: float, now: float, own: tuple[float, str], wins: dict, hold: float) -> dict | None:
+    """The last quota stop of this agent, in a ccx run or (`own`: when, and the window named) in the person's own
+    conversation, when nothing newer (a reading, a run that worked) has replaced it and its window has not reset:
+    {"reset": epoch or None, "model": the one the run was stopped on, None when not known}. One without a known reset
+    holds for `hold` seconds."""
+    at, window = own
+    # the reading before it says when the window it names resets
+    ends = next((w["resets_at"] for (_, name), w in wins.items() if name == window and (w["resets_at"] or 0) > at), None)
+    most = min(hold, 5 * 3600) if window == "five_hour" else hold
+    seen = {"reset": ends, "model": None} if at > since and (ends > now if ends else now - at < most) else None
     row = next((r for r in reversed(quota.recent_stops(p, 50)) if isinstance(r, dict) and r.get("agent") == agent), None)
     if not row or not quota._unix_seconds(row.get("ts")) or row["ts"] <= since:
-        return None
+        return seen
     reset = row.get("retry_after")
     if quota._unix_seconds(reset) and reset:
-        return {"reset": reset, "model": row.get("model")} if reset > now else None
-    return {"reset": None, "model": row.get("model")} if now - row["ts"] < 3600 else None
+        return {"reset": reset, "model": row.get("model")} if reset > now else seen if at > reset else None
+    return {"reset": None, "model": row.get("model")} if now - row["ts"] < hold else seen
 
 
 def _clock(ts) -> str:
@@ -474,12 +483,17 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         known, old, wins = ({n: w for n, w in part.items() if n[0] not in out_of} for part in (known, old, wins))
     elif spent:
         return end("no", "avail_why_spent", **window(*max(spent, key=lambda x: x[1]["resets_at"] or 0)))
-    stop = _stopped(p, agent, max(newest, ran["ok"]), now)
+    # at least as long as a reading counts: one from before the stop must not come back as quota left
+    since, hold = max(newest, ran["ok"]), max(3600, _max_age(cfg) * 60)
+    stop = _stopped(p, agent, since, now, ran["spent"], wins, hold)
     if stop:                               # stopped on a model by name: the account's own may be on the other quota
-        return end("unknown" if by_name and stop["model"] != by_name["model"] else "no", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
+        return end("unknown" if by_name and stop["model"] != by_name["model"] else "no",
+                   "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
     if not models and not by_name:         # last of what stops it: with a model it could take work (plan._who_can_now)
         row["no_model"] = True
         return end("no", "avail_why_not_allowed" if _models(cfg, agent, limited=False) else "avail_why_model")
+    if ran["unsure"] > since and now - ran["unsure"] < hold:               # neither used up nor what an older reading says
+        return end("unknown", "avail_why_noquota")
     if row["login"]["state"] == "unknown":
         return end("unknown", "avail_why_login_unknown")
     if offered and models and not set(models) & (set(offered["models"]) | ran["models"]):
