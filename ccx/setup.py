@@ -55,9 +55,9 @@ def first_target(agents: list[str]) -> str:
 
 
 def first_lines(agents: list[str], indent: str) -> list[str]:
-    """The suggested first delegation, and, for a tool that ships no model while the tiers table gives it none
-    (Antigravity), the line saying how to give one: the command alone would stop at "no model"."""
-    from .agents import has_model, model_hint
+    """The suggested first delegation, and, for a tool that ships no model while the tiers table gives it none and that
+    cannot run on the account's own, the line saying how to give one: the command alone would stop at "no model"."""
+    from .agents import has_model, model_hint, own_model
     from .config import load_config
     to = first_target(agents)
     out = [indent + first_command(to)]
@@ -65,7 +65,7 @@ def first_lines(agents: list[str], indent: str) -> list[str]:
         cfg = load_config(paths())
     except (OSError, ValueError):
         cfg = {}
-    if not has_model(to, cfg) and model_hint(to):
+    if not has_model(to, cfg) and not own_model(to) and model_hint(to):
         out.append(f"{indent}first give {to} a model{model_hint(to)}")
     return out
 
@@ -122,9 +122,10 @@ class Wizard:
 
 def _login_ok(agent: str) -> bool | None:
     import subprocess
-    from .agents import get
+    from .agents import can_ask, get
+    from .runners import cli_version
     cmd = get(agent).login_argv            # its login-status command; None: ccx can't tell
-    if not cmd:
+    if not cmd or not can_ask(agent, cli_version(agent) if get(agent).asks_since else None):
         return None
     try:
         r = subprocess.run([*bin_argv(agent), *cmd], capture_output=True, text=True, timeout=30,
@@ -135,7 +136,9 @@ def _login_ok(agent: str) -> bool | None:
     try:
         return bool(json.loads(r.stdout).get("loggedIn"))
     except (json.JSONDecodeError, AttributeError):
-        return r.returncode == 0 and "not logged in" not in out.lower()
+        if "not logged in" in out.lower():
+            return False
+        return {0: True, 1: False}.get(r.returncode)       # another exit code is no answer (as available.login_answer)
 
 
 PLUGIN_SOURCE = "SUPERD6/relayline"     # the repository is its own marketplace (.claude-plugin/marketplace.json)

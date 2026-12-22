@@ -38,7 +38,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `doctor` | 检查安装、登录和接线。`--verbose`、`--codex-lead`、`--backfill-kinds`（一次性，见下） | 普通功能 |
 | `doctor --codex-rule` | 打印一条规则，让沙箱里的 Codex 主导能在沙箱外运行 ccx | 实验性（还没在真实运行里核对过） |
 | `run` | 把一件事交给另一个智能体（全部选项见下） | 实测：见[实测](measured.zh.md) |
-| `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--check`、`--tier`、`--no-escalate`、`--budget`、`--max-usd`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file` | 普通功能 |
+| `resume` | 在同一个子会话里接着做。`--bg --wait`、`--env-fixed`、`--model --effort`、`--review`、`--reviewer`、`--check`、`--tier`、`--no-escalate`、`--budget`、`--max-usd`、`--namecheck`、`--from`、`--brief-file`、`--user-task-file` | 普通功能 |
 | `stop` | 停掉正在跑的委派（整棵进程树）。`--wait`。只有确认进程已经退出才算停了；确认不了就返回 `status: stop_unknown`、退出码 2，并写明下一步查什么（#1340）。`--abandon`：不再管这个运行，不结束它的进程，记成 `abandoned`（实验性，只用假 CLI 测过） | 普通功能 |
 | `undo` | 把可写运行改过的文件放回去；不带 `--apply` 只演练；`--wrong` 同时记一个判定；`--piece` 用于合并批次的运行；运行本身或接续它的运行还在跑时，`--apply` 会被拒绝（先 `ccx stop`；不带 `--apply` 的预演照常，并说明这一点；#888） | 普通功能 |
 | `verify` | 记录你的判定（`--ok 1/0`、`--note`、`--reason`、`--dismiss`）；抽查和扫描选项见下 | 普通功能 |
@@ -138,7 +138,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 |---|---|---|
 | 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok` | 普通功能 |
 | 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能；`--seat` 实验性（seat：只有假 CLI） |
-| 验收 | `--check CMD`、`--review auto\|on\|off`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--strict-brief` 实验性；其余普通功能 |
+| 验收 | `--check CMD`、`--review auto\|on\|off`、`--reviewer 哪家[:型号[:强度]]`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--reviewer`（目前只用假 CLI 测过）和 `--strict-brief` 实验性；其余普通功能 |
 | 后台 | `--bg`、`--wait 秒` | 普通功能 |
 | 谁来做 | `--to`、`--from`、`--provider`、`--role`、`--model`、`--effort`（只和 `--model` 或 `--provider` 一起才生效）、`--tier T0..T4`、`--tradeoff save\|balanced\|fast\|cheapest`、`--no-escalate`、`--no-fallback`（只拦额度用完转别家，不拦换型号；`ask --no-fallback` 两样都拦） | `--tradeoff save` 是发布的默认值（没有测量把它和其他档位比过）；`--role` 实验性（角色：只有假 CLI）；`--provider` 用于 Kimi、GLM、Qwen、OpenRouter 时实验性（已适配，没真跑过；只有 DeepSeek 真跑过）；额度用完时默认切换到另一个智能体（`--no-fallback` 可关，该选项本身仍是普通功能）实验性（只有假 CLI，没见过真实额度用完）；其余普通功能 |
 | 路由评分表 | `--files`、`--independent-parts`、`--coupling`、`--clarity`、`--risk`、`--novelty`、`--b`、`--minutes`、`--kind` | 普通功能 |
@@ -147,7 +147,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | 自主和队列 | `--autonomy L0\|L1\|L2`、`--approved`、`--proposal`、`--task`、`--step`、`--quota 智能体=已用`、`--force`、`--no-ab` | 普通功能（L0/L1）；`--autonomy L2` 实验性（自动合并的端到端尚未验证）；`--quota` 实验性（额度排序和改派：只有假 CLI 和回放样本） |
 | 先看看 | `--dry-run`：显示会试哪几档；什么也不跑 | 普通功能 |
 
-上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --plan`）、
+上面表里没写的其他命令选项：`ccx q add`（`--brief --dep --parent --check --minutes --mode --kind --to --budget --request-id --plan`）、
 `q ls`（`--gate --long`）、`q run` 和 `q resume`（`--max --once --lanes --gate --from --force --bg`）、`q accept`（`--all-ready --check --dry-run --into-protected`）、
 `q done`（`--ok --note`）、`verify` 的抽查（`--sweep --after-h --sample --list --days --project --state --include-evals
 --builtin --b --agent-id`）、`route` 和 `propose`（`--lead --ctx-files --ctx-tokens --lead-ctx --turns-left --requests
@@ -202,6 +202,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `git.auto_stage_resolved`（`false`） | 主机暂存没有冲突标记的已解决路径；从不提交（[git-pending](git-pending.zh.md)） | 实验性 |
 | `security.env_scrub`（`true`） | 启动子智能体（以及 `ccx relay continue` 起的新主导）时按固定名单（`ccx/childenv.py`）去掉别家的登录变量：接第三方模型（DeepSeek、Kimi 等）的运行一个都不带，再叠加它自己 `env` 表里写的；原生 Claude / Codex / DSH / Gemini 保留自家的。只记变量名（run.json 的 `env_withheld`），从不记值。`false` 对所有运行恢复原来的继承方式（run.json 记 `env_scrub: "off"`）（[功能详解](features.zh.md)、[威胁模型](threat-model.zh.md)） | 实验性（作为安全修复默认开，#907 / #909；只用假 CLI 验过，没有真实运行测试） |
 | `security.env_pass`（`[]`） | 名单上本该扣下、但要照样传给子智能体的变量名；`ccx config set` 里用 `;` 分隔（整个名单被替换；只写变量名，不支持通配符）。接第三方模型的运行，以及主导跑在第三方模型上时起的 Claude 子智能体，拿不到这样放行的 Claude / OpenAI 登录和地址；`env_scrub` 为 `false` 时不起作用（[功能详解](features.zh.md)） | 实验性（同 `env_scrub`） |
+| `acp.agents`（`[]`） | 走 ACP、不走自己命令行参数的几家，`ccx config set` 里用 `;` 分隔；目前只有 `antigravity` 能写；`""` = 都不走（[ACP](acp.zh.md)） | 实验性（假 CLI 测过，真的 `agy` 在 Linux 上对着假模型跑过；没用账号，没上 Windows） |
 | `security.allowed_models`（`[]`） | 允许启动的子智能体型号，写成 `agent:model`；`ccx config set` 里用 `;` 分隔（整个名单被替换；`""` 清空）。出现在名单里的那一家只能用它列出的型号，没出现的不受限；`[]` 表示不限制。精确比较（区分大小写，不展开别名），不看 effort；型号名本身带冒号的，在 agent 后面整段照写（`codex:vendor/x:free` 只放行完整的 `vendor/x:free`，不放行 `vendor/x`；最后一段是强度名的条目，如 `codex:x:high`，仍然拒绝）。在 ccx 启动子智能体的地方生效（`ccx run`、`resume`、`ask`、`batch`、`way`、`q run`、`discuss`、审查返修轮）：你点名的型号不在表里，启动前就拒绝（退出码 3；`--bg` 下写一条 kind 为 `refused` 的已结束记录）；ccx 自己加进计划的档（升档、便宜先试）不在表里就从计划里去掉（`ccx run --dry-run` 的 `model_allowlist` 只显示计划阶段去掉的档）。运行中的替换（型号不可用时换一个）、额度回退、容量切换，目标不在表里时 ccx 不会启动它（和没有回退时一样停下），运行记录和回执里的 `model_allowlist` 写明哪一步想用什么（同一次运行里停了两次，先前那次留在 `model_allowlist_earlier`；表拒绝了返修轮时，`ccx show` 不再等它）。多步命令先查再开始：`way` 和 `discuss` 在第一步之前把每一步或每个发言方都查一遍，被拒（退出码 3，`--dry-run` 同样）会说是哪一步，什么都没启动（不会出现规划者先跑、执行者才被拒）；`batch` 把表拒绝的任务留在外面、写进 `do_yourself`（带 `refused: "security.allowed_models"`），其余照跑（全部任务都被拒时 `results` 为空，退出码 0）；预先授权的提案（`--proposal`）在用掉它唯一的一次之前先检查，改好名单后同一个提案还能用；`q run` 记录拒绝原因并累计一次失败。未达到 `defaults.queue_failure_limit` 时该块回到 `todo`，下次 `q run` 自动重试，达到上限后保持 `failed`。你手写在 `[permissions].<cli>.<mode>` 和 `[providers].<名>.args` 里的参数，在名单限制了那一家时也会被读（#1081）：里面带了不在表里的型号参数（`--model X`、`--model=X`、`-m X`、Claude Code 的 `--fallback-model`、Codex 的 `-c model=X` / `--config model=X`），这次尝试启动前就停下，原因里点名是哪一处配置；表内型号照常启动。没设名单、或名单没限制这一家时什么都不读。不读的有：通过 `--settings`（文件或内联 JSON）、`--patch`、`--profile` 带进来的型号；环境变量里的型号（例如 `[providers].<名>.env`）；带前缀的配置键（`-c profiles.<名>.model=...`、`-c profile=<名>`）；Gemini 合并的短参数（如 `-ym X`，没装 gemini，未在本机核对，合并的短参数不认）。ccx 自己选型号的地方，只在表里选，不会选出来再被拒：按难度（`--b` / 评分）选和它的升档、`--to auto` 按档位选（选档位型号在表里的那一家）、额度回退、容量切换、独立审查者（换下一个候选；实验性且默认关的 `routing.cold_start` 仍可能换成档位型号，那时被清单拒绝；一个都没有时审查记 `not-run` 并写原因）。表里没有任何 task-routing 能排序的型号时，和以前一样拒绝（退出码 3；`--bg` 写一条 `refused` 记录；`ccx q run` 记录拒绝原因，失败次数计入同一重试上限；`ccx batch` 把这个任务放进 `do_yourself`；`ccx route` 等建议类命令把原因写进 `advice`，不报错）；你自己点名的型号或 agent 同样拒绝，不会替你换。额度探测在它要用的 T1 型号不在表里时不跑（stderr 一行说明，读数保持原样）；`ccx relay continue` 对受限的目标直接拒绝，因为它不传型号、ccx 说不出命令行会用哪一个（改用 `ccx run --model <表内型号>`）；语义契约那次调用遇到表外型号也不启动。**没覆盖**（#1059）：子智能体自己再起的子智能体（Codex 的 multi_agent、Claude 的 Agent 工具），以及 `ccx fresh --launch` / `ccx send`（它们不是启动子智能体） | 实验性 |
 | `security.credential_guard`（`false`）、`security.credential_dirs`（`[]`） | 不让子智能体访问凭据目录（[凭据防护](credential-guard.zh.md)） | 实验性（Claude 是工具拒绝，不是系统级隔离；Codex 是 beta） |
 

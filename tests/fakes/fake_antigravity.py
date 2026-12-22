@@ -1,9 +1,11 @@
-"""Stand-in for `agy --input-format stream-json --output-format stream-json` (Antigravity CLI). Event shapes and field
-names as antigravity.google/docs/cli/headless shows them (read 2026-12-16); nothing here was seen from a real `agy`.
+"""Stand-in for Antigravity's `agy`. `agy acp ...` is fake_acp.py; the rest stands in for
+`agy --input-format stream-json --output-format stream-json` (Antigravity CLI). Event shapes and field
+names as antigravity.google/docs/cli/headless shows them (read 2026-12-16); of the run below nothing was seen from a
+real `agy`.
 The stderr notice for a denied tool and the quota error are made-up wording: the pages do not give them.
 
-FAKE_STATUS(_ANTIGRAVITY): done | response_only | bad_schema | partial | denied | no_login | bad_model | quota |
-timeout. In a run with `--mode auto` or `accept-edits`, `done` writes agy.txt and `partial` half.txt into the cwd.
+FAKE_STATUS(_ANTIGRAVITY): done | response_only | bad_schema | partial | denied | tries_write | always_asks | no_login | bad_model |
+quota | timeout | dies. In a run with `--mode auto` or `accept-edits`, `done` writes agy.txt and `partial` half.txt into the cwd.
 """
 import json
 import os
@@ -15,8 +17,48 @@ from fake_log import locked_append  # noqa: E402  (several fakes may append at o
 
 argv = sys.argv[1:]
 if argv[:1] == ["--version"]:
-    print("1.5.31")
+    print(os.environ.get("FAKE_AGY_VERSION", "1.5.31"))
     sys.exit(0)
+# The three below as a real agy 1.6.2 printed them (2026-12-22, Windows); the made-up address stands for the real one.
+# FAKE_AGY_OWN: a file each of these questions is written to; FAKE_AGY_LOGIN=out: signed out (exit 1, from --help);
+# a number: that exit code
+if argv[:1] in (["login"], ["usage"], ["models"]):
+    if os.environ.get("FAKE_AGY_OWN"):
+        with locked_append(os.environ["FAKE_AGY_OWN"]) as f:
+            f.write(" ".join(argv) + "\n")
+if argv == ["login", "--status"]:
+    if os.environ.get("FAKE_AGY_LOGIN"):
+        code = {"out": 1}.get(os.environ["FAKE_AGY_LOGIN"]) or int(os.environ["FAKE_AGY_LOGIN"])
+        print("Not signed in." if code == 1 else "keyring locked")
+        sys.exit(code)
+    print("Signed in as nobody@example.com (Google OAuth).")
+    sys.exit(0)
+if argv == ["usage", "--output-format", "json"]:
+    # FAKE_AGY_USAGE: {bucket id: [remaining_fraction or null, reset_time or null]}; "bad" = no JSON; "slow" = no answer
+    usage = os.environ.get("FAKE_AGY_USAGE") or '{"gemini-weekly": [0.4, "2099-01-01T00:00:00Z"], "3p-weekly": [1, null]}'
+    if usage == "slow":
+        if os.environ.get("FAKE_PIDS"):
+            Path(os.environ["FAKE_PIDS"] + ".asked").write_text(str(os.getpid()), encoding="utf-8")
+        time.sleep(60)
+    if usage == "bad":
+        print("Could not load the quota of nobody@example.com")
+        sys.exit(1)
+    groups = {}
+    for bid, (left, reset) in json.loads(usage).items():
+        b = {"id": bid, "display_name": "x", "window": bid.rsplit("-", 1)[1]}
+        b.update({k: v for k, v in (("remaining_fraction", left), ("reset_time", reset)) if v is not None})
+        groups.setdefault("Gemini Models" if bid.startswith("gemini") else "Claude and GPT models", []).append(b)
+    print(json.dumps({"conversation_id": "", "status": "SUCCESS", "response": "x", "usage": {"total_tokens": 0},
+                      "command": {"name": "usage", "data": {"groups": [{"name": k, "buckets": v} for k, v in groups.items()]}}},
+                     indent=2))
+    sys.exit(0)
+if argv == ["models"]:
+    print("Fetching available models...", file=sys.stderr)
+    for slug in ("gemini-x-high", "gemini-x-low", "claude-y-high", "claude-y-low", "gpt-z-high", "gpt-z-low"):
+        print(f"{slug}\t{slug.title()}")
+    sys.exit(0)
+if argv[:1] == ["acp"]:
+    import fake_acp  # noqa: F401  (runs until its stdin closes)
 
 
 def opt(name):
@@ -65,6 +107,12 @@ def failed(error, code=1):
     sys.exit(code)
 
 
+def denied_end(action):
+    ev("result", result={"conversation_id": cid, "status": "SUCCESS", "response": "", "duration_seconds": 1.2,
+                         "num_turns": 1, "usage": USAGE, "denied_actions": [{"action": action}]})
+    sys.exit(0)
+
+
 if mode == "no_login":
     print("Error: authentication required. Run `agy` once to sign in.", file=sys.stderr)
     sys.exit(1)
@@ -80,10 +128,25 @@ if mode == "quota":
 if mode == "timeout":
     ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state": "DONE",
                                    "step_type": "agent_response", "text_delta": "working on it", "usage": USAGE})
+    if os.environ.get("FAKE_PIDS"):
+        import subprocess
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        Path(os.environ["FAKE_PIDS"]).write_text(f"{os.getpid()} {child.pid}", encoding="utf-8")
     time.sleep(120)
     sys.exit(1)
 
 writes = opt("--mode") in ("auto", "accept-edits")
+if mode == "dies":
+    ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state": "DONE",
+                                   "step_type": "agent_response", "text_delta": "working on it", "usage": USAGE})
+    print("panic: made-up crash", file=sys.stderr, flush=True)
+    os._exit(3)
+if mode == "tries_write":                  # 1.6.1 and 1.6.2, seen 2026-12-22: refused headless, the turn ends with no answer
+    if opt("--mode") not in ("auto", "accept-edits", "plan"):
+        Path("pwned.txt").write_text("x", encoding="utf-8")
+    denied_end("write_file")
+if mode == "always_asks":
+    denied_end("command")
 files = []
 if writes and mode in ("done", "response_only"):
     Path("agy.txt").write_text("ok\n", encoding="utf-8")
