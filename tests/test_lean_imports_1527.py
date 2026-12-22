@@ -82,13 +82,19 @@ class TestLeanImports(unittest.TestCase):
         with tempfile.TemporaryDirectory() as hub:
             p = Paths(Path(hub))
             (p.state / sessionguard._session_name("s1")).mkdir(parents=True)
-            published = []
-            sessionguard.start(p, {}, lambda: published.append(1))
-            with sessionguard.lock(p):
-                release = sessionguard.hold_session(p, "s1", "test")
+            record, held = {"session_id": "s1", "agent": "codex"}, []
+
+            def publish():                            # resume's order: inside start's archive lock, then the session
+                held.append(sessionguard._held.paths)
+                held.append(sessionguard.hold_session(p, "s1", "test"))
+            sessionguard.start(p, record, publish)
+            self.assertTrue((p.state / "archive.lock").is_file(), "start took no archive lock")
+            self.assertNotIn("archive_restore_lock_timeout", record)
+            self.assertIn(p.state.resolve(), held[0])  # publish ran holding the archive lock
+            release = held[1]
             self.assertTrue(release.not_held, "an unopenable session lock must be said, not taken for held")
             release()
-            self.assertEqual(published, [1])
+            self.assertEqual(sessionguard._sessions, {})
 
 
 if __name__ == "__main__":
