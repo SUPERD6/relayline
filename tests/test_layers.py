@@ -25,7 +25,8 @@ class TheCheck(unittest.TestCase):
     def run_on(self, sources: dict, table: dict = TABLE):
         """check() on a small ccx/ whose files hold these sources."""
         with tempfile.TemporaryDirectory() as td:
-            for name, text in {**dict.fromkeys(("__init__", "a", "b", "c", "d/__init__", "d/e"), ""), **sources}.items():
+            empty = dict.fromkeys(("__init__", "a", "b", "c", "d/__init__", "d/e"), "")
+            for name, text in {**empty, **sources}.items():
                 f = Path(td, "ccx", f"{name}.py")
                 f.parent.mkdir(parents=True, exist_ok=True)
                 f.write_text(text, encoding="utf-8")

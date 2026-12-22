@@ -64,8 +64,8 @@ def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], list[
     back = {(a, b) for a, b in found if a in rank and b in rank and rank[a][0] < rank[b][0]}
     for a, b in sorted(back):
         if f"{a} -> {b}" not in known:
-            wrong.append(f"{found[a, b]}: {a} ({rank[a][1]}) imports {b} ({rank[b][1]}), a later layer. Move the shared "
-                         f"part down, or have the caller pass it in")
+            wrong.append(f"{found[a, b]}: {a} ({rank[a][1]}) imports {b} ({rank[b][1]}), a later layer. "
+                         f"Move the shared part down, or have the caller pass it in")
     return wrong, sorted(known - {f"{a} -> {b}" for a, b in back}), back
 
 
@@ -97,7 +97,8 @@ def knots(found) -> list[int]:
 
 def main(argv: list[str]) -> int:
     modules, found = imports()
-    wrong, unused, back = check(modules, found, tomllib.loads((ROOT / "scripts" / "layers.toml").read_text(encoding="utf-8")))
+    table = tomllib.loads((ROOT / "scripts" / "layers.toml").read_text(encoding="utf-8"))
+    wrong, unused, back = check(modules, found, table)
     if "--stats" in argv:
         print(f"modules {len(modules)}, imports between them {len(found)}, wrong way {len(back)}, "
               f"pairs importing each other {sum((b, a) in found for a, b in found) // 2}, "
