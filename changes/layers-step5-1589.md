@@ -3,4 +3,4 @@
   the reading of Claude Code's own files into `agents/sessions_claude.py` (from `context` and `recover`), the subscription
   ladder into `tiermodels`, and the launch receipt and the same-process check into `runners`. A name nothing in
   this repository imports from its old module any more is only at the new one (such as `bind_receipt`, `claude_stream_floor`,
-  `STATE_KEEP`). Eight wrong-way imports fewer (#1589).
+  `STATE_KEEP`, and helpers like `recover._claude_partial`). Eight wrong-way imports fewer (#1589).
