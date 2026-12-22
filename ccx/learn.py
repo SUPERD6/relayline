@@ -97,15 +97,18 @@ def tier_plan(p: Paths, tradeoff, brief: str = "", minutes: float | None = None,
 
 
 def not_routine(p: Paths, agent: str, model: str, effort: str) -> str:
-    """The effort for a review or for work at risk critical: `effort`, or the model's weakest one that priors.toml does
-    not mark `routine` (a low effort whose ability is only guessed) when it is."""
+    """The effort for a review or for work at risk critical: `effort`, or the model's weakest one, no weaker, that
+    priors.toml does not mark `routine` (a low effort whose ability is only guessed) when it is."""
     try:
         rows = [r for r in module(p, "routing").load_priors()["rungs"] if (r["agent"], r["model"]) == (agent, model)]
     except Exception:  # noqa: BLE001 — no routing skill, or a broken copy: nothing is marked
         return effort
-    if not any(r["effort"] == effort and r.get("routine") for r in rows):
+    marked = max((r["theta"] for r in rows if r["effort"] == effort and r.get("routine")), default=None)
+    if marked is None:
         return effort
-    return min((r for r in rows if not r.get("routine")), key=lambda r: r["theta"], default={"effort": effort})["effort"]
+    # a model that replaced two old ones (`ccx models use`) has the rungs of both: never down to the weaker one's
+    return min((r for r in rows if not r.get("routine") and r["theta"] >= marked), key=lambda r: r["theta"],
+               default={"effort": effort})["effort"]
 
 
 def _own_prices(p: Paths) -> Callable[[str, str], dict | None]:

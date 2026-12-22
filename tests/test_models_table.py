@@ -353,6 +353,13 @@ def test_a_copied_ability_moves_no_other_model(p, new, old):
     assert now[f"codex:{new}:xhigh"] > was[f"codex:{old}:xhigh"]
 
 
+def test_a_guessed_effort_is_raised_never_lowered_when_one_model_replaced_two(p):
+    for old in ("gpt-6.3-astra", "gpt-6-luna"):
+        use(p, "gpt-7-all", old)
+    assert rungs(p, "gpt-7-all")["medium"]["routine"] and rungs(p, "gpt-7-all")["low"]["theta"] < 3      # low: the weaker's
+    assert [learn.not_routine(p, "codex", "gpt-7-all", e) for e in ("medium", "xhigh")] == ["xhigh", "xhigh"]
+
+
 def test_the_persons_list_of_models_comes_first(p):
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
     p.user_tiers.write_text('[security]\nallowed_models = ["codex:gpt-6.3-astra"]\n', encoding="utf-8")
