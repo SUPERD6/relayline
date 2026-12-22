@@ -208,6 +208,9 @@ class TestModelNotAvailable(SkillCopy):
         self.install(BROKEN)
         tr = learn.module(self.p, "routing")
         err = io.StringIO()
+        told = mock.patch.object(learn, "cli_version", return_value="codex 1.0")    # cached: another test may have left ""
+        told.start()
+        self.addCleanup(told.stop)
         with redirect_stderr(err):
             self.assertFalse(learn.is_unavailable(self.p, "codex", LUNA))
         self.assertEqual(self.made("unavailable"), 1)
