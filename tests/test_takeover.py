@@ -945,6 +945,33 @@ class TestGoalPastContinue(Base):
         self.assertIn(f"## Goal (from codex session {SID}, which this session continued)", goal)
         self.assertIn("fix the parser and add tests", goal)
 
+    def test_the_earlier_goal_wins_over_a_small_ask_after_continue(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.delta("claude", hook={"source": "startup", "session_id": self.NEW})
+        self.claude(claude_lines(*TOOL, {"type": "user", "uuid": "u-2", "message": {
+            "role": "user", "content": "also run the tests"}}, *TOOL, QUOTA_CLAUDE, ask="接着做"), age=60, sid=self.NEW)
+        goal = self.handoff("claude", self.NEW)
+        self.assertIn("fix the parser and add tests", goal)
+        self.assertIn('own first request beyond "continue": also run the tests', goal)
+
+    def test_an_earlier_session_that_cannot_be_read_is_pointed_at(self):
+        f = self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.delta("claude", hook={"source": "startup", "session_id": self.NEW})
+        f.unlink()
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="continue"), age=60, sid=self.NEW)
+        goal = self.handoff("claude", self.NEW)
+        self.assertIn("## Goal (not in this session)", goal)
+        self.assertIn(f"`ccx handoff --from-transcript codex --session {SID} --to any --print`", goal)
+
+    def test_what_counts_as_only_continue(self):
+        from ccx.transcript import only_continue
+        for yes in ("continue", "Continue.", "please continue", "接着做", "继续吧", "好的，继续", "ok, go on",
+                    "继续刚才的", "go ahead"):
+            self.assertTrue(only_continue(yes), yes)
+        for no in ("继续做 parser 的测试", "continue the parser work", "continue, and add docs", "好的", "ok",
+                   "fix the parser"):
+            self.assertFalse(only_continue(no), no)
+
     def test_a_later_message_is_the_goal_when_the_first_only_says_continue(self):
         self.claude(claude_lines(*TOOL, {"type": "user", "uuid": "u-2", "message": {
             "role": "user", "content": "now also the docs for the parser"}}, *TOOL, QUOTA_CLAUDE, ask="continue"))

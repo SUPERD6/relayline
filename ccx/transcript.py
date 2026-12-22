@@ -511,12 +511,18 @@ def _plan_text(d: dict) -> str:
 
 _CONTINUE_WORDS = {"continue", "goon", "keepgoing", "resume", "carryon", "proceed", "continuefromwhereyoustopped",
                    "pickupwhereyouleftoff", "继续", "接着", "接着做", "继续做", "接着干", "继续干", "往下做", "继续往下做",
-                   "接着往下做", "接着来", "继续下去", "接着上次", "接着上次的", "继续上次的"}
+                   "接着往下做", "接着来", "继续下去", "接着上次", "接着上次的", "继续上次的", "continuewhereyouleftoff",
+                   "goahead", "keepworking", "继续刚才的", "接着刚才的", "继续之前的", "接着之前的", "继续工作", "继续任务"}
+_CONTINUE_LEADS = ("please", "ok", "okay", "yes", "好的", "好", "嗯", "那", "行")
 
 
 def only_continue(text: str) -> bool:
     """#1694: a message that only asks to go on ("continue", "接着做"), which is not a goal."""
     t = re.sub(r"[\W_]+", "", (text or "").lower())
+    for lead in _CONTINUE_LEADS:                         # "please continue", "好的，继续"
+        if t.startswith(lead) and t[len(lead):] in _CONTINUE_WORDS:
+            t = t[len(lead):]
+            break
     for tail in ("please", "吧", "呀", "啊", "哈", "一下"):
         t = t.removesuffix(tail)
     return len(text or "") <= 40 and t in _CONTINUE_WORDS
@@ -528,13 +534,22 @@ def goal_of(users: list[str]) -> int | None:
 
 
 def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int = MAX_CHARS, runs: str = "",
-          earlier: tuple[str, str, str] | None = None) -> str:
-    """`earlier` = (tool, session id, its goal): where a session that only asked to continue took its work from."""
+          continued_from: tuple[str, str, str] | None = None) -> str:
+    """`continued_from` = (tool, session id, its goal or ''): where a session whose first message only asked to
+    continue took its work from (#1694)."""
     users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
     at = goal_of(users)
-    if earlier:
-        goal_head = f"## Goal (from {earlier[0]} session {earlier[1]}, which this session continued)"
-        goal = redact(earlier[2])
+    if continued_from and continued_from[2]:
+        tool, sid, was = continued_from
+        goal_head = f"## Goal (from {tool} session {sid}, which this session continued)"
+        goal = redact(was) + (f"\n\nThis session's own first request beyond \"continue\": {users[at][:600]}"
+                              if at else "")
+    elif continued_from:
+        tool, sid, _ = continued_from
+        goal_head = "## Goal (not in this session)"
+        goal = (f"Its first message only asks to continue; it continued {tool} session {sid}, whose file ccx could "
+                f"not read here: `ccx handoff --from-transcript {tool} --session {sid} --to any --print`"
+                + (f"\n\nThis session's own first request beyond \"continue\": {users[at][:600]}" if at else ""))
     elif at is None and users:
         goal_head = "## Goal (not in this session)"
         goal = (f"Its first message only asks to continue (\"{' '.join(users[0].split())[:60]}\"); the goal is in "
