@@ -1466,7 +1466,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             spent.append((agent, model))
     if spent and v["verdict"] == "not-run":
         v["error"] = (f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
-                      + ("" if len(tried) == 2 else " and no reviewer on another quota is set up") + f" ({v['error']})")[:300]
+                      + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) == 2 else
+                         " and no reviewer on another quota is set up") + f" ({v['error']})")[:300]
     repro_note, adopted = None, None
     first = reviewer_receipt(tried[-1], rev)
     reviewer, reviewed = agent, rev

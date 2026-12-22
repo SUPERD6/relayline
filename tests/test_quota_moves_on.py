@@ -1,11 +1,16 @@
 """A job that stops on its quota goes on with another vendor's agent, or says in the record and in the answer why nobody
 took it over: a named model, a resume, an automatic review, and who is able enough. Whole runs with fake CLIs."""
 import json
+import subprocess
+import sys
+import time
 import unittest
 
-from ccx import takeover_run
+from ccx import leadview, takeover_run
 from ccx.review import _same_quota
 from test_adapters import AdapterEnv
+from test_ccx import FAKES
+from test_delegate_v02 import CHECKPOINT
 
 OUT = {"FAKE_STATUS_CLAUDE": "quota"}
 
@@ -34,6 +39,7 @@ class Moves(AdapterEnv):
         self.assertIn(words, rec["quota_no_switch"]["why"])
         self.assertEqual(out["quota_no_switch"], rec["quota_no_switch"])
         self.assertEqual({a["agent"] for a in rec["attempts"]}, {rec["quota_no_switch"]["from"]})
+        return out, rec
 
 
 class TestANamedModel(Moves):
@@ -59,6 +65,38 @@ class TestANamedModel(Moves):
                     self.not_moved(out, rec, "not in security.allowed_models")
                     self.assertEqual(out["model_allowlist"]["wanted"], "gpt-6-astra")
 
+    def test_a_model_the_account_lacks_is_not_replaced_by_a_weaker_one(self):
+        out, rec = self.opus(env={**OUT, "FAKE_UNSUPPORTED": "gpt-6-astra"})
+        self.assertEqual([(a["rung"], a["kind"]) for a in rec["attempts"]][:2],
+                         [("claude:opus:xhigh", "quota"), ("codex:gpt-6-astra:xhigh", "model")])
+        self.assertEqual(self.rungs(rec)[2:], ["codex:gpt-6.3-astra:xhigh"])       # not gpt-6.1-sol, which rates lower
+
+    def test_and_the_job_stops_when_that_leaves_nobody(self):
+        self.assertEqual(self.ccx("config", "set", "security.allowed_models",
+                                  "claude:opus;codex:gpt-6-astra;codex:gpt-6.1-sol").returncode, 0)
+        out, rec = self.opus(env={**OUT, "FAKE_UNSUPPORTED": "gpt-6-astra"})
+        self.assertEqual(self.rungs(rec), ["claude:opus:xhigh", "codex:gpt-6-astra:xhigh"])
+        self.assertIn("no other model of codex that may be used is known to be as able", rec["error"])
+        self.assertFalse(out["ok"])
+
+    def test_the_same_holds_for_a_model_at_capacity(self):
+        env = {"CCX_CODEX_BIN": str(FAKES / "fake_capacity.py"), "FAKE_CAPACITY_MODELS": "gpt-6-astra"}
+        rec = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "xhigh", "--no-escalate",
+                      "--mode", "read", "fix the typo", env=env)[1]
+        self.assertEqual(self.rungs(rec), ["codex:gpt-6-astra:xhigh", "claude:opus:max"])
+
+    def test_a_job_that_climbed_does_not_go_back_to_where_it_began(self):
+        first = self.go("run", "--from", "user", "--to", "claude", "--b", "2", "--mode", "read", "fix the typo",
+                        env={"FAKE_BLOCK_MODELS": "haiku"})[1]
+        self.assertGreater(len(first["attempts"]), 1, first["attempts"])
+        rec = self.go("resume", first["run_id"], "go on", env=OUT)[1]
+        self.assertEqual(self.rungs(rec), ["claude:sonnet:medium", "codex:gpt-6.1-sol:medium"])
+
+    def test_the_tier_of_a_job_counts_before_its_size(self):
+        for size in ([], ["--minutes", "5"]):
+            rec = self.go("run", "--from", "user", "--to", "claude", "--tier", "T4", *size, "--mode", "read", "fix the typo", env=OUT)[1]
+            self.assertEqual(self.rungs(rec), ["claude:opus:max", "codex:gpt-6-astra:xhigh"])
+
     def test_no_fallback_is_kept_and_said(self):
         self.not_moved(*self.opus("--no-fallback"), "--no-fallback")
 
@@ -78,6 +116,24 @@ class TestANamedModel(Moves):
         out, rec = self.opus("--no-fallback", env=cut)
         self.assertIn("--no-fallback", out["takeover"]["not_switched"])
 
+    def test_one_that_took_over_and_is_cut_off_too_ends_it_and_says_so(self):
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "true").returncode, 0)
+        out, rec = self.opus(env={**OUT, "FAKE_STATUS_CODEX": "vanish"})
+        self.assertEqual((rec["quota_fallback"]["to"], rec["takeover"]["from"]), ("codex", "codex"))
+        self.assertIn(takeover_run.MOVED, out["takeover"]["not_switched"])
+        out, rec = self.opus(env={"FAKE_STATUS": "vanish"})
+        self.assertEqual((rec["takeover"]["to"], rec["takeover"]["then"]["from"]), ("codex", "codex"))
+        self.assertIn(takeover_run.MOVED, rec["takeover"]["then"]["not_switched"])
+        self.assertIn("codex stopped midway", " ".join(leadview.receipt_notes(rec)))
+
+    def test_every_other_agent_gets_its_own_reason(self):
+        self.env["CCX_GEMINI_BIN"] = str(FAKES / "fake_gemini.py")
+        for k, v in (("defaults.crash_fallback", "true"), ("security.allowed_models", "claude:opus;codex:gpt-6-luna")):
+            self.assertEqual(self.ccx("config", "set", k, v).returncode, 0)
+        out, rec = self.opus()
+        self.not_moved(out, rec, "codex: gpt-6-astra is not in security.allowed_models; gemini: ")
+        self.assertIn("claude out of quota, nobody went on: ", " ".join(leadview.receipt_notes(rec)))
+
 
 class TestAResume(Moves):
     def first(self, *args):
@@ -95,9 +151,33 @@ class TestAResume(Moves):
         self.assertEqual(at, sorted(at), prompt)
         self.assertNotIn("resume", self.calls()[-1]["argv"])                       # a session of its own
 
+    def test_a_long_follow_up_is_cut_and_the_cut_is_said(self):
+        rid = self.go("resume", self.first(), "A" * 5000 + " LAST WORDS")[1]["run_id"]
+        self.go("resume", rid, "go on", env=OUT)
+        prompt = self.calls()[-1]["prompt"]
+        self.assertNotIn("LAST WORDS", prompt)
+        self.assertRegex(prompt, r"\[cut here; all of it: .*follow-up\.md\]")
+
+    def test_a_step_started_again_keeps_how_strong_its_agent_was(self):
+        def cp(*a):
+            return subprocess.run([sys.executable, str(CHECKPOINT), *a], cwd=self.work, env=self.env, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+        for n, (said, want) in enumerate((({"no_fallback": False}, ["claude:opus:xhigh", "codex:gpt-6-astra:xhigh"]),
+                                          ({}, ["claude:opus:xhigh"]))):
+            task = cp("init", "--title", f"long job {n}", "--step", "part a")
+            d = self.hub / "ccx" / "runs" / f"2026122{n + 1}-000000-early"
+            d.mkdir(parents=True)
+            (d / "brief.md").write_text("part a", encoding="utf-8")
+            (d / "run.json").write_text(json.dumps({
+                "run_id": d.name, "to": "claude", "caller": "user", "tier": "rung", "mode": "read", "cwd": str(self.work),
+                "session_id": None, "attempts": [], "state": "running", "ok": False, "task": task, "step": 1,
+                "first_rung": "claude:opus:xhigh", "ts": time.time() + n, **said}), encoding="utf-8")
+            out, rec = self.go("task", "resume", task, env=OUT)
+            self.assertEqual((out["restarted"], self.rungs(rec)), (d.name, want))
+
     def test_no_fallback_of_the_first_run_holds_for_every_later_one(self):
         rid = self.go("resume", self.first("--no-fallback"), "go on")[1]["run_id"]
-        self.not_moved(*self.go("resume", rid, "and on", env=OUT), "started to stay with this agent (--no-fallback)")
+        self.not_moved(*self.go("resume", rid, "and on", env=OUT), "started to stay with this agent (--no-fallback")
         self.not_moved(*self.go("resume", self.first(), "--no-fallback", "go on", env=OUT), "--no-fallback")
 
     def test_a_record_that_does_not_say_whether_it_may_move_stays(self):
@@ -106,7 +186,8 @@ class TestAResume(Moves):
         rec = json.loads(f.read_text(encoding="utf-8"))
         self.assertIs(rec.pop("no_fallback"), False)
         f.write_text(json.dumps(rec), encoding="utf-8")
-        self.not_moved(*self.go("resume", rid, "go on", env=OUT), "does not say whether another vendor may take over")
+        _, rec = self.not_moved(*self.go("resume", rid, "go on", env=OUT), "does not say whether another vendor may take over")
+        self.not_moved(*self.go("resume", rec["run_id"], "go on", env=OUT), "does not say whether another vendor may take over")
 
     def test_a_model_named_for_the_resume_sets_how_strong_the_next_one_has_to_be(self):
         rid = self.first()
@@ -124,7 +205,6 @@ class TestTheReviewer(Moves):
 
     def setUp(self):
         super().setUp()
-        import subprocess
         for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
                      ["commit", "-q", "--allow-empty", "-m", "start"]):
             subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
@@ -137,7 +217,6 @@ class TestTheReviewer(Moves):
         self.assertEqual(out["review"]["error"], review["error"])
 
     def test_another_vendor_is_asked_next(self):
-        from test_ccx import FAKES
         self.env["CCX_GEMINI_BIN"] = str(FAKES / "fake_gemini.py")
         _, review, asked = self.reviewed()
         self.assertEqual((len(asked), review["by"].split(":")[0]), (2, "gemini"), review)

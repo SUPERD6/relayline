@@ -551,8 +551,6 @@ def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] =
     ranked, candidates, out = _switch_candidates(p, cfg, agent, exclude, takeover)
     unfit = unfit or {}
     if not takeover:
-        if not candidates and out:
-            return f"{', '.join(out)} not logged in"
         why = {ag: unfit.get(ag) or ("not logged in" if ag in out else None if ag in candidates else "little quota left")
                for ag in ranked["candidates"]}
         for ag in others(agent, cfg):
@@ -601,11 +599,16 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
 def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: list[str], allow,
                 takeover: bool, why: dict[str, str]) -> tuple[dict | None, dict | None]:
     """(the rung to go on with on one of `candidates`, the first model security.allowed_models turned down). Whoever goes
-    on is never weaker than what the job was given: its difficulty decides; without one its tier (a takeover: or a
-    stronger one, when that agent has no model there); a model somebody named, one at least as able (`_no_weaker`)."""
-    b, tier = (req.route or {}).get("b"), _job_tier(req, cfg, failed)
-    named = _model_named(req) or (b is None and tier is None)
-    if b is not None and not named:
+    on is never weaker than what the job was given: a model somebody named, or one a job picked by difficulty has climbed
+    to, sets how able the next has to be (`_no_weaker`); a job that runs at a tier gets that tier's model (a takeover: or a
+    stronger one's, when that agent has none there); else its difficulty decides."""
+    route = req.route or {}
+    b, tier = route.get("b"), _job_tier(req, cfg, failed)
+    at_tier = route.get("source") == "tier"
+    climbed = b is not None and not at_tier and route.get("rung") not in (
+        None, f"{failed['agent']}:{failed.get('model')}:{failed.get('effort')}")
+    named = _model_named(req) or climbed or (b is None and tier is None)
+    if b is not None and not named and not at_tier:
         try:
             pk = learn.pick(p, float(b), candidates,
                             (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
@@ -622,7 +625,7 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
             why[to] = f"no model is set up for it at {tier}{' or above' if takeover else ''}"
         for spec in rungs:
             if allow is None or allow(to, spec["model"]):
-                return spec, None
+                return ({**spec, "floor": failed} if named else spec), None
             left_out = left_out or {"agent": to, "model": spec["model"]}
     return None, left_out
 
@@ -677,7 +680,17 @@ def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow) -> tuple[list[
                  and rank(tier_spec(cfg, t, agent)["effort"], 9) >= rank(effort, 0)), None)
     if tier is None:
         return [], f"nothing says how able its models are next to {asked}"
-    return _tier_rungs(cfg, tier, to), f"no model is set up for it at {tier} or above, where {asked} is"
+    return ([r for r in _tier_rungs(cfg, tier, to) if not learn.is_unavailable(p, to, r["model"])],
+            f"no model is set up for it at {tier} or above, where {asked} is")
+
+
+def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow) -> dict | None:
+    """The model to use instead of `spec`'s, which this account turned out not to have, when `spec` went on with a job
+    whose next model may not be weaker than spec["floor"]. None: nothing of that agent is known to be as able."""
+    for r in _no_weaker(p, cfg, spec["floor"], spec["agent"], allow)[0]:
+        if r["model"] != spec["model"] and (allow is None or allow(r["agent"], r["model"])):
+            return {**r, "floor": spec["floor"], "substituted_for": spec["rung"]}
+    return None
 
 
 def _usable(p: Paths, spec: dict, allow=None) -> dict:

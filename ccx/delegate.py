@@ -41,7 +41,7 @@ from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_no
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
-from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other  # noqa: F401
+from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
@@ -1133,7 +1133,8 @@ def _since_then(p: Paths, prev: dict) -> str:
     while isinstance(rec, dict) and not rec.get("continued") and rec.get("run_id") not in seen and len(seen) < 50:
         seen.add(rec.get("run_id"))
         try:
-            asked.append((p.runs / str(rec["run_id"]) / "follow-up.md").read_text(encoding="utf-8").strip())
+            f = p.runs / str(rec["run_id"]) / "follow-up.md"
+            asked.append((f.read_text(encoding="utf-8").strip(), f))
         except (OSError, KeyError, UnicodeDecodeError):
             pass
         try:
@@ -1141,7 +1142,12 @@ def _since_then(p: Paths, prev: dict) -> str:
         except (OSError, ValueError):
             break
     said = str((prev.get("result") or {}).get("summary") or "").strip()
-    return ("".join(f"\n\nAsked after that:\n{x[:4000]}" for x in reversed(asked) if x)
+    parts, room = [], 12000                 # the newest first; what does not fit is named, never dropped in silence
+    for x, where in asked:
+        take = min(room, 4000)
+        room -= min(len(x), take)
+        parts.append(f"\n\nAsked after that:\n{x[:take]}" + (f"\n[cut here; all of it: {where}]" if len(x) > take else ""))
+    return ("".join(reversed(parts))
             + (f"\n\nAnother agent worked on it already and reported:\n{said[:2000]}" if said else ""))
 
 
@@ -1528,6 +1534,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "forked_from_lead": bool(req.fork_lead), "ephemeral": req.ephemeral,
         **({"pinned": True, "actual_model": None} if req.pinned else {}),
         "no_fallback": not req.fallback,       # always written: a resume may go to another vendor only when it is false
+        **({"stays": req.stays} if req.stays else {}),
         **({"model_named": True} if req.model_named else {}),
         **({"pipeline": req.pipeline} if req.pipeline else {}),
         # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
@@ -2234,10 +2241,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             try:
                 learn.mark_unavailable(p, to, spec["model"])
                 listed = allowlist.predicate(cfg)
-                sub = None if req.pinned else learn.substitute(
+                new = swap_no_weaker(p, cfg, spec, listed) if spec.get("floor") else None
+                sub = None if req.pinned or spec.get("floor") else learn.substitute(
                     p, to, spec["model"], spec["effort"],
                     allow=None if listed is None else (lambda m, _to=to: listed(_to, m)))
-                if sub is None and listed is not None and not req.pinned:
+                if sub is None and listed is not None and not req.pinned and not spec.get("floor"):
                     # #1059: say so when the list is what left nothing to swap in (the swap without it would exist)
                     unlimited = learn.substitute(p, to, spec["model"], spec["effort"])
                     v = allowlist.verdict(cfg, to, unlimited[0]) if unlimited else {"allowed": True}
@@ -2248,17 +2256,21 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                             "why": f"would be swapped in as {to}:{unlimited[0]}, which is not in "
                                    f"security.allowed_models ({to} allows: {', '.join(v['allowed_models'])}); not started"})
             except Exception:  # noqa: BLE001
-                sub = None
+                sub = new = None
             if sub:
+                new = {**_rung_spec(f"{to}:{sub[0]}:{sub[1]}"), "substituted_for": spec["rung"]}
+            if new:
                 swaps += 1
-                new = _rung_spec(f"{to}:{sub[0]}:{sub[1]}")
-                new["substituted_for"] = spec["rung"]
                 plan = plan[:i + 1] + [new] + [x for x in plan[i + 1:] if x["model"] != spec["model"]]
                 dispatch_phase = "recovery"
                 prompt, session = first_prompt, None
                 i += 1
                 continue
-            why = learn.unrated_refusal(p, to, spec["model"], oc.error, pinned=req.pinned, ask=req.label == "ask")
+            if spec.get("floor"):      # it took over from a stronger model than any that is left: stop, and say so
+                why = (f"{to} went on for {spec['floor']['rung']}, but this account cannot use {spec['model']}, and no other "
+                       f"model of {to} that may be used is known to be as able ({(oc.error or '')[:200]})")
+            else:
+                why = learn.unrated_refusal(p, to, spec["model"], oc.error, pinned=req.pinned, ask=req.label == "ask")
             if why:                    # #841: no swap for a model ccx knows nothing about; say so, the CLI's words kept
                 oc = Outcome(**{**oc.__dict__, "error": why})
                 record["attempts"][-1]["error"] = record["model_refusal"] = oc.error
@@ -2376,14 +2388,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             dispatch_phase = "escalation"
             i += 1
             continue
-        if (not fell_back and not req.ephemeral and takeover.enabled(cfg) and takeover.stopped_midway(oc)
-                and not stop_file.exists() and not (stays and record.get("takeover"))):
+        if not req.ephemeral and takeover.enabled(cfg) and takeover.stopped_midway(oc) and not stop_file.exists():
             # the agent's program ended without a result and no rung of its own is left: once, another vendor's agent
             # goes on from the files as they are
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200]}
             tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
-            left = None if stays else takeover.still_running(*ended)
-            fb, listed, unfit = (None, None, {}) if left or stays else next_agent(True, tried)
+            stay = stays or (takeover.MOVED if fell_back else None)
+            left = None if stay else takeover.still_running(*ended)
+            fb, listed, unfit = (None, None, {}) if left or stay else next_agent(True, tried)
             next_prompt = takeover_prompt(oc) if fb else None
             if next_prompt:
                 fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
@@ -2396,8 +2408,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 continue
             if listed:
                 _stopped_by_list(record, {**listed, "step": f"the takeover from {spec['rung']}"})
-            record["takeover"] = {**note, "not_switched": "nobody took over: " + (stays or takeover.why_not(
-                p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=tried, reviewed=reviewed_by, unfit=unfit))}
+            not_switched = "nobody took over: " + (stay or takeover.why_not(
+                p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=tried, reviewed=reviewed_by, unfit=unfit))
+            if (record.get("takeover") or {}).get("to"):       # the one that had taken over stopped midway as well
+                record["takeover"]["then"] = {**note, "not_switched": not_switched}
+            else:
+                record["takeover"] = {**note, "not_switched": not_switched}
             _write_record(run_dir, record)
         break
 

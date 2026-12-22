@@ -96,8 +96,10 @@ def receipt_notes(res: dict) -> list[str]:
         after = f"{res.get('agent')}:{str(res.get('model') or '').replace('/', ':')}"
         if before != after:
             notes.append(f"reassigned {before}→{after} (model)")
-    if (res.get("takeover") or {}).get("not_switched"):
-        notes.append(f"{res['takeover']['from']} stopped midway; {res['takeover']['not_switched']}")
+    took = res.get("takeover") or {}
+    for x in (took, took.get("then") or {}):
+        if x.get("not_switched"):
+            notes.append(f"{x['from']} stopped midway; {x['not_switched']}")
     if (res.get("quota_no_switch") or {}).get("why"):
         notes.append(f"{res['quota_no_switch']['from']} out of quota, nobody went on: {res['quota_no_switch']['why']}")
     review = res.get("review") or {}

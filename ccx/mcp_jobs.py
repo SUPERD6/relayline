@@ -567,7 +567,9 @@ class Jobs:
         res = compact(rec)
         review, check = res.get("review") or {}, res.get("check") or {}
         files, source = self._files(rec)
-        moved = res.get("takeover") or res.get("quota_fallback") or {}
+        took = rec.get("takeover") or {}
+        moved = next((x for x in (took, res.get("quota_fallback") or {}) if x.get("to")), {})
+        stayed = took.get("then") or took
         state = "done" if res["ok"] else {"done": "failed", "error": "failed"}.get(res["status"], res["status"])
         state = {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                  "review_issues": "review found problems"}.get(rec.get("kind"), state)
@@ -584,7 +586,7 @@ class Jobs:
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved.get("to") else None,
-            "not_moved": _cut((rec.get("takeover") or {}).get("not_switched") or (rec.get("quota_no_switch") or {}).get("why"), 300),
+            "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why"), 300),
             "usd": round(self._usd(rec), 4), "views": self._views(rec)})
 
     def _files(self, rec: dict) -> tuple[list[str], str | None]:

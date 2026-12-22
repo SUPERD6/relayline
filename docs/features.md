@@ -1558,18 +1558,21 @@ unless `--no-fallback` was set. `quota_fallback` in both full and compact receip
 When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
 other agent with its own reason. The rules:
 
-- **Never weaker.** A job with a difficulty is picked by it, one with a tier gets that tier's model. When you named the
-  model, the next agent's has to be at least as able by task-routing's values and think at least as hard: `opus` / `xhigh`
-  goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get. An agent those values do not
-  rate (Antigravity) needs a model in the tier that holds the named one, or a stronger tier. Nobody able enough, or a
-  model whose ability nothing says: no switch. `security.allowed_models` holds here too.
+- **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
+  at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
+  An agent those values do not rate (Antigravity) needs a model in the tier that holds the named one, or a stronger tier.
+  Nobody able enough, or a model whose ability nothing says: no switch. When the account turns out not to have the next
+  agent's model, another one of it that is as able is used, or the run stops. A job given a tier gets that tier's model; one
+  picked by its difficulty is picked by it again, unless it had climbed: then the model it had climbed to counts like a
+  named one. `security.allowed_models` holds here too. The switch when a model is at capacity obeys the same rule.
 - **A `ccx resume` goes on elsewhere too**, with the task as first given, what was asked since and what the last run
   reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
   record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.
 - With `defaults.crash_fallback` on, a quota stop asks every agent that can take work now, as a sudden stop does; off,
-  only Claude, Codex and configured providers.
+  only Claude and Codex.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
+  Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
 
 Auth errors, timeouts and other errors do not trigger this fallback. Every run stores a `quota_at_start`
 snapshot only in `run.json`. Taking the snapshot adds no ledger row, edits no existing run and never writes the
@@ -1614,8 +1617,8 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   and one that is unknown or tight only when none with quota left can go on (a reviewer you named with `--reviewer`
   is asked last, whatever its quota). With `quota.routing` or `routing.require_ready` off it chooses as before. The
   result says what was known about the one chosen (`takeover.chosen`), or about each when nobody could.
-- Whoever takes over gets its own model, never a weaker one than the job had (the rules under a quota stop, above): by the
-  job's difficulty, else from its tier or the nearest stronger one that has a model for that agent (one filled tier is
+- Whoever takes over gets its own model by the rules under a quota stop, above: never a weaker one than you named; by the
+  job's difficulty; or from its tier or the nearest stronger one that has a model for that agent (one filled tier is
   enough, but such a tool comes after those with a model in every tier).
 - What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the

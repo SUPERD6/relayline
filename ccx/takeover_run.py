@@ -84,7 +84,9 @@ def inherit(req, prev: dict) -> None:
     is the word of whoever gave the task). A record from before that was written down does not say: it stays."""
     if req.fallback and prev.get("no_fallback") is not False:
         req.fallback = False
-        req.stays = ("the run it goes on from was started to stay with this agent (--no-fallback)" if prev.get("no_fallback")
+        req.stays = prev.get("stays") or (
+                     "the run it goes on from was started to stay with this agent (--no-fallback, or a step of ccx that keeps "
+                     "its agent)" if prev.get("no_fallback")
                      else "the run it goes on from is older than this rule and does not say whether another vendor may take over")
 
 
@@ -96,12 +98,15 @@ def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: 
     may switch between."""
     if left:
         return f"{', '.join(left)} still runs and may edit the files"
-    if listed:
-        return f"{listed.get('agent') or 'the other tool'} {listed.get('why') or 'is not in security.allowed_models'}"
     if no_task:
         return "the task as first given could not be read"
     from .plan import no_switch_reason
-    if why := no_switch_reason(p, cfg, agent, tried + reviewed, takeover, unfit):
+    off_list = f"{listed.get('wanted') or 'its model'} is not in security.allowed_models" if listed else ""
+    why = no_switch_reason(p, cfg, agent, tried + reviewed, takeover,
+                           {**(unfit or {}), **({listed["agent"]: off_list} if listed and listed.get("agent") else {})})
+    if off_list and off_list not in (why or ""):
+        why = "; ".join(x for x in (f"{listed.get('agent') or 'the other tool'}: {off_list}", why) if x)
+    if why:
         return why + (f"; {', '.join(reviewed)} reviewed this job" if reviewed else "")
     return (
         f"no other tool is set up and allowed, besides {', '.join(reviewed)} which reviewed this job" if reviewed

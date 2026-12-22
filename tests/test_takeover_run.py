@@ -359,9 +359,10 @@ def test_what_counts_as_the_jobs_one_switch(prev, expected):
 
 
 def test_the_model_list_is_named_when_it_is_the_reason():
-    why = takeover_run.why_not(None, {}, "codex", left=[], no_task=False, tried=("codex",), reviewed=(),
-                               listed={"agent": "claude", "why": "is not in security.allowed_models"})
-    assert why == "claude is not in security.allowed_models"
+    with mock.patch("ccx.plan.no_switch_reason", return_value="gemini: little quota left"):
+        why = takeover_run.why_not(None, {}, "codex", left=[], no_task=False, tried=("codex",), reviewed=(),
+                                   listed={"agent": "claude", "wanted": "opus"})
+    assert why == "claude: opus is not in security.allowed_models; gemini: little quota left"
 
 
 def test_a_tool_of_the_reviewers_vendor_is_left_out(tmp_path):

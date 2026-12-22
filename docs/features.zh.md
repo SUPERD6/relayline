@@ -948,15 +948,16 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
 `--no-fallback` 仍关闭回退。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
 没有人接手时，`quota_no_switch`（运行记录、收据里都有，MCP 派活工具里叫 `not_moved`）写明为什么，每一家各写各的理由。规则：
 
-- **接手的不能更弱。** 有难度的活按难度挑，有档位的用那一档的型号。你点名了型号的，接手那家的型号按 task-routing 的能力值不能更低，
-  思考强度也不能更低：`opus` / `xhigh` 换成 `gpt-6-astra` / `xhigh`，不会因为任务只有一句话就换成便宜型号。能力值里没有的那家
-  （Antigravity），要在点名型号所在的那一档或更强的档配了型号才行。没有够格的，或者说不清点名的型号有多强，就不换。
-  `security.allowed_models` 照样拦。
+- **接手的不能比你点名的型号弱。** 接手那家的型号按 task-routing 的能力值不能更低，思考强度也不能更低：`opus` / `xhigh` 换成
+  `gpt-6-astra` / `xhigh`，不会因为任务只有一句话就换成便宜型号。能力值里没有的那家（Antigravity），要在点名型号所在的那一档或更强的档
+  配了型号才行。没有够格的，或者说不清点名的型号有多强，就不换。接手后才发现账号用不了那个型号时，换它家另一个同样够格的，没有就停下。
+  指定了档位的活用那一档的型号；按难度挑的活仍按难度挑，但已经升过档的，按升到的那个型号算，和点名一样。
+  `security.allowed_models` 照样拦。型号一时满载时的切换也守这条。
 - **`ccx resume` 续跑时也会换**，带上最初的任务、后来追加的要求和上一次的汇报。第一次运行写的 `--no-fallback` 会存下来
   （`run.json` 的 `no_fallback`），以后每次续跑都算数；早于这条规则的旧记录没写，就留在原来那家。`ccx resume --no-fallback` 从那次起不许换。
-- 打开 `defaults.crash_fallback` 后，额度用完也像突然断掉一样，问每一家现在能接活的；关着时只在 Claude、Codex 和配好的 provider 之间换。
+- 打开 `defaults.crash_fallback` 后，额度用完也像突然断掉一样，问每一家现在能接活的；关着时只在 Claude、Codex 之间换。
 - **自动审查**的审查者额度用完时，不再试共用同一份额度的另一个型号，直接问下一家的审查者；没有别家时审查记 `not-run` 并写明原因。
-  （Antigravity 的两份额度算两份。）
+  （Antigravity 的两份额度算两份。）`[review] mode = "tests"` 时还没做到：那里只问第一个审查者。
 
 鉴权、超时等非配额错误不触发这条回退。每次运行只在 `run.json` 保存 `quota_at_start`；
 读取快照不增加账本行、不修改已有运行，也不写 Codex 读数缓存。route/run 在单次调用内复用读数，结束即清除；
@@ -994,7 +995,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   （`defaults.crash_fallback`）按这里当时的答案挑：`usable: no` 的不启动，不明的和额度紧的，等没有额度够的能接时才用
   （你用 `--reviewer` 点名的审查者不管额度多少都排最后）。`quota.routing` 或 `routing.require_ready` 关着时，仍按原来的办法选。
   结果里写明选中的那家当时是什么情况（`takeover.chosen`）；没人能接时，写明每一家为什么不行。
-- 接手的那家用它自己的型号，不会比这件活原来用的弱（规则见上面额度用完那一段）：按这件活的难度，没有难度就从它的档位或最近的更强一档里
+- 接手的那家用它自己的型号，规则和上面额度用完那一段一样：不比你点名的弱；按难度；或者从它的档位或最近的更强一档里
   取给那家配的型号（配了一档就够，但排在每档都配了的后面）。
 - 发给它的原文存成 `prompt-takeover.md`，和这次运行的 `prompt.md` 放在一起，密钥已遮掉（`takeover.prompt`、`quota_fallback.prompt`）。
 - Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
