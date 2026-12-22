@@ -175,7 +175,7 @@ class TestGather(unittest.TestCase):
 
     def test_codex_spawn_metadata_and_all_user_formats(self):
         human = "以后每次都先跑测试再提交。"
-        for meta in ({"originator": "codex_exec"}, {"source": {"subagent": {
+        for meta in ({"originator": "codex_exec"}, {"originator": "Codex Desktop", "source": "exec"}, {"source": {"subagent": {
                 "thread_spawn": {"parent_thread_id": "parent"}}}}):
             for fmt in ("user_message", "item_completed", "response_item"):
                 def user(text):

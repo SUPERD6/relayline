@@ -183,8 +183,9 @@ class TestCommand(Env):
            codex_events(here, "019a-sub", originator="codex_exec"))                 # a headless sub-run: skipped
         sub2 = codex_events(here, "019a-sub2", originator="Codex Desktop")         # one started from the app (#1537)
         sub2[0]["payload"]["source"] = "exec"
-        _w(self.home_codex / "sessions" / "2026" / "rollout-2-sub2.jsonl", sub2)
         _w(self.home_codex / "sessions" / "2026" / "rollout-0-main.jsonl", codex_events(here))
+        late = _w(self.home_codex / "sessions" / "2026" / "rollout-2-sub2.jsonl", sub2)
+        os.utime(late, (time.time() + 60, time.time() + 60))     # the newest file: picked unless it is skipped
         r = self.ccx("handoff", "--from-transcript", "codex", "--to", "claude", "also check the docs")
         self.assertEqual(r.returncode, 0, r.stderr)
         out = json.loads(r.stdout)
