@@ -84,6 +84,12 @@ def test_none_right_on_either_side_is_no_reason_to_change(trial, capsys):
     assert out.count("| 0/5 |") == 2 and "got none right" in out and "ccx models use" not in out
 
 
+def test_a_second_try_ccx_makes_itself_counts(trial, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_STATUS", "policy_then_done")
+    trial.main([*BOTH, "--budget", "1000"])
+    assert capsys.readouterr().out.count("| 5/5 |") == 2
+
+
 @pytest.mark.parametrize("fake,status", [("quota", "quota"), ("auth", "auth"), ("api_error", "error"),
                                          ("vanish", "error"), ("policy", "policy")])
 def test_a_run_that_says_nothing_about_the_model_stops_it(trial, capsys, monkeypatch, fake, status):

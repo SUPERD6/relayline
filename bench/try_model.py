@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -130,7 +129,8 @@ def main(argv=None) -> int:
                 print(f"stopped: ${spent:.4g} spent")
                 break
             r = attempt(p, r5, a, m, r5.by_id(name), Path(tmp) / str(len(rows)))
-            shutil.rmtree(Path(tmp) / str(len(rows)), ignore_errors=True)       # the next one must not find this answer
+            if not r5.PF.rmtree(Path(tmp) / str(len(rows))):        # the next one must not find this answer
+                print("  (its folder could not be deleted: the next run could read this answer)")
             rows.append(r)
             with open(out, "a", encoding="utf-8", newline="") as fh:
                 fh.write(json.dumps(r) + "\n")
