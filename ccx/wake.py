@@ -270,7 +270,7 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
 @contextmanager
 def after_bg(p, run_id: str):
     """Around the detached child of `--bg`: when it ends, however it ends, the lead that started it is told once."""
-    from .commands.common import lead_identity, lead_session_id
+    from .lead import lead_identity, lead_session_id
     lead = lead_identity()
     # read before run() changes the environment; from the environment, not the record: a resume's record may carry
     # the earlier run's lead conversation
