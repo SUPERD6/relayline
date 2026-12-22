@@ -65,6 +65,14 @@ def test_a_run_in_the_background_says_it_before_it_detaches(tmp_path, capsys, mo
     assert "detached" in got.out and ("goes on without the person's own words" in got.err) is said
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes")
+def test_a_pipe_is_left_for_the_detached_run(tmp_path, capsys):
+    from ccx import user_words
+    os.mkfifo(tmp_path / "words")
+    user_words.look(str(tmp_path / "words"))         # would wait for a writer for ever
+    assert capsys.readouterr().err == ""
+
+
 def test_a_grant_that_binds_the_file_says_the_same():
     from ccx import grant_dispatch
     from ccx.config import paths

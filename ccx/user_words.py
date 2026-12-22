@@ -47,7 +47,8 @@ def _say_unreadable(file: str, e: Exception) -> None:
 def look(file: str) -> None:
     """Before `--bg` detaches: say here that the file cannot be read, for the detached run only tells its log."""
     try:
-        _read(Path(file))
+        if not Path(file).is_fifo():            # a pipe can be read once, and that is the detached run's
+            _read(Path(file))
     except (OSError, UnicodeError, ValueError) as e:
         _say_unreadable(file, e)
 
