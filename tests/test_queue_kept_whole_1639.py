@@ -276,8 +276,11 @@ def test_resume_leaves_a_piece_whose_run_it_cannot_read(root, monkeypatch, capsy
         assert cli.main(["q", "resume"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["results"][0]["id"] == "q1" and row["run"] in out["results"][0]["skipped"]
-    assert "first commit what is there and merge its branch" in out["results"][0]["skipped"]
+    assert "only once you see this piece's work in the project folder itself" in out["results"][0]["skipped"]
     assert items(root)["q1"]["status"] == "doing" and items(root)["q1"]["live"] == row["run"]
+    with refused("run.json"):
+        assert cli.main(["q", "done", "q1", "--ok", "0"]) == 0          # the way out it names works
+    assert items(root)["q1"]["status"] == "failed"
 
 
 @for_good
