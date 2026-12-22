@@ -886,11 +886,13 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
 
 def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, list[str]]:
     """(`cands` in the order to ask them now, why the first two of them lost their place). Those with quota left keep
-    their order; then the ones close to a limit, unless [review] by names them; last the ones that cannot run (quota
-    used up, logged out). Still asked when nobody else is there: what is on record can be old, and the tool's refusal
-    then says why nobody reviewed. Nobody is asked for a reading here (`ccx agents --now` without --refresh)."""
+    their order; then the ones close to a limit, unless [review] by names them or quota.routing is off; last the ones
+    that cannot run (quota used up, logged out). Still asked when nobody else is there: what is on record can be old,
+    and the tool's refusal then says why nobody reviewed. Nobody is asked for a reading here (`ccx agents --now`
+    without --refresh)."""
     from . import available
     from .agents import vendor
+    from .plan import quota_routing
     named = set(filter(None, ((cfg.get("review") or {}).get("by") or {}).values()))
     seen: dict = {}
 
@@ -900,7 +902,7 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
             seen[key] = available.rows(p, {**cfg, "tiers": {"T1": {agent: {"model": model}}}}, [agent])[0]
         if seen[key]["usable"] == "no":
             return 2, seen[key]["why"]
-        if not seen[key].get("tight") or f"{agent}:{model}:{effort}" in named:
+        if not quota_routing(cfg) or not seen[key].get("tight") or f"{agent}:{model}:{effort}" in named:
             return 0, ""
         return 1, available.why_tight(p, cfg, agent, model)
     try:
@@ -1360,7 +1362,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     passed_over: list[str] = []          # who was put behind others or left out, and why: said in the receipt
     if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):         # a named test reviewer stays that one
         cands, passed_over = with_room_first(p, cfg, cands)
-        passed_over += [f"{a}: ccx knows no review model that security.allowed_models lists; [review] by can name one"
+        passed_over += [f"{a}: no model ccx picks for this review is in security.allowed_models; [review] by can name one"
                         for a in dict.fromkeys(x.split(":")[0] for x in unlisted) if a not in {c[0] for c in cands}]
     nobody = "no reviewer from another vendor installed" if not unlisted else (
         f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "

@@ -67,6 +67,8 @@ def test_a_reviewer_short_of_quota_goes_behind_the_others(monkeypatch):
     assert review.with_room_first(p, settings(), [CODEX]) == ([CODEX], [])      # nobody else: still that one
     named = settings(by={"claude": ":".join(CODEX)})
     assert review.with_room_first(p, named, [CODEX, GEMINI]) == ([CODEX, GEMINI], [])     # the person chose it
+    off = {**settings(), "quota": {"routing": "off"}}
+    assert review.with_room_first(p, off, [CODEX, GEMINI]) == ([CODEX, GEMINI], [])
     codex_quota(100)                                           # used up: last, named or not, behind a tight one too
     claude_quota(0.95)
     got, why = review.with_room_first(p, named, [CODEX, CLAUDE, GEMINI])
