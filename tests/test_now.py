@@ -127,6 +127,22 @@ def test_checkpoint_saved_before_later_work_says_so(project):
     assert "later" not in next(r for r in now(project, "--json")["items"] if r["source"] == "checkpoint")
 
 
+def test_running_checkpoint_or_one_without_events_follows_its_own_rule(project):
+    folder = task(project, "live", "done", "doing")
+    two_days = time.time() - 2 * 86400
+    stamp = datetime.fromtimestamp(two_days, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (folder / "progress.jsonl").write_text(json.dumps({"ts": stamp, "event": "start", "step": 2}) + "\n",
+                                           encoding="utf-8")
+    (folder / "lock.json").write_text(json.dumps({"pid": 1, "heartbeat": time.time()}), encoding="utf-8")
+    _run(paths(), project, "later-one", label="Follow-up")
+    cp = next(r for r in now(project, "--json")["items"] if r["source"] == "checkpoint")
+    assert "later" not in cp                                            # a live heartbeat: not marked (#1550)
+    (folder / "lock.json").unlink()
+    (folder / "progress.jsonl").unlink()                                # no events: plan.json's time decides
+    os.utime(folder / "plan.json", (two_days, two_days))
+    assert next(r for r in now(project, "--json")["items"] if r["source"] == "checkpoint")["later"] == 1
+
+
 def test_what_counts_as_later_work():
     from ccx import now as card
     base = 1_000_000.0
@@ -138,6 +154,7 @@ def test_what_counts_as_later_work():
         card._mark_later(items)
         return items[0].get("later")
 
+    assert card.LATER_S == 600                                          # "ten minutes" in the docs
     after, close = base + card.LATER_S + 1, base + card.LATER_S - 1
     assert later(rows({"source": "run", "at": after}, {"source": "github", "at": after},
                       {"source": "queue", "run_id": "r", "at": after})) == 3

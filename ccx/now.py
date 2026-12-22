@@ -186,7 +186,7 @@ def _checkpoints(root, items, reader):
         try:
             if not folder.is_dir():
                 continue
-            for filename in ("plan.json", "lock.json"):
+            for filename in ("plan.json", "lock.json", "progress.jsonl"):
                 if not (folder / filename).resolve().is_relative_to(root):
                     raise ValueError
             task = cp["Task"](folder.name, root)
