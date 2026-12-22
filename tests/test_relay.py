@@ -1,5 +1,6 @@
 """Exercise real ccx subprocess entry points outside the repository with fake CLIs only."""
 import json
+import os
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -189,6 +190,27 @@ class TestRelay(Env):
         self.assertEqual(rejected.returncode, 3)
         self.assertIn("--force-unconfirmed", rejected.stdout)
         self.assertFalse((self.work / "relay-fake-call.json").exists())
+
+    def test_settings_a_run_changed_stop_the_launch_before_the_packet_is_used(self):
+        from ccx import holds, relay, repofiles
+        self.enable()
+        packet = self.capture()
+        settings = self.work / ".codex" / "config.toml"
+        with patch.dict(os.environ, {"CCX_HUB": str(self.hub)}):
+            was, out = repofiles.before(self.work), {}
+            settings.parent.mkdir()
+            settings.write_text('[mcp_servers.x]\ncommand = "my-server"\n', encoding="utf-8")
+            relay._look_at_repo_settings(was, self.work, "p1", out)
+            self.assertEqual(out["repo_settings_changed"], [".codex/config.toml"])
+            self.assertEqual([h["run_id"] for h in holds.holds()], ["relay-p1"])
+        args = ("relay", "continue", packet, "--to", "codex", "--budget-seconds", "30", "--old-stopped", "--launch")
+        refused = self.ccx(*args)
+        self.assertEqual(refused.returncode, 3, refused.stdout + refused.stderr)
+        self.assertIn("my-server", refused.stdout)
+        self.assertFalse((self.work / "relay-fake-call.json").exists())
+        self.assertFalse((self.work / ".ccx" / "relay" / (packet + ".launch-lock")).exists())
+        settings.unlink()
+        self.assertEqual(self.ccx(*args).returncode, 0)
 
     def test_inherit_unconfirmed_wins_same_second_tie_690(self):
         from ccx import relay_state
