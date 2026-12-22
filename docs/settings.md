@@ -15,12 +15,12 @@ be set that way: write it in `<hub>/ccx/tiers.toml`, only the keys you change.
 |---|---|---|---|
 | `routing.mode` | the main switch for delegating | `auto` | `off` to delegate no new work; review and `ccx ask` still work |
 | `defaults.tradeoff` | which way models are picked: `save`, `balanced`, `fast`, `cheapest`, or 0 to 1 | `save` | you would rather pay more for speed |
-| `policy.picked` | your standing choice of tier: `save`, `balanced`, `fast`, `cheapest` or `none`. Work that tier delegates is authorised without being proposed first, but a project's autonomy level `L0` or `L1` (the default is `L1`) still asks before edits | empty | you are tired of confirming each proposal |
+| `policy.picked` | your standing choice of tier: `save`, `balanced`, `fast`, `cheapest` or `none`. Work that tier delegates is authorised without being proposed first. The autonomy level still applies: a run sent with `--project` or `--autonomy` stops before edits at `L0` or `L1` (the default is `L1`); a plain `ccx run` stops only at `L0` | empty | you are tired of confirming each proposal |
 | `review.mode` | independent review of a change (see below) | `read` | `on` to review every change, `off` for none |
 | `autonomy.level` | how much the project manager does without asking: `L0` advise only, `L1` read-only work alone, `L2` may also write and merge small branches (experimental) | `L1` | you want to approve everything, or less |
 | `run.max_usd` | spending cap of one delegation (`ccx run`, `resume`, `way --preset`), in API-equivalent dollars, checked between steps. `batch`, `q run`, `way` without `--preset` and `task resume` do not read it | `0` (no cap) | you pay per token or want a hard stop |
 | `defaults.timeout_sec` | time limit of each attempt, in seconds | `1800` | long tasks time out |
-| `security.allowed_models` | limits the agents it names to the models listed for them (`agent:model`, `;` between). An agent it does not name is **not** limited: with only `codex:` entries, `claude` and `dsh` may use any model | empty (no limit) | some models must not be used |
+| `security.allowed_models` | limits the agents it names to the models listed for them (`agent:model`, `;` between). An agent it does not name is **not** limited: with only `codex:` entries, `claude` and `dsh` may use any model. Nor does it limit sub-agents that a sub-agent starts itself | empty (no limit) | some models must not be used |
 | `projects.roots` | folders searched for your projects (`;` between) | empty | you want `ccx projects` and `ccx where` to find them |
 | `ui.lang` | `zh` or `en` for `ccx ui` and the lines ccx writes into conversations | unset (the page follows the browser, the lines are English) | you want Chinese, or one fixed language |
 | `providers.<name>.daily_usd` | most a pay-per-token provider may spend in a day | `1.0` | you use such a provider and want another limit |
