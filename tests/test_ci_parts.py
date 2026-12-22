@@ -54,6 +54,56 @@ def test_an_empty_part_does_not_pass(tmp_path):
         _script().files("2/2", tmp_path)
 
 
+SUITE = """\
+import os, pytest
+WORKER = os.environ.get("PYTEST_XDIST_WORKER", "none")
+def test_plain():
+    assert WORKER != "none"
+@pytest.mark.serial
+def test_alone():
+    assert WORKER == "none" and {ok}
+"""
+
+
+def _run_parts(monkeypatch, root: Path, tests: dict[str, str], *argv: str) -> int:
+    (root / "tests").mkdir()
+    (root / "tests" / "conftest.py").write_text(
+        "def pytest_configure(config):\n    config.addinivalue_line('markers', 'serial')\n", encoding="utf-8")
+    for name, body in tests.items():
+        (root / "tests" / name).write_text(body, encoding="utf-8")
+    part = _script()
+    monkeypatch.setattr(part, "ROOT", root)
+    monkeypatch.setattr(part.files, "__defaults__", (root,))
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
+    return part.main(["1/1", *argv])
+
+
+def test_with_workers_every_test_is_in_exactly_one_run():
+    part = _script()
+    side, alone = part.runs(["tests/test_a.py"], "auto", ["-q"])
+    assert side == ["-q", "-n", "auto", "--dist", "loadfile", "-m", "not serial", "tests/test_a.py"]
+    assert alone == ["-q", "-m", "serial", "tests/test_a.py"]
+    assert part.runs(["tests/test_a.py"], None, ["-q"]) == [["-q", "tests/test_a.py"]]
+
+
+@pytest.mark.parametrize("tests, code", [
+    ({"test_a.py": SUITE.format(ok=True)}, 0),
+    ({"test_a.py": SUITE.format(ok=False)}, 1),                                            # only the serial run fails
+    ({"test_a.py": SUITE.format(ok=True), "test_b.py": "def test_b():\n    assert 0\n"}, 1),    # only the first one
+    ({"test_a.py": "def test_a():\n    pass\n"}, 0),                                       # nothing marked serial
+    ({"test_a.py": "x = 1\n"}, 5),                                                         # nothing at all
+])
+def test_a_part_passes_only_when_both_runs_do(monkeypatch, tmp_path, tests, code):
+    pytest.importorskip("xdist")
+    assert _run_parts(monkeypatch, tmp_path, tests, "--workers", "2", "-q", "-p", "no:cacheprovider") == code
+
+
+@pytest.mark.parametrize("argv", [["--workers"], ["--workers", "0"], ["--workers", "x"],
+                                  ["--workers", "2", "-m", "a"], ["--workers", "2", "-ma"]])
+def test_wrong_workers_are_refused(argv):
+    assert _script().main(["1/1", *argv]) == 2
+
+
 def test_the_workflow_runs_every_part_of_every_cell():
     pull, full = (_cells(m) for m in _matrices())
     for cells in (pull, full):
@@ -69,4 +119,4 @@ def test_the_workflow_runs_every_part_of_every_cell():
     assert {c[:2] for c in pull} == {("windows-latest", "3.11"), ("ubuntu-latest", "3.13")}
     assert {c[:2] for c in full} == {(o, py) for o in ("ubuntu-latest", "windows-latest", "macos-latest")
                                      for py in ("3.11", "3.12", "3.13")}
-    assert "scripts/test_part.py ${{ matrix.part }}" in WORKFLOW.read_text(encoding="utf-8")
+    assert "scripts/test_part.py ${{ matrix.part }} --workers auto " in WORKFLOW.read_text(encoding="utf-8")
