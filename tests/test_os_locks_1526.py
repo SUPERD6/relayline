@@ -488,6 +488,17 @@ def test_an_old_style_lock_dated_in_the_future_is_not_waited_for(tmp_path):
     assert time.monotonic() - t0 < 2 and old.exists()
 
 
+def test_an_old_style_lock_a_few_seconds_ahead_still_counts_as_held():
+    """A network drive's clock a little ahead: within 10 s either way the older ccx's lock is waited for."""
+    p = paths()
+    old = _old(p.state / memory.LEGACY_NAME)
+    os.utime(old, (time.time() + 5, time.time() + 5))
+    with mock.patch.object(hookbudget, "lock_wait", lambda w: 0.3):
+        with pytest.raises(oslock.Busy, match="older ccx"):
+            memory.add(p, "held up", by="codex")
+    assert old.exists()
+
+
 def _pending_run(p, rid="r-pend"):
     from ccx import ledger, verdicts
     _run(p, rid)

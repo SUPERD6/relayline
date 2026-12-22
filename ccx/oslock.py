@@ -133,10 +133,11 @@ def hold(path: Path, wait: float, what: str, legacy: Path | None = None):
 
 
 def _fresh(f: Path) -> bool:
-    """Made in the last LEGACY_FRESH_S seconds. A time in the future (a clock set back, a network drive's clock) does
-    not count as fresh: such a file would otherwise be waited for until the clock caught up."""
+    """Made within LEGACY_FRESH_S seconds of now, either way: a few seconds ahead (a network drive's clock a little
+    off) still counts as held; further ahead (a clock set back) does not, or it would be waited for until the clock
+    caught up."""
     try:
         age = time.time() - f.stat().st_mtime
     except OSError:                       # gone (released), or not there at all
         return False
-    return 0 <= age < LEGACY_FRESH_S
+    return -LEGACY_FRESH_S < age < LEGACY_FRESH_S
