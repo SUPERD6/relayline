@@ -247,6 +247,21 @@ class TestRun(AdapterEnv):
         self.assertIn("SECOND TASK", prompt)
         self.assertNotIn("write half.py", prompt)
 
+    def test_the_reviewer_named_for_the_run_is_kept_for_the_review_when_another_can_go_on(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        for third, writer, independent in ((False, "claude", False), (True, "antigravity", None)):
+            if third:
+                self.crashing("antigravity", "fake_antigravity.py", ())
+                self.antigravity_model()
+                (self.tmp2 / "codex").unlink()
+                (self.repo / "half.py").unlink()
+            r = self.write("--reviewer", "claude", env={**self.env, "FAKE_WRITE": "half.py=done = 1"})
+            rec = self.rec(json.loads(r.stdout)["run_id"])
+            self.assertEqual(rec["takeover"]["to"], writer)
+            self.assertTrue(rec["review"]["by"].startswith("claude:"), rec["review"])
+            self.assertIs(rec["review"].get("independent"), independent)
+
     def test_the_reviewer_never_takes_over_the_fix_round(self):
         r = self.fix_round()
         self.assertNotEqual(r.returncode, 0)
