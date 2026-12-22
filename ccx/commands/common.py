@@ -9,6 +9,7 @@ import sys
 import time
 import uuid
 
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import learn, ledger, quota, router, tiermodels
@@ -131,7 +132,23 @@ def _caller(explicit: str | None) -> str:
 def read_user_text(path) -> str:
     """Text from a file the person wrote by hand. Only a BOM at the very start is dropped (Windows PowerShell 5.1
     adds one with `Set-Content -Encoding utf8` and `Out-File -Encoding utf8`); everything else is read as before."""
-    return Path(path).read_text(encoding="utf-8-sig")
+    with user_file(path):
+        return Path(path).read_text(encoding="utf-8-sig")
+
+
+@contextmanager
+def user_file(path):
+    """While a file the person named is read: when there is none, one sentence. The usual slip is text where the path
+    belongs, as in `ccx run --brief "do it"` (argparse takes --brief for --brief-file)."""
+    try:
+        yield
+    except PermissionError:                     # it is there: cli.main has its own words for that
+        raise
+    except OSError as e:                        # not found, or no file name at all: too long, a character Windows refuses
+        name = " ".join(str(path).split())
+        name = name if len(name) <= 60 else name[:60] + "..."
+        raise ValueError(f"cannot read a file named {name!r} ({e.strerror or type(e).__name__}). This option takes the path "
+                         "of a file; text goes in without an option, as in: ccx run --to codex \"the task\"") from e
 
 
 def _brief(args) -> str:
