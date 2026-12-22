@@ -384,7 +384,7 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
     if pinned:
         return (f"{agent}:{model} is not available on this account. The run is pinned to it, so ccx did not swap in "
                 "another model; change the model where the pinned choice was made (for a preset: the stage's `use`, "
-                "or `ccx roles set <stage> <agent>:<model>:<effort>`)"
+                "or `ccx roles set <stage> <agent>:<model>:<effort>`; for a named reviewer: `--reviewer`)"
                 + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
     try:
         tr = module(p, "routing")
@@ -555,7 +555,7 @@ def kind_history(state: dict, agents: list[str], kind: str | None) -> dict | Non
 
 # attempt failures that say nothing about the model's ability: record_outcomes skips them, and so does the backfill
 NOT_ABILITY = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
-               "user_stopped", "killed", "interrupted")
+               "user_stopped", "killed", "interrupted", "refused")      # refused: the settings stopped it
 
 
 # when kind recording shipped (#437, the commit time, not when a person installed it: runs between the two are

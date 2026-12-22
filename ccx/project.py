@@ -301,6 +301,52 @@ def pending_handoffs(root: Path, me: str) -> list[tuple[Path, re.Match, str]]:
     return out
 
 
+def unread_for_others(root: Path, me: str, *, own=True) -> list[tuple[Path, re.Match, str]]:
+    """Handoffs addressed to another agent (not to me, not to any) that it has not been shown yet, and I have not
+    either, oldest first: whoever takes the work over sees them, not only the agent named (#1519). Mine count too
+    when `own` (a new conversation: it does not remember what an earlier one wrote); the start hook passes a callable
+    that says False on resume and compact, asked only when one of mine is there. Left out: mine that the addressee has since answered with a handoff to me (I have its reply;
+    it still gets mine itself)."""
+    d = root / ".ccx"
+    if not (d / "handoffs").is_dir():
+        return []
+    seen = _seen(root)
+    mine = seen.get(me)
+    heads = []
+    for f in sorted((d / "handoffs").glob("*.md"), key=_order):
+        doc = f.read_text(encoding="utf-8", errors="replace")
+        if m := _HEAD.match(doc):
+            heads.append((f, m, doc))
+    last_by: dict[str, str] = {}
+    for _, m, _doc in heads:
+        if m.group(2) == me:
+            last_by[m.group(1)] = max(last_by.get(m.group(1), ""), m.group(3))
+    out = []
+    for f, m, doc in heads:
+        by, to, ts = m.group(1), m.group(2), m.group(3)
+        if to in (me, "any") or (by == me and (last_by.get(to, "") > ts or not _own(own))):
+            continue
+        if _seen_in(seen.get(to), f.name, ts) or (isinstance(mine, list) and f.name in mine):
+            continue                     # (an old-format mark of mine covers handoffs to me only)
+        out.append((f, m, doc[m.end():].strip()))
+    return out
+
+
+def _own(own) -> bool:
+    if callable(own):
+        try:
+            return bool(own())
+        except Exception:  # noqa: BLE001 — unknown: treat as a new conversation
+            return True
+    return bool(own)
+
+
+def _seen_in(val, name: str, ts: str) -> bool:
+    if isinstance(val, list):
+        return name in val
+    return isinstance(val, str) and ts <= val        # old format: the last timestamp shown
+
+
 def _seen(root: Path) -> dict:
     f = root / ".ccx" / "handoff.seen.json"
     try:
@@ -310,10 +356,11 @@ def _seen(root: Path) -> dict:
 
 
 _handoff_commit = None      # what `commit_handoff` still has to mark as shown (#1502)
+handoff_for_me = False      # the last `pending_handoff` had one to me (not only ones to others): #1201's notice yields
 
 
 def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int | None = None,
-                    defer: bool = False) -> str:
+                    defer: bool = False, own=True) -> str:
     """Every handoff to me (or to any) not shown yet, each once per agent: the newest whole or summarised, older
     ones (parallel sessions) one line each with their file (bounded to keep start-up context constant).
 
@@ -323,10 +370,20 @@ def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int
     global _handoff_commit
     _handoff_commit = None
     todo = pending_handoffs(root, me)
-    if not todo:
+    global handoff_for_me
+    handoff_for_me = bool(todo)
+    others = unread_for_others(root, me, own=own)
+    if not todo and not others:
         return ""
     later: list = []
-    shown = _build_handoff(root, me, todo, advance, max_older, later)
+    if todo:
+        shown = _build_handoff(root, me, todo, advance, max_older, later)
+        if others:
+            shown += "\n\n" + _others_line(root, others)
+    else:
+        shown = _build_others(root, others, max_older)
+    if advance and others:
+        later.append(lambda: _mark_seen(root, me, others))     # once for me; the addressee still gets them
     if advance:
         if defer:
             _handoff_commit = later
@@ -355,15 +412,43 @@ def _mark_seen(root: Path, me: str, todo: list) -> None:
     seen = _seen(root)
     old = seen.get(me)
     names = old if isinstance(old, list) else []
-    if isinstance(old, str):                 # convert: everything up to that timestamp was shown
+    if isinstance(old, str):                 # convert: everything to me up to that timestamp was shown
         for f in (root / ".ccx" / "handoffs").glob("*.md"):
             m = _HEAD.match(f.read_text(encoding="utf-8", errors="replace"))
-            if m and m.group(3) <= old:
+            if m and m.group(3) <= old and m.group(2) in (me, "any"):   # (it never covered ones to others, #1519)
                 names.append(f.name)
     hdir = root / ".ccx" / "handoffs"      # forget only files that are gone, never one that still exists
     keep = {n for n in (*names, *(f.name for f, _, _ in todo)) if (hdir / n).exists() or (hdir.parent / n).exists()}
     seen[me] = sorted(keep, key=lambda n: _order(Path(n)))
     (root / ".ccx" / "handoff.seen.json").write_text(json.dumps(seen), encoding="utf-8")
+
+
+def _others_line(root: Path, others: list) -> str:
+    """One line on handoffs to other agents they have not read, under the ones to me."""
+    f, m, text = others[-1]
+    to = sorted({m2.group(2) for _, m2, _ in others})
+    return (f"[ccx: {len(others)} handoff(s) to {', '.join(to)} not shown to them at a session start yet; "
+            f"the newest, from {m.group(1)}: {_first_line(text)} ({f.relative_to(root).as_posix()})]")
+
+
+def _build_others(root: Path, others: list, max_older: int | None) -> str:
+    """No handoff to me, but some to another agent it has not read: whoever takes over sees the newest (#1519)."""
+    f, m, text = others[-1]
+    rel = f.relative_to(root).as_posix()
+    head = (f"[ccx handoff from {m.group(1)} to {m.group(2)}, not shown to {m.group(2)} at a session start yet: "
+            f"if you are taking this work over, it is for you] ({m.group(3)}, {rel})\n")
+    body = text if len(text) <= HANDOFF_WHOLE else \
+        _handoff_summary(text) + f"\n\n(summary; the full handoff is in {rel})"
+    if len(others) == 1:
+        return head + body
+    older_limit = HANDOFF_OLDER_MAX if max_older is None else max(0, max_older)
+    older_all = others[:-1]
+    older_shown = older_all[-older_limit:] if older_limit else []
+    lines = [f"- {m2.group(3)} from {m2.group(1)} to {m2.group(2)}: {_first_line(t)} ({f2.relative_to(root).as_posix()})"
+             for f2, m2, t in older_shown]
+    if omitted := len(older_all) - len(older_shown):
+        lines.append(f"- ... and {omitted} earlier one(s) in .ccx/handoffs/")
+    return (head + body + "\n\n[older handoffs to other agents, not shown to them at a session start yet]\n" + "\n".join(lines))
 
 
 def _build_handoff(root: Path, me: str, todo: list, advance: bool, max_older: int | None, later: list) -> str:

@@ -272,7 +272,7 @@ ccx run "task" --from claude --files 3 --coupling cross --clarity goal   # route
 ccx run "task" --model gpt-6.1-sol --effort high                         # explicit model and effort
 ccx run "task" --tier T2                                                 # fixed tier
      [--mode read] [--check "pytest -q tests/test_x.py"] [--kind code|read|research|write] [--minutes 60]
-     [--review auto|on|off] [--risk visible] [--seat reviewer] [--worktree] [--task <id> --step <n>] [--no-subagents] [--no-fallback] [--force] [--bg [--wait 540]]
+     [--review auto|on|off] [--reviewer AGENT[:MODEL[:EFFORT]]] [--risk visible] [--seat reviewer] [--worktree] [--task <id> --step <n>] [--no-subagents] [--no-fallback] [--force] [--bg [--wait 540]]
 ccx quota [--probe]                   # each subscription window projected to its reset (what routing prices quota at)
 ccx bench [refresh]                   # the public benchmark data routing uses, its age and credits
 ccx run "task" --to gemini --tier T2                         # Gemini CLI as the sub-agent
@@ -400,7 +400,7 @@ ccx config set defaults.tradeoff 0.3  # the save <-> fast knob: save / balanced 
 ccx config set routing.mode off      # delegate no work: do it yourself; ccx ask / discuss / run --mode read (a
                                      # cross-vendor review), mem, board as before; run / batch / q run / q resume /
                                      # way refuse without --force (auto = as shipped)
-ccx ab done <id> --ok 1               # close an A/B sample (the ~10% the lead does itself); its ledger row keeps the run's size signals
+ccx ab done <id> --ok 1               # close an A/B sample (sampling is off by default); its ledger row keeps the run's size signals
 ccx say --to codex --now "msg"   # message a live Codex desktop / interactive session (Codex only: a Claude Code
                                  # session, terminal or desktop app, has no way in for an outside message;
                                  # follow up a Claude sub-agent with ccx resume <run_id>)

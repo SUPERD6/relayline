@@ -457,20 +457,27 @@ def cmd_mem(a) -> int:
             hooktimeout.note(e, "memory suggestions")
         hints(parts, a.as_)
         root = project.find_root()
-        handoff = ""
+        from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
+        hook = now_hook.start_input(p)             # None: the card is off, and the input is read only when needed
+        hook_in: dict = {} if hook is None else {"in": hook}      # stdin can be read only once
+
+        def new_conversation() -> bool:            # #1519: my own handoffs to others only when it starts afresh
+            if "in" not in hook_in:
+                hook_in["in"] = takeover._hook_input()
+            return str(hook_in["in"].get("source") or "") not in takeover.NOT_NEW
+        for_me = False
         if root:
-            handoff = project.pending_handoff(root, a.as_, advance=not a.peek, defer=True)
+            handoff = project.pending_handoff(root, a.as_, advance=not a.peek, defer=True, own=new_conversation)
+            for_me = project.handoff_for_me
             parts.append(handoff)
             hints(parts, a.as_, on_saved=project.commit_handoff)   # #1509: marked shown once it is saved output
             parts.append(project.delta_text(root, a.as_, advance=not a.peek))
             hints(parts, a.as_)
-        from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
         from ..relay_hint import pending_line      # #523: an unfinished relay packet waits (relay.enabled only)
         relay = pending_line(Path.cwd(), a.as_, p)
         parts.append(relay)
         hints(parts, a.as_)
-        hook = now_hook.start_input(p)
-        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(handoff or relay), hook=hook))
+        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in.get("in")))
         hints(parts, a.as_)
         if not a.peek:
             takeover.commit(p)                     # only once the notice is in the saved output

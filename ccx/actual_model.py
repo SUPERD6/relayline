@@ -1,9 +1,9 @@
 """Which model a pinned run's CLI really used (#917), from what it reported about itself. Read for pinned runs only.
 
 Claude: the model with the most tokens in the result event's `modelUsage` (it may include the CLI's own sub-agents
-and background models). Codex: the last `turn_context` model this attempt wrote to the session's file, which is the
-locally configured model: a switch on the server side does not show. Other CLIs: no source. None = could not be read,
-never a guess."""
+and background models). An adapter with `used_model`: what that reads. Codex: the last `turn_context` model this
+attempt wrote to the session's file, which is the locally configured model: a switch on the server side does not show.
+Other CLIs: no source. None = could not be read, never a guess."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -20,6 +20,9 @@ def read(cli: str, stdout: str, sid: str | None, since: float, resumed: bool, en
     try:
         if cli == "claude":
             return _claude(stdout, resumed)
+        from .agents import NAMES, get
+        if cli in NAMES and get(cli).used_model:
+            return get(cli).used_model(stdout)
         if cli == "codex":
             home = env.get("CODEX_HOME")
             return _codex(sid, since, Path(home).expanduser() if home else codex_home())

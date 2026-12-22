@@ -347,7 +347,13 @@ adding `--from-transcript <current> --no-model` when the current lead's conversa
 code, never a model); the answer is the handoff file and the one line to give the other tool when you open it there
 (Claude Code and Codex also show the handoff once at session start; for DeepSeek the line tells it to read the file).
 Without that conversation file the handoff is a blank template, and the page says so before and after: fill it in
-first. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
+first. A handoff written for one tool that has not been shown to it at a session start yet is also shown when Claude
+Code or Codex starts in that folder: whole, marked "if you are taking this work over, it is for you", when nothing is
+addressed to the tool starting, else as one line under its own (so a sudden stop can be picked up by the other tool).
+Each tool is shown it once and the tool named still gets it; one written by the tool starting is shown only in a new
+conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek,
+Gemini CLI and Antigravity have no start hook: they are not shown these, and never mark one as shown, so one written
+to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
 write path on the page.
 **`ccx demo`** (or `ccx ui --demo`) shows all of this without an account: it writes made-up data (two projects, runs
 in every state with a real snapshot diff, one hand-off's full receipt — cost, the check ccx ran, the other vendor's
@@ -726,6 +732,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      step (an attempt, or one review with its reviewers). `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
+   - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
+     each may still cost is held out of the budget until it ends (#1571). That is what is left of its own `--budget`, else
+     the cost of the dearest piece of the same mode (read or write) this queue has finished, else of the dearest among the
+     last 20 such runs of queue pieces in the ledger, else of this queue's dearest of the other mode. When nothing is
+     known, one piece runs first; if its cost cannot be told either (no price, no usage), others of its mode no longer wait. A piece that does not fit waits for a running one to
+     end, with a line on stderr. Writers that take turns because of the budget still get a worktree each, as parallel ones do.
+     A piece that would run alone starts as long as the budget is not used up, so the queue can
+     still go over by that piece, and by more when a piece costs more than was held for it. A budget of 0 means that nothing
+     may be spent: no piece starts (unlike `--max-usd 0`, which is no limit).
    - How to use a preset, step by step: [pipeline](pipeline.md).
    - The docs stage of `ccx way --preset` (experimental, effect Unknown; e.g. the built-in `full`) starts only after
      every stage before it passed. It is handed the task, the plan, what was built and the review, and may change
@@ -780,6 +795,14 @@ network, your credentials); use it only for a lead you would trust at your own k
 docs but **not yet checked on a real run**: keep `workspace-write` and let only ccx's hand-out commands
 (`run`, `ask`, `resume`, `discuss`) run outside the sandbox with a Codex rule: `ccx doctor --codex-rule >>
 ~/.codex/rules/ccx.rules` (rules are experimental in Codex; `ccx doctor` then says Unknown, not ok).
+
+**What if the same task is started twice?** While a `ccx run` is still at work, a second one with the same task (folder,
+text, names of the files with the person's words, agent, provider, model, effort, tier, mode, role, seat, label, check, worktree or not) starts nothing: it answers
+with the first run, in the form `--bg` uses (`run_id`, `state: running`, `next`), so whoever asked goes on with that one;
+`"delegated": false`, `same_task` and `why` say that it was not given out again (#1588). `--again` runs it all the
+same (a run started beside another one does not keep a third one out). Once the first has ended (its ccx process: it may tidy up for a moment after its result), the task may be given
+again without it. The first is known by a file lock that ends with
+its ccx process; where the file system cannot lock, both run as before.
 
 **Does the sub-agent know what you discussed with the lead?** Not directly: copying a long conversation into every
 sub-agent would be expensive, and Claude and Codex can't share a context window anyway. The sub-agent gets the
@@ -902,8 +925,8 @@ person's answer, one that only read files, and a stop older than 72 hours say no
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
 git state; writes nothing, never starts a model). Shown once per stopped turn, only when a conversation starts
-(not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff or relay notice
-covers it leaves it for the next start); a
+(not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
+`any`, or a relay notice, covers it leaves it for the next start); a
 sub-agent never sees it. This passes the person's words from one vendor's session to the other's model; switch it
 off with `ccx config set hooks.takeover false` (`[relay]` is separate and unchanged). That switches off the automatic
 notice only: when the person says "continue", the task-checkpoint skill still has the model run the read command. Claude Code gets it from the
@@ -1280,23 +1303,24 @@ model without a known price is refused, since its spend couldn't be counted agai
 a quota fallback or as a reviewer on their own; only DeepSeek through Claude Code is in automatic routing (it has
 calibration and prices), the others need `--provider` / `--to` until they are calibrated.
 
-**Antigravity CLI (`agy`, experimental).** Sub-agent only, written from Google's pages and tested with a stand-in;
-never run with a real `agy`, so treat every line here as to be checked. Install and sign in to `agy` yourself, take a
-model slug from `agy models`, then `ccx run "task" --to antigravity --model <slug>`. No model is built in: without
-`--model`, add `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
-own tiers.toml. Until then ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
-selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming it (`--to`, `--with`, a role) without a
-model says what to add. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
+**Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
+1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613); write
+tasks, and anything over ACP, have not been run with an account. It can also be driven over ACP, off
+as shipped ([what that is, how it differs, how to switch it on](acp.md)). Install and sign in to `agy` yourself, then
+`ccx run "task" --to antigravity`: it runs on the account's own model; `--model <slug>` (from `agy models`) picks one, and
+`antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
+own tiers.toml set one for good. Without such rows ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
+selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
 read-only guarantee, and ccx does not check whether a read run changed files). In that mode `agy` refuses every
-command, `git status` included, and stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
+command, `git status` included, and on its own flags stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
 tools only: give a task that needs a command to another agent. A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
 `--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
 and it also edits other git repositories outside the task's folder; set
 `[permissions.antigravity] write = ["--mode", "accept-edits"]` to keep edits inside it. ccx looks only at the
 task's folder, so it neither shows, reviews nor undoes a change made elsewhere. If a write run changes nothing,
 read `stderr.<n>.log` in its run folder: a warning that `auto` was not available lands there. A tool call that is not approved
-is denied while `agy` still exits 0, so give write tasks a `--check`. An API-key setup (`GEMINI_API_KEY`) needs that
+is denied, never approved by ccx, so give write tasks a `--check`. An API-key setup (`GEMINI_API_KEY`) needs that
 name in `security.env_pass`.
 
 ## Experimental, measured, not recommended
@@ -1567,7 +1591,8 @@ One line per installed tool: version, login, quota and the models ccx would use,
 when, and at the end who can take work, with a reason. `--json` gives the same as rows (`ccx/available.py`: `rows`,
 `pick`, for code that needs to know who can take over).
 
-- `usable` is `no` when it cannot run: not installed, logged out, no model configured, or a quota window used up.
+- `usable` is `no` when it cannot run: not installed, logged out, no model configured (Antigravity can do without one, below),
+  or a quota window used up.
   It is `unknown` when the login or the quota is not known, or a window's reading is older than
   `quota.auto_refresh_min` (60 minutes when that is off): an unknown quota is never taken as quota left. The one
   exception: a tool that answered within that time (a ccx run, or your own Claude Code conversation) and has not failed
@@ -1595,7 +1620,10 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
 - The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
-  you configure one or name one with `--model`.
+  you configure one or name one with `--model`. Antigravity without one can still be named: it then runs on the account's own model
+  (`by_name` in the rows; the last line never names it). Which of its two quotas that model uses is not known beforehand, so it
+  is `yes` only when both have some left, and `no` when both are used up, or
+  when `security.allowed_models` does not list `antigravity:default`.
 
 ### Real-use extras in the daily page (`ccx report --daily --real-use`, #541)
 
