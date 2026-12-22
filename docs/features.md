@@ -333,7 +333,13 @@ adding `--from-transcript <current> --no-model` when the current lead's conversa
 code, never a model); the answer is the handoff file and the one line to give the other tool when you open it there
 (Claude Code and Codex also show the handoff once at session start; for DeepSeek the line tells it to read the file).
 Without that conversation file the handoff is a blank template, and the page says so before and after: fill it in
-first. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
+first. A handoff written for one tool that has not been shown to it at a session start yet is also shown when Claude
+Code or Codex starts in that folder: whole, marked "if you are taking this work over, it is for you", when nothing is
+addressed to the tool starting, else as one line under its own (so a sudden stop can be picked up by the other tool).
+Each tool is shown it once and the tool named still gets it; one written by the tool starting is shown only in a new
+conversation (not on resume or compact), and not once the tool named has answered it with a handoff back. DeepSeek,
+Gemini CLI and Antigravity have no start hook: they are not shown these, and never mark one as shown, so one written
+to them keeps appearing once for each of Claude Code and Codex. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
 write path on the page.
 **`ccx demo`** (or `ccx ui --demo`) shows all of this without an account: it writes made-up data (two projects, runs
 in every state with a real snapshot diff, one hand-off's full receipt — cost, the check ccx ran, the other vendor's
@@ -708,8 +714,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
      and the result says `max_usd: {cap, spent, stopped_before, note: "budget cap reached"}` with a `needs_lead`
      (`needs_lead=max_usd` in the recap). Such a run gets no automatic "probably right" and is no evidence for an L2
-     merge: you decide. It is checked between steps, so a running step finishes and the total can go over by one
-     step (an attempt, or one review with its reviewers). `ccx run` / `ccx resume` read it, and `ccx way --preset`
+     merge: you decide. It is checked between steps, and every 5 s while an attempt works (#1616): the attempt is stopped after
+     the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
+     undone, and `ccx resume` goes on in its session. So the total can go over by the requests that were under way. How the usage
+     of finished requests is read: Claude Code and Codex, their session files, those of
+     their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
+     reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
+     before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
+     (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
+     price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's. `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
@@ -905,8 +918,8 @@ person's answer, one that only read files, and a stop older than 72 hours say no
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
 git state; writes nothing, never starts a model). Shown once per stopped turn, only when a conversation starts
-(not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff or relay notice
-covers it leaves it for the next start); a
+(not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
+`any`, or a relay notice, covers it leaves it for the next start); a
 sub-agent never sees it. This passes the person's words from one vendor's session to the other's model; switch it
 off with `ccx config set hooks.takeover false` (`[relay]` is separate and unchanged). That switches off the automatic
 notice only: when the person says "continue", the task-checkpoint skill still has the model run the read command. Claude Code gets it from the
@@ -1209,8 +1222,8 @@ A missing launch time does not erase an author when the attempt shows usage or o
 If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
 
 A vendor can review if the handover shows it left no changes. When the tree verifiably matches the review base,
-later resumes and fixes stop tracing writers there. The diff and undo still use the original base. An existing
-untracked file has no recorded baseline content, so even an unchanged timestamp cannot clear its possible writer.
+later resumes and fixes stop tracing writers there. The diff and undo still use the original base. Of an
+existing untracked file at most a hash is recorded, so this handover check does not clear its possible writer.
 Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While either flag is present in the
 reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content
 differs from both HEAD and the file on disk. For example, a staged new file deleted from disk (`AD`) can still
@@ -1275,6 +1288,31 @@ not prove that a token remains valid. Configured providers retain their environm
 | T4 | critical / research | gpt-6-astra · xhigh | opus · max | pro |
 
 Gemini uses the CLI's aliases, so new model releases need no config change. Gemini CLI has no effort flag.
+
+**A new model without a new ccx (experimental).** `ccx models` shows which model each tool runs per tier.
+`ccx models use gpt-7-sol --for gpt-6.1-sol` runs the new one wherever a table that starts a model names the old one:
+the tiers above (your own tiers.toml included), the routing table a pick by difficulty uses, `[review] by` and `also`,
+and the models of a provider. `ccx models back` takes the last change back, and again the one before it; `--agent
+codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the program; without that file nothing changes.
+- The new model starts from the ability guess of the one it replaces, with nothing learned yet. What was learned about
+  the old one is kept and counts again after `back`.
+- Its price comes from ccx's table; if that does not have it, from your own `[providers.<name>] prices` (a provider
+  such as `deepseek`; not `codex`, `claude` or `dsh`), then from the published list task-routing already keeps
+  (models.dev), looked up again each time that list is refreshed. Until one of them has it, the cost of its runs shows
+  as unknown and only the pick estimates with the old model's price; a tool paid per token refuses to run it, and a
+  pick by difficulty stays on its old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then,
+  as before.
+- While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
+  difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error). ccx
+  does not check that the new model is any good.
+- A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
+  that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.
+- Not followed: `[lead]` and `[lead_by_task]` (what your own conversation runs on) and task-split's time estimates per
+  model (`ccx plan size --rung` does not know a new one); `[review] tests_model` and the stages of your presets, where
+  you named a model yourself.
+- `opus`, `sonnet` and `haiku` always mean Claude Code's newest. `ccx models use claude-opus-5-5 --for opus` stays on
+  one version.
+
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
@@ -1568,7 +1606,8 @@ check; no improvement in task success or savings has been measured here.
 ### Which AI can take work now (`ccx agents --now`)
 
 One line per installed tool: version, login, quota and the models ccx would use, each with where it was read and
-when, and at the end who can take work, with a reason. `--json` gives the same as rows (`ccx/available.py`: `rows`,
+when, and at the end who can take work, with a reason. A share is always what is left ("weekly quota 36% left, resets
+12-26 17:33"), and an old reading is called one. `--json` gives the same as rows (`ccx/available.py`: `rows`,
 `pick`, for code that needs to know who can take over).
 
 - `usable` is `no` when it cannot run: not installed, logged out, no model configured (Antigravity can do without one, below),
@@ -1578,9 +1617,16 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   exception: a tool that answered within that time (a ccx run, or your own Claude Code conversation) and has not failed
   or refused since can be used, so it is `yes`, and the reason says that nobody knows how much is left. One whose quota
   is known is picked before it. (A Claude model reached through a gateway or an API key looks the same to ccx.)
+  When your own Claude Code conversation says that the limit is reached, after the last reading and the last answer, it
+  is `no` until a newer reading or answer, or until that window resets; when the reset is not known, for as long as a
+  reading counts (at least an hour, at most five for the five-hour one). When a run met one
+  limit and your own conversation the other, the one that ends later counts, as far as both
+  resets are known. A refusal in words ccx does not know makes it `unknown`. That and a refused login
+  count only when the last answer before it in that conversation came from a Claude model: another vendor's model can sit behind Claude Code.
   `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
-  variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after
+  variable, and the last run or answer in your own conversation (one that worked counts for 7 days; one refused for its
+  login means logged out, after
   `auto_refresh_min` unknown). When it is logged out, log in with the tool itself; ccx takes no password.
 - It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
   missing, older than `auto_refresh_min`, about another program file, followed by a login error, or was "logged out".
@@ -1608,7 +1654,8 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
 - The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
-  you configure one or name one with `--model`. Antigravity without one can still be named: it then runs on the account's own model
+  you configure one or name one with `--model`: the line then says "no model set" instead of "not usable", with how to set
+  one below it (`set_model` in the rows; "some tiers have no model" when others have one). Antigravity without one can still be named: it then runs on the account's own model
   (`by_name` in the rows; the last line never names it). Which of its two quotas that model uses is not known beforehand, so it
   is `yes` only when both have some left, and `no` when both are used up, or
   when `security.allowed_models` does not list `antigravity:default`.
@@ -1723,6 +1770,15 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   file longer than the 4000 characters a review is given of it, and a diff over `[review] max_diff_chars`, end with a
   line that says how much is shown. When git cannot give the change, the review is recorded as `not-run` with the
   reason.
+  A file that git did not track before the run counts too when the run changes or deletes it (#1558). Its earlier text
+  is not kept, only a hash (or its size and write time), so the reviewer is given the whole file as it is now, up to the
+  same 4000 characters, with a line that says so. If a file with secrets is neither ignored nor tracked and a run
+  changes it, its text goes to the reviewer too, as with a new file: put such files in `.gitignore`.
+  A review that was asked for (`--review on` or `[review] mode = "on"`, or a task marked `visible` or `critical`) and
+  finds no change is recorded as `not-run` with the reason. Such a run is then reported as `PARTIAL` where it used to
+  say `DONE`; its exit code stays the same. ccx does not see files that `.gitignore` leaves out, untracked files outside
+  the folder of the run, anything outside the repository or in a repository nested in it, or anything in a folder
+  without git. Check those yourself.
   `ccx q accept` first compares what landing the piece would change in the project with the piece's own diff, from where
   its work started, and does not merge when they differ; it names the files and the steps to merge by hand (`--dry-run`
   says so too). A clean sync or rebase in the worktree passes. After a conflict, merge the project's branch into the
