@@ -18,7 +18,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import readscope
+from . import readscope, tailread
 from .config import Paths, data_dir
 from .runners import cli_version
 from .runners import exe_path
@@ -268,6 +268,9 @@ def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     keys = [tr.rung_key(r) for r in rows]
     if rung not in keys:
         return []
+    if rows[keys.index(rung)].get("unmeasured"):      # a guess says nothing about which other model is stronger: the
+        rows = [r for r in rows if r["model"] == start_model]      # model that was named keeps the work, at more effort
+        keys = [tr.rung_key(r) for r in rows]
     i = keys.index(rung)
     out, top = [], th(rows[i])
     # strictly stronger steps only; on equal strength the start's own model comes first
@@ -383,7 +386,7 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
     if pinned:
         return (f"{agent}:{model} is not available on this account. The run is pinned to it, so ccx did not swap in "
                 "another model; change the model where the pinned choice was made (for a preset: the stage's `use`, "
-                "or `ccx roles set <stage> <agent>:<model>:<effort>`)"
+                "or `ccx roles set <stage> <agent>:<model>:<effort>`; for a named reviewer: `--reviewer`)"
                 + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
     try:
         tr = module(p, "routing")
@@ -610,8 +613,8 @@ def backfill_kinds(p: Paths) -> dict:
         if isinstance(rec, dict) and isinstance(rec.get("route"), dict) and isinstance(rec.get("attempts"), list):
             records.append(rec)
     with tr._Lock(tr.state_path()):
-        st = tr.load_state()
-        if not isinstance(st, dict):
+        st = tr.load_state()                 # the defaults when the file is damaged
+        if tailread.damage(tr.state_path()):
             return {"done": False, "already": False, "added": 0, "skipped": 0, "runs": 0, "bad_state": True}
         if st.get("kind_backfill"):
             return {"done": False, "already": True, **st["kind_backfill"]}
