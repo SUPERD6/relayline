@@ -1060,7 +1060,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if s.kind == "review":
             row["executed"] = "nothing: a read-only review judges from the diff and the files"
         out["stages"].append(row)
-        why = inspect(rec, row) if inspect else ""
+        # #1656: git is held, so nothing can be looked at now. The run's own result (not ok) stops it here, and what it
+        # changed is looked at after the run that goes on with it
+        why = inspect(rec, row) if inspect and not rec.get("git_held") else ""
         if why and rec.get("kind") != "user_stopped":    # a stopped run goes on later and is looked at again then
             rs["recheck"].append(name)            # `ccx resume` looks again instead of running it again
             return end("failed", name, why)
@@ -1091,7 +1093,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if reset:
             out["resets_at"] = _when(reset)
         return end("failed", name, stop.replace("the previous step", f"the {name} stage")
-                   + (f" (kind {kind_})" if kind_ else "") + (f"; the limit resets at {_when(reset)}" if reset else ""))
+                   + (f" (kind {kind_})" if kind_ else "") + (f"; the limit resets at {_when(reset)}" if reset else "")
+                   + (f"; {gitconfig.said_held(rec['git_held'])}" if rec.get("git_held") else ""))
 
     def reviewed(build: dict, rnd: int) -> dict | None:
         name = ("review", "review (again)")[rnd]
@@ -1487,6 +1490,9 @@ def receipt_lines(out: dict) -> list[str]:
         if r.get("accepted_changes"):
             tail.append(f"resumed at {r['at']}: accepted changes made outside the pipeline: "
                         f"{', '.join(r['accepted_changes'][:20])}" + (" ..." if len(r["accepted_changes"]) > 20 else ""))
+        if r.get("unclear_changes"):
+            tail.append(f"resumed at {r['at']}: changed while git was held, by the {r.get('from')} stage or by hand: "
+                        f"{', '.join(r['unclear_changes'][:20])}" + (" ..." if len(r["unclear_changes"]) > 20 else ""))
         if r.get("not_compared"):
             tail.append(f"resumed at {r['at']}: {r['not_compared']}")
         if r.get("accepted_head"):

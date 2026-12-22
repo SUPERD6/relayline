@@ -166,7 +166,9 @@ says what that run did (`no_changes`). A change it made that you put back does n
 `hand_edits`; the review is told they are yours, a file only you changed is left out of the diff it gets, and one
 both changed stays in and is named. Files are `unclear` (its or yours, nobody can tell) only for a run that did start
 and whose end ccx did not see (ccx itself was killed): where that run's own record says how it left the files git
-tracks, that is used, and only the files untracked then stay unclear. With only unclear files the stage goes on and
+tracks, that is used, and only the files untracked then stay unclear. The same goes for a run that ended with git
+held (`ccx held`): after your OK its files are unclear, it goes on first, and only then the check runs, or the look
+at whether a docs stage changed documentation only. With only unclear files the stage goes on and
 the receipt says to look at them (`look_at`); with neither its own nor unclear files it fails, whatever you edited.
 A file the stage changed, you also edited, and that still differs from the start gets an `undo_note`: `ccx undo`
 leaves such a file as it is and says so in its preview, so take the stage's part back by hand. A receipt names at

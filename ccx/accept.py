@@ -1372,8 +1372,9 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                 "why": "the joint check changed git's settings, so ccx stopped there" + (
                     f": the merge is still in {target}, not accepted; do not push it (合并还在分支上，没验收，先别推送)"
                     if mine else f"; {target} had this commit before"),
-                "warning": f"# {said}; then `ccx q accept {it['id']}` again: it runs the check on that merge once more "
-                           "and takes it back when it fails (看过放行后再验收一次：会重新检查，没过就撤回)"}
+                "warning": f"# {said}; then `ccx q accept {it['id']}` again: it runs the check once more" + (
+                    " on that merge and takes it back when it fails (看过放行后再验收一次：会重新检查，没过就撤回)" if mine
+                    else " (看过放行后再验收一次：会重新检查)")}
     if chk:
         moved = _moved(root, target, ref, at)
     why = "the joint check failed on the merged tree" if chk and not chk["passed"] else None

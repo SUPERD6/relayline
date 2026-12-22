@@ -304,6 +304,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
         state.atomic_json(run_path, out)
         if child is None:
             claim.unlink(missing_ok=True)
+        elif gitconfig.settle(git_config, cwd, None, out, by="a relayed session") or out.get("git_config_changed"):
+            state.atomic_json(run_path, out)          # #1656: Ctrl+C is raised again, the next ccx command says it
         raise
     if gitconfig.settle(git_config, cwd, None, out, by="a relayed session"):
         from . import relay_usage

@@ -274,6 +274,8 @@ class TestSeveralPieces(Held):
             self.assertEqual((r["ok"], r["git_held"]), (False, ["core.fsmonitor"]), r)
             self.assertIn("ccx held --ok", r["needs_lead"])
             self.assertTrue(r["merged_run"])
+            rec = json.loads((self.hub / "ccx" / "runs" / r["merged_run"] / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(rec["git_held"], ["core.fsmonitor"])
         self.no_git()
 
     def test_a_check_of_a_merged_run_that_changes_it_accepts_no_piece(self):
@@ -309,7 +311,49 @@ class TestPipelineStops(Base):
         self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
         self.assertEqual(out["stages"][-1]["git_held"], ["core.hookspath"])
         self.assertIn("ccx held --ok", out["stages"][-1]["needs_lead"])
+        self.assertIn("ccx held --ok", out["why"])
 
+    def release(self, plain):
+        """What `ccx held --ok` does, after the person put the file back."""
+        (self.work / ".git" / "config").write_text(plain, encoding="utf-8")
+        for h in self.hub.rglob("held/*.json"):
+            h.unlink()
+
+    def go_on(self, out, **env):
+        self.env.update(env)
+        r = self.ccx("resume", out["pipeline"], "--yes", env=self.env)
+        return json.loads(r.stdout)
+
+    def test_a_docs_stage_cut_off_by_its_limit_goes_on_and_is_looked_at_then(self):
+        config, text = self.plant()
+        plain = config.read_text(encoding="utf-8")
+        self.conf('[presets.d]\nstages = [{ kind = "plan" }, { kind = "build", use = "claude:sonnet:medium", '
+                  'note = "WRITE[a.py=x = 2]" }, { kind = "review", use = "claude:opus:medium" }, '
+                  '{ kind = "docs", use = "codex:gpt-6.1-sol:low" }]\n')
+        for name, state in (("README.md", "done"), ("code.py", "failed")):      # written by the held run, not after
+            (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
+            self.env.update(FAKE_WRITE_CODEX=f"{name}=half;{config}={text}", FAKE_STATUS_CODEX="quota_after_work")
+            out = self.go("change x to 2", preset="d", code=1)
+            self.assertEqual((out["state"], out["stopped_at"]), ("failed", "docs"), out)
+            self.assertIn("ccx held --ok", out["why"])
+            self.release(plain)
+            got = self.go_on(out, FAKE_WRITE_CODEX="NOTES.md=more", FAKE_STATUS_CODEX="done")
+            self.assertEqual((got["state"], [s["stage"] for s in got["stages"]].count("docs")), (state, 2), got)
+        self.assertEqual(got["stages"][-1]["outside_paths"], ["code.py"])
+
+    def test_a_half_done_build_goes_on_before_the_check(self):
+        config, text = self.plant()
+        plain = config.read_text(encoding="utf-8")
+        self.env["FAKE_WRITE_CODEX"] += f";{config}={text}"
+        check = f'"{sys.executable}" -c "import os, sys; sys.exit(not os.path.exists(\'b.py\'))"'
+        out = self.go("--check", check, "change x to 2", code=1, env={"FAKE_STATUS_CODEX": "quota_after_work"})
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
+        self.release(plain)
+        got = self.go_on(out, FAKE_WRITE_CODEX=f"{self.work / 'b.py'}=y = 1\n")
+        self.assertEqual(got["state"], "done", got)
+        (entry,) = got["resumes"]
+        self.assertEqual((entry["unclear_changes"], entry.get("accepted_changes")), (["a.py"], None))
+        self.assertNotIn("outside_changes_accepted", got)
 
     def test_after_the_hold_the_reviewer_still_sees_what_that_stage_did(self):
         config, text = self.plant()
@@ -317,12 +361,9 @@ class TestPipelineStops(Base):
         write = self.env["FAKE_WRITE_CODEX"]
         self.env["FAKE_WRITE_CODEX"] += f";{config}={text}"
         out = self.go("change x to 2", code=1)
-        config.write_text(plain, encoding="utf-8")
-        for h in self.hub.rglob("held/*.json"):              # what `ccx held --ok` does
-            h.unlink()
-        self.env["FAKE_WRITE_CODEX"] = write
-        r = self.ccx("resume", out["pipeline"], "--yes", env=self.env)
-        self.assertEqual(json.loads(r.stdout)["state"], "done", r.stdout + r.stderr)
+        self.release(plain)
+        got = self.go_on(out, FAKE_WRITE_CODEX=write)
+        self.assertEqual(got["state"], "done", got)
         brief = [x for x in self.prompts("claude") if "x = 2" in x]
         self.assertTrue(brief, self.prompts("claude")[-1])
         self.assertNotIn("not by the builder", brief[-1])
@@ -360,6 +401,16 @@ class TestAccept(RejectEnv):
         out = self.accept(two, "--check", 'python -c "raise SystemExit(1)"', code=2)      # settled as after a cut-off
         self.assertEqual([x["id"] for x in out["rolled_back"]], [two], out)
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), stuck["prev"])
+
+    def test_after_the_hold_a_check_that_passes_accepts_it(self):
+        two = self.piece("two", {"b.txt": "b\n"}, status="unverified")
+        (stuck,) = self.accept(two, "--check", self.check, code=2)["rollback_failed"]
+        self.config.write_text(self.plain, encoding="utf-8")
+        for h in self.hub.rglob("held/*.json"):
+            h.unlink()
+        out = self.accept(two, "--check", 'python -c "print(1)"')
+        self.assertEqual([x["id"] for x in out["accepted"]], [two], out)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), stuck["head"])            # not merged a second time
 
     def test_pieces_in_the_project_folder_keep_their_receipts_too(self):
         for n in ("one", "two"):
