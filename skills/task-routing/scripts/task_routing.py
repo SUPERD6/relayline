@@ -160,7 +160,7 @@ def with_benchmarks(pri: dict, kind: str = "code") -> dict:
         stamp = f.stat().st_mtime
     except OSError:
         return pri
-    key = (str(f), stamp, kind, id(pri.get("rungs")))
+    key = (str(f), stamp, kind, tuple((rung_key(r), r["theta"], r.get("guess_of")) for r in pri["rungs"]))
     if key not in _MERGE_CACHE:
         if str(HERE) not in sys.path:
             sys.path.insert(0, str(HERE))
@@ -191,40 +191,66 @@ def load_priors(path: Path = PRIORS) -> dict:
 
 
 def replacements() -> dict:
-    """{agent: {model the priors name: {"model": the one to run, "price"?}}}, which `ccx models use` keeps next to the
-    learned state (ccx/modeltable.py has the format). {} without it, or when it cannot be read."""
+    """The table `ccx models use` keeps next to the learned state: {"use": {agent: {model the priors name: the one that
+    runs}}, "changes": [...]} (ccx/modeltable.py has the format). {} without it, or when any of it cannot be used, as
+    there."""
     try:
-        use = json.loads(state_path().with_name("models.json").read_text(encoding="utf-8"))["use"]
-        return {a: {old: e for old, e in olds.items() if isinstance(e["model"], str)} for a, olds in use.items()}
+        got = json.loads(state_path().with_name("models.json").read_text(encoding="utf-8"))
+        maps = [*got["use"].values(), *(c["before"] for c in got["changes"] if isinstance(c["agent"], str))]
+        return got if all(isinstance(m, str) and m for olds in maps for m in olds.values()) else {}
     except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
         return {}
 
 
-def with_replacements(pri: dict, use: dict) -> dict:
+def published_prices() -> dict[str, dict]:
+    """{model: USD per 1M tokens} of the list models.dev publishes, from the copy kept with the benchmarks."""
+    out = {}
+    for key, v in (bench().load(bench_path()).get("prices") or {}).items():
+        try:
+            out[key.split("/", 1)[1]] = {"input": float(v["input"]), "cached": float(v["cache_read"]),
+                                         "output": float(v["output"])}
+        except (KeyError, TypeError, ValueError, IndexError):
+            continue
+    return out
+
+
+def with_replacements(pri: dict, table: dict) -> dict:
     """The priors with each replaced model's rungs taken over by the one that runs instead. It starts from the ability
-    guess of the model it replaces, as a new rung with nothing learned yet, and with public benchmarks that carry its
-    name. The old rungs stay (a lead on that model, or past runs, are still priced by them) with `replaced_by`: no pick
-    chooses those. A price nobody knows is estimated by the old model's for the pick only (`price_assumed`)."""
-    if not use:
+    guess of the model it replaces (`guess_of`), as a new rung with nothing learned yet, and with public benchmarks that
+    carry its name. The old rungs stay (a lead on that model, or past runs, are still priced by them) with
+    `replaced_by`: picks use those only while the new model cannot be used.
+    Every model ever put in use has an entry in [model_prices]: its published price, or None, not known; the pick then
+    estimates with the old model's (`price_assumed`)."""
+    if not table:
         return pri
     rungs, prices, aliases = [dict(r) for r in pri["rungs"]], dict(pri["prices"]), dict(pri.get("aliases") or {})
-    for agent, olds in use.items():
-        for old, entry in reversed(olds.items()):            # two models replaced by one: it starts from the later
-            new = entry["model"]
+    model_prices = dict(pri.get("model_prices") or {})
+    rated = {(r["agent"], r["model"]): r["price"] for r in rungs}
+    ever = {(a, new): old for a, olds in [*((c["agent"], c["before"]) for c in table["changes"]), *table["use"].items()]
+            for old, new in olds.items()}
+    published = published_prices()
+    for (agent, model), old in ever.items():
+        if (agent, model) in rated or model in (pri.get("model_prices") or {}):
+            continue
+        like = rated.get((agent, old), model_prices.get(old))
+        if model in published:                           # what a maker charges for cache writes: as for the old one
+            prices[model] = {k: v for k, v in prices.get(like, {}).items() if k.startswith("cache_write")} | published[model]
+            model_prices[model] = model
+        else:                                            # "opus" is the family of claude-opus-5-5, priced by it already
+            model_prices[model] = like if f"-{old}-" in f"{model}-" else None
+    for agent, olds in table["use"].items():
+        for old, new in reversed(olds.items()):          # two models replaced by one: it starts from the later
             own = {r["effort"]: r for r in rungs if r["agent"] == agent and r["model"] == new}
+            known = rated.get((agent, new), model_prices.get(new))
             for r in [r for r in rungs if r["agent"] == agent and r["model"] == old]:
                 r["replaced_by"] = new
-                if r["effort"] in own:                       # the priors rate the new one themselves
+                if r["effort"] in own:                   # the priors rate the new one themselves
                     own[r["effort"]].pop("unmeasured", None)
                     continue
-                got = {k: v for k, v in r.items() if k not in ("replaced_by", "unmeasured")} | {"model": new}
-                known = next((x["price"] for x in own.values() if not x.get("price_assumed")), (pri.get("model_prices") or {}).get(new))
-                if not known and entry.get("price"):
-                    known = new                              # what a maker charges for cache writes: as for the old one
-                    prices[new] = {k: v for k, v in prices[r["price"]].items() if k.startswith("cache_write")} | entry["price"]
-                rungs.append(got | ({"price": known} if known else {"price_assumed": True}))
+                rungs.append({k: v for k, v in r.items() if k not in ("replaced_by", "unmeasured")}
+                             | {"model": new, "guess_of": old} | ({"price": known} if known else {"price_assumed": True}))
             aliases.setdefault(new, [[re.escape(re.sub(r"[^a-z0-9]", "", new.lower())), 1]])
-    return {**pri, "rungs": rungs, "prices": prices, "aliases": aliases}
+    return {**pri, "rungs": rungs, "prices": prices, "model_prices": model_prices, "aliases": aliases}
 
 
 def rung_key(r: dict) -> str:
@@ -458,6 +484,11 @@ def available_codex_models() -> set[str] | None:
 UNAVAILABLE_DAYS = 7       # re-try after a week: model access changes with rollouts and CLI versions
 
 
+def listed_models(agent: str) -> set[str] | None:
+    """The models an agent's own files on this computer say the account has; None when they do not say."""
+    return available_codex_models() if agent == "codex" else None
+
+
 def unavailable(state: dict, agent: str, model: str, cli: str | None = None) -> bool:
     """True while the mark is fresh. A mark made under another CLI version (`cli`) no longer counts."""
     e = (state.get("unavailable") or {}).get(f"{agent}:{model}")
@@ -502,13 +533,13 @@ def route(b: float, pri: dict, state: dict, agents: list[str], tradeoff: str = "
     a = pri["irt"]["a"]
     avail = available_codex_models()
     unknown_new = sorted(avail - {r["model"] for r in pri["rungs"]}) if avail else []
+    usable = lambda agent, model: not (agent == "codex" and avail is not None and model not in avail  # noqa: E731
+                                       or unavailable(state, agent, model))
     rows = []
     for r in pri["rungs"]:
-        if r["agent"] not in agents or r.get("replaced_by"):
+        if r["agent"] not in agents or not usable(r["agent"], r["model"]):
             continue
-        if r["agent"] == "codex" and avail is not None and r["model"] not in avail:
-            continue
-        if unavailable(state, r["agent"], r["model"]):
+        if r.get("replaced_by") and usable(r["agent"], r["replaced_by"]):
             continue
         k = rung_key(r)
         theta = r["theta"] + offset(state, pri, k)

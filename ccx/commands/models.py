@@ -14,10 +14,9 @@ def cmd_models(a) -> int:
     try:
         if a.models_cmd == "use":
             got = modeltable.use(p, cfg, a.model, a.old, a.agent)
-            _out({**got, "undo": f"ccx models back --agent {got['agent']}",
-                  **({} if got["price"] else {"note": "no published price found: what its runs cost shows as unknown"})})
+            _out({**got, "undo": f"ccx models back --agent {got['agent']}"})
         elif a.models_cmd == "back":
-            _out(modeltable.back(p, a.agent))
+            _out(modeltable.back(p, cfg, a.agent))
         else:
             modeltable.read(p)                 # a damaged file is said, not shown as "nothing replaced"
             rows = modeltable.rows(p, cfg)
@@ -25,7 +24,7 @@ def cmd_models(a) -> int:
                 _out({"models": rows})
                 return 0
             for r in rows:
-                print(f"{r['agent']}: " + " · ".join(f"{t} {m}" for t, m in r["tiers"].items()))
+                print(f"{r['agent']}: " + (" · ".join(f"{t} {m}" for t, m in r["tiers"].items()) or "no tiers"))
                 for old, new in r["replaced"].items():
                     print(f"  {new} runs in place of {old} (ccx models back --agent {r['agent']})")
     except (ValueError, OSError) as e:

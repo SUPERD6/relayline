@@ -3,17 +3,17 @@ new model needs no code change and no new ccx. `ccx models` shows it, `use` chan
 change back.
 
   {"v": 1,
-   "use": {"codex": {"gpt-6.1-sol": {"model": "gpt-6.5-sol", "price": {"input": 2.0, "cached": 0.1, "output": 10.0}}}},
+   "use": {"codex": {"gpt-6.1-sol": "gpt-6.5-sol"}},
    "changes": [{"at": 1766400000, "agent": "codex", "before": {}}]}
 
-`use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. Both tables follow it: [tiers] (`apply`, called by
-config.load_config after the person's own files) and the routing rungs (task_routing.load_priors, which reads this file
-itself because that script runs without ccx). A model named by a person (`--model`, a role) is run as named. Without the file nothing
-changes. This module is the only writer."""
+`use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. The tables that start a model follow it: [tiers],
+[review] also and the providers' models (`apply`, called by config.load_config after the person's own files), and the
+routing rungs (task_routing.load_priors, which reads this file itself because that script runs without ccx). A model
+named by a person (`--model`, a role) is run as named. Without the file nothing changes. This module is the only
+writer."""
 from __future__ import annotations
 
 import json
-import os
 import time
 from pathlib import Path
 
@@ -25,19 +25,17 @@ def path(p) -> Path:
 
 
 def read(p) -> dict:
-    """The file, {} when there is none; ValueError when it is there and cannot be used."""
+    """The file, {} when there is none; ValueError when it is there and any of it cannot be used (task_routing's
+    `replacements` has the same rule, so both tables follow it or neither does)."""
     try:
         text = path(p).read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
     try:
         got = json.loads(text)
-        if not isinstance(got, dict) or not isinstance(got.get("changes", []), list):
-            raise ValueError("not the shape ccx writes")
-        for olds in got.get("use", {}).values():
-            for new in olds.values():
-                if not isinstance(new["model"], str) or not new["model"]:
-                    raise ValueError("a replacement without a model name")
+        maps = [*got["use"].values(), *(c["before"] for c in got["changes"] if isinstance(c["agent"], str))]
+        if not all(isinstance(m, str) and m for olds in maps for m in olds.values()):
+            raise ValueError("a replacement without a model name")
     except (ValueError, RecursionError, AttributeError, TypeError, KeyError) as e:
         raise ValueError(f"{path(p)} is damaged ({type(e).__name__}: {e}); fix it, or delete it to go back to the "
                          "models ccx ships") from None
@@ -45,8 +43,8 @@ def read(p) -> dict:
 
 
 def in_use(p) -> dict:
-    """{agent: {model a table names: {"model": the one that runs, "price"?}}}; {} for a damaged file (`ccx models`
-    and `ccx doctor` say so): a run goes on with the tables as they are."""
+    """{agent: {model a table names: the one that runs}}; {} for a damaged file (`ccx models` and `ccx doctor` say
+    so): a run goes on with the tables as they are."""
     try:
         return read(p).get("use") or {}
     except (ValueError, OSError):
@@ -54,19 +52,30 @@ def in_use(p) -> dict:
 
 
 def apply(cfg: dict, use: dict) -> dict:
-    """`cfg` with every model of [tiers] that has been replaced written as the one that runs. A new dict."""
+    """`cfg` with every replaced model in [tiers], [review] also and [providers.*] models written as the one that
+    runs. A new dict."""
     if not use:
         return cfg
-    tiers = {}
-    for name, tier in (cfg.get("tiers") or {}).items():
-        if isinstance(tier, dict):
-            tier = dict(tier)
-            for agent, olds in use.items():
-                row = tier.get(agent)
-                if isinstance(row, dict) and row.get("model") in olds:
-                    tier[agent] = {**row, "model": olds[row["model"]]["model"]}
-        tiers[name] = tier
-    return {**cfg, "tiers": tiers}
+
+    def runs(agent, model):
+        return use.get(agent, {}).get(model, model) if isinstance(model, str) else model
+
+    def rung(text):
+        agent, _, rest = str(text).partition(":")
+        model, sep, effort = rest.rpartition(":")
+        return f"{agent}:{runs(agent, model)}:{effort}" if sep else text
+
+    def tier(rows):
+        return {a: {**r, "model": runs(a, r["model"])} if isinstance(r, dict) and "model" in r else r
+                for a, r in rows.items()} if isinstance(rows, dict) else rows
+    out = {**cfg, "tiers": {name: tier(rows) for name, rows in (cfg.get("tiers") or {}).items()}}
+    if isinstance((cfg.get("review") or {}).get("also"), list):
+        out["review"] = {**cfg["review"], "also": [rung(r) for r in cfg["review"]["also"]]}
+    if cfg.get("providers"):
+        out["providers"] = {a: {**v, "models": [runs(a, m) for m in v["models"]]}
+                            if isinstance(v, dict) and isinstance(v.get("models"), list) else v
+                            for a, v in cfg["providers"].items()}
+    return out
 
 
 def _named(p, cfg: dict) -> dict[str, set]:
@@ -77,44 +86,29 @@ def _named(p, cfg: dict) -> dict[str, set]:
         for agent, row in tier.items() if isinstance(tier, dict) else ():
             if isinstance(row, dict) and isinstance(row.get("model"), str):
                 out.setdefault(agent, set()).add(row["model"])
+    for agent, v in (cfg.get("providers") or {}).items():
+        out.setdefault(agent, set()).update(m for m in v.get("models") or () if isinstance(m, str))
     for r in learn.module(p, "routing").load_priors()["rungs"]:
         if not r.get("replaced_by"):
             out.setdefault(r["agent"], set()).add(r["model"])
-    return out
+    return {a: models for a, models in out.items() if models}
 
 
-def price(p, agent: str, model: str) -> dict | None:
-    """USD per 1M tokens: what the routing priors have for it, else the list models.dev publishes (task-routing keeps a
-    copy next to its state, refreshed weekly). None when neither knows the model."""
+def not_followed(p, uses: dict) -> list[str]:
+    """"agent old" of each replacement the routing table does not follow: a skill copy older than `ccx models`, or a
+    TASK_ROUTING_HOME of its own. A pick by difficulty then still names the old model."""
     from . import learn
-    from .agents import vendor
-    try:
-        tr = learn.module(p, "routing")
-        pri = tr.load_priors()
-        key = next((r["price"] for r in pri["rungs"] if (r["agent"], r["model"]) == (agent, model)
-                    and not r.get("price_assumed")), (pri.get("model_prices") or {}).get(model))
-        if key in pri["prices"]:
-            return {k: pri["prices"][key][k] for k in ("input", "cached", "output")}
-        got = (tr.bench().load(tr.bench_path()).get("prices") or {}).get(f"{vendor(agent)}/{model}") or {}
-        return {"input": float(got["input"]), "cached": float(got["cache_read"]), "output": float(got["output"])}
-    except Exception:  # noqa: BLE001 — an older skill copy, no list yet, an odd entry: not known
-        return None
-
-
-def _save(p, table: dict) -> None:
-    f = path(p)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_text(json.dumps(table, indent=1), encoding="utf-8")
-        os.replace(tmp, f)
-    finally:
-        tmp.unlink(missing_ok=True)
+    tr = learn.module(p, "routing")
+    if not hasattr(tr, "with_replacements"):
+        return sorted(f"{a} {old}" for a, olds in uses.items() for old in olds)
+    return sorted({f"{r['agent']} {r['model']}" for r in tr.load_priors()["rungs"]
+                   if r["model"] in uses.get(r["agent"], {}) and not r.get("replaced_by")})
 
 
 def _change(p, edit) -> dict:
     """Read, `edit(table)`, save, under a lock: two sessions changing it at once do not lose one of the two."""
     from . import oslock
+    from .config import _write_settings
 
     def busy():
         return ValueError("another ccx is changing the model table right now; try again")
@@ -126,60 +120,89 @@ def _change(p, edit) -> dict:
         table = read(p)
         out = edit(table)
         table["v"], table["changes"] = 1, table.get("changes", [])[-CHANGES_KEEP:]
-        _save(p, table)
+        _write_settings(path(p), json.dumps(table, indent=1))
         return out
     finally:
         if lock:
             oslock.let_go(lock)
 
 
+def _notes(p, cfg: dict, agent: str, new: str) -> list[str]:
+    """What the person should know right after `new` was put in use."""
+    from . import learn
+    if stale := not_followed(p, in_use(p)):
+        return [f"a pick by difficulty does not follow this ({', '.join(stale)}): the hub's task-routing is older than "
+                "`ccx models` (`ccx skills install`), or TASK_ROUTING_HOME points elsewhere"]
+    out, tr = [], learn.module(p, "routing")
+    pri = tr.load_priors()
+    priced = pri["model_prices"].get(new)
+    if not learn.price_usd(p, agent, new, {"input_tokens": 1_000_000}):
+        paid = agent in (cfg.get("providers") or {}) or agent in (cfg.get("pay_per_token") or {})
+        out.append("no price known yet, looked up again when the published list is refreshed: until then " + (
+            "ccx refuses to run it, as this tool is paid per token" if paid else
+            "what its runs cost shows as unknown"))
+    elif any(r["price"] == priced and r.get("replaced_by") == new for r in pri["rungs"]):
+        out.append(f"no price of its own published yet: priced as {priced}")
+    if new not in (tr.listed_models(agent) or {new}):
+        out.append(f"{agent}'s own list on this computer does not have {new}: a pick by difficulty stays on the old model "
+                   f"until it does. Check the name, or open {agent} once so that it refreshes the list")
+    return out
+
+
 def use(p, cfg: dict, new: str, old: str, agent: str | None = None, now: float | None = None) -> dict:
-    """From now on run `new` where ccx's tables say `old`. -> {"agent", "for", "model", "price"}."""
+    """From now on run `new` where ccx's tables say `old`. -> {"agent", "model", "for": [what it runs in place of],
+    "notes"}."""
     from . import allowlist
     new, old = new.strip(), old.strip()
     named = _named(p, cfg)
     agents = [a for a in ([agent] if agent else named) if old in named.get(a, ())]
     if len(agents) != 1:
+        if done := [a for a, olds in in_use(p).items() if olds.get(old) == new and agent in (None, a)]:
+            raise ValueError(f"{new} already runs in place of {old} for {' and '.join(done)}")
         have = "; ".join(f"{a}: {', '.join(sorted(named[a]))}" for a in ([agent] if agent in named else sorted(named)))
         raise ValueError(f"{old} is named for {' and '.join(sorted(agents))}: add --agent" if agents else
                          f"no table of ccx names {old!r}{f' for {agent}' if agent else ''}. Named now: {have}")
     agent = agents[0]
     if not new or new == old:
         raise ValueError("name the new model, another one than the old")
-    verdict = allowlist.verdict(cfg, agent, new)
-    if not verdict["allowed"]:
+    if not allowlist.verdict(cfg, agent, new)["allowed"]:
         raise ValueError(f"{agent}:{new} is not in security.allowed_models, the list of models the person allows. "
                          "Only the person adds one to it; then run this again")
 
     def edit(table: dict) -> dict:
         olds = table.setdefault("use", {}).setdefault(agent, {})
         table.setdefault("changes", []).append({"at": round(now or time.time()), "agent": agent, "before": dict(olds)})
-        entry = {"model": new, **({"price": known} if (known := price(p, agent, new)) else {})}
         # every name that runs `old` now, `old` itself included, runs `new`; `new` runs as itself. So no replacement
         # ever leads to another one
-        roots = [k for k, v in olds.items() if v["model"] == old and k != new] + [old]
-        olds.update({k: dict(entry) for k in roots})
-        olds.pop(new, None)
-        return {"agent": agent, "for": roots, "model": new, "price": entry.get("price")}
-    return _change(p, edit)
+        roots = [k for k, v in olds.items() if v == old and k != new] + [old]
+        olds.update(dict.fromkeys(roots, new))
+        again = olds.pop(new, None)
+        return {"agent": agent, "model": new, "for": roots,
+                **({"no_longer_replaced": {new: again}} if again and again != old else {})}
+    return {**_change(p, edit), "notes": _notes(p, cfg, agent, new)}
 
 
-def back(p, agent: str | None = None) -> dict:
-    """Take the last change back (of `agent`, or of any). -> {"agent", "runs": {model: model that runs again}}."""
+def back(p, cfg: dict, agent: str | None = None) -> dict:
+    """Take the last change back (of `agent`, or of any). -> {"agent", "runs": {model: model that runs again},
+    "notes"}."""
+    from . import allowlist
+
     def edit(table: dict) -> dict:
         changes = table.get("changes") or []
-        i = next((i for i in range(len(changes) - 1, -1, -1) if agent in (None, changes[i].get("agent"))), None)
+        i = next((i for i in range(len(changes) - 1, -1, -1) if agent in (None, changes[i]["agent"])), None)
         if i is None:
             raise ValueError(f"nothing to take back{f' for {agent}' if agent else ''}: ccx runs the models it ships")
         last = changes.pop(i)
         who = last["agent"]
-        was, before = table.get("use", {}).get(who) or {}, last["before"]
-        table.setdefault("use", {})[who] = before
+        was, before = table["use"].get(who) or {}, last["before"]
+        table["use"][who] = before
         if not before:
             del table["use"][who]
-        return {"agent": who, "runs": {k: before.get(k, {}).get("model", k) for k in {*was, *before}
-                                       if before.get(k) != was.get(k)}}
-    return _change(p, edit)
+        return {"agent": who, "runs": {k: before.get(k, k) for k in {*was, *before} if before.get(k) != was.get(k)}}
+    got = _change(p, edit)
+    barred = sorted(m for m in set(got["runs"].values()) if not allowlist.verdict(cfg, got["agent"], m)["allowed"])
+    return {**got, "notes": [f"{', '.join(barred)}: not in security.allowed_models, so ccx will refuse to run it"]
+            if barred else []}
 
 
 def rows(p, cfg: dict) -> list[dict]:
@@ -189,5 +212,4 @@ def rows(p, cfg: dict) -> list[dict]:
         for agent, row in tier.items() if isinstance(tier, dict) else ():
             if isinstance(row, dict) and row.get("model"):
                 out.setdefault(agent, {})[name] = " ".join(filter(None, (row["model"], str(row.get("effort") or ""))))
-    return [{"agent": a, "tiers": tiers, "replaced": {k: v["model"] for k, v in (uses.get(a) or {}).items()}}
-            for a, tiers in out.items()]
+    return [{"agent": a, "tiers": out.get(a, {}), "replaced": uses.get(a, {})} for a in dict.fromkeys([*out, *uses])]
