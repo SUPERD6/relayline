@@ -35,8 +35,8 @@ kept because it does better on the comparison below, not because it is a public 
 **Permission requests are never approved.** The answer is the one-time "reject" the agent offers, or "cancelled" when it
 offers none; never an "allow", never "always". A question for the person is cancelled, and a flag that approves everything
 (`--dangerously-skip-permissions`, `--yolo`) in `[permissions.antigravity]` starts nothing. ccx offers the agent no file or
-terminal access of its own. A repository that brings settings for agy (`.agents/` and the like) is looked at first, over ACP too: see the
-[threat model](threat-model.md#settings-a-repository-brings-itself). What agy does without asking is decided by its mode, not by ccx: see the limits.
+terminal access of its own. In a repository that brings settings for agy (`.agents/` and the like) a read run waits until you have looked,
+over ACP too: see the [threat model](threat-model.md#settings-a-repository-brings-itself). What agy does without asking is decided by its mode, not by ccx: see the limits.
 `security.allowed_models`, time limits, `ccx stop`, `--check` and the review work as for every other agent.
 
 ## No model needed

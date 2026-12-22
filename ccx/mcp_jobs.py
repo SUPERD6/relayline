@@ -79,14 +79,16 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
-def _to_look_at(rec: dict) -> dict:
-    """What the person has to do about settings the repository brings itself (ccx/repofiles.py), for the AI to pass on."""
-    stop, changed, unknown = (rec.get(f"repo_settings_{k}") for k in ("stop", "changed", "not_compared"))
+def _to_look_at(rec: dict, first: dict | None = None) -> dict:
+    """What the person has to do about settings the repository brings itself (ccx/repofiles.py), for the AI to pass on.
+    first: the record the job began with, where a correction after its review has one of its own."""
+    stop = rec.get("repo_settings_stop")
+    changed = list(dict.fromkeys(x for r in (first or {}, rec) for x in r.get("repo_settings_changed") or []))
+    unknown = rec.get("repo_settings_not_compared") or (first or {}).get("repo_settings_not_compared")
     out = {}
-    if stop and f"ccx held . --kind {stop['agent']} --ok" in stop["why"]:
-        out = {"next": "ask the person to open those files and then to type, in a terminal in "
-                       f"{_cut(rec.get('cwd'), 300)}: ccx held . --kind {stop['agent']} --ok. An AI cannot do it for them. Or give the task "
-                       "to another AI"}
+    if stop and (line := f"ccx held . --kind {stop.get('kind') or stop['agent']} --ok") in stop["why"]:
+        out = {"next": f"ask the person to open those files and then to type, in a terminal in {rec.get('cwd')}: {line} . It is for the "
+                       "person to type, not for you. Or give the task to another AI"}
     if changed or unknown:
         out["settings_to_look_at"] = (f"this job changed {_cut(', '.join(changed), 200)}, which an AI tool loads from this repository: the "
                                       "person looks at them before that tool is started here again (ccx held)" if changed else
@@ -219,7 +221,7 @@ class Jobs:
             if self._ccx("stop", rid, "--wait", "10").get("stopped"):
                 self._forget(seq, rid)
             raise Rejected("cancelled")
-        if out["state"] == "not started":                  # nothing ran: the same request_id may be sent again
+        if out["state"] != "running":                      # nothing ran: the same request_id may be sent again
             self._forget(seq, rid)
         return out
 
@@ -270,10 +272,10 @@ class Jobs:
                 db.execute("BEGIN IMMEDIATE")
                 old = db.execute("SELECT * FROM jobs WHERE room=? AND sender=? AND request_id=?",
                                  (self.room, self.actor, rid)).fetchone()
-                if old and old["digest"] != digest:
-                    raise Rejected("this request_id was used for another call; use a new one")
                 if old:
-                    if not self._nothing_ran(old["run_id"]):
+                    if not self._nothing_ran(old["run_id"]):       # else the id is free again
+                        if old["digest"] != digest:
+                            raise Rejected("this request_id was used for another call; use a new one")
                         return 0, "", {"id": old["run_id"], "state": "already started", "next": "ccx_show"}
                     db.execute("DELETE FROM jobs WHERE seq=?", (old["seq"],))
                 live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
@@ -589,7 +591,7 @@ class Jobs:
         state = "done" if res["ok"] else {"done": "failed", "error": "failed"}.get(res["status"], res["status"])
         state = {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                  "review_issues": "review found problems"}.get(rec.get("kind"), state)
-        look = _to_look_at(rec)
+        look = _to_look_at(rec, ledger.load_run(self.p, rid) if rec.get("run_id") != rid else None)
         if "next" in look and rec.get("kind") in NOTHING_RAN:
             state = "needs the person"
         return _kept({

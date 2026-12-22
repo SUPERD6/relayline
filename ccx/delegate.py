@@ -1741,7 +1741,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             "not started: ccx could not record whether this run changed settings that AI tools load from this "
             f"repository ({record['repo_settings_not_compared']})" if record.get("repo_settings_not_compared") else None)
         if held:
-            record["repo_settings_stop"] = {"agent": to, "why": held}
+            record["repo_settings_stop"] = {"agent": to, "kind": cli, "why": held}
             if oc is None:
                 oc = Outcome(ok=False, kind="refused", error=held)
             _write_record(run_dir, record)

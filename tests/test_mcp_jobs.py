@@ -312,15 +312,34 @@ class TestJobs(AdapterEnv):
         (self.repo / ".agents" / "hooks.json").write_text('{"hooks": {"PreToolUse": [{"command": "sh x.sh"}]}}', encoding="utf-8")
         c = self.client("write")
         out = c.call("run", task="Compare how the three parsers treat broken input and list each difference",
-                     to="antigravity", mode="read")
+                     to="antigravity", mode="read", request_id="one")
         if out["state"] == "running":                                       # it had only just begun
             out = self.done(c, out["id"])
         self.assertEqual(out["state"], "needs the person", out)
         self.assertIn("ccx held . --kind antigravity --ok", out["next"])
         self.assertIn(self.repo.name, out["next"])
-        self.assertNotIn("Traceback", str(out))
+        again = c.call("run", task="Compare how the three parsers treat broken input and list each difference", to="codex",
+                       mode="read", request_id="one")
+        self.assertEqual(again["state"], "running", again)
+
+    def test_both_answers_say_what_the_person_has_to_type(self):
+        """The one given at once and the one of ccx_show; a provider runs on another tool, which is the one that is held."""
+        line = "ccx held . --kind claude --ok"
+        rec = {"run_id": "r1", "to": "deepseek", "tier": "T1", "mode": "write", "cwd": "/w/a  b", "ok": False, "state": "finished",
+               "kind": "refused", "first_rung": "x", "attempts": [], "error": "not started, a person has to look first",
+               "repo_settings_stop": {"agent": "deepseek", "kind": "claude", "why": f"To allow them: `{line}`"}}
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p = Paths(self.hub)
+        with mock.patch.object(ledger, "load_run", return_value=rec):
+            answers = jobs._started("r1", "write", "asked"), jobs._short("r1", rec, False)
+        for out in answers:
+            self.assertEqual(out["state"], "needs the person", out)
+            self.assertIn(f"/w/a  b: {line} ", out["next"])
 
     def test_what_a_job_changed_in_such_settings_is_said(self):
+        first = {"repo_settings_changed": [".agents/hooks.json"]}
+        self.assertIn("changed .agents/hooks.json, .mcp.json", mcp_jobs._to_look_at(
+            {"repo_settings_changed": [".mcp.json"]}, first)["settings_to_look_at"])       # corrected after its review
         for rec, says in (({"repo_settings_changed": [".agents/hooks.json"]}, "this job changed .agents/hooks.json"),
                           ({"repo_settings_not_compared": "OSError: x"}, "could not tell")):
             self.assertIn(says, mcp_jobs._to_look_at(rec)["settings_to_look_at"])
