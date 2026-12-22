@@ -8,6 +8,7 @@ known = [
     "agents.now_sessions -> context_share",
     "config -> agents",
     "config -> agents.acp",
+    "config -> modeltable",
     "desk_events -> ui",
     "now -> ui",
     "project -> handoff_receipt",
@@ -22,7 +23,6 @@ known = [
 # An open pull request adds or removes these. Once it is merged, delete the line of one it removed (lower the number in
 # the test too) and move one it added to `known`.
 moving = [
-    "config -> modeltable",  # added by #1597
 ]
 
 [layers]
