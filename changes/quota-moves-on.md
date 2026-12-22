@@ -4,8 +4,8 @@
   after a sudden stop (`defaults.crash_fallback`), where a short task could end up on the cheapest model, and when the
   model is at capacity, which now moves such a job too. A job given `--tier` goes on at that tier even when its size is
   known, and one that had climbed is not sent back to where it began. If the account lacks the next agent's model, another
-  one that is as able is used or the run stops and says so.
-- `ccx resume` goes on elsewhere as well when the quota runs out, with the first task, the follow-ups since and the last
+  one that is as able is used or the run stops and says so; only a job picked by its difficulty may still get a lesser one.
+- `ccx resume` goes on elsewhere as well when the quota runs out (with `defaults.crash_fallback` on: after a sudden stop too), with the first task, the follow-ups since and the last
   report. `--no-fallback` is now written into the record and holds for every later resume; older records, which do not
   say, stay with their agent. New: `ccx resume --no-fallback`.
 - When nobody goes on after a quota stop, `quota_no_switch` always says why, in the record, the receipt and the answer of

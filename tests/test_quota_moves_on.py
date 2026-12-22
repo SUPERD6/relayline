@@ -97,6 +97,31 @@ class TestANamedModel(Moves):
             rec = self.go("run", "--from", "user", "--to", "claude", "--tier", "T4", *size, "--mode", "read", "fix the typo", env=OUT)[1]
             self.assertEqual(self.rungs(rec), ["claude:opus:max", "codex:gpt-6-astra:xhigh"])
 
+    def test_and_still_does_after_two_resumes(self):
+        rec = self.go("run", "--from", "user", "--to", "claude", "--tier", "T4", "--minutes", "5", "--mode", "read", "fix the typo")[1]
+        rec = self.go("resume", rec["run_id"], "go on")[1]
+        rec = self.go("resume", rec["run_id"], "go on", env=OUT)[1]
+        self.assertEqual(self.rungs(rec), ["claude:opus:max", "codex:gpt-6-astra:max"])
+
+    def test_a_model_the_first_run_named_beside_a_provider_or_in_a_batch_is_remembered(self):
+        self.env["DEEPSEEK_API_KEY"] = "fake-key"
+        rec = self.go("run", "--from", "user", "--provider", "deepseek", "--model", "deepseek-v4-pro", "--minutes", "5",
+                      "--mode", "read", "fix the typo")[1]
+        self.assertTrue(rec["model_named"], rec["attempts"])
+        plan = self.work / "plan.json"
+        plan.write_text(json.dumps({"tasks": [{"id": "a", "brief": "fix the typo", "to": "claude", "model": "opus", "effort": "xhigh",
+                                               "b": 2, "mode": "read"}]}), encoding="utf-8")
+        r = self.ccx("batch", str(plan), env=OUT)
+        rec = [self.rec(json.loads(f.read_text(encoding="utf-8"))["run_id"])
+               for f in sorted((self.hub / "ccx" / "runs").glob("*/run.json"))][-1]
+        self.assertEqual(self.rungs(rec), ["claude:opus:xhigh", "codex:gpt-6-astra:xhigh"], r.stderr)
+
+    def test_one_that_began_below_its_pick_is_still_picked_by_its_difficulty(self):
+        self.assertEqual(self.ccx("config", "set", "dispatch.cheap_first", "true").returncode, 0)
+        rec = self.go("run", "--from", "user", "--to", "claude", "--b", "7", "--mode", "write", "--no-worktree", "--review", "off",
+                      "--check", "python -c pass", "fix the typo", env=OUT)[1]
+        self.assertEqual(self.rungs(rec), ["claude:haiku:low", "codex:gpt-6.1-sol:high"])
+
     def test_no_fallback_is_kept_and_said(self):
         self.not_moved(*self.opus("--no-fallback"), "--no-fallback")
 

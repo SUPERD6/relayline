@@ -1533,7 +1533,7 @@ def cmd_batch(a) -> int:
                     check=check, check_not_run=not_run, check_origin=plan_check.PLAN, check_spec=t.get("check"),
                     review=t.get("review", "auto"), reviewer=t.get("reviewer"), risk=t.get("risk"),
                     cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
-                    task=t.get("task"), step=t.get("step"), **kw)
+                    task=t.get("task"), step=t.get("step"), model_named=bool(t.get("model")), **kw)
         try:       # #1059: a task the model list refuses is left out, said, and the others still run (not one
             check_listed(r, p, cfg)      # exception that ends the batch with no results)
         except ModelNotAllowed as e:

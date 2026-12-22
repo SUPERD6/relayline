@@ -598,23 +598,23 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
 
 def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: list[str], allow,
                 takeover: bool, why: dict[str, str]) -> tuple[dict | None, dict | None]:
-    """(the rung to go on with on one of `candidates`, the first model security.allowed_models turned down). Whoever goes
-    on is never weaker than what the job was given: a model somebody named, or one a job picked by difficulty has climbed
-    to, sets how able the next has to be (`_no_weaker`); a job that runs at a tier gets that tier's model (a takeover: or a
-    stronger one's, when that agent has none there); else its difficulty decides."""
-    route = req.route or {}
-    b, tier = route.get("b"), _job_tier(req, cfg, failed)
-    at_tier = route.get("source") == "tier"
-    climbed = b is not None and not at_tier and route.get("rung") not in (
-        None, f"{failed['agent']}:{failed.get('model')}:{failed.get('effort')}")
-    named = _model_named(req) or climbed or (b is None and tier is None)
-    if b is not None and not named and not at_tier:
+    """(the rung to go on with on one of `candidates`, the first model security.allowed_models turned down). A job picked
+    by its difficulty is picked by it again. Any other, and one that had climbed above its pick, goes on no weaker than
+    what stopped: with the model its tier gives the next agent (a takeover: or a stronger one's, when that agent has none
+    there), else, a model somebody named included, by how able that model is (`_no_weaker`)."""
+    route, work = req.route or {}, _working_tiers(cfg)
+    b, tier = route.get("b"), failed.get("tier") if failed.get("tier") in cfg["tiers"] else None
+    named = _model_named(req)
+    if (b is not None and not named and route.get("source") != "tier"
+            and not learn.stronger(p, failed["agent"], failed.get("model"), failed.get("effort"), route.get("rung"))):
         try:
-            pk = learn.pick(p, float(b), candidates,
-                            (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
+            pk = learn.pick(p, float(b), candidates, route.get("tradeoff", "save"), mode=req.mode, allow=allow)
             return _rung_spec(pk["rung"]), None
         except Exception:  # noqa: BLE001
-            pass
+            tier = tier or tier_for_difficulty(cfg, learn.task_kind(req.mode), b)
+    if tier and tier not in work:
+        tier = work[0] if work else None            # T0, "do it yourself": the lightest that delegates
+    named = named or tier is None                   # a resumed run has the model it had got to, no tier of its own
     left_out = None
     for to in candidates:
         if named:
@@ -625,7 +625,7 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
             why[to] = f"no model is set up for it at {tier}{' or above' if takeover else ''}"
         for spec in rungs:
             if allow is None or allow(to, spec["model"]):
-                return ({**spec, "floor": failed} if named else spec), None
+                return {**spec, "floor": failed}, None
             left_out = left_out or {"agent": to, "model": spec["model"]}
     return None, left_out
 
@@ -639,16 +639,6 @@ def _model_named(req: Request) -> bool:
 
 def _working_tiers(cfg: dict) -> list[str]:
     return [t for t, row in cfg["tiers"].items() if row.get("delegate") is not False]
-
-
-def _job_tier(req: Request, cfg: dict, failed: dict) -> str | None:
-    """The tier a job runs at: its own, else the one its difficulty gives. None when nothing says."""
-    work = _working_tiers(cfg)
-    tier = next((t for t in (failed.get("tier"), req.tier) if t in cfg["tiers"]), None)
-    b = (req.route or {}).get("b")
-    if tier is None and b is not None:
-        tier = tier_for_difficulty(cfg, learn.task_kind(req.mode), b)
-    return tier if tier in work or tier is None or not work else work[0]     # T0, "do it yourself": the lightest that delegates
 
 
 def _tier_rungs(cfg: dict, tier: str | None, to: str) -> list[dict]:

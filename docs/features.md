@@ -1561,14 +1561,17 @@ other agent with its own reason. The rules:
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
   An agent those values do not rate (Antigravity) needs a model in the tier that holds the named one, or a stronger tier.
-  Nobody able enough, or a model whose ability nothing says: no switch. When the account turns out not to have the next
-  agent's model, another one of it that is as able is used, or the run stops. A job given a tier gets that tier's model; one
-  picked by its difficulty is picked by it again, unless it had climbed: then the model it had climbed to counts like a
-  named one. `security.allowed_models` holds here too. The switch when a model is at capacity obeys the same rule.
+  Nobody able enough, or a model whose ability nothing says: no switch. What counts is the model that was at work when the
+  quota ran out, also when it had climbed or stood in for one the account lacks. When the account turns out not to have
+  the next agent's model either, another one of it that is as able is used, or the run stops.
+- A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
+  difficulty is picked by it again, unless it had climbed above that. `security.allowed_models` holds in every case. The
+  switch when a model is at capacity follows the same rules.
 - **A `ccx resume` goes on elsewhere too**, with the task as first given, what was asked since and what the last run
   reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
   record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.
-- With `defaults.crash_fallback` on, a quota stop asks every agent that can take work now, as a sudden stop does; off,
+- With `defaults.crash_fallback` on, a resume goes on elsewhere after a sudden stop as well, and a quota stop asks every
+  agent that can take work now, as a sudden stop does; off,
   only Claude and Codex.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
