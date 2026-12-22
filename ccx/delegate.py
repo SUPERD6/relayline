@@ -1236,7 +1236,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.namecheck = req.namecheck or prev.get("namecheck_mode")
         # and its review setting: a run started with --review off was resumed with the default auto, so a resume
         # reviewed what the person had asked not to (found 2026-10-29); an explicit --review on the resume wins
-        if req.review != "off":
+        if req.review != "off" and not req.side_message:
+            if req.reviewer and req.review is None:
+                req.review = "on"         # named now: it wins over an `off` of the earlier run
             req.reviewer = req.reviewer or prev.get("reviewer")
         if req.review is None:
             req.review = prev.get("review_mode") or "auto"
@@ -1258,7 +1260,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
-    if req.reviewer:                       # refused before a run folder or a worktree is made
+    if req.reviewer and not req.review_round:      # refused before a run folder or a worktree is made; in a fix round
+        # the work is already there: the review itself says when the named one cannot be asked any more
         from .review import check_reviewer
         check_reviewer(cfg, req)
     if req.pinned:                                  # here, after a resume inherited it

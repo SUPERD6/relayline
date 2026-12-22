@@ -1059,7 +1059,7 @@ def _piece_brief(t: dict, plan_title: str, titles: dict[str, str], deps: list[st
 
 
 # per-task fields of a `ccx batch` plan that a queue item does not keep (add_plan warns when a plan names one)
-NOT_KEPT_FIELDS = ("cwd", "tier", "model", "effort", "review")
+NOT_KEPT_FIELDS = ("cwd", "tier", "model", "effort", "review", "reviewer")
 
 
 def add_plan(root: Path, plan) -> dict:
@@ -1117,7 +1117,7 @@ def add_plan(root: Path, plan) -> dict:
     if dropped:                               # #941: `ccx batch` reads these per task, the queue does not
         warnings.append("these plan fields are not kept by the queue and were dropped (" + "; ".join(dropped) + "): "
                         "`ccx q run` picks each piece's tier, model and effort by routing, runs it in the project "
-                        "folder and reviews it by the default (auto), not by the plan's `review`; only `ccx batch` "
+                        "folder and reviews it by the default (auto), not by the plan's `review` or `reviewer`; only `ccx batch` "
                         "reads them per task")
     ids: dict[str, str] = {}
     for k in order:

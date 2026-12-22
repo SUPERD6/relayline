@@ -94,7 +94,7 @@ NO_CHECK_NUDGE = ("ccx: tip: this run may edit files and has no --check; add --c
 DEPS_IGNORED_WHY = ("`ccx batch` does not wait for dependencies: these tasks name `deps` / `depends_on`, which were "
                     "ignored, so they were not run after what they depend on. For tasks that must run in order use "
                     "`ccx q add --plan <plan.json>` and `ccx q run`, which wait for them (the queue does not keep a "
-                    "task's `cwd`, `tier`, `model`, `effort` or `review`: it routes each piece itself and leaves `review` at its default (auto))")
+                    "task's `cwd`, `tier`, `model`, `effort`, `review` or `reviewer`: it routes each piece itself and leaves `review` at its default (auto))")
 
 
 def _background(argv: list[str], p, procs: list | None = None) -> dict:
@@ -615,6 +615,10 @@ def _cmd_run(a, admission=None) -> int:
             return 0
     if a.effort and not a.model and not a.provider and not role:
         print(EFFORT_ALONE_NOTE, file=sys.stderr, flush=True)
+    if a.reviewer and role and a.review == "off" and "--review" not in getattr(a, "_explicit", ()):
+        a.review = "on"                              # named now: it wins over the role's default
+    _check_reviewer(p, a, cfg, _caller(a.caller), apply_mode(_run_spec(a, _brief(a)))["mode"],
+                    a.provider or (a.to if a.to != "auto" else None), a.reviewer, a.review)
     if a.bg and not auto and a.grant is None:
         if a.proposal:
             # refuse a used-up, smaller or lapsed pre-authorisation here, before detaching: the detached child's
@@ -669,6 +673,7 @@ def _cmd_run(a, admission=None) -> int:
     # Validate the command before admission consumes a one-use grant.
     fork = None
     if kw is not None:
+        _check_reviewer(p, a, cfg, caller, mode["mode"], kw.get("provider") or kw["to"], a.reviewer, a.review)
         if a.fork:
             if kw["to"] != "claude" or caller != "claude" or not os.environ.get("CLAUDE_CODE_SESSION_ID"):
                 raise ValueError("--fork works only from a Claude Code lead to a Claude sub-agent (a session can "
@@ -970,6 +975,15 @@ def _run_records(p):
             continue
 
 
+def _review_asked(p, row: dict) -> dict:
+    """The review a run was started with, for the run that goes on for it. From its record: a ledger row lacks both."""
+    try:
+        row = ledger.load_run(p, row["run_id"])
+    except (OSError, ValueError, KeyError):
+        pass
+    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer")}
+
+
 def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
     f = p.runs / last["run_id"] / "brief.md"
     own = f.read_text(encoding="utf-8") if f.exists() else step["title"]
@@ -1027,6 +1041,7 @@ def cmd_task(a) -> int:
               "brief": brief})
         return 0
     last = runs[-1]
+    asked = _review_asked(p, last)
     quota_out = last.get("kind") == "quota" and not a.same and not last.get("pinned")    # #917: no other agent
     if quota_out:
         # the old session's agent is (probably) still out of quota: a fresh session on the other agent,
@@ -1047,7 +1062,7 @@ def cmd_task(a) -> int:
                 text += "\n\n# Where the cut-off session stood\n" + got[1]
         req = Request(to=to, brief=text, tier="T2", caller=_caller(a.caller),
                       cwd=root, task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}",
-                      review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"))
+                      **asked)
         rec = run(req, p)
         out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"}
     else:
@@ -1232,6 +1247,19 @@ def _pipeline_resume(a, p) -> int:
     return 0 if res.get("state") == "done" else 1
 
 
+def _check_reviewer(p, a, cfg: dict, caller: str, mode: str, to: str | None, spec: str | None, review: str | None) -> None:
+    """A named reviewer that cannot be used is refused before --bg detaches and before a yes is used up; in the detached
+    child also as a finished record, or `ccx show --wait` would wait it out."""
+    from ..review import check_reviewer
+    if not spec:
+        return
+    try:
+        check_reviewer(cfg, Request(to=to or "", brief="", mode=mode, review=review, reviewer=spec))
+    except ValueError as e:
+        _bg_refused(p, a, caller, str(e), to=to, next_step="change --reviewer, or leave it out to let ccx pick one")
+        raise
+
+
 def cmd_resume(a) -> int:
     p = paths()
     from .. import pipeline_resume
@@ -1269,6 +1297,8 @@ def _cmd_resume(a, admission=None) -> int:
         from ..delegate import check_resumable, refuse_if_busy
         refuse_if_busy(p, prev, claims=True, not_agent=tuple(getattr(a, "not_agent", None) or ()))
         check_resumable(p, prev)                     # #1215: a run that never had a session, as the child would
+        _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("provider") or prev.get("to"),
+                        a.reviewer or (prev.get("reviewer") if a.review != "off" else None), a.review)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
     req = Request(to="codex", brief=_brief(a), tier=a.tier, resume_run=a.run_id, explicit_session=True,
