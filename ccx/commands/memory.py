@@ -338,7 +338,35 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
         made = _handoff_by_model(p, root, agent, f)
         if made:
             return f, transcript.from_model(made[1], made[0], here, f, unfinished, cap)
-    return f, transcript.build(d, here, f, unfinished, cap, runs=session_runs(p, d.get("session")))
+    earlier = _earlier_goal(p, here, agent, d) if transcript.goal_of(d.get("users") or []) is None else None
+    return f, transcript.build(d, here, f, unfinished, cap, runs=session_runs(p, d.get("session")), earlier=earlier)
+
+
+def _earlier_goal(p, here: Path, agent: str, d: dict, hops: int = 3) -> tuple[str, str, str] | None:
+    """#1694: a session whose messages only ask to continue was opened after a takeover notice (the hub records which
+    session that notice was about): (tool, session id, goal) of the first one up that chain with a real goal."""
+    from .. import sessions, takeover, transcript
+    sid = str(d.get("session") or "")
+    for _ in range(hops):
+        before = takeover.took_over_from(paths(), agent, sid) if sid else None
+        if not (before and takeover.known(before.get("from"))
+                and takeover._SESSION_ID.fullmatch(str(before.get("session")))):
+            return None
+        agent, sid = str(before["from"]), str(before["session"])
+        try:
+            f = transcript.find_session(agent, here, set(), sid)
+            if f is None and handoff_only(agent):
+                f = handoff_only(agent).find(here, set(), sid)
+            if f is None:
+                return None
+            e = sessions.read(agent, f) if sessions.of(agent) else handoff_only(agent).read(f)
+        except Exception:  # noqa: BLE001 — the earlier goal is a help, never a reason the handoff fails
+            return None
+        users = e.get("users") or []
+        at = transcript.goal_of(users)
+        if at is not None:
+            return agent, sid, users[at]
+    return None
 
 
 def session_runs(p, session: str | None, limit: int = 5) -> str:

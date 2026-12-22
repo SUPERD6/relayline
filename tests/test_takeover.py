@@ -925,3 +925,39 @@ class TestOwnEarlierSession(Base):
     def test_finished_or_stopped_by_the_person_says_nothing(self):
         self.claude(claude_lines(*TOOL, DONE_CLAUDE))
         self.assertNotIn("earlier claude conversation", self.start("claude"))
+
+
+class TestGoalPastContinue(Base):
+    """#1694: a session that only said "continue" does not hide the real goal in its handoff."""
+
+    NEW = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+    def handoff(self, agent, sid):
+        r = self.ccx("handoff", "--from-transcript", agent, "--session", sid, "--to", "any", "--print")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.split("## Plan", 1)[0]
+
+    def test_the_goal_comes_from_the_session_it_continued(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertIn(STOPPED_CODEX, self.delta("claude", hook={"source": "startup", "session_id": self.NEW}))
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="接着做"), age=60, sid=self.NEW)
+        goal = self.handoff("claude", self.NEW)
+        self.assertIn(f"## Goal (from codex session {SID}, which this session continued)", goal)
+        self.assertIn("fix the parser and add tests", goal)
+
+    def test_a_later_message_is_the_goal_when_the_first_only_says_continue(self):
+        self.claude(claude_lines(*TOOL, {"type": "user", "uuid": "u-2", "message": {
+            "role": "user", "content": "now also the docs for the parser"}}, *TOOL, QUOTA_CLAUDE, ask="continue"))
+        goal = self.handoff("claude", CSID)
+        self.assertIn('more than "continue"', goal)
+        self.assertIn("now also the docs for the parser", goal)
+
+    def test_said_plainly_when_the_earlier_session_is_not_known(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="接着做吧"))
+        goal = self.handoff("claude", CSID)
+        self.assertIn("## Goal (not in this session)", goal)
+        self.assertIn("only asks to continue", goal)
+
+    def test_a_real_first_message_is_still_the_goal(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="continue the parser work and add tests"))
+        self.assertIn("## Goal (the person's first message)\ncontinue the parser work", self.handoff("claude", CSID))

@@ -925,7 +925,8 @@ stopped). A finished turn, a turn the person stopped (Esc / Ctrl+C), one waiting
 person's answer, one that only read files, and a stop older than 72 hours say nothing. The notice quotes the person's
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
-git state; writes nothing, never starts a model). The same tool's own earlier conversation counts too when a new one starts: the one starting is left out by the
+git state; writes nothing, never starts a model; when that session only said "continue", the goal is taken from the
+session it continued, #1694). The same tool's own earlier conversation counts too when a new one starts: the one starting is left out by the
 id in the hook's input, so a run without one (by hand) looks only at other tools; its own unfinished turn counts
 only once its file was not written for 2 minutes (it may be another window still working), and the notice says it may
 be another window (#1693). So a conversation reopened within 2 minutes of a crash is not told, and since each tool's

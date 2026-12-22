@@ -509,9 +509,43 @@ def _plan_text(d: dict) -> str:
     return "(no plan list found in the transcript: judge from the sections below)"
 
 
-def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int = MAX_CHARS, runs: str = "") -> str:
+_CONTINUE_WORDS = {"continue", "goon", "keepgoing", "resume", "carryon", "proceed", "continuefromwhereyoustopped",
+                   "pickupwhereyouleftoff", "继续", "接着", "接着做", "继续做", "接着干", "继续干", "往下做", "继续往下做",
+                   "接着往下做", "接着来", "继续下去", "接着上次", "接着上次的", "继续上次的"}
+
+
+def only_continue(text: str) -> bool:
+    """#1694: a message that only asks to go on ("continue", "接着做"), which is not a goal."""
+    t = re.sub(r"[\W_]+", "", (text or "").lower())
+    for tail in ("please", "吧", "呀", "啊", "哈", "一下"):
+        t = t.removesuffix(tail)
+    return len(text or "") <= 40 and t in _CONTINUE_WORDS
+
+
+def goal_of(users: list[str]) -> int | None:
+    """Index of the first message that is more than a request to go on; None when there is none."""
+    return next((i for i, u in enumerate(users) if not only_continue(u)), None)
+
+
+def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int = MAX_CHARS, runs: str = "",
+          earlier: tuple[str, str, str] | None = None) -> str:
+    """`earlier` = (tool, session id, its goal): where a session that only asked to continue took its work from."""
     users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
-    goal = users[0] if users else "(no user message found)"
+    at = goal_of(users)
+    if earlier:
+        goal_head = f"## Goal (from {earlier[0]} session {earlier[1]}, which this session continued)"
+        goal = redact(earlier[2])
+    elif at is None and users:
+        goal_head = "## Goal (not in this session)"
+        goal = (f"Its first message only asks to continue (\"{' '.join(users[0].split())[:60]}\"); the goal is in "
+                "the session it continued from, which ccx could not find. Ask the person, or check `git log` and "
+                "the files below.")
+    elif at:
+        goal_head = "## Goal (the person's first message that is more than \"continue\")"
+        goal = users[at]
+    else:
+        goal_head = "## Goal (the person's first message)"
+        goal = users[0] if users else "(no user message found)"
     d = {**d, "final": redact(d["final"] or ""),
          "failed": [{**x, "cmd": redact(str(x["cmd"])), "out": redact(str(x["out"]))} for x in d["failed"]]}
     recent = users[-3:] if len(users) > 1 else []
@@ -523,7 +557,7 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         f"_Auto-assembled from the {d['agent']} session file by `ccx handoff --from-transcript` "
         f"({time.strftime('%Y-%m-%d %H:%M')}); the agent did not write it. Check before trusting: the files exist, "
         f"the tests named here pass, `git status` matches._",
-        "## Goal (the person's first message)\n" + goal[:1200],
+        goal_head + "\n" + goal[:1200],
         "## Plan, as the agent last left it\n" + _plan_text(d),
         "## The person's recent messages\n" + ("\n".join(f"- {u[:600]}" for u in recent) or "(none)")
         + ("\n\nEarlier, first sentences only:\n" + "\n".join(f"- {_first_sentence(u)}" for u in earlier[-8:])
