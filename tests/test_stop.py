@@ -67,7 +67,7 @@ class StopEnv(Env):
         rec = self.record(run_id)
         if not wait_for(lambda: not pid_alive(rec.get("ccx_pid")), 15):
             end_own(rec.get("ccx_pid"), rec.get("ccx_start"))
-        end_own(rec.get("pid"), rec.get("pid_start"))     # mostly gone by now, and its number may be someone else's
+        end_own(rec.get("pid"), rec.get("pid_start"))     # it may have ended, and its number be someone else's
         wait_for(lambda: not pid_alive(rec.get("ccx_pid")) and not pid_alive(rec.get("pid")), 10)
 
 

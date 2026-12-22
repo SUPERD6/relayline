@@ -24,11 +24,12 @@ def end_own(pid, start) -> None:
 
 
 def began_before(pid, when: float) -> bool:
-    """Did number `pid` begin before `when` (seconds since 1970)? Windows only; elsewhere always yes."""
+    """Did number `pid` begin before `when` (seconds since 1970)? Windows only; elsewhere always yes. 50 ms late still
+    counts: a parent may write the number right after starting it, and the two clocks need not be equally fine."""
     if os.name != "nt":
         return True
     start = proc_start(pid)                              # "nt:<100 ns steps since 1601>"
-    return bool(start) and (int(start[3:]) - 116444736000000000) / 1e7 <= when
+    return bool(start) and (int(start[3:]) - 116444736000000000) / 1e7 <= when + 0.05
 
 
 def noted(file: Path) -> list[int]:
