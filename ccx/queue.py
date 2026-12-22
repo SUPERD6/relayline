@@ -585,10 +585,12 @@ def repair_to_judge(it: dict) -> str | None:
 
 
 def repair_next(it: dict, run: str | None = None) -> str:
-    """What to do about it. ccx merges a piece once: what the repair changed after that merge is for the lead to merge."""
+    """What to do about it. ccx merges a piece once: what the repair changed after that merge is for the lead to merge.
+    One still in its worktree is landed after the yes, or what waits on it starts without its work."""
     branch = f", merge what is new on its branch {it['branch']}" if it.get("merged") and it.get("branch") else ""
     return (f"check the repair {run or repair_to_judge(it)}{branch} and confirm it with `ccx q done {it['id']} --ok 1` "
-            "if it is right")
+            "if it is right" + (f", then land it with `ccx q accept {it['id']}`"
+                                     if it.get("worktree") and not it.get("merged") else ""))
 
 
 def _unaccepted(it: dict, gate: bool, q: dict) -> list[dict]:
