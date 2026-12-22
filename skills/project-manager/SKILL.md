@@ -132,7 +132,7 @@ asking.
   "split this up and get it done", "run it with a few agents in parallel", "farm it out";
 - yes, the person names the split: "拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审", "全部给 Codex 写，Gemini 来审",
   "split it in three: Codex does the API, Claude the UI". Keep their number of pieces, who does what and the order; what cannot be done (a vendor
-  not installed, two of their pieces on one file, a pinned model or effort: step 5) you say at once, with what replaces
+  not installed, two of their pieces on one file, a pinned effort without a model: step 5) you say at once, with what replaces
   it, in the table;
 - no: a question ("怎么拆比较好？", "how should I split this?", "先给我个分工表看看，别动手": task-split, a plan only); a
   split in code ("这个函数拆成两个", "split this file into modules"); a small edit. A large task with no word about
@@ -189,7 +189,9 @@ asking again; only step 2's one question and what step 7 lists stop you.
      notice in past runs: suggest it in a line, never set it yourself;
    - a model the person pinned (with or without an effort): write it into the piece as `"model"` (and `"effort"`). The
      queue runs exactly that and lets no other model or vendor take over (#941, #1599); when it cannot be used the
-     piece stops and says so, and you ask the person. Only a pin goes there, never routing's estimate (that is `rung`).
+     piece stops and says so, and you ask the person. With their new choice: `ccx q done <id> --ok 0`, `ccx q add` the
+     piece again with that model, and once the new one is accepted, `ccx q done <old id> --ok 1 --note "done as <new id>"`
+     releases what waits for the old one. Only a pin goes there, never routing's estimate (that is `rung`).
      An effort without a model cannot be pinned;
    - "互相审" / "review each other": for each piece that builds, add a read piece (`"mode": "read"`, `depends_on` that
      piece, brief "review the change made for <piece> against <its task>; list must-fix items with file:line"). Who
@@ -240,7 +242,7 @@ asking again; only step 2's one question and what step 7 lists stop you.
   says: it would merge the failed run's partial work over yours. Given up: `ccx q done <id> --ok 0`.
 - A quota or login stop: `q run` ends with `stopped: backpressure` and starts nothing new. Tell the person which
   vendor and when it resets; then `ccx q run --max 1` (after a crash or a closed window: `ccx q resume`). One run that
-  hits a quota retries once on the other vendor by itself.
+  hits a quota retries once on the other vendor by itself, unless its model was named.
 - The person changes their mind: `ccx q budget 0` (no new piece starts), `ccx stop <run_id>` for each live one,
   `ccx q done <id> --ok 0 --note "cancelled"` for each piece no longer wanted (the queue has no delete; on a run
   that already finished this also records it as wrong for routing: say so to the person). A worktree

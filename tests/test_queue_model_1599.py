@@ -59,6 +59,36 @@ class TestQueueModel(QEnv):
         self.run_q(env={"FAKE_STATUS_CODEX": "quota"})
         self.assertIn("claude", {u[0] for u in self.used()})             # without a model it goes on elsewhere, as before
 
+        it = self.items()["q1"]
+        self.assertIn("usage limit reached", it["summary"])              # and the piece says why it stopped
+
+    def test_warm_lanes_do_not_hand_a_model_to_the_other_vendor(self):
+        for m in ("opus", SOL):
+            self.q("add", f"look with {m}", "--mode", "read", "--minutes", "5", "--model", m)
+        r = self.ccx("q", *RUN, "--lanes", "1")
+        self.assertEqual(sorted(u[:2] for u in self.used()), [("claude", "opus"), ("codex", SOL)], r.stdout)
+
+    def test_the_person_sees_it_before_agreeing(self):
+        from ccx import grant_actions
+        from ccx.config import Paths
+        self.q("add", "look at a", "--mode", "read", "--minutes", "5", "--model", SOL, "--effort", "high")
+        self.q("add", "look at b", "--mode", "read", "--minutes", "5")
+        self.q("budget", "10")
+        cwd = ("--cwd", str(self.work))
+        p = Paths(self.hub)
+        op = grant_actions.op_for(p, ["ccx", "q", *RUN, *cwd])
+        said = grant_actions.guard(p).draft(**op, strength="verified")["summary"]
+        self.assertIn(f"look at a read {SOL} high", said)
+        self.assertIn("look at b read auto", said)
+        self.ccx("autonomy", "set", "L0")
+        ready = json.loads(self.ccx("q", *RUN, *cwd).stdout)["plan"]["ready"]
+        self.assertEqual((ready[0]["model"], ready[0]["effort"]), (SOL, "high"))
+        self.assertNotIn("model", ready[1])
+
+    def test_a_plan_takes_no_model_from_the_command_line(self):
+        r = self.ccx("q", "add", "--plan", "none.json", "--model", SOL)
+        self.assertIn("in a plan, write `model`", r.stdout + r.stderr)
+
     def test_the_parts_of_a_piece_keep_it(self):
         from ccx import queue
         it = self.q("add", "a big one", "--model", SOL, "--effort", "high")

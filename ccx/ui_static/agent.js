@@ -213,7 +213,7 @@
       const list = add(box, "ul");
       for (const id of target.order || Object.keys(target.pieces)) {
         const p = target.pieces[id];
-        const fields = [id, p.title, p.mode, p.to, p.branch, p.head, p.check_says || p.check].filter(Boolean);
+        const fields = [id, p.title, p.mode, p.to, p.model, p.effort, p.branch, p.head, p.check_says || p.check].filter(Boolean);
         const item = add(list, "li");
         for (const field of fields) add(item, "div", displayField(field));
       }

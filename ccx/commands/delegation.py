@@ -2257,7 +2257,7 @@ def register(sub) -> None:
     sp.set_defaults(fn=cmd_stop)
     b = sub.add_parser("batch", help="run independent tasks in parallel from plan.json",
                        epilog="See also `ccx q add --plan` + `ccx q run` (experimental): a queue kept on disk that "
-                       "waits for `deps`, which batch ignores; it does not keep per-task cwd, tier, model, effort or "
+                       "waits for `deps`, which batch ignores; it does not keep per-task cwd, tier or "
                        "review, and has no --merge (small pieces as one run). Its worktree pieces land with "
                        "`ccx q accept`.")
     b.add_argument("plan")

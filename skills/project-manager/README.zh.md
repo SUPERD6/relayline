@@ -85,7 +85,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 - 算，你来拆：「这个项目分工去做」「分工下去做」「几个一起做」「找几个人并行做完」「把这个文件拆成几个模块，分给几个人做」、
   "split this up and get it done"、"run it with a few agents in parallel"、"farm it out"；
 - 算，用户点名怎么分：「拆成 4 个子会话，Codex 写后端，Claude 写界面，最后互相审」「全部给 Codex 写，Gemini 来审」、"split it in three: Codex does the
-  API, Claude the UI"。块数、谁做什么、先后都照他说的；做不到的（某家没装、他点的两块改同一个文件、钉了型号或推理强度：
+  API, Claude the UI"。块数、谁做什么、先后都照他说的；做不到的（某家没装、他点的两块改同一个文件、只钉推理强度没钉型号：
   第 5 步）当场说清楚，在表里写上换成什么；
 - 不算：只问（「怎么拆比较好？」"how should I split this?"「先给我个分工表看看，别动手」：用 task-split，只出计划）；
   代码层面的拆（「这个函数拆成两个」"split this file into modules"）；普通小改。一个大任务、没提分工：agent-delegate
@@ -108,8 +108,8 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
    `depends_on`、`files`、`check`、`mode`。块的 `check` 只有在用户把那条命令列进 `check.plan_commands` 时才跑命令；
    否则写成查文件的检查（`{"file_exists": "路径"}`、`{"file_contains": {"path": ..., "text": ...}}`、
    `{"changed_only": ["src/*"]}`），不然它不会跑（`check_not_run`）。不到 10 分钟的块并到邻块。只剩一块：不出表，派一次（agent-delegate）或自己做。
-5. 每块谁做，写进它的 `to`：队列只记哪一家、在这一家里选型号，所以表里的「哪一家」作数，型号只是路由的预估（实际用的
-   看第 11 步）。不给任何一种活固定配哪家；按下面的顺序定，先答上的算：
+5. 每块谁做，写进它的 `to`：没钉型号时，队列只记哪一家、在这一家里选型号，所以表里的「哪一家」作数，型号只是路由的预估
+   （实际用的看第 11 步）。不给任何一种活固定配哪家；按下面的顺序定，先答上的算：
    1. 用户这次点名的：那一家，`"by": "person"`；
    2. 用户让你记下的偏好：`ccx roles`（项目的 `.ccx/roles.toml` 优先于 hub 的），一种活一个角色，名字由用户定（`build`、
       `review`、`ui`、`backend`、`docs` 等）；用角色里的那一家，`"by": "role"`；`other`（ccx 里指「不是最近一次 build 运行的那家」）在这里按「不是被审那块的那家」理解；
@@ -126,7 +126,8 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
      说明记在哪）、`ccx roles unset review` 能删（当时加了 `--project` 的也要加）。只是从以往运行里看出的习惯：
      一句话建议，不自己去记；
    - 用户钉了型号（带不带推理强度都行）：写进这一块的 `"model"`（和 `"effort"`）。队列就用它跑，不让别的型号或别家顶上
-     （#941、#1599）；用不了时这一块停下并说明，由你去问用户。这里只写用户钉的，不写路由的预估（那个是 `rung`）。
+     （#941、#1599）；用不了时这一块停下并说明，由你去问用户。他换了型号：`ccx q done <id> --ok 0`，用新型号
+     重新 `ccx q add` 这一块，新的验收后再 `ccx q done <旧 id> --ok 1 --note "由 <新 id> 完成"`，放行等旧块的那些。这里只写用户钉的，不写路由的预估（那个是 `rung`）。
      只钉推理强度、不钉型号做不到；
    - 「互相审」：每个写代码的块后面加一个只读块（`"mode": "read"`，`depends_on` 指向被审的块，简报写「按 <那块的任务> 审
      <那块> 的改动，列出必须改的地方，带 file:line」）。谁来审也按上面的顺序（有 `review` 角色用它，否则另一家装了且

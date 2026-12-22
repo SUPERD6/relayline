@@ -41,6 +41,9 @@ def cmd_q(a) -> int:
     root = _root(a)
     if a.q_cmd == "add":
         if a.plan:
+            if a.model or a.effort:
+                raise ValueError("--model and --effort are for one typed piece: in a plan, write `model` and `effort` "
+                                 "in the task")
             plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
             out = wq.add_plan(root, plan)
             tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
@@ -147,7 +150,7 @@ def cmd_q(a) -> int:
                 return _refused_batch(a, root, refusal, os.environ.get(BG))
         if info:
             q = wq.load(root)
-            ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
+            ready = [{"id": x["id"], "title": x.get("title"), **{k: x[k] for k in ("to", "model", "effort") if x.get(k)}}
                      for x in wq.ready(q, bool(getattr(a, "gate", False)))]
             plan = {"queue": str(root), "ready": ready}
             if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
@@ -1013,7 +1016,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             if kind:
                 hit.setdefault("stop", _backpressure(kind, got.get("rec")))
             return res, got.get("rec")
-        done += lanes.run_lanes(lanes.split(batch, n, lambda it: (it.get("to"), it.get("mode"))), step,
+        done += lanes.run_lanes(lanes.split(batch, n, lambda it: (it.get("to"), it.get("mode"), it.get("model"))), step,
                                 lanes.limits(cfg), width)
         wq.close_parents(root)
         if hit:
@@ -1417,7 +1420,8 @@ def register(sub) -> None:
     ad.add_argument("--kind", choices=["code", "read", "research", "write"])
     ad.add_argument("--to")
     ad.add_argument("--model", help="run this piece on exactly this model: no other model or agent takes over; when it "
-                    "cannot be used the piece stops and says so (default: routing picks)")
+                    "cannot be used the piece stops and says so (default: routing picks). Name the agent too (--to) when "
+                    "the name does not say whose it is")
     ad.add_argument("--effort", help="reasoning effort, only together with --model")
     ad.add_argument("--budget", type=float, help="this item's budget (API-equivalent USD); split parts share it")
     ad.add_argument("--plan", help="plan JSON: {\"tasks\": [{id, title?, brief, deps?, check?, minutes?, mode?, kind?, "

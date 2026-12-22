@@ -380,8 +380,8 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
                 + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
     if pinned:
         return (f"{agent}:{model} is not available on this account. The run is pinned to it, so ccx did not swap in "
-                "another model; change the model where the pinned choice was made (for a queue piece: add it again "
-                "with another model; for a preset: the stage's `use`, "
+                "another model; change the model where the pinned choice was made (for a queue piece: "
+                "`ccx q done <id> --ok 0`, then add it again with another model; for a preset: the stage's `use`, "
                 "or `ccx roles set <stage> <agent>:<model>:<effort>`; for a named reviewer: `--reviewer`)"
                 + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
     try:
