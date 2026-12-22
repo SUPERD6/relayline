@@ -31,6 +31,7 @@ class RecoverEnv(StopEnv):
 
 
 class TestKilledUsage(RecoverEnv):
+    @pytest.mark.serial
     def test_codex_timeout_counts_what_its_session_file_says(self):
         self.tiers("[defaults]\ntimeout_sec = 5\n")
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",

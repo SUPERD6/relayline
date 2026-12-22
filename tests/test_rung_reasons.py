@@ -188,7 +188,7 @@ def test_line_receipt_skips_a_null_actual():
 
 
 def test_quota_swap_in_keyword_routing_is_named(monkeypatch):
-    for agent in ("codex", "claude"):       # which CLIs this machine has is no input: --to auto starts from an installed one
+    for agent in ("codex", "claude"):       # which CLIs this machine has is no input
         monkeypatch.setenv(f"CCX_{agent.upper()}_BIN", str(FAKES / f"fake_{agent}.py"))
     route = {"source": "keywords", "tier": "T2", "quota_note": "codex quota 95%, projected 120%; prefer claude",
              "quota_routing": {"eligible": ["claude"], "tight": {"codex": {}}}}

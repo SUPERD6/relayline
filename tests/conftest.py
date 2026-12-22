@@ -58,6 +58,17 @@ def pytest_runtest_call(item):
 
 
 @pytest.fixture(autouse=True)
+def _env_put_back():
+    """What a test left in os.environ must not reach the next one: with workers, which test that is differs from run to
+    run. First by name, so it is set up before (and undone after) every fixture that uses monkeypatch."""
+    env = dict(os.environ)
+    yield
+    for var in os.environ.keys() - env.keys():
+        os.environ.pop(var, None)
+    os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
+
+
+@pytest.fixture(autouse=True)
 def _own_hub(tmp_path, monkeypatch):
     for var, sub in (("CCX_HUB", "hub"), ("CODEX_HOME", "codex-home"), ("CLAUDE_CONFIG_DIR", "claude-home"),
                      ("DSH_HOME", "dsh-home")):
@@ -87,9 +98,4 @@ def _own_hub(tmp_path, monkeypatch):
         # the machine's own provider keys (DEEPSEEK_API_KEY ...): a test sets the fake one it needs, and a key
         # that happens to be set must not change what a test sees ("missing key" passed only where none was set)
         monkeypatch.delenv(var, raising=False)
-    env = dict(os.environ)
     yield
-    # what a test set by hand must not reach the next one: which test that is differs from run to run with workers
-    for var in os.environ.keys() - env.keys():
-        del os.environ[var]
-    os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
