@@ -272,7 +272,7 @@ ccx run "task" --from claude --files 3 --coupling cross --clarity goal   # route
 ccx run "task" --model gpt-6.1-sol --effort high                         # explicit model and effort
 ccx run "task" --tier T2                                                 # fixed tier
      [--mode read] [--check "pytest -q tests/test_x.py"] [--kind code|read|research|write] [--minutes 60]
-     [--review auto|on|off] [--risk visible] [--seat reviewer] [--worktree] [--task <id> --step <n>] [--no-subagents] [--no-fallback] [--force] [--bg [--wait 540]]
+     [--review auto|on|off] [--reviewer AGENT[:MODEL[:EFFORT]]] [--risk visible] [--seat reviewer] [--worktree] [--task <id> --step <n>] [--no-subagents] [--no-fallback] [--force] [--bg [--wait 540]]
 ccx quota [--probe]                   # each subscription window projected to its reset (what routing prices quota at)
 ccx bench [refresh]                   # the public benchmark data routing uses, its age and credits
 ccx run "task" --to gemini --tier T2                         # Gemini CLI as the sub-agent
@@ -359,6 +359,9 @@ ccx batch plan.json                   # independent tasks in parallel; parallel 
 ccx q add "title" --brief "..." [--dep q1] [--check CMD] [--minutes 30] [--budget 1]   # the project's work queue
 ccx q run | resume | tree | done q3 --ok 1   # run every ready piece in parallel; a piece too big splits itself
 ccx q add --plan plan.json            # a whole plan: {"tasks": ...} or task-split's {"pieces": ...} (depends_on, files)
+ccx q add ... --request-id KEY        # not sure an earlier `q add` arrived? ask again with the same KEY: what is already
+                                      # queued is returned (failed or done too: it is not run again), not added twice;
+                                      # the same KEY for other work, or for a changed plan file, is refused
 ccx q run --gate                      # dependents start only after `ccx q done <id> --ok 1` (default off); parallel
                                       # writers get worktrees (clean checkout only), and what waits on one waits for
                                       # your merge + verdict; a piece whose dependency failed is marked dep_blocked
