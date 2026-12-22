@@ -34,6 +34,8 @@ except ModuleNotFoundError as e:
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "CCX_UI_BROWSER(reason): needs a headless Chromium executable")
+    config.addinivalue_line("markers", "serial: holds the code to a few seconds of real time, so it runs with no other "
+                                       "test beside it (scripts/test_part.py --workers)")
 
 
 @pytest.hookimpl(tryfirst=True)
