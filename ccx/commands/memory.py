@@ -56,7 +56,7 @@ def cmd_handoff(a) -> int:
                              else "--print needs a session to read, and " + _whose_session(None))
         unread: list = []
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, False,
-                                 where=here, unread=unread)
+                                 where=here, unread=unread, skip=a.skip_session)
         if src is None:
             raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)"
                              + _missed(unread))
@@ -72,7 +72,7 @@ def cmd_handoff(a) -> int:
     src, unread = None, []
     if a.from_transcript:
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, not a.no_model,
-                                 where=here, unread=unread)
+                                 where=here, unread=unread, skip=a.skip_session)
         if src is None:
             raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)"
                              + _missed(unread))
@@ -291,14 +291,16 @@ def cmd_fresh(a) -> int:
 
 def transcript_handoff(p, root: Path, agent: str, session: str | None = None, max_chars: int | None = None,
                        use_model: bool = True, where: Path | None = None,
-                       unread: list | None = None) -> tuple[Path, str] | None:
+                       unread: list | None = None, skip: list | None = None) -> tuple[Path, str] | None:
     """(session file, handoff text) assembled by code from `agent`'s newest main session in `where` (the lead's own
     folder) or else `root`. They differ in a git worktree inside the main checkout: the project layer is the main
-    checkout's, but the lead's session and its git state belong to the worktree."""
+    checkout's, but the lead's session and its git state belong to the worktree. `skip`: session ids passed over
+    (#1741: the conversation asking, so a tool reads its own earlier one)."""
     from .. import ledger, queue, transcript
     import contextlib
     import io
     mine = {s for r in ledger.rows(p) for s in [r.get("session_id"), *(r.get("sessions") or [])] if s}
+    mine.update(x for x in skip or () if x)
     f = None
     if unread is not None:
         transcript.begin_decoding()                     # one budget for all of this handoff's decoding (#904)
@@ -850,6 +852,9 @@ def register(sub) -> None:
                     "write nothing (no handoff file, no suggested notes, never a model): for the lead taking over a "
                     "stopped session")
     adv.add_argument("--session", help="with --from-transcript: a specific session id instead of the newest")
+    adv.add_argument("--skip-session", action="append", metavar="ID",
+                     help="with --from-transcript: pass over this session (repeatable): the newest other one is read, "
+                          "e.g. a tool's own earlier conversation rather than the one asking")
     adv.add_argument("--no-model", action="store_true", help="with --from-transcript: code only; when the code "
                      "can't read the session file's format, don't fall back to a routed sub-agent reading it")
     adv.add_argument("--max-chars", type=int, help="with --from-transcript: size cap (default about one page)")

@@ -924,7 +924,7 @@ not yet seen on a real stop); never a ccx-run or other delegated session; not wh
 main checkout of a worktree, another worktree, a repository further up, or the home folder; a session counts only
 when it began in exactly one of those folders (its recorded `cwd`). The deciding part at
 most 1 s and 16 MB, no model, no network; when that time (or the hook's own limit) runs out first, it says so in
-one line with the read-only `ccx handoff --from-transcript ... --print` to look, rather than nothing (#1741). It speaks only when that session's last turn changed files or ran
+one line with the read-only `ccx handoff --from-transcript ... --print` commands to look, each ready to run, rather than nothing (#1741); for this tool's own earlier conversation the command adds `--skip-session <this conversation>`, so it reads that one and not the conversation just started. It speaks only when that session's last turn changed files or ran
 commands (Codex reads files by running commands, so a Codex turn that read files counts) and then ended on a
 usage limit or an error ("stopped mid-task": read, check `git status` / `git diff`, continue when the person says
 continue), or has no finish mark at all ("crashed, closed, or still running": read only, and ask whether that session

@@ -527,14 +527,21 @@ def _writable(p) -> bool:
         return False
 
 
-def late_line(me: str, p) -> str:
+def late_line(me: str, p, hook: dict | None = None) -> str:
     """#1741: the one line said when the check did not finish (the step's limit, or the hook's when it is cut off
-    during the step): not silence, which reads as nothing to take over. Names the read-only command to look."""
+    during the step): not silence, which reads as nothing to take over. Gives each read-only command whole, ready to
+    run: another tool's newest session, and `me`'s own earlier conversation by passing over this one (its id from the
+    hook's input; without a usable id that command is left out, since it would read this conversation)."""
     from .lang import say
     names = [name for name, _ in readers(me, own=True)]
-    if not names:
+    cmds = [f"`ccx handoff --from-transcript {n} --to {me} --print`" for n in names if n != me]
+    sid = str((hook or {}).get("session_id") or "")
+    if me in names and _SESSION_ID.fullmatch(sid):
+        cmds.append(say("takeover_late_own", p, cmd=f"`ccx handoff --from-transcript {me} --skip-session {sid} "
+                                                     f"--to {me} --print`"))
+    if not cmds:
         return ""
-    return say("hint_takeover_late", p, tools=", ".join(names), me=me)
+    return say("hint_takeover_late", p, cmds="; ".join(cmds))
 
 
 def _applies(me: str | None, cwd: Path, p, skip: bool) -> list[Path]:
@@ -555,7 +562,7 @@ def pending_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict
     `late_line` when the notice applies here, else ''. `hook`: the hook's input, read already by the caller (it can
     be read only once); a continuing conversation gets nothing. Never raises."""
     try:
-        return late_line(me, p) if not _continues(hook) and _applies(me, cwd, p, skip) else ""
+        return late_line(me, p, hook) if not _continues(hook) and _applies(me, cwd, p, skip) else ""
     except hookbudget.Exhausted:
         raise
     except Exception as e:  # noqa: BLE001 — never break session start
@@ -585,7 +592,7 @@ def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict |
         _pending = None
         hooktimeout.note("Late", "takeover notice")      # counted in `ccx doctor`, as a step that ran out of time
         try:
-            return "" if _continues(hook) else late_line(me, p)
+            return "" if _continues(hook) else late_line(me, p, hook)
         except Exception as e:  # noqa: BLE001
             hooktimeout.note(e, "takeover late line")
             return ""

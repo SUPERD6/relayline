@@ -3,12 +3,14 @@ session start says so in one line with the read-only command to look, instead of
 nothing to take over. Synthetic records, isolated homes and hub; no real CLI is started."""
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import time
 from pathlib import Path
 
-from test_takeover import Base as ClaudeCodexBase, ROOT, WORK, QUOTA_CODEX, codex_lines
+from test_takeover import Base as ClaudeCodexBase, ROOT, WORK, QUOTA_CODEX, QUOTA_CLAUDE, TOOL, claude_lines, codex_lines
 import test_start_notice_610 as sn
 
 LATE = "this start did not finish checking"
@@ -38,14 +40,32 @@ class TestStepLimit(Late):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
         out = self.delta("claude", env=self.no_time())
         self.assertIn(LATE, out)
-        self.assertIn("--to claude --print", out)
-        self.assertIn("--from-transcript <tool> --to claude --print", out)
-        self.assertNotIn("codex|", out)                                 # a choice in words, never a shell pipe
+        self.assertIn("`ccx handoff --from-transcript codex --to claude --print`", out)   # whole, ready to run
+        self.assertNotIn("<", out)                                     # no placeholder: `<` is a shell redirect
+        self.assertNotIn("codex|", out)                                 # never a shell pipe
+        self.assertNotIn("--from-transcript claude", out)              # no session id: that would read this one
         self.assertNotIn("codex's session", out)                       # not read, so not told as found
         errors = (self.hub / "ccx" / "hook-errors.jsonl").read_text(encoding="utf-8")
         self.assertIn('"step": "takeover notice"', errors)            # counted, for `ccx doctor`
         self.assertFalse(any(self.hub.rglob("takeover-seen.json")))    # nothing marked shown
         self.assertIn("codex's session", self.delta("claude", env=self.in_time()))   # in time later: told as usual
+
+    def test_own_earlier_conversation_command_reads_that_one_not_this(self):
+        old = claude_lines(*TOOL, QUOTA_CLAUDE)                         # asks "fix the parser and add tests"
+        self.claude(old)
+        now = "cur-conversation-0001"
+        self.claude(claude_lines(ask="what is the weather", uuid="u-9"), age=5, sid=now)   # this one, the newest
+        out = self.delta("claude", hook={"source": "startup", "session_id": now}, env=self.no_time())
+        self.assertIn(LATE, out)
+        cmd = re.search(r"`(ccx handoff --from-transcript claude [^`]*)`", out)
+        self.assertIsNotNone(cmd, out)
+        self.assertIn(f"--skip-session {now}", cmd.group(1))
+        r = self.ccx(*shlex.split(cmd.group(1))[1:])                   # run as given
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("fix the parser", r.stdout)                       # the earlier conversation
+        self.assertNotIn("weather", r.stdout)
+        plain = self.ccx("handoff", "--from-transcript", "claude", "--to", "claude", "--print")
+        self.assertIn("weather", plain.stdout)                          # without it, the newest: this one
 
     def test_in_time_says_nothing_extra(self):
         self.assertNotIn(LATE, self.delta("claude", env=self.in_time()))
