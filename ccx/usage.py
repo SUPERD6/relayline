@@ -30,7 +30,7 @@ def _ts(s: str | None) -> float | None:
         return None
     try:
         return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    except ValueError:
+    except (ValueError, AttributeError):         # not a time, or not even text
         return None
 
 

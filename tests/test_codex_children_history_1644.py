@@ -9,11 +9,15 @@ from test_zstd_usage_904 import UUID, fake, iso, sessions_dir, text, tokens  # n
 CHILD, PARENT = UUID.format(1), UUID.format(2)
 
 
-def _write(*rows, written=40, bad=()):
-    """`written`: when its first line was; it was started 40 s ago, as that line says."""
+def _write(*rows, written=40, bad=(), says=...):
+    """`written`: when its first line was; it was started 40 s ago, as that line says (or `says`; None: not said)."""
     now = time.time()
     meta = {"timestamp": iso(now - written), "type": "session_meta",
             "payload": {"id": CHILD, "timestamp": iso(now - 40), "source": {"subagent": {"thread_spawn": {"parent_thread_id": PARENT}}}}}
+    if says is None:
+        del meta["payload"]["timestamp"]
+    elif says is not ...:
+        meta["payload"]["timestamp"] = says
     sessions_dir().mkdir(parents=True, exist_ok=True)
     (sessions_dir() / f"rollout-{CHILD}.jsonl").write_text(
         text([meta, *(tokens(now - ago, *n) for ago, *n in rows), *bad]), encoding="utf-8")
@@ -36,6 +40,11 @@ def test_one_that_only_has_the_copied_history_has_used_nothing(fake):
 
 def test_the_start_it_names_counts_not_when_the_line_was_written(fake):
     assert _write((60, 100, 10, 20), (30, 125, 15, 23), written=20) == {CHILD: {"input": 25, "cached": 5, "output": 3}}
+
+
+@pytest.mark.parametrize("says", [None, 123, "soon"])
+def test_without_a_start_it_names_its_first_line_tells(fake, says):
+    assert _write((60, 100, 10, 20), (10, 125, 15, 23), says=says) == {CHILD: {"input": 25, "cached": 5, "output": 3}}
 
 
 @pytest.mark.parametrize("value", ["x", [1], float("inf")])
