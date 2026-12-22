@@ -147,6 +147,13 @@ def _rung_spec(rung: str) -> dict:
     return {"agent": agent, "model": model, "effort": effort, "lean": effort == "low", "rung": rung}
 
 
+def careful(req: Request) -> dict:
+    """{"careful": True} for a review and for work at `--risk critical`: whatever model ccx puts in, it does not take a
+    `routine` rung (guessed low efforts, priors.toml). What the person names stays."""
+    review = (req.label or "").startswith("review:") or (req.route or {}).get("role") == "review"
+    return {"careful": True} if review or req.risk == "critical" else {}
+
+
 def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
     """Ordered list of rung specs: first attempt, then the escalation path."""
     if req.model:
@@ -157,7 +164,7 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
         ladder = list((req.route or {}).get("ladder") or [])
         if not ladder and not (req.route or {}).get("role_fixed_model"):
             try:
-                ladder = learn.ladder_after(p, rung, max_esc)
+                ladder = learn.ladder_after(p, rung, max_esc, **careful(req))
             except Exception:  # noqa: BLE001 — routing skill missing: no escalation path
                 ladder = []
         nxt = learn.escalates_to(p, req.to)           # e.g. a DeepSeek ladder continues on Claude
@@ -205,7 +212,7 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     stronger = out[1:]
     if not stronger:
         try:
-            ladder = learn.ladder_after(p, first["rung"], 1)
+            ladder = learn.ladder_after(p, first["rung"], 1, **careful(req))
         except Exception:  # noqa: BLE001 — no routing skill: the configured T2 floor still applies
             ladder = []
         if ladder:
@@ -536,7 +543,7 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
         try:
             pk = learn.pick(p, float(b), candidates,
                             (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow,
-                            careful=req.risk == "critical")
+                            **careful(req))
             return _rung_spec(pk["rung"]) | {"why": ranked.get("why", "")}
         except Exception:  # noqa: BLE001
             pass
@@ -556,15 +563,16 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     return None
 
 
-def _usable(p: Paths, spec: dict, allow=None) -> dict:
+def _usable(p: Paths, spec: dict, allow=None, **careful) -> dict:
     """Swap a model this account is known not to have (learned from an earlier 'not supported' error).
     `allow` (security.allowed_models, #1059): a function (agent, model) -> bool; the swap is chosen among the models it
-    allows. None = no limit, which leaves the call as it was."""
+    allows. None = no limit, which leaves the call as it was. `careful`: see that function."""
     from .agents import NAMES
     if spec["agent"] in NAMES and learn.is_unavailable(p, spec["agent"], spec["model"]):
         agent = spec["agent"]
-        sub = (learn.substitute(p, agent, spec["model"], spec["effort"]) if allow is None else
-               learn.substitute(p, agent, spec["model"], spec["effort"], allow=lambda m: allow(agent, m)))
+        sub = (learn.substitute(p, agent, spec["model"], spec["effort"], **careful) if allow is None else
+               learn.substitute(p, agent, spec["model"], spec["effort"], allow=lambda m: allow(agent, m),
+                                **careful))
         if sub:
             new = _rung_spec(f"{spec['agent']}:{sub[0]}:{sub[1]}")
             new["substituted_for"] = spec["rung"]
@@ -755,7 +763,8 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
         # routing.mode, autonomy and budget gates still run outside it. No A/B task is opened for sizing.
         # force is for sizing; the positive CLI _user_force marker is copied unchanged for self_first.
         sized.update(force=True, _sizing_only=True)   # #1314: the list is checked for the fixed model, not here
-    kw, route = resolve(sized, caller, p, cfg)
+    strict = name == "review" or spec.get("risk") == "critical"
+    kw, route = resolve({**sized, "_careful": True} if strict else sized, caller, p, cfg)
     route.update(role=name, role_spec=role["spec"], role_source=role["source"])
     if ready_why:
         if isinstance(route.get("why"), dict):
@@ -779,6 +788,8 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
             raise ValueError("role other: no different model configured for the only available vendor")
     if not model or not effort:
         raise ValueError(f"role {name}: no model/effort configured for {agent}")
+    if strict and not spec.get("effort") and role["effort"] == "auto":
+        effort = learn.not_routine(p, agent, model, effort)
     if model_fallback:
         default_tier = next((t for t in (tier, "T1", "T2", "T3", "T4")
                              if cfg["tiers"].get(t, {}).get(agent, {}).get("model") == model), tier)
@@ -799,6 +810,8 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
         order = ["low", "medium", "high", "xhigh", "max", "ultra"]
         efforts = [cfg["tiers"][t][agent]["effort"] for t in ("T1", "T2", "T3", "T4")
                    if agent in cfg["tiers"].get(t, {})]
+        if strict:
+            efforts = [learn.not_routine(p, agent, model, e) for e in efforts]
         route["ladder"] = [f"{agent}:{model}:{e}" for e in dict.fromkeys(efforts)
                            if e in order and effort in order and order.index(e) > order.index(effort)]
     if fallback:

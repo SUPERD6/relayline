@@ -606,6 +606,19 @@ def test_fixed_role_empty_ladder_does_not_restore_another_model(project):
     assert [r['rung'] for r in rungs] == ['codex:gpt-6.1-sol:xhigh']
 
 
+def test_a_role_that_leaves_the_effort_to_ccx_does_not_guess_low_for_reviews_and_critical_work(project):
+    p, root = project
+    source = configure(p, root)
+    source.write_text(source.read_text(encoding='utf-8') + 'review="codex:gpt-6.3-astra:auto"\n'
+                      'docs="codex:gpt-6.3-astra:auto"\n', encoding='utf-8')
+    def picked(spec, *args):
+        return {'to': 'codex', 'tier': 'T2'}, {}
+    def effort(role, **spec):
+        return plan.resolve_role({'role': role, 'cwd': str(root), **spec}, 'claude', p, load_config(p), picked)[0]['effort']
+    assert [effort('docs'), effort('docs', risk='critical'), effort('review')] == ['medium', 'xhigh', 'xhigh']
+    assert effort('review', effort='low') == 'low'                 # named by the person
+
+
 @pytest.mark.parametrize('layout', ['sibling', 'inside'])
 def test_other_uses_actual_build_vendor_across_removed_worktrees(project, layout):
     from ccx.workspace import worktree_path

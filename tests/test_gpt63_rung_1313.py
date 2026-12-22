@@ -154,7 +154,7 @@ class TestGpt63Rung(unittest.TestCase):
         sys.path.insert(0, str(ROOT))
         from ccx import learn, plan, review
         from ccx.config import Paths, load_config
-        from ccx.delegate import Request
+        from ccx.delegate import Request, first_plan
         only = lambda agent, model: agent != "codex" or model == MODEL      # noqa: E731
         with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"TASK_ROUTING_HOME": d}):
             p = Paths(Path(d))
@@ -176,9 +176,21 @@ class TestGpt63Rung(unittest.TestCase):
                 self.assertEqual((got["model"], got["effort"]), (MODEL, effort))
             for model in {r["model"] for r in self.pri["rungs"] if r["agent"] == "codex"} - {MODEL}:
                 t.mark_unavailable(st, "codex", model)                      # the only one this account has
+            st["counts"] = {}
             t.save_state(st)
-            got = review.reviewers(load_config(p), "claude", lambda a: a == "codex", p)
-            self.assertEqual([r for r in got if r[1] == MODEL], [("codex", MODEL, "xhigh")])
+            cfg = load_config(p)
+            for agent, model, effort in review.reviewers(cfg, "claude", lambda a: a == "codex", p):
+                req = Request(to=agent, model=model, effort=effort, brief="x", mode="read", label="review:r1")
+                self.assertEqual([x["rung"] for x in first_plan(req, p, cfg, 0)[0]], [f"codex:{MODEL}:xhigh"])
+            for risk, efforts in ((None, ["medium", "high"]), ("critical", ["xhigh", "max"])):       # the swap, the climb
+                req = Request(to="codex", tier="T2", brief="x", mode="write", risk=risk)
+                self.assertEqual(first_plan(req, p, cfg, 0)[0][0]["rung"], f"codex:{MODEL}:{efforts[0]}")
+                req = Request(to="codex", model=MODEL, effort=efforts[0], brief="x", mode="write", risk=risk)
+                self.assertEqual([x["effort"] for x in first_plan(req, p, cfg, 1)[0]], efforts)
+            req = Request(to="codex", model=MODEL, effort="low", brief="x", mode="write", risk="critical")
+            self.assertEqual([x["effort"] for x in first_plan(req, p, cfg, 1)[0]], ["low", "xhigh"])     # named: it stays
+            self.assertEqual(learn.not_routine(p, "codex", MODEL, "medium"), "xhigh")
+            self.assertEqual(learn.not_routine(p, "codex", "gpt-6.1-sol", "medium"), "medium")
             seen = {}
             for risk in ("low", "critical"):
                 with mock.patch.object(t, "three_way", side_effect=lambda b, pri, *a, **kw: seen.update(

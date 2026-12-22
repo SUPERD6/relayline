@@ -184,11 +184,14 @@ def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tok
     except TypeError:                                   # skill copy without kinds
         out = tr.three_way(b, pri, st, lead, delegate_agents, ctx_tokens, remaining_turns, tradeoff=tradeoff,
                            needs=tuple(needs), quota=q)
-    if allow is not None and out.get("recommend") == "delegate":
-        agent, model, _ = split_rung(out["rung"])
-        if not allow(agent, model):      # the lead's own rung was kept for the comparison: not a rung ccx may start
+    if out.get("recommend") == "delegate":
+        agent, model, effort = split_rung(out["rung"])      # the lead's own rung was kept for the comparison:
+        if allow is not None and not allow(agent, model):    # not a rung ccx may start
             out.update(recommend="self", why="doing it yourself: the cheapest delegation would use "
                        f"{agent}:{model}, which is not in security.allowed_models")
+        elif risk == "critical" and not_routine(p, agent, model, effort) != effort:
+            out.update(recommend="self", why="doing it yourself: the cheapest delegation would use "
+                       f"{out['rung']}, an effort whose ability is only guessed, and this work is critical")
     out["quota"] = q
     out["how"] = _how(out, b)
     return out
@@ -254,11 +257,20 @@ def rated(p: Paths, agents: list[str]) -> list[str]:
     return [a for a in agents if a in have]
 
 
-def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
+def not_routine(p: Paths, agent: str, model: str, effort: str) -> str:
+    """`effort`, or the model's weakest one not marked `routine` when it is: for a review or critical work whose model
+    is fixed and whose effort ccx chooses."""
+    rows = [r for r in module(p, "routing").load_priors()["rungs"] if (r["agent"], r["model"]) == (agent, model)]
+    if not any(r["effort"] == effort and r.get("routine") for r in rows):
+        return effort
+    return min((r for r in rows if not r.get("routine")), key=lambda r: r["theta"], default={"effort": effort})["effort"]
+
+
+def ladder_after(p: Paths, rung: str, n: int, careful: bool = False) -> list[str]:
     """Next n stronger rungs of the same agent (escalation path for an explicit --model/--effort), then of the
-    agent it escalates to."""
+    agent it escalates to. `careful`: as in `pick`."""
     tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    pri, st = _listed(tr.load_priors(), None, rung, careful), tr.load_state()
     agent = rung.split(":", 1)[0]
     th = lambda r: r["theta"] + st["offsets"].get(tr.rung_key(r), 0.0)   # noqa: E731
     start_model = rung.split(":")[1] if rung.count(":") >= 2 else ""
@@ -337,13 +349,14 @@ def _rated_rungs(pri: dict, agent: str) -> list[dict]:
     return sorted(own or [r for r in pri["rungs"] if r["agent"] == rated_as(agent)], key=lambda r: r["theta"])
 
 
-def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tuple[str, str] | None:
+def substitute(p: Paths, agent: str, model: str, effort: str, allow=None,
+               careful: bool = False) -> tuple[str, str] | None:
     """Cheapest rung of the same agent, at least as able as agent:model:effort, on a model this account can use.
     None for a model the price table has no rung for: its ability is unknown, so no rung is "at least as able" (#841).
     An agent the table rates under another name (`rated_as`, dsh: #885) is looked up there; which models this account
     can use is still its own (`unavailable` is keyed by `agent`).
     `allow` (security.allowed_models, #1059): a function model -> bool; a model it refuses is not a candidate, and the
-    order of the others is as it was. None = every model may be."""
+    order of the others is as it was. None = every model may be. `careful`: as in `pick`."""
     tr = module(p, "routing")
     pri, st = tr.load_priors(), tr.load_state()
     rows = _rated_rungs(pri, agent)
@@ -356,7 +369,7 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tup
 
     def usable(r):
         return (r["model"] != model and not tr.unavailable(st, agent, r["model"])
-                and (allow is None or allow(r["model"])))
+                and (allow is None or allow(r["model"])) and not (careful and r.get("routine")))
 
     for r in rows:
         if usable(r) and r["theta"] >= base and fresh(r):

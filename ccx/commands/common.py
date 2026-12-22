@@ -559,7 +559,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         allow = None if spec.get("_sizing_only") else predicate(cfg)
         pick_args = (p, route["b"], eligible, tradeoff)
         pick_kw = dict(max_escalations=int(cfg["defaults"].get("max_escalations", 1)), mode=spec.get("mode"),
-                       kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"))
+                       kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"),
+                       **({"careful": True} if spec.get("_careful") else {}))
         try:
             pk = learn.pick(*pick_args, **pick_kw, allow=allow)
         except ValueError:
