@@ -1,7 +1,9 @@
 """#1626: `ccx verify RUN` on the run a queue piece was accepted with reaches the queue too, whatever state the piece was
 in when it was accepted."""
 import json
+import time
 
+from ccx import ledger
 from ccx import queue as wq
 from test_grants_actions_1358 import GrantEnv
 
@@ -45,9 +47,62 @@ class TestVerdictFollows(GrantEnv):
         rec = {"run_id": "20261029-130000-resume", "label": f"q:{i}", "cwd": str(self.work), "verdict": {"ok": False}}
         self.assertIsNone(wq.record_run_verdict(rec))
         self.assertEqual((self.item(i)["verdict"], self.item(i)["verdict_run"]), (False, rec["run_id"]))
-        wq.update(self.work, i, verdict=True)
+        wq.update(self.work, i, verdict=True, verdict_run=rec["run_id"])
         wq.record_run_verdict({**rec, "run_id": self.item(i)["run"]})      # the run nobody counts any more
         self.assertIs(self.item(i)["verdict"], True)
+
+    def redone_after_the_merge(self, run):
+        """The record `ccx resume run` leaves when its check passed."""
+        new = run.replace("2026", "2099")
+        rec = {**ledger.load_run(self.p, run), "run_id": new, "resumed_from": run, "ts": time.time()}
+        rec.pop("verdict", None)
+        (self.p.runs / new).mkdir()
+        (self.p.runs / new / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        return new
+
+    def test_a_merged_piece_sent_back_and_redone(self):
+        """Every place that holds back what waits says the way out, and either way out works."""
+        for n, way in enumerate(("verify", "done")):
+            with self.subTest(way):
+                i = self.piece(f"one {n}", {f"one{n}.txt": "a\n"})
+                wait = self.piece(f"two {n}", {f"two{n}.txt": "a\n"}, deps=[i])
+                other = self.piece(f"three {n}", {f"three{n}.txt": "a\n"})
+                self.assertEqual(self.ccx("q", "accept", i, "--cwd", str(self.work)).returncode, 0)
+                run = self.item(i)["run"]
+                self.verify(run, "0")
+                self.assertEqual(self.ccx("q", "accept", other, "--cwd", str(self.work)).returncode, 0)
+                self.assertNotIn(i, [x["id"] for x in wq.unmerged(wq.judged(self.p, wq.load(self.work)))])
+                new = self.redone_after_the_merge(run)
+                say = f"check the repair {new} and confirm it with `ccx q done {i} --ok 1`"
+                for piece in (i, wait):
+                    out = json.loads(self.ccx("q", "accept", piece, "--cwd", str(self.work)).stdout)
+                    self.assertIn(say, out["refused"][0]["why"])
+                self.assertIn(say, self.ccx("q", "ls", "--cwd", str(self.work)).stdout)
+                if way == "verify":
+                    self.verify(new, "1")
+                else:
+                    self.ccx("q", "done", i, "--ok", "1", "--cwd", str(self.work))
+                self.assertEqual((self.item(i)["verdict"], self.item(i)["verdict_run"]), (True, new))
+                self.assertEqual(self.ccx("q", "accept", wait, "--cwd", str(self.work)).returncode, 0)
+
+    def test_q_run_says_what_holds_a_piece_back_after_a_repair(self):
+        i = self.piece("one", {"one.txt": "a\n"})
+        wq.add(self.work, "two", "goes on from one", deps=[i])
+        self.ccx("q", "accept", i, "--cwd", str(self.work))
+        run = self.item(i)["run"]
+        self.verify(run, "0")
+        new = self.redone_after_the_merge(run)
+        out = json.loads(self.ccx("q", "run", "--cwd", str(self.work)).stdout)
+        self.assertIn(f"{i}: check the repair {new} and confirm it", out["next"])
+        self.assertNotIn("they wait for your verdict", out["next"])
+
+    def test_an_item_that_does_not_name_the_run_its_verdict_is_about(self):
+        """As an older ccx wrote it."""
+        i, run, _ = self.accepted()
+        wq.update(self.work, i, verdict=True)
+        self.assertNotIn("verdict_run", self.item(i))
+        self.verify(run, "0")
+        self.assertIs(self.item(i)["verdict"], False)
 
     def test_what_the_accept_said_about_the_merge_stays(self):
         i, run, _ = self.accepted()
