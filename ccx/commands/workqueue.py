@@ -206,9 +206,7 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
         from ..accept import merge_running
         out["not_merged"] = {"ids": loose, "next": merge_running(root, loose) or (
             "their branches are not in the checked-out branch: land them with `ccx q accept " + " ".join(loose) + "`")}
-    out["closed_parents"] = wq.close_parents(root)
-    moved = wq.propagate(root)
-    out.update({k: v for k, v in moved.items() if v})
+    out.update(wq.settle(root))
     from ..ability import after_verdict
     after_verdict(paths())
     return out
@@ -1383,6 +1381,9 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
     n = lanes.width(getattr(a, "lanes", None), cfg)
     report = resources.Report("ccx q run")         # #1259: who waited for whom over a port, database or file
     try:
+        # A verdict, or the loop above, can have finished the last part of a split piece without closing it (#1629):
+        # with nothing else ready, no round below would, and what waits on the whole piece would never start.
+        wq.close_parents(root)
         if n:
             stop = _waves(a, root, caller, p, cfg, width, n, done, shared, report)
         else:

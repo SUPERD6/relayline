@@ -435,8 +435,8 @@ def verdict_fields(it: dict, ok: bool) -> dict:
 def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
     """Persist an explicit verify on the piece of that run: one still unverified, or a later change of the verdict it
     was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
-    accept said about its merge stays). The answer is None, or what to do when a merge was left out because another
-    one is running."""
+    accept said about its merge stays). The answer is None, or what the receipt adds: `not_merged`, what to do when a
+    merge was left out because another one is running; `not_updated`, see settle."""
     from .workspace import worktree_repo
 
     label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
@@ -469,13 +469,13 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
                 if head and (not granted or it == before):
                     event["merged"] = head
             _append(root, event)
-        close_parents(root)
-        propagate(root)
+        late = settle(root).get("not_updated")
+        out = {"not_updated": late} if late else {}
         if verified and event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
             from .accept import merge_running
-            say = merge_running(root, [item_id])
-            return {"ids": [item_id], "next": say} if say else None
-        return None
+            if say := merge_running(root, [item_id]):
+                out["not_merged"] = {"ids": [item_id], "next": say}
+        return out or None
     return None
 
 
@@ -1007,6 +1007,22 @@ def close_parents(root: Path) -> list[str]:
                 changed = True
         if not changed:
             return closed
+
+
+def settle(root: Path) -> dict:
+    """After a verdict or a merge that is already written: bring the split parents and what waits on the pieces up to
+    date. A queue that cannot be written now fails nothing that was asked for (#1629): `not_updated` says so, and the
+    next `ccx q run` does this part. -> {"closed_parents": [ids], "dep_blocked": [ids], "unblocked": [ids]}, the last
+    two only when there are any"""
+    out: dict = {"closed_parents": []}
+    try:
+        out["closed_parents"] = close_parents(root)
+        out.update({k: v for k, v in propagate(root).items() if v})
+    except (OSError, RuntimeError) as e:            # what _lock and the write raise
+        out["not_updated"] = {"why": str(e), "next": "this command did what it was asked and wrote it down; only "
+                              "split parents and the pieces that wait on these are not up to date yet: the next "
+                              "`ccx q run` does that, do not run this command again for it"}
+    return out
 
 
 def parse_split(result: dict | None) -> list[dict] | None:

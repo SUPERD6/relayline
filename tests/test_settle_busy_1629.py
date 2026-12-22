@@ -1,0 +1,92 @@
+"""#1629: a verdict (or a merge) is written, then parents and dependents are updated under the queue lock again. When
+that part cannot be done now, the command says so; it does not report the whole thing as failed."""
+import contextlib
+import io
+import json
+from unittest import mock
+
+from ccx import cli
+from ccx import queue as wq
+from test_verdict_interrupted_1623 import VerdictEnv
+
+ERRORS = (PermissionError("queue lock still busy"), RuntimeError("queue lock still busy"))      # Windows; elsewhere
+
+
+class TestSettleBusy(VerdictEnv):
+    def split(self, name, status="done"):
+        """A piece that is the only part of a split one; one more waits on the split one."""
+        whole = wq.add(self.work, f"whole {name}", "in parts")["id"]
+        i = self.piece(f"part {name}", {f"{name}.txt": "a\n"}, status=status)
+        wq.update(self.work, whole, status="split")
+        wq._append(self.work, {"ev": "update", "id": i, "parent": whole})
+        self.ccx("q", "add", "goes on from all of it", "--dep", whole, "--cwd", str(self.work))
+        return i, whole
+
+    def argv(self, name, i):
+        here = ("--cwd", str(self.work))
+        return {"verify": ["verify", wq.load(self.work)["items"][i]["run"], "--ok", "1", "--note", "read it"],
+                "done": ["q", "done", i, "--ok", "1", "--note", "read it", *here],
+                "accept": ["q", "accept", i, *here]}[name]
+
+    def when_busy(self, argv, error):
+        """Run it with a queue lock nobody gets once the piece's own verdict is in the queue."""
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(wq, "close_parents", side_effect=error), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = cli.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def check(self, name, grant):
+        for n, error in enumerate(ERRORS):
+            with self.subTest(type(error).__name__):
+                i, whole = self.split(f"{name}{n}", "unverified" if name == "verify" else "done")
+                argv = self.argv(name, i)
+                gid = self.issue(argv) if grant else None
+                code, out, err = self.when_busy([*argv, "--grant", gid] if grant else argv, error)
+                self.assertEqual((code, err), (0, ""), out)
+                late = json.loads(out)["not_updated"]
+                self.assertIn("still busy", late["why"])
+                self.assertIn("ccx q run", late["next"])
+                self.assertEqual(self.both(i), (True, True))
+                if grant:
+                    self.assertEqual(self.row(gid)["state"], "done")
+                self.assertEqual(wq.load(self.work)["items"][whole]["status"], "split")
+                self.ccx("q", "run", "--cwd", str(self.work))               # what the message promises
+                items = wq.load(self.work)["items"]
+                self.assertEqual(items[whole]["status"], "done")
+                if name == "verify":            # its files are still on a branch: `q accept` comes first
+                    continue
+                self.assertTrue([x for x in items.values() if x["deps"] == [whole] and x.get("run")], "never started")
+
+    def test_done(self):
+        self.check("done", False)
+
+    def test_done_with_a_grant(self):
+        self.check("done", True)
+
+    def test_verify(self):
+        self.check("verify", False)
+
+    def test_verify_with_a_grant(self):
+        self.check("verify", True)
+
+    def test_accept(self):
+        self.check("accept", False)
+
+    def test_accept_with_a_grant(self):
+        self.check("accept", True)
+
+    def test_nothing_to_say_when_it_could_be_written(self):
+        i, whole = self.split("free")
+        out = json.loads(self.ccx(*self.argv("done", i)).stdout)
+        self.assertEqual((out["closed_parents"], out.get("not_updated")), ([whole], None))
+
+    def test_the_lock_itself_stays_busy(self):
+        i, whole = self.split("lock")
+        wq.update(self.work, i, status="done", verdict=True)
+        with mock.patch.object(wq, "_lock", side_effect=ERRORS[1]):
+            out = wq.settle(self.work)
+        self.assertEqual((out["closed_parents"], out["not_updated"]["why"]), ([], "queue lock still busy"))
+        with mock.patch.object(wq, "propagate", side_effect=ERRORS[0]):         # only the second half failed
+            out = wq.settle(self.work)
+        self.assertEqual((out["closed_parents"], sorted(out)), ([whole], ["closed_parents", "not_updated"]))

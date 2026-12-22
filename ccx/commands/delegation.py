@@ -1121,8 +1121,7 @@ def _cmd_verify(a) -> int:
     from .. import queue
     p = paths()
     result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-    waits = queue.record_run_verdict(ledger.load_run(p, a.run_id))
-    _out({**result, "not_merged": waits} if waits else result)
+    _out({**result, **(queue.record_run_verdict(ledger.load_run(p, a.run_id)) or {})})
     return 0
 
 

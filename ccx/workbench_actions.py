@@ -313,8 +313,7 @@ class Clerk:
                                       gone=not now, status=now.get("status"),
                                       bound=workbench._bound_run(now) or None)
                 queue._append(root, {"ev": "update", "id": item["id"], **queue.verdict_fields(now, ok)})
-            out["closed_parents"] = queue.close_parents(root)
-            out.update({k: v for k, v in queue.propagate(root).items() if v})
+            out.update(queue.settle(root))
         ability.after_verdict(self.p)
         saved = ledger.load_run(self.p, rid).get("verdict") or {}
         event = ui.Reader(self.p).lines(self.p.ledger, ui._verdict_rows, {}).get(rid) or {}
