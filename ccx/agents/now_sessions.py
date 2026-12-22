@@ -6,6 +6,7 @@ at a time. No cursor, transcript summary, external decoder or hook error log.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -17,6 +18,7 @@ from ..config import codex_home
 from . import leads
 
 RECENT_SECONDS = 24 * 3600
+AGY_STORES = ("antigravity-cli", "antigravity")     # under ~/.gemini: the CLI's and the desktop app's own index
 
 
 def _open(path):
@@ -200,6 +202,7 @@ def collect(cwd: Path, root: Path, now: float, excluded: set[str]):
     if folders[0].is_relative_to(root) and (outside_git or root.is_relative_to(folders[-1])):
         folders = list(dict.fromkeys((folders[0], root)))
     found, incomplete = {}, set()
+    agy_status: dict[str, str] = {}
     for worker in leads():
         try:
             files, read = READERS[worker]
@@ -215,11 +218,81 @@ def collect(cwd: Path, root: Path, now: float, excluded: set[str]):
         except Exception:  # Missing reader or failed discovery. The other tools can still report.
             incomplete.add(worker)
 
+    try:
+        for sid, (at, status) in _antigravity(folders, now, excluded).items():
+            found["antigravity", sid] = at, None
+            agy_status[sid] = status
+    except Exception:  # an unreadable index hides no other tool and leaks no text
+        incomplete.add("antigravity")
+
     labels = _short_ids(found)
     rows = []
     for (worker, sid), (at, edit) in found.items():
         short = labels[worker, sid]
+        status = "not linked" if worker != "antigravity" else f"not linked, {agy_status.get(sid, 'idle')}"
         rows.append({"source": "session", "group": "active", "worker": worker, "session_id": short,
-                     "status": "not linked", "title": f"{worker} session", "at": at, "facts": {"edit_call": edit},
+                     "status": status, "title": f"{worker} session", "at": at, "facts": {"edit_call": edit},
                      "run_id": None, "queue_id": None, "next": None})
     return rows, sorted(incomplete)
+
+
+def _agy_home() -> Path:
+    """Antigravity's folder, `~/.gemini`; `CCX_AGY_HOME` points elsewhere (the tests use it)."""
+    return Path(os.environ.get("CCX_AGY_HOME") or Path.home() / ".gemini")
+
+
+def _agy_time(text) -> float:
+    """'2026-12-22 08:28:56.4204748+00:00' (7 fraction digits) as epoch seconds."""
+    from datetime import datetime
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?", str(text).strip())
+    if not m:
+        raise ValueError("unreadable time")
+    zone = "+00:00" if m.group(4) in (None, "Z") else m.group(4)
+    return datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}.{(m.group(3) or '0')[:6]:0<6}{zone}").timestamp()
+
+
+def _agy_folders(uris) -> list[Path]:
+    from urllib.parse import unquote, urlsplit
+    out = []
+    for u in json.loads(uris or "[]"):
+        s = urlsplit(str(u))
+        if s.scheme != "file":
+            continue
+        path = unquote(s.path)
+        if re.match(r"/[A-Za-z]:", path):            # file:///C:/x on Windows
+            path = path[1:]
+        out.append(path)
+    return out
+
+
+def _antigravity(folders, now, excluded) -> dict[str, tuple[float, str]]:
+    """Antigravity's conversations opened in this workspace in the last day, from its own summary index
+    (`conversation_summaries.db`, read only): id -> (last change, state). The conversations themselves are
+    protocol-buffer records and are not read, so whether one edited files is unknown (edit_call None).
+    Sub-conversations (a parent id) and ccx's own runs (`excluded`) are left out. Checked against
+    Antigravity CLI 1.6.1's index; another layout raises, and the card says the tool is incomplete."""
+    import sqlite3
+    from urllib.parse import quote
+    out: dict[str, tuple[float, str]] = {}
+    for store in AGY_STORES:
+        db = _agy_home() / store / "conversation_summaries.db"
+        if not db.is_file():
+            continue
+        con = sqlite3.connect(f"file:{quote(db.as_posix())}?mode=ro", uri=True, timeout=0.2)
+        try:
+            rows = con.execute("SELECT conversation_id, last_modified_time, workspace_uris, killed, not_fully_idle, "
+                               "parent_conversation_id FROM conversation_summaries").fetchall()
+        finally:
+            con.close()
+        for sid, changed, uris, killed, busy, parent in rows:
+            if parent or not isinstance(sid, str) or sid in excluded:
+                continue
+            if not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
+                raise ValueError("invalid session id")
+            at = _agy_time(changed)
+            if at < now - RECENT_SECONDS or not any(_here(f, folders) for f in _agy_folders(uris)):
+                continue
+            state = "stopped" if killed else "busy" if busy else "idle"
+            if sid not in out or out[sid][0] < at:
+                out[sid] = at, state
+    return out

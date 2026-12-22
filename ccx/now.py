@@ -251,7 +251,8 @@ def _line(row):
     if row["source"] == "github":
         return now_github.line(row, _short)
     if row["source"] == "session":
-        edits = "signs of file edits" if row["facts"]["edit_call"] else "no edit call seen"
+        edit = row["facts"]["edit_call"]
+        edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
         return f"- {row['title']} {row['session_id']} · {_session_time(row)} · {edits} · {row['status']}"
     ref = row.get("queue_id") or row.get("run_id") or row.get("task") or f"#{row['message_id']}"
     parts = [f"- {row['source']} {_short(ref, 64)}", _short(row["title"]), row["status"]]
@@ -276,7 +277,7 @@ def _session_summary(sessions, *, details=False):
     tools = ", ".join(f"{worker} {counts[worker]}" for worker in sorted(counts))
     activity = (", ".join(f"{r['session_id']} {_session_time(r)}" for r in sessions)
                 if details else _session_time(sessions[0]))
-    edits = sum(r["facts"]["edit_call"] for r in sessions)
+    edits = sum(bool(r["facts"]["edit_call"]) for r in sessions)
     signs = f"{edits} with signs of file edits" if edits else "no edit call seen"
     return f"{HEADINGS['active']} · {tools} · newest {activity} · {signs} · not linked · ccx now --all"
 
