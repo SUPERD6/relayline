@@ -747,7 +747,8 @@ tiers.toml 也算）、按难度选模型用的那张表、`[review] also`、各
 **发现新型号（实验性）。** `ccx models --check` 去问官方工具自己的程序，你的账号有哪些型号：Codex（`codex app-server` 的
 model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后 `ccx models` 在每个工具下面，把以前的型号表里没有的列为
 「to try」（待试），留 30 天，再列出其余 ccx 没在用的。找到的型号不会自己上岗：用 `--model` 试，用 `ccx models use` 换上。
-- `ccx config set routing.find_models on`：每天第一次开会话时在后台问一次（会话不等它），下一次开会话时说一声有新型号，只说一次。
+- `ccx config set routing.find_models on`：每天第一次开会话时在后台问一次（会话不等它），下一次开会话时说一声有新型号，只说一次
+  （开了 `lead.slim_context` 时不说，自己看 `ccx models`）。
   出厂是关的。
 - 第一次问到的那张表是起点，里面的不算新。不能确定已登录的工具不问。Claude Code 和 Gemini CLI 没有这种表；`opus`、`sonnet`、
   `haiku` 和 `pro`、`flash` 自己就跟着最新的走。

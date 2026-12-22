@@ -36,6 +36,7 @@ LOGIN_SOURCE = {"doctor": "official_cli", "file existence": "login_file", "provi
 WHY_MAX = 80
 MODELS_SHOWN = 5
 NO_ANSWER = ("auth", "capacity", "error", "model", "quota", "timeout")      # a run that ended so says no more that it works
+MODEL_NAME = re.compile(r"[A-Za-z0-9_.:/@+\[\]-]{1,80}")      # another program says it, and it goes into a lead's prompt
 MODELS_AGE_S = 86400       # a tool's own list of models is asked for again after a day, or when its version changes
 
 
@@ -106,8 +107,8 @@ def _asked_file(p) -> Path:
 
 def _asked(p, agent: str, days: float = 8) -> dict:
     """What the tool itself said when it was asked: {"quota": its readings, "at": when they were last asked for,
-    "models": {"ts", "version", "models"} or None}."""
-    out = {"quota": [], "at": 0, "models": None}
+    "models": {"ts", "version", "models"} or None, "no_models": when it last failed to say them}."""
+    out = {"quota": [], "at": 0, "models": None, "no_models": 0}
     if agent not in agents.NAMES or not (agents.get(agent).ask_quota or agents.get(agent).ask_models):
         return out
     for r in _asked_rows(p, agent):
@@ -115,6 +116,8 @@ def _asked(p, agent: str, days: float = 8) -> dict:
             continue
         if isinstance(r.get("models"), list):
             out["models"] = r
+        elif "no_models" in r:
+            out["no_models"] = r["ts"]
         elif isinstance(r.get("quota"), list):
             out["at"] = r["ts"]
             out["quota"] += [{**w, "ts": r["ts"], "agent": agent} for w in r["quota"] if isinstance(w, dict)]
@@ -146,7 +149,11 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
     got: dict = {}
     if "models" in want:
         try:
-            got["models"] = ad.ask_models(bin_argv(agent), env)
+            names = ad.ask_models(bin_argv(agent), env)
+            got["models"] = [m for m in names if MODEL_NAME.fullmatch(m)]
+            got["hidden"] = [m for m in got["models"] if isinstance(names, dict) and not names[m]]
+            if not got["models"]:
+                raise ValueError("no models in its answer")
         except (OSError, ValueError) as e:     # the list kept before stays
             got["no_models"] = no_account(" ".join(str(e).split()))[:120] or type(e).__name__
     if "quota" in want:
@@ -176,6 +183,7 @@ def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age:
         listed = had["models"]
         # a tool whose quota is also on this computer is asked in the way of a run: not for its models as well
         if ad.ask_models and (not stale_only or want and not ad.quota_source) and (
+                now - had["no_models"] > MODELS_AGE_S) and (
                 not listed or now - listed["ts"] > MODELS_AGE_S or listed.get("version") != version):
             want.add("models")
         if want:
@@ -196,7 +204,10 @@ def _ask_all(p, cfg: dict, due: dict) -> tuple[dict, str | None]:
     for a, got in answers.items():
         head = {"ts": time.time(), "agent": a}
         if got.get("models"):
-            kept.append({**head, "models": got["models"], "version": due[a][1]})
+            kept.append({**head, "models": got["models"], "version": due[a][1],
+                         **({"hidden": got["hidden"]} if got["hidden"] else {})})
+        elif "no_models" in got:           # so that it is not asked again at every call
+            kept.append({**head, "no_models": got["no_models"]})
         if "quota" in got:                 # an empty one too: when it was asked for, so that it is not asked at every call
             kept.append({**head, "quota": got["quota"]})
     try:
@@ -218,20 +229,20 @@ def ask_models(p, cfg: dict) -> dict[str, str]:
     for a in names:
         version = (agents.cached_version(p, a, _binary(a)) or {}).get("version")
         if not states[a]["installed"]:
-            out[a] = "not installed"
-        elif _login(states[a], ran.get(a, _no_runs()), time.time(), max_age)["state"] != "yes":
-            out[a] = "not known to be logged in"
+            out[a] = "not asked: not installed"
         elif not agents.can_ask(a, version):
-            out[a] = f"{version or 'its version'} is too old to be asked"
+            out[a] = f"not asked: version {version or 'unknown'} may not have the command"
+        elif _login(states[a], ran.get(a, _no_runs()), time.time(), max_age)["state"] != "yes":
+            out[a] = "not asked: not known to be logged in"
         else:
             due[a] = ({"models"}, version)
     answers, lost = _ask_all(p, cfg, due)
-    return {**out, **{a: got.get("no_models") or lost or "ok" for a, got in answers.items()}}
+    return {**out, **{a: f"no list: {got['no_models']}" if "no_models" in got else lost or "ok" for a, got in answers.items()}}
 
 
 def offered(p, agent: str) -> dict[str, float | None] | None:
     """{model: when it first showed up in the tool's own list, None = it was in the first list ccx kept}, for the models
-    in the newest list. None: the tool was never asked."""
+    in the newest list, without those it hides. None: the tool was never asked."""
     lists = [r for r in _asked_rows(p, agent) if isinstance(r.get("models"), list)]
     if not lists:
         return None
@@ -240,7 +251,8 @@ def offered(p, agent: str) -> dict[str, float | None] | None:
         for m in r["models"]:
             if isinstance(m, str):
                 first.setdefault(m, r["ts"] if i else None)
-    return {m: first[m] for m in lists[-1]["models"] if isinstance(m, str)}
+    hidden = lists[-1].get("hidden") or ()
+    return {m: first[m] for m in lists[-1]["models"] if isinstance(m, str) and m not in hidden}
 
 
 def _current(p, agent: str, max_age: float) -> bool:

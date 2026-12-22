@@ -242,28 +242,30 @@ def check_later(p, cfg: dict) -> bool:
     return True
 
 
-def to_tell(p, cfg: dict, mark: bool = True) -> str:
-    """"codex gpt-7-sol, ..." of the new models no session was told of yet, "" when there are none or
-    routing.find_models is off."""
+def to_tell(p, cfg: dict) -> list[str]:
+    """["codex gpt-7-sol", ...]: the new models no session was told of (`told`) yet; none with routing.find_models off."""
     from . import agents
     from .small_tasks import enabled
     if not enabled(cfg, "find_models"):
-        return ""
-    stamp = p.state / "models-told.stamp"
-    told, out = _touched(stamp), []
+        return []
+    since, out = _touched(p.state / "models-told.stamp"), []
     for agent in agents.NAMES:
         new = (not_used(p, cfg, agent) or {}).get("new") or {} if agents.get(agent).ask_models else {}
-        out += [f"{agent} {m}" for m, at in new.items() if at > told]
-    if out and mark:
-        stamp.write_text("", encoding="utf-8")
-    return ", ".join(out)
+        out += [f"{agent} {m}" for m, at in new.items() if at > since]
+    return out
+
+
+def told(p) -> None:
+    (p.state / "models-told.stamp").write_text("", encoding="utf-8")
 
 
 def _touched(stamp: Path) -> float:
+    """When the stamp was last written; 0 without one, or with a date in the future (a clock set back)."""
     try:
-        return min(stamp.stat().st_mtime, time.time())
+        at = stamp.stat().st_mtime
     except OSError:
         return 0
+    return at if at < time.time() + 60 else 0
 
 
 def rows(p, cfg: dict) -> list[dict]:

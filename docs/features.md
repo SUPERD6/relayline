@@ -1285,7 +1285,8 @@ Codex (`codex app-server`, model/list) and Antigravity 1.6.1 or newer (`agy mode
 shows under each tool a model that was not in an earlier list as "to try" for 30 days, and the other ones ccx does not
 use. Nothing found is ever used by itself: you try it with `--model` and put it in use with `ccx models use`.
 - `ccx config set routing.find_models on` does the check once a day at session start, in the background (the session does
-  not wait), and the next session start says once that there is a new one. Off as shipped.
+  not wait), and the next session start says once that there is a new one (not with
+  `lead.slim_context`: look at `ccx models` there). Off as shipped.
 - The first list is the starting point: what is in it is not called new. A tool you are not known to be logged in to is
   not asked. Claude Code and Gemini CLI have no such list; `opus`, `sonnet`, `haiku` and `pro`, `flash` follow the
   newest by themselves.

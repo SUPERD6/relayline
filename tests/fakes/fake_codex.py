@@ -20,10 +20,13 @@ if argv == ["app-server"]:
         if m.get("method") == "initialize":
             print(json.dumps({"id": m["id"], "result": {"userAgent": "fake", "codexHome": "x"}}), flush=True)
             print(json.dumps({"method": "remoteControl/status/changed", "params": {"status": "disabled"}}), flush=True)
-        elif m.get("method") == "model/list":              # FAKE_CODEX_MODELS: names, a leading "-" = hidden
-            print(json.dumps({"id": m["id"], "result": {"nextCursor": None, "data": [
-                {"id": x.lstrip("-"), "model": x.lstrip("-"), "displayName": x, "hidden": x.startswith("-")}
-                for x in os.environ.get("FAKE_CODEX_MODELS", "").split()]}}), flush=True)
+        elif m.get("method") == "model/list":     # FAKE_CODEX_MODELS: one a line, a leading "-" = hidden, "+" = next page
+            pages = os.environ.get("FAKE_CODEX_MODELS", "").split("\n+\n")
+            at = int(m["params"].get("cursor") or 0)
+            print(json.dumps({"id": m["id"], "result": {
+                "nextCursor": str(at + 1) if at + 1 < len(pages) else None, "data": [
+                    {"id": x.lstrip("-"), "model": x.lstrip("-"), "displayName": x, "hidden": x.startswith("-")}
+                    for x in pages[at].split("\n") if x]}}), flush=True)
         elif m.get("method") == "account/rateLimits/read":
             limits = os.environ.get("FAKE_CODEX_LIMITS")
             print(json.dumps({"id": m["id"], "result": {"rateLimits": {"planType": "secret-plan", "accountId": "secret-id",

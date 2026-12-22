@@ -496,6 +496,7 @@ def cmd_mem(a) -> int:
                 parts.append(say("hint_projects", p, n=n))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "project catalog")
+        cfg = None
         try:                           # #1269: lineups the person set up -> "照我的阵容做" finds them
             hints(parts, a.as_)
             from .. import pipeline
@@ -516,9 +517,13 @@ def cmd_mem(a) -> int:
             from .. import modeltable
             from ..config import load_config
             from ..lang import say
-            new = modeltable.to_tell(p, load_config(p), mark=not a.peek)
+            new = modeltable.to_tell(p, cfg or load_config(p))
             if new:
-                parts.append(say("hint_new_models", p, models=new))
+                more = say("hint_presets_more", p, n=len(new) - PRESETS_SHOWN) if len(new) > PRESETS_SHOWN else ""
+                parts.append(say("hint_new_models", p, models=", ".join(new[:PRESETS_SHOWN]) + more))
+                hints(parts, a.as_)
+                if not a.peek:
+                    modeltable.told(p)     # only once it is in the saved output
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "new models")
         hints(parts, a.as_)

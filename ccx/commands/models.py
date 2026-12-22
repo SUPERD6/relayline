@@ -33,16 +33,20 @@ def cmd_models(a) -> int:
                 return 0
             for agent, said in asked.items():
                 if said != "ok":
-                    print(f"{agent} was not asked for its models: {said}" if said.startswith("not ")
-                          else f"{agent} did not say its models: {said}")
+                    print(f"{agent}: {said}")
+            from .. import allowlist
+            allowed = allowlist.predicate(cfg)
             for r in rows:
                 print(f"{r['agent']}: " + (" · ".join(f"{t} {m}" for t, m in r["tiers"].items()) or "no tiers"))
                 for old, new in r["replaced"].items():
                     print(f"  {new} runs in place of {old} (ccx models back --agent {r['agent']})")
                 left = r["not_used"] or {}
                 for m, at in (left.get("new") or {}).items():
-                    print(f"  to try: {m}, in its own list since {time.strftime('%Y-%m-%d', time.localtime(at))}. Nothing "
-                          f"runs on it. Try it: ccx run --to {r['agent']} --model {m}; put it in use: ccx models use {m} --for OLD")
+                    how = (f"Try it: ccx run --to {r['agent']} --model {m}; put it in use: ccx models use {m} --for OLD"
+                           if allowed is None or allowed(r["agent"], m) else
+                           "It is not in security.allowed_models: only the person adds one to that list")
+                    print(f"  to try: {m}, in its own list since {time.strftime('%Y-%m-%d', time.localtime(at))}. "
+                          f"Nothing runs on it. {how}")
                 if other := left.get("other"):
                     print(f"  also in its own list: {', '.join(other[:SHOWN])}"
                           + (f" and {len(other) - SHOWN} more (--json)" if len(other) > SHOWN else ""))

@@ -61,18 +61,20 @@ def maintain(p) -> None:
             schedule(p)
         except Exception as e:  # noqa: BLE001
             hooktimeout.note(e, "archive scheduling")
+    cfg = None
     try:
         check()
         from . import projects
         from .config import load_config
-        projects.refresh_later(p, load_config(p))
+        cfg = load_config(p)
+        projects.refresh_later(p, cfg)
     except Exception as e:  # noqa: BLE001
         hooktimeout.note(e, "project catalog refresh")
     try:
         check()
         from . import modeltable
         from .config import load_config
-        modeltable.check_later(p, load_config(p))
+        modeltable.check_later(p, cfg or load_config(p))
     except Exception as e:  # noqa: BLE001
         hooktimeout.note(e, "new models")
     if os.environ.get("CCX_NO_BENCH_REFRESH") != "1":

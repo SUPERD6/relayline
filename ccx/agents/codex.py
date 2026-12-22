@@ -280,14 +280,19 @@ def ask_quota(argv: list[str], env: dict) -> list[dict]:
     return out
 
 
-def ask_models(argv: list[str], env: dict) -> list[str]:
-    """model/list: what its model picker shows. Shape from openai/codex, app-server-protocol (ModelListResponse, read
-    2026-12-22); not run against a real account yet."""
-    got = _app_server(argv, env, "model/list", {"limit": 200}).get("data")
-    out = [m["model"] for m in got if isinstance(m, dict) and isinstance(m.get("model"), str) and not m.get("hidden")] \
-        if isinstance(got, list) else []
-    if not out:
-        raise ValueError("no models in its answer")
+def ask_models(argv: list[str], env: dict) -> dict[str, bool]:
+    """model/list, {name: whether its model picker shows it}. Shape from openai/codex, app-server-protocol
+    (ModelListResponse, read 2026-12-22); not run against a real account yet."""
+    out: dict = {}
+    cursor = None
+    for _ in range(5):                     # pages: one is the rule
+        got = _app_server(argv, env, "model/list", {"limit": 200, "includeHidden": True, **({"cursor": cursor} if cursor else {})})
+        for m in got["data"] if isinstance(got.get("data"), list) else ():
+            if isinstance(m, dict) and isinstance(m.get("model"), str):
+                out[m["model"]] = not m.get("hidden")
+        cursor = got.get("nextCursor")
+        if not cursor:
+            break
     return out
 
 
