@@ -1,0 +1,431 @@
+"""#1566: every reader of runs/<id>/run.json goes through ccx/ledger.py, and "there but unreadable" is never taken for
+"missing" or "not running". Windows refuses to open the file for the moment its run replaces it: that is played here by
+Path.read_text raising PermissionError a few times. Real git in a temp folder, a temp hub; no real CLI."""
+from __future__ import annotations
+
+import ast
+import json
+import os
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+
+from ccx import cli, ledger, pipeline, relay_lock, review, tokenflow, ui, ways, workspace
+from ccx.config import Paths
+from ccx.delegate import Request
+from ccx.review_task import assigned_task
+from ccx.workspace import undo
+from test_ui import put_run
+from test_undo_refuses_running_888 import FIRST, SECOND, chain_untouched, env, make_run, text, untouched  # noqa: F401
+
+CCX = Path(__file__).resolve().parent.parent / "ccx"
+OLD = time.time() - 3600
+FOREVER = 10 ** 9
+
+
+@contextmanager
+def refused(path: Path, times: int = 2):
+    """Opening `path` is refused `times` times, then works. Yields what happened: opens asked for, seconds waited."""
+    seen = SimpleNamespace(opens=0, waited=0.0)
+    read = Path.read_text
+
+    def read_text(self, *a, **kw):
+        if self == path:
+            seen.opens += 1
+            if seen.opens <= times:
+                raise PermissionError(13, "being replaced", str(self))
+        return read(self, *a, **kw)
+
+    def sleep(s):
+        seen.waited += s
+    with mock.patch.object(Path, "read_text", read_text), mock.patch("ccx.ledger.time.sleep", sleep):
+        yield seen
+
+
+def record_of(p: Paths, rid: str) -> Path:
+    return p.runs / rid / "run.json"
+
+
+def age(p: Paths, rid: str, *names: str) -> None:
+    for n in names:
+        os.utime(p.runs / rid / n, (OLD, OLD))
+
+
+def write(p: Paths, rid: str, rec: dict) -> Path:
+    f = record_of(p, rid)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"run_id": rid, **rec}), encoding="utf-8")
+    return f
+
+
+# ---- undo: what cannot be read blocks it ---------------------------------------------------------------------------
+@pytest.mark.parametrize("who", [FIRST, SECOND])
+def test_a_running_record_refused_for_a_moment_still_blocks_undo(env, who):
+    repo, p = env
+    make_run(repo, p, FIRST, "running" if who == FIRST else "finished")
+    if who == SECOND:
+        make_run(repo, p, SECOND, "running", prev=FIRST)
+    with refused(record_of(p, who)):
+        out = undo(p, FIRST, apply=True)
+    assert out["running"] == who and out["applied"] is False
+    assert untouched(repo, p) if who == FIRST else chain_untouched(repo, p)
+
+
+@pytest.mark.parametrize("who", [FIRST, SECOND])
+def test_a_recent_record_that_stays_unreadable_blocks_undo_and_is_named(env, capsys, who):
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    if who == SECOND:
+        make_run(repo, p, SECOND, "running", prev=FIRST)
+    with refused(record_of(p, who), FOREVER) as seen:
+        assert cli.main(["undo", FIRST, "--apply"]) == 2
+    out = json.loads(capsys.readouterr().out)
+    assert out["applied"] is False and out["unreadable"] == who and "running" not in out      # not known to be running
+    assert out["refused"].startswith("not applied, nothing was changed: ")
+    assert f"the record of run {who}" in out["refused"] and "cannot be read" in out["refused"]
+    assert f"`ccx undo {FIRST} --apply`" in out["refused"] and "10 minutes" in out["refused"]      # the way out
+    assert untouched(repo, p) if who == FIRST else chain_untouched(repo, p)
+    assert seen.waited < 8
+
+
+def test_the_dry_run_says_that_apply_would_be_refused(env):
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    make_run(repo, p, SECOND, "finished", prev=FIRST)
+    with refused(record_of(p, SECOND), FOREVER):
+        out = undo(p, FIRST)
+    assert f"the record of run {SECOND}" in out["apply_blocked"] and out["applied"] is False
+
+
+def test_a_damaged_record_blocks_only_while_its_run_gives_a_sign_of_life(env):
+    """ccx replaces the file whole, so a cut one is no passing moment: only a fresh heartbeat says a run is at work."""
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    f = write(p, SECOND, {})
+    f.write_text('{"run_id": "', encoding="utf-8")
+    (f.parent / "beat").write_text("1", encoding="utf-8")
+    assert undo(p, FIRST, apply=True)["unreadable"] == SECOND
+    assert text(repo / "mine.py") == f"by {FIRST}\n"
+    age(p, SECOND, "beat")
+    assert undo(p, FIRST, apply=True)["applied"] is True
+
+
+def test_an_old_record_that_stays_unreadable_does_not_block_every_undo(env):
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    other = write(p, "20261101-100000-old1", {"state": "finished"})
+    age(p, other.parent.name, "run.json")
+    with refused(other, FOREVER) as seen:
+        assert undo(p, FIRST, apply=True)["applied"] is True
+    assert seen.waited < 1                                      # nobody writes it: not worth the long wait
+
+
+def test_a_running_run_whose_chain_cannot_be_followed_blocks(env):
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    link = write(p, "20261211-100003-link", {"state": "finished", "resumed_from": FIRST})
+    last = write(p, "20261211-100004-last", {"state": "running", "resumed_from": link.parent.name})
+    link.write_text("{", encoding="utf-8")
+    out = undo(p, FIRST, apply=True)
+    assert out["applied"] is False and out["running"] == last.parent.name and out["unreadable"] == link.parent.name
+    assert f"`ccx stop {last.parent.name}`" in out["refused"] and link.parent.name in out["refused"]
+    assert untouched(repo, p)
+
+
+def test_a_run_known_to_be_running_is_named_before_an_unreadable_one(env):
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    make_run(repo, p, SECOND, "running", prev=FIRST)
+    for rid in ("20261211-000000-aaaa", "20261211-235959-zzzz"):
+        (write(p, rid, {}).parent / "beat").write_text("1", encoding="utf-8")
+        record_of(p, rid).write_text("{", encoding="utf-8")
+    out = undo(p, FIRST, apply=True)
+    assert out["running"] == SECOND and "unreadable" not in out
+
+
+def test_the_pages_undo_button_reads_it_after_the_moment_and_refuses_when_it_stays(env):
+    repo, p = env
+    make_run(repo, p, FIRST, "finished")
+    make_run(repo, p, SECOND, "running", prev=FIRST)
+    with refused(record_of(p, SECOND)), pytest.raises(LookupError, match=f"run {SECOND} goes on from this one"):
+        ui.undo_preview(p, FIRST)
+    for who in (FIRST, SECOND):
+        with refused(record_of(p, who), FOREVER), pytest.raises(LookupError) as e:
+            ui.undo_preview(p, FIRST)
+        assert f"the record of run {who}" in str(e.value) and "cannot be read" in str(e.value)
+
+
+# ---- the task a review judges against ------------------------------------------------------------------------------
+@pytest.fixture
+def chain(tmp_path):
+    """r0 has the task; r1 went on from it; the review is of r1's fix round, whose own brief is the review's issues."""
+    p = Paths(tmp_path / "hub")
+    write(p, "r0", {"user_task": "what the person asked"})
+    (p.runs / "r0" / "brief.md").write_text("change x to 2", encoding="utf-8")
+    write(p, "r1", {"resumed_from": "r0"})
+    return p, Request(to="codex", brief="the issues", resume_run="r1", review_round=1, cwd=tmp_path, review="on")
+
+
+def test_the_review_finds_the_first_runs_task_after_the_moment(chain):
+    p, fix = chain
+    with refused(record_of(p, "r1")):
+        assert review.task_for_review(p, fix) == "change x to 2"
+    with refused(record_of(p, "r1")):
+        assert assigned_task(p, fix, {}) == ("what the person asked", "user_task (resumed run.json)")
+
+
+def test_a_review_whose_task_cannot_be_found_says_so_to_the_reviewer_and_in_its_result(chain, tmp_path, monkeypatch):
+    from ccx import delegate, runners
+    p, fix = chain
+    record_of(p, "r1").write_text('{"resumed_from": "r', encoding="utf-8")
+    asked = []
+
+    def answer(req, p):
+        asked.append(req.brief)
+        return {"run_id": "rev", "ok": True, "agent": "claude", "attempts": [{"agent": "claude", "model": "haiku"}],
+                "result": {"status": "done", "summary": "REVIEW: pass"}}
+    monkeypatch.setattr(runners, "find_bin", lambda a: a == "claude")
+    monkeypatch.setattr(delegate, "run", answer)
+    monkeypatch.setattr(review, "changes", lambda *a: (["a.py"], "+x = 2"))
+    rec = {"run_id": "change", "attempts": [{"agent": "codex"}], "check": {"cmd": "python a.py", "passed": True}}
+    review.review_run(fix, p, {"review": {"mode": "read", "by": {"codex": "claude:haiku:low"}}}, rec, tmp_path, tmp_path)
+    assert "the record of run r1 cannot be read" in asked[0] and "the issues" in asked[0]
+    assert any("run r1 cannot be read" in n for n in rec["review"]["notes"])
+
+
+def test_the_test_reviews_source_label_names_the_unreadable_record(chain):
+    p, fix = chain
+    record_of(p, "r1").write_text("{", encoding="utf-8")
+    task, source = assigned_task(p, fix, {})
+    assert task == "the issues" and "run r1 cannot be read" in source
+
+
+# ---- other readers: read again after the moment --------------------------------------------------------------------
+def test_who_is_good_at_what_counts_a_run_refused_for_a_moment(tmp_path):
+    p = Paths(tmp_path / "hub")
+    put_run(p.hub, "one", tmp_path)
+    with refused(record_of(p, "one")):
+        assert [x["run_id"] for x in ways._records(p, 0)] == ["one"]
+
+
+def test_a_relay_sees_the_live_writer_after_the_moment(tmp_path):
+    p = Paths(tmp_path / "hub")
+    other = os.getpid() + 1
+    f = write(p, "one", {"cwd": str(tmp_path), "state": "running", "pid": other})
+    with mock.patch("ccx.relay_lock.paths", return_value=p), mock.patch("ccx.relay_lock.pid_alive", return_value=True):
+        with refused(f):
+            assert relay_lock.known_writers(tmp_path)["known_live_writers"] == [{"run": "one", "pid": other}]
+        with refused(f, FOREVER):
+            assert relay_lock.known_writers(tmp_path)["unreadable_records"] == 1
+
+
+def test_a_pipelines_undo_list_follows_the_chain_after_the_moment(tmp_path):
+    p = Paths(tmp_path / "hub")
+    write(p, "a", {})
+    f = write(p, "b", {"resumed_from": "a"})
+    (f.parent / "undo.json").write_text(json.dumps({"chain_from": "a"}), encoding="utf-8")
+    out = {"stages": [{"stage": "build", "run_id": "a"}, {"stage": "build", "run_id": "b"}]}
+    with refused(f):
+        assert pipeline._undo_order(p, out) == ["ccx undo b --apply"]
+
+
+def test_the_codex_recount_does_not_pass_over_a_record_refused_for_a_moment(tmp_path):
+    p = Paths(tmp_path / "hub")
+    f = write(p, "one", {"ts": 1})
+    with refused(f) as seen:
+        ledger.repair(p)
+    assert seen.opens == 3
+
+
+# ---- the page ------------------------------------------------------------------------------------------------------
+def test_the_page_reader_waits_a_moment_only_when_it_has_no_copy(tmp_path):
+    p = Paths(tmp_path / "hub")
+    f = write(p, "one", {"n": 1})
+    rd = ui.Reader(p)
+    with refused(f) as seen:
+        assert rd.json_file(f)["n"] == 1 and seen.opens == 3
+    write(p, "one", {"n": 22})
+    with refused(f, FOREVER) as seen:
+        assert rd.json_file(f)["n"] == 1 and seen.waited == 0          # the last good copy, at once
+    assert rd.json_file(f)["n"] == 22
+
+
+def test_a_file_that_stays_locked_costs_the_page_one_short_wait_not_one_a_poll(tmp_path):
+    p = Paths(tmp_path / "hub")
+    f = write(p, "one", {})
+    rd = ui.Reader(p)
+    with refused(f, FOREVER) as seen:
+        for _ in range(50):
+            assert rd.json_file(f) is None
+        assert 0 < seen.waited <= 0.5
+
+
+def test_a_run_page_and_its_decision_card_do_not_say_there_is_no_such_run(tmp_path):
+    p = Paths(tmp_path / "hub")
+    put_run(p.hub, "one", tmp_path)
+    with refused(record_of(p, "one")):
+        assert ui.judge(p, "one")["run_id"] == "one"
+    with refused(record_of(p, "one")):
+        assert ui.full_run(ui.Reader(p), "one")["run_id"] == "one"
+    record_of(p, "one").write_text("{", encoding="utf-8")
+    for ask in (lambda: ui.judge(p, "one"), lambda: ui.full_run(ui.Reader(p), "one")):
+        with pytest.raises(FileNotFoundError, match="the record of run one cannot be read"):
+            ask()
+    with pytest.raises(FileNotFoundError, match="no ccx run 'gone'"):
+        ui.judge(p, "gone")
+
+
+def test_the_run_list_says_how_many_records_it_could_not_read(tmp_path):
+    p = Paths(tmp_path / "hub")
+    put_run(p.hub, "one", tmp_path)
+    put_run(p.hub, "two", tmp_path)
+    assert ui.runs_view(ui.Reader(p))["unreadable"] == 0
+    record_of(p, "two").write_text("{", encoding="utf-8")
+    out = ui.runs_view(ui.Reader(p))
+    assert out["unreadable"] == 1 and [r["run_id"] for r in out["runs"]] == ["one"]
+    assert "RUNLIST.unreadable" in (ui.STATIC / "app.js").read_text(encoding="utf-8")
+
+
+def test_a_finished_command_with_an_unreadable_record_is_not_called_one_without_a_record(tmp_path):
+    p = Paths(tmp_path / "hub")
+    write(p, "one", {}).write_text("{", encoding="utf-8")
+    f = p.state / "ui-actions" / "chat-x.json"
+    f.parent.mkdir(parents=True)
+    f.write_text(json.dumps({"state": "finished", "exit": 0, "run_id": "one"}), encoding="utf-8")
+    out = ui.chat_result(ui.Reader(p), "x")
+    assert "the record of run one cannot be read" in out["error"] and "without a run record" not in out["error"]
+    assert out["href"] == "/runs/one"
+
+
+# ---- where tokens go -----------------------------------------------------------------------------------------------
+def kids_of(p: Paths) -> dict:
+    data = tokenflow.Flow(p).tokens(ledger.rows(p), period="all")
+    return {r["run_id"]: r for t in data["tasks"] for r in t["runs"]}
+
+
+@pytest.fixture
+def two_runs(tmp_path):
+    """b went on from a; its record holds the children's running totals, so b's own part is the growth: 100 of 1100."""
+    p = Paths(tmp_path / "hub")
+    for rid, total, more in (("a", 1000, {}), ("b", 1100, {"resumed_from": "a"})):
+        ledger.append(p, put_run(p.hub, rid, tmp_path, task="t", **more,
+                                 codex_children={"kid": {"input": total, "cached": 0, "output": 0}}))
+    return p
+
+
+@pytest.mark.parametrize("rid", ["a", "b"])
+def test_child_tokens_are_read_after_the_moment(two_runs, rid):
+    with refused(record_of(two_runs, rid)):
+        runs = kids_of(two_runs)
+    assert (runs["a"]["children_tokens"]["total"], runs["b"]["children_tokens"]["total"]) == (1000, 100)
+    assert not runs["a"]["children_unknown"] and not runs["b"]["children_unknown"]
+
+
+def test_child_tokens_that_cannot_be_read_are_unknown_not_a_wrong_number(two_runs):
+    record_of(two_runs, "a").write_text("{", encoding="utf-8")
+    runs = kids_of(two_runs)
+    assert runs["a"]["children_unknown"] is True
+    assert runs["b"]["children_unknown"] is True and runs["b"]["children_tokens"]["total"] == 0       # not 1100
+    js = (ui.STATIC / "app.js").read_text(encoding="utf-8")
+    assert "r.children_unknown" in js and 't("tok_kids_unknown")' in js
+
+
+# ---- one reader: nothing slower, and nobody goes around it ---------------------------------------------------------
+def test_a_readable_record_is_opened_once_and_never_waited_for(tmp_path):
+    p = Paths(tmp_path / "hub")
+    f = write(p, "one", {})
+    with refused(f, 0) as seen, mock.patch.object(Path, "stat", side_effect=AssertionError("an extra stat")):
+        assert ledger.look_record(f) == ({"run_id": "one"}, None)
+    assert (seen.opens, seen.waited) == (1, 0)
+
+
+@pytest.mark.parametrize("junk", ["", "{", "[1, 2]", "[" * 100000], ids=["empty", "cut", "list", "deep"])
+def test_the_reader_tells_missing_from_damaged_from_refused(tmp_path, junk):
+    p = Paths(tmp_path / "hub")
+    assert ledger.look_record(record_of(p, "gone")) == (None, ledger.MISSING)
+    f = write(p, "one", {})
+    with refused(f, FOREVER):
+        assert ledger.look_record(f) == (None, ledger.REFUSED)
+    f.write_text(junk, encoding="utf-8")
+    assert ledger.look_record(f) == (None, ledger.DAMAGED)
+
+
+# (module, function) that parses run.json, or a path it is given that may be one, and why that is all right
+ALLOWED = {
+    ("learn.py", "backfill_kinds"): "waits for #1549, which edits the lines beside it",
+    ("commands/delegation.py", "_run_records"): "waits for #1551, which edits the lines beside it",
+    ("ui.py", "json_file"): "reads any JSON file; run.json is handed to ledger.look_record first (tested above)",
+}
+READERS = {"read_record", "look_record", "load_run"}
+
+
+def _named(call: ast.Call) -> str:
+    return getattr(call.func, "attr", getattr(call.func, "id", ""))
+
+
+def _touches(node: ast.AST, names: set[str]) -> bool:
+    """Does the expression hold a run.json path: the literal, or a name that holds one?"""
+    return any((isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.split("/")[-1] == "run.json")
+               or (isinstance(n, ast.Name) and n.id in names) for n in ast.walk(node))
+
+
+def _holders(fn: ast.AST, names: set[str]) -> set[str]:
+    """The names in `fn` that a run.json path, or its text, is given to (a record from ledger's readers is neither)."""
+    names = set(names)
+    while True:
+        more = set()
+        for n in ast.walk(fn):
+            pairs = ([(t, n.value) for t in n.targets] if isinstance(n, ast.Assign)
+                     else [(n.target, n.value)] if isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and n.value
+                     else [(n.target, n.iter)] if isinstance(n, (ast.For, ast.comprehension))
+                     else [(n.optional_vars, n.context_expr)] if isinstance(n, ast.withitem) and n.optional_vars else [])
+            for target, value in pairs:
+                calls = {_named(c) for c in ast.walk(value) if isinstance(c, ast.Call)}
+                if not calls & (READERS | {"loads", "load", "json_file"}) and _touches(value, names):
+                    more |= {t.id for t in ast.walk(target) if isinstance(t, ast.Name)}
+        if more <= names:
+            return names
+        names |= more
+
+
+def _parses(fn: ast.AST, names: set[str], helpers: set[str] = frozenset()) -> bool:
+    names = _holders(fn, names)
+    return any(isinstance(c, ast.Call) and (_named(c) in helpers or _named(c) in ("loads", "load")
+               and isinstance(c.func, ast.Attribute) and getattr(c.func.value, "id", "") == "json")
+               and any(_touches(a, names) for a in c.args) for c in ast.walk(fn))
+
+
+def direct_parsers(source: str) -> list[str]:
+    """The functions of a module that parse a run.json themselves, also through a helper of the same module that
+    parses the file it is given."""
+    functions = [n for n in ast.walk(ast.parse(source)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    helpers = {f.name for f in functions if _parses(f, {a.arg for a in f.args.args} - {"self"})
+               and any(isinstance(n, ast.Attribute) and n.attr in ("read_text", "read_bytes", "open")
+                       for n in ast.walk(f))} - {"json_file"}
+    return sorted({f.name for f in functions if _parses(f, set(), helpers)
+                   or f.name == "json_file"})
+
+
+def test_nobody_parses_a_run_record_without_the_reader_in_ledger():
+    found = {(f.relative_to(CCX).as_posix(), name) for f in CCX.rglob("*.py") if f.name != "ledger.py"
+             for name in direct_parsers(f.read_text(encoding="utf-8"))}
+    assert found - set(ALLOWED) == set(), "read run.json with ledger.look_record / read_record / load_run"
+    assert set(ALLOWED) - found == set(), "no longer needed in ALLOWED: take it out"
+
+
+@pytest.mark.parametrize("body,caught", [
+    ('return json.loads((p.runs / r / "run.json").read_text(encoding="utf-8"))', True),
+    ('f = d / "run.json"\n    with open(f) as fh:\n        return json.load(fh)', True),
+    ('for f in p.runs.glob("*/run.json"):\n        raw = f.read_text()\n        x = json.loads(raw)', True),
+    ('return helper(d / "run.json")', True),
+    ('return [helper(f) for f in p.runs.glob("*/run.json")]', True),
+    ('return helper(d / "undo.json")', False),
+    ('rec, why = ledger.look_record(d / "run.json")\n    return json.loads(rec["text"])', False),
+])
+def test_the_guard_sees_the_usual_ways_around(body, caught):
+    source = ("def helper(f):\n    return json.loads(f.read_text())\n\n\n" + f"def reader(p, d, r):\n    {body}\n")
+    assert ("reader" in direct_parsers(source)) is caught
