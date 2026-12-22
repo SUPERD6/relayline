@@ -93,7 +93,8 @@ def test_a_key_inside_is_found_in_the_usual_ways_to_write_it(tmp_path, text):
 
 @pytest.mark.parametrize("text", [
     '{"max_tokens": 4096, "use_token": false, "url": "http://localhost:80/a", "password": null}', "max_tokens = 4096",
-    'password: ""\nuser: me', "secrets:\nuser: me", "tokenizer: cl100k_base", "tests passed: all", "token_limit: 1.5"])
+    'password: ""\nuser: me', "secrets:\nuser: me",
+    '{"type": "password",\n  "name": "x"}', "tokenizer: cl100k_base", "tests passed: all", "token_limit: 1.5"])
 def test_ordinary_settings_are_not_taken_for_keys(tmp_path, text):
     (tmp_path / "c").write_text(text, encoding="utf-8")
     assert not worktree_files._holds_key(tmp_path / "c")

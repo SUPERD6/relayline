@@ -33,8 +33,8 @@ _KEYS = re.compile(r"(?:^|/)(?:\.env(?!\.(?:example|sample|template)$)[^/]*|[._]
 _KEY_IN = re.compile(r"""
     (?: passw | pass(?:phrase|code) | (?:pass|auth)(?![a-z]) | pwd | secret | credential | token(?!iz) | authorization
       | (?:api|app|access|private|auth|account|encrypt\w{0,3}|sign\w{0,3}|license|master)[_.-]?key )
-    \w{0,40}+ (?: ["']? \]? [ \t]*+ (?: =>?+ | :=?+ | > ) | ["'][ \t]*+ (?: , | value[ \t]*= ) )
-    [ \t]*+ (?: \r?\n[ \t]++ )?+
+    \w{0,40}+ (?: ["']? \]? [ \t]*+ (?: =>?+ | :=?+ | > ) (?: [ \t]*+ \r?\n (?=[ \t]) )?
+      | ["'][ \t]*+ (?: , | value[ \t]*= ) ) [ \t]*+
     (?: ["'][^"'\n] | (?! (?:true|false|yes|no|on|off|none|null|-?[\d.]+) (?:[\s,;}\])<]|$) ) [^\s"',;}<] )
     | ://[^/\s:@]*:[^/\s@]+@""", re.I | re.X)
 
