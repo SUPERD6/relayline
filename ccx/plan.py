@@ -73,7 +73,7 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
         if ag in (given or {}):
             wins = {"given": {"used": given[ag], "projected": given[ag]}}
         hit = [w for w in wins.values() if w.get("used") is not None and
-               (w["used"] > float(opts.get("avoid_above", 0.8)) or w.get("projected", 0) > 1.0)]
+               quota.is_tight(w, float(opts.get("avoid_above", 0.8)))]
         if hit:
             tight[ag] = {"used": max(w["used"] for w in hit),
                          "projected_at_reset": max(w.get("projected", w["used"]) for w in hit),

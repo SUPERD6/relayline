@@ -29,7 +29,8 @@ stand-alone grants. No command does so yet.
 The grant must match the project, executor and command. Only an explicit `--project` binds a catalog name.
 Otherwise the project is the canonical working directory or queue root, independent of the autonomy level.
 `run` also binds the mode, brief hash, requested model, effort, tier and check. A queue dispatch grant covers one batch
-command at that root. It does not freeze individual items.
+command at that root. It does not freeze individual items: without `--once` or `--retry`, the batch runs every ready piece until none
+is left or it stops early, including pieces added while it runs.
 
 A foreground grant refusal returns `delegated: false` and `grant.refused` in JSON (exit 0). Nothing is dispatched
 and there is no fallback to `--approved` or `--proposal`. Each refusal adds a `grant_refused` event to the hub's
@@ -137,6 +138,10 @@ The page shows the 10-second retry delay for a failed identity check. A verifica
 The server checks the chat role and template before the prompt and again after verification. If either has
 changed or the check cannot finish, the server discards the preview before prompting or refuses the grant
 after verification. Preview again even if you restore the original settings.
+For a button that starts an agent, the server does the same with the folders the agent would work in: the project's, a
+resumed run's worktree and its repository, and for `q resume` those of the pieces it goes on with. If one of these
+paths now leads to another folder, preview again. A folder replaced after the check and before the agent starts is not
+noticed, nor is one on a file system that gives folders no number of their own.
 The undo preview lists every file that the command will restore, move aside or remove from the Git index.
 One file can appear on two lists. Index-only changes still require a terminal. The server checks the full
 plan before the prompt and again before offering a prepared undo command to copy. If you enabled desktop
