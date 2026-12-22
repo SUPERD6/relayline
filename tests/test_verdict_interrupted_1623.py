@@ -16,7 +16,14 @@ class Cut(BaseException):
     """The process is gone: nothing in ccx may catch it."""
 
 
-class TestCutBetweenTheTwoWrites(GrantEnv):
+class VerdictEnv(GrantEnv):
+    def both(self, i):
+        """What the queue and the run's record say about piece `i`."""
+        it = wq.load(self.work)["items"][i]
+        return it.get("verdict"), (ledger.load_run(self.p, it["run"]).get("verdict") or {}).get("ok")
+
+
+class TestCutBetweenTheTwoWrites(VerdictEnv):
     def command(self, name, ids):
         here = ("--cwd", str(self.work))
         run = wq.load(self.work)["items"][ids[0]]["run"]
@@ -44,10 +51,6 @@ class TestCutBetweenTheTwoWrites(GrantEnv):
             except Cut:
                 return True
         return False
-
-    def both(self, i):
-        it = wq.load(self.work)["items"][i]
-        return it.get("verdict"), (ledger.load_run(self.p, it["run"]).get("verdict") or {}).get("ok")
 
     def every_cut(self, name, pieces=1, grant=False, status="done", ok=True):
         """Each place the command could die, on fresh pieces, until it gets through."""
@@ -98,7 +101,7 @@ class TestCutBetweenTheTwoWrites(GrantEnv):
         self.every_cut("verify", grant=True, status="unverified")
 
 
-class TestSlowVerdicts(GrantEnv):
+class TestSlowVerdicts(VerdictEnv):
     """A verdict can take longer than a queue lock is good for (it archives the run's session, and waits its turn)."""
     def granted(self):
         ids = [self.piece(f"slow {k}", {f"slow{k}.txt": "a\n"}) for k in range(2)]
@@ -131,6 +134,7 @@ class TestSlowVerdicts(GrantEnv):
         code, out = self.during_the_first(argv, gid, lambda: wq.update(self.work, ids[1], note="something new"))
         self.refused((code, out), gid, "outcome_unknown")
         self.assertIn(f"the queue was not updated: {ids[1]} changed", out["why"])
+        self.assertIn("verdicts written: ", out["why"])
         self.assertEqual([wq.load(self.work)["items"][i]["verdict"] for i in ids], [None, None])
 
     def test_a_busy_verdict_names_its_run_and_leaves_the_grant(self):
@@ -141,3 +145,51 @@ class TestSlowVerdicts(GrantEnv):
         self.refused((code, out), gid, "lock")
         self.assertIn(run, out["why"])
         self.assertEqual((self.in_process(argv, gid)[0], self.row(gid)["state"]), (0, "done"))
+
+    def half(self, got, gid, *said):
+        self.refused(got, gid, "outcome_unknown")
+        for x in (*said, "The grant was used"):
+            self.assertIn(x, got[1]["why"])
+
+    def test_a_queue_that_stays_locked_says_the_verdicts_are_written(self):
+        for error in (PermissionError("still busy"), RuntimeError("still busy")):       # Windows; elsewhere
+            with self.subTest(type(error).__name__):
+                ids, argv, gid = self.granted()
+                busy = mock.patch.object(wq, "_lock", side_effect=error)
+                try:
+                    got = self.during_the_first(argv, gid, busy.start)
+                finally:
+                    busy.stop()
+                self.half(got, gid, "the queue was not updated: still busy", "verdicts written: ")
+                self.assertEqual([self.both(i) for i in ids], [(None, True)] * 2)
+
+    def test_a_queue_write_that_fails_says_it_may_be_partly_there(self):
+        ids, argv, gid = self.granted()
+
+        def full(root, events, check=None):
+            check()                                     # the last look at the lock, then the write itself fails
+            raise OSError("disk full")
+        with mock.patch.object(wq, "_append_many", full):
+            got = self.in_process(argv, gid)
+        self.half(got, gid, "the queue may be only partly updated: disk full", "verdicts written: ")
+
+    def test_a_second_verdict_that_fails_names_the_first(self):
+        ids, argv, gid = self.granted()
+        first, second = (wq.load(self.work)["items"][i]["run"] for i in ids)
+        real = verdicts._write_record
+
+        def full(folder, record):
+            if record["run_id"] == second:
+                raise OSError("disk full")
+            return real(folder, record)
+        with mock.patch.object(verdicts, "_write_record", full):
+            got = self.in_process(argv, gid)
+        self.half(got, gid, f"the verdict of run {second} may be missing", f"verdicts written: {first})")
+        self.assertEqual([self.both(i) for i in ids], [(None, True), (None, None)])
+
+    def test_a_piece_without_a_run(self):
+        i = wq.add(self.work, "by hand", "done by hand")["id"]
+        argv = ["q", "done", i, "--ok", "1", "--note", "read it", "--cwd", str(self.work)]
+        gid = self.issue(argv)
+        self.assertEqual((self.in_process(argv, gid)[0], self.row(gid)["state"]), (0, "done"))
+        self.assertIs(wq.load(self.work)["items"][i]["verdict"], True)

@@ -476,6 +476,43 @@ def _undo(p, gid, op):
     return out, 2 if out.get("refused") else 0
 
 
+def _judge_then_queue(p, root, before, runs, ok, notes, updates):
+    """The two writes of a granted `q done`, under the runs' verdict locks. `runs`: {piece: its run or None}. A failure
+    says which half is there: the grant is used by now, so the person has to know what to give again."""
+    written = []
+
+    def half(what):
+        done = f"verdicts written: {', '.join(written)}" if written else "no verdict was written"
+        return f"{what} ({done})"
+
+    for i, rid in runs.items():
+        if rid:
+            try:
+                verdicts.verify_locked(p, rid, ok, notes[i], "")
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise grants.Refused("half", detail=half(f"the queue was not updated and the verdict of run {rid} may "
+                                                         f"be missing or incomplete: {exc}")) from exc
+            written.append(rid)
+    writing = False
+    try:
+        with wq._lock(root) as held:
+            now = wq.load(root)["items"]
+            if moved := [i for i in runs if now.get(i) != before.get(i)]:
+                raise grants.Refused("changed", detail=half(
+                    f"the queue was not updated: {', '.join(moved)} changed meanwhile or cannot be read"))
+
+            def check():
+                nonlocal writing
+                if not held():
+                    raise RuntimeError("queue lock lost")
+                writing = True
+
+            wq._append_many(root, [{"ev": "update", "id": i, **updates[i]} for i in runs], check)
+    except (RuntimeError, OSError, ValueError) as exc:      # a lock that stays busy is a PermissionError on Windows
+        raise grants.Refused("half", detail=half(
+            f"the queue {'may be only partly' if writing else 'was not'} updated: {exc}")) from exc
+
+
 def _queue(p, gid, op):
     args, root = op["payload"], Path(op["project"])
     ids = args.get("ids", [])
@@ -493,8 +530,8 @@ def _queue(p, gid, op):
             try:
                 judging.enter_context(verdicts.verdict_lock(p, rid, required=True))
             except oslock.Unlockable as exc:
-                raise grants.Refused("lock", detail=f"the verdict of run {rid} is being written or cannot be locked: "
-                                                    f"{exc}. Nothing was done, the grant is still good: retry") from exc
+                raise grants.Refused("lock", detail=f"cannot lock the verdict of run {rid}: {exc}. Nothing was "
+                                                    "written and the grant was not used") from exc
         try:
             still_held = held.enter_context(wq._lock(root))
         except (RuntimeError, OSError) as exc:
@@ -514,21 +551,8 @@ def _queue(p, gid, op):
             # its session waits for other archives) and a queue lock is good for seconds: let go of it meanwhile.
             # The verdict locks stay, so nobody judges these runs otherwise until the queue is written too.
             held.close()
-            for i in payload["ids"]:
-                if i in runs:
-                    verdicts.verify_locked(p, runs[i], payload["ok"], notes[i], "")
-            try:
-                with wq._lock(root) as again:
-                    now = wq.load(root)["items"]
-                    if moved := [i for i in payload["ids"] if now.get(i) != raw.get(i)]:
-                        raise grants.Refused("changed", detail="the verdicts are in the run records, but the queue was "
-                                             f"not updated: {', '.join(moved)} changed meanwhile")
-                    if not again():
-                        raise RuntimeError("queue lock lost")
-                    wq._append_many(root, [{"ev": "update", "id": i, **updates[i]} for i in payload["ids"]])
-            except RuntimeError as exc:
-                raise grants.Refused("lock", detail="the verdicts are in the run records, but the queue was not "
-                                                    f"updated: {exc}") from exc
+            _judge_then_queue(p, root, raw, {i: runs.get(i) for i in payload["ids"]}, payload["ok"], notes, updates)
+            judging.close()
             # no nested queue locks, including parent/dependency updates
             return workqueue.finish_done(root, payload["ids"], loose), 0
 

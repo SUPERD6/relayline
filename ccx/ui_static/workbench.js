@@ -549,10 +549,11 @@
   // A finished queue piece not merged yet, as far as the queue knows (the server says which): what is missing, and how.
   function guide(r) {
     if (!r.to_land) return t(...guidance[r.status]);
-    return (r.facts.decision==="accepted" ?
-      t("你已经验收，但队列里没有合并记录，改动可能还只在它自己的分支上。","You accepted this piece, but the queue has no record of a merge: its changes may still be only on its own branch. ") :
-      t("这一块做完了，但队列里没有合并记录，改动可能还只在它自己的分支上，所以不能在这里验收。","This piece is finished, but the queue has no record of a merge: its changes may still be only on its own branch, so it cannot be accepted here. ")) +
-      t("核对后要收下，请在命令行运行：","To keep it after checking, run in a terminal: ") + r.to_land;
+    return r.facts.decision==="accepted" ?
+      t("你已经验收，但队列里没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
+        "You accepted this piece, but the queue has no record of a merge: its changes may still be only on its own branch. To merge it, run in a terminal: ")+r.to_land :
+      t("这一块做完了，但队列里没有合并记录，改动可能还只在它自己的分支上，所以不能在这里验收。核对后要收下，请在命令行运行：",
+        "This piece is finished, but the queue has no record of a merge: its changes may still be only on its own branch, so it cannot be accepted here. To keep it after checking, run in a terminal: ")+r.to_land;
   }
   // The last answer about an item (a refusal, an unknown result, a receipt), shown until the next preview.
   function noteBox(key) {

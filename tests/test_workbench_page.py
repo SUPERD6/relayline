@@ -169,4 +169,4 @@ def test_a_piece_you_accepted_that_still_waits_for_its_merge_does_not_ask_for_a_
     row = _find(desk, run_id="receipt")
     assert row["status"] == "blocked"
     zh = _page(_records(desk), f"""await open("{row['key']}"); return $("detail").textContent;""")
-    assert "你已经验收，但队列里没有合并记录" in zh and "不能在这里验收" not in zh and "ccx q accept q1 --cwd" in zh
+    assert "你已经验收，但队列里没有合并记录" in zh and "收下" not in zh and "ccx q accept q1 --cwd" in zh
