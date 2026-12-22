@@ -73,7 +73,9 @@ class TestSameTask(Env):
         for how in ((), ("--bg",), ("--max-usd", "3")):
             out = self.said(*how, "look at a.py")
             self.assertEqual((out["delegated"], out["same_task"]), (False, self.runs()[0]), out)
-            self.assertIn("--again", out["next"])
+            self.assertEqual((out["run_id"], out["state"]), (out["same_task"], "running"))     # goes on with that one
+            self.assertEqual(out["next"], f"ccx show {out['run_id']} --wait")
+            self.assertIn("--again", out["again"])
         self.assertEqual(len(self.runs()), 1)                    # nothing started, no empty folder left
         self.go_file.touch()
         self.assertEqual(json.loads(first.communicate(timeout=120)[0])["run_id"], self.runs()[0])
@@ -207,6 +209,24 @@ class TestHold(unittest.TestCase):
         for t in ts:
             t.join(60)
         self.assertEqual((len(got), turned), (1, ["r1"] * 5))
+
+    def test_one_that_asks_before_the_holder_has_a_name_waits_for_it(self):
+        from ccx import same_task
+        turned = []
+
+        def ask():
+            try:
+                with same_task.hold(self.p, "k"):
+                    pass
+            except same_task.Going as e:
+                turned.append(e.run_id)
+        with same_task.hold(self.p, "k") as note:
+            t = threading.Thread(target=ask)
+            t.start()
+            time.sleep(same_task.WAIT_S + 0.5)                   # it has given up on the lock and looks for the name
+            note("r1")
+            t.join(60)
+        self.assertEqual(turned, ["r1"])
 
     def test_where_nothing_can_be_locked_the_run_goes_on(self):
         from ccx import same_task

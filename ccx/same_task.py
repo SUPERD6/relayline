@@ -4,6 +4,7 @@ it ends with that process however it ends. Once it has ended the task may be giv
 import hashlib
 import json
 import os
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -13,6 +14,7 @@ from . import oslock
 NAMED = ("to", "provider", "model", "effort", "tier", "mode", "role", "seat", "label", "check", "worktree",
          "user_words_file", "user_task_file")
 WAIT_S = 1.0                    # outlasts the short look of a `--bg` call, not a run
+NAME_S = 3.0                    # a holder names its run right after it took the lock: wait for that, the caller needs it
 
 
 class Going(Exception):
@@ -58,7 +60,13 @@ def hold(p, name: str):
 
 
 def _noted(who: Path) -> str | None:
-    try:
-        return who.read_text(encoding="utf-8").strip() or None
-    except (OSError, ValueError):
-        return None
+    end = time.monotonic() + NAME_S
+    while True:
+        try:
+            if rid := who.read_text(encoding="utf-8").strip():
+                return rid
+        except (OSError, ValueError):
+            pass
+        if time.monotonic() > end:
+            return None
+        time.sleep(0.05)
