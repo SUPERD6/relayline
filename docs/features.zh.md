@@ -59,7 +59,7 @@ UI 服务开着时，观察器把新的开始 / 完成状态写成 `kind: run` �
 | | 做什么 | 现在的状态 |
 |---|---|---|
 | **1. 互为主子** | Claude Code 当主、Codex 干活，或者反过来；DeepSeek 也能当主导（`dsh`，或跑 DeepSeek 模型的 Claude Code），也能接活（经 Claude Code、经 Codex 或 `dsh`）；Gemini CLI 可以接活（实验性，未实测）。每家一个适配器，`ccx agents` 列出每家能做什么、测过哪个版本、官方还是社区。 | 两个方向真机跑通；DeepSeek 当主导（dsh、跑 DeepSeek 的 Claude Code）和当子智能体（三条路）都真跑过；Gemini 实验性、未实测 |
-| **2. 两个模型直接对话** | `ccx ask` 让另一家快速给个第二意见；`ccx resume` 在同一个子会话里追问；`ccx say --to codex --now` 把消息推进正在运行的 Codex 会话（Codex 桌面应用里还没实际跑过；`ccx send` 也可以）；`ccx say` / `ccx board` 让同一项目里开着的 Claude Code、Codex、DeepSeek 会话互相留言（每轮只看到给自己的新内容；Claude Code 桌面端只能下一轮看到，DeepSeek 会话要自己跑 `ccx board`）；`ccx discuss` 让 2–3 家不同厂商的模型把选错代价高的决定讨论清楚（出方案、挑错、裁判，最多 3 轮），在 `ccx ui` 里显示成对话。从外面派活：手机用 Remote Control，或用 `ccx intake` 把你在私人仓库开的带标签 issue 当任务取走、做完在 issue 里回报（[说明](intake.zh.md)）。 | 前三个真机可用；`ccx discuss` 真跑过两次，先两家、后三家（Codex、Claude、DeepSeek；[记录](research/2026-10-25-discuss-three-vendors.zh.md)）；`ccx intake` 实验性：只用假 `gh` 测过，没对真实 GitHub 跑过 |
+| **2. 两个模型直接对话** | `ccx ask` 让另一家快速给个第二意见；`ccx resume` 在同一个子会话里追问；`ccx say --to codex --now` 把消息推进正在运行的 Codex 会话（Codex 桌面应用里还没实际跑过；`ccx send` 也可以）；`ccx say` / `ccx board` 让同一项目里开着的 Claude Code、Codex、DeepSeek 会话互相留言（每轮只看到给自己的新内容；Claude Code 桌面端只能下一轮看到，DeepSeek 会话要自己跑 `ccx board`）；`ccx discuss` 让 2–3 家不同厂商的模型把选错代价高的决定讨论清楚（出方案、挑错、裁判，最多 3 轮），在 `ccx ui` 里显示成对话。从外面派活：手机用 Remote Control，或用 `ccx intake` 把你在私人仓库开的带标签 issue 当任务取走、做完在 issue 里回报（[说明](intake.zh.md)；`ccx intake` 不推荐，直接把 issue 链接给总管）。 | 前三个真机可用；`ccx discuss` 真跑过两次，先两家、后三家（Codex、Claude、DeepSeek；[记录](research/2026-10-25-discuss-three-vendors.zh.md)）；`ccx intake` 实验性：只用假 `gh` 测过，没对真实 GitHub 跑过 |
 | **3. 共享记忆** | 个人层（你的 hub：记忆、技能、MCP、账本）和项目层（`.ccx/`：背景、日志、交接、断点）。开局 hook 只推对方新写的几行；`ccx handoff` 换主导接力，`ccx fresh` 把长对话交给同一工具的新对话。**共享工作上下文**（[说明](shared-context.zh.md)）：用代码从各家会话记录摘出“最近在做什么”，派活时附上（`ccx run --context`）、按需看（`ccx peek`）、每轮推一行——各家仍各有自己的上下文。 | 真机可用；共享工作上下文：在专门需要它的任务上一次做对 36/36，不带 7/36（[A/B](research/2026-10-25-shared-context-ab.zh.md)） |
 | **4. 分工合作** | 5 个问题打出难度 → 选智能体、模型、强度并给出成功率；算下来自己做更划算或该先拆，就直接说不派。`ccx batch` / `ccx q` 并行（热车道是实验性、已测不推荐，见下方结果），长任务断了 `ccx task resume` 接着做。 | 选模型真机可用，但先验没校准；队列只有模拟测试 |
 | **5. 省和高效** | 子智能体精简启动；另列的 B3 精简开关是实验性、已测不推荐（见下方结果）；`ccx lead` 看主导每轮重读多少（`--breakdown` 拆开看、`--cache` 找缓存断在哪、`--suggest` 给主导自己的档位建议）；`ccx sum` 只把大段输出里要紧的给主导。 | 工具都在，省多少取决于用法；另列的 B3 未证明可靠节省 |
@@ -73,10 +73,10 @@ UI 服务开着时，观察器把新的开始 / 完成状态写成 `kind: run` �
 
 ## 命令：日常的在前，一个不删
 
-`ccx -h` 只列日常命令：`setup`、`doctor`、`run`、`ask`、`resume`、`stop`、`undo`、`verify`、`show`、`ui`、
+`ccx -h` 只列日常命令：`setup`、`doctor`、`run`、`resume`、`stop`、`undo`、`verify`、`show`、`ui`、
 `mem`、`handoff`（以及 `demo`）。`ccx advanced`（等于 `ccx -h --all`）列出所有分组：记忆和上下文、账本和报告（含 `lead`）、
 智能体之间（开着的会话互相调用的 `peek`、`board`、`say`、`reply`）、进阶（工作队列、hub、多个项目、安装接线：`q`、`init`、
-`projects`、`where`、`intake`、`sync`、`config`、`uninstall`、`repair`、`agents`）、维护，开发者用的放最后。`ccx dev` 列出开发者命令
+`projects`、`where`、`intake`、`sync`、`config`、`uninstall`、`repair`、`agents`、`ask`、`now`）、维护，开发者用的放最后。`ccx dev` 列出开发者命令
 （`trial`、`ab`、`bench`、`improve`、`namecheck`）；`ccx dev trial ...` 就是 `ccx trial ...`。`ccx run -h`、
 `ccx resume -h`、`ccx verify -h`、`ccx lead -h` 里不常用的选项放在 "advanced" 标题下。只改帮助排版：每个命令和选项
 名字不变、照旧解析（`tests/data/cli_surface.json` 冻结了完整清单，有测试核对）。
@@ -88,6 +88,8 @@ UI 服务开着时，观察器把新的开始 / 完成状态写成 `kind: run` �
 归 `read`；其余按任务文字里最先出现的中英文动作词判断，例如“修复错误再测试”归 `fix`，“添加测试”归 `test`。
 显式任务类型优先于关键词。没有动作词时，已有五问记录的 `novelty = new` 提示 `plan`，否则归 `code`；
 文件数、耦合和风险本身不能判断任务类型。
+
+`ccx ability set` 不推荐：它不影响路由；要选模型，给 `ccx run` 加 `--to` / `--model`。
 
 ```bash
 ccx ability show --vendor codex --task fix
@@ -158,6 +160,9 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 在项目里运行 `ccx now` 查看只读现状卡。先列等你回答的问题，再列卡住、在做、排队和已交付待验收的事项。
 每次都重新读取本地运行、队列、留言板和未结束的断点任务，七天前的未结事项也保留。检查通过只说明当时那一版，
 当前版本显示为未知。`incomplete` 统计读不了的工作记录条数，再加上会话列表读取不完整的工具数，每种工具只计一次。
+断点任务最后一条进度（`progress.jsonl`，没有时用计划文件的保存时间）比之后更新过的派活或 PR 早十分钟以上时，
+会写“N runs or PRs updated since its last entry: may be out of date”（JSON 里是 `later`）。这些派活和 PR
+不一定是同一件事。会话不算在内，因为发起查询的会话总是更新；正在跑的断点也不标。不会改写任何东西。
 
 “Sessions in this folder” 涵盖当前目录或项目根目录下最近 24 小时内写过记录的本机主会话。本机看不到云端会话。
 短卡用一行显示各工具的会话数和最近活动时间，优先展示待验收的交付。用 `--all` 时，会话组排在 “Running” 后面，
@@ -165,6 +170,10 @@ builtin 的模型身份留空。这些数字测的是工作流（ccx2 含主导�
 “有改文件的迹象”只表示发起过编辑调用，调用可能失败。JSON 用 `source: "session"`、`group: "active"`
 和 `facts.edit_call` 表示。遇到读不了的会话（例如 Python 缺少内置 zstd 解码器，无法读取压缩的
 Codex 或 DeepSeek 日志），`incomplete_sessions` 会列出受影响的工具，其余结果照常显示。
+Antigravity 的对话（实验性，按 Antigravity CLI 1.6.1 核对过）来自它自己的索引：`~/.gemini/antigravity-cli` 和
+`~/.gemini/antigravity` 里的 `conversation_summaries.db`，只读。工作区是当前目录或项目根目录、且索引记的修改时间在最近
+24 小时内的才算。状态显示为 `not linked, idle|busy|stopped`；对话内容本身不读，所以卡片写“edits not read”，
+JSON 里 `facts.edit_call` 为 `null`。子对话不列；有读不了的行时，Antigravity 记为读取不完整。
 
 只有 GitHub 来源会联网。卡片只查询本项目的 GitHub.com 远端 `origin`（或唯一远端）。`gh pr list` 先查最多
 100 个开放 PR，再查最近 7 天合并的最多 30 个 PR，每次最多等 4 秒。已合并的 PR 只在 `--all` 和 `--json` 中显示。
@@ -337,6 +346,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
    `reported_status` 保留子智能体原状态；`ok` 和退出码仍表示执行结果，预算停下的 `ok_self_checked` 仍说明检查未经独立验证。
 5. 如果 Codex 回报 `blocked`，ccx 会在**同一个 Codex 会话**里升一档（high）继续，不用重新喂背景。Codex 说做完了、但 ccx 自己重跑的 `--check` 没过，也会升一档（同一家时在同一会话里）；例外（#827）：验收命令的第一个词是不在 PATH 上的程序时，验收根本没跑起来，说明不了代码好坏，结果记 `check_broken`（“check program not found: <名字>”），不升档，见 [check-shell.zh.md](check-shell.zh.md#验收命令的程序找不到)；`ccx config set defaults.focused_retry true` 之后，这一次会拿到失败的命令和输出的最后约 2000 字，只修失败处（默认关，等实测确认再开）。如果 Codex 额度用完，自动换 Claude 做（实验性：只有替身测试，还没遇到过真实的额度用完）；账号用不了某个模型时：价目表里给它评过能力的，ccx 记住并换成同一 agent 里至少一样强的最便宜的可用模型（没有一样强的就换剩下最强的）；价目表里没评过的（新名字或写错的名字，来自 `--model` 或你自己的 tiers.toml），ccx 判断不了什么算一样强，所以什么都不换：这次运行失败（退出码 2，kind 为 `model`），写明哪个模型、CLI 回了什么、该 agent 有哪些评过能力的模型（#841）；价目表里在这个 agent 名下一档都没有时（`dsh`），同样不换，按 CLI 自己的报错结束（只用替身测过）；超时或崩溃，`ccx resume <run_id>` 接着做（有检查点的长任务用 `ccx task resume`），沿用原来的标签、验收命令和 review 设置（`ccx resume` 可以用 `--check` / `--review` 改；`ccx task resume` 总是沿用）。想让它停，用 `ccx stop <run_id>` 请求停止，再按下文核对结果。
    花费上限：`ccx run --max-usd 0.5`（或 `ccx resume --max-usd`；默认 `[run] max_usd`，0 = 不限）在这次派活的各次尝试、审查和修复轮合计花到这个数（API 等价美元）时停下，下一步不再开始；在两步之间检查，所以最多超出一步。`ccx way --preset`（实验性）用 `--max-usd`（没给就用 `[run] max_usd`），管整条流水线，每段开始前看；`batch`、`q run`、`task resume` 不读，不带 `--preset` 的 `way` 不读 `[run] max_usd`、也拒绝 `--max-usd`。
+   队列自己的预算（`ccx q budget USD`）：几块活并行时（`ccx q run --max N`、`--lanes N`），每块开工前先从预算里占住它还可能花的钱，做完再放开、换成实际花费（#1571）。占多少：先看这块自己的 `--budget` 还剩多少；没写就按本队列已做完的同模式（读或写）块里最贵的一块；还没有就按账本里最近 20 次同模式队列活里最贵的一次；再没有才按本队列另一种模式里最贵的一块；什么都不知道时，先单独跑一块，要是它的花费也算不出来（没有价格或没有用量），后面同模式的就不再等。放不下的块等正在跑的结束，并在 stderr 说一行。因为预算而轮流跑的写文件的块，也和并行时一样各有自己的 worktree。没有别的块在跑时，只要预算没用完就照常开工，所以仍可能超出这一块；某块实际花费比占住的多时，超得更多。预算设成 0 是不许花钱：一块都不开工（和 `--max-usd 0` 表示不限不同）。
    怎么一步步用预设：[pipeline](pipeline.zh.md)。
    `ccx way --preset` 的 docs 段（实验性，效果未知；例如内置的 `full`）在前面各段都通过后才启动。它拿到任务原文、方案、实现摘要和审查结论，只能改文档：默认 `*.md`、`*.rst`、`*.adoc`（不含 `.txt`），在 docs 段写 `paths` 换掉整张清单。ccx 在它前后各取一次整棵工作树比较（新建、删除、改名都算）。改了清单以外的文件就停下，点名是哪些文件、怎么撤（`ccx undo <docs 段的 run id> --apply`）；什么都没改记「没有要改的」，不算失败。这项检查看不到：`.gitignore` 掉的、`.ccx/` 和 `.git/` 里面、仓库外面、子模块或嵌套仓库里没提交的改动、段内改了又改回的文件。它跑着时你自己改的文件会算成它改的，照提示撤销会一起撤掉，它写对了的文档也会一起撤：它跑的时候别改这个目录。给了 `--check` 时，ccx 在它之后再跑一次检查。`--dry-run` 和回执都写出它可以改哪些文件、实际改了哪些。
     `ccx way --preset` 流水线的停和续（实验性，效果未知）：`ccx stop w-<id>` 请求停止正在跑的那一段，后面的段不再启动。和 `ccx stop <run id>` 一样，未确认退出时会返回 `status: stop_unknown` 和 `hint`，退出码 2；回执写明停在哪一段，没在跑就如实说。`ccx resume w-<id>` 从停下的地方接着跑：通过了的段不重跑、不重花钱；在运行中被断的段接着那次运行的会话、型号和强度；ccx 被断时那次运行其实已经结束的段，按那次运行自己的记录判断（审查结论、docs 段检查照查），不再重跑；方案、审查结论、已花的钱、预算上限和钉住的型号都接上。流水线的记录（`<hub>/ccx/ways/<id>/pipeline.json`）在每段开始和结束时就写，所以 Ctrl+C、关窗口、进程被杀之后也能续。接着跑之前先比对：工作树、HEAD 和分支是否和流水线离开时一样；还没开始的段现在由谁做，是否和你当初同意的一样。有不一样的（或 git 比对不了）就列出来，$0 停下。你自己把改动提交了的，按提交说清楚，文件没变时写明「文件和流水线离开时一样」。加 `--yes` 才接受这张清单（给过 `--check` 的先在当前工作树上跑一次检查，没过就不往下跑），回执记下接受了什么。续跑的任何时候都能 `ccx stop w-<id>`，先跑的那次检查也算；以前留下的停止请求不会拦住下一次续跑。预算上限（开跑时的 `--max-usd` 或 `[run] max_usd`）存进记录：`ccx resume` 默认沿用，并把已花的钱算进去；因到顶停下的，要用 `ccx resume w-<id> --max-usd <更高的数>` 才能接着跑，给的上限不高于已花的钱就 $0 停下。docs 段的「只改文档」按它各次运行自己改的文件累计，续跑不清零：两次运行之间你手改的不算，已经改回去的不再拦。它比对用的快照记在流水线自己的目录里（每个文件的路径、权限和内容哈希），不在你的仓库里留东西，git 清理也不影响，流水线结束后删掉；万一还是没了，会说清楚，加 `--yes` 可以让 docs 段不做这项检查就算通过。因额度用完停下的段，CLI 说了恢复时间就写出来，并给出续跑命令；ccx 不自动等、不自动换人。同一条流水线同一时间只有一个 ccx 在跑（用系统文件锁，进程不管怎么结束都会放开；文件系统不支持加锁时不加锁照常跑，回答和回执里写明 `lock_note`，那次续跑记 `no_lock`，这时 `ccx stop` 说没法确认还在不在跑，而不是说没在跑；最后一段刚跑完时按停，会说已经自己跑完了、结局是什么，什么也没停），第二处 `ccx resume` 会被拒绝。普通 run id 加 `--yes`，或流水线 id 加 `--yes` 和 `--max-usd` 以外的 `ccx resume` 选项，都报错。看不到：`.gitignore` 掉的和 `.ccx/` 里的文件；没用真实助手跑过。
@@ -387,7 +397,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
 | MCP | `mcp/servers.json` | `ccx sync` 用 `claude mcp add-json` / `codex mcp add` 分别注册 |
 | 项目背景 | `<项目>/.ccx/context.md` | 每个子任务的简报都会指向它，子智能体开局自己读 |
 | 运行记录/账本 | `ccx/runs/`、`ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
-| 学到的参数 | `ccx/routing-state.json`、`ccx/split-state.json` | 两边共用；带难度（`--b`、打分参数或 `--minutes`）且结果明确或已检查的运行结束时更新，`ccx verify` 和“大概率正确”判定也会更新 |
+| 学到的参数 | `ccx/routing-state.json`、`ccx/split-state.json` | 两边共用；带难度（`--b`、打分参数或 `--minutes`）且结果明确或已检查的运行结束时更新，`ccx verify` 和“大概率正确”判定也会更新。`routing-state.json`、`cursors.json`、`context-hints.json` 损坏时，原件改名留成 `<名字>.bad-<时间>`，再新建一份 |
 | 设置 | `ccx/settings.toml` | `ccx config set ...` |
 | 待办队列 | `<项目>/.ccx/queue/` | `ccx q tree`；开局会提示还没做完的活 |
 
@@ -708,7 +718,7 @@ tier 表模型，why 写明实际模型和对应 tier。
 `ccx doctor` 已执行的登录检查也可提供带时间的布尔缓存，覆盖系统钥匙串登录；路由不读取凭据内容，
 不执行登录请求。快照写在 `<hub>/ccx/agent-readiness.json`；只有 doctor 结果与规范化的工具 home 关联、
 按 `quota.auto_refresh_min` 复用（0/false 时不复用）。文件存在性每次重新检查；文件 mtime 晚于 doctor
-结果时立即使缓存失效，包括否定缓存。doctor 超时或启动异常记 Unknown，不缓存成未登录。
+结果时立即使缓存失效，包括否定缓存。没有登录文件的工具（Antigravity），「没登录」最多算 5 分钟，之后又是不明。doctor 超时或启动异常记 Unknown，不缓存成未登录。
 文件存在不保证令牌仍有效；provider 原密钥和预算门槛保留。
 
 | 级 | 任务 | Codex | Claude Code | Gemini CLI（实验性） |
@@ -724,17 +734,17 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 
 **按 token 付费的智能体**（`[providers.*]` 里的各家和 `dsh`）花的是真钱，所以每家都有 `daily_usd` 上限（默认 $1）；环境变量里没有密钥的 provider 不参与任何选择（`ccx agents` 里看 `ready`）。没有价格的模型会被拒绝运行，因为它花了多少算不出来，上限就守不住。它们不会被自动拿来在额度用完时接班，也不会自己被选为审查者；自动选模型只考虑经 Claude Code 的 DeepSeek（有标定和价格），其余几家标定之前要用 `--provider` / `--to` 指定。
 
-**Antigravity CLI（`agy`，实验性）。** 只能当子智能体；按 Google 的文档页写成、只用替身测过，从没用真的 `agy` 跑过，
-下面每一条都还要真机核对。`agy` 由你自己安装和登录，型号名从 `agy models` 里取，然后
-`ccx run "任务" --to antigravity --model <型号名>`。没有内置型号：不想每次写 `--model`，就在自己的 tiers.toml 里给
-`[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。加之前 ccx 不会自己挑它
-（`ccx way`、`ccx discuss`、`other` 角色、`ccx selftest`）；只加了 T1 一行时，它只可能被请去审查、以及被 `ccx selftest` 跑到。点名它（`--to`、`--with`、
-角色）又没给型号时，会说明该加什么。点名一个价格表里没有评分的智能体（它，还有 `dsh`：它的型号按另一个名字评分）并给了难度（`--b`、量表参数或 `--minutes`）时，按难度在 `[cold_start]` 档位表里对应的那一档运行（不论 `routing.cold_start` 开没开都读这张表；界限是暂定值，见下），型号取 `[tiers]` 里给它配的；`route.unrated` 会写明原因。那一档它没配型号时，用离得最近、配了型号的一档；`security.allowed_models` 仍然限制型号（型号被挡的那一档跳过；都被挡就拒绝，退出码 3）。ccx 只找 `agy` 这个程序，从不用 `antigravity` 命令（可能是 IDE 的启动器）。
-只读运行传 `--mode plan --sandbox`（plan 不保证只读，ccx 目前也不检查只读运行有没有改文件）。可写运行传 `--mode auto`：`accept-edits` 会拒绝一切命令（包括跑测试），
+**Antigravity CLI（`agy`，实验性）。** 只能当子智能体。用替身测过，也在 Linux 上用真的 `agy` 1.6.2 对着假模型跑过。用真账号在 Windows 上只跑过旧接法的只读审查（#613）；可写任务和 ACP 接法都还没用真账号跑过。
+也可以走 ACP 来接它，出厂是关的（[ACP 是什么、有什么不同、怎么打开](acp.zh.md)）。`agy` 由你自己安装和登录，然后
+`ccx run "任务" --to antigravity` 就行：用账号里设的那个型号。`--model <型号名>`（从 `agy models` 里取）能另外指定；想固定用一个，就在自己的 tiers.toml 里给
+`[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。没加时 ccx 不会自己挑它
+（`ccx way`、`ccx discuss`、`other` 角色、`ccx selftest`）；只加了 T1 一行时，它只可能被请去审查、以及被 `ccx selftest` 跑到。点名一个价格表里没有评分的智能体（它，还有 `dsh`：它的型号按另一个名字评分）并给了难度（`--b`、量表参数或 `--minutes`）时，按难度在 `[cold_start]` 档位表里对应的那一档运行（不论 `routing.cold_start` 开没开都读这张表；界限是暂定值，见下），型号取 `[tiers]` 里给它配的；`route.unrated` 会写明原因。那一档它没配型号时，用离得最近、配了型号的一档；`security.allowed_models` 仍然限制型号（型号被挡的那一档跳过；都被挡就拒绝，退出码 3）。ccx 只找 `agy` 这个程序，从不用 `antigravity` 命令（可能是 IDE 的启动器）。
+只读运行传 `--mode plan --sandbox`（plan 不保证只读，ccx 目前也不检查只读运行有没有改文件）。这个模式下 `agy` 会拒绝一切命令（连 `git status` 也算），用它自己的参数时还会不给答案就结束（1.6.1 上见到），
+所以 ccx 会叫它只用读文件的工具：要跑命令才能做的任务请派给别的智能体。可写运行传 `--mode auto`：`accept-edits` 会拒绝一切命令（包括跑测试），
 `--dangerously-skip-permissions` 是全部放行。`auto` 需要 CLI 的终端沙箱和个人账号，而且会改任务目录之外的其他 git 仓库；
 想只让它改任务目录，设 `[permissions.antigravity] write = ["--mode", "accept-edits"]`。ccx 只看任务目录，
-别处的改动它看不到、不审查、也撤销不了。可写运行什么都没改时，看运行目录里的 `stderr.<n>.log`：`auto` 用不了的警告会在那里。没获批准的工具调用会被拒绝、但
-`agy` 仍以 0 退出，所以可写任务请带 `--check`。用 API key（`GEMINI_API_KEY`）的话，要把这个变量名写进
+别处的改动它看不到、不审查、也撤销不了。可写运行什么都没改时，看运行目录里的 `stderr.<n>.log`：`auto` 用不了的警告会在那里。没获批准的工具调用会被拒绝，ccx 从不点同意，
+所以可写任务请带 `--check`。用 API key（`GEMINI_API_KEY`）的话，要把这个变量名写进
 `security.env_pass`。
 
 ## 实验性、已测不推荐
@@ -953,17 +963,27 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 装了的每家一行：版本、登录、额度、ccx 会用的模型，都写明从哪读的、什么时候读的；最后一行说现在可以派给谁和理由。
 `--json` 给出同样内容的数据（`ccx/available.py` 的 `rows`、`pick`，给需要知道「谁能接手」的代码用）。
 
-- `usable` 为 `no`：真用不了，没装、没登录、没配模型，或额度用完还没重置。为 `unknown`：登录或额度不明，或某个窗口的
-  读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。`tight: true` 沿用派活时的线（`quota.avoid_above`，或照这
-  速度撑不到重置）：还能用，但排最后。
+- `usable` 为 `no`：真用不了，没装、没登录、没配模型（Antigravity 可以不配，见下），或额度用完还没重置。为 `unknown`：登录或额度不明，或某个窗口的
+  读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。只有一个例外：这段时间内
+  刚成功回答过（ccx 派的活，或你自己的 Claude Code 对话）、之后没有出错或被拒的，说明用得了，算 `yes`，理由里写明
+  剩多少不明；额度已知的排在它前面。（经网关或 API key 用 Claude 型号的，ccx 分不出来。）
+  `tight: true` 沿用派活时的线（`quota.avoid_above`，或照这速度撑不到重置）：还能用，但排最后。
 - 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行（成功过的
   7 天内算数；因登录被拒的算没登录，过了 `auto_refresh_min` 改为不明）。没登录就在官方工具里登录，ccx 不收密码。
-- 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了，或之后出过登录错误时，会运行各家自己的
-  `--version` 和登录状态命令。加 `--refresh` 才会给已登录、没有读数或读数过期的订阅发一次上面说的极小请求。
+- 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了、之后出过登录错误，或上次答的是没登录时，会运行各家自己的
+  `--version` 和登录状态命令。Antigravity 不在这台电脑上留额度记录，所以上次的回答过期时也会运行它自己的额度命令
+  （型号表一天一次）；`auto_refresh_min` 设为 0 时不运行。
+- 加 `--refresh` 会现在就读一次额度。Codex（`codex app-server`）和 Antigravity（`agy usage`，1.6.1 起）能自己报，
+  不调模型，约 2 到 5 秒；Antigravity 还能报型号表（`agy models`，一天问一次）。自己报不了的（Claude），或 Codex 这次
+  没报成，并且没有读数或读数过期，才发一次上面说的极小请求，输出里写明发给了谁（`requests`）。回答存在
+  `<hub>/ccx/agents-asked.jsonl`，不含账号、套餐和邮箱。
 - 最后一行给出的那家如果还没确认能用，会写明「可以先试」（`pick.usable: unknown`）。和派活一样，不明的排在额度紧的前面。
 - `ccx route` 和 `ccx run` 仍按原来的办法选：共用的是「额度紧」的线和登录结果，不看 `usable`。
-- Antigravity 和 Gemini 的登录与额度现在还读不到，只能写不明。模型来自你的设置；`verified` 只表示这些模型都在这台
-  电脑上跑成功过。
+- Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
+  一份时仍算能用，标 `tight`；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
+- 模型来自你的设置；`verified` 表示每个型号都在官方工具自己的型号表里，或在这台电脑上跑成功过；`at` 是读到那张表的时间。一个都没配时列出官方
+  工具给的型号（`source: official_cli`），`usable` 仍是 `no`，直到你配好或派活时写 `--model`。Antigravity 没配型号时也能点名用，跑的是账号自己的型号（数据里标 `by_name`，
+  最后一行不会推荐它）；事先不知道那个型号用哪份额度，所以两份都有剩才写 `yes`，两份都用完、或 `security.allowed_models` 没放行 `antigravity:default` 时才写 `no`。
 
 ### 每日页里的额度事件（`ccx report --daily --quota-events`，#480）
 

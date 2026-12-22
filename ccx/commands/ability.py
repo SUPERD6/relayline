@@ -59,7 +59,9 @@ def register(sub) -> None:
     show.add_argument("--vendor")
     show.add_argument("--task", choices=ability.TASKS)
     commands.add_parser("rebuild", help="backfill or repair the ability cache from the entire ledger")
-    set_ = commands.add_parser("set", help="set or clear a personal preference; does not steer routing yet")
+    hlp = ("not recommended (does not steer routing; pick with `ccx run --to ... --model ...` instead): set or clear "
+           "a personal preference")
+    set_ = commands.add_parser("set", help=hlp, description=hlp)
     set_.add_argument("vendor_model", metavar="VENDOR.MODEL")
     set_.add_argument("task", choices=ability.TASKS)
     set_.add_argument("preference", choices=("prefer", "avoid", "clear"))

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from ..sessions import Sessions
 
+ANSWER_FILES, ANSWER_FILES_MAX, ANSWER_TAIL = 5, 20, 256 * 1024     # at most 20 opened to find 5 that say something
+
 
 def _find(root, exclude, session=None, home=None, since_mtime=None, unread=None, compressed=False):
     from ..transcript import find_claude_session
@@ -60,6 +62,51 @@ def _recent(since, home=None):
     return out
 
 
+def _last_answer(since, home=None):
+    """From the ends of the newest conversations. An error ("limit reached", an API error) is a line with
+    `isApiErrorMessage` and no model of its own: it is about the model that answered before it, and about Claude when
+    none did. Another vendor's model behind Claude Code says nothing about Claude's own service. Whether a Claude model
+    was reached through a gateway or an API key instead of the subscription is not told apart."""
+    said = []
+    for _, f in sorted(_recent(since, home), reverse=True)[:ANSWER_FILES_MAX]:
+        if (got := _file_answer(f)) and got[0] >= since:
+            said.append(got)
+            if len(said) == ANSWER_FILES:
+                break
+    return max(said, default=None)
+
+
+def _file_answer(f):
+    """(when, answered or refused) of the last word of a Claude model in this conversation, None = nothing found."""
+    from ..config import loads_deep_safe
+    from ..usage import _ts
+    try:
+        with open(f, "rb") as fh:
+            fh.seek(max(0, f.stat().st_size - ANSWER_TAIL))
+            lines = fh.read().split(b"\n")
+    except OSError:
+        return None
+    refused = None
+    for line in reversed(lines):
+        if b'"assistant"' not in line:
+            continue
+        try:
+            e = loads_deep_safe(line.decode("utf-8", "replace"))
+            model = str(e["message"]["model"]) if e.get("type") == "assistant" else ""
+            at = _ts(e["timestamp"]) if model else 0
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
+            continue                       # a line cut at the start, or not an answer
+        if not at:
+            continue
+        if e.get("isApiErrorMessage"):
+            refused = refused or at
+        elif model.startswith("claude"):
+            return (refused, False) if refused else (at, True)
+        elif model != "<synthetic>":       # the CLI's own words without the mark are neither
+            refused = None
+    return (refused, False) if refused else None
+
+
 def _skill_loads(home, since):
     from ..skillstats import claude_loads
     return claude_loads(home, since)
@@ -67,4 +114,5 @@ def _skill_loads(home, since):
 
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,
                     latest_user=_latest_user, session_id=lambda f: f.stem, stream_floor=_stream_floor,
-                    has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads)
+                    has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads,
+                    last_answer=_last_answer)

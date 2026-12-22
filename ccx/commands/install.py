@@ -22,7 +22,8 @@ def cmd_selftest(a) -> int:
     p = paths()
     cfg = load_config(p)
     agents = [x.strip() for x in a.agents.split(",")] if a.agents else auto_agents(cfg, installed_agents(), tier="T1")
-    cheapest = {ag: tier_spec_safe(cfg, "T1", ag) for ag in agents}
+    from ..agents import own_model
+    cheapest = {ag: tier_spec_safe(cfg, "T1", ag) or own_model(ag) for ag in agents}
     jobs = [(ag, cheapest[ag], None) for ag in agents]
     if a.provider:              # every model of that provider, through its agent CLI, instead of the agents' own
         pv = (cfg.get("providers") or {}).get(a.provider) or {}
@@ -314,7 +315,7 @@ def cmd_doctor(a) -> int:
         from .. import learn
         r = learn.backfill_kinds(paths())
         if r.get("bad_state"):
-            print("kind backfill: the routing state could not be read; nothing changed")
+            print("kind backfill: the routing state is damaged; nothing changed")
         elif r["already"]:
             print(f"kind backfill: already done earlier ({r.get('added', 0)} outcome(s) counted then)")
         else:
@@ -339,7 +340,9 @@ def register(sub) -> None:
     sks_.add_argument("--days", type=float, default=30)
     sks_.add_argument("--json", action="store_true")
     sk.set_defaults(fn=cmd_skills)
-    im = sub.add_parser("improve", help="log a concrete problem + fix for a skill/tool (ccx improve add ...)")
+    hlp = ("not recommended (file a GitHub issue for an improvement instead): log a concrete problem + fix for a "
+           "skill/tool (ccx improve add ...)")
+    im = sub.add_parser("improve", help=hlp, description=hlp)
     ims = im.add_subparsers(dest="improve_cmd", required=True)
     ima = ims.add_parser("add"); ima.add_argument("target", help="skill or component name")
     ima.add_argument("problem"); ima.add_argument("--fix"); ima.add_argument("--by", choices=[*DELEGATE_AGENTS, "user"])

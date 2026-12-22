@@ -305,6 +305,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                 rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode=permission,
                                         cwd=tree, brief=text, caller="ccx-test-review", escalate=False,
                                         fallback=False, review="off", allow_subagents=False, ephemeral=True,
+                                        pinned=bool(req.reviewer),
                                         share_context="off", finish_note=FINISH, label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(rev)
                 out["usd"] = round(out["usd"] + sum(a.get("ae_usd") or 0 for a in attempts), 6)

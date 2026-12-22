@@ -82,10 +82,13 @@ def commit_block(rec: dict) -> str | None:
 
 
 def walk(lane: list, step: Callable, lim: dict, n: int = 0) -> list[dict]:
-    """Run one lane in order. step(item, warm_run_id or None) -> (result dict, run record or None)."""
+    """Run one lane in order. step(item, warm_run_id or None) -> (result dict, run record or None). A result with
+    `warm: False` did not go on in the session it was offered (#1612): the lane goes on from this piece's own."""
     out, warm, blocks, tokens = [], None, 0, 0
     for it in lane:
         res, rec = step(it, warm)
+        if warm and res.get("warm") is False:
+            warm, blocks, tokens = None, 0, 0
         res = {**res, "lane": n, "warm": bool(warm)}
         if warm:
             res["continued_from"] = warm

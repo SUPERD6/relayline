@@ -49,10 +49,12 @@ class TestBgRecord(AdapterEnv):
         first = json.loads(self.ccx(*RUN[:-1], "look at a.py", env={"DEEPSEEK_API_KEY": "test-key"}).stdout)["run_id"]
         n = len(self.calls())
         self.assertGreater(n, 0)
+        worked_in, self.work = self.work.resolve(), self.work.parent / "elsewhere"
+        self.work.mkdir()
         rid = json.loads(self.ccx("resume", first, "--from", "claude", "--bg", "go on", env=NO_KEY).stdout)["run_id"]
         self.refused(self.show(rid), "DEEPSEEK_API_KEY", calls=n)
         rec = self.rec(rid)
-        self.assertEqual((rec["to"], rec["cwd"]), ("deepseek", str(self.work.resolve())))      # as the run it goes on from
+        self.assertEqual((rec["to"], rec["cwd"]), ("deepseek", str(worked_in)))      # as the run it goes on from
 
     def test_the_notice_to_the_lead_gives_the_reason(self):
         from ccx.wake import final_line
