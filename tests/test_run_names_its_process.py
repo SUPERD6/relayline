@@ -1,5 +1,5 @@
-"""A run's record says which ccx process started it (`started_by`) from its first write on; `ccx_pid` and `pid` come with
-the sub-agent, in a write that Windows can refuse. Only `ccx.nested` goes by it: the sweep and `ccx stop` decide as
+"""A run's record says which ccx process started it (`started_by`) from its first write on; `ccx_pid` and `pid` come
+with the sub-agent, in a write that Windows can refuse. Only `ccx.nested` goes by it: the sweep and `ccx stop` decide as
 before. Fake CLI, temp hub, processes and times made up: nothing is ended, nothing waits."""
 import os
 import socket
@@ -78,12 +78,45 @@ def test_a_sub_agent_whose_number_was_not_written_is_known_by_its_ccx(hub, top):
     assert RID in nested.inside_job(hub)
 
 
-def test_a_reused_number_or_another_machines_is_not_it(hub, top):
-    with mock.patch.object(runners, "same_process", lambda *_: False):
-        put(hub, started_by=by(os.getppid()))
-        assert nested.inside_job(hub) is None
-    put(hub, started_by=by(os.getppid(), host="another-machine"))
+def test_another_ccx_at_work_or_another_machines_is_not_it(hub, top):
+    put(hub, started_by=by(os.getpid()), spoke=True)            # alive, and not above this process
     assert nested.inside_job(hub) is None
+    put(hub, started_by=by(os.getppid(), host="another-machine"), spoke=True)
+    assert nested.inside_job(hub) is None
+
+
+def other(start, at):
+    """A start as another process, or one in another pid namespace, would have it."""
+    parts = start.split(":")
+    parts[at] = str(int("".join(c for c in parts[at] if c.isdigit()) or 0) + 1)
+    return ":".join(parts)
+
+
+def test_a_reused_number_is_not_it(hub, top):
+    start = runners.proc_start(os.getppid())
+    if not start:
+        pytest.skip("process starts are not readable here")
+    put(hub, started_by=by(os.getppid(), start=other(start, -1)))
+    assert nested.inside_job(hub) is None
+
+
+def test_another_container_counts_only_while_a_sub_agent_of_it_may_work(hub, top):
+    start = runners.proc_start(os.getpid())
+    if not str(start).startswith("linux:"):
+        pytest.skip("pid namespaces are read on Linux only")
+    there = by(os.getppid(), start=other(start, 2), host="container-a")
+    put(hub, started_by=there)
+    assert nested.inside_job(hub) is None and nested.inside_job(hub, lasting=True) is None
+    put(hub, started_by=there, spoke=True)
+    assert "another container" in nested.inside_job(hub) and nested.inside_job(hub, lasting=True) is None
+    put(hub, started_by=there, spoke=True, age=nested.QUIET + 60)
+    assert nested.inside_job(hub) is None
+
+
+@pytest.mark.parametrize("pid", ["abc", None, 0, True, 2 ** 70])
+def test_a_damaged_number_is_an_answer_not_an_error(hub, top, pid):
+    put(hub, started_by={**by(os.getppid()), "pid": pid}, spoke=True)
+    assert "cannot tell" in nested.inside_job(hub) and nested.inside_job(hub, lasting=True) is None
 
 
 def test_with_its_ccx_gone_nobody_can_tell_once_a_sub_agent_has_spoken(hub, top, dead):
