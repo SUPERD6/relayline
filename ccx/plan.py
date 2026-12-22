@@ -492,6 +492,9 @@ def not_listed(req: Request, cfg: dict, spec: dict, step: str) -> bool:
     return True
 
 
+NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (review.reviewer_receipt)
+
+
 def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: tuple[str, ...] = (),
                    takeover: bool = False) -> dict | None:
     """First rung on another vendor's agent after a quota stop (also the capacity switch's last resort), but not
@@ -509,7 +512,6 @@ def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...]
     """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
     to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
     from .agents import has_any_model, others, same_vendor
-    from .takeover_run import NOT_KNOWN
     pool = others(agent, cfg, model=has_any_model) if takeover else others(agent, cfg)
     if NOT_KNOWN in exclude:             # whoever that is may be any of them (#1677)
         pool = []

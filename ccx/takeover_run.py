@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import time
 
+from .plan import NOT_KNOWN
+
 PROMPT = "prompt-takeover.md"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
-NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (review.reviewer_receipt)
 
 
 def enabled(cfg: dict) -> bool:
