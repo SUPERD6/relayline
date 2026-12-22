@@ -394,6 +394,17 @@ def routing_prior(p: Paths) -> tuple[str, str]:
     except Exception as e:  # noqa: BLE001
         return "WARN", f"task-routing not readable: {e}"[:120]
     head = f"priors.toml {pri.get('as_of', '?')}"
+    from . import modeltable
+    try:
+        uses = modeltable.read(p).get("use") or {}
+    except (OSError, ValueError) as e:
+        return "WARN", f"replaced models are not applied: {e}"
+    if uses and not hasattr(tr, "with_replacements"):
+        return "WARN", ("the hub's task-routing predates `ccx models`: a pick by difficulty still names the replaced "
+                        "models (update the checkout it links to, or `ccx skills install`)")
+    if uses:
+        head += "; `ccx models use`: " + ", ".join(f"{a} {old} -> {new['model']}" for a, olds in uses.items()
+                                                   for old, new in olds.items())
     if not hasattr(tr, "observed_offsets"):
         return "ok", head + (" (the hub's task-routing predates the built-in A/B head start: update the checkout "
                              "it links to, or `ccx skills install`)")

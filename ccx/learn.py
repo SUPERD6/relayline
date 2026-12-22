@@ -259,10 +259,12 @@ def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     start_model = rung.split(":")[1] if rung.count(":") >= 2 else ""
     held = lambda r: bool(r.get("unmeasured")) and r["model"] != start_model and not (  # noqa: E731
         st.get("counts") or {}).get(tr.rung_key(r))                  # #1313: no outcome yet, not an escalation step
-    rows = sorted((r for r in pri["rungs"] if r["agent"] == agent and not held(r)), key=th)
+    rows = sorted((r for r in pri["rungs"] if r["agent"] == agent and not held(r)
+                   and not (r.get("replaced_by") and r["model"] != start_model)), key=th)
     nxt = (pri.get("escalate_to") or {}).get(agent)
     if nxt and rows:
-        rows += sorted((r for r in pri["rungs"] if r["agent"] == nxt and th(r) > th(rows[-1]) and not held(r)), key=th)
+        rows += sorted((r for r in pri["rungs"] if r["agent"] == nxt and th(r) > th(rows[-1]) and not held(r)
+                        and not r.get("replaced_by")), key=th)
     keys = [tr.rung_key(r) for r in rows]
     if rung not in keys:
         return []
@@ -347,7 +349,7 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tup
         return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
 
     def usable(r):
-        return (r["model"] != model and not tr.unavailable(st, agent, r["model"])
+        return (r["model"] != model and not r.get("replaced_by") and not tr.unavailable(st, agent, r["model"])
                 and (allow is None or allow(r["model"])))
 
     for r in rows:
@@ -386,7 +388,8 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
     try:
         tr = module(p, "routing")
         pri, st = tr.load_priors(), tr.load_state()
-        rated = [r["model"] for r in sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])]
+        rated = [r["model"] for r in sorted((r for r in pri["rungs"] if r["agent"] == agent and not r.get("replaced_by")),
+                                            key=lambda r: r["theta"])]
         if not rated or model in rated:
             return None
         known = [m for m in dict.fromkeys(rated) if not tr.unavailable(st, agent, m)]
@@ -470,7 +473,8 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     except Exception:  # noqa: BLE001
         return None
     mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
-    rs = [r for r in pri["rungs"] if r["agent"] == agent]
+    # price_assumed: a replacement (`ccx models use`) whose price nobody knows, so what it cost is not known either
+    rs = [r for r in pri["rungs"] if r["agent"] == agent and not r.get("price_assumed")]
     r = next((r for r in rs if r["model"] == model), None) or \
         next((r for r in rs if r["model"] in (model or "")), None)     # "claude-opus-5-5" -> opus
     key = r["price"] if r else (pri.get("model_prices") or {}).get(model or "")

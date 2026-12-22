@@ -1245,6 +1245,22 @@ not prove that a token remains valid. Configured providers retain their environm
 | T4 | critical / research | gpt-6-astra · xhigh | opus · max | pro |
 
 Gemini uses the CLI's aliases, so new model releases need no config change. Gemini CLI has no effort flag.
+
+**A new model without a new ccx (experimental).** `ccx models` shows which model each tool runs per tier.
+`ccx models use gpt-7-sol --for gpt-6.1-sol` runs the new one wherever ccx's own tables name the old one: the tiers
+above (your own tiers.toml included) and the routing table a pick by difficulty uses. `ccx models back` takes the last
+change back, and again the one before it; `--agent codex` limits it to one tool. The choice lives in
+`<hub>/ccx/models.json`, apart from the program; without that file nothing changes.
+- The new model starts from the ability guess of the one it replaces, with nothing learned yet. What was learned about
+  the old one is kept and counts again after `back`.
+- Its price comes from ccx's table or the published list task-routing already keeps (models.dev). When neither has it,
+  the cost of its runs shows as unknown, and only the pick estimates with the old model's price.
+- A model you name yourself (`--model`, a role) runs as named. `security.allowed_models` comes first: a model that is
+  not on that list cannot be put in use, only you can add it there.
+- ccx does not check that the new model is any good, or that your account has it: when it has not, the run says so and
+  ccx uses the next one it can, as for any model.
+- `opus`, `sonnet` and `haiku` always mean Claude Code's newest. `ccx models use claude-opus-5-5 --for opus` stays on
+  one version.
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap

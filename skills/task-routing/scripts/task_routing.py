@@ -186,7 +186,45 @@ def with_benchmarks(pri: dict, kind: str = "code") -> dict:
 
 def load_priors(path: Path = PRIORS) -> dict:
     with open(path, "rb") as f:
-        return tomllib.load(f)
+        pri = tomllib.load(f)
+    return with_replacements(pri, replacements()) if path == PRIORS else pri
+
+
+def replacements() -> dict:
+    """{agent: {model the priors name: {"model": the one to run, "price"?}}}, which `ccx models use` keeps next to the
+    learned state (ccx/modeltable.py has the format). {} without it, or when it cannot be read."""
+    try:
+        use = json.loads(state_path().with_name("models.json").read_text(encoding="utf-8"))["use"]
+        return {a: {old: e for old, e in olds.items() if isinstance(e["model"], str)} for a, olds in use.items()}
+    except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def with_replacements(pri: dict, use: dict) -> dict:
+    """The priors with each replaced model's rungs taken over by the one that runs instead. It starts from the ability
+    guess of the model it replaces, as a new rung with nothing learned yet, and with public benchmarks that carry its
+    name. The old rungs stay (a lead on that model, or past runs, are still priced by them) with `replaced_by`: no pick
+    chooses those. A price nobody knows is estimated by the old model's for the pick only (`price_assumed`)."""
+    if not use:
+        return pri
+    rungs, prices, aliases = [dict(r) for r in pri["rungs"]], dict(pri["prices"]), dict(pri.get("aliases") or {})
+    for agent, olds in use.items():
+        for old, entry in reversed(olds.items()):            # two models replaced by one: it starts from the later
+            new = entry["model"]
+            own = {r["effort"]: r for r in rungs if r["agent"] == agent and r["model"] == new}
+            for r in [r for r in rungs if r["agent"] == agent and r["model"] == old]:
+                r["replaced_by"] = new
+                if r["effort"] in own:                       # the priors rate the new one themselves
+                    own[r["effort"]].pop("unmeasured", None)
+                    continue
+                got = {k: v for k, v in r.items() if k not in ("replaced_by", "unmeasured")} | {"model": new}
+                known = next((x["price"] for x in own.values() if not x.get("price_assumed")), (pri.get("model_prices") or {}).get(new))
+                if not known and entry.get("price"):
+                    known = new                              # what a maker charges for cache writes: as for the old one
+                    prices[new] = {k: v for k, v in prices[r["price"]].items() if k.startswith("cache_write")} | entry["price"]
+                rungs.append(got | ({"price": known} if known else {"price_assumed": True}))
+            aliases.setdefault(new, [[re.escape(re.sub(r"[^a-z0-9]", "", new.lower())), 1]])
+    return {**pri, "rungs": rungs, "prices": prices, "aliases": aliases}
 
 
 def rung_key(r: dict) -> str:
@@ -466,7 +504,7 @@ def route(b: float, pri: dict, state: dict, agents: list[str], tradeoff: str = "
     unknown_new = sorted(avail - {r["model"] for r in pri["rungs"]}) if avail else []
     rows = []
     for r in pri["rungs"]:
-        if r["agent"] not in agents:
+        if r["agent"] not in agents or r.get("replaced_by"):
             continue
         if r["agent"] == "codex" and avail is not None and r["model"] not in avail:
             continue
@@ -622,7 +660,8 @@ def builtin_rungs(pri: dict, lead: str) -> list[dict]:
         base = next((x for x in pri["rungs"] if x["agent"] == agent and x["model"] == m and x["effort"] == e), None) \
             or next((x for x in pri["rungs"] if x["agent"] == agent and x["model"] == m), None)
         if base:
-            out.append({**base, "agent": f"{agent}-builtin"})
+            # the tool itself says which models its sub-agents run on: a replacement does not reach them
+            out.append({k: v for k, v in base.items() if k != "replaced_by"} | {"agent": f"{agent}-builtin"})
     return out
 
 
