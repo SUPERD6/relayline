@@ -531,6 +531,10 @@ timeout_s = 2.0
 # Experimental (#1201, synthetic files only): at session start, say once when another tool's newest session in this
 # folder, or this tool's own earlier conversation (#1693), stopped mid-task. It passes the person's last request there (redacted) to this tool's model. false = off.
 takeover = true
+# 实验性（#610，没在真的 Antigravity 上跑过）：true 后 `ccx sync --apply` 往 ~/.gemini/config/hooks.json 加 ccx 自己的
+# ccx-takeover 组，Antigravity 新开对话时被告知哪里的活停在半路；false 再同步或 ccx uninstall 就拿掉。用户决定，默认关。
+# Experimental (#610): true + `ccx sync --apply` adds ccx's SessionStart group to Antigravity's hooks.json. Default off.
+antigravity_start = false
 
 [escalate]
 # P0-8：ccx 的 check 通过了，但它跑的测试文件全是子智能体这次新写或改过的（收据里 kind = ok_self_checked，标“检查依据由子智能体自写，

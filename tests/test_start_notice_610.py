@@ -109,6 +109,32 @@ class TestStartHook(Base):
         self.assertEqual((r.returncode, r.stdout), (0, ""))
 
 
+class TestGoalThroughAntigravity(Base):
+    """#1694 across tools with #1220's reader: a "continue" session finds its goal in Antigravity, and back."""
+    NEW = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+
+    def handoff(self, agent, sid):
+        r = self.ccx("handoff", "--from-transcript", agent, "--session", sid, "--to", "any", "--print")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.split("## Plan", 1)[0]
+
+    def test_claude_continuing_antigravity_gets_its_goal(self):
+        self.conversation(agy.user(agy.ASK), agy.step(agy.EDIT), agy.result(), age=20 * 60)
+        self.assertIn("antigravity's session", self.delta("claude", hook={"source": "startup", "session_id": self.NEW}))
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="继续"), age=60, sid=self.NEW)
+        goal = self.handoff("claude", self.NEW)
+        self.assertIn(f"## Goal (from antigravity session {agy.CID}, which this session continued)", goal)
+        self.assertIn(agy.ASK, goal)
+
+    def test_antigravity_continuing_claude_gets_its_goal(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        self.assertIn(STOPPED_CLAUDE, self.told(self.start(agy.CID)))
+        self.conversation(agy.user("接着做"), agy.step(agy.EDIT), agy.result(), age=60)
+        goal = self.handoff("antigravity", agy.CID)
+        self.assertIn(f"## Goal (from claude session {CSID}, which this session continued)", goal)
+        self.assertIn("fix the parser", goal)
+
+
 class TestInstall(Base):
     def hooks(self):
         return self.agy / "config" / "hooks.json"

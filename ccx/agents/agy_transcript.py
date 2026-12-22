@@ -164,7 +164,7 @@ def read(f: Path, size: int, deadline: float) -> dict:
     with open(f, "rb") as fh:
         start, lines = tk.tail(fh, size)
         st = state(lines)
-        if start and not st["ask"] and st["turn"] in (None, "open", "stopped"):
+        if start and not st["ask"] and st["turn"] in (None, "open"):
             at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
             if at is not None:
                 end = min(at + tk.WINDOW, start)
