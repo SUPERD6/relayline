@@ -1537,6 +1537,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"parallel_fork_turns": fork_turns} if fork_turns else {}),
         **({"base_note": stale_base} if stale_base else {}),
         **base_info,
+        # whose run this is, from the first write on, for ccx.nested alone: `ccx_pid` / `pid` come with the sub-agent, and
+        # that one write can be refused (Windows). The sweep, `ccx stop` and the others go by those two, as before
+        "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname()},
     }
     if req.review_round and prev:
         first = (prev.get("attempts") or [{}])[0]
@@ -1834,13 +1837,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
                 # outranks allow at any level, so the file-writing tools stay refused however `tools_read` or an allow
                 # rule is set. One flag with one value (a repeated flag is unverified, #650)
-                named = named_write_tools(perm)
+                named_tools = named_write_tools(perm)
                 add_disallowed(perm, READ_DENIED_TOOLS)
-                record["read_deny_write_tools"] = ("on" if not named else
-                                                   f"on: denied although you named {', '.join(named)} (tools_read or the permissions)")
-                if named and record.get("read_deny_write_tools_warned") != named:
-                    record["read_deny_write_tools_warned"] = named
-                    print(f"ccx: warning: read mode refuses {', '.join(named)}, which your tools_read or permissions name; "
+                record["read_deny_write_tools"] = ("on" if not named_tools else
+                                                   f"on: denied although you named {', '.join(named_tools)} (tools_read or the permissions)")
+                if named_tools and record.get("read_deny_write_tools_warned") != named_tools:
+                    record["read_deny_write_tools_warned"] = named_tools
+                    print(f"ccx: warning: read mode refuses {', '.join(named_tools)}, which your tools_read or permissions name; "
                           "set [claude_subagent] read_deny_write_tools = false to let a read run use them "
                           "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             else:
@@ -3178,7 +3181,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["review"].update({k: rv[k] for k in ("review_mode", "tests_written", "tests_run", "tests_failed",
                                                    "unknown_reasons", "independent", "evidence") if k in rv})
             if rv.get("verdict") == "unknown":
-                out["needs_lead"] = "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240]
+                out["needs_lead"] = (((out["needs_lead"] + "; ") if out.get("needs_lead") else "")
+                                     + "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240])
         if rv.get("edited_tests"):                    # a builder that changed existing tests: the lead looks first
             out["edited_tests"] = rv["edited_tests"]
     if record.get("cost_chain_error"):
