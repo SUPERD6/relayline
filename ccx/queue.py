@@ -499,16 +499,22 @@ def verdict_fields(it: dict, ok: bool) -> dict:
     return fields
 
 
-def _redo_of(p, record: dict, first: str | None) -> bool:
-    """Is this run a resume of `first`, directly or through other resumes (a fix round is one too)? Not one that only
-    goes on in the same session with a new piece (`continued`)."""
-    rec, up, left = _records(p) if p else None, record, 50
-    while first and up and not up.get("continued") and left:
+def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
+    """(is this run a resume of `first`, directly or through other resumes (a fix round is one too)?, why that cannot
+    be told). Not one that only goes on in the same session with a new piece (`continued`)."""
+    from . import ledger
+    up, left = record, 50
+    while first and not up.get("continued") and left:
         parent, left = up.get("resumed_from"), left - 1
         if not isinstance(parent, str) or parent == first:
-            return parent == first
-        up = rec(parent) if rec else None
-    return False
+            return parent == first, None
+        if not p:
+            break
+        up, why = ledger.look_record(p.runs / parent / "run.json")
+        if up is None:
+            return False, (f"there is no record of run {parent} any more" if why == ledger.MISSING
+                           else ledger.cannot_read(parent))
+    return False, None
 
 
 def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict | None:
@@ -516,7 +522,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
     was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
     accept said about its merge stays), or the first word on a resume of the run it was rejected with. The answer is
     None, or what the receipt adds: `not_merged`, what to do when a merge was left out because another one is running;
-    `not_updated`, see settle."""
+    `not_updated`, see settle; also when a yes may belong to a repair, but a run between cannot be read."""
     from .gitpaths import worktree_repo
 
     label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
@@ -535,8 +541,12 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
         with _lock(root):
             it = load(root)["items"].get(item_id, {})
             settled = it.get("verdict_run") or it.get("run")          # an item of an older ccx may not name it
-            redo = it.get("verdict") is False and _redo_of(p, record, settled)
+            redo, unknown = _redo_of(p, record, settled) if it.get("verdict") is False else (False, None)
             if rid not in (it.get("run"), settled) and not redo:
+                if unknown and it["status"] == "done" and record["verdict"]["ok"]:
+                    return {"not_updated": {"why": f"{unknown}, so ccx cannot tell whether {rid} repairs {item_id}",
+                                            "next": f"the verdict on the run is written; {item_id} stays rejected. If "
+                                                    f"this run is its repair: ccx q done {item_id} --ok 1"}}
                 continue
             done = it["status"] == "done"
             verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verified_run") == rid

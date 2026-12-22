@@ -96,6 +96,24 @@ class TestVerdictFollows(GrantEnv):
         self.verify(last, "1")
         self.assertEqual((self.item(i)["verdict"], self.item(i)["verdict_run"]), (True, last))
 
+    def test_a_repair_whose_middle_run_cannot_be_read_says_so(self):
+        i, run, _ = self.accepted()
+        self.verify(run, "0")
+        middle = self.redone_after_the_merge(run)
+        last = self.redone_after_the_merge(middle, "2100")
+        f = self.p.runs / middle / "run.json"
+        whole = f.read_text(encoding="utf-8")
+        for text, why in (("{", ledger.cannot_read(middle)), (None, f"no record of run {middle}")):
+            f.write_text(text, encoding="utf-8") if text else f.unlink()
+            said = self.verify(last, "1")["not_updated"]
+            self.assertIn(why, said["why"])
+            self.assertIn(f"ccx q done {i} --ok 1", said["next"])
+            self.assertIs(self.item(i)["verdict"], False)
+            self.assertNotIn("not_updated", self.verify(last, "0"))       # nothing to bring up to date
+        f.write_text(whole, encoding="utf-8")
+        self.assertNotIn("not_updated", self.verify(last, "1"))
+        self.assertIs(self.item(i)["verdict"], True)
+
     def test_a_run_that_only_went_on_in_the_session_is_no_repair(self):
         i, run, _ = self.accepted()
         self.verify(run, "0")
