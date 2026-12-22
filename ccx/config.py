@@ -376,6 +376,13 @@ def path_list(raw: str) -> list[str]:
     return [x.strip() for x in raw.replace("\n", ";").split(";") if x.strip()]
 
 
+def _absolute(key: str, paths_: list[str]) -> None:
+    """An `after` check for a list of folders that must not depend on where ccx is run."""
+    for x in paths_:
+        if not os.path.isabs(os.path.expanduser(x)):
+            raise ValueError(f"{key} takes absolute paths (or ~/...): {x!r} is relative")
+
+
 def _bool(raw: str) -> bool:
     """`ccx config set` value for an on/off setting."""
     v = raw.strip().lower()
@@ -654,6 +661,10 @@ SETTINGS = {
     "board.max_machine_turns": (int, "machine messages in a row in one board thread before a person must speak"),
     "projects.roots": (path_list, "folders `ccx projects scan` looks for your projects in, separated by ';' "
                                   "(the catalog stays in the hub, on this machine)"),
+    "projects.exclude": Setting(path_list, "folders `ccx projects scan` leaves out, with everything under them: "
+                                           "absolute paths or ~/..., separated by ';' (temp folders are skipped "
+                                           "without being listed)",
+                                after=_absolute),
     "autonomy.level": Setting(str, "L0 | L1 | L2: how much the project manager does without asking (default L1; "
                                    "per project: `ccx autonomy set`)", choices=("L0", "L1", "L2")),
     "memory.by_kind": (_bool, "true | false: kinds decide what a session start and a brief carry (preferences and "

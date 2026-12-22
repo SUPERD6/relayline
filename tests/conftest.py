@@ -58,7 +58,7 @@ def pytest_runtest_call(item):
 @pytest.fixture(autouse=True)
 def _own_hub(tmp_path, monkeypatch):
     for var, sub in (("CCX_HUB", "hub"), ("CODEX_HOME", "codex-home"), ("CLAUDE_CONFIG_DIR", "claude-home"),
-                     ("DSH_HOME", "dsh-home")):
+                     ("DSH_HOME", "dsh-home"), ("CCX_AGY_HOME", "gemini-home")):
         d = tmp_path / sub
         d.mkdir()
         monkeypatch.setenv(var, str(d))
