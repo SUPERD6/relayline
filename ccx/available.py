@@ -233,6 +233,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if row["login"]["state"] == "no":
         return end("no", "avail_why_login", cmd=ad.login_hint() if ad else cli)
     if not models:
+        row["no_model"] = True
         return end("no", "avail_why_not_allowed" if _models(cfg, agent, limited=False) else "avail_why_model")
     newest = max((w["at"] for w in wins.values()), default=0)
     old = {name: w for name, w in known.items() if now - w["at"] > _max_age(cfg) * 60}

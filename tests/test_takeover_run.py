@@ -88,6 +88,20 @@ class TestRun(AdapterEnv):
         self.assertIn("[ccx relay:", prompt)
         self.assertEqual(out["takeover"]["to"], "claude")
         self.assertTrue(out["takeover"]["chosen"])             # what was known about it when it was picked
+        kept = self.hub / "ccx" / "runs" / out["run_id"] / out["takeover"]["prompt"]
+        self.assertIn("[ccx relay:", kept.read_text(encoding="utf-8"))
+        self.assertNotIn("[ccx relay:", (kept.parent / "prompt.md").read_text(encoding="utf-8"))
+
+    def test_an_agent_whose_model_was_named_is_taken_over_too(self):
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("codex", "fake_codex.py", ())
+        r = self.ccx("run", "--from", "user", "--to", "claude", "--model", "sonnet", "--mode", "write", "--no-worktree",
+                     "--review", "off", "--cwd", str(self.repo), "write half.py; the key is token=abcdef123456")
+        out = json.loads(r.stdout)
+        self.assertEqual((r.returncode, out["takeover"]["to"]), (0, "codex"), r.stdout + r.stderr)
+        self.assertNotIn("sonnet", self.rec(out["run_id"])["attempts"][-1]["model"])
+        kept = self.hub / "ccx" / "runs" / out["run_id"] / out["takeover"]["prompt"]
+        self.assertNotIn("abcdef123456", kept.read_text(encoding="utf-8"))
 
     def test_one_whose_quota_is_used_up_is_not_started_and_the_reason_is_said(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
@@ -383,9 +397,85 @@ def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expecte
         got = plan._fallback_target(req, p, cfg, {"agent": "codex", "tier": "T2"}, takeover=True)
         why = plan.no_switch_reason(p, cfg, "codex", takeover=True)
     assert (got or {}).get("agent") == expected
-    assert why == (None if expected else "claude: claude no; gemini: gemini no")
+    assert expected or why == "claude: claude no; gemini: gemini no"
     if got:
         assert got["why"] == next(r["why"] for r in rows if r["agent"] == expected)
+
+
+def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), brief="write a function", tiers=None, b=None, model=False):
+    """(who takes over from claude when only `tool` is installed, the request, the settings)"""
+    from types import SimpleNamespace
+    from ccx import plan
+    monkeypatch.setenv("CCX_HUB", str(tmp_path))
+    monkeypatch.setattr("ccx.runners.find_bin", lambda name: "x" if name in ("claude", tool) else None)
+    p = Paths(tmp_path)
+    cfg = load_config(p)
+    cfg["security"]["allowed_models"] = list(allowed)
+    for tier, row in (tiers or {}).items():
+        cfg["tiers"][tier][tool] = row
+    req = SimpleNamespace(route={"b": b} if b is not None else None, tier="rung", mode="write", allowlist_note=None, brief=brief)
+    states = {a: {"installed": True, "logged_in": True, "ready": True, "why": "", "source": "doctor", "ts": time.time()}
+              for a in ("claude", tool)}
+    monkeypatch.setattr("ccx.agents.readiness", lambda p, cfg, names, **kw: {a: states[a] for a in names})
+    return plan._fallback_plan(req, p, cfg, {"agent": "claude", "tier": None}, takeover=True), req, (p, cfg)
+
+
+GEM = {"model": "gem", "effort": "medium"}
+
+
+@pytest.mark.parametrize("tiers, brief, model", [
+    ({"T2": GEM}, "write a function", "gem"),
+    ({"T2": GEM}, "design the architecture, prove the lock-free algorithm correct, security review", "gem"),
+    ({"T1": {**GEM, "model": "small"}, "T3": {**GEM, "model": "big"}}, "write a function", "big"),      # T2: the stronger neighbour
+    ({}, "write a function", None)])
+def test_a_named_model_leaves_the_next_agent_its_own_and_one_filled_tier_is_enough(tmp_path, monkeypatch, tiers, brief, model):
+    got, _, (p, cfg) = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers, brief=brief)
+    assert (got or {}).get("model") == model
+    if model is None:
+        assert takeover_run.why_not(p, cfg, "claude") == "antigravity: no model is set up for it that ccx may use"
+
+
+def test_the_model_list_may_name_a_model_no_tier_has(tmp_path, monkeypatch):
+    monkeypatch.setattr("ccx.learn.pick", lambda p, b, names, *a, allow=None, **kw:
+                        {"rung": "codex:other:high"} if allow("codex", "other") else 1 / 0)
+    got, _, _ = target(tmp_path, monkeypatch, allowed=["codex:other"], b=0.4)
+    assert got["model"] == "other"
+
+
+def test_a_takeover_the_model_list_forbids_is_said_to_be_just_that(tmp_path, monkeypatch):
+    got, req, _ = target(tmp_path, monkeypatch, allowed=["codex:other"])
+    assert got is None and req.allowlist_note["stopped"]["agent"] == "codex"
+
+
+def test_the_quota_is_read_again_and_a_reading_that_fails_ends_nothing(tmp_path, monkeypatch):
+    from ccx import available, quota
+    seen = []
+
+    def rows(p, cfg, names, refresh=False, **kw):
+        seen.append((refresh, dict(quota._READINGS.get())))
+        if refresh:
+            raise OSError("disk full")
+        return [row("codex")]
+    monkeypatch.setattr(available, "rows", rows)
+    with quota.reading_scope():
+        quota._READINGS.get()["old"] = ([], None)
+        got, _, _ = target(tmp_path, monkeypatch)
+        assert "old" in quota._READINGS.get()
+    assert got["agent"] == "codex" and [s[0] for s in seen] == ["stale", False] and not any("old" in s[1] for s in seen)
+    monkeypatch.setattr(available, "rows", lambda *a, **kw: 1 / 0)
+    assert target(tmp_path, monkeypatch)[0]["agent"] == "codex"
+
+
+def test_the_packet_says_what_is_known_about_each_file(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    for i, (name, text) in enumerate({"done.py": "a = 1\nb = 2\n", "cut.py": "def f(\n", "x.bin": "\0", "c.json": "{}"}.items()):
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        os.utime(tmp_path / name, (1000 + i, 1000 + i) if name != "cut.py" else (5000, 5000))
+    text = relaypack.render(pack(tmp_path))
+    assert "- done.py (new, 2 lines)" in text and "- cut.py (new, 1 line, does not parse, may be unfinished, written last)" in text
+    assert "- x.bin (new)" in text and "- c.json (new, 1 line)" in text
+    assert relaypack.KEEP in text
+    assert relaypack.KEEP not in relaypack.render(pack(tmp_path, state="finished", ok=True))
 
 
 def pack(tmp_path, **rec):

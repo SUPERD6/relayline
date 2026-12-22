@@ -1584,6 +1584,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         fell_back = True                 # one switch a job, its fix round included; the setting off: none in a fix round
     reviewed_by = takeover.reviewers(prev) if fix_round else ()
     named = (req.reviewer.split(":", 1)[0],) if req.reviewer and not fix_round else ()     # stays free to review if it can
+    handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
     def takeover_prompt(oc: Outcome) -> str | None:
@@ -1808,8 +1809,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             sent = with_project_notes(prompt, slim)
             if sent != prompt and prompt is first_prompt and not record["attempts"]:
                 (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
+        text = deadline_prompt(user_words.attach(sent, words), cfg, timeout)
+        if handed is not None:            # kept to be read later: prompt.md is what the first agent was sent
+            handed["prompt"], handed = takeover.keep_prompt(run_dir, text), None
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
-                           prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
+                           prompt=text,
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         if cli == "claude" and req.mode == "read":
             from . import readmcp          # #778: judged on the final argv (lean runs add --strict-mcp-config late)
@@ -2132,6 +2136,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["quota_fallback"] = {"from": to, "to": fb["agent"], "resets_at": reset,
                     "message": (f"因 {to} 限额改派 {fb['agent']}，重置时间 {quota.reset_text(reset)}"
                                 f"（{to} -> {fb['agent']}）")}
+                handed = record["quota_fallback"]
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
                 # fresh session on the other agent, told how far it got; also what a later fresh start is sent
@@ -2311,6 +2316,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             next_prompt = takeover_prompt(oc) if fb else None
             if next_prompt:
                 fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
+                handed = moving
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
                 prompt = first_prompt = fresh_prompt = next_prompt

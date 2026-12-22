@@ -960,8 +960,12 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   `--version` 和登录状态命令。加 `--refresh` 才会给已登录、没有读数或读数过期的订阅发一次上面说的极小请求。
 - 最后一行给出的那家如果还没确认能用，会写明「可以先试」（`pick.usable: unknown`）。和派活一样，不明的排在额度紧的前面。
 - `ccx route` 和 `ccx run` 仍按原来的办法选：共用的是「额度紧」的线和登录结果，不看 `usable`。只有断掉换人
-  （`defaults.crash_fallback`）按这里的答案挑：`usable: no` 的不启动，不明的和额度紧的，等没有额度够的能接时才用。
+  （`defaults.crash_fallback`）按这里当时的答案挑：`usable: no` 的不启动，不明的和额度紧的，等没有额度够的能接时才用
+  （你用 `--reviewer` 点名的审查者不管额度多少都排最后）。`quota.routing` 或 `routing.require_ready` 关着时，仍按原来的办法选。
   结果里写明选中的那家当时是什么情况（`takeover.chosen`）；没人能接时，写明每一家为什么不行。
+- 接手的那家用它自己的型号，你给第一家点了名也一样：按这件活的难度，没有难度就按任务的文字，从离得最近、给它配了型号的那一档
+  取（配了一档就够）。
+- 发给它的原文存成 `prompt-takeover.md`，和这次运行的 `prompt.md` 放在一起，密钥已遮掉（`takeover.prompt`）。
 - Antigravity 和 Gemini 的登录与额度现在还读不到，只能写不明。模型来自你的设置；`verified` 只表示这些模型都在这台
   电脑上跑成功过。
 
