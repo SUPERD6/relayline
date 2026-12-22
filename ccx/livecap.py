@@ -19,8 +19,8 @@ LATE_NOTE = ("--max-usd cannot stop {who} while it works: its usage is known onl
              "{who} 只在结束时报用量，--max-usd 不能中途停它，只在每一步之后检查；单次尝试最长由时间上限（{minutes:g} 分钟）结束")
 
 
-BLIND_NOTE = ("ccx: its session file records usage in a form this ccx does not know: --max-usd cannot stop it while it "
-              "works, and what it costs is unknown")
+BLIND_NOTE = ("ccx: its session file records usage in a form this ccx does not know: --max-usd cannot stop it as long "
+              "as that is all there is")
 
 
 def readable(cli: str) -> bool:
@@ -92,11 +92,11 @@ def session_now(record: dict, resumed: str | None, forking: bool) -> str | None:
 
 class Cap:
     """The cap of one attempt. `spent`: what the delegation had cost before it; `usage(text)`: so_far; `price(part)`:
-    its USD. `lost()`: whether usage is there that cannot be read. watch() is `runners.execute`'s, called in another
+    its USD. `unread()`: whether it has used something that cannot be read. watch() is `runners.execute`'s, called in another
     thread than add()."""
 
-    def __init__(self, cap: float, spent: float, price, usage, lost=None):
-        self.cap, self.spent, self.price, self.usage, self.lost = cap, spent, price, usage, lost
+    def __init__(self, cap: float, spent: float, price, usage, unread=None):
+        self.cap, self.spent, self.price, self.usage, self.unread = cap, spent, price, usage, unread
         self.lines: list[str] = []
         self.total = None            # what the delegation had cost when the cap was reached
 
@@ -105,8 +105,8 @@ class Cap:
 
     def watch(self):
         usd = [x for x in map(self.price, self.usage("".join(self.lines))) if x is not None]
-        if not usd and self.lost and self.lost():
-            self.lost = None         # said once; what can be read later still counts
+        if not usd and self.unread and self.unread():
+            self.unread = None         # said once; what can be read later still counts
             print(BLIND_NOTE, file=sys.stderr, flush=True)
         if not usd or self.spent + sum(usd) < self.cap:
             return None
@@ -116,7 +116,7 @@ class Cap:
 
 
 def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model: str, usage, since: float | None = None,
-                lost=None) -> Cap | None:
+                unread=None) -> Cap | None:
     """None: no cap, a CLI that reports only at its end, or a model without a price (the receipt says both)."""
     if cap is None or not readable(cli) or learn.price_usd(p, agent, model, {"output_tokens": 1}) is None:
         return None
@@ -126,7 +126,7 @@ def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model:
         usd = learn.price_usd(p, agent, its_model, used, ts=since, requests=requests) if its_model else None
         # a sub-agent's model without a price counts at the attempt's own, never as nothing
         return learn.price_usd(p, agent, model, used, ts=since, requests=requests) if usd is None else usd
-    return Cap(cap, spent, price, usage, lost)
+    return Cap(cap, spent, price, usage, unread)
 
 
 def together(cap: Cap | None, other, every: float):

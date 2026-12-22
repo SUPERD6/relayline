@@ -82,17 +82,17 @@ def _session_window(readings, before, since):
 
 
 def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
-                   before: dict | None = None) -> tuple[dict | None, dict | None]:
+                   before: dict | None = None, lost: list | None = None) -> tuple[dict | None, dict | None]:
     """From the session's rollout file(s): (what its requests since `since` cost, as {input, cached, output}; the
     last reliable running total for completed work). codex-cli 0.164 writes a record per request, also for a turn that
     never finished; its running total covers only what got that far (a turn stopped during its first request was in
     none at all: real run, 2026-10-25). What cannot be read (#1564) leaves the
-    cost unknown (None), unless a running total written after it covers it."""
+    cost unknown (None), unless a running total written after it covers it; `lost` gets the times of what could not."""
     from .agents import codex_log
     from .agents.codex import _checked_total
     from .usage import _ts, walk
     root = (home or codex_home()) / "sessions"
-    spent, readings, lost = None, [], []
+    spent, readings, lost = None, [], [] if lost is None else lost
     for f in walk(root, f"rollout-*{sid}.jsonl") if sid else []:
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -136,6 +136,14 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
     return spent if spent is not None else growth, total
 
 
+def unread(cli: str, sid: str | None, since: float) -> bool:
+    """Has this conversation itself (not its sub-agents) used something since then that its file records in a form ccx
+    does not know (#1564)? By the reader `partial_usage` has. False for a tool whose reader does not tell."""
+    lost: list = []
+    _partial(cli, sid, "", None, since, None, lost=lost)
+    return bool(lost)
+
+
 def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
                     home: Path | None = None) -> tuple[dict, list[str]]:
     """(usage summed from the assistant rows, the lines they were read from): the session's transcript, only the rows
@@ -168,7 +176,8 @@ def claude_stream_floor(stdout: str) -> dict:
 
 
 def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: float,
-             before: dict | None, home: Path | None = None) -> tuple[dict, dict | None, list[str]]:
+             before: dict | None, home: Path | None = None,
+             lost: list | None = None) -> tuple[dict, dict | None, list[str]]:
     """`partial_usage`'s result plus, for Claude, the lines the usage was read from (read once, not twice)."""
     if cli == "claude":
         u, lines = _claude_partial(sid, cwd, since, home)
@@ -176,7 +185,7 @@ def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: fl
     if cli == "codex" and sid:
         from .agents.codex import _checked_total
         start = _checked_total(before)
-        spent, reading = _codex_attempt(sid, since, before=before)
+        spent, reading = _codex_attempt(sid, since, before=before, lost=lost)
         total = _checked_total(reading, start)
         if spent and any(spent.values()):
             return usage_dict(fresh=max(0, spent["input"] - spent["cached"]), cached=spent["cached"],

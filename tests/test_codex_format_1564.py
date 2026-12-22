@@ -147,8 +147,8 @@ class TestARunThroughCcx(Env):
     def test_the_spending_cap_says_that_it_cannot_see_a_sub_agent_and_goes_on(self):
         err, a = self.cap(FAKE_HANG_S="2.5")
         assert a["ok"], a
-        assert err.count("does not count them") == 1 and "[subagents] max_usd" in err
-        assert a["subagents_unread"]["n"] == 1 and "does not count them" in a["subagents_unread"]["note"]
+        assert err.count("no spending cap counts them") == 1 and "[subagents] max_usd" in err
+        assert a["subagents_unread"]["n"] == 1 and "no spending cap counts them" in a["subagents_unread"]["note"]
         # its own usage is known: a lower bound for the caps, not a price
         assert a["usage"]["output_tokens"] == 150 and a["ae_usd"] > 0 and a["usage_partial"] and learn.cost_unknown(a)
 

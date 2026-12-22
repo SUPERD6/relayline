@@ -771,14 +771,8 @@ class _Heartbeat:
 
 def _blind_note(n: int) -> str:
     from .agents.codex_log import UNKNOWN_FORM
-    return (f"{n} session(s) of its own sub-agents record {UNKNOWN_FORM}: the spending cap for its sub-agents does not "
-            "count them, and the cost of this attempt is unknown")
-
-
-def _session_lost(cli: str, session: str | None, since: float) -> bool:
-    """Did this conversation use tokens since then that its file records in a form ccx does not know (#1564)?"""
-    from . import sessions
-    return bool(session and sessions.lost(cli, since, time.time(), set(), session))
+    return (f"{n} session(s) of its own sub-agents record {UNKNOWN_FORM}: no spending cap counts them (nor does "
+            "--max-usd), and the cost of this attempt is unknown")
 
 
 def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since: float,
@@ -2019,7 +2013,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             lambda text, _s=resume_id, _f=forking, _b=seen.get(resume_id): livecap.so_far(
                 cli, livecap.session_now(record, _s, _f), text, cwd, t0, _b,
                 Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0,
-            lost=lambda _s=resume_id, _f=forking: _session_lost(cli, livecap.session_now(record, _s, _f), t0))
+            unread=lambda _s=resume_id, _f=forking: recover.unread(cli, livecap.session_now(record, _s, _f), t0))
         late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60)
         if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
             print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)
