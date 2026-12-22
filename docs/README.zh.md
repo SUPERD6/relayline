@@ -11,6 +11,7 @@
 |---|---|
 | [install](install.zh.md) | 安装、最初几条命令，以及从克隆出发、不需要任何凭据的走查 |
 | [faq](faq.zh.md) | 常见问题，以及 relayline 和名字相近的项目有什么不同 |
+| [settings](settings.zh.md) | 日常用的十几个设置，一个一行；以及实测后不推荐的开关 |
 | [advanced](advanced.zh.md) | 所有命令、选项和配置键集中一页，每项标明普通功能、实验性或已测 |
 | [features](features.zh.md) | ccx 做什么、怎么做，逐个功能讲，并写明各自的局限 |
 | [pipeline](pipeline.zh.md) | 一句话流水线（`ccx way --preset`，实验性）：配自己的阵容、先预览、停和续、花费上限、撤回 |

@@ -1,6 +1,6 @@
 # 高级：所有命令和开关集中一页
 
-[English](advanced.md) · 中文 · 回到 [README](../README.zh.md)
+[English](advanced.md) · 中文 · 回到 [README](../README.zh.md) · 只看日常用的：[settings](settings.zh.md)
 
 README 和 `ccx -h` 只给最短的路：安装、`ccx setup`、`ccx run`、`ccx show`、`ccx verify`。其余都在这一页。**一个都没删**：
 下面每个命令、选项和配置项都照常能用，只是不放在默认路径里。本页内容以 `python ccx.py -h`、各命令的 `-h` 和

@@ -12,6 +12,7 @@ bilingual in one file. This page moves, renames and removes nothing; it only poi
 |---|---|
 | [install](install.md) | Install, the first commands, and a credential-free walkthrough from a clone |
 | [faq](faq.md) | Common questions, and how relayline differs from similarly named projects |
+| [settings](settings.md) | The dozen settings used day to day, one line each, and the switches not recommended after measuring |
 | [advanced](advanced.md) | Every command, option and config key on one page, each labelled Shipped, Experimental or Measured |
 | [features](features.md) | What ccx does and how, feature by feature, with the limits of each |
 | [pipeline](pipeline.md) | A fixed pipeline from one sentence (`ccx way --preset`, experimental): set up your own lineup, preview, stop and go on, a spending cap, put it back |

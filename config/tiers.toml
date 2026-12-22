@@ -381,6 +381,7 @@ read_project_notes = false   # experimental（#733，默认关）。true = Claud
 # （留出集输 3 对）；codex_lean_tools = true 按登记规则 Fail（做对 29 对 30），事后解读为未定。
 codex_memories = true     # experimental（false 一侧实测 Unknown）。false = 每一档 Codex 都加评测隔离用的那三项 -c（features.memories / memories.use_memories /
 # memories.generate_memories = false），只关 memories；不加 --ignore-user-config（那会连 provider、sandbox 设置一起丢）
+# Not recommended / 不推荐 clean = true: measured Fail, docs/measured.md#experimental-switches
 clean = false             # experimental（true 一侧实测 Fail）。true = "干净"子智能体：Codex/dsh 的 HOME 换成 hub 里每次运行一个的空目录（只少了 ~/.agents/skills；
 # CODEX_HOME 不变，所以 ~/.codex 的 AGENTS.md、skills、memories 照常加载；登录、git 配置、rustup/cargo 等位置固定在原处）；
 # Claude 加 --disable-slash-commands 和 --setting-sources project,local（不加载用户 settings 和技能；MCP 仍按 --mcp / mcp 设置）；
@@ -574,6 +575,7 @@ skip_max_lines = 49
 # 先逐条判首轮问题是否已解决，再查新问题（完整改动超过 max_diff_chars 时只给修复部分）。默认关：回放第 5 轮 40 次复审，
 # 中位只省 2.4 s，[must] 漏得比 full 多（24 vs 21/33），见 docs/DECISIONS.md。focus 不附 [review] context 的“改动附近的代码”，
 # 已修好的首轮问题不单独写一行（不是逐条写“已解决/未解决”）。
+# Not recommended / 不推荐 "focus": replay gate failed, docs/measured.md#other-experimental
 fix_rereview = "full"
 # P1-10：审查员按任务原文看测试覆盖——逐条要求看验收命令跑的测试有没有真测到它，子智能体自己写或改的测试不算证据，
 # 只是缺测试仍算 [note]；brief 里列出验收命令跑了哪些测试文件、哪些是子智能体新写/追加/改过的。false = 回到旧的那句话（A/B 用）。
@@ -587,6 +589,7 @@ must_needs_repro = false
 max_diff_chars = 12000
 # true：审查简报在 diff 后附“改动附近的代码”（改动的函数全文、它们调用的定义、点名它们的测试），占 diff 用剩的 max_diff_chars。
 # 默认关：回放第 5 轮录下的 10 次审查（每种提示约 43 遍，scripts/eval/review_replay.py，只测了 claude haiku），用时和输出 token 约减半，但已知真 bug 的 28 次尝试只抓到 11 次（不附时 19，旧提示 15）。
+# Not recommended / 不推荐 context = true: the replay caught fewer known bugs, docs/DECISIONS.md (2026-10-26, review brief)
 context = false
 # 审查者是 Claude 时它的提示缓存时长（Claude Code 的 promptCacheTtl："5m" 或 "1h"；需 2.1.242+，2026-10-26 按官方文档核对）。
 # 默认空 = 不设，由 Claude Code 自己定（订阅额度内 -p 运行是 1 小时）。审查是一次性会话、不会续跑，1 小时的缓存写入更贵却用不上；
@@ -688,4 +691,5 @@ user_words_max_chars = 8000  # Retained characters; an explicit --user-words-fil
 
 [dispatch]
 # Experimental: caller-supplied independent --check required; baseline failures never trigger escalation.
+# Not recommended / 不推荐 cheap_first = true: measured Fail, docs/measured.md#unified-round-1
 cheap_first = false

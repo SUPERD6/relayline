@@ -1,6 +1,6 @@
 # Advanced: every command and switch on one page
 
-English · [中文](advanced.zh.md) · back to the [README](../README.md)
+English · [中文](advanced.zh.md) · back to the [README](../README.md) · only the everyday ones: [settings](settings.md)
 
 The README and `ccx -h` show the short path: install, `ccx setup`, `ccx run`, `ccx show`, `ccx verify`. Everything else
 is here. **Nothing was removed**: each command, option and config key below still works as before; they are only
