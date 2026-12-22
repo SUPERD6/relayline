@@ -702,7 +702,7 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
             if rec["git_held"][:1] == [gitconfig.NOT_READ]:
                 return {"kind": "decide", "what": "a_git_held_unread", "why": ["w_git_held_unread", {"rid": rid}],
                         "buttons": [show, _btn("b_git_which", "ccx held"), ok]}
-            unkept = gitconfig.not_kept(rec)         # no hold to let go: a resume asks for the yes
+            unkept = gitconfig.not_kept(rec)         # there is no hold to let go
             keys = rec["git_held"][1:] if unkept else rec["git_held"]
             return {"kind": "decide", "what": "a_git_held",
                     "why": ["w_git_held_unkept" if unkept else "w_git_held",

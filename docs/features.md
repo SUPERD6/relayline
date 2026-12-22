@@ -1689,9 +1689,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     and ccx starts **no git and no sub-agent in that repository** (its linked worktrees included) until a person has
     looked. Open `.git/config` in an editor (run no git there before), put right what you do not want, and type
     `ccx held --kind git --ok` in a terminal; `ccx resume <run>` then goes on and checks the work. An agent cannot say it for
-    you: the command wants a terminal with no agent around it. When ccx cannot write down in its hub that it stopped, the
-    receipt says so: the process it happened in still starts no git there, and `ccx resume <run>` asks for your yes first,
-    but another new run would not know. ccx never changes the file back. `npm install` in a project
+    you: the command wants a terminal with no agent around it. When ccx can write nowhere in its hub that it stopped (a
+    full disk), it says so at once and on the receipt: the process it happened in still starts no git there, but the next
+    one would not know. ccx never changes the file back. `npm install` in a project
     with husky sets `core.hooksPath` the first time: that stops a run once too. Git that you, the lead or an already
     running sub-agent start yourselves is not stopped, and neither is the first git of a review that starts while the
     check command is still running. A repository the run itself makes counts too. The checks ccx runs outside a

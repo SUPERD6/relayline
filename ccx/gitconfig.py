@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 from . import holds
@@ -154,41 +155,23 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
         record["git_held"] = sorted(risky)[:KEPT]
         found = next(iter(before), None) or _dirs(cwd)[1] / "config"
         try:
-            _hold(cwd, found, record["git_held"], run_id, by)
+            holds.hold("git", cwd, look_at=found, names=record["git_held"], repo=found.parent, run_id=run_id,
+                       why="ccx starts no git and no sub-agent in this repository, and you should run no git there "
+                           f"either, because {by or f'run {run_id}'} changed settings that make git start a program or "
+                           "read from another place")
         except OSError:                          # the hub cannot be written: this one ends all the same, and says so
-            record.update(git_held=[NOT_KEPT, *record["git_held"]][:KEPT], git_held_at=str(found))
+            record["git_held"] = [NOT_KEPT, *record["git_held"]][:KEPT]
+            print(f"ccx: {said_held(record['git_held'])}", file=sys.stderr, flush=True)    # there may be no receipt
     elif other := holds.held(cwd, "git"):
         record["git_held"] = [NOT_READ] if other["kind"] is None else (other["names"] or [UNREADABLE])[:KEPT]
         if other.get("unwritten"):
-            record.update(git_held=[NOT_KEPT, *record["git_held"]][:KEPT], git_held_at=other["look_at"])
+            record["git_held"] = [NOT_KEPT, *record["git_held"]][:KEPT]
     return bool(record.get("git_held"))
 
 
-def _hold(cwd: Path, found: Path, names: list[str], run_id: str | None, by: str = "") -> None:
-    holds.hold("git", cwd, look_at=found, names=names, repo=found.parent, run_id=run_id,
-               why="ccx starts no git and no sub-agent in this repository, and you should run no git there either, "
-                   f"because {by or f'run {run_id}'} changed settings that make git start a program or read from "
-                   "another place")
-
-
 def not_kept(record: dict) -> bool:
-    """The run was stopped, and no hold says so: the next process of ccx would start git there."""
+    """The run was stopped, and ccx could write that down nowhere: its next process would start git there."""
     return (record.get("git_held") or [])[:1] == [NOT_KEPT]
-
-
-def hold_again(prev: dict) -> bool:
-    """Before a run that was stopped goes on: write down now what could not be written then, so that a person is asked
-    (`holds.free` comes next). While it still cannot be, holds.py keeps it for this process, which is refused as well.
-    True when `prev` changed."""
-    if not not_kept(prev):
-        return False
-    cwd = Path(prev["cwd"])
-    try:
-        _hold(cwd, Path(prev.get("git_held_at") or cwd / ".git" / "config"), prev["git_held"][1:], prev.get("run_id"))
-    except OSError:
-        return False
-    prev["git_held"] = prev["git_held"][1:]
-    return True
 
 
 def way_out(record: dict) -> str:
@@ -223,8 +206,8 @@ def said_held(names: list[str]) -> str:
                 "names the file; ask the person to look at it and then type `ccx held --kind git --ok` in a terminal")
     return (f"git_config: settings that make git start a program or read from another place changed while this ran "
             f"({holds.listed(names)}); nothing was checked, reviewed or accepted after that, and "
-            + ("the next run would not know of it: start no git and no sub-agent in this repository until a person has "
-               "opened its .git/config in an editor and put right what is not wanted" if names[:1] == [NOT_KEPT] else
-               "ccx starts no git and no sub-agent in this repository until a person has looked: run no git here either, "
-               "ask the person to open the repository's .git/config in an editor and then type "
+            + ("the next run would not know of it: start no git and no sub-agent in this repository until a person "
+               "has opened its .git/config in an editor and put right what is not wanted" if names[:1] == [NOT_KEPT] else
+               "ccx starts no git and no sub-agent in this repository until a person has looked: run no git here "
+               "either, ask the person to open the repository's .git/config in an editor and then type "
                "`ccx held --kind git --ok` in a terminal"))

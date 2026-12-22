@@ -1332,9 +1332,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
-    if prev and gitconfig.hold_again(prev):       # #1656: that run was stopped, and it could not be written down
-        with contextlib.suppress(OSError):
-            ledger.write_record(p.runs / prev["run_id"], prev)
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     if req.before_start:
         req.before_start(req, prev, not_held)
@@ -2879,8 +2876,8 @@ def env_hint(record: dict) -> str:
     if record.get("git_held"):
         return ("the sub-agent's own answer is in the summary, its work is where it left it and nothing checked it; "
                 f"first a person {gitconfig.way_out(record)}; after that "
-                f"`ccx resume {rid}` " + ("asks for that person's yes, and then " if gitconfig.not_kept(record) else "")
-                + f"goes on and checks it, or `ccx verify {rid} --ok 1|0` says what came of it")
+                f"`ccx resume {rid}{' --env-fixed' if gitconfig.not_kept(record) else ''}` goes on and checks it, or "
+                f"`ccx verify {rid} --ok 1|0` says what came of it")
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
     if disk_full(why):
@@ -2917,10 +2914,12 @@ def env_refusal(prev: dict) -> dict | None:
     """`ccx resume` of a run that stopped on an environment failure (kind env), without --env-fixed: what it prints
     instead of paying for another attempt that meets the same wall (2026-10-31 eval pg1: the lead resumed twice on
     "the shell failure may be transient. Retry."). None for any other run."""
-    if prev.get("kind") != "env" or prev.get("git_held"):       # #1656: holds.free is what refuses that one
+    kept = gitconfig.not_kept(prev)
+    if prev.get("kind") != "env" or prev.get("git_held") and not kept:       # #1656: holds.free refuses that one
         return None
     rid = prev["run_id"]
-    cause = env_cause(prev.get("env_error"), prev.get("to")) or "the sub-agent could not start a process here"
+    cause = ("ccx could not write down that git is held there until a person has looked" if kept else
+             env_cause(prev.get("env_error"), prev.get("to")) or "the sub-agent could not start a process here")
     return {"run_id": rid, "ok": False, "kind": "env", "resumed": False, "env_error": prev.get("env_error"),
             "needs_lead": f"env: {cause}; not resumed (nothing was spent): tell the person, and once they fixed "
                           f"it, `ccx resume {rid} --env-fixed`",

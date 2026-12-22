@@ -172,53 +172,52 @@ class TestTheRunEndsThere(Held):
         self.assertEqual(len(list(self.hub.rglob("run.json"))), runs)
         self.no_git()
 
-    def test_a_stop_that_cannot_be_written_down_counts_until_it_is(self):
-        def no_write(*_a):
-            raise PermissionError(13, "not writable")
+    def test_a_stop_is_written_elsewhere_when_its_own_folder_cannot_be(self):
+        """Another process sees it, and a person lets it go like any other."""
+        own = self.hub / "ccx" / "held"
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(os, "replace", self.replace_but_in(own)):
+            holds.hold("git", self.work, look_at=self.config, names=["core.pager"], why="run r1 did it")
+            self.assertEqual(holds._unwritten, {})
+        self.assertEqual([f for d in (own, own.parent / "held.more") for f in d.glob("*") if f.suffix != ".json"], [])
+        r = self.ccx("run", "--to", "codex", "--mode", "read", "look")
+        self.assertRegex(r.stdout + r.stderr, "ccx held .*--kind git --ok")
+        self.assertEqual(self.person("held", "--kind", "git", "--ok")[0], 0)
+        with mock.patch.dict(os.environ, self.env):
+            self.assertIsNone(holds.held(self.work))
+
+    @staticmethod
+    def replace_but_in(*folders):
+        real = os.replace
+
+        def replace(a, b):
+            if Path(b).parent in folders:
+                raise PermissionError(13, "not writable")
+            return real(a, b)
+        return replace
+
+    def test_a_stop_that_can_be_written_nowhere_counts_in_this_process(self):
         self.addCleanup(holds._unwritten.clear)
         argv = "run --to codex --model gpt-6-luna --effort low --mode write --review off".split()
-        with mock.patch.object(holds, "_write", no_write), contextlib.chdir(self.work):
+        nowhere = [self.hub / "ccx" / x for x in holds.FOLDERS]
+        with mock.patch.object(os, "replace", self.replace_but_in(*nowhere)), contextlib.chdir(self.work):
             _, said, err = self.person(*argv, "change it", **self.plant)
             out = json.loads(said)
             self.assertEqual((out["ok"], out["git_held"]), (False, [gitconfig.NOT_KEPT, "core.fsmonitor"]), err)
+            self.assertIn("the next run would not know of it", err)             # at once: a receipt may not be written
             self.no_git("the rest of the run")
-            resume = ("resume", out["run_id"], "go on")
-            for again in ((*argv, "more"), resume, (*resume, "--env-fixed")):
-                holds._unwritten.clear() if again[0] == "resume" else None              # as in a process of its own
-                rc, said, err = self.person(*again, **self.plant)
-                self.assertEqual(rc, 3, (again, said, err))
-                self.assertIn("ccx can write to", json.loads(said)["error"])
-                self.no_git(again)
-        holds._unwritten.clear()
-        self.assertEqual(list(self.hub.rglob("held/*.json")), [])
-
-        r = self.ccx("resume", out["run_id"], "go on", env={"FAKE_TOUCH": "1"})         # it can be written again
-        self.assertNotEqual(r.returncode, 0)
-        self.assertRegex(r.stdout + r.stderr, r"ccx held .*--kind git --ok")
+            rc, said, err = self.person(*argv, "more", **self.plant)
+            self.assertEqual(rc, 3, (said, err))
+            self.assertIn("ccx can write to", json.loads(said)["error"])
+            self.no_git("the next run in this process")
+        with mock.patch.dict(os.environ, {**self.env, "CCX_HUB": str(self.top / "other-hub")}):
+            self.assertIsNone(holds.held(self.work, "git"))
+        r = self.ccx("resume", out["run_id"], "go on")                          # in a process of its own
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("could not write down", json.loads(r.stdout)["needs_lead"])
         self.no_git("the resume")
-        self.assertEqual(self.record(out["run_id"])["git_held"], ["core.fsmonitor"])
         self.config.write_text(self.plain, encoding="utf-8")
-        self.assertEqual(self.person("held", "--kind", "git", "--ok")[0], 0)
-        r = self.ccx("resume", out["run_id"], "go on", env={"FAKE_TOUCH": "1"})         # one yes is enough
+        r = self.ccx("resume", out["run_id"], "--env-fixed", "go on", env={"FAKE_TOUCH": "1"})
         self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
-
-    def test_every_look_tries_to_write_it_down_again(self):
-        self.addCleanup(holds._unwritten.clear)
-        with mock.patch.dict(os.environ, self.env):
-            with mock.patch.object(Path, "write_text", side_effect=OSError(28, "disk full")):
-                with self.assertRaises(OSError):
-                    holds.hold("git", self.work, look_at=self.config, names=["core.pager"], why="run r1 did it")
-                self.assertTrue(holds.held(self.work, "git")["unwritten"])
-                self.assertIsNone(holds.held(self.work, "claude"))
-            self.assertEqual(list(self.hub.rglob("held/*")), [])
-            self.assertNotIn("unwritten", holds.held(self.work, "git"))
-            self.assertEqual((len(list(self.hub.rglob("held/*.json"))), holds._unwritten), (1, {}))
-            rec = {"git_held": [gitconfig.NOT_KEPT, "core.pager"], "cwd": str(self.work), "run_id": "r1"}
-            with mock.patch.dict(os.environ, {"CCX_HUB": str(self.top / "other-hub")}):
-                self.assertIsNone(holds.held(self.work, "git"))                         # that hub's own holds only
-                self.assertTrue(gitconfig.hold_again(rec))
-                self.assertEqual(rec["git_held"], ["core.pager"])
-                self.assertTrue(holds.held(self.work, "git"))
 
     def test_what_to_do_about_it_is_the_same_everywhere(self):
         words = json.loads((ROOT / "ccx" / "ui_static" / "strings.json").read_text(encoding="utf-8"))
@@ -698,7 +697,8 @@ class TestWhatCounts(Held):
         before = gitconfig.state(self.work)
         git(self.work, "config", "core.hooksPath", "hooks")
         rec = {}
-        with mock.patch.dict(os.environ, self.env), mock.patch.object(holds, "hold", side_effect=OSError(28, "disk full")):
+        full = OSError(28, "disk full")
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(holds, "hold", side_effect=full):
             self.assertTrue(gitconfig.settle(before, self.work, "r1", rec))
         self.assertEqual(rec["git_held"], [gitconfig.NOT_KEPT, "core.hookspath"])
         said = gitconfig.said_held(rec["git_held"])
@@ -798,8 +798,9 @@ class TestAPersonLooked(Held):
 
     def test_the_command_a_run_names_is_a_yes_to_git_s_settings_only(self):
         (self.work / ".claude").mkdir()
-        out, _ = self.go("--review", "off", FAKE_WRITE=f"{self.config}={self.planted};.claude/settings.json=" + json.dumps(
-            {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}))
+        settings = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}
+        out, _ = self.go("--review", "off",
+                         FAKE_WRITE=f"{self.config}={self.planted};.claude/settings.json={json.dumps(settings)}")
         self.assertEqual((bool(out.get("git_held")), self.record(out["run_id"]).get("repo_settings_changed")),
                          (True, [".claude/settings.json"]), out)
         command = re.search(r"type `ccx (held [^`]*--ok)`", out["needs_lead"])[1]

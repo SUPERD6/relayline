@@ -29,8 +29,8 @@ SHOWN = 10
 fingerprints: dict[str, Callable[[Path], str]] = {}
 # kind -> what is there now, a line for each file, shown when a person is asked (else the names the hold was made with)
 now_there: dict[str, Callable[[Path], list[str]]] = {}
-# file -> a hold this process could not write into it. It counts here all the same; every look tries to write it again
-_unwritten: dict[Path, dict] = {}
+FOLDERS = ("held", "held.more")         # below <hub>/ccx; the second for when the first cannot be written
+_unwritten: dict[Path, dict] = {}       # holds that could be written nowhere: they count as long as this process runs
 
 
 class Held(FileNotFoundError):
@@ -133,24 +133,21 @@ def _write(f: Path, data: dict) -> None:
     try:                                    # as ASCII: a folder name on Linux can hold bytes that are no text
         tmp.write_text(json.dumps({**data, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "nr": uuid.uuid4().hex}),
                        encoding="utf-8")
-    except OSError:                         # a full disk leaves half of it
-        with suppress(OSError):
-            tmp.unlink()
-        raise
-    try:
         os.replace(tmp, f)
-    except PermissionError:                 # Windows: somebody reads it. The name is made of what is in it: the same
-        if not f.is_file():
+    except OSError as e:
+        with suppress(OSError):             # a full disk leaves half of it
+            tmp.unlink()
+        # Windows: somebody reads it. The name is made of what is in it: the same
+        if not (isinstance(e, PermissionError) and f.is_file()):
             raise
-        tmp.unlink(missing_ok=True)
 
 
 def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], why: str, run_id: str | None = None,
          repo: Path | str | None = None) -> None:
     """`look_at`: the file or folder a person opens. `names`: what in it, never a value (it can be a secret). `why`: one
     sentence on what happened, without the names. `repo`: the shared git folder as it was, when `cwd` may lead
-    elsewhere by now. Every hold is a record of its own; none replaces another one. When it cannot be written this
-    raises the OSError, and holds for as long as this process runs."""
+    elsewhere by now. Every hold is a record of its own; none replaces another one. When it can be written in none of
+    FOLDERS this raises the OSError, and holds for as long as this process runs."""
     at = Path(cwd).resolve()
     places = [Path(repo).resolve()] if repo else []
     for top in (at, *at.parents):
@@ -171,20 +168,14 @@ def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], w
     data = {"kind": kind, "cwd": str(at), "places": list(dict.fromkeys(map(str, [*places, at]))),
             "ids": sorted({i for x in git if (i := _id(x))}),
             "look_at": str(look_at), "names": sorted(set(names)), "why": why, "run_id": run_id}
-    f = _record("held", json.dumps(data, sort_keys=True))
+    for folder in FOLDERS:
+        f = _record(folder, json.dumps(data, sort_keys=True))
+        try:
+            return _write(f, data)
+        except OSError as e:
+            failed = e
     _unwritten[f] = data
-    _write(f, data)
-    _unwritten.pop(f, None)
-
-
-def _not_written(folder: Path) -> list[dict]:
-    """The holds only this process knows of, after another try to write them."""
-    for f, data in list(_unwritten.items()):
-        if f.parent == folder:
-            with suppress(OSError):
-                _write(f, data)
-                _unwritten.pop(f, None)
-    return [{**data, "file": f, "unwritten": True} for f, data in list(_unwritten.items()) if f.parent == folder]
+    raise failed
 
 
 def _unreadable(f: Path) -> dict:
@@ -194,14 +185,16 @@ def _unreadable(f: Path) -> dict:
 
 def holds(kind: str | None = None) -> list[dict]:
     """Every hold, with its `file`. One that cannot be read still holds, for every kind and every repository."""
-    folder = hub_dir() / "ccx" / "held"
-    out = [h for h in _not_written(folder) if kind in (None, h["kind"])] if _unwritten else []
-    try:
-        files = sorted(folder / n for n in os.listdir(folder) if n.endswith(".json"))
-    except FileNotFoundError:
-        return out
-    except OSError:
-        return [*out, _unreadable(folder)]
+    out, files = [], []
+    for folder in (hub_dir() / "ccx" / x for x in FOLDERS):
+        out += [{**h, "file": f, "unwritten": True} for f, h in list(_unwritten.items())
+                if f.parent == folder and kind in (None, h["kind"])]
+        try:
+            files += sorted(folder / n for n in os.listdir(folder) if n.endswith(".json"))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            out.append(_unreadable(folder))
     for f in files:
         try:
             h = json.loads(f.read_text(encoding="utf-8"))
