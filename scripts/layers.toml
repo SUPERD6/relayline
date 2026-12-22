@@ -63,6 +63,7 @@ tools = [
     "agents.antigravity",
     "agents.base",
     "agents.claude",
+    "agents.claude_start",
     "agents.codex",
     "agents.dsh",
     "agents.gemini",

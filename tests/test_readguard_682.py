@@ -262,8 +262,8 @@ def test_the_switch_turns_the_environment_off_too(caller_overrides):
 
 def test_an_older_claude_code_still_gets_the_environment(monkeypatch):
     # the hook needs Claude Code 2.1.295+; the environment entries do not depend on it
-    from ccx import delegate
-    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.200 (Claude Code)")
+    from ccx.agents import claude_start
+    monkeypatch.setattr(claude_start, "_claude_version", lambda: "2.1.200 (Claude Code)")
     got = B.capture("claude", "read", False)
     assert "GIT_OPTIONAL_LOCKS" in got["child_env"]
     # the prompt clause follows the config switch, not whether the hook runs: with the hook off, the model writing the
@@ -716,8 +716,8 @@ def test_805_the_variable_stays_when_the_hook_is_off_or_the_run_is_a_reviewer_or
     monkeypatch.delenv(NO_SNAPSHOT, raising=False)
     req_kw = {}
     if case == "old_claude_code":
-        from ccx import delegate
-        monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.200 (Claude Code)")
+        from ccx.agents import claude_start
+        monkeypatch.setattr(claude_start, "_claude_version", lambda: "2.1.200 (Claude Code)")
     elif case == "reviewer":
         from ccx.prompts import REVIEW_CALLER
         req_kw = {"caller": REVIEW_CALLER}
