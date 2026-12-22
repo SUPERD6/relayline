@@ -97,7 +97,7 @@ def recent(s: dict) -> bool:
 def schedule(p, counts_only: bool = False, s: dict | None = None) -> bool:
     """Start the process, detached and windowless, unless it is switched off or the summary is a few seconds old
     (`counts_only`: the hook did the upkeep). True when one was started (or need not be). `s`: the summary the caller
-    already read, so that it and `recent(s)` decide on the same one (#1746). Never raises."""
+    already read with `load` (`{}` or one with its `at`), so that it and `recent(s)` decide on the same one (#1746). Never raises."""
     if disabled():
         return False
     try:
