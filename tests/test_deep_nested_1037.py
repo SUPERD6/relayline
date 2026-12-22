@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
 from test_ccx import FAKES, Env
 
 from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
@@ -144,6 +145,7 @@ class TestQuotaCacheShape(unittest.TestCase):
                 self.assertEqual(self.readings(), [("primary", 0.25)])
 
 
+@pytest.mark.serial
 class TestThroughRun(Env):
     """A whole `ccx run` that times out while its CLI printed one very deep line after its last message."""
 
