@@ -58,20 +58,20 @@ kind = "own"
 why = "only the Codex desktop app takes a message pushed from outside (`--now`)"
 
 [[allow]]
-file = "ccx/commands/common.py"
+file = "ccx/hookbudget.py"
 code = '''as_ == 'codex''''
 kind = "own"
 why = "Codex 0.164 reads hook output that starts with [ or { as JSON"
 
 [[allow]]
-file = "ccx/commands/common.py"
+file = "ccx/lead.py"
 code = '''cli == 'claude''''
 kind = "own"
 why = "a provider (another model behind a CLI) can only sit in Claude Code or Codex, and each says so differently (ANTHROPIC_BASE_URL, model_provider)"
 count = 2
 
 [[allow]]
-file = "ccx/commands/common.py"
+file = "ccx/lead.py"
 code = '''cli == 'codex''''
 kind = "own"
 why = "a provider (another model behind a CLI) can only sit in Claude Code or Codex, and each says so differently (ANTHROPIC_BASE_URL, model_provider)"
