@@ -3,6 +3,7 @@ import json
 import os
 import queue
 import shlex
+import shutil
 import socket
 import sqlite3
 import subprocess
