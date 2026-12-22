@@ -62,6 +62,7 @@ class TestDsh(DeepSeekEnv):
         self.assertEqual(out["escalated"], "T2 -> T3")
         c = self.calls()[-1]
         self.assertEqual(c["permission"], "workspace-write")
+        self.assertIn("workspace-write", c["patch"][2]["config"]["presets"])
         self.assertEqual(c["patch"][0]["config"]["reasoningEffort"], "max")
 
     def test_quota_falls_back_to_a_subscription_agent(self):

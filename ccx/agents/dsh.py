@@ -30,7 +30,8 @@ def _patch(model: str, effort: str) -> str:
     """The run's overlay: which model; no session-log upload (base dsh sends the session log along with DeepSeek requests
     by default; a sub-agent's run is the user's code, so ccx turns that off); and the permission presets without a
     default: one the person saved ("Full access") would win over DSH_PERMISSION_MODE in a new session, in a read-only
-    run too (dsh-permission-presets, pinInitialPermission; without one it goes by the variable)."""
+    run too (dsh-permission-presets, pinInitialPermission; without one it goes by the variable). Not covered: a
+    `sandbox-policy` or `permissionMode` row the person wrote by hand into their own cordis.patch.yml."""
     sel = {"provider": "deepseek-official", "model": model}
     if effort and effort != "default":
         sel["reasoningEffort"] = effort
