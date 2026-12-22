@@ -112,17 +112,39 @@ def test_checkpoint_reports_only_state_and_step(project):
 
 
 def test_checkpoint_saved_before_later_work_says_so(project):
-    task(project, "old", "done", "doing")
-    plan = project / ".ccx" / "tasks" / "old" / "plan.json"
-    at = time.time() - 2 * 86400
-    os.utime(plan, (at, at))
+    folder = task(project, "old", "done", "doing")
+    two_days = time.time() - 2 * 86400
+    stamp = datetime.fromtimestamp(two_days, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (folder / "progress.jsonl").write_text(json.dumps({"ts": stamp, "event": "done", "step": 1}) + "\n",
+                                           encoding="utf-8")
     _run(paths(), project, "later-one", label="Follow-up")              # a run from after the checkpoint (#1550)
     rows = now(project, "--json")["items"]
     cp = next(r for r in rows if r["source"] == "checkpoint")
-    assert cp["later"] == 1 and "_saved" not in cp
-    assert "saved before 1 later run or PR on this card: may be out of date" in now(project, "--all")
-    os.utime(plan, None)                                                # saved again just now: current
+    assert cp["later"] == 1 and "_saved" not in cp                     # plan.json was just written: the event counts
+    assert "1 run or PR updated since its last entry: may be out of date" in now(project, "--all")
+    (folder / "progress.jsonl").write_text(json.dumps({"ts": datetime.now(timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"), "event": "note"}) + "\n", encoding="utf-8")
     assert "later" not in next(r for r in now(project, "--json")["items"] if r["source"] == "checkpoint")
+
+
+def test_what_counts_as_later_work():
+    from ccx import now as card
+    base = 1_000_000.0
+
+    def rows(*others, saved=base):
+        return [{"source": "checkpoint", "facts": {}, "_saved": saved}, *others]
+
+    def later(items):
+        card._mark_later(items)
+        return items[0].get("later")
+
+    after, close = base + card.LATER_S + 1, base + card.LATER_S - 1
+    assert later(rows({"source": "run", "at": after}, {"source": "github", "at": after},
+                      {"source": "queue", "run_id": "r", "at": after})) == 3
+    assert later(rows({"source": "queue", "at": after}, {"source": "session", "at": after},
+                      {"source": "message", "at": after}, {"source": "run", "at": close},
+                      {"source": "run", "at": None})) is None
+    assert later(rows({"source": "run", "at": after}, saved=None)) is None    # a running checkpoint is not marked
 
 
 @pytest.mark.parametrize("accepted", [False, True])
