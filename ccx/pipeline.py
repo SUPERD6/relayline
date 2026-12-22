@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 
-from . import agents, allowlist, ledger, roles
+from . import agents, allowlist, learn, ledger, roles
 from .config import Paths, provider_env, provider_of
 from .rungs import split_rung
 
@@ -281,6 +281,8 @@ class _Settle:
                 model, effort = _default(self.cfg, tier, agent)
                 model = choice["model"] if choice["model"] != "auto" else model
                 effort = choice["effort"] if choice["effort"] != "auto" else effort
+                if kind == "review" and choice["effort"] == "auto" and model and effort:
+                    effort = learn.not_routine(self.p, agent, model, effort)
                 if not model or not effort:
                     skipped.append(f"{agent}: tier {tier} configures no {'model' if not model else 'effort'} for it; "
                                    "write agent:model:effort")

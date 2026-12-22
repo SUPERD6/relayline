@@ -519,7 +519,10 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if spec.get("model"):
         agent = to if to != "auto" else (_agent_of_model(spec["model"], cfg) or _target("auto", caller, pool))
         route["source"] = "explicit"
-        return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort(cfg, agent, "medium"),
+        effort = spec.get("effort") or default_effort(cfg, agent, "medium")
+        if spec.get("risk") == "critical" and not spec.get("effort"):
+            effort = learn.not_routine(p, agent, spec["model"], effort)
+        return {"to": agent, "model": spec["model"], "effort": effort,
                 "tier": "auto", "route": route}, route
     agents = None
     named_tier = None
@@ -559,8 +562,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         allow = None if spec.get("_sizing_only") else predicate(cfg)
         pick_args = (p, route["b"], eligible, tradeoff)
         pick_kw = dict(max_escalations=int(cfg["defaults"].get("max_escalations", 1)), mode=spec.get("mode"),
-                       kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"),
-                       **({"careful": True} if spec.get("_careful") else {}))
+                       kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"))
         try:
             pk = learn.pick(*pick_args, **pick_kw, allow=allow)
         except ValueError:

@@ -152,7 +152,8 @@ class TestGpt63Rung(unittest.TestCase):
         import sys
         from unittest import mock
         sys.path.insert(0, str(ROOT))
-        from ccx import learn, plan, review
+        from ccx import learn, review
+        from ccx.commands.common import resolve
         from ccx.config import Paths, load_config
         from ccx.delegate import Request, first_plan
         only = lambda agent, model: agent != "codex" or model == MODEL      # noqa: E731
@@ -168,35 +169,38 @@ class TestGpt63Rung(unittest.TestCase):
                 got = picked(b, risk="critical")
                 self.assertEqual(got["effort"], "xhigh")
                 self.assertEqual(got["ladder"], [f"codex:{MODEL}:max"])
-            cfg = {**load_config(p), "security": {"allowed_models": [f"codex:{MODEL}"]}}
-            for risk, effort in (("low", "low"), ("critical", "xhigh")):
-                req = Request(to="claude", brief="x", mode="write", risk=risk, route={"b": 3.0, "tradeoff": "save"})
-                with mock.patch.object(plan, "_switch_candidates", return_value=({"candidates": []}, ["codex"], [])):
-                    got = plan._fallback_target(req, p, cfg, {"agent": "claude", "tier": "T2"}, ())
-                self.assertEqual((got["model"], got["effort"]), (MODEL, effort))
+            rung = lambda **kw: [x["rung"].split(":")[2] for x in first_plan(Request(      # noqa: E731
+                **{"to": "codex", "brief": "x", "mode": "write", **kw}), p, cfg, 1)[0]]
+            cfg = load_config(p)
+            named = dict(model=MODEL, effort="low")
+            self.assertEqual([rung(**named), rung(risk="critical", **named)], [["low", "medium"], ["low", "xhigh"]])
+            self.assertEqual(rung(label="review:r1", **named), ["xhigh"])               # not named for reviews ...
+            cfg["review"]["by"] = {"claude": f"codex:{MODEL}:low"}
+            self.assertEqual(rung(label="review:r1", **named), ["low", "xhigh"])        # ... here it is
+            cfg = load_config(p)
+            cfg["tiers"]["T2"]["codex"] = {"model": MODEL, "effort": "medium"}
+            for extra in (dict(risk="critical"), dict(route={"careful": True}), dict(route={"role": "review"})):
+                self.assertEqual([rung(tier="T2")[0], rung(tier="T2", **extra)[0]], ["medium", "xhigh"])
+            for risk, effort in (("low", "medium"), ("critical", "xhigh")):          # `--model` without `--effort`
+                self.assertEqual(resolve(dict(to="codex", model=MODEL, risk=risk), "claude", p, cfg)[0]["effort"], effort)
+            self.assertEqual(rung(pinned=True, risk="critical", **named), ["low"])
             for model in {r["model"] for r in self.pri["rungs"] if r["agent"] == "codex"} - {MODEL}:
                 t.mark_unavailable(st, "codex", model)                      # the only one this account has
             st["counts"] = {}
             t.save_state(st)
             cfg = load_config(p)
+            self.assertEqual([rung(tier="T2")[0], rung(tier="T2", risk="critical")[0]], ["medium", "xhigh"])   # the swap
             for agent, model, effort in review.reviewers(cfg, "claude", lambda a: a == "codex", p):
-                req = Request(to=agent, model=model, effort=effort, brief="x", mode="read", label="review:r1")
-                self.assertEqual([x["rung"] for x in first_plan(req, p, cfg, 0)[0]], [f"codex:{MODEL}:xhigh"])
-            for risk, efforts in ((None, ["medium", "high"]), ("critical", ["xhigh", "max"])):       # the swap, the climb
-                req = Request(to="codex", tier="T2", brief="x", mode="write", risk=risk)
-                self.assertEqual(first_plan(req, p, cfg, 0)[0][0]["rung"], f"codex:{MODEL}:{efforts[0]}")
-                req = Request(to="codex", model=MODEL, effort=efforts[0], brief="x", mode="write", risk=risk)
-                self.assertEqual([x["effort"] for x in first_plan(req, p, cfg, 1)[0]], efforts)
-            req = Request(to="codex", model=MODEL, effort="low", brief="x", mode="write", risk="critical")
-            self.assertEqual([x["effort"] for x in first_plan(req, p, cfg, 1)[0]], ["low", "xhigh"])     # named: it stays
-            self.assertEqual(learn.not_routine(p, "codex", MODEL, "medium"), "xhigh")
-            self.assertEqual(learn.not_routine(p, "codex", "gpt-6.1-sol", "medium"), "medium")
+                self.assertEqual(rung(to=agent, model=model, effort=effort, label="review:r1"), ["xhigh"])
             seen = {}
             for risk in ("low", "critical"):
-                with mock.patch.object(t, "three_way", side_effect=lambda b, pri, *a, **kw: seen.update(
-                        {risk: {r["effort"] for r in pri["rungs"] if r["model"] == MODEL}}) or {"rung": "a:b:c"}):
-                    learn.three_way(p, 3, "claude:opus:high", ["codex"], 200000, 30, risk=risk, allow=only)
-            self.assertEqual(seen, {"low": {"low", "medium", "high", "xhigh", "max"}, "critical": {"xhigh", "max"}})
+                def fake(b, pri, *a, _risk=risk, **kw):
+                    seen[_risk] = {r["effort"] for r in pri["rungs"] if r["model"] == MODEL}
+                    return {"recommend": "delegate", "rung": f"codex:{MODEL}:low"}
+                with mock.patch.object(t, "three_way", side_effect=fake):
+                    got = learn.three_way(p, 3, f"codex:{MODEL}:low", ["codex"], 200000, 30, risk=risk, allow=only)
+                self.assertEqual(got["rung"], f"codex:{MODEL}:" + ("low" if risk == "low" else "xhigh"))
+            self.assertEqual(seen, {"low": {"low", "medium", "high", "xhigh", "max"}, "critical": {"low", "xhigh", "max"}})
 
     def test_default_tiers_do_not_name_it(self):
         text = (ROOT / "config" / "tiers.toml").read_text(encoding="utf-8")

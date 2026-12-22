@@ -131,6 +131,14 @@ def test_auto_model_and_effort_take_the_stage_tier(repo, have):
     assert "Gemini is experimental: never run on a real machine" in x.notes
 
 
+def test_a_review_stage_that_names_no_effort_takes_no_guessed_low_one(repo, have):
+    use = '"codex:gpt-6.3-astra:%s"'
+    stages('{ kind = "build", use = %s }' % (use % "auto"), '{ kind = "review", use = %s }' % (use % "auto"))
+    assert [s.effort for s in lineup(repo).seats] == ["medium", "xhigh"]
+    stages('{ kind = "build", use = %s }' % (use % "auto"), '{ kind = "review", use = %s }' % (use % "low"))
+    assert lineup(repo).seats[1].effort == "low"
+
+
 def test_a_model_of_another_vendor_stops_it_and_the_model_is_not_dropped(repo, have):
     stages('{ kind = "build", use = "claude:gpt-6.1-sol:low" }')
     x = lineup(repo)

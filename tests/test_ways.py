@@ -67,6 +67,8 @@ class TestWays(WayEnv):
                      env={"FAKE_WRITE": "a.py=x = 2\n"})
         self.assertEqual(out["way"], "two_versions")
         self.assertEqual(out["pick"]["slot"], "B")
+        rec = self.hub / "ccx" / "runs" / out["versions"]["A"]["run_id"] / "run.json"
+        self.assertTrue(json.loads(rec.read_text(encoding="utf-8"))["route"]["careful"])
         self.assertEqual(out["run_id"], out["versions"]["B"]["run_id"])
         self.assertIn(".ccx-worktrees", out["versions"]["A"]["worktree"].replace("\\", "/"))
         pick = next(x for x in self.prompts("gemini") if ": pick]" in x)

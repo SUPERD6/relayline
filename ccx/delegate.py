@@ -41,8 +41,7 @@ from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_no
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
-from .plan import (_fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful,  # noqa: F401
-                   other)
+from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
@@ -964,7 +963,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         req.to = req.provider                  # a provider is its own agent: own rungs, prices and learning
     elif provider_of(cfg, req.to):
         req.provider = req.to
-    plan = _plan(req, p, cfg, max_esc)
+    plan = careful(req, p, cfg, _plan(req, p, cfg, max_esc))
     requested = plan[0]
     note = None
     if allow is not None:
@@ -981,7 +980,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                                 "wanted": plan[0]["model"], "role": "cheap-first"})
         plan, cheap_dispatch = planned, False
     if not req.pinned:                       # #917: a pinned model is tried as it is; the CLI says if it cannot
-        plan = [_usable(p, x, allow, **careful(req)) for x in plan]
+        plan = careful(req, p, cfg, [_usable(p, x, allow) for x in plan])
     if allow is not None:
         kept = [x for x in plan if allow(x["agent"], x["model"])]
         note["removed"] += [{"rung": x["rung"], "agent": x["agent"], "wanted": x["model"], "role": "escalation"}
@@ -1663,7 +1662,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = Outcome(ok=False, kind="max_usd", error=("budget cap reached before the next attempt"
                                                               + (f"; the last one: {last}" if last else ""))[:400])
             break
-        spec = plan[i]
+        spec = plan[i] = careful(req, p, cfg, [plan[i]])[0]      # a model swapped in or a fallback on the way, too
         # #1059: the last look before a model starts, whichever step put this rung in the plan (first_plan has already
         # left out the ones ccx adds, so this does not fire in practice; it holds for a step added later). Not kind
         # "model" (that asks for a replacement): the last attempt's kind stays, and with none it is "refused"
@@ -2176,10 +2175,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 listed = allowlist.predicate(cfg)
                 sub = None if req.pinned else learn.substitute(
                     p, to, spec["model"], spec["effort"],
-                    allow=None if listed is None else (lambda m, _to=to: listed(_to, m)), **careful(req))
+                    allow=None if listed is None else (lambda m, _to=to: listed(_to, m)))
                 if sub is None and listed is not None and not req.pinned:
                     # #1059: say so when the list is what left nothing to swap in (the swap without it would exist)
-                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"], **careful(req))
+                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"])
                     v = allowlist.verdict(cfg, to, unlimited[0]) if unlimited else {"allowed": True}
                     if not v["allowed"]:
                         _stopped_by_list(record, {

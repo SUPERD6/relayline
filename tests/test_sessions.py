@@ -212,6 +212,19 @@ class TestBuiltinSubagents(AdapterEnv):
 
 class TestRealWorldFixes(AdapterEnv):
     """Found by the first real two-way test on Windows (2026-10-23)."""
+    def test_a_model_swapped_in_on_the_way_gets_no_guessed_low_effort_for_critical_work(self):
+        env = {"FAKE_UNSUPPORTED": "gpt-6-luna"}
+        (self.hub / "ccx" / "tiers.toml").parent.mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            '[security]\nallowed_models = ["codex:gpt-6-luna", "codex:gpt-6.3-astra"]\n', encoding="utf-8")
+        tried = []
+        for risk in ("low", "critical"):
+            out = self.j("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "medium",
+                         "--mode", "read", "--risk", risk, "--review", "off", "--no-escalate", "x", env=env)
+            tried.append(self.rec(out["run_id"])["attempts"][-1]["rung"])
+            (self.hub / "ccx" / "routing-state.json").unlink(missing_ok=True)       # the swap is made on the way again
+        self.assertEqual(tried, ["codex:gpt-6.3-astra:low", "codex:gpt-6.3-astra:xhigh"])
+
     def test_unsupported_model_is_swapped_and_remembered(self):
         env = {"FAKE_UNSUPPORTED": "gpt-6-luna"}
         out = self.j("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",

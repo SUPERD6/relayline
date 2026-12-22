@@ -860,8 +860,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
         from . import learn
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
             try:
-                rungs.append(learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read",
-                                        careful=True)["rung"])
+                rungs.append(learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read")["rung"])
             except Exception:  # noqa: BLE001 — no routing data for it: the pinned ones still apply
                 pass
     out, pinned = [], set(filter(None, by.values()))

@@ -416,7 +416,8 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
         raise ValueError("two_versions costs about twice as much: ask the person, then run again with --yes")
     wid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
     out = {"way": way, "roles": roles, "id": wid, "why": choice.get("why"), "steps": []}
-    common = dict(cwd=cwd, caller=caller, route={"kind": kind or "code", "way": way})   # H9 counts by kind
+    common = dict(cwd=cwd, caller=caller, route={"kind": kind or "code", "way": way,
+                                                  **({"careful": True} if risk == "critical" else {})})   # H9 counts by kind
     ids: list[str] = []          # every run behind the steps, the rounds before a review fix too (#924)
 
     def step(name: str, rec: dict) -> dict:
