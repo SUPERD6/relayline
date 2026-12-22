@@ -16,7 +16,7 @@ from pathlib import Path
 from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
-from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
+from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import exe_path, find_bin
 from ..rungs import split_rung
@@ -1118,10 +1118,12 @@ def _cmd_verify(a) -> int:
         return 0
     if not a.run_id:
         raise ValueError("give a run id, or --builtin <rung> --b <b> for work your own sub-agent did")
-    from .. import queue
+    from .. import queue, verdicts
     p = paths()
-    result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-    _out({**result, **(queue.record_run_verdict(ledger.load_run(p, a.run_id)) or {})})
+    with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
+        result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
+        more = queue.record_run_verdict(ledger.load_run(p, a.run_id)) or {}
+    _out({**result, **more})
     return 0
 
 

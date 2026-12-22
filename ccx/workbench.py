@@ -189,7 +189,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
         conflict = True
     # A run rejected by verify stays done in the queue, held by judged() until corrected.
     if item and decisions:
-        run_verdict = rid and rid in (item.get("verified_run"), item.get("verdict_run")) and item.get("status") == "done"
+        run_verdict = rid and item.get("status") == "done" and (item.get("verified_run") == rid or item.get("verdict_run"))
         expected = "done" if decisions[0]["ok"] or run_verdict else "failed"
         if item.get("verdict") is None or item.get("status") != expected:
             conflict = True
