@@ -18,9 +18,9 @@ CLI = {"claude": ("--to", "claude", "--model", "sonnet", "--effort", "low"),
 
 
 class TestStopped(Env):
-    def go(self, who, cap, *extra, env=None):
+    def go(self, who, cap, *extra, env=None, mode="read"):
         t0 = time.monotonic()
-        r = self.ccx("run", "--from", "user", *CLI[who], "--mode", "read", "--force", *(("--max-usd", cap) if cap else ()), *extra,
+        r = self.ccx("run", "--from", "user", *CLI[who], "--mode", mode, "--force", *(("--max-usd", cap) if cap else ()), *extra,
                      "look at a.py", env={"FAKE_STATUS": "hang", "FAKE_HANG_S": LONG, **(env or {})})
         self.took = time.monotonic() - t0
         self.err = r.stderr
@@ -43,6 +43,14 @@ class TestStopped(Env):
                 self.assertEqual(len(rec["attempts"]), 1)               # no other rung, no other vendor
                 self.assertGreater(rec["attempts"][0]["ae_usd"], 0)
                 self.assertNotIn("verdict", rec.get("review") or {})
+
+    def test_what_it_changed_stays_and_a_resume_goes_on_in_its_session(self):
+        out = self.go("claude", "0.0001", mode="write", env={"FAKE_TRANSCRIPT_OUT": "900", "FAKE_HANG_WRITE": "half.py=x = 1\n"})
+        self.assertEqual(out["kind"], "max_usd")
+        self.assertEqual((self.work / "half.py").read_text(encoding="utf-8"), "x = 1\n")
+        more = json.loads(self.ccx("resume", out["run_id"], "--from", "user", "--max-usd", "5", "go on").stdout)
+        self.assertTrue(more["ok"], more)
+        self.assertEqual(self.record(more)["session_id"], self.record(out)["session_id"])
 
     def test_an_ephemeral_claude_run_counts_what_its_stream_shows(self):
         out = self.go("claude", "0.0001")                               # no transcript: input and cache of the stream

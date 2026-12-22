@@ -4,6 +4,7 @@
 FAKE_STATUS: done | blocked | blocked_then_done | quota | real_quota | hang | vanish (exits mid-run, no result event) |
              trickle | gone (a resume finds no conversation)
 FAKE_TRANSCRIPT_OUT (hang / vanish): also write the transcript, whose final row has this output count.
+FAKE_HANG_WRITE (hang / vanish): "path=content", a file it writes before that.
 real_quota replays the scrubbed Claude Code 2.1.316 refusal, then exits normally (code 0).
 """
 import json
@@ -79,6 +80,9 @@ if mode == "real_quota":
             print(line, flush=True)
     sys.exit(0)
 if mode in ("hang", "vanish"):
+    if os.environ.get("FAKE_HANG_WRITE"):
+        name, _, content = os.environ["FAKE_HANG_WRITE"].partition("=")
+        Path(name).write_text(content, encoding="utf-8", newline="")
     usage = {"input_tokens": 10, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 5000, "output_tokens": 300}
     if stream:   # one request already answered (as stream-json prints it, twice for one message) before it hangs
         msg = {"type": "assistant", "session_id": sid, "message": {"id": "msg_1", "model": "claude-sonnet", "usage": usage}}
