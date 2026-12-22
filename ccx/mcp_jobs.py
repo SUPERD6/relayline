@@ -192,8 +192,8 @@ class Jobs:
     def _db(self):
         return Mailbox(*self.where).db
 
-    def _may_start(self, what: str = "no job started") -> None:
-        if why := nested.inside_job(self.p):                       # looked at again: the server may have started first
+    def _may_start(self, what: str = "no job started", *, sure: bool = False) -> None:
+        if why := nested.inside_job(self.p, lasting=sure):         # looked at again: the server may have started first
             raise Rejected(f"{what}: {why}. Do the work yourself or say what is missing in your answer.")
 
     def run(self, a: dict, cancel) -> dict:
@@ -1196,7 +1196,8 @@ class Jobs:
 
     def decide(self, a: dict, cancel) -> dict:
         self._sweep()
-        self._may_start("nothing was done")
+        # stop: also while it is open whether this AI is in a job, as ending one it started may be what settles that
+        self._may_start("nothing was done", sure=a["decision"] == "stop")
         if a["decision"] == "stop" and (row := self._waits(a["id"])):
             if row["sender"] != self.actor:
                 raise Rejected("only a job you asked for can be withdrawn here")
