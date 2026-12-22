@@ -142,8 +142,20 @@ def test_a_full_claude_name_is_still_priced_by_its_alias_and_says_so(p):
     was = learn.price_usd(p, "claude", "claude-opus-5-5", USAGE)
     assert use(p, "claude-opus-5-5", "opus")["notes"] == ["no price of its own published yet: priced as opus"]
     use(p, "claude-opus-6", "claude-opus-5-5")
-    for name in ("claude-opus-5-5", "claude-opus-6"):
+    use(p, "claude-opus-7", "sonnet")               # whichever it runs for
+    for name in ("claude-opus-5-5", "claude-opus-6", "claude-opus-7"):
         assert was and learn.price_usd(p, "claude", name, USAGE) == was
+
+
+def test_a_published_price_keeps_the_surcharge_on_long_prompts(p):
+    long = {"input_tokens": 151_000}
+
+    def cost():
+        return learn.price_usd(p, "claude", "claude-haiku-5-5", long, requests=[long])
+    was, flat = cost(), learn.price_usd(p, "claude", "claude-haiku-5-5", long)
+    publish(p, **{"anthropic__claude-haiku-5-5": priors(p)["prices"]["haiku"]["input"]})
+    use(p, "claude-haiku-5-5", "haiku")
+    assert cost() == pytest.approx(was) and was > flat * 4
 
 
 def test_a_tool_paid_per_token_without_rungs_of_its_own(p):
@@ -164,6 +176,17 @@ def test_every_table_that_starts_a_model_follows(p):
     assert now["review"]["also"] == [r.replace("gpt-6-luna", "gpt-7-luna") for r in cfg["review"]["also"]]
     assert now["providers"]["deepseek"]["models"] == ["deepseek-flash-2"]
     assert now["providers"]["deepseek-codex"]["models"] == ["deepseek-flash"]           # another tool: its own choice
+
+
+def test_the_strict_floor_knows_the_new_cheap_model(p):
+    from ccx.delegate import Request, _plan
+    use(p, "gpt-7-luna", "gpt-6-luna")
+    cfg = load_config(p)
+    cfg["routing"]["strict_escalate"] = True
+    cfg["tiers"]["T1"]["codex"] = {"model": SOL, "effort": "medium"}            # the person's own T1 is another one
+    for start in ("gpt-7-luna", "gpt-6-luna"):
+        req = Request(to="codex", tier="auto", model=start, effort="low", brief="must return exactly this", check="pytest")
+        assert _plan(req, p, cfg, 0)[0]["rung"] != f"codex:{start}:low"
 
 
 def test_the_old_model_goes_on_while_the_new_one_cannot_be_used(p, monkeypatch):

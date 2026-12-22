@@ -1258,7 +1258,7 @@ it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the prog
   estimates with the old model's price; a tool paid per token refuses to run it. A full Claude name
   (`claude-opus-5-5`) is priced as its alias until then, as before.
 - While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
-  difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there the run says so). ccx
+  difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error). ccx
   does not check that the new model is any good.
 - A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
   that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.

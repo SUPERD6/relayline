@@ -137,15 +137,14 @@ def _notes(p, cfg: dict, agent: str, new: str) -> list[str]:
         return [f"a pick by difficulty does not follow this ({', '.join(stale)}): the hub's task-routing is older than "
                 "`ccx models` (`ccx skills install`), or TASK_ROUTING_HOME points elsewhere"]
     out, tr = [], learn.module(p, "routing")
-    pri = tr.load_priors()
-    priced = pri["model_prices"].get(new)
+    family = tr.family(tr.load_priors(), agent, new)
     if not learn.price_usd(p, agent, new, {"input_tokens": 1_000_000}):
         paid = agent in (cfg.get("providers") or {}) or agent in (cfg.get("pay_per_token") or {})
         out.append("no price known yet, looked up again when the published list is refreshed: until then " + (
             "ccx refuses to run it, as this tool is paid per token" if paid else
             "what its runs cost shows as unknown"))
-    elif any(r["price"] == priced and r.get("replaced_by") == new for r in pri["rungs"]):
-        out.append(f"no price of its own published yet: priced as {priced}")
+    elif family and new not in tr.published_prices():
+        out.append(f"no price of its own published yet: priced as {family}")
     if new not in (tr.listed_models(agent) or {new}):
         out.append(f"{agent}'s own list on this computer does not have {new}: a pick by difficulty stays on the old model "
                    f"until it does. Check the name, or open {agent} once so that it refreshes the list")

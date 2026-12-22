@@ -215,6 +215,11 @@ def published_prices() -> dict[str, dict]:
     return out
 
 
+def family(pri: dict, agent: str, model: str) -> str | None:
+    """The name in the priors a full name belongs to and is priced by: "opus" for claude-opus-5-5."""
+    return next((r["model"] for r in pri["rungs"] if r["agent"] == agent and f"-{r['model']}-" in f"{model}-"), None)
+
+
 def with_replacements(pri: dict, table: dict) -> dict:
     """The priors with each replaced model's rungs taken over by the one that runs instead. It starts from the ability
     guess of the model it replaces (`guess_of`), as a new rung with nothing learned yet, and with public benchmarks that
@@ -231,12 +236,13 @@ def with_replacements(pri: dict, table: dict) -> dict:
                 if (a, model) not in rated and model not in model_prices]
     published = published_prices() if unpriced else {}
     for agent, model, old in unpriced:
-        like = rated.get((agent, old), model_prices.get(old))
+        own = rated.get((agent, family(pri, agent, model)))          # its family's price, long prompts and all
         if model in published:                           # what a maker charges for cache writes: as for the old one
-            prices[model] = {k: v for k, v in prices.get(like, {}).items() if k.startswith("cache_write")} | published[model]
+            like = prices.get(own or rated.get((agent, old), model_prices.get(old)), {})
+            prices[model] = {k: v for k, v in like.items() if own or k.startswith("cache_write")} | published[model]
             model_prices[model] = model
-        else:                                            # "opus" is the family of claude-opus-5-5, priced by it already
-            model_prices[model] = like if f"-{old}-" in f"{model}-" else None
+        else:
+            model_prices[model] = own
     for agent, olds in table["use"].items():
         for old, new in reversed(olds.items()):          # two models replaced by one: it starts from the later
             own = {r["effort"]: r for r in rungs if r["agent"] == agent and r["model"] == new}
