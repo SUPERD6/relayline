@@ -996,12 +996,12 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
 
         def step(it, warm):
             holds.wait(lambda: wq.load(root), it, lambda: bool(hit) or _queue_stop(a))
-            rec = None
+            res = None
             try:
                 res, rec = start(it, warm)
                 return res, rec
             finally:
-                holds.give(it["id"], ran=rec is not None)
+                holds.give(it, res)
 
         def start(it, warm):
             if not hit and (requested := _queue_stop(a) or _over_budget(root, approved)):
@@ -1083,7 +1083,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         if go:
                             new.append(it)
                         else:
-                            holds.give(it["id"])
+                            holds.give(it)
                     for it in ready:                # not asked about this time: no place in the line meanwhile
                         if it.get("uses") and it["id"] not in asked and it["id"] not in started:
                             resources.withdraw(p, root, it["id"])
@@ -1116,7 +1116,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                 resources.drop_waiting(p)
             for fu in fin:
                 it, got, _ = live.pop(fu)
-                holds.give(it["id"], ran=got.get("rec") is not None)
+                holds.give(it, None if fu.exception() else fu.result())
                 done.append(fu.result())
                 stop = stop or got.get("stop")
                 kind = _pressure(got.get("rec"))

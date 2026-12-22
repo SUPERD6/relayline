@@ -28,7 +28,7 @@ class Loops(unittest.TestCase):
         orig = workqueue._one
         self.addCleanup(setattr, workqueue, "_one", orig)
         workqueue._one = self.one
-        self.said, self.stop_after = "", None
+        self.said, self.stop_after, self.unpriced = "", None, False
 
     def one(self, it, root, caller, p, cfg, warm=None, got=None):
         with self.lock:
@@ -42,7 +42,7 @@ class Loops(unittest.TestCase):
             self.live -= 1
         wq.update(root, it["id"], status="done", cost_usd=float(it["brief"]))
         got["rec"] = {"run_id": "r-" + it["id"], "attempts": []}
-        return {"id": it["id"], "status": "done"}
+        return {"id": it["id"], "status": "done", **({"cost_unknown": True} if self.unpriced else {})}
 
     def add(self, cost, n=1, **kw):
         return [wq.add(self.root, "t", str(cost), mode="read", **kw)["id"] for _ in range(n)]
@@ -113,10 +113,9 @@ class TestSideBySide(Loops):
         self.assertEqual(self.started[2:], [big2])
 
     def test_once_runs_its_pieces_one_after_another_and_no_other(self):
-        ids = self.add(3, 4, budget_usd=3)
-        self.add(0.1, deps=[ids[0]])
-        wq.set_budget(self.root, 20)
-        wq.update(self.root, ids[3], cost_usd=15)            # an earlier try: 5 are left
+        ids = self.add(0.1, 3, budget_usd=3)
+        self.add(0.1, deps=[ids[0]], budget_usd=0.5)         # ready and with room once the first one ended
+        wq.set_budget(self.root, 5)
         self.run_queue(width=2, once=True)
         self.assertEqual((self.started, self.peak), (ids[:2], 1))
 
@@ -131,9 +130,18 @@ class TestSideBySide(Loops):
     @both
     def test_costs_that_are_never_known_do_not_put_the_queue_in_line(self, how):
         self.add(0, 4)
+        self.unpriced = True
         wq.set_budget(self.root, 10)
         self.assertEqual(self.run_queue(how), (None, 0))
         self.assertEqual((self.live_at_start[:2], self.peak), ([1, 1], 3))
+
+    @both
+    def test_a_first_piece_that_cost_nothing_tells_nothing(self, how):
+        self.add(0, 1)
+        self.add(3, 3)
+        wq.set_budget(self.root, 5)
+        stop, spent = self.run_queue(how, width=1 if how == "waves" else 4)
+        self.assertEqual((stop["stopped"], spent, self.peak), ("budget reached", 6, 1))
 
     @both
     def test_a_stop_ends_the_wait(self, how):
@@ -154,7 +162,7 @@ class TestSideBySide(Loops):
         q = {"items": {}, "budget_usd": 100}
         self.assertTrue(holds.take(q, {"id": "q1", "budget_usd": 3, "brief": "x"}))
         self.assertFalse(holds.take(q, {"id": "q2", "budget_usd": 3, "brief": "x"}))
-        holds.give("q1")
+        holds.give({"id": "q1"})
         self.assertTrue(holds.take(q, {"id": "q2", "budget_usd": 3, "brief": "x"}))
 
     @both

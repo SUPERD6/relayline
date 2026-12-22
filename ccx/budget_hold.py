@@ -39,7 +39,7 @@ class Holds:
         self.p, self.budget, self.mode = p, budget, mode
         self.held: dict[str, float] = {}
         self._past: dict[str, float] | None = None
-        self._ran = False                       # a piece of this `q run` ended
+        self._no_price: set[str] = set()        # modes of which a piece ended whose cost cannot be told
         self._said: set[str] = set()
         self._freed = threading.Condition()
 
@@ -67,7 +67,7 @@ class Holds:
             return True
         left = float(limit) - wq.spent(q)
         want = self.expected(q, it)
-        if want is None and self._ran:          # one ended and its cost is not known either (no price, no usage):
+        if want is None and self.mode(it) in self._no_price:
             want = 0.0                          # waiting for more of them would tell nothing
         if self.held and (want is None or sum(self.held.values()) + want > left + 1e-9):
             if it["id"] not in self._said:
@@ -92,9 +92,10 @@ class Holds:
             while not stop() and not self._take(load(), it):
                 self._freed.wait(1.0)
 
-    def give(self, item_id: str, ran: bool = False) -> None:
-        """The piece ended (`ran`; its real cost is in the queue now) or did not start."""
+    def give(self, it: dict, result: dict | None = None) -> None:
+        """The piece ended (its real cost is in the queue now; `result`: its row) or did not start."""
         with self._freed:
-            self._ran = self._ran or ran
-            self.held.pop(item_id, None)
+            if result and result.get("cost_unknown"):       # no price or no usage; a piece that failed at once cost 0
+                self._no_price.add(self.mode(it))
+            self.held.pop(it["id"], None)
             self._freed.notify_all()

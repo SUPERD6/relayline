@@ -704,7 +704,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      each may still cost is held out of the budget until it ends (#1571). That is what is left of its own `--budget`, else
      the cost of the dearest piece of the same mode (read or write) this queue has finished, else of the dearest among the
      last 20 such runs of queue pieces in the ledger, else of this queue's dearest of the other mode. When nothing is
-     known, one piece runs first; if its cost stays unknown too (no price, no usage), the rest no longer wait. A piece that does not fit waits for a running one to
+     known, one piece runs first; if its cost cannot be told either (no price, no usage), others of its mode no longer wait. A piece that does not fit waits for a running one to
      end, with a line on stderr. A piece that would run alone starts as long as the budget is not used up, so the queue can
      still go over by that piece, and by more when a piece costs more than was held for it.
    - How to use a preset, step by step: [pipeline](pipeline.md).
