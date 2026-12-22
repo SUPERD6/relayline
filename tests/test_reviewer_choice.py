@@ -132,11 +132,13 @@ class TestReviewerRun(AdapterEnv):
         self.assertEqual(self.ccx("config", "set", "review.mode", "tests").returncode, 0)
         tid = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "long job", "--step", "part a"],
                              cwd=self.work, capture_output=True, text=True, env=self.env).stdout.strip()
-        self.write("--no-fallback", "--task", tid, "--step", "1", "--reviewer", "claude", FAKE_STATUS_CODEX="quota")
+        self.write("--no-fallback", "--task", tid, "--step", "1", "--reviewer", "claude", "--risk", "critical",
+                   FAKE_STATUS_CODEX="quota")
         r = self.ccx("task", "resume", tid, env={**self.env, "FAKE_WRITE": "half.py=x = 4"})      # claude writes now
         self.assertTrue(r.stdout, r.stderr)
         rec = self.rec(json.loads(r.stdout)["run_id"])
         self.assertEqual((rec["to"], rec["review"]["verdict"], rec["review"]["independent"]), ("claude", "unknown", False))
+        self.assertEqual(rec["risk"], "critical")                          # what may run it depends on this
         again = self.ccx("resume", rec["run_id"], "more", env={**self.env, "FAKE_WRITE": "half.py=x = 5"})
         self.assertEqual(self.rec(json.loads(again.stdout)["run_id"])["reviewer"], "claude")
 

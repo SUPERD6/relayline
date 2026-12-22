@@ -1702,7 +1702,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = Outcome(ok=False, kind="max_usd", error=("budget cap reached before the next attempt"
                                                               + (f"; the last one: {last}" if last else ""))[:400])
             break
-        spec = plan[i] = careful(req, p, cfg, [plan[i]])[0]      # a model swapped in or a fallback on the way, too
+        plan[i:] = careful(req, p, cfg, plan[i:])                # a model swapped in or a fallback on the way, too
+        spec = plan[i]
         # #1059: the last look before a model starts, whichever step put this rung in the plan (first_plan has already
         # left out the ones ccx adds, so this does not fire in practice; it holds for a step added later). Not kind
         # "model" (that asks for a replacement): the last attempt's kind stays, and with none it is "refused"

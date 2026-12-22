@@ -886,6 +886,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also), those outside
     security.allowed_models left out. ValueError, in words for the person, when it cannot be used."""
     from .agents import NAMES
+    from .config import paths
     from .rungs import EFFORT_NAMES, split_rung, split_spec
     say = f"reviewer {spec!r}: "
     agent, model, effort = split_spec(str(spec).strip())
@@ -919,7 +920,16 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
                              f"name one that is: {agent}:MODEL")
         model = known[0][1]
     default = next((k[2] for k in known if k[1] == model), known[0][2] if known else "default")
-    return agent, model, effort or default
+    return at_full_effort(paths(), cfg, [(agent, model, default)])[0] if effort is None else (agent, model, effort)
+
+
+def at_full_effort(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """Reviewers ccx chose itself, none on a low effort whose ability is only guessed (`learn.not_routine`) unless
+    [review] writes that effort; two that become the same are one."""
+    from . import modeltable
+    return list(dict.fromkeys(
+        (a, m, e if modeltable.in_review(p, cfg, f"{a}:{m}:{e}") else learn.not_routine(p, a, m, e))
+        for a, m, e in cands))
 
 
 def check_reviewer(cfg: dict, req) -> str:
@@ -1391,6 +1401,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     else:
         cands = rv.reviewers(cfg, worker, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted,
                              coauthors=writers[1:])
+        cands = at_full_effort(p, cfg, cands)
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
         return
@@ -1399,7 +1410,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             used = next((a["model"] for a in reversed(attempts_of(record))
                          if a.get("model") and a.get("agent", worker.agent) == writer.agent
                          and a.get("vendor", writer.vendor) == writer.vendor), req.model)
-            cands = same_vendor_reviewers(cfg, writer, find_bin, worker_model=used)
+            cands = at_full_effort(p, cfg, same_vendor_reviewers(cfg, writer, find_bin, worker_model=used))
             if cands:
                 break
     if not cands:
@@ -1465,7 +1476,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             more = [] if req.reviewer else [c for c in rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
                     if f"{c[0]}:{c[1]}:{c[2]}" not in tried and f"{c[0]}:{c[1]}:{c[2]}" in also]
             if more and not (cancel is not None and cancel.is_set()):
-                agent, model, effort = more[0]
+                agent, model, effort = at_full_effort(p, cfg, more)[0]
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
                 head, sep, tail = text.rpartition("\n## Answer\n")
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
