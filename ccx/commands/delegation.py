@@ -11,6 +11,7 @@ import sys
 import time
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, router, usage
@@ -540,24 +541,24 @@ def _user_task(a, default=None):
 
 
 def _cmd_run(a, admission=None) -> int:
-    from contextlib import ExitStack
     with ExitStack() as held:                    # what this run holds until it has ended (ccx/same_task.py)
         return _run_task(a, admission, held)
 
 
-def _nothing_came(p, a, rid: str) -> None:
-    """A run id was drawn: when no run came of it, its empty folder goes, or, when somebody who was told of it waits
-    there (`ccx show ID --wait`, wake.waiting), a finished record ends their wait."""
+def _nothing_came(p, a, rid: str, error=None) -> None:
+    """A run id was drawn: when no run came of it, its folder goes if it is empty. Else (its first files are there, or
+    the mark of somebody who was told of it and waits, wake.waiting) a finished record says so: without one,
+    `ccx show ID --wait` waits out its whole time."""
     folder = p.runs / rid
     try:
-        left = [f.name for f in folder.iterdir()]
-        if not left:
-            folder.rmdir()
-        elif all(n.startswith("waiting.") for n in left):
-            _write_refused(p, a, rid, _caller(a.caller), "it ended before a sub-agent was started",
-                           next_step="run the task again; the answer says why nothing starts")
+        folder.rmdir()                           # takes an empty one only
+    except FileNotFoundError:
+        pass
     except OSError:
-        pass                                     # nothing depends on it but that wait, which has its own end
+        if not (folder / "run.json").exists():
+            with suppress(OSError):              # what ended the run is said by the run itself
+                _write_refused(p, a, rid, _caller(a.caller), str(error or "it ended before a sub-agent was started"),
+                               next_step="put right what the error says, then run the task again")
 
 
 def _still_going(p, a, held) -> tuple[bool, str | None]:
@@ -575,7 +576,7 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
         note = held.enter_context(same_task.hold(p, name))
         rid = child or ledger.new_run_id(p)      # drawn now, so that the next one is told whom to wait for
         if not child:
-            held.callback(_nothing_came, p, a, rid)
+            held.push(lambda _type, error, _tb: _nothing_came(p, a, rid, error))
         note(rid)
         return False, None if child else rid
     except same_task.Going as e:

@@ -131,6 +131,16 @@ class TestSameTask(Env):
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(self.runs(), [])
 
+    def test_a_run_that_stops_after_its_first_files_leaves_a_finished_record(self):
+        r = self.ccx("run", "--new", "--from", "claude", "--to", "deepseek", "--model", "deepseek-flash", "--mode", "read", "a",
+                     env={"DEEPSEEK_API_KEY": ""})                  # refused with its prompt already written
+        self.assertNotEqual(r.returncode, 0)
+        rid = self.runs()[0]
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "show", rid, "--wait"], cwd=self.work, env=self.env,
+                           capture_output=True, encoding="utf-8", timeout=60)
+        out = json.loads(r.stdout)
+        self.assertIn("DEEPSEEK_API_KEY", json.dumps(out))
+
     def test_whoever_waits_for_a_run_that_did_not_start_is_told(self):
         from types import SimpleNamespace
 
