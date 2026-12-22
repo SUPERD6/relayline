@@ -542,6 +542,21 @@ def _in_worktree(e: dict, w: dict) -> dict:
     return {**rest, "path": new, "worktree_of": old, "rules": [swap(f) for f in e.get("rules") or []]}
 
 
+def by_folder(cat: dict) -> dict[str, dict]:
+    """The entries by the folder they really are (`_real`), a project's worktrees too (with their own rule files): the
+    catalog keeps a path as `scan` was given it, which may go through a link. `also_at` is left out: those are other
+    names of the same folder, and one that points elsewhere by now would name the wrong project."""
+    out, listed = {}, cat.get("projects") or []
+    for of in (lambda e: [e], lambda e: [_in_worktree(e, w) for w in e.get("worktrees") or []]):    # its own first
+        for e in listed:
+            try:
+                for x in of(e):
+                    out.setdefault(_real(x["path"]), x)
+            except (KeyError, OSError, TypeError, ValueError, AttributeError, RuntimeError):
+                continue
+    return out
+
+
 def _hits(cat: dict, raw: str) -> list[dict]:
     want = raw.casefold()
 
@@ -550,7 +565,10 @@ def _hits(cat: dict, raw: str) -> list[dict]:
     entries = cat.get("projects") or []
     hits = [e for e in entries
             if want == e["name"].casefold() or want in (a.casefold() for a in e.get("aliases") or [])
-            or is_path(e["path"]) or any(is_path(x) for x in e.get("also_at") or [])]
+            or is_path(e["path"])]
+    if not hits and os.path.isabs(raw):         # the same folder by another way (#1578); before a name kept from the scan
+        hits = [e for e in [by_folder(cat).get(_real(raw))] if e]
+    hits = hits or [e for e in entries if any(is_path(x) for x in e.get("also_at") or [])]
     if hits:
         exact = [e for e in hits if e["name"].casefold() == want]
         return exact or hits
@@ -561,7 +579,8 @@ def _hits(cat: dict, raw: str) -> list[dict]:
 
 
 def find(cat: dict, name: str) -> dict | None:
-    """The entry whose name, alias or path is exactly `name` (case-insensitive); None if none or several. A folder
+    """The entry whose name, alias or path is exactly `name` (case-insensitive), or whose folder an absolute path
+    leads to, through links on either side; None if none or several. A folder
     that is gone loses to one that is there; a project whose folder is gone is still found when nothing else is."""
     entry, _ = lookup_exact(cat, name)
     return entry

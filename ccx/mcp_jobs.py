@@ -389,20 +389,9 @@ class Jobs:
         return ["--project", e["path"], "--rules-ok"] if e else ["--cwd", str(self.project)]    # asked in _consent, every job
 
     def _catalog(self) -> dict[str, dict]:
-        """The projects of the catalog by the folder they really are, a project's worktrees too (with their own rule
-        files): the catalog keeps a path as it was given, which may be a link, and `autonomy._entry` compares the text.
-        Its `also_at` is left out: those are other names of the same folder, and one that points elsewhere by now would
-        name the wrong project."""
+        """The projects of the catalog by the folder they really are."""
         from . import projects
-        out, listed = {}, (projects.load(self.p) or {}).get("projects") or []
-        for of in (lambda e: [e], lambda e: [projects._in_worktree(e, w) for w in e.get("worktrees") or []]):   # its own first
-            for e in listed:
-                try:
-                    for x in of(e):
-                        out.setdefault(os.path.normcase(Path(x["path"]).resolve()), x)
-                except (KeyError, OSError, TypeError, ValueError, AttributeError, RuntimeError):
-                    continue
-        return out
+        return projects.by_folder(projects.load(self.p) or {})
 
     def _ccx(self, *argv: str, rid: str | None = None) -> dict:
         env = {k: v for k, v in os.environ.items() if k not in ("CCX_RUN_ID", "CCX_BG_ID")}
