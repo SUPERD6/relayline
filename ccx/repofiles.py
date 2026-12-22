@@ -1,0 +1,453 @@
+"""Files a repository brings itself that an AI tool reads as settings, and that can start programs.
+
+Reading a repository should not run it. Claude and Codex can be told to leave such files out, and ccx does so in read
+mode (`[claude_subagent]` / `[codex_subagent] read_ignore_repo_settings`). Antigravity has no such switch and Gemini was
+not checked, so ccx does not start them in a read run where the files exist until a person has looked at them
+(`ccx held`). A write run says in a line what the files name and goes on: people's own repositories work that way.
+One case stops a write run too: the files were changed by an earlier run of ccx, and no person has looked since.
+
+An agreement (kept by ccx/holds.py) is for one repository, one agent and the content of the files: a changed or a new
+file asks again. Files of the repository that one of them names (`./hooks/start.sh`) are part of it where ccx can make
+them out; what those start in turn is not followed. What ccx cannot look through is never agreed to.
+"""
+from __future__ import annotations
+
+import ast
+import hashlib
+import json
+import os
+import re
+import shlex
+import stat
+import tomllib
+import unicodedata
+from collections import deque
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path
+
+from . import agents, holds
+from .config import Paths, hub_dir
+from .transcript import redact
+
+MAX_FILES = 500                 # in one folder of settings: more is not something a person looks through
+MAX_BYTES = 8_000_000           # of one file
+MAX_FOLDERS = 20_000            # looked into for settings below the top folder, nearest first
+MAX_STAMPED = 50_000            # files in a place ccx does not read whole, of which it takes size and time
+SHOWN = 3                       # names in one message
+PRUNED = {".git", "node_modules", ".venv", "venv", "__pycache__", ".tox"}
+LAST = {".ccx", ".ccx-worktrees", "worktrees"}          # whole checkouts: looked into after the rest
+# keys whose value is a command, in the settings of Claude Code, Codex, Antigravity and Gemini CLI (as _plain writes them)
+COMMAND_KEYS = {"command", "commandwindows", "apikeyhelper", "awsauthrefresh", "awscredentialexport",
+                "otelheadershelper", "gcpauthrefresh", "notify", "discoverycommand", "callcommand",
+                "tooldiscoverycommand", "toolcallcommand"}
+SERVER_KEYS = {"url", "serverurl", "httpurl"}
+_VARIABLE = re.compile(r"^(?:\$\{\w+\}|\$\w+|%\w+%)[/\\]+")
+_COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.S)
+_LAST_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])')
+_LOGIN_IN_URL = re.compile(r"(\w://)[^/\s@]+@")
+
+
+@dataclass(frozen=True)
+class Item:
+    name: str                   # from the repository's top folder, with /
+    sha: str                    # of the content; for what cannot be looked through, whatever tells a change best
+    path: Path
+    folder: Path                # the one whose settings it belongs to
+    unclear: str = ""           # why ccx cannot say what is in it
+
+
+# --- which files ----------------------------------------------------------------------------------------------------
+
+def _home() -> Path | None:
+    try:
+        return Path.home().resolve()
+    except (OSError, RuntimeError):
+        return None
+
+
+def top(cwd: Path) -> Path:
+    """How far up settings are looked for: the repository's top folder. Outside a repository `cwd` itself (the tools
+    look no further there: Antigravity 1.6.2, measured 2026-12-22), or the highest folder with a `.git` that is none."""
+    here, home = Path(cwd).resolve(), _home()
+    odd = here
+    for d in (here, *here.parents):
+        if os.path.lexists(d / ".git"):
+            if holds.is_repo(d / ".git"):       # one git does not take hides nothing above it
+                return d
+            if d != home:
+                odd = d
+    return odd
+
+
+def _name(path: Path | str, root: Path) -> str:
+    """Kept in run.json: bytes of a name that are no text are written out."""
+    name = os.path.relpath(path, root).replace("\\", "/" if os.name == "nt" else "\\\\")
+    return name.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _places(kind: str, folders) -> list[tuple[Path, Path]]:
+    """(folder, a file or folder of settings of `kind` in it). Not in the home folder: those are the person's own."""
+    home = _home()
+    return [(d, d / n) for d in folders if d != home for n in agents.get(kind).repo_files if os.path.lexists(d / n)]
+
+
+def _upwards(cwd: Path) -> list[Path]:
+    here, root = Path(cwd).resolve(), top(cwd)
+    return [d for d in (here, *here.parents) if d == root or root in d.parents]
+
+
+def found(kind: str, cwd: Path) -> list[tuple[Path, Path]]:
+    """What agent `kind` would load when it is started in `cwd`."""
+    return _places(kind, _upwards(cwd))
+
+
+def _stamp(place: Path) -> str:
+    """Tells whether something changed in a file or folder ccx does not read whole: names, sizes and times of all in it,
+    links followed."""
+    seen, todo, been, left = hashlib.sha256(), [str(place)], set(), MAX_STAMPED
+
+    def add(*what):
+        seen.update(repr(what).encode("utf-8", "backslashreplace"))
+    while todo and left > 0:
+        left -= 1
+        f = todo.pop()
+        try:
+            add(f, os.readlink(f) if os.path.islink(f) else "")
+            st, real = os.stat(f), os.path.realpath(f)
+            add(st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+            if stat.S_ISDIR(st.st_mode) and real not in been:
+                been.add(real)
+                todo += sorted((os.path.join(f, n) for n in os.listdir(f)), reverse=True)
+        except (OSError, ValueError) as e:
+            add(type(e).__name__)
+    return seen.hexdigest()
+
+
+def _item(path: Path, root: Path, folder: Path) -> Item:
+    name = _name(path, root)
+    try:
+        st = os.stat(path)
+        if not stat.S_ISREG(st.st_mode):            # a pipe or a device would never end
+            return Item(name, f"?kind {stat.S_IFMT(st.st_mode)}", path, folder, "is not an ordinary file")
+        if st.st_size > MAX_BYTES:
+            return Item(name, f"?large {_stamp(path)}", path, folder, "is too large to look through")
+        return Item(name, hashlib.sha256(path.read_bytes()).hexdigest(), path, folder)
+    except (OSError, ValueError) as e:
+        return Item(name, f"?{type(e).__name__} {_stamp(path)}", path, folder, f"cannot be read ({type(e).__name__})")
+
+
+def _link(path: Path, root: Path, folder: Path) -> Item:
+    try:
+        to = os.readlink(path)
+    except (OSError, ValueError):
+        to = ""
+    return Item(_name(path, root), f"?link {to} {_stamp(path)}".encode("utf-8", "backslashreplace").decode(), path, folder,
+                "is a link to another folder")
+
+
+def _is_link(path: str) -> bool:
+    return os.path.islink(path) or getattr(os.path, "isjunction", lambda _: False)(path)     # isjunction: Python 3.12
+
+
+def _files(place: Path, root: Path, folder: Path) -> list[Item]:
+    try:
+        if not stat.S_ISDIR(os.stat(place).st_mode):
+            return [_item(place, root, folder)]
+    except (OSError, ValueError):
+        return [_item(place, root, folder)]
+    if _is_link(str(place)):
+        return [_link(place, root, folder)]
+    out, files = [], []
+
+    def stop(e: OSError):
+        at = Path(e.filename or place)
+        out.append(Item(_name(at, root), f"?{type(e).__name__} {_stamp(at)}", at, folder, f"cannot be read ({type(e).__name__})"))
+    for base, dirs, names in os.walk(place, onerror=stop):
+        for d in list(dirs):
+            if _is_link(os.path.join(base, d)):
+                dirs.remove(d)
+                out.append(_link(Path(base, d), root, folder))
+        files += [Path(base, n) for n in names]
+        if len(files) > MAX_FILES:
+            return [*out, Item(_name(place, root), f"?many {_stamp(place)}", place, folder,
+                               f"holds more than {MAX_FILES} files")]
+    return out + [_item(f, root, folder) for f in sorted(files)]
+
+
+# --- what they start ------------------------------------------------------------------------------------------------
+
+def _plain(key) -> str:
+    return re.sub(r"[_\-\s]", "", str(key)).lower()
+
+
+def _commands(value, out: list[str]) -> None:
+    if isinstance(value, dict):
+        args = [x for k, v in value.items() if _plain(k) == "args" and isinstance(v, list) for x in v]
+        for k, v in value.items():
+            key = _plain(k)
+            if key in COMMAND_KEYS and (isinstance(v, str) or isinstance(v, list) and all(isinstance(x, str) for x in v)):
+                out.append(" ".join(map(str, [*([v] if isinstance(v, str) else v), *(args if key == "command" else [])])))
+            elif key in SERVER_KEYS and isinstance(v, str):
+                out.append(v.split("?")[0])
+            elif key != "args":
+                _commands(v, out)
+    elif isinstance(value, list):
+        for v in value:
+            _commands(v, out)
+
+
+def commands(path: Path) -> list[str] | None:
+    """The commands and servers a settings file names, as written. None: ccx cannot read it as settings."""
+    if path.suffix not in (".json", ".toml"):
+        return None if path.suffix == ".rules" else []
+    out: list[str] = []
+    try:
+        if not path.is_file() or path.stat().st_size > MAX_BYTES:
+            return None
+        text = path.read_text(encoding="utf-8-sig")
+        if path.suffix == ".toml":
+            value = tomllib.loads(text)
+        else:                                       # with comments and a last comma, as Gemini and Claude Code take it
+            text = _COMMENT.sub(lambda m: m[1] or " ", text)
+            value = json.loads(_LAST_COMMA.sub(lambda m: m[1] or "", text)) if text.strip() else None
+        _commands(value, out)
+    except (OSError, ValueError, RecursionError):
+        return None
+    return [x for x in dict.fromkeys(out) if x.strip()]
+
+
+def _named(item: Item, root: Path, cwd: Path) -> list[Path]:
+    """The repository's own files that the commands in a settings file name, as far as they can be made out."""
+    out: list[Path] = []
+    for line in commands(item.path) or []:
+        words = re.split(r"[\s;|&<>()'\"`=,]+", line)
+        try:
+            words += shlex.split(line, posix=os.name != "nt")
+        except ValueError:
+            pass
+        for w in dict.fromkeys(words):
+            w = _VARIABLE.sub("", w.strip("\"'"))
+            for name in {w, w.lstrip("/\\")} if 0 < len(w) <= 400 and "\0" not in w else ():
+                for base in (root, cwd, item.folder, item.path.parent, item.path.parent.parent):
+                    f = Path(os.path.normpath(base / name)) if name else root
+                    try:
+                        if root in f.parents and f.is_file():
+                            out.append(f)
+                    except (OSError, ValueError):
+                        continue
+    return list(dict.fromkeys(out))
+
+
+def _look(kind: str, places: list[tuple[Path, Path]], root: Path, cwd: Path) -> list[Item]:
+    out = [i for folder, place in places for i in _files(place, root, folder)]
+    if not agents.get(kind).repo_files_off:
+        # the files their commands name count for an agent that is asked about before every read run; Claude's and
+        # Codex's settings name scripts of the project, which a write run edits as its work
+        have = {i.path for i in out}
+        for i in list(out):
+            for f in _named(i, root, cwd):
+                if f not in have:
+                    have.add(f)
+                    out.append(_item(f, root, i.folder))
+    return out
+
+
+def items(kind: str, cwd: Path) -> list[Item]:
+    return _look(kind, found(kind, cwd), top(cwd), Path(cwd).resolve())
+
+
+def fingerprint(kind: str, cwd: Path) -> str:
+    """What an agreement is for (holds.fingerprints): another file, name or content is another value."""
+    return hashlib.sha256(json.dumps(sorted((i.name, i.sha) for i in items(kind, cwd))).encode("ascii")).hexdigest()
+
+
+def now_there(kind: str, cwd: Path) -> list[str]:
+    """What `ccx held` shows a person who is asked (holds.now_there): the files as they are, with what they start."""
+    return [_said(i) for i in items(kind, cwd)]
+
+
+for _a in agents.all_adapters():
+    if _a.repo_files:
+        holds.fingerprints[_a.name] = partial(fingerprint, _a.name)
+        holds.now_there[_a.name] = partial(now_there, _a.name)
+
+
+# --- a write run ----------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Seen:
+    root: Path                                  # kept for the second look: a run may have put a `.git` in between
+    items: dict[str, dict[str, Item]]           # agent -> name -> file
+    whole: bool                                 # False: there are more folders than ccx looks into
+
+
+def _folders(cwd: Path, root: Path) -> tuple[list[Path], bool]:
+    """The folders of the repository that hold settings of any agent (a later run may be started in each of them), and
+    whether that were all."""
+    first = {n.split("/")[0] for a in agents.all_adapters() for n in a.repo_files}
+    out, todo, later = _upwards(cwd), deque([root]), deque()
+    left = MAX_FOLDERS if holds.is_repo(root / ".git") else MAX_FOLDERS // 10
+    while (todo or later) and left > 0:
+        left -= 1
+        d = todo.popleft() if todo else later.popleft()
+        try:
+            with os.scandir(d) as entries:
+                for e in entries:
+                    if e.name.lower() in first:
+                        out.append(d)
+                    if e.name not in PRUNED and e.is_dir(follow_symlinks=False):
+                        (later if e.name in LAST else todo).append(Path(e.path))
+        except OSError:
+            continue
+    return list(dict.fromkeys(out)), not todo and not later
+
+
+def before(cwd: Path, root: Path | None = None) -> Seen:
+    """What there is for each agent in the whole repository, taken when a write run begins."""
+    root = root or top(cwd)
+    folders, whole = _folders(cwd, root)
+    return Seen(root, {a.name: {i.name: i for i in _look(a.name, _places(a.name, folders), root, Path(cwd).resolve())}
+                       for a in agents.all_adapters() if a.repo_files}, whole)
+
+
+def _same_repo(a: Path | str, b: Path | str) -> bool:
+    """Are both in one repository, its worktrees included? By the git folder itself: a disk may not mind the case."""
+    x, y = holds.repo_dirs(a), holds.repo_dirs(b)
+    try:
+        return bool(x and y) and os.path.samefile(x[1], y[1])
+    except (OSError, ValueError):
+        return True
+
+
+def _checked_out(i: Item, root: Path, old: dict[str, Item]) -> bool:
+    """Is `i` what a new worktree brought: in one of this repository, at the same place with the same content as here?"""
+    if i.unclear or (at := top(i.folder)) == root or not _same_repo(at, root):
+        return False
+    was = old.get(_name(i.path, at))
+    return was is not None and was.sha == i.sha and top(was.folder) == root
+
+
+def hold_changed(was: Seen | None, cwd: Path, record: dict) -> None:
+    """After a sub-agent of a write run ended: settings it added or changed are held for their agent until a person has
+    looked. The run's record keeps, for each file, what it was before, what the run left, and its name from the top of its
+    own checkout (`repo_settings_marks`), by which `why_not` knows it again in another worktree."""
+    if was is None:
+        return
+    now = before(cwd, was.root)
+    if not (was.whole and now.whole):
+        record["repo_settings_search"] = f"stopped after {MAX_FOLDERS} folders: settings further down were not compared"
+    for kind, there in now.items.items():
+        old = was.items.get(kind) or {}
+        marks = record.setdefault("repo_settings_marks", {}).setdefault(kind, {})
+        new: dict[Path, list[tuple[Item, list]]] = {}
+        for i in there.values():
+            first = marks[i.name][0] if i.name in marks else old[i.name].sha if i.name in old else None
+            if i.sha != first and marks.get(i.name, [])[:2] != [first, i.sha] and not (
+                    first is None and _checked_out(i, was.root, old)):
+                new.setdefault(i.folder, []).append((i, [first, i.sha, _name(i.path, top(i.folder))]))
+        listed = record.setdefault("repo_settings_changed", [])
+        for folder, its in new.items():
+            names = [shown(i.name, 200) for i, _ in its]
+            if not holds.looked(kind, folder):
+                holds.hold(kind, folder, look_at=its[0][0].path, names=names, run_id=record["run_id"],
+                           why=f"a run changed settings that {agents.get(kind).label} loads from this repository")
+            marks.update((i.name, mark) for i, mark in its)         # only now: a hold that failed is tried again
+            record["repo_settings_root"] = ascii(str(was.root))
+            listed += [n for n in names if n not in listed]
+        if not marks:
+            del record["repo_settings_marks"][kind]
+    for key in ("repo_settings_marks", "repo_settings_changed"):
+        if not record.get(key):
+            record.pop(key, None)
+
+
+def _changed_by(h: dict, its: list[Item], cwd: Path) -> list[Item]:
+    """The files of `its` that the run of hold `h` changed and that are not as they were before it. All of them when the
+    run's record is gone or says nothing."""
+    try:
+        rec = json.loads((Paths(hub_dir()).runs / h["run_id"] / "run.json").read_text(encoding="utf-8"))
+        marks = {n: m for n, m in rec["repo_settings_marks"][h["kind"]].items() if shown(n, 200) in h["names"]}
+        root = Path(ast.literal_eval(rec["repo_settings_root"]))
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError, SyntaxError):
+        return its
+    if not marks:
+        return its
+    # the same file, under the name it had for that run, and in another checkout the one at the same place
+    same = {m[2]: m[0] for m in marks.values()} if not os.path.isdir(h["cwd"]) or _same_repo(h["cwd"], cwd) else {}
+
+    def changed(i: Item) -> bool:
+        mark = marks.get(_name(i.path, root)) if root in i.path.parents else None
+        return mark is not None and i.sha != mark[0] or i.name in same and i.sha != same[i.name]
+    return [i for i in its if changed(i)]
+
+
+# --- the question before a start ------------------------------------------------------------------------------------
+
+def shown(text: str, most: int = 60) -> str:
+    """Text out of a repository, safe to print in one line."""
+    flat = "".join(" " if c.isspace() else c for c in _LOGIN_IN_URL.sub(r"\1", redact(text))
+                   if c.isspace() or not unicodedata.category(c).startswith("C"))
+    flat = " ".join(flat.split())
+    return flat if len(flat) <= most else flat[:most - 1] + "…"
+
+
+def _said(i: Item) -> str:
+    if i.unclear:
+        return f"{shown(i.name)} ({i.unclear})"
+    runs = commands(i.path)
+    if runs is None:
+        return f"{shown(i.name)} (" + ("rules for commands" if i.path.suffix == ".rules" else
+                                       "ccx cannot read what it starts") + ")"
+    more = f" and {len(runs) - 1} more" if len(runs) > 1 else ""
+    return shown(i.name) + (f' (starts "{shown(runs[0])}"{more})' if runs else "")
+
+
+def _says(its: list[Item]) -> str:
+    left = len(its) - SHOWN
+    return ", ".join(map(_said, its[:SHOWN])) + (f" and {left} more file{'s' * (left > 1)}" if left > 0 else "")
+
+
+def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> str | None:
+    """Why agent `kind` is not to be started in `cwd`; None = go on. loads: whether this start reads the repository's
+    settings at all (ccx leaves them out of Claude's and Codex's read runs)."""
+    a = agents.get(kind)
+    if not a.repo_files or not loads:
+        return None
+    its = items(kind, cwd)
+    if not its:
+        return None
+    how = (f"To allow them as they are now: `ccx held . --kind {kind} --ok`, typed by a person in a terminal in "
+           f"{shown(str(cwd), 300)}; a changed file asks again. Or give the work to another AI")
+    wait = "not started, a person has to look first"
+    ask = mode == "read" and not a.repo_files_off
+    closed = [i for i in its if i.unclear]
+    if ask and closed:
+        return (f"not started: {a.label} starts what settings in a repository name, in a read run too, and ccx cannot "
+                f"look through them here: {_says(closed)}. Give the work to another AI")
+    if holds.looked(kind, cwd):
+        return None
+    asked = False
+    for h in holds.held_all(cwd, kind):
+        if h["kind"] is None:
+            return f"{wait}: {h['why']} ({h['look_at']}). {how}"
+        if h["run_id"] and (which := _changed_by(h, its, cwd)):
+            return (f"{wait}: run {h['run_id']} changed settings that {a.label} loads from this repository, and no "
+                    f"person has looked at them since: {_says(which)}. {how}")
+        asked = asked or not h["run_id"] and h["cwd"] == str(Path(cwd).resolve()) \
+            and h["names"] == sorted({shown(i.name, 200) for i in its})
+    if not ask:
+        return None
+    why = (f"{a.label} starts what settings in a repository name, in a read run too, and has no option to leave "
+           "them out")
+    if not asked:                           # else a person may be looking at that very record now
+        holds.hold(kind, cwd, look_at=its[0].path, names=[shown(i.name, 200) for i in its], why=why)
+    return f"{wait}. {why}: {_says(its)}. {how}"
+
+
+def notice(kind: str, cwd: Path) -> str | None:
+    """The line a write run prints: which programs the repository's own settings name."""
+    if not agents.get(kind).repo_files:
+        return None
+    its = [i for i in items(kind, cwd) if i.unclear or commands(i.path) != []]
+    return f"{agents.get(kind).label} may start what this repository's own settings name: {_says(its)}" if its else None

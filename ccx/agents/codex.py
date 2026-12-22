@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -55,15 +56,58 @@ def _codex_kept_settings() -> list[str]:
     return out
 
 
+def _project_folders(cwd: Path) -> list[str]:
+    """The folders whose trust Codex may look up for a run in `cwd`: every one from it up to the highest with a `.git`
+    (one between that the person trusted counts by itself: measured, 0.179.0), and for a linked worktree the main one.
+    As given and resolved; on Windows in lower case too, as Codex keeps them there (from its source, not run on
+    Windows: ASCII letters only)."""
+    here = Path(cwd).resolve()
+    up = [here, *here.parents]
+    tops = [d for d in up if os.path.lexists(d / ".git")]
+    out = [Path(cwd), here, *(up[:up.index(tops[-1]) + 1] if tops else [])]
+    for top in tops:
+        try:
+            to = Path((top / ".git").read_text(encoding="utf-8").partition("gitdir:")[2].strip())
+            if to.parent.name == "worktrees":
+                out.append((top / to).resolve().parents[2])
+        except (OSError, ValueError, IndexError):
+            pass                          # an ordinary `.git` folder
+    names = [str(f) for f in out]
+    if os.name == "nt":
+        names += [n.lower() for n in names] + [re.sub("[A-Z]", lambda m: m[0].lower(), n) for n in names]
+    return list(dict.fromkeys(names))
+
+
+def has_repo_settings(cwd: Path) -> bool:
+    """A `.codex` in `cwd`, in a folder above it up to the repository's top, or in the main worktree."""
+    return any(os.path.lexists(os.path.join(d, ".codex")) for d in _project_folders(cwd))
+
+
+def without_repo_settings(cwd: Path, perm: list[str]) -> list[str]:
+    """Arguments that start Codex as in a folder nobody has trusted: the repository's own `.codex/` (config, MCP
+    servers, hooks, command rules) is not loaded, whatever ~/.codex/config.toml says of this folder. Reading, git and
+    python in the sandbox work as before; the repository's AGENTS.md is no longer loaded by itself. Measured on codex-cli 0.179.0 with a stand-in model, 2026-12-22: an inline
+    table is taken, `-c projects."<path>".trust_level=...` is not; and in an untrusted folder every command is refused
+    unless approval_policy is given."""
+    # a JSON string is a TOML basic string
+    table = ", ".join(f'{json.dumps(f, ensure_ascii=False)} = {{ trust_level = "untrusted" }}'
+                      for f in _project_folders(cwd))
+    policy = [] if any("approval_policy" in str(a) for a in perm) else ["-c", 'approval_policy="never"']
+    return ["-c", f"projects={{ {table} }}", *policy]
+
+
 def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                      run_dir: Path, resume_id: str | None = None, lean: bool = False,
-                     memories: bool = True) -> Invocation:
+                     memories: bool = True, repo_settings: bool = True) -> Invocation:
     """memories=False ([subagent] codex_memories = false): Codex memories off with the same three settings the
     evaluation's clean room uses (MEMORIES_OFF), and nothing else: --ignore-user-config would also drop the person's
-    provider and sandbox settings."""
+    provider and sandbox settings.
+    repo_settings=False (a read run): see without_repo_settings."""
     last = run_dir / "last_message.json"
     common = ["--json", "-m", model, "-c", f'model_reasoning_effort="{effort}"', *perm,
               "--skip-git-repo-check", "--output-schema", str(RESULT_SCHEMA), "-o", str(last)]
+    if not repo_settings:
+        common += without_repo_settings(cwd, perm)
     isolate = os.environ.get("CCX_CODEX_ISOLATE") == "1"
     if lean or isolate:
         common += ["--ignore-user-config", *_codex_kept_settings()]
@@ -287,6 +331,7 @@ ADAPTER = Adapter(
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
     ask_quota=ask_quota,
     live_cost=True, turn_hook=False, model_args=MODEL_ARGS,
+    repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,
     label="Codex", login_files=("auth.json",), login_how=("codex login",),
     lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
 )
