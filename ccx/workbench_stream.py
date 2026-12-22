@@ -12,10 +12,14 @@ from pathlib import Path
 from . import guardrails, ledger
 from .config import Paths, loads_deep_safe
 
+EVENTS_RE = re.compile(r"events\.(\d{1,6})\.log")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 DEFAULT_LIMIT = 120
 MAX_LIMIT = 250
 MAX_BYTES = 65536
+# Events that only say where the CLI is: their name is enough, the rest is ids and counts.
+BOOKKEEPING = ("system", "rate_limit_event", "thread.started", "turn.started", "turn.completed")
+MAX_EVENT_BYTES = 2 * 1024 * 1024
 MAX_LINE_CHARS = 1000
 MAX_TAIL_READ_BYTES = 2 * 1024 * 1024  # cap initial tail window to 2 MiB on huge logs
 MAX_RECEIPTS_FILE_BYTES = 2 * 1024 * 1024
@@ -27,7 +31,7 @@ def _clip_line(text: str) -> str:
 
 
 def _format_event_line(raw: str) -> tuple[str, str, str | None]:
-    """Turn one JSONL line from `events.visibility.log` into (kind, display_text, ts)."""
+    """Turn one JSONL line a sub-agent printed (Codex or Claude Code) into (kind, display_text, ts)."""
     try:
         ev = loads_deep_safe(raw)
     except ValueError:
@@ -60,97 +64,124 @@ def _format_event_line(raw: str) -> tuple[str, str, str | None]:
     if msg and isinstance(msg.get("content"), list):
         names = []
         for blk in msg["content"]:
+            if isinstance(blk, dict) and blk.get("type") == "tool_result":
+                body = blk.get("content")
+                if isinstance(body, list):
+                    body = next((x["text"] for x in body if isinstance(x, dict) and x.get("text")), "")
+                return "tool", _clip_line("result: " + (str(body or "").strip().splitlines() or [""])[0][:240]), ts
             if isinstance(blk, dict) and blk.get("type") == "tool_use":
                 names.append(str(blk.get("name") or "tool"))
             elif isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text"):
                 return "message", _clip_line(str(blk["text"])), ts
         if names:
             return "tool", _clip_line("tool: " + ", ".join(names[:6])), ts
+    if isinstance(ev.get("result"), str) and ev["result"]:
+        return "message", _clip_line(ev["result"]), ts
+    if ev.get("type") in BOOKKEEPING:
+        return "event", _clip_line(" ".join(str(ev[k]) for k in ("type", "subtype") if ev.get(k))), ts
     return "event", _clip_line(raw), ts
 
 
-def _read_byte_slice(
-    path: Path,
-    *,
-    after: int,
-    limit: int,
-    is_running: bool,
-    formatter,
-) -> tuple[list[dict], int, int, int, bool, bool]:
-    """Read an incremental bounded slice starting at byte offset `after`.
-
-    Returns (chunks, start_cursor, next_cursor, file_size, truncated, reset).
-    Only reads at most MAX_BYTES per poll from disk so memory and CPU stay O(64 KiB) regardless of file size.
-    """
-    size = path.stat().st_size
-    reset = False
-    truncated = False
-    start = after
-    if start > size:
-        # Log rotated or truncated; reset cleanly to current head/tail window.
-        reset = True
-        start = 0
-    if start == 0 and size > MAX_TAIL_READ_BYTES:
-        start = size - MAX_TAIL_READ_BYTES
-        truncated = True
-        reset = True
-
+def _read_part(path: Path, at: int, end: int, *, base: int, limit: int, used: int, hold: bool, skip: bool,
+               formatter) -> tuple[list[dict], int, int, bool]:
+    """Whole lines of one file from byte `at`, at most MAX_BYTES of them. `base`: where the file starts in the stream;
+    `used`: JSON bytes already in this answer; `hold`: keep an unfinished last line back, its writer is still running;
+    `skip`: `at` is in the middle of a line. Returns (chunks, where to go on, used, stopped before the end)."""
+    chunks: list[dict] = []
     with path.open("rb") as fh:
-        fh.seek(start)
+        fh.seek(at)
         # If we jumped into the middle of a huge file, advance past a bounded partial first line.
-        if truncated and start > 0:
+        if skip:
             skipped = fh.readline(MAX_LINE_CHARS * 4)
             if skipped.endswith(b"\n"):
-                start += len(skipped)
+                at += len(skipped)
             else:
-                fh.seek(start)
+                fh.seek(at)
         buf = fh.read(MAX_BYTES)
+        pos = 0
+        while pos < len(buf) and len(chunks) < limit:
+            nl = buf.find(b"\n", pos)
+            raw_line = buf[pos:] if nl == -1 else buf[pos : nl + 1]
+            if nl == -1 and formatter and pos + len(raw_line) == MAX_BYTES:
+                # An event is one line, often longer than a slice (a whole file in a tool's answer): read it to its end.
+                raw_line += fh.readline(MAX_EVENT_BYTES)
+            elif nl == -1 and pos and pos + len(raw_line) == MAX_BYTES:
+                break                                  # the slice ends inside this line: it starts the next one
+            if hold and not raw_line.endswith(b"\n") and at + len(raw_line) >= end:
+                break
+            decoded = raw_line.decode("utf-8", errors="replace")
+            if formatter is None:
+                kind, text, ts = "stdout", _clip_line(decoded), None
+            elif decoded.strip():
+                kind, text, ts = formatter(decoded)
+            else:
+                kind = ""
+            if kind:
+                chunk = {"seq": base + at, "ts": ts, "kind": kind, "text": text}
+                # Measure actual ASCII-escaped JSON size so Chinese/emoji cannot exceed MAX_BYTES.
+                size = len(json.dumps(chunk, ensure_ascii=True, allow_nan=False).encode("ascii")) + 2
+                if used and used + size > MAX_BYTES:
+                    return chunks, at, used, True
+                chunks.append(chunk)
+                used += size
+            pos += len(raw_line)
+            at += len(raw_line)
+    return chunks, at, used, at < end
+
+
+def _read_parts(parts: list[tuple[Path, object]], *, after: int, limit: int, is_running: bool,
+                ) -> tuple[list[dict], int, int, int, bool, bool]:
+    """Read an incremental bounded slice starting at byte offset `after` of the (file, formatter) parts, taken as one
+    stream: only the last part may still grow, so an offset keeps its meaning.
+
+    Returns (chunks, start_cursor, next_cursor, total_size, truncated, reset). However large the files are, a poll
+    reads about MAX_BYTES, or one event when that is longer (up to MAX_EVENT_BYTES).
+    """
+    sizes = [path.stat().st_size for path, _ in parts]
+    total = sum(sizes)
+    start, truncated = after, False
+    reset = start > total
+    if reset:
+        start = 0                    # Log rotated or truncated; reset cleanly to current head/tail window.
+    if start == 0 and total > MAX_TAIL_READ_BYTES:
+        start = total - MAX_TAIL_READ_BYTES
+        truncated = reset = True
 
     chunks: list[dict] = []
-    used_json_bytes = 0
-    offset = start
-    pos = 0
-    buf_len = len(buf)
-    more_in_file = False
-
-    while pos < buf_len and len(chunks) < limit:
-        nl = buf.find(b"\n", pos)
-        if nl == -1:
-            if is_running and (offset + (buf_len - pos)) >= size:
-                # Hold back an incomplete trailing line while the writer is still running.
+    offset, base, used, skip, first = start, 0, 0, truncated, None
+    for (path, formatter), size in zip(parts, sizes):
+        if offset < base + size and len(chunks) < limit:
+            got, at, used, stopped = _read_part(
+                path, offset - base, size, base=base, limit=limit - len(chunks), used=used, formatter=formatter,
+                hold=is_running and path == parts[-1][0], skip=skip)
+            chunks += got
+            offset, skip = base + at, False
+            if first is None and got:
+                first = got[0]["seq"]
+            if stopped:
                 break
-            raw_line = buf[pos:]
-            step = buf_len - pos
-        else:
-            raw_line = buf[pos : nl + 1]
-            step = (nl + 1) - pos
+        base += size
+    if truncated and first is not None:
+        start = first
+    return chunks, start, offset, total, truncated or offset < total, reset
 
-        line_offset = offset
-        decoded = raw_line.decode("utf-8", errors="replace")
-        if formatter is None:
-            kind, text, ts = "stdout", _clip_line(decoded), None
-        else:
-            if not decoded.strip():
-                pos += step
-                offset += step
-                continue
-            kind, text, ts = formatter(decoded)
 
-        chunk = {"seq": line_offset, "ts": ts, "kind": kind, "text": text}
-        # Measure actual ASCII-escaped JSON size so Chinese/emoji cannot exceed MAX_BYTES.
-        chunk_bytes = len(json.dumps(chunk, ensure_ascii=True, allow_nan=False).encode("ascii")) + 2
-        if chunks and used_json_bytes + chunk_bytes > MAX_BYTES:
-            more_in_file = True
-            break
-        chunks.append(chunk)
-        used_json_bytes += chunk_bytes
-        pos += step
-        offset += step
+def _stream_parts(p: Paths, run_dir: Path, is_running: bool) -> tuple[str, list[tuple[Path, object]]]:
+    """Which files the stream of a run is made of, and what to call them."""
+    def inside(path: Path) -> bool:
+        return guardrails._path_stays_inside(path, p.runs) and path.is_file()
 
-    if offset < size:
-        more_in_file = True
-
-    return chunks, start, offset, size, (truncated or more_in_file), reset
+    bg = [(f, None) for f in (run_dir / "bg.log",) if inside(f)]
+    # What each attempt's sub-agent printed, written as it comes (delegate.py). An earlier attempt no longer changes.
+    numbered = sorted((int(m[1]), f) for f in run_dir.glob("events.*.log") if (m := EVENTS_RE.fullmatch(f.name)))
+    events = [(f, _format_event_line) for _, f in numbered if inside(f)]
+    if events:
+        # ccx's own output comes last, and only once it cannot grow in front of another attempt.
+        return "events", events + ([] if is_running else bg)
+    if bg:
+        return "bg.log", bg
+    demo = run_dir / "events.visibility.log"
+    return ("events", [(demo, _format_event_line)]) if inside(demo) else ("none", [])
 
 
 def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_LIMIT) -> dict:
@@ -177,10 +208,6 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
     raw_state = rec.get("state")
     status = raw_state if isinstance(raw_state, str) and raw_state else "unknown"
     is_running = status == "running"
-    bg_log = run_dir / "bg.log"
-    ev_log = run_dir / "events.visibility.log"
-
-    source = "none"
     chunks: list[dict] = []
     start = 0
     next_cursor = 0
@@ -188,16 +215,10 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
     truncated = False
     reset = after_n > 0
 
-    if guardrails._path_stays_inside(bg_log, p.runs) and bg_log.is_file():
-        source = "bg.log"
-        chunks, start, next_cursor, total_bytes, truncated, reset = _read_byte_slice(
-            bg_log, after=after_n, limit=limit_n, is_running=is_running, formatter=None,
-        )
-    elif guardrails._path_stays_inside(ev_log, p.runs) and ev_log.is_file():
-        source = "events"
-        chunks, start, next_cursor, total_bytes, truncated, reset = _read_byte_slice(
-            ev_log, after=after_n, limit=limit_n, is_running=is_running, formatter=_format_event_line,
-        )
+    source, parts = _stream_parts(p, run_dir, is_running)
+    if parts:
+        chunks, start, next_cursor, total_bytes, truncated, reset = _read_parts(
+            parts, after=after_n, limit=limit_n, is_running=is_running)
     else:
         res = rec.get("result") if isinstance(rec.get("result"), dict) else {}
         summary = str(res.get("summary") or rec.get("error") or "").strip()

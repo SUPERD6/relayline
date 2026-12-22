@@ -1038,9 +1038,10 @@ def wall_now() -> str:
 
 def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=None, watch=None,
             watch_every: float = 20.0, on_start=None, stop_file: Path | None = None,
-            stall_sec: float = 0) -> tuple[Outcome, str, str]:
+            stall_sec: float = 0, on_line=None) -> tuple[Outcome, str, str]:
     """Run the sub-agent, streaming stdout so the session id is persisted the moment it appears. `watch()` is
     asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap).
+    `on_line(line)` gets each stdout line as it arrives.
     `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
     timeout marked `stalled`; 0 leaves the run exactly as before. A `stop_file` that already exists starts no
@@ -1141,6 +1142,11 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                 first_event.append((wall_now(), time.perf_counter()))
             line = decode_output(raw)
             out_lines.append(line)
+            if on_line:
+                try:
+                    on_line(line)
+                except Exception:  # noqa: BLE001 — showing the output must never kill the run
+                    pass
             if not seen and on_session:
                 sid = _first_session_id(agent, line.strip())
                 if sid:

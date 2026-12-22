@@ -6,6 +6,7 @@
   const transports = new Map();
   const DEFAULT_MAX_LINES = 1000;
   const DEFAULT_POLL_MS = 2000;
+  const CATCH_UP_MS = 50;
 
   function registerTransport(name, factory) {
     if (!name || typeof factory !== "function") throw new TypeError("transport name and factory required");
@@ -65,7 +66,9 @@
           if (handlers?.onMeta) handlers.onMeta(payload);
           if (!payload.eof && !closed) {
             clearTimer();
-            timer = setTimeout(() => { timer = null; pollOnce(); }, pollMs);
+            // More is already written than fits one answer: catch up now, or a busy agent is never seen live.
+            const behind = Boolean(payload.truncated && payload.chunks?.length);
+            timer = setTimeout(() => { timer = null; pollOnce(); }, behind ? CATCH_UP_MS : pollMs);
           }
           return payload;
         } catch (err) {
