@@ -3,4 +3,4 @@
   stops it once the cap is reached: what it changed stays, no other attempt or review starts, `ccx resume` goes on in its
   session. Read from the session files of Claude Code and Codex (their own sub-agents' too) and from the output of Antigravity and `dsh`. For Gemini
   CLI (usage only at its end) and for a model without a price ccx says before it starts that this cap cannot stop it, in
-  `--dry-run` and on the receipt (`max_usd_late`). A run without `--max-usd` is unchanged. Tested with fake CLIs only.
+  `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`). A run without `--max-usd` is unchanged. Tested with fake CLIs only.

@@ -715,7 +715,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
-     (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes. Cache reads count at their own lower
+     (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
      price. `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.

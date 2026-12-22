@@ -1916,7 +1916,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         own_home = child_env.get("CLAUDE_CONFIG_DIR")
         cap = livecap.for_attempt(
             p, req.max_usd, req.chain_usd + _spent(record), to, cli, spec["model"],
-            lambda text, _s=resume_id, _b=seen.get(resume_id): livecap.so_far(
+            lambda text, _s=None if forking else resume_id, _b=seen.get(resume_id): livecap.so_far(   # never the lead's own
                 cli, record.get("session_id") or _s, text, cwd, t0, _b,
                 Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0)
         late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60)
@@ -1984,8 +1984,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid),
                                               home=Path(ch).expanduser() if ch else None)
             oc.usage = recovered[0] or oc.usage
-            if oc.kind == "max_usd":
-                oc.usage = livecap.with_children(cli, oc.usage or {}, sid, cwd, t0, Path(ch).expanduser() if ch else None, kids)
             # #1214, #818: it reached its session and nothing could be read back: what it spent is unknown, not 0. Not
             # for a failure the CLI itself explained (an API 400 at once): that one spent nothing, as before. What its
             # stream surely shows (Claude's input and cache counts, not the placeholder output) is a known lower bound
@@ -2039,6 +2037,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             except Exception:  # noqa: BLE001 — only refines the estimate
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
+        if cap and oc.kind == "max_usd" and recovered and recovered[0]:      # the cap counted its own sub-agents too
+            oc.usage, extra_usd = livecap.with_children(
+                cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids, cap.price)
+            ae = (ae or 0.0) + extra_usd
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
             **({"receipt": record["receipt"]} if "receipt" in record else {}),

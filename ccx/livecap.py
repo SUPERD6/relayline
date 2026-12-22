@@ -41,9 +41,9 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     else:
         usage = partial_usage(cli, session, stdout, cwd, since=since, before=before, home=home)[0]
         own = [(None, usage, None)] if usage else []
-    if not own:                                   # no transcript (an ephemeral run): what its stream surely shows
-        floor = stream_floor(cli, stdout)
-        own = [(None, floor, None)] if floor else []
+    if not own:                                   # no transcript (an ephemeral run): what its stream surely shows, its
+        floor = stream_floor(cli, stdout)         # sub-agents' requests possibly among it
+        return [(None, floor, None)] if floor else []
     return own + (children(cli, session, cwd, since, home, kids) if session and kids is not None else [])
 
 
@@ -59,17 +59,19 @@ def children(cli: str, session: str, cwd: Path, since: float, home: Path | None 
     return []
 
 
-def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: float, home: Path | None, kids: dict) -> dict:
-    """The usage read back for an attempt the cap stopped, its own sub-agents' included: the cap counted them, so the
-    receipt and the ledger do. Marks Codex's as counted in `kids`."""
-    if cli == "codex" and session:
+def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: float, home: Path | None, kids: dict,
+                  price) -> tuple[dict, float]:
+    """(the usage read back for an attempt the cap stopped with its own sub-agents' added, their USD): the cap counted
+    them, each at its own model's price, so the receipt and the ledger do. Marks Codex's as counted in `kids`."""
+    parts = children(cli, session, cwd, since, home, kids) if session else []
+    if parts and cli == "codex":
         from .agents.codex import _add_children
-        return _add_children(usage, session, since, kids)
+        _add_children({}, session, since, kids)
     out = dict(usage)
-    for _model, u, _requests in children(cli, session, cwd, since, home) if session else []:
+    for _model, u, _requests in parts:
         for k, v in u.items():
             out[k] = (out.get(k) or 0) + v
-    return out
+    return out, sum(price(x) or 0.0 for x in parts)
 
 
 class Cap:
@@ -100,7 +102,9 @@ def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model:
 
     def price(part):                              # as the attempt is priced at its end: Haiku's long prompts, off-peak hours
         its_model, used, requests = part
-        return learn.price_usd(p, agent, its_model or model, used, ts=since, requests=requests)
+        usd = learn.price_usd(p, agent, its_model, used, ts=since, requests=requests) if its_model else None
+        # a sub-agent's model without a price counts at the attempt's own, never as nothing
+        return learn.price_usd(p, agent, model, used, ts=since, requests=requests) if usd is None else usd
     return Cap(cap, spent, price, usage)
 
 

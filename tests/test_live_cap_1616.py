@@ -61,6 +61,15 @@ class TestStopped(Env):
         a = self.record(out)["attempts"][0]
         self.assertEqual(a["usage"]["output_tokens"], 9900)
         self.assertGreater(a["ae_usd"], 0.05)
+        self.assertAlmostEqual(a["ae_usd"], out["max_usd"]["spent"], places=3)
+
+    def test_a_sub_agent_of_another_model_costs_the_same_while_it_works_and_on_the_receipt(self):
+        from ccx.learn import price_usd
+        out = self.go("claude", "0.05", mode="write", env={"FAKE_TRANSCRIPT_OUT": "900", "FAKE_CHILD_OUT": "9000",
+                                                           "FAKE_CHILD_MODEL": "claude-opus-5-5"})
+        a = self.record(out)["attempts"][0]
+        self.assertAlmostEqual(a["ae_usd"], out["max_usd"]["spent"], places=3)
+        self.assertGreater(a["ae_usd"], 1.2 * price_usd(Paths(self.hub), "claude", "sonnet", a["usage"]))
 
     def test_it_is_not_learned_as_the_models_failure(self):
         from ccx.learn import NOT_ABILITY
@@ -102,8 +111,8 @@ class TestCount(unittest.TestCase):
             self.assertEqual([p[1]["output_tokens"] for p in parts], [1, 50])
             self.assertEqual(kids, {})                                   # a look counts nothing as counted
             self.assertEqual(len(livecap.so_far("codex", "s", "", Path.cwd(), 0.0)), 1)      # it may have none
-            u = livecap.with_children("codex", own, "s", Path.cwd(), 0.0, None, kids)
-            self.assertEqual((u["output_tokens"], list(kids)), (51, ["kid"]))
+            u, usd = livecap.with_children("codex", own, "s", Path.cwd(), 0.0, None, kids, lambda part: 0.25)
+            self.assertEqual((u["output_tokens"], usd, list(kids)), (51, 0.25, ["kid"]))
 
     def test_each_part_has_its_own_model_and_long_prompts_their_price(self):
         seen = []
@@ -113,6 +122,11 @@ class TestCount(unittest.TestCase):
                                       lambda text: [(None, {"a": 1}, ["r"]), ("sonnet", {"a": 2}, ["k"])], since=7.0)
             self.assertIsNone(cap.watch())
         self.assertEqual(seen[1:], [("haiku", 7.0, ["r"]), ("sonnet", 7.0, ["k"])])
+
+    def test_a_sub_agents_model_without_a_price_counts_at_the_attempts_own(self):
+        with mock.patch("ccx.learn.price_usd", lambda p, agent, model, u, ts=None, requests=None: None if model == "new" else 2.0):
+            cap = livecap.for_attempt(None, 1.0, 0.0, "claude", "claude", "opus", lambda text: [("new", {"a": 1}, None)])
+            self.assertEqual(cap.watch()[0], "max_usd")
 
     def test_one_that_finishes_as_the_cap_is_reached_keeps_its_result(self):
         import os
