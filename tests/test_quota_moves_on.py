@@ -119,7 +119,7 @@ class TestANamedModel(Moves):
     def test_one_that_began_below_its_pick_is_still_picked_by_its_difficulty(self):
         self.assertEqual(self.ccx("config", "set", "dispatch.cheap_first", "true").returncode, 0)
         rec = self.go("run", "--from", "user", "--to", "claude", "--b", "7", "--mode", "write", "--no-worktree", "--review", "off",
-                      "--check", "python -c pass", "fix the typo", env=OUT)[1]
+                      "--check", "python -m pytest -q x.py", "fix the typo", env=OUT)[1]
         self.assertEqual(self.rungs(rec), ["claude:haiku:low", "codex:gpt-6.1-sol:high"])
 
     def test_no_fallback_is_kept_and_said(self):
