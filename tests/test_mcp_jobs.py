@@ -162,6 +162,28 @@ class TestJobs(AdapterEnv):
         out = self.done(c, c.call("run", task=long, to="claude")["id"])
         self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
 
+    def test_the_one_who_asked_is_told_of_the_cost_cap(self):
+        for name in ("gemini", "antigravity"):
+            self.env[f"CCX_{name.upper()}_BIN"] = str(Path(__file__).parent / "fakes" / f"fake_{name}.py")
+        c = self.client("write", "--max-usd", "0.0001", FAKE_STATUS="hang", FAKE_HANG_S="60")
+        plan = c.call("run", task="look at half.py", to="gemini:flash", mode="read", plan_only=True)
+        self.assertEqual(plan["cost_cap"], "gemini cannot be stopped by it while it works", plan)
+        self.assertNotIn("cost_cap", c.call("run", task="add half.py", to="codex", plan_only=True))
+        free = c.call("run", task="look at a", to="antigravity:gemini-4-hydrogen-medium", mode="read")
+        self.assertEqual(free["cost_cap"], "it leaves out what has no known price", free)
+        self.done(c, free["id"])
+        more = c.call("run", task="go on", after=free["id"], mode="read", plan_only=True)
+        self.assertIn("in the session of", more["by"])
+        self.assertEqual(more["cost_cap"], free["cost_cap"], more)
+        early = self._record_of(state="finished", ok=False, kind="error", session_id="s",
+                                mode="read", first_rung="codex:gpt-6-luna:low")
+        more = c.call("run", task="go on", after=early, mode="read", plan_only=True)     # stopped before an attempt
+        self.assertIn("in the session of", more["by"])
+        self.assertNotIn("cost_cap", more)
+        out = self.done(c, c.call("run", task="add half.py", to="codex:gpt-6-luna:low")["id"])
+        self.assertEqual(out["state"], "stopped at its cost cap", out)
+        self.assertRegex(out["cost_cap"], r"^reached: about \$\d+\.\d\d of \$0.0001, the rest of the attempt did not run$")
+
     def test_what_the_tools_cost_the_one_who_reads_them(self):
         c = self.client("write", "--check", "small=true")
         self.assertEqual(sorted(c.tools), ["ccx_decide", "ccx_note", "ccx_run", "ccx_show"])
