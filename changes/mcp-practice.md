@@ -6,5 +6,5 @@
   and say why a job ended before it began instead of the last line of its log.
 - The answer of the MCP job tools no longer advises `--force`, which they do not offer (#1662).
 - `CCX_<AGENT>_BIN=none` makes ccx treat that AI tool as not installed.
-- The same task sent again to the MCP job tools while it is being done (under another `request_id`, by another AI, or started
-  by hand) gives the id of the job that is doing it, instead of a second job or "not started".
+- `ccx_run` answers `not started` with `same_as` when another job is doing the same task in the same folder (#1588).
+- One damaged run record no longer stops the clean-up of runs whose program died.

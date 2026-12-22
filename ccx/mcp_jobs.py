@@ -89,11 +89,6 @@ def _again(job) -> dict:
     return {"id": job["run_id"], "state": "running", "repeated": True, "next": "ccx_show"}
 
 
-def _same_task(rid: str) -> dict:
-    return {"id": rid, "state": "running", "why": "this job is doing this same task already; it was not started a second time",
-            "next": "ccx_show"}
-
-
 def _moved(rec: dict) -> dict:
     """{"from", "to"} of the last change to another AI, when somebody did take over."""
     return next((m for k in ("takeover", "quota_fallback") if (m := rec.get(k) or {}).get("to")), {})
@@ -241,8 +236,9 @@ class Jobs:
             refused = self._refused(out)
             asks = refused["state"] == "needs the person"          # its rules changed since they were looked at above
             self._forget(seq, rid, why=None if asks else refused)
-            if (same := out.get("same_task")) and self._ours(same):       # started outside this connection: wait for that one
-                return _same_task(same)
+            if same := out.get("same_task"):               # nothing runs under this id: the caller can wait for that one
+                refused = {"state": "not started", "why": "another job is doing this same task now", "same_as": same,
+                           "next": "ccx_show with that id"}
             return self._put_off(a, mode, refused) if asks else {"id": rid} | refused
         out = self._started(rid, mode, why)
         if cancel.is_set():                                # nobody will read its id
@@ -310,8 +306,6 @@ class Jobs:
                 if gone := self._withdrawn(db, rid):       # while this call was on its way
                     return 0, "", gone
                 live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
-                if same := next((r for r in live if r["digest"] == digest), None):     # asked for under another id, or by another
-                    return 0, "", _same_task(same["run_id"])
                 if len(live) >= LIVE:
                     raise Rejected(f"{LIVE} jobs are running already; wait for one of them: "
                                    + ", ".join(r["run_id"] for r in live))
@@ -745,6 +739,8 @@ class Jobs:
         db = self._db()
         try:
             db.execute("BEGIN")                            # both lists as of one moment
+            if job > db.execute("SELECT coalesce(max(changed),0) FROM states").fetchone()[0]:
+                job = note = 0                             # from before this store was made anew: all of it is new
             states = db.execute("SELECT * FROM states WHERE room=? AND changed>? ORDER BY changed", (self.room, job)).fetchall()
             notes = db.execute("SELECT seq, sender, message FROM notes WHERE room=? AND recipient=? AND seq>? AND expires>? "
                                "ORDER BY seq", (self.room, self.actor, note, int(time.time()))).fetchall()
@@ -1110,9 +1106,9 @@ class Jobs:
         for i in items:
             jobs.setdefault(self._first(i["run_id"]), i)   # a fix round is told under the id of its job
         for rid, i in list(jobs.items())[:10]:
-            for rid in dict.fromkeys((rid, i["run_id"])):  # one damaged record hides no other, nor its fix round
+            for one in dict.fromkeys((rid, i["run_id"])):  # one damaged record hides no other, nor its fix round
                 try:
-                    state = self._state(*self._record(rid))
+                    state, rid = self._state(*self._record(one)), one
                     break
                 except DAMAGED:
                     state = "(record cannot be read)"

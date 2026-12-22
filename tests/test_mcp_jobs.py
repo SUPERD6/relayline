@@ -222,22 +222,26 @@ class TestJobs(AdapterEnv):
         self.assertIn("another call", c.call("run", True, task="other", to="codex", request_id="r1")["error"])
         self.assertEqual(len(self.runs()), 1)
 
-    def test_a_task_that_is_being_done_is_not_started_again_under_another_id(self):
-        long = "Compare how the three parsers treat broken input and list each difference"
-        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6", FAKE_WRITE="")
-        for args in ({"task": "add half.py"}, {"task": long, "mode": "read"}):
-            first = c.call("run", to="codex", request_id="a" + args["task"][:1], **args)
-            again = c.call("run", to="codex", request_id="b" + args["task"][:1], **args)
-            self.assertEqual((again["id"], again["state"]), (first["id"], "running"), again)
-            self.assertIn("same task", again["why"])
+    def test_a_task_another_job_is_doing_is_not_started_again(self):
+        task = "Read all of it and say what each of the modules is for"
         self.env |= {"FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "8"}
         byhand = json.loads(self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "read", "--cwd", str(self.repo), "--bg",
-                                     "Read all of it and say what each of the modules is for").stdout)
+                                     task).stdout)["run_id"]
         locks, until = Paths(self.hub).state / "task-locks", time.time() + 20
-        while not any(byhand["run_id"] in f.read_text(encoding="utf-8") for f in locks.glob("*.run")) and time.time() < until:
+        while not any(byhand in f.read_text(encoding="utf-8") for f in locks.glob("*.run")) and time.time() < until:
             time.sleep(0.05)                                                   # its detached half holds the task from then on
-        got = c.call("run", to="codex", mode="read", task="Read all of it and say what each of the modules is for")
-        self.assertEqual((got["id"], got["state"]), (byhand["run_id"], "running"), got)
+        c = self.client()
+        got = c.call("run", to="codex", mode="read", task=task, request_id="r")
+        self.assertEqual((got["state"], got["same_as"]), ("not started", byhand), got)
+        self.assertNotIn("same_as", c.call("show", id=byhand, wait=30))
+        again = c.call("run", to="codex", mode="read", task=task, request_id="r")        # that one is over: now it is done
+        self.assertEqual(again["state"], "running", again)
+        self.assertNotEqual(again["id"], byhand)
+
+    def test_an_upto_of_an_earlier_store_leaves_nothing_out(self):
+        c = self.client()
+        got = self.done(c, c.call("run", task="add half.py", to="codex")["id"])
+        self.assertIn(got["id"], [j["id"] for j in c.call("show", since="5000.3")["jobs"]])
 
     def test_a_start_that_failed_can_be_sent_again_under_the_same_id(self):
         c = self.client()
