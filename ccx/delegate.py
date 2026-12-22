@@ -1686,8 +1686,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if stop_file.exists():                    # stopped between attempts: start nothing more
             oc = Outcome(ok=False, kind="user_stopped", error="stopped by `ccx stop`") if not (oc and oc.ok) else oc
             break
-        if record["attempts"] and look_at_git_config():      # #1656: since the last look, a review may have been ended
-            oc = _git_stop(oc, record)
+        if look_at_git_config():      # #1656: since the last look, a review may have been ended or a quota read
+            oc = _git_stop(oc or Outcome(ok=False, kind="error"), record)
             _write_record(run_dir, record)
             break
         if record["attempts"] and _capped(req, record, "attempt"):   # --max-usd: no further attempt, the lead decides
@@ -2438,7 +2438,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         elif not check_passed and not record["check"].get("stopped"):
             # the sub-agent said it was done; the check says otherwise: that's a failure, and it is learned as one
             record["kind"] = BASELINE_FAILED if only_baseline(record["check"]) else "check_failed"
-    elif cheap_dispatch and same:
+    elif cheap_dispatch and same and not record.get("git_held"):
         record["check"] = early_check[1]
         check_passed = record["check"]["passed"]
         if not check_passed and not record["check"].get("stopped"):

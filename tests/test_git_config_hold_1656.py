@@ -236,31 +236,40 @@ class TestTheRunEndsThere(Held):
             during = workspace.run_check(cmd, self.work)                   # held while it runs
             ran.unlink()
             after = workspace.run_check(cmd, self.work)
-        self.assertFalse(ran.exists())
+            self.assertFalse(ran.exists())
+            f.unlink()
+            in_a_run = workspace.run_check(cmd, self.work, watch_git=False)      # the run itself looks right after it
+        self.assertEqual((in_a_run["passed"], in_a_run["git_held"]), (True, ["core.hookspath"]))
         for got, code in ((during, 0), (after, -1)):
             self.assertEqual((got["passed"], got["exit"], got["git_held"]), (False, code, ["core.hookspath"]), got)
             self.assertIn("ccx held --ok", got["tail"])
 
-    def test_a_hold_that_comes_between_two_attempts_starts_no_second_one(self):
+    def test_a_hold_that_comes_between_the_looks_starts_no_attempt(self):
         from ccx import delegate
         f, text = by_somebody_else(self.env, self.hub, self.work)
         plant = self.top / "plant.py"
         plant.write_text("raise SystemExit(1)\n", encoding="utf-8")
         real, looks = gitconfig.settle, []
 
-        def settle(*a, **kw):
-            got = real(*a, **kw)
-            looks.append(got)
-            if len(looks) == 3:              # after the sub-agent, before and after its check: then it comes
-                f.write_text(text, encoding="utf-8")
-            return got
-        with mock.patch.dict(os.environ, {**self.env, "FAKE_TOUCH": "1"}), \
-                mock.patch.object(gitconfig, "settle", settle):
-            rec = delegate.run(delegate.Request(to="codex", brief="change it", cwd=self.work, mode="write",
-                                                caller="user", review="off", check=f'python "{plant}"'),
-                               Paths(self.hub))
-        self.assertEqual((len(rec["attempts"]), rec["git_held"]), (1, ["core.hookspath"]), (looks, rec["attempts"]))
-        self.assertFalse(rec["ok"])
+        # the looks: before the first attempt, after it, before and after its check, once more by the run, then before
+        # the second attempt. The hold comes just before the first and just before the last of them
+        for at, attempts in ((0, 0), (5, 1)):
+            looks.clear()
+
+            def settle(*a, **kw):
+                if len(looks) == at:
+                    f.write_text(text, encoding="utf-8")
+                looks.append(real(*a, **kw))
+                return looks[-1]
+            with self.subTest(attempts=attempts), mock.patch.dict(os.environ, {**self.env, "FAKE_TOUCH": "1"}), \
+                    mock.patch.object(gitconfig, "settle", settle):
+                rec = delegate.run(delegate.Request(to="codex", brief="change it", cwd=self.work, mode="write",
+                                                    caller="user", review="off", check=f'python "{plant}"'),
+                                   Paths(self.hub))
+                self.assertEqual((len(rec["attempts"]), rec["git_held"]), (attempts, ["core.hookspath"]), looks)
+                self.assertEqual((rec["ok"], rec["kind"]), (False, "env"), rec.get("error"))
+                self.assertIn("ccx held --ok", rec["error"])
+            f.unlink()
 
     def test_a_fix_round_that_cannot_start_leaves_the_review_s_result(self):
         from ccx import delegate, review
