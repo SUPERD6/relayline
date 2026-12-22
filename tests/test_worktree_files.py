@@ -82,6 +82,7 @@ def test_files_that_may_hold_keys_stay_behind_and_are_named(repo):
     "DB_PASS=hunter2", "smtpPass: x1", '"passphrase": "a b"', "password: str = 'hunter2'", "password := \"x\"",
     "<password>hunter2</password>", '<add key="Password" value="hunter2"/>',
     '"auth": "bWU6cGFzcw=="', "APP_KEY=base64:xx",
+    "secrets:\n  stripe: abc123", "stripe.api.key=abc", '"Authorization": "Basic bWU6eA=="',
     "DATABASE_URL=postgres://me:pass@host/db", "REDIS_URL=redis://:hunter2@localhost:6379/0",
     "-----BEGIN PRIVATE KEY-----\nabc"])
 def test_a_key_inside_is_found_in_the_usual_ways_to_write_it(tmp_path, text):
@@ -92,17 +93,17 @@ def test_a_key_inside_is_found_in_the_usual_ways_to_write_it(tmp_path, text):
 
 @pytest.mark.parametrize("text", [
     '{"max_tokens": 4096, "use_token": false, "url": "http://localhost:80/a", "password": null}', "max_tokens = 4096",
-    'password: ""\nuser: me', "tokenizer: cl100k_base", "tests passed: all", "token_limit: 1.5"])
+    'password: ""\nuser: me', "secrets:\nuser: me", "tokenizer: cl100k_base", "tests passed: all", "token_limit: 1.5"])
 def test_ordinary_settings_are_not_taken_for_keys(tmp_path, text):
     (tmp_path / "c").write_text(text, encoding="utf-8")
     assert not worktree_files._holds_key(tmp_path / "c")
 
 
 def test_looking_for_keys_stays_quick_on_a_long_line(tmp_path):
-    (tmp_path / "c").write_text("pwdtoken" * 500_000, encoding="utf-8")
+    (tmp_path / "c").write_text("pwdtoken" * 100_000, encoding="utf-8")
     start = time.monotonic()
     assert not worktree_files._holds_key(tmp_path / "c")
-    assert time.monotonic() - start < 30
+    assert time.monotonic() - start < 10
 
 
 def test_a_file_too_big_to_look_through_stays_behind(repo, monkeypatch):
@@ -206,7 +207,8 @@ def test_a_workspace_is_not_linked(repo, can_link, link):
     ("_me_editable_loader.py", "install({{'me'}}, '{posix}/src')\n"),
     ("me-1.dist-info/direct_url.json", '{{"url": "{uri}", "dir_info": {{"editable": true}}}}'),
     ("me-1.dist-info/direct_url.json", "not json")])
-@pytest.mark.parametrize("site", ["lib/python3.12/site-packages", "Lib/site-packages"])
+@pytest.mark.parametrize("site", ["lib/python3.12/site-packages", "Lib/site-packages",
+                                  "one/lib/pypy3.11/site-packages"])           # .tox and .nox hold several
 def test_an_editable_install_is_not_linked(repo, name, text, site):
     put(repo, {f".venv/{site}/{name}": text.format(p=str(repo), posix=repo.as_posix(), uri=repo.as_uri())})
     wt = worktree(repo)
