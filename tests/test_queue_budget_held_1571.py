@@ -188,12 +188,24 @@ class TestSideBySide(Loops):
 
     def test_writers_the_budget_holds_back_still_get_their_own_worktree(self):
         # the first goes alone, as its cost is not known; left in the project folder, its changes would keep the
-        # two after it, which start together, from having worktrees
+        # two after it, which start together, from having worktrees, and from being accepted
         ids = self.writers(3)
         wq.set_budget(self.root, 20)
         self.run_queue()
         self.assertEqual(self.live_at_start, [1, 1, 2])
         self.assertEqual([self.trees[i] for i in ids], [True, True, True])
+
+    def test_the_last_of_them_too_although_nobody_waits_any_more(self):
+        ids = self.writers(2)
+        wq.set_budget(self.root, 5)
+        self.run_queue()
+        self.assertEqual((self.peak, [self.trees[i] for i in ids]), (1, [True, True]))
+
+    def test_a_writer_that_waited_only_for_a_reader_works_in_the_project_folder(self):
+        ids = self.writers(0) + self.add(3) + [wq.add(self.root, "t", "3", mode="write")["id"]]
+        wq.set_budget(self.root, 5)
+        self.run_queue()
+        self.assertEqual((self.peak, [self.trees[i] for i in ids]), (1, [False, False]))
 
     def test_a_writer_with_nobody_after_it_works_in_the_project_folder(self):
         ids = self.writers(1)
@@ -210,8 +222,14 @@ class TestSideBySide(Loops):
             self.run_queue()
         self.assertEqual((self.peak, shared), (1, []))
 
+    def test_a_raised_budget_is_seen_with_once_too(self):
+        self.raised("refill", once=True)
+
     @both
     def test_a_raised_budget_is_seen_while_a_piece_still_runs(self, how):
+        self.raised(how)
+
+    def raised(self, how, once=False):
         self.add(3, 2, budget_usd=3)
         wq.set_budget(self.root, 4)
         orig = workqueue._one
@@ -219,11 +237,11 @@ class TestSideBySide(Loops):
         def one(it, *a, **kw):
             if not self.started:                        # raised only after the second was held back
                 threading.Timer(0.1, wq.set_budget, (self.root, 20)).start()
-                self.takes = 1.5
+                self.takes = 4
             return orig(it, *a, **kw)
         workqueue._one = one
         with mock.patch.object(resources, "POLL", 0.1):
-            self.run_queue(how)
+            self.run_queue(how, once=once)
         self.assertEqual(self.peak, 2)
 
     def test_a_budget_set_while_a_piece_runs_counts_that_piece(self):

@@ -705,7 +705,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      the cost of the dearest piece of the same mode (read or write) this queue has finished, else of the dearest among the
      last 20 such runs of queue pieces in the ledger, else of this queue's dearest of the other mode. When nothing is
      known, one piece runs first; if its cost cannot be told either (no price, no usage), others of its mode no longer wait. A piece that does not fit waits for a running one to
-     end, with a line on stderr. A piece that would run alone starts as long as the budget is not used up, so the queue can
+     end, with a line on stderr. Writers that take turns because of the budget still get a worktree each, as parallel ones do.
+     A piece that would run alone starts as long as the budget is not used up, so the queue can
      still go over by that piece, and by more when a piece costs more than was held for it. A budget of 0 means that nothing
      may be spent: no piece starts (unlike `--max-usd 0`, which is no limit).
    - How to use a preset, step by step: [pipeline](pipeline.md).

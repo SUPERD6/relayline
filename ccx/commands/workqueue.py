@@ -862,8 +862,8 @@ def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, wai
     than one, each new one gets a worktree, as in `ccx batch`. Outside git there is no worktree, and with uncommitted
     changes a worktree (made from the last commit) would miss them: then they share the folder, as before (listed
     in st["shared"]); task-split's `files` keep them apart. st["git"] caches whether the project is in git.
-    `waiting`: writers with a free slot that wait for room in the budget only (#1571). They may start beside these, or
-    after them in a folder these left with changes, so they count as if they started now."""
+    `waiting`: writers that take turns with these only because of the budget (#1571). In one folder the changes of the
+    first would stand in the way of the next, and of accepting it, so they count as if they started now."""
     if not new or len(new) + len(alongside) + waiting < 2:
         return {}
     if st.get("git") is None:
@@ -1048,6 +1048,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     st = {"git": None, "shared": shared if shared is not None else []}
     started: set[str] = set()           # an item is tried once per `q run` (one routing skipped stays todo)
     later: set[str] = set()             # --once: its pieces that wait for room in the budget
+    turns: set[str] = set()             # #1571: writers the budget held back while another one got its own worktree
     stop: dict | None = None
     first = True
     approved = getattr(a, "approved_batch", None)
@@ -1095,7 +1096,9 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     _peers(report, running + new)
                     tree = _place(root, [it["id"] for it in new if _writer(it)],
                                   {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st,
-                                  waiting=sum(map(_writer, short)))
+                                  waiting=sum(map(_writer, short)) + any(it["id"] in turns for it in new))
+                    if tree:
+                        turns.update(it["id"] for it in short if _writer(it))
                     for it in new:
                         started.add(it["id"])
                         got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None),
@@ -1115,7 +1118,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
             # a piece held by another folder, or by a budget the person may raise, is asked about again every POLL
             # seconds, not only when one of ours ends
             t0 = time.monotonic()
-            fin, _ = wait(list(live), timeout=resources.POLL if (held or short) and stop is None and not a.once else None,
+            look = stop is None and (short or held and not a.once)
+            fin, _ = wait(list(live), timeout=resources.POLL if look else None,
                           return_when=FIRST_COMPLETED)
             if held and not fin and not a.once and not report.tick(time.monotonic() - t0):
                 report.give_up(held)                  # the line is given up: no one is asked for these again
