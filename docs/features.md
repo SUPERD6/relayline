@@ -1642,8 +1642,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     after instead, and names the keys that changed in the receipt (`git_config_changed`, with `needs_lead`), without the
     ones these commands, `git submodule` and editors write: it is in no diff, and `ccx undo` does not put it back. Names
     only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
-    same minutes is named too, and so is a change in a file the config includes. Not compared: `.git/hooks`, a
-    submodule's own config, your global git config, and a run whose ccx was killed, closed with `--abandon`, or ended
+    same minutes is named too, and so is a change in a file the config includes. Not compared: `.git/hooks` and a
+    submodule's own config (#1674), your global git config, and a run whose ccx was killed, closed with `--abandon`, or ended
     with Ctrl+C during its check or review.
   - Some of those settings make git **start a program by itself** or read from another place: `core.hooksPath`,
     `core.fsmonitor`, `core.sshCommand`, `credential.helper`, an alias, a filter, diff or merge driver, `include.path`,
@@ -1655,7 +1655,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     `ccx held --ok` in a terminal; `ccx resume <run>` then goes on and checks the work. An agent cannot say it for
     you: the command wants a terminal with no agent around it. ccx never changes the file back. `npm install` in a project
     with husky sets `core.hooksPath` the first time: that stops a run once too. Git that you, the lead or an already
-    running sub-agent start yourselves is not stopped.
+    running sub-agent start yourselves is not stopped, and neither is the first git of a review that starts while the
+    check command is still running. A repository the run itself makes counts too.
   - `--mode read` makes any of them analysis-only by request; Codex's is its read-only sandbox, Claude's is an allow-list with a pre-run command check (#706) and partial deny rules (#672), still not a write barrier (#650, #682); Gemini's plan mode and DeepSeek's read-only mode have not been tested as write barriers. Parallel writers go to separate git worktrees.
 - Worktree placement: `[worktree] location = "sibling"` keeps the existing default,
   `<repo parent>/.ccx-worktrees/<repo name>/<run_id>`. Set `ccx config set worktree.location inside` to put new

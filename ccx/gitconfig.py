@@ -152,7 +152,8 @@ def settle(before: State | None, cwd: Path, run_id: str, record: dict) -> bool:
         found = next(iter(before), None) or _dirs(cwd)[1] / "config"
         holds.hold("git", cwd, look_at=found, names=record["git_held"], repo=found.parent, run_id=run_id,
                    why="ccx starts no git and no sub-agent in this repository, and you should run no git there either, "
-                       f"because run {run_id} changed settings that make git start a program or read from another place")
+                       f"because run {run_id} changed settings that make git start a program or read from another "
+                       "place")
     return bool(risky)
 
 
@@ -173,6 +174,6 @@ def said(names: list[str]) -> str:
 
 def said_held(names: list[str]) -> str:
     return (f"git_config: settings that make git start a program or read from another place changed during this run "
-            f"({holds.listed(names)}); nothing was checked, reviewed or accepted after that, and ccx starts no git and no "
-            "sub-agent in this repository until a person has looked: run no git here either, ask the person to open "
+            f"({holds.listed(names)}); nothing was checked, reviewed or accepted after that, and ccx starts no "
+            "git and no sub-agent in this repository until a person has looked: run no git here either, ask the person to open "
             "the repository's .git/config in an editor and then type `ccx held --ok` in a terminal")
