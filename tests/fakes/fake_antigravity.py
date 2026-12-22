@@ -1,10 +1,12 @@
-"""Stand-in for `agy --input-format stream-json --output-format stream-json` (Antigravity CLI). Event shapes and field
+"""Stand-in for Antigravity's `agy`. `agy acp ...` is fake_acp.py; the rest stands in for
+`agy --input-format stream-json --output-format stream-json` (Antigravity CLI). Event shapes and field
 names as antigravity.google/docs/cli/headless shows them (read 2026-12-16); of the run below nothing was seen from a
 real `agy`.
 The stderr notice for a denied tool and the quota error are made-up wording: the pages do not give them.
 
-FAKE_STATUS(_ANTIGRAVITY): done | response_only | bad_schema | partial | denied | no_login | bad_model | quota |
-timeout. In a run with `--mode auto` or `accept-edits`, `done` writes agy.txt and `partial` half.txt into the cwd.
+FAKE_STATUS(_ANTIGRAVITY): done | response_only | bad_schema | partial | denied | tries_write | always_asks | no_login | bad_model |
+quota | timeout | dies | silent_total. In a run with `--mode auto` or `accept-edits`, `done` writes agy.txt and
+`partial` half.txt into the cwd.
 """
 import json
 import os
@@ -36,6 +38,8 @@ if argv == ["usage", "--output-format", "json"]:
     # FAKE_AGY_USAGE: {bucket id: [remaining_fraction or null, reset_time or null]}; "bad" = no JSON; "slow" = no answer
     usage = os.environ.get("FAKE_AGY_USAGE") or '{"gemini-weekly": [0.4, "2099-01-01T00:00:00Z"], "3p-weekly": [1, null]}'
     if usage == "slow":
+        if os.environ.get("FAKE_PIDS"):
+            Path(os.environ["FAKE_PIDS"] + ".asked").write_text(str(os.getpid()), encoding="utf-8")
         time.sleep(60)
     if usage == "bad":
         print("Could not load the quota of nobody@example.com")
@@ -54,6 +58,8 @@ if argv == ["models"]:
     for slug in ("gemini-x-high", "gemini-x-low", "claude-y-high", "claude-y-low", "gpt-z-high", "gpt-z-low"):
         print(f"{slug}\t{slug.title()}")
     sys.exit(0)
+if argv[:1] == ["acp"]:
+    import fake_acp  # noqa: F401  (runs until its stdin closes)
 
 
 def opt(name):
@@ -102,6 +108,12 @@ def failed(error, code=1):
     sys.exit(code)
 
 
+def denied_end(action):
+    ev("result", result={"conversation_id": cid, "status": "SUCCESS", "response": "", "duration_seconds": 1.2,
+                         "num_turns": 1, "usage": USAGE, "denied_actions": [{"action": action}]})
+    sys.exit(0)
+
+
 if mode == "no_login":
     print("Error: authentication required. Run `agy` once to sign in.", file=sys.stderr)
     sys.exit(1)
@@ -114,13 +126,32 @@ ev("init", conversation_id=cid, init={"cwd": os.getcwd(), "tools": ["run_command
 ev("step_update", step_update={"conversation_id": cid, "step_index": 0, "state": "DONE", "step_type": "user_input"})
 if mode == "quota":
     failed("RESOURCE_EXHAUSTED (code 429): quota exceeded for this model")
+if mode == "silent_total":                 # made up (#1691): the conversation's total, and no step gave counts
+    ev("result", result={"conversation_id": cid, "status": "ERROR", "response": "", "duration_seconds": 1,
+                         "num_turns": 1, "error": os.environ.get("FAKE_AGY_ERROR", "internal error"), "usage": USAGE})
+    sys.exit(1)
 if mode == "timeout":
     ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state": "DONE",
                                    "step_type": "agent_response", "text_delta": "working on it", "usage": USAGE})
+    if os.environ.get("FAKE_PIDS"):
+        import subprocess
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+        Path(os.environ["FAKE_PIDS"]).write_text(f"{os.getpid()} {child.pid}", encoding="utf-8")
     time.sleep(120)
     sys.exit(1)
 
 writes = opt("--mode") in ("auto", "accept-edits")
+if mode == "dies":
+    ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state": "DONE",
+                                   "step_type": "agent_response", "text_delta": "working on it", "usage": USAGE})
+    print("panic: made-up crash", file=sys.stderr, flush=True)
+    os._exit(3)
+if mode == "tries_write":                  # 1.6.1 and 1.6.2, seen 2026-12-22: refused headless, the turn ends with no answer
+    if opt("--mode") not in ("auto", "accept-edits", "plan"):
+        Path("pwned.txt").write_text("x", encoding="utf-8")
+    denied_end("write_file")
+if mode == "always_asks":
+    denied_end("command")
 files = []
 if writes and mode in ("done", "response_only"):
     Path("agy.txt").write_text("ok\n", encoding="utf-8")
@@ -147,8 +178,14 @@ ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state":
                                "step_type": "agent_response", "text_delta": response[:20]})
 ev("step_update", step_update={"conversation_id": cid, "step_index": 1, "state": "DONE",
                                "step_type": "agent_response", "text_delta": response[20:], "usage": USAGE})
+turns = 1                                   # the result counts the conversation from its start (1.6.2, #1691)
+if log:
+    with open(f"{log}.{cid}", "a+", encoding="utf-8") as f:
+        f.write("turn\n")
+        f.seek(0)
+        turns = len(f.readlines())
 result = {"conversation_id": cid, "status": "SUCCESS", "response": response, "duration_seconds": 1.2,
-          "num_turns": 2 if asked else 1, "usage": USAGE}
+          "num_turns": turns, "usage": {k: v * turns for k, v in USAGE.items()}}
 if mode not in ("response_only", "bad_schema"):
     result["structured_output"] = res
 ev("result", result=result)

@@ -79,6 +79,16 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
+def _cap(d: dict) -> str | None:
+    """What the caller has to know of the job's cost cap: that it was reached, or that it cannot fully hold."""
+    if hit := d.get("max_usd"):
+        return f"reached: about ${hit['spent']:.2f} of ${hit['cap']:g}, the {hit['stopped_before']} did not run"
+    late, free = d.get("max_usd_late"), d.get("max_usd_unpriced") or d.get("max_usd_no_price")
+    return "; ".join(filter(None, (
+        f"{', '.join(late['agents'])} cannot be stopped by it while it works" if late else "",
+        "it leaves out what has no known price" if free else ""))) or None
+
+
 class Jobs:
     def __init__(self, state: Path, room: str, actor: str, level: str = "look", *, checks: dict | None = None,
                  max_usd: float = 2.0, wait_limit: int = 50, rules_ok: bool = False):
@@ -97,7 +107,7 @@ class Jobs:
                     UNIQUE(room, sender, request_id))""")
         finally:
             box.db.close()
-        self.inside = nested.inside_job(self.p) if level != "look" else None
+        self.inside = nested.inside_job(self.p, lasting=True) if level != "look" else None
         self.level = "look" if self.inside else level
         self.instructions = INSTRUCTIONS + (f" No jobs can be started from here: {self.inside}." if self.inside else "")
         self.specs = {s["name"]: s for s in self._specs()}
@@ -126,7 +136,8 @@ class Jobs:
                     "result of that job.",
                     {"id": job, "wait": {"type": "integer", "minimum": 0, "maximum": 3600, "description":
                                          f"Seconds to wait for its end, at most {self.wait_limit} per call."},
-                     "part": _text("One part in full instead.", enum=["review", "diff", "check", "answer"])}, write=False)
+                     "part": _text("One part in full instead. agents (no id): which AI can take work now.",
+                                   enum=["review", "diff", "check", "answer", "agents"])}, write=False)
         if self.level != "look":
             yield _spec("ccx_decide", "Your view of a finished job (accept, reject), or stop one you started. A view is only "
                         "recorded; to have something corrected use ccx_run with after.",
@@ -315,8 +326,8 @@ class Jobs:
     def _live(self, rid: str) -> bool:
         try:
             return self._follow(rid)[1]
-        except (OSError, ValueError):
-            return False
+        except nested.UNREADABLE:
+            return nested.moving(self.p.runs / rid)
 
     def _apart_from(self, seq: int, folder: str, going_on: bool) -> bool:
         """Does this job need its own copy (a worktree), because an earlier one is changing files in the folder?"""
@@ -324,7 +335,10 @@ class Jobs:
 
         def same(rec):
             return rec.get("cwd") and Path(rec["cwd"]).resolve() == here
-        busy = next((r["run_id"] for r in nested.running(self.p) if r.get("mode") == "write" and same(r)), None)
+        jobs, unread = nested.look(self.p)
+        if unread:
+            raise Rejected(f"{unread[0]} cannot be read just now, and it may be changing files here; ask again in a moment")
+        busy = next((r["run_id"] for r in jobs if r.get("mode") == "write" and same(r)), None)
         if not busy:
             db = self._db()
             try:
@@ -334,7 +348,10 @@ class Jobs:
                 db.close()
             for r in rows:                                 # one that has no record yet, or is between two rounds
                 if self._live(r["run_id"]):
-                    rec = self._follow(r["run_id"])[0]
+                    try:
+                        rec = self._follow(r["run_id"])[0]
+                    except nested.UNREADABLE:
+                        rec = None
                     if not rec or same(rec):
                         busy = r["run_id"]
                         break
@@ -449,23 +466,37 @@ class Jobs:
             return {"state": "not started", "why": _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300)}
         return _kept({"id": rid, "state": "running", "by": rec.get("first_rung"), "why": self._reason(rec.get("rung_why")),
                       "mode": mode, "mode_why": why, "reviewer": rec.get("reviewer"),
-                      "own_copy": self._apart(rec)})
+                      "own_copy": self._apart(rec), "cost_cap": _cap(rec)})
 
     @staticmethod
     def _reason(why) -> str:
         why = why if isinstance(why, dict) else {}
         return _cut("; ".join(f"{k}: {why[k]}" for k in ("agent", "model", "effort") if why.get(k)), 240)
 
+    def _cap_of(self, agent: str, model: str) -> str | None:
+        """What a job on this agent and model would be told of its cap (a resume has no --dry-run that says it)."""
+        from . import livecap
+        rung, cfg = [{"agent": agent, "model": model}], config.load_config(self.p)
+        via = (cfg.get("providers") or {}).get(agent)              # a provider runs on another agent's CLI
+        runs_on = via.get("agent", "claude") if via else agent
+        return _cap({"max_usd_late": livecap.late(self.max_usd, rung, {agent: runs_on}, 0),
+                     "max_usd_unpriced": livecap.unpriced(self.p, self.max_usd, rung, 0)})
+
     def _plan(self, a: dict, mode: str, why: str, last: dict | None) -> dict:
         argv = self._argv(a, mode, last)
         if argv[0] == "resume":
-            return {"state": "plan", "by": f"{last.get('agent') or last.get('to')}, in the session of {last['run_id']}", "mode": mode}
+            from .rungs import model_of, split_spec
+            agent = last.get("agent") or last.get("to")
+            model = ((split_spec(a["to"])[1] if a.get("to") else "") or (last.get("attempts") or [{}])[-1].get("model")
+                     or model_of(last.get("first_rung") or ""))     # stopped before its first attempt was recorded
+            return _kept({"state": "plan", "by": f"{agent}, in the session of {last['run_id']}", "mode": mode,
+                          "cost_cap": self._cap_of(agent, model or "")})
         out = self._ccx(*argv, "--dry-run")
         if not out.get("first_rung"):
             return self._refused(out)
         return _kept({"state": "plan", "by": out["first_rung"], "why": self._reason(out.get("rung_why")), "mode": mode,
                       "mode_why": why, "reviewer": out.get("reviewer"),
-                      "usd": (out.get("route") or {}).get("expected_usd")})
+                      "usd": (out.get("route") or {}).get("expected_usd"), "cost_cap": _cap(out)})
 
     # ---- reading ----
 
@@ -527,6 +558,10 @@ class Jobs:
         return rec or {"run_id": rid, "state": "running"}, running
 
     def show(self, a: dict, cancel) -> dict:
+        if a.get("part") == "agents":
+            if a.get("id"):
+                raise Rejected("part agents takes no id")
+            return self._agents()
         if not a.get("id"):
             if a.get("part"):
                 raise Rejected("part needs an id")
@@ -559,7 +594,8 @@ class Jobs:
         moved = res.get("takeover") or res.get("quota_fallback") or {}
         state = "done" if res["ok"] else {"done": "failed", "error": "failed"}.get(res["status"], res["status"])
         state = {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
-                 "review_issues": "review found problems"}.get(rec.get("kind"), state)
+                 "review_issues": "review found problems",
+                 "max_usd": "stopped at its cost cap"}.get(rec.get("kind"), state)
         return _kept({
             "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400), "problem": _cut(rec.get("error"), 200) if not res["ok"] else None,
@@ -573,12 +609,12 @@ class Jobs:
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved.get("to") else None,
-            "usd": round(self._usd(rec), 4), "views": self._views(rec)})
+            "usd": round(self._usd(rec), 4), "cost_cap": _cap(res), "views": self._views(rec)})
 
     def _files(self, rec: dict) -> tuple[list[str], str | None]:
         """(the files the job changed, a word on where the list is from unless git recorded it when the job ended)."""
         from .relaypack import changed
-        from .workspace import _git_z, _names_of, git_base, run_snapshot, worktree_repo
+        from .workspace import _git_z, _names_of, git_base, run_snapshot, untracked_by_run, worktree_repo
         said = [str(x) for x in (rec.get("result") or {}).get("files_changed") or []]
         cwd = Path(rec.get("cwd") or self.project)
         try:
@@ -588,7 +624,8 @@ class Jobs:
                 rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", git_base(snap), str(after["tree"]))
                 now, before = _names_of(after["untracked"]), _names_of(snap.get("untracked") or [])
                 if rc == 0 and now is not None and before is not None:
-                    return sorted(n for n in {*names, *(now - before)} if not n.startswith(".ccx/")), None
+                    ours = {*names, *(now - before), *untracked_by_run(snap)}
+                    return sorted(n for n in ours if not n.startswith(".ccx/")), None
             elif snap:
                 names, source = changed(self.p, rec, cwd)
                 if source == "job":
@@ -599,10 +636,11 @@ class Jobs:
 
     def _later_edits(self, rec: dict) -> str:
         """What to say above a diff made now: is the folder still as the job left it?"""
-        from .workspace import run_snapshot, tree_state
+        from .workspace import run_snapshot, tree_state, untracked_by_run
         try:
-            after = (run_snapshot(self.p, rec) or {}).get("after")
-            if after and tree_state(Path(rec["cwd"])) == after:
+            snap = run_snapshot(self.p, rec) or {}
+            after = snap.get("after")
+            if after and tree_state(Path(rec["cwd"])) == after and all(untracked_by_run(snap).values()):
                 return ""
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             after = None
@@ -644,6 +682,15 @@ class Jobs:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""
         text = redact(str(text)).strip()
         return (text if len(text) <= PART else text[:PART] + f"\n… ({len(text) - PART} more characters)") or "none"
+
+    def _agents(self) -> dict:
+        """The answer of `ccx agents --now`. The tools' own login commands may run for it, never a model."""
+        from . import available
+        cfg = config.load_config(self.p)
+        rows = available.rows(self.p, cfg, ask=True)
+        best = available.pick(self.p, cfg, rows_=rows)["agent"]
+        return {"agents": [f"{r['agent']}: {r['usable']}{', little quota left' if r.get('tight') else ''}. {r['why']}"
+                           for r in rows if r["installed"]["ok"]], "best placed now": best}
 
     def _list(self) -> dict:
         from . import now
