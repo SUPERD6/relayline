@@ -264,9 +264,10 @@ class TestWinLeftRules(t13.Base):
     OnWindows). Numbers: 100 the recorded sub-agent, begun at T0."""
     T0 = 134_000_000_000_000_000
 
-    def left(self, table, starts, alive=None, me=9000, recorded=None):
+    def left(self, table, starts, alive=None, me=9000, recorded=None, then=()):
+        """`then`: what a second look at the process list gives, when it is not the same."""
         from ccx import runners
-        with mock.patch.object(runners, "_win_table", return_value=table), \
+        with mock.patch.object(runners, "_win_table", side_effect=[table, *(then or [table])]), \
                 mock.patch.object(runners, "_win_start_int", side_effect=lambda p: starts.get(p)), \
                 mock.patch.object(runners, "pid_alive", side_effect=lambda p: p in (alive if alive is not None else starts)), \
                 mock.patch("os.getpid", return_value=me):
@@ -294,12 +295,14 @@ class TestWinLeftRules(t13.Base):
         """#1636: listed, then gone when its start is read, as if it had never been listed."""
         table = {100: (4, "agent.exe"), 200: (100, "a.exe"), 9000: (4, "ccx")}
         starts = {200: self.T0 + 10, 9000: self.T0}
-        self.assertEqual(self.left(table, starts, alive=(200, 9000)), [200])
+        without = {p: x for p, x in table.items() if p != 100}
+        self.assertEqual(self.left(table, starts, then=[without]), [200])
 
     def test_a_number_held_by_a_process_that_cannot_be_read_judges_nothing(self):
         table = {100: (4, "locked.exe"), 200: (100, "a.exe"), 9000: (4, "ccx")}
-        starts = {200: self.T0 + 10, 9000: self.T0}
-        self.assertEqual(self.left(table, starts, alive=(100, 200, 9000)), [])
+        starts = {200: self.T0 + 10, 9000: self.T0}              # Windows: pid_alive(100) says no, access is refused
+        self.assertEqual(self.left(table, starts), [])
+        self.assertEqual(self.left(table, starts, then=[None]), [])     # no second list: nothing is known of it
 
     def test_older_than_its_parent_ended_or_unreadable_are_not_counted(self):
         table = {200: (100, "old.exe"), 300: (100, "ended.exe"), 400: (100, "locked.exe"),
