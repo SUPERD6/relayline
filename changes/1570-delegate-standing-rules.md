@@ -1,2 +1,3 @@
-- `agent-delegate` skill: the person's own standing rule that covers a kind of work now counts as the yes (no second
-  ask; still scoped, checked and reviewed), and `--review` stays at auto unless their rules set it (#1570).
+- `agent-delegate` skill: the person's own standing rule that covers a kind of large, checkable work is now the yes in
+  advance (no proposal or wait; still routed, scoped, checked and reviewed), and `--review` stays at auto unless their
+  rules set it (#1570).
