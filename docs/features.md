@@ -1568,7 +1568,8 @@ check; no improvement in task success or savings has been measured here.
 ### Which AI can take work now (`ccx agents --now`)
 
 One line per installed tool: version, login, quota and the models ccx would use, each with where it was read and
-when, and at the end who can take work, with a reason. `--json` gives the same as rows (`ccx/available.py`: `rows`,
+when, and at the end who can take work, with a reason. A share is always what is left ("weekly quota 36% left, resets
+12-26 17:33"), and an old reading is called one. `--json` gives the same as rows (`ccx/available.py`: `rows`,
 `pick`, for code that needs to know who can take over).
 
 - `usable` is `no` when it cannot run: not installed, logged out, no model configured (Antigravity can do without one, below),
@@ -1613,7 +1614,8 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
 - The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
-  you configure one or name one with `--model`. Antigravity without one can still be named: it then runs on the account's own model
+  you configure one or name one with `--model`: the line then says "no model set" instead of "not usable", with how to set
+  one below it (`set_model` in the rows; "some tiers have no model" when others have one). Antigravity without one can still be named: it then runs on the account's own model
   (`by_name` in the rows; the last line never names it). Which of its two quotas that model uses is not known beforehand, so it
   is `yes` only when both have some left, and `no` when both are used up, or
   when `security.allowed_models` does not list `antigravity:default`.

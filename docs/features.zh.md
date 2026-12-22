@@ -961,6 +961,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 ### 现在哪几家 AI 能接活（`ccx agents --now`）
 
 装了的每家一行：版本、登录、额度、ccx 会用的模型，都写明从哪读的、什么时候读的；最后一行说现在可以派给谁和理由。
+百分数一律是剩下的（「周额度剩 36%，12-26 17:33 重置」），旧读数会写明是旧的。
 `--json` 给出同样内容的数据（`ccx/available.py` 的 `rows`、`pick`，给需要知道「谁能接手」的代码用）。
 
 - `usable` 为 `no`：真用不了，没装、没登录、没配模型（Antigravity 可以不配，见下），或额度用完还没重置。为 `unknown`：登录或额度不明，或某个窗口的
@@ -990,7 +991,8 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 - Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
   一份时仍算能用，标 `tight`；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
 - 模型来自你的设置；`verified` 表示每个型号都在官方工具自己的型号表里，或在这台电脑上跑成功过；`at` 是读到那张表的时间。一个都没配时列出官方
-  工具给的型号（`source: official_cli`），`usable` 仍是 `no`，直到你配好或派活时写 `--model`。Antigravity 没配型号时也能点名用，跑的是账号自己的型号（数据里标 `by_name`，
+  工具给的型号（`source: official_cli`），`usable` 仍是 `no`，直到你配好或派活时写 `--model`。这时那一行写「还没配型号」，
+  不写「用不了」，下面附上怎么配（数据里的 `set_model`；只有几档没配时写「型号没配全」）。Antigravity 没配型号时也能点名用，跑的是账号自己的型号（数据里标 `by_name`，
   最后一行不会推荐它）；事先不知道那个型号用哪份额度，所以两份都有剩才写 `yes`，两份都用完、或 `security.allowed_models` 没放行 `antigravity:default` 时才写 `no`。
 
 ### 每日页里的额度事件（`ccx report --daily --quota-events`，#480）
