@@ -1,6 +1,10 @@
-"""How ccx reads Claude Code's own conversations (#1199 step 4): the functions stay where they were
-(transcript.py, usage.py); this names them for the adapter's `sessions` field."""
+"""How ccx reads Claude Code's own conversations (#1199 step 4): most functions stay where they were
+(transcript.py, usage.py); this names them for the adapter's `sessions` field. The last turn and a stopped run's usage
+are read here."""
 from __future__ import annotations
+
+import json
+from pathlib import Path
 
 from ..sessions import Sessions
 
@@ -27,7 +31,6 @@ def _session_file(session, home=None):
 
 
 def _last_turn(path, state_file=None):
-    from ..context import _last_turn_claude
     return _last_turn_claude(path, state_file) if state_file is not None else _last_turn_claude(path)
 
 
@@ -37,7 +40,6 @@ def _latest_user(path):
 
 
 def _stream_floor(stdout):
-    from ..recover import claude_stream_floor
     return claude_stream_floor(stdout)
 
 
@@ -68,3 +70,160 @@ def _skill_loads(home, since):
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,
                     latest_user=_latest_user, session_id=lambda f: f.stem, stream_floor=_stream_floor,
                     has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads)
+
+
+def _claude_usage(lines) -> dict:
+    """Sum of assistant messages' usage, each message once (one message spans several events/lines): its last line, which
+    in a transcript holds the final output count (#818; an early row has the stream's placeholder)."""
+    from ..config import loads_deep_safe
+    from ..runners import usage_dict
+    by_id, tot = {}, usage_dict()
+    for line in lines:
+        if '"usage"' not in line or '"assistant"' not in line:
+            continue
+        try:
+            e = loads_deep_safe(line)
+        except ValueError:
+            continue
+        if not isinstance(e, dict):
+            continue
+        m = e.get("message") or {}
+        u = m.get("usage")
+        if e.get("type") != "assistant" or not u:
+            continue
+        cc = u.get("cache_creation") or {}
+        by_id[m.get("id") or len(by_id)] = usage_dict(
+            fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
+            write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0, cached=u.get("cache_read_input_tokens", 0) or 0,
+            out=u.get("output_tokens", 0) or 0)
+    for one in by_id.values():
+        for k, v in one.items():
+            tot[k] += v
+    return tot
+
+
+def claude_stream_floor(stdout: str) -> dict:
+    """Claude's assistant events give the input and cache counts as they are; their output_tokens are placeholders
+    (#818), so output is left at 0."""
+    u = _claude_usage(stdout.splitlines())
+    u["output_tokens"] = 0
+    return u if any(u.values()) else {}
+
+
+def _last_turn_claude(transcript: Path, state: Path | None = None) -> tuple[dict, str, int] | None:
+    """(usage, model, turns) from a Claude Code transcript, reading only that file. With `state` (a file in the hub)
+    only what was appended since the last call is read (#842); any trouble with that state reads the whole file."""
+    if state is not None:
+        try:
+            return _last_turn_claude_inc(Path(transcript), state)
+        except Exception:  # noqa: BLE001 — a state that cannot be used must never cost the answer
+            pass
+    return _last_turn_claude_whole(transcript)
+
+
+def _id_key(m: dict) -> str:
+    """A message id as kept in the saved state: 8 bytes of its hash (None, a message without an id, is one id)."""
+    import hashlib
+    return hashlib.sha1(repr(m.get("id")).encode("utf-8", "replace")).hexdigest()[:16]
+
+
+STATE_KEEP = 5            # transcripts whose state is kept, newest first
+
+
+def _last_turn_claude_inc(transcript: Path, statef: Path):
+    """The same answer as reading the whole file, from the state of the last call plus the bytes appended since:
+    {off, turns, last (usage, model), ids: the hashes of every message id seen} for the file as far as `off`, and the
+    fingerprint that says the file still is that file (ccx/tailread.py). A smaller file, another inode or other bytes
+    before `off` start over from byte 0; a last line still being written counts in the answer, not in the state.
+    Known difference from reading it whole: an in-place edit in the middle that keeps size, inode, the first 4 KB and
+    the 64 bytes before `off` (no tool that writes these files does that) is not seen, so `turns` can then be off by
+    the messages it touched."""
+    from .. import tailread
+    from ..hookbudget import check
+    from ..runners import usage_dict
+    key = str(transcript)
+    try:
+        allst = json.loads(statef.read_text(encoding="utf-8"))
+        if not isinstance(allst, dict):
+            allst = {}
+    except (OSError, ValueError):
+        allst = {}
+    st = allst.get(key)
+    ok = isinstance(st, dict) and tailread.fresh(transcript, st) and isinstance(st.get("ids"), str) \
+        and len(st["ids"]) % 16 == 0 and isinstance(st.get("turns"), int) \
+        and (st.get("last") is None or (isinstance(st["last"], list) and len(st["last"]) == 2))
+    if not ok:
+        st = {"off": 0, "turns": 0, "ids": "", "last": None}
+    seen = {st["ids"][i:i + 16] for i in range(0, len(st["ids"]), 16)}
+    turns, last, ids, off = st["turns"], st["last"], [st["ids"]], st["off"]
+
+    def feed(text: str, keep: bool):
+        nonlocal turns, last
+        for line in text.splitlines():
+            if '"assistant"' not in line or '"usage"' not in line:
+                continue
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            m = e.get("message") or {}
+            if e.get("type") != "assistant" or e.get("isSidechain") or not m.get("usage"):
+                continue
+            k = _id_key(m)
+            if k in seen:                    # one reply can span several lines with the same id
+                continue
+            seen.add(k)
+            if keep:
+                ids.append(k)
+            turns += 1
+            u = m["usage"]
+            last = [usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
+                               cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0),
+                    m.get("model") or ""]
+
+    def save():
+        allst.pop(key, None)
+        allst[key] = {**tailread.stamp(transcript, off), "turns": turns, "last": last, "ids": "".join(ids)}
+        while len(allst) > STATE_KEEP:
+            allst.pop(next(iter(allst)))
+        tailread.write_json(statef, allst)
+
+    while True:
+        text, off, more, rest = tailread.read_lines(transcript, off)
+        feed(text, True)
+        if more:                             # a long file is taken in pieces; each piece is saved, so a turn that runs out
+            save()                           # of time still moves the next one on
+            check()
+            continue
+        save()
+        feed(rest, False)
+        break
+    return (last[0], last[1], turns) if last else None
+
+
+def _last_turn_claude_whole(transcript: Path) -> tuple[dict, str, int] | None:
+    from ..runners import usage_dict
+    last, turns, seen = None, 0, set()
+    try:
+        lines = transcript.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        if '"assistant"' not in line or '"usage"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        m = e.get("message") or {}
+        if e.get("type") != "assistant" or e.get("isSidechain") or not m.get("usage"):
+            continue
+        if m.get("id") in seen:              # one reply can span several lines with the same id
+            continue
+        seen.add(m.get("id"))
+        turns += 1
+        u = m["usage"]
+        last = (usage_dict(fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
+                           cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0),
+                m.get("model") or "")
+    return (last[0], last[1], turns) if last else None

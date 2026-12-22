@@ -288,7 +288,7 @@ def hint(record: dict, cfg: dict | None = None) -> str:
     providers: dict[str, set] = {}
     native: dict[str, set] = {}
     claude: set = set()
-    from .ledger import attempts_of
+    from .metering import attempts_of
     for attempt in attempts_of(record):     # #1140: an `attempts` of another shape is no attempts
         names = [n for n in attempt.get("env_withheld") or [] if n.upper() not in NEVER_SUGGESTED]
         agent = attempt.get("agent")

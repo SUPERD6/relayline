@@ -575,7 +575,7 @@ def lead_events(since: float, exclude: set[str], cfg: dict | None = None,
                 failed: list | None = None) -> tuple[list[dict], list[dict]]:
     """Every reading tool's lead turns since `since`. A tool whose reader fails is left out and named in `failed`
     as (tool, why), so one broken reader does not take the whole report down (#1199 step 4)."""
-    from .ledger import billing_config, quota_units
+    from .metering import billing_config, quota_units
     cfg = load_config() if cfg is None else cfg
     billing_config(cfg)
     from . import sessions
@@ -605,7 +605,7 @@ def window_usage(agent: str, start: float, end: float | None, exclude: set[str],
     from . import sessions
     evs = sessions.events(agent, start, exclude)[0]      # a tool whose sessions are not read: none (#1199 step 4)
     tot = usage_dict()
-    from .ledger import billing_config, quota_units
+    from .metering import billing_config, quota_units
     cfg = load_config()
     billing = billing_config(cfg)
     units = 0.0

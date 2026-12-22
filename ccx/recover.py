@@ -10,7 +10,6 @@ before its ledger row gets that row from `sweep` too (#1132).
 """
 from __future__ import annotations
 
-import json
 import os
 import socket
 import time
@@ -20,38 +19,10 @@ from pathlib import Path
 from . import ledger
 from .config import Paths, codex_home, loads_deep_safe
 from .ledger import recorded_name
-from .runners import ccx_alive, pid_alive, same_process, usage_dict
+from .runners import _start_matches, ccx_alive, pid_alive, same_process, usage_dict
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
 SWEEP_DAYS = 14            # only runs this young are looked at
-
-
-def _claude_usage(lines) -> dict:
-    """Sum of assistant messages' usage, each message once (one message spans several events/lines): its last line, which
-    in a transcript holds the final output count (#818; an early row has the stream's placeholder)."""
-    by_id, tot = {}, usage_dict()
-    for line in lines:
-        if '"usage"' not in line or '"assistant"' not in line:
-            continue
-        try:
-            e = loads_deep_safe(line)
-        except ValueError:
-            continue
-        if not isinstance(e, dict):
-            continue
-        m = e.get("message") or {}
-        u = m.get("usage")
-        if e.get("type") != "assistant" or not u:
-            continue
-        cc = u.get("cache_creation") or {}
-        by_id[m.get("id") or len(by_id)] = usage_dict(
-            fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
-            write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0, cached=u.get("cache_read_input_tokens", 0) or 0,
-            out=u.get("output_tokens", 0) or 0)
-    for one in by_id.values():
-        for k, v in one.items():
-            tot[k] += v
-    return tot
 
 
 def _reading(usage) -> dict | None:
@@ -146,6 +117,7 @@ def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
         return usage_dict(), []
     from .reqstats import attempt_lines
     lines = attempt_lines("", sid, cwd, since, home)       # "": no stream to fall back on
+    from .agents.sessions_claude import _claude_usage
     return _claude_usage(lines), lines
 
 
@@ -155,14 +127,6 @@ def stream_floor(cli: str, stdout: str) -> dict:
     stream has no usage before the end, or nothing there."""
     from . import sessions
     return sessions.stream_floor(cli, stdout)
-
-
-def claude_stream_floor(stdout: str) -> dict:
-    """Claude's assistant events give the input and cache counts as they are; their output_tokens are placeholders
-    (#818), so output is left at 0."""
-    u = _claude_usage(stdout.splitlines())
-    u["output_tokens"] = 0
-    return u if any(u.values()) else {}
 
 
 def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: float,
@@ -285,26 +249,6 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     else:
         ledger.append(p, rec)
     return rec
-
-
-def _start_matches(recorded, now: str | None) -> bool | None:
-    """True when a recorded process start (runners.proc_start) and the one read now prove the same process, False when
-    they prove another one, None when they cannot be compared (nothing recorded or readable, another reader or pid
-    namespace). Stricter than runners.same_process, which answers True for "cannot tell"."""
-    if not (isinstance(recorded, str) and recorded and now):
-        return None
-    old, new = recorded.split(":"), now.split(":")
-    if old[0] != new[0]:
-        return None
-    if old[0] in ("nt", "mac"):
-        return recorded == now
-    if old[0] == "linux" and len(old) == 5 and len(new) == 5:
-        if old[1] != new[1]:
-            return False                 # another boot
-        if old[2] != new[2] or old[3] != new[3]:
-            return None
-        return old[4] == new[4]
-    return None
 
 
 class Left(tuple):

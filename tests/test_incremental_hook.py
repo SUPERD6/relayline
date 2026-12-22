@@ -1,7 +1,8 @@
 """#842: the per-turn hook reads what was appended, not the whole session files, and gives the same answers.
 
-Every comparison is against the whole-file read the hook used to do: `context._last_turn_claude(path)` without a state
-file, and `context_share.turn_delta` with `_new_events` made to fail (which is the whole-file path it falls back to)."""
+Every comparison is against the whole-file read the hook used to do: `sessions_claude._last_turn_claude(path)`
+without a state file, and `context_share.turn_delta` with `_new_events` made to fail (which is the whole-file path it
+falls back to)."""
 import argparse
 import contextlib
 import io
@@ -17,6 +18,7 @@ from unittest import mock
 
 from test_ccx import Env, ROOT
 from ccx import board, context, context_share as cs, hookbudget, project, tailread, wake
+from ccx.agents import sessions_claude
 from ccx.commands import board as cboard
 from ccx.config import paths
 
@@ -137,10 +139,10 @@ class TestHintInc(Env):
         self.state = self.p.state / "context-turns.json"
 
     def whole(self):
-        return context._last_turn_claude(self.f)
+        return sessions_claude._last_turn_claude(self.f)
 
     def inc(self):
-        return context._last_turn_claude(self.f, self.state)
+        return sessions_claude._last_turn_claude(self.f, self.state)
 
     def same(self, label):
         a, b = self.whole(), self.inc()
@@ -227,11 +229,11 @@ class TestHintInc(Env):
         self.assertEqual(self.inc(), want)
 
     def test_state_keeps_only_a_few_transcripts(self):
-        for i in range(context.STATE_KEEP + 3):
+        for i in range(sessions_claude.STATE_KEEP + 3):
             f = self.work / f"m{i}.jsonl"
             f.write_text(claude_msgs(f"m{i}", 0, 3), encoding="utf-8")
-            self.assertEqual(context._last_turn_claude(f, self.state)[2], 3)
-        self.assertEqual(len(json.loads(self.state.read_text())), context.STATE_KEEP)
+            self.assertEqual(sessions_claude._last_turn_claude(f, self.state)[2], 3)
+        self.assertEqual(len(json.loads(self.state.read_text())), sessions_claude.STATE_KEEP)
 
     def test_a_turn_that_runs_out_of_time_moves_the_next_one_on(self):
         self.append(claude_msgs("s", 0, 400))
@@ -251,7 +253,7 @@ class TestHintInc(Env):
                 rounds += 1
                 self.assertLess(rounds, 200)
                 try:
-                    got = context._last_turn_claude(self.f, self.state)
+                    got = sessions_claude._last_turn_claude(self.f, self.state)
                 except hookbudget.Exhausted:
                     saved = json.loads(self.state.read_text())[str(self.f)]
                     self.assertGreater(saved["off"], 0)                              # progress was kept
@@ -260,9 +262,10 @@ class TestHintInc(Env):
 
     def test_two_processes_at_once(self):
         self.append(claude_msgs("s", 0, 200))
-        script = ("import sys, json; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from ccx import context;"
+        script = ("import sys, json; sys.path.insert(0, sys.argv[1]); from pathlib import Path;"
+                  "from ccx.agents import sessions_claude;"
                   "f, st = Path(sys.argv[2]), Path(sys.argv[3]);"
-                  "a = context._last_turn_claude(f, st); b = context._last_turn_claude(f);"
+                  "a = sessions_claude._last_turn_claude(f, st); b = sessions_claude._last_turn_claude(f);"
                   "print(json.dumps([a == b, a[2] if a else None]))")
         for rnd in range(5):
             self.append(claude_msgs("s", 1000 + rnd * 10, 10))

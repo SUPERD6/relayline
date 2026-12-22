@@ -84,7 +84,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     does not hold them yet. Absent facts are absent keys. `job` and `spent_usd` are for the program that reads the
     packet; `render` leaves them out."""
     from .delegate import _task_text
-    from .ledger import attempts_of
+    from .metering import attempts_of
     cwd = Path(cwd)
     attempts = attempts_of(record)
     last = attempts[-1] if attempts else {}

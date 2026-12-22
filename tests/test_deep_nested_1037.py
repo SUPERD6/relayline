@@ -16,6 +16,7 @@ from test_ccx import FAKES, Env
 
 from ccx import runners  # noqa: F401  first: ccx.runners and ccx.agents import each other
 from ccx import credential_guard, ledger, quota, recover
+from ccx.agents import sessions_claude
 from ccx.config import Paths
 from ccx.timeouts import last_assistant_message
 
@@ -65,16 +66,16 @@ class TestRecoverUsage(unittest.TestCase):
 
     def test_claude_usage_skips_the_deep_line(self):
         ok = j(type="assistant", message={"id": "m1", "usage": {"input_tokens": 7, "output_tokens": 3}})
-        u = recover._claude_usage(lines(DEEP, ok).splitlines())
+        u = sessions_claude._claude_usage(lines(DEEP, ok).splitlines())
         self.assertEqual((u["input_tokens"], u["output_tokens"]), (7, 3))
 
     def test_claude_usage_of_a_stream_with_only_a_deep_line(self):
-        u = recover._claude_usage(lines(DEEP).splitlines())
+        u = sessions_claude._claude_usage(lines(DEEP).splitlines())
         self.assertFalse(any(u.values()))
 
     def test_lines_that_are_not_objects_are_skipped(self):
         ok = j(type="assistant", message={"id": "m1", "usage": {"input_tokens": 7, "output_tokens": 3}})
-        u = recover._claude_usage(['["usage", "assistant"]', '"usage assistant"', ok])
+        u = sessions_claude._claude_usage(['["usage", "assistant"]', '"usage assistant"', ok])
         self.assertEqual((u["input_tokens"], u["output_tokens"]), (7, 3))
         rec = j(type="token_usage_record", timestamp=TS, payload={"usage": {"input_tokens": 5, "output_tokens": 1}})
         (self.home / "sessions" / "rollout-x-sid1037b.jsonl").write_text(

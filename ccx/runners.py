@@ -2,6 +2,7 @@
 command line, its output, where its files are, what it can do) lives in ccx/agents/<name>.py."""
 from __future__ import annotations
 
+import json
 import locale
 import os
 import shutil
@@ -1017,6 +1018,26 @@ def same_process(pid: int | None, recorded: str | None) -> bool:
     return True
 
 
+def _start_matches(recorded, now: str | None) -> bool | None:
+    """True when a recorded process start (proc_start) and the one read now prove the same process, False when
+    they prove another one, None when they cannot be compared (nothing recorded or readable, another reader or pid
+    namespace). Stricter than same_process, which answers True for "cannot tell"."""
+    if not (isinstance(recorded, str) and recorded and now):
+        return None
+    old, new = recorded.split(":"), now.split(":")
+    if old[0] != new[0]:
+        return None
+    if old[0] in ("nt", "mac"):
+        return recorded == now
+    if old[0] == "linux" and len(old) == 5 and len(new) == 5:
+        if old[1] != new[1]:
+            return False                 # another boot
+        if old[2] != new[2] or old[3] != new[3]:
+            return None
+        return old[4] == new[4]
+    return None
+
+
 def ccx_alive(rec: dict) -> bool:
     """Is the ccx process that owns this run record still there? Its number is alive and, where the record kept its
     start (`ccx_start`), the process holding it is the one that started the run. A number reused by an unrelated
@@ -1035,6 +1056,46 @@ def wall_now() -> str:
     come from a monotonic clock, time.perf_counter, which wall-clock changes cannot move on Windows or POSIX)."""
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def bind_receipt(inv, ids: dict) -> None:
+    """Add the per-launch receipt to the wire prompt and its schema. The reusable task
+    text (including a retry's original prompt) must never carry an earlier attempt's IDs."""
+    from .config import RESULT_SCHEMA
+
+    note = ("\nFor these IDs, use null if you do not know them. "
+            "Return these two fields unchanged in the final JSON result: " + json.dumps(ids) + "\n")
+    schema = RESULT_SCHEMA.read_text(encoding="utf-8")
+    extended = json.loads(schema)
+    fields = {k: {"type": ["string", "null"]} for k in ids}
+    extended["properties"].update(fields)
+    extended["required"].extend(ids)
+    encoded = json.dumps(extended)
+    # The adapters send the schema as a file, inline on argv, or in the task text.
+    for flag in ("--output-schema", "--json-schema"):
+        if flag not in inv.argv:
+            continue
+        i = inv.argv.index(flag) + 1
+        if inv.argv[i] == str(RESULT_SCHEMA):
+            directory = inv.last_message_file.parent if inv.last_message_file else inv.spill_dir
+            if directory is None:
+                continue  # no per-run file location: keep the original schema and still send the note
+            path = directory / "receipt.schema.json"
+            path.write_text(encoded, encoding="utf-8")
+            inv.argv[i] = str(path)
+        else:
+            # Keep the inline adapter's relaxed required list.
+            inline = json.loads(inv.argv[i])
+            inline["properties"].update(fields)
+            inv.argv[i] = json.dumps(inline)
+    if "--input-format" in inv.argv and inv.argv[inv.argv.index("--input-format") + 1] == "stream-json":
+        msg = json.loads(inv.stdin)
+        msg["message"]["content"] = msg["message"]["content"].removesuffix(schema) + encoded + note
+        inv.stdin = json.dumps(msg) + "\n"
+    else:
+        if inv.stdin.endswith(schema):
+            inv.stdin = inv.stdin.removesuffix(schema) + encoded
+        inv.stdin += note
 
 
 def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=None, watch=None,
@@ -1062,7 +1123,6 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     try:
         from .semantic_cli import launch_argv
         if inv.receipt:
-            from .prompts import bind_receipt
             bind_receipt(inv, inv.receipt)
         argv = launch_argv(inv.argv)     # #713: a .cmd shim never gets an argument cmd.exe would re-interpret
     except ValueError as e:

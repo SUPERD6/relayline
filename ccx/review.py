@@ -649,7 +649,7 @@ def _failed_launch(a: dict) -> bool:
 
 def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool = False) -> list[dict]:
     """Latest first. An interrupted attempt can duplicate a saved one only if their identities agree."""
-    from .ledger import attempts_of
+    from .metering import attempts_of
     attempts = attempts_of(source)
     raw = source.get("attempts", [])
     if not isinstance(raw, list) or len(attempts) != len(raw):
@@ -1240,7 +1240,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
     is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer."""
     from .delegate import Request, run
-    from .ledger import attempts_of
+    from .metering import attempts_of
     from .runners import find_bin
     import sys
     rv = sys.modules[__name__]

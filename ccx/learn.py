@@ -401,7 +401,7 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
 def _no_price(ae) -> bool:
     """`ae_usd` gives no price: None, or a bad number (`inf`, `NaN`, too large for a float), which #1158 reads as "not
     known" as well (#1240)."""
-    from .ledger import _bad_num          # a function import: ledger imports this module
+    from .metering import _bad_num
     return ae is None or _bad_num(ae)
 
 

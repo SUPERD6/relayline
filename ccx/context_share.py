@@ -546,7 +546,7 @@ def for_run(p, cfg: dict, caller: str, lead_session: str | None, cwd: Path) -> t
     if text and dropped:
         text += (f"\n\n(ccx left out {len(dropped)} clause(s) that only told the lead how to hand this work off or "
                  f"accept it; that was done by giving you this task.)")
-    from .leadcost import est_tokens
+    from .metering import est_tokens
     meta = {"source": str(f), "chars": len(text), "est_tokens": int(est_tokens(text)),
             "items": sum(1 for e in evs if e["kind"] != "said")}
     if dedupe:                       # B3 M5: what the switch left out, to measure it

@@ -315,7 +315,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     lead_turns = sorted((turn_tokens(e["usage"]), e["ae"]) for e in data["events"] if e["role"] == "lead")
     mid = lead_turns[len(lead_turns) // 2] if lead_turns else None
     # J5: what the same lead turns would have cost one model rung down (the switch itself is ignored here)
-    from .leadcost import _rung_of
+    from .tiermodels import _rung_of
     ladders = tiermodels.ladder(cfg)
     down_saving = 0.0
     for e in (x for x in data["events"] if x["role"] == "lead"):
