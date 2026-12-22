@@ -616,7 +616,7 @@ def note_resume(p, parent: str, child: str, *, publish=None) -> None:
     if not _is_run_id(parent) or not _is_run_id(child):
         raise ValueError("cannot record an invalid resume identifier")
     # A decision can lock the parent before it knows the child exists. Take that same
-    # lock before sessionguard.start takes the archive lock, as verify_locked does.
+    # lock before archive.start_resumed takes the archive lock, as verify_locked does.
     with verdicts.verdict_lock(p, parent):
         if publish is not None:
             publish()

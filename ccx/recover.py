@@ -19,6 +19,7 @@ from pathlib import Path
 from . import ledger
 from .config import Paths, codex_home, loads_deep_safe
 from .ledger import recorded_name
+from .osproc import _same_image
 from .runners import _start_matches, ccx_alive, pid_alive, same_process, usage_dict
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
@@ -310,7 +311,6 @@ def left_running(rec: dict, run_dir: Path) -> Left | None:
         # what is left: processes in the group its number names (Linux, macOS), or that began under it (Windows): named
         return Left(pid, False, others) if others else None
     if os.name == "nt":
-        from .stop import _same_image        # a function import: stop imports this module
         return Left(pid, False) if rec.get("child") and _same_image(pid, rec.get("child")) else None
     try:
         return Left(pid, False) if os.getpgid(pid) == pid else None

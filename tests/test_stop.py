@@ -176,8 +176,8 @@ class TestStop(StopEnv):
         self.assertNotIn("review", rec)
         self.assertIn("stop", rec["review_skip"]["stopped"])
         self.assertEqual([c for c in self.calls() if c["agent"] == "claude"], [])
-        from ccx import autonomy
-        m = autonomy.merge(Paths(self.hub), out["run_id"], {"level": "L2", "auto_merge": True}, {})
+        from ccx import automerge
+        m = automerge.merge(Paths(self.hub), out["run_id"], {"level": "L2", "auto_merge": True}, {})
         self.assertTrue(any("stop was requested" in w for w in m["why_not"]), m["why_not"])
         self.assertEqual(len(self.ledger_rows(out["run_id"])), 1)
 

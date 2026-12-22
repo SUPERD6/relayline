@@ -229,9 +229,8 @@ def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:
         env.pop(key, None)
     if not childenv.scrub_on(cfg):
         return env, {"env_scrub": "off"}
-    from .delegate import off_provider_lead
     before, note = env, None
-    env = off_provider_lead(before, cfg) if target == "claude" else None
+    env = childenv.off_provider_lead(before, cfg) if target == "claude" else None
     rule = "native" if env is None else "lead_on_provider"
     if env is None:
         env, note = childenv.for_native(before, cfg, target, argv)

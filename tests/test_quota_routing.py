@@ -383,7 +383,7 @@ class TestQuotaRouting(Env):
         inherited = {"ANTHROPIC_BASE_URL": "https://provider.invalid", "ANTHROPIC_API_KEY": "fake-key",
                      "OPENAI_API_KEY": "fake-key", "OPENAI_BASE_URL": "https://provider.invalid",
                      "CLAUDE_CODE_OAUTH_TOKEN": "fake-token"}
-        with mock.patch.dict(os.environ, inherited), mock.patch("ccx.delegate._provider_url", return_value=True):
+        with mock.patch.dict(os.environ, inherited), mock.patch("ccx.childenv._provider_url", return_value=True):
             env = _child_env("claude", "quota-env-test")
         for key in inherited:
             self.assertNotIn(key, env)

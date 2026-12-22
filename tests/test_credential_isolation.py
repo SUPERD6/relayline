@@ -55,7 +55,7 @@ def fake_names(env: dict) -> set:
 
 
 def old_subscription_drop(name: str) -> bool:
-    """quota.subscription_env as it was before #907."""
+    """childenv.subscription_env as it was before #907."""
     return (name in {*HOST_AUTH, "CLAUDECODE", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_USE_BEDROCK",
                      "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
             or name.endswith(("_API_KEY", "_AUTH_TOKEN", "_BASE_URL")))
@@ -264,7 +264,7 @@ def test_host_auth_stays_frozen_and_inside_the_new_groups():
 
 
 def test_subscription_env_only_ever_drops_more():
-    from ccx.quota import subscription_env
+    from ccx.childenv import subscription_env
     caller = {**CALLER, "CLAUDECODE": "1", "CLAUDE_CODE_SIMPLE": "1", "MINE_AUTH_TOKEN": "fake-x"}
     old = {k for k in caller if not old_subscription_drop(k)}
     assert set(subscription_env(caller, scrub=False)) == old

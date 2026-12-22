@@ -11,7 +11,7 @@ import time
 import pytest
 from test_stop import StopEnv, wait_for
 
-from ccx import autonomy, ledger
+from ccx import automerge, ledger
 from ccx.config import Paths
 from ccx.runners import pid_alive
 from ccx.stop import stop
@@ -93,7 +93,7 @@ class TestStopFollowsTheFixRound(StopEnv):
         first = self.record(run_id)
         self.assertEqual((first["state"], first["kind"], first["ok"]), ("finished", "review_issues", True))  # as it was
         for rid in (run_id, fix["run_id"]):                               # no auto-merge of either after the stop
-            m = autonomy.merge(Paths(self.hub), rid, {"level": "L2", "auto_merge": True}, {})
+            m = automerge.merge(Paths(self.hub), rid, {"level": "L2", "auto_merge": True}, {})
             self.assertFalse(m["can_merge"], (rid, m["why_not"]))
         # once the whole chain is over, the first id answers exactly as before
         r = self.ccx("stop", run_id)

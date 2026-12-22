@@ -137,7 +137,7 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
     """{"quota": [...]} and / or {"models": [...], "version"}, or {"error"}; `want` says which. No model is asked."""
     from . import childenv
     from .runners import bin_argv
-    ad, env = agents.get(agent), quota.subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
+    ad, env = agents.get(agent), childenv.subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
     got: dict = {}
     if "models" in want:
         try:

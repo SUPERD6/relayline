@@ -190,7 +190,7 @@ def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
     settled = wq.verdict_fields(it, ok)
     if ok and it.get("worktree") and not it.get("merged"):
         from ..accept import _top, branch_landed, landed_head
-        from ..autonomy import landing_busy
+        from ..landing import landing_busy
         if it["status"] == "unverified" or wq.awaiting_merge(it):
             head = landed_head(root, it)
             if head:

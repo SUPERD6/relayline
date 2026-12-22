@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import accept, autonomy, cli, grant_actions, grantcheck, grants, ledger, workspace
+from ccx import accept, autonomy, cli, grant_actions, grantcheck, grants, landing, ledger, workspace
 from ccx import queue as wq
 from ccx.config import Paths
 from test_queue_accept import AcceptEnv, git
@@ -262,7 +262,7 @@ class TestLocks(GrantEnv):
         self.assertEqual(self.run_it(argv, gid)[0], 0)
 
     def no_landing(self):
-        return mock.patch.object(autonomy, "_take_landing", side_effect=autonomy._Unlockable("no locks here"))
+        return mock.patch.object(landing, "_take_landing", side_effect=landing._Unlockable("no locks here"))
 
     def test_merge_lock_accept(self):
         argv = self.argv("accept")
@@ -569,7 +569,7 @@ class TestHonest(GrantEnv):
     def test_a_merge_that_is_going_on_answers_busy(self):
         argv = self.argv("accept")
         gid, before = self.issue(argv), self.state()
-        with autonomy.landing(self.p, self.work, "another accept"):
+        with landing.landing(self.p, self.work, "another accept"):
             r = self.ccx(*argv, "--grant", gid)
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("busy", json.loads(r.stdout))

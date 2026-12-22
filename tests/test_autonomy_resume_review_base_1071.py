@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import (L2, _git_identity, git, record_of, repo_behind_upstream, repo_with_run,  # noqa: E402,F401
                            resume_of, run_ccx, run_env, work_repo, worktree_run)
 
-from ccx import autonomy  # noqa: E402
+from ccx import automerge, autonomy  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.workspace import full_tree, undo_snapshot  # noqa: E402
 
@@ -95,10 +95,10 @@ def add(wt, name, commit=False):
 
 def goes_to_the_person(repo, run_id):
     """Both the preview and --apply: refused for this reason alone, nothing merged, committed or recorded."""
-    before, branch = git(repo, "rev-parse", "HEAD"), autonomy.merge(paths(), run_id, L2)["branch"]
+    before, branch = git(repo, "rev-parse", "HEAD"), automerge.merge(paths(), run_id, L2)["branch"]
     tip = git(repo, "rev-parse", branch)
     for apply in (False, True):
-        out = autonomy.merge(paths(), run_id, L2, apply=apply)
+        out = automerge.merge(paths(), run_id, L2, apply=apply)
         assert out["can_merge"] is False and out["merged"] is False, out
         assert len(out["why_not"]) == 1, out
         why = out["why_not"][0]
@@ -142,7 +142,7 @@ def test_resumes_with_nothing_in_between_are_merged(tmp_path, resumes, own_commi
     names = ["two.py", "three.py"][:resumes]
     for name in names:
         last = resume(tmp_path, last, name)
-    out = autonomy.merge(paths(), last, L2, apply=True)
+    out = automerge.merge(paths(), last, L2, apply=True)
     assert out["merged"] and sorted(out["files"]) == sorted(["one.py", *names]), out
 
 
@@ -150,16 +150,16 @@ def test_a_fix_round_after_the_review_is_merged(tmp_path):
     """ccx's own second round (the review named an issue, the sub-agent went on by itself) counts from the first."""
     repo, last, _ = first_run(tmp_path, FAKE_REVIEW="issues,pass")
     assert record_of(last)["resumed_from"] and record_of(last)["review"]["verdict"] == "pass"
-    assert autonomy.merge(paths(), last, L2, apply=True)["merged"]
+    assert automerge.merge(paths(), last, L2, apply=True)["merged"]
     assert (repo / "one.py").exists()
 
 
 def test_a_next_task_after_ccx_merged_the_branch_is_merged(tmp_path):
     repo, first, wt = first_run(tmp_path)
-    assert autonomy.merge(paths(), first, L2, apply=True)["merged"]
+    assert automerge.merge(paths(), first, L2, apply=True)["merged"]
     last = next_task(tmp_path, wt)
     assert record_of(last)["resumed_from"] == first
-    out = autonomy.merge(paths(), last, L2, apply=True)
+    out = automerge.merge(paths(), last, L2, apply=True)
     assert out["merged"] and out["files"] == ["two.py"], out
 
 
@@ -180,12 +180,12 @@ def test_a_merge_the_project_got_in_the_way_of_is_tried_again_not_resumed(tmp_pa
     repo, first, _ = first_run(tmp_path)
     with monkeypatch.context() as m:
         m.setattr(autonomy, "project_moved", lambda *a, **k: "the project moved on")
-        out = autonomy.merge(paths(), first, L2, apply=True)
+        out = automerge.merge(paths(), first, L2, apply=True)
     assert out["merged"] is False and len(out["why_not"]) == 1, out
     assert f"ccx autonomy merge {first} --apply" in out["why_not"][0] and "#1071" in out["why_not"][0], out
     if resume_first:
         goes_to_the_person(repo, resume(tmp_path, first))
-    out = autonomy.merge(paths(), first, L2, apply=True)
+    out = automerge.merge(paths(), first, L2, apply=True)
     if resume_first:                                    # the worktree is no longer what this run's check saw
         assert out["merged"] is False and len(out["why_not"]) == 1, out
         assert "the worktree changed after the run's check and review" in out["why_not"][0], out
@@ -198,14 +198,14 @@ def test_a_commit_git_cannot_read_back_just_then_is_tried_again(tmp_path, monkey
     before = git(repo, "rev-parse", "HEAD")
     with monkeypatch.context() as m:
         m.setattr(autonomy, "committed_matches", lambda *a, **k: None)
-        out = autonomy.merge(paths(), first, L2, apply=True)
+        out = automerge.merge(paths(), first, L2, apply=True)
     assert out["can_merge"] is False and out["merged"] is False and len(out["why_not"]) == 1, out
     why = out["why_not"][0]
     assert "cannot tell what was committed" in why and "git 暂时读不出这次提交的内容" in why, out
     assert f"ccx autonomy merge {first} --apply" in why, out
     assert "merge it yourself" not in why and "merge --no-ff" not in why, out
     assert git(repo, "rev-parse", "HEAD") == before
-    out = autonomy.merge(paths(), first, L2, apply=True)
+    out = automerge.merge(paths(), first, L2, apply=True)
     assert out["merged"], out
 
 
@@ -220,10 +220,10 @@ def test_a_commit_that_is_not_what_was_checked_does_not_merge_the_next_time_eith
 
     with monkeypatch.context() as m:
         m.setattr(autonomy, "commit_sha", late)
-        out = autonomy.merge(paths(), first, L2, apply=True)
+        out = automerge.merge(paths(), first, L2, apply=True)
     assert out["merged"] is False and "what was committed is not what the check and review saw" in out["why_not"][0], out
     assert "autonomy merge" not in out["why_not"][0], out
-    out = autonomy.merge(paths(), first, L2, apply=True)
+    out = automerge.merge(paths(), first, L2, apply=True)
     assert out["merged"] is False and any("the worktree changed after" in x for x in out["why_not"]), out
 
 
@@ -248,6 +248,6 @@ def test_the_resumes_own_start_decides(tmp_path, make, start):
     rec = {**record_of(last), "checked_tree": full_tree(wt)}
     (paths().runs / last / "run.json").write_text(json.dumps(rec), encoding="utf-8")
     if start == "the first run's":
-        assert autonomy.merge(paths(), last, L2, apply=True)["merged"]
+        assert automerge.merge(paths(), last, L2, apply=True)["merged"]
     else:
         goes_to_the_person(repo, last)

@@ -20,7 +20,7 @@ from pathlib import Path
 
 from . import ledger, printed
 from .config import Paths, check_no_cwd_exe, load_config, worktree_location
-from .gitpaths import SIBLING_WORKTREE_DIR, canonical, worktree_repo
+from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonical, worktree_repo, z_names
 from .verdicts import _hard_verdict, verify
 from .runners import exe_path, real_objects
 
@@ -981,12 +981,6 @@ def _git_said(cwd: Path, *args: str) -> tuple[int, str]:
     return r.returncode, "\n".join(x for x in (r.stderr.strip(), r.stdout.strip()) if x)
 
 
-def z_names(raw: bytes) -> list[str]:
-    """The names in git's `-z` output: bytes split on NUL, each decoded as UTF-8 (a byte that is not UTF-8 becomes
-    U+FFFD). Never read this output in text mode: that turns a CR or CR LF inside a name into LF (#1007)."""
-    return [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
-
-
 def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
     """Like _git for a command that lists paths: real (unquoted) names, split on NUL.
 
@@ -1218,7 +1212,7 @@ def undo_snapshot(cwd: Path) -> dict | None:
     _, untracked = _untracked_record(Path(top))
     snap = {"repo": top, "base": base, "head": head, "untracked": untracked}
     # #1232: with no commit yet, `stash create` gives nothing and `base` is the word HEAD, which names no tree. Keep
-    # one of the tracked files as they are now, so that what the run changes can still be told (review.diff_base);
+    # one of the tracked files as they are now, so that what the run changes can still be told (changed.diff_base);
     # undo and a resume read it for the base when there is no commit (git_base)
     if born != 0 and (tree := full_tree(cwd, tracked_only=True)):
         snap["start_tree"] = tree
@@ -1266,13 +1260,6 @@ def _untracked_record(repo: Path, timeout: float | None = None) -> tuple[int, li
     r = run([exe_path("git"), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
             capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, [_record_name(x) for x in r.stdout.split(b"\0") if x]
-
-
-def _known(names: object) -> set[str]:
-    """The real names in a record's list (or a fresh `_untracked_record`) for comparing: each item `_unquote` can read
-    as its real name, one it cannot (not UTF-8, #982) as it is, anything that is not a string left out. The one
-    measure for every reader that sets a list from an undo record against a fresh listing."""
-    return {_unquote(n) if _readable(n) else n for n in (names or []) if isinstance(n, str)}
 
 
 def tree_state(cwd: Path) -> dict | None:
@@ -1544,17 +1531,6 @@ def commit_state(cwd: Path, snap: dict | None) -> dict | None:
     _, root = _git(cwd, "rev-parse", "--show-toplevel")    # porcelain paths are relative to it, not to cwd
     before = (snap or {}).get("head")
     return {"uncommitted": files, "committed": bool(before and head and head != before), "root": root or str(cwd)}
-
-
-def _unquote(name: str) -> str:
-    """A path as `git ls-files` prints it (C-quoted when core.quotepath is on and the name is not ASCII) -> the real
-    name. Unquoted names come back as they are. With core.quotepath=false git keeps the non-ASCII characters as they
-    are inside the quotes (#1005): the inner text goes to UTF-8 bytes first, so only the backslash escapes are decoded
-    and the characters survive (a lone surrogate, which has no UTF-8 form, stays a `\\udcXX` literal as before)."""
-    if len(name) >= 2 and name[0] == name[-1] == '"':
-        import codecs
-        return codecs.escape_decode(name[1:-1].encode("utf-8", "backslashreplace"))[0].decode("utf-8")
-    return name
 
 
 def _local_submodule(repo: Path, name: str) -> bool:
@@ -1873,18 +1849,6 @@ def _gap_added(snap: dict) -> list[str]:
     g = snap.get("chain_gap")
     added = g.get("added") if isinstance(g, dict) else None
     return [n for n in added if _readable(n)] if isinstance(added, list) else []
-
-
-def _readable(name: object) -> bool:
-    """A string that `_unquote` takes: a damaged record may hold C quotes around bytes that are not UTF-8, or around
-    a broken escape (both raise a ValueError)."""
-    if not isinstance(name, str):
-        return False
-    try:
-        _unquote(name)
-    except ValueError:
-        return False
-    return True
 
 
 def _may_join(p: Paths, names: list[str], group: set[str]) -> bool:
@@ -2381,7 +2345,7 @@ def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[s
         if said:                                      # #890: with the runs undone together, what they said too
             said = [*said, *(x for rid in also for x in said_by(rid))]
         if said:
-            from .merge import _norm, _under
+            from .pieces import _norm, _under
             names = []
             for x in said:
                 x = str(x).strip()
@@ -2755,7 +2719,7 @@ def _undo_running_text(run_id: str, busy: str, own: bool) -> str:
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
          authorize=None) -> dict:
-    """See _undo. #1234: `apply` holds the merge lock of the run's project (autonomy.landing, which `ccx q accept` and
+    """See _undo. #1234: `apply` holds the merge lock of the run's project (landing.landing, which `ccx q accept` and
     `ccx autonomy merge --apply` hold) from its first look at the files to its last record: while an accept's joint
     check runs there, putting files back would change the tree it is checking. Turned away at once then (`busy`,
     `refused`: exit 2), nothing changed. The dry run looks without it. A snapshot that cannot be read is _undo's to
@@ -2766,15 +2730,15 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         except (OSError, ValueError, TypeError, KeyError):
             repo = None
         if isinstance(repo, str) and repo:
-            from . import autonomy
+            from . import landing
             what = f"ccx undo {run_id} --apply"
             try:
-                with autonomy.landing(p, Path(repo), what) as not_locked:
+                with landing.landing(p, Path(repo), what) as not_locked:
                     if authorize is not None:
                         return authorize(not_locked, Path(repo))
                     out = _undo(p, run_id, apply, wrong, piece)
                     return {**out, "not_locked": not_locked} if not_locked else out
-            except autonomy.Busy as e:
+            except landing.Busy as e:
                 return {"run_id": run_id, "applied": False, "busy": str(e),
                         "refused": f"not applied, nothing was changed: {e}",
                         "next": f"`{what}` again once the other one has finished: it looks at everything anew"}
@@ -2800,7 +2764,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if piece is not None:
         if wrong:
             raise ValueError("--wrong records a verdict on the whole run; with --piece only files are put back")
-        from .merge import piece_files
+        from .pieces import piece_files
         declared = piece_files(ledger.load_run(p, run_id), piece)
     f = p.runs / run_id / "undo.json"
     if not f.exists():
@@ -2846,7 +2810,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     all_new = list(new_files)                     # before --piece narrows it: #1222 asks whether any .gitignore is new
     restore = [x for x in changed if x]
     if declared is not None:
-        from .merge import restrict
+        from .pieces import restrict
         restore, new_files = restrict(restore, declared), restrict(new_files, declared)
     # #880: one file in both lists is only a tracked file to put back (copied, checked out, never moved aside after)
     uncertain: set[str] = set()

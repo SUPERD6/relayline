@@ -15,7 +15,7 @@ import pytest
 
 from test_stopped_receipt_848 import stopped
 
-from ccx import autonomy, check_baseline, ledger, ui, ways
+from ccx import automerge, check_baseline, ledger, ui, ways
 from ccx.check_shell import find_bash
 from ccx.commands.memory import session_runs
 from ccx.config import Paths
@@ -333,7 +333,7 @@ def test_the_ledger_and_autonomy_do_not_call_a_stopped_check_failed(tmp_path):
     d = p.runs / run_id
     d.mkdir(parents=True)
     ledger.write_record(d, rec)
-    why = autonomy.merge(p, run_id, {"level": "L2", "auto_merge": True}, {})["why_not"]
+    why = automerge.merge(p, run_id, {"level": "L2", "auto_merge": True}, {})["why_not"]
     assert any("check was stopped" in w for w in why), why
     assert "the check failed" not in why
 

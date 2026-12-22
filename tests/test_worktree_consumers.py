@@ -54,7 +54,7 @@ def test_ui_groups_both_removed_worktree_layouts_with_the_project(tmp_path):
 
 def test_inside_l2_merge_keeps_the_existing_merge_gates(tmp_path, monkeypatch):
     from test_autonomy import GIT_ENV, L2, repo_with_run
-    from ccx import autonomy
+    from ccx import automerge
     from ccx.config import paths, set_setting
 
     for name, value in GIT_ENV.items():
@@ -63,10 +63,10 @@ def test_inside_l2_merge_keeps_the_existing_merge_gates(tmp_path, monkeypatch):
     set_setting(p, "worktree.location", "inside")
     repo, rid = repo_with_run(tmp_path)
     set_setting(p, "worktree.location", "sibling")
-    dry = autonomy.merge(p, rid, L2)
+    dry = automerge.merge(p, rid, L2)
     assert dry["can_merge"] and dry["into"] == "work" and dry["files"] == ["a.py"]
-    assert not autonomy.merge(p, rid, {**L2, "auto_merge": False}, apply=True)["merged"]
-    assert autonomy.merge(p, rid, L2, apply=True)["merged"]
+    assert not automerge.merge(p, rid, {**L2, "auto_merge": False}, apply=True)["merged"]
+    assert automerge.merge(p, rid, L2, apply=True)["merged"]
     assert "y2 = 2" in (repo / "a.py").read_text(encoding="utf-8")
 
 

@@ -730,7 +730,7 @@ def test_a_file_with_no_content_change_is_not_told(tmp_path, monkeypatch, capsys
     changed_repo(tmp_path, monkeypatch, {})
     w = tmp_path / "repo"
     commit(w, {"same.py": CLEAN})
-    monkeypatch.setattr("ccx.review.changes", lambda *a, **k: (["same.py"], ""))    # listed, no hunk
+    monkeypatch.setattr("ccx.changed.changes", lambda *a, **k: (["same.py"], ""))    # listed, no hunk
     assert by_hand(capsys) == (0, "namecheck: no undefined names (0 files)\n")
 
 

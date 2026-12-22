@@ -3,7 +3,7 @@ already in the branch, so a verdict given then (`ccx q done --ok 1`, `ccx verify
 import json
 from unittest import mock
 
-from ccx import accept, autonomy, grant_actions, queue as wq
+from ccx import accept, grant_actions, landing, queue as wq
 from ccx.config import Paths, load_config
 from test_grants_actions_1358 import Verifier
 from test_queue_accept import git
@@ -88,7 +88,7 @@ class TestVerdictDuringTheJointCheck(RejectEnv):
     def test_a_hand_merge_during_another_accept_is_recorded_when_asked_again(self):
         git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", self.item()["branch"])
         for act in (self.done, self.verify):
-            with self.subTest(act.__name__), autonomy.landing(self.p, accept._top(self.work), "accept q9"):
+            with self.subTest(act.__name__), landing.landing(self.p, accept._top(self.work), "accept q9"):
                 said, ready = act()
                 self.assertIn(f"run `ccx q done {self.one} --ok 1` again", said["not_merged"]["next"])
                 self.assertEqual((self.item().get("merged"), ready), (None, []))
@@ -105,7 +105,7 @@ class TestVerdictDuringTheJointCheck(RejectEnv):
         git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", self.item()["branch"])
         self.work, project = self.hub, self.work                    # where `ccx` is typed
         try:
-            with autonomy.landing(self.p, accept._top(project), "accept q9"):
+            with landing.landing(self.p, accept._top(project), "accept q9"):
                 r = self.ccx(*argv, "--grant", gid)
         finally:
             self.work = project

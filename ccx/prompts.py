@@ -307,3 +307,6 @@ def is_policy_line(line: str) -> bool:
 
 def _policy_rejections(text: str) -> list[str]:
     return [ln.strip()[:300] for ln in text.splitlines() if is_policy_line(ln)][:3]
+
+# ccx batch --merge: added to the fix round of a merged run (`Request.finish_note`)
+REVIEW_LINE = " Begin the summary with one `[id] done|partial|failed: ...` line for each piece the fix touched."

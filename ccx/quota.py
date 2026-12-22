@@ -554,19 +554,6 @@ def _refresh_state(p) -> dict:
         return {}
 
 
-def subscription_env(env: dict, scrub: bool = True, cfg: dict | None = None) -> dict:
-    """Use the CLI's own login, without inherited API endpoints or credentials from the lead: the suffixes and
-    every name on the list (ccx/childenv.py, #907). scrub=False ([security] env_scrub): the set before #907."""
-    from . import childenv
-    if not scrub:
-        return {k: v for k, v in env.items()
-                if k not in childenv.SUBSCRIPTION_OLD and not k.endswith(childenv.SUBSCRIPTION_SUFFIXES)}
-    if cfg is None:
-        from .config import load_config
-        cfg = load_config()
-    return childenv.for_subscription(env, cfg)
-
-
 def _probe_agent(p, agent: str) -> dict:
     """No project context or delegation; Claude has no tools, Codex is read-only.
     Flags checked: Claude 2.1.316 / Codex 0.164.0 --help.
@@ -608,7 +595,7 @@ def _probe_agent(p, agent: str) -> dict:
                      "--ignore-user-config", "-c", 'model_reasoning_effort="low"',
                      "-c", 'web_search="disabled"', "-c", "features.multi_agent=false",
                      "-c", "features.plugins=false", "-c", "features.apps=false", "-"]
-        env = subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
+        env = childenv.subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
         for name in childenv.INBOX:          # a probe never posts into the lead's conversation, switch or not
             env.pop(name, None)
         with tempfile.TemporaryDirectory(prefix="ccx-quota-") as tmp:

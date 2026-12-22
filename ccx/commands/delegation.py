@@ -880,8 +880,9 @@ def _run_task(a, admission, held) -> int:
     if auto:
         res["autonomy"] = {k: auto[k] for k in ("level", "source")}
         if auto["level"] == "L2" and rec["ok"] and res.get("worktree"):
-            res["autonomy"]["merge"] = autonomy.merge(p, rec["run_id"], auto, cfg,
-                                                      rules=(proj or {}).get("approval_rules"),
+            from .. import automerge
+            res["autonomy"]["merge"] = automerge.merge(p, rec["run_id"], auto, cfg,
+                                                       rules=(proj or {}).get("approval_rules"),
                                                       apply=auto["auto_merge"])
     if route.get("b") is None:
         # an explicit pick with no size: its verdict reaches the ledger but not routing (seven-cores A/B, PR #30)

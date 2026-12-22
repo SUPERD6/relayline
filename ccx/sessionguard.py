@@ -6,7 +6,7 @@ import os
 import re
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from threading import local
 
@@ -38,31 +38,6 @@ def guarded(fn):
         with lock(p):
             return fn(p, *args, **kwargs)
     return call
-
-
-def start(p, record, publish):
-    """Serialize resume startup when possible; a busy archive must not fail work."""
-    from . import archive
-    if not record.get("session_id"):
-        publish()
-        return
-    with ExitStack() as scope:
-        try:
-            scope.enter_context(lock(p))
-        except TimeoutError:
-            record["archive_restore_lock_timeout"] = True
-            # Fall back to the original unsynchronized, best-effort restore.
-            # Nested bring_back/restore guards must not wait for the same lock
-            # again. Restore the thread-local state even when publish fails.
-            held = getattr(_held, "paths", set())
-            _held.paths = held | {p.state.resolve()}
-            scope.callback(setattr, _held, "paths", held)
-        if record.get("session_id"):
-            try:
-                archive.bring_back(p, record["session_id"], agent=record.get("agent") or record.get("to"))
-            except Exception:  # preserve the resume's existing best-effort restoration
-                pass
-        publish()
 
 
 def running_sessions(p):

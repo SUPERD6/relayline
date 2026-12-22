@@ -35,15 +35,16 @@ from . import agents, allowlist, childenv, context_share, dispatch, learn, ledge
 from . import repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
-from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
+from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      codex_repo_settings_off, subagent_switches)
 from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_now, without_launcher_vars
 from .rungs import split_rung
+from .stop import stop_check_state, stopped_hint
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other  # noqa: F401
-from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, with_project_notes,
@@ -51,7 +52,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, C
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, exit_ok, positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP
-from .merge import REVIEW_LINE
+from .relaypack import _task_text
 from .review import (BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers,
                      review_run as _review)
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
@@ -813,26 +814,6 @@ def _vendor(name: str, cfg: dict) -> str | None:
     return None
 
 
-def _provider_url(url: str | None, env: dict | None = None) -> bool:
-    """Is this ANTHROPIC_BASE_URL one of the configured providers' endpoints? `env` expands "$NAME" addresses."""
-    if not url:
-        return False
-    provs = (load_config().get("providers") or {}).values()
-    return any(provider_has_url(pv, url, env) for pv in provs)
-
-
-def off_provider_lead(env: dict, cfg: dict) -> dict | None:
-    """The lead is Claude Code on a provider's model (DeepSeek): a Claude process it starts (a sub-agent, or the new
-    lead of `ccx relay continue`) must reach Anthropic, not inherit the lead's endpoint and key. None when the
-    caller's address is no provider's."""
-    if not _provider_url(env.get("ANTHROPIC_BASE_URL"), env):
-        return None
-    from .quota import subscription_env
-    out = subscription_env(env, scrub=childenv.scrub_on(cfg), cfg=cfg)
-    out.update(childenv.passed_back(env, cfg))
-    return out
-
-
 # [subagent] clean: tool locations under HOME pinned to the person's own when they exist (POSIX defaults; on Windows
 # pip's user base is under APPDATA, which the clean HOME does not change)
 CLEAN_HOME_PINS = (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo"), ("PYTHONUSERBASE", ".local"))
@@ -1109,27 +1090,6 @@ BRANCH_NOTE = ("the run being continued worked on branch `{was}`; `{now}` is che
 class NothingToResume(ValueError):
     """#1215: the run to continue never had a session, and it cannot be started anew from it (its task text is gone,
     or another run already did that). Refused before anything is prepared; the text says what to do instead."""
-
-
-def _task_text(p: Paths, prev: dict) -> str | None:
-    """#1215: the task as it was first given (brief.md) to the run being continued, or to the run it continued, followed
-    back; None when none of them has it (a run older than brief.md, a folder cleaned by hand)."""
-    rid, seen = prev.get("run_id"), set()
-    while isinstance(rid, str) and rid == Path(rid).name and rid not in seen and len(seen) < 50:
-        seen.add(rid)
-        try:
-            text = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
-        except OSError:
-            text = ""
-        if text.strip():
-            return text.strip()
-        try:
-            rec = ledger.load_run(p, rid)
-        except (OSError, ValueError):
-            return None
-        # a continued run (a new task in an old session) had a task of its own; what it continued was another one
-        rid = None if rec.get("continued") else rec.get("resumed_from")
-    return None
 
 
 def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
@@ -1542,14 +1502,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["quota_fallback"] = {k: v for k, v in prev["quota_fallback"].items() if k != "prompt"}
         if (prev.get("takeover") or {}).get("to"):
             record["takeover"] = {k: v for k, v in prev["takeover"].items() if k != "prompt"}     # that file is the earlier run's
-    from .sessionguard import start
+    from .archive import start_resumed
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
         record["queue_dispatch_id"] = (prev.get("queue_dispatch_id", prev["run_id"])
                                        if req.review_round and prev else run_id)
 
     def publish():
-        start(p, record, lambda: _write_record(run_dir, record))
+        start_resumed(p, record, lambda: _write_record(run_dir, record))
 
     if queue_id and prev and not cont and not req.side_message and req.label == prev.get("label"):
         from .queue import note_resume
@@ -2753,49 +2713,6 @@ def env_cause(err: str | None, agent: str | None = "codex") -> str:
     if agent != "codex" or not ("launch_canceled" in err.lower() or (_UAC_CODE.search(err) and _ENV_RE.search(err))):
         return ""
     return "sub-agent environment problem: sandbox authorization was cancelled (Windows error 1223)"
-
-
-def stop_check_state(record: dict) -> str:
-    """#848: what the acceptance check had come to when `ccx stop` ended the run (from the record's own check)."""
-    chk = dict(record.get("check") or {})
-    if not chk:
-        return "not run"
-    if chk.get("broken"):
-        return "tested nothing"
-    if chk.get("stopped"):                    # ended by the stop itself, or never started because of it
-        return "not run" if chk.get("started") is False else "interrupted, no result"
-    passed = chk.get("passed")
-    if passed is None:
-        return "no result"                    # the check did not finish with a verdict
-    if not passed:
-        return f"failed (exit {chk.get('exit')})"
-    # a pass is called plain "passed" only when the headline would too (leadview.record_headline's reading of the check)
-    if chk.get("unchanged_tree"):
-        return "passed, but on a tree the run left unchanged (no evidence of the work)"
-    covers = chk.get("covers") if isinstance(chk.get("covers"), dict) else {}
-    notes = [text for key, text in (("basis", "only tests the sub-agent wrote or changed"),
-                                    ("basis_changed", "its basis changed"), ("covers_unknown", "what it covers is unknown"),
-                                    ("weak", "weak"), ("status", "flagged"), ("note", "flagged")) if chk.get(key)]
-    notes += [text for key, text in (("self_authored", "only tests the sub-agent wrote or changed"),
-                                     ("basis_changed", "its basis changed"), ("unknown", "what it covers is unknown"))
-              if covers.get(key) and text not in notes]
-    return f"passed, but not independent evidence ({'; '.join(notes)})" if notes else "passed"
-
-
-def stopped_hint(record: dict) -> str:
-    """#848: the receipt's hint for a run `ccx stop` ended: the check's result as it stood, and what to do next. A
-    passed check is not redone: the person looks at the work first (the stop only kept the review and fix round away)."""
-    rid, state = record["run_id"], stop_check_state(record)
-    verdict = (record.get("review") or {}).get("verdict")
-    seen = f"; the review said {verdict}" if verdict else ""
-    if state.startswith("passed"):
-        said = "had passed" if state == "passed" else state
-        return (f"stopped by ccx stop; the acceptance check {said} and nothing more was started after the stop"
-                f"{seen}: look at the result first (`ccx show {rid} --full`), then decide")
-    what = ("no acceptance check had run" if state == "not run" else
-            "the acceptance check was interrupted (no result)" if state.startswith("interrupted") else
-            f"the acceptance check {state}")
-    return f"stopped by ccx stop; {what}{seen}; continue later with `ccx resume {rid}`"
 
 
 def stop_note(record: dict) -> str:

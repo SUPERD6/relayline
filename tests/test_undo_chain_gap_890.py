@@ -333,7 +333,7 @@ def test_a_piece_undo_takes_nothing_along(env):
     repo, p, _ = after_cache(env)
     snap = json.loads((p.runs / FIRST / "undo.json").read_text(encoding="utf-8"))
     assert snap["base"]
-    from ccx import merge as m
+    from ccx import pieces as m
     orig = m.piece_files
     m.piece_files = lambda rec, piece: ["mine.py"]
     try:
