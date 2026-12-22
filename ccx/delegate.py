@@ -1010,7 +1010,8 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
 
 
 class NotInstalled(FileNotFoundError):
-    """#1658: the program of the agent asked for is not on this machine. Nothing was written, claimed or started."""
+    """#1658: no agent this run may start on has its program on this machine: the one asked for, or, when that one is
+    not to be used now, what would take its place. No sub-agent was started and no record says `running`."""
 
 
 def require_installed(cfg: dict, agent: str) -> None:

@@ -108,7 +108,7 @@ class TestNotInstalled(AdapterEnv):
         self.assertIn("gemini CLI not found on PATH", out["do_yourself"][0]["advice"])
 
     def test_a_way_does_not_begin_when_a_later_step_cannot(self):
-        self.refused(self.ccx("way", "--risk", "visible", "--with", "codex,gemini", "do x", env=self.without("gemini")),
+        self.refused(self.ccx("way", "--risk", "visible", "--with", "gemini,codex", "do x", env=self.without("gemini")),
                      "gemini CLI not found on PATH")
 
     def test_a_pre_authorised_proposal_is_not_used_up(self):
