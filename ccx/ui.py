@@ -4353,8 +4353,10 @@ WAITING_TTL_S = 600     # the session-start line may be this old: counting reads
 def waiting_hint(p: Paths, ttl: float = WAITING_TTL_S) -> int:
     """`waiting(p)` for the session-start line, from a small cache in the hub when it is younger than `ttl`.
     Counting reads every run record of the last 7 days; several sessions starting at once on a cold disk ran past
-    the start hook's 2 s on it (#1520). The cache is refreshed when it is older, or when the ledger changed, i.e.
-    a verdict was recorded. Never raises on a broken cache: it is counted again."""
+    the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the ledger changed
+    (a run ended, a verdict or a dismissal was recorded); a run folder deleted or edited by hand shows up at most
+    `ttl` late. Never raises on a broken cache: it is counted again."""
+    from .tailread import write_json
     f = p.state / "waiting-count.json"
     try:
         st = p.ledger.stat()
@@ -4363,19 +4365,14 @@ def waiting_hint(p: Paths, ttl: float = WAITING_TTL_S) -> int:
         book = None
     try:
         c = json.loads(f.read_text(encoding="utf-8"))
-        if (isinstance(c, dict) and isinstance(c.get("n"), int) and c.get("ledger") == book
+        n = c.get("n") if isinstance(c, dict) else None
+        if (type(n) is int and n >= 0 and c.get("ledger") == book
                 and 0 <= time.time() - float(c.get("at", 0)) < ttl):
-            return c["n"]
-    except (OSError, ValueError, TypeError):
+            return n
+    except (OSError, ValueError, TypeError, OverflowError):
         pass
     n = waiting(p)
-    try:
-        f.parent.mkdir(parents=True, exist_ok=True)
-        tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
-        tmp.write_text(json.dumps({"n": n, "at": time.time(), "ledger": book}), encoding="utf-8")
-        os.replace(tmp, f)
-    except OSError:
-        pass
+    write_json(f, {"n": n, "at": time.time(), "ledger": book})
     return n
 
 

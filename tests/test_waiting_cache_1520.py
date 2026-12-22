@@ -31,13 +31,25 @@ class TestWaitingCache(Env):
         p = Paths(self.hub)
         f = p.state / "waiting-count.json"
         f.parent.mkdir(parents=True, exist_ok=True)
-        for bad in ("not json", json.dumps({"n": "7"}), json.dumps({"n": 7, "at": time.time() + 3600, "ledger": None})):
+        book = None if not p.ledger.exists() else [p.ledger.stat().st_mtime_ns, p.ledger.stat().st_size]
+        fresh = {"at": time.time(), "ledger": book}
+        for bad in ("not json", json.dumps({"n": "7", **fresh}), json.dumps({"n": True, **fresh}),
+                    json.dumps({"n": -2, **fresh}), json.dumps({"n": 7, "at": 10 ** 400, "ledger": book}),
+                    json.dumps({"n": 7, "at": time.time() + 3600, "ledger": book})):
             f.write_text(bad, encoding="utf-8")
             with mock.patch.object(ui, "waiting", return_value=1) as counted:
                 self.assertEqual(ui.waiting_hint(p), 1)
                 self.assertEqual(counted.call_count, 1)
         self.assertEqual(json.loads(f.read_text(encoding="utf-8"))["n"], 1)
         self.assertEqual([x.name for x in f.parent.glob("waiting-count.json.*.tmp")], [])
+
+    def test_a_failed_write_leaves_no_temp_file(self):
+        import os
+        p = Paths(self.hub)
+        with mock.patch.object(ui, "waiting", return_value=5), \
+             mock.patch.object(os, "replace", side_effect=PermissionError("in use")):
+            self.assertEqual(ui.waiting_hint(p), 5)
+        self.assertEqual(list(p.state.glob("waiting-count.json*")), [])
 
     def test_session_start_uses_the_cache(self):
         with mock.patch.object(ui, "waiting_hint", return_value=4) as hinted, \
