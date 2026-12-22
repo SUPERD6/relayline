@@ -31,7 +31,7 @@ def cmd_discuss(a) -> int:
         return 0
     question = " ".join(a.question).strip()
     if a.question_file:
-        question = read_user_text(a.question_file, "--question-file", text=True).strip()
+        question = read_user_text(a.question_file, "--question-file", or_text=True).strip()
     if not question:
         raise ValueError("give the question: ccx discuss \"...\" (or --question-file)")
     cfg = load_config(p)
