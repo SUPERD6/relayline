@@ -290,6 +290,17 @@ class TestWinLeftRules(t13.Base):
         starts = {100: self.T0, 200: self.T0 + 10, 9000: self.T0}
         self.assertEqual(self.left(table, starts, alive=(200, 9000)), [200])
 
+    def test_a_number_that_left_the_system_after_the_snapshot_has_its_children_found(self):
+        """#1636: listed, then gone when its start is read, as if it had never been listed."""
+        table = {100: (4, "agent.exe"), 200: (100, "a.exe"), 9000: (4, "ccx")}
+        starts = {200: self.T0 + 10, 9000: self.T0}
+        self.assertEqual(self.left(table, starts, alive=(200, 9000)), [200])
+
+    def test_a_number_held_by_a_process_that_cannot_be_read_judges_nothing(self):
+        table = {100: (4, "locked.exe"), 200: (100, "a.exe"), 9000: (4, "ccx")}
+        starts = {200: self.T0 + 10, 9000: self.T0}
+        self.assertEqual(self.left(table, starts, alive=(100, 200, 9000)), [])
+
     def test_older_than_its_parent_ended_or_unreadable_are_not_counted(self):
         table = {200: (100, "old.exe"), 300: (100, "ended.exe"), 400: (100, "locked.exe"),
                  500: (100, "new.exe"), 9000: (4, "ccx")}
