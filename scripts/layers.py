@@ -6,8 +6,8 @@ when the check was added are listed there under `known`; the list only gets shor
 error until it is deleted. `moving` holds the few an open pull request adds or removes: there or not, both are fine.
 
 Read from the source, nothing is imported or run; ccx/__init__.py goes by the name `__init__`. Not seen: a module
-loaded by a name in a string (importlib, an adapter's "module:NAME" fields), the skills' own scripts, and one more
-import between two modules that `known` already lists.
+loaded by a name in a string (importlib, an adapter's "module:NAME" fields) or reached as `ccx.x` after a bare
+`import ccx`, the skills' own scripts, and one more import between two modules that `known` already lists.
 """
 from __future__ import annotations
 
@@ -62,6 +62,11 @@ def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], set[t
             if n in rank:
                 wrong.append(f"{n} is in two layers of scripts/layers.toml")
             rank[n] = (i, layer)
+    for n, (i, layer) in sorted(rank.items()):
+        package = n.rpartition(".")[0]                  # importing d.e runs d/__init__.py first
+        if package in rank and i < rank[package][0]:
+            wrong.append(f"{n} ({layer}) is in an earlier layer than its package {package} ({rank[package][1]}): "
+                         f"importing it runs the package too. Put it in {rank[package][1]} or later")
     names = list(table["layers"])
     for n in sorted(modules - rank.keys()):
         first = max((rank[b][0] for a, b in found if a == n and b in rank), default=0)
@@ -77,7 +82,8 @@ def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], set[t
         if f"{a} -> {b}" not in known | set(table["moving"]):
             wrong.append(f"{found[a, b]}: {a} ({rank[a][1]}) imports {b} ({rank[b][1]}), a later layer. "
                          f"Move the shared part down, or have the caller pass it in")
-    wrong += [f"{line}: no longer a wrong-way import, delete its line under `known` in scripts/layers.toml"
+    wrong += [f"{line}: no longer a wrong-way import, delete its line under `known` in scripts/layers.toml "
+              f"and lower the number in tests/test_layers.py by one"
               for line in sorted(known - {f"{a} -> {b}" for a, b in back})]
     return wrong, back
 

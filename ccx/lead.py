@@ -1,0 +1,71 @@
+"""Which AI tool is running this command, and in which of its conversations, read from the environment."""
+from __future__ import annotations
+
+import os
+
+
+def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
+    """The [providers] entry this Claude Code / Codex lead is pointed at, so a DeepSeek model behind Claude Code
+    counts as DeepSeek. Claude Code: its ANTHROPIC_BASE_URL equals the provider's ("$NAME" read from `env`). Codex:
+    config.toml's top-level model_provider is one a provider selects (`-c model_provider=...` given on Codex's own
+    command line is not visible to the commands it runs; set CCX_LEAD then)."""
+    from .config import codex_home, load_config, provider_has_url
+    want = ""
+    if cli == "claude":
+        want = (env.get("ANTHROPIC_BASE_URL") or "").rstrip("/")
+        if not want or "api.anthropic.com" in want:
+            return None
+    elif cli == "codex":
+        import tomllib
+        try:
+            want = str(tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
+                       .get("model_provider") or "")
+        except (OSError, ValueError):
+            return None
+        if not want or want == "openai":
+            return None
+    try:
+        provs = (cfg or load_config()).get("providers") or {}
+    except Exception:  # noqa: BLE001
+        return None
+    for name, pv in provs.items():
+        if (pv.get("agent") or "claude") != cli:
+            continue
+        if cli == "claude" and provider_has_url(pv, want, env):
+            return name
+        if cli == "codex" and f'model_provider="{want}"' in [str(x) for x in pv.get("args") or []]:
+            return name
+    return None
+
+
+def _leads_innermost_first() -> list:
+    """The adapters that say which variables they set for the commands they run (lead_env), the last added first:
+    a tool started from another tool's terminal is the innermost one (dsh before Claude Code before Codex, #1199)."""
+    from .agents import all_adapters
+    return [ad for ad in reversed(all_adapters()) if ad.lead_env]
+
+
+def lead_identity(env=None, cfg: dict | None = None) -> str:
+    """Who is running this command, from the environment: a lead tool (claude, codex, dsh: any adapter with
+    lead_env), the provider behind one (deepseek through Claude Code, deepseek-codex through Codex), or "user" at a
+    plain terminal. CCX_LEAD names it outright."""
+    env = os.environ if env is None else env
+    if env.get("CCX_LEAD"):
+        return env["CCX_LEAD"]
+    for ad in _leads_innermost_first():
+        if any(env.get(k) for k in ad.lead_env):
+            return _provider_lead(ad.name, env, cfg) or ad.name
+    return "user"
+
+
+def lead_session_id(caller: str | None = None) -> str | None:
+    """The conversation the lead is in right now (its adapter's session_env, set by Claude Code / Codex / dsh for
+    the commands they run). The caller's own variable wins: a Codex started from inside Claude Code also inherits
+    Claude's. Then the others, the innermost first, as lead_identity checks them."""
+    from .agents import NAMES, all_adapters, get
+    own = get(caller).session_env if caller in NAMES else ()
+    rest = tuple(k for ad in reversed(all_adapters()) for k in ad.session_env if k not in own)
+    for k in ("CCX_LEAD_SESSION", *own, *rest):
+        if os.environ.get(k):
+            return os.environ[k]
+    return None
