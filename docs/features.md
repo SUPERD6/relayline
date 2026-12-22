@@ -826,7 +826,7 @@ Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets i
 | MCP servers | `mcp/servers.json` | `ccx sync` registers them with `claude mcp add-json` / `codex mcp add` |
 | project background | `<project>/.ccx/context.md` | every brief points to it; the sub-agent reads it itself |
 | runs / ledger | `ccx/runs/`, `ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
-| learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict |
+| learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict. A `routing-state.json`, `cursors.json` or `context-hints.json` that is damaged is kept as `<name>.bad-<time>` and a new one is started |
 | settings | `ccx/settings.toml` | `ccx config set ...` |
 | work queue | `<project>/.ccx/queue/` | `ccx q tree`; open work is shown at session start |
 
@@ -1251,7 +1251,8 @@ Fresh boolean login results from `ccx doctor` also count, including OS keychain 
 never read and routing sends no login request. Snapshots live in `<hub>/ccx/agent-readiness.json`;
 only doctor's results are reused for `quota.auto_refresh_min` (no reuse when 0/false), tied to the canonical
 tool home. File-existence checks run on every call; a file modified after the doctor result invalidates even a
-negative cache immediately. Doctor timeouts/launch errors are Unknown and never cached as logged out. File presence does
+negative cache immediately. For a tool without a login file (Antigravity) a "logged out" counts 5 minutes at most, then
+the login is Unknown again. Doctor timeouts/launch errors are Unknown and never cached as logged out. File presence does
 not prove that a token remains valid. Configured providers retain their environment-key and budget gates.
 
 | Tier | Work | Codex | Claude Code | Gemini CLI (experimental) |
@@ -1279,7 +1280,9 @@ own tiers.toml. Until then ccx does not pick it on its own (`ccx way`, `ccx disc
 selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming it (`--to`, `--with`, a role) without a
 model says what to add. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
-read-only guarantee, and ccx does not check whether a read run changed files). A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
+read-only guarantee, and ccx does not check whether a read run changed files). In that mode `agy` refuses every
+command, `git status` included, and stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
+tools only: give a task that needs a command to another agent. A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
 `--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
 and it also edits other git repositories outside the task's folder; set
 `[permissions.antigravity] write = ["--mode", "accept-edits"]` to keep edits inside it. ccx looks only at the
@@ -1558,19 +1561,33 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
 
 - `usable` is `no` when it cannot run: not installed, logged out, no model configured, or a quota window used up.
   It is `unknown` when the login or the quota is not known, or a window's reading is older than
-  `quota.auto_refresh_min` (60 minutes when that is off): an unknown quota is never taken as quota left. `tight: true` is routing's own line
-  (`quota.avoid_above`, or on course to run out): still usable, picked last.
+  `quota.auto_refresh_min` (60 minutes when that is off): an unknown quota is never taken as quota left. The one
+  exception: a tool that answered within that time (a ccx run, or your own Claude Code conversation) and has not failed
+  or refused since can be used, so it is `yes`, and the reason says that nobody knows how much is left. One whose quota
+  is known is picked before it. (A Claude model reached through a gateway or an API key looks the same to ccx.)
+  `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
   variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after
   `auto_refresh_min` unknown). When it is logged out, log in with the tool itself; ccx takes no password.
 - It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
-  missing, older than `auto_refresh_min`, about another program file, or followed by a login error. `--refresh`
-  also sends the tiny quota request described above to each logged-in subscription whose reading is missing or old.
+  missing, older than `auto_refresh_min`, about another program file, followed by a login error, or was "logged out".
+  Antigravity leaves no quota on this computer, so its own quota command is started too when its last answer is that old
+  (and its list of models, once a day); not when `auto_refresh_min` is 0.
+- `--refresh` reads the quota now. Codex (`codex app-server`) and Antigravity (`agy usage`, 1.6.1 or newer) say it
+  themselves, without a model, in 2 to 5 seconds; so does Antigravity its list of models (`agy models`, once a day).
+  Only where that is not possible (Claude), or failed for Codex, and the reading is missing or old, is the tiny quota
+  request described above sent; the output says to whom (`requests`). The answers are kept in `<hub>/ccx/agents-asked.jsonl`,
+  without account, plan or address.
 - The last line says when the one it names is only worth a try (`pick.usable: unknown`). An unknown one comes before
   a tight one, as in routing.
 - `ccx route` and `ccx run` still choose as before: they share the "tight" line and the login answers, not `usable`.
-- Antigravity's and Gemini's login and quota cannot be read yet, so they stay `unknown`. The models come from your
-  settings; `verified` says only that all of them have worked on this computer.
+- Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
+  models in your settings count; when one of two is used up, it stays usable and `tight`, and when one could not be
+  read it is `unknown`. An Antigravity older than
+  1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
+- The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
+  computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
+  you configure one or name one with `--model`.
 
 ### Real-use extras in the daily page (`ccx report --daily --real-use`, #541)
 
