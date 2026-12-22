@@ -71,7 +71,7 @@ def _probe_agent(p, agent: str) -> dict:
                      "--ignore-user-config", "-c", 'model_reasoning_effort="low"',
                      "-c", 'web_search="disabled"', "-c", "features.multi_agent=false",
                      "-c", "features.plugins=false", "-c", "features.apps=false", "-"]
-        env = quota.subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
+        env = childenv.subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
         for name in childenv.INBOX:          # a probe never posts into the lead's conversation, switch or not
             env.pop(name, None)
         with tempfile.TemporaryDirectory(prefix="ccx-quota-") as tmp:
