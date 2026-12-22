@@ -56,7 +56,8 @@ class Reader:
 
     find(folders, deadline) -> (file, session id, mtime, size) | None: the tool's newest *main* session (not one
         ccx or another agent started) belonging to one of these folders, written in the last MAX_AGE_S
-        (`recent_files` filters that). Call `check(deadline)` in loops.
+        (`recent_files` filters that). Call `check(deadline)` in loops. A `find` that also takes `skip` (session ids
+        to pass over, #1693) is asked about the tool's own earlier conversations too, for a new one of the same tool.
     read(file, size, deadline) -> dict: where its last turn stands, a `blank()` filled in:
         turn   None (not seen) | "open" (begun, no finish mark) | "asking" (waiting on the person's answer) |
                "done" | "interrupted" (the person stopped it) | "stopped" (ended on a usage limit or an error)
@@ -94,14 +95,14 @@ def check(deadline: float) -> None:
         raise _Late()
 
 
-def readers(me: str) -> list[tuple[str, Reader]]:
-    """(name, reader) of every other tool whose adapter names a reader; none named = not taken over, no error. A
-    reader that cannot be loaded is noted and left out; the others still count."""
+def readers(me: str, own: bool = False) -> list[tuple[str, Reader]]:
+    """(name, reader) of every other tool whose adapter names a reader (with `own`, `me` too: #1693); none named =
+    not taken over, no error. A reader that cannot be loaded is noted and left out; the others still count."""
     import importlib
     from . import agents
     out = []
     for name in agents.NAMES:
-        if name == me:
+        if name == me and not own:
             continue
         try:
             ref = getattr(agents.get(name), "takeover", None)
@@ -398,15 +399,33 @@ def _quote(text: str) -> str:
     return t if len(t) <= 100 else t[:99] + "…"
 
 
-def _stops(rds: list[tuple[str, Reader]], folders: list[Path], deadline: float):
-    """(other, file, session id, mtime, size, state) of each other tool's newest main session here, newest first,
-    whatever its verdict. A tool that started this process, or whose reader fails, is left out."""
+def _own_find(rd: Reader) -> bool:
+    """Can this reader's `find` leave out named sessions (`skip`)? Only then are a tool's own sessions looked at."""
+    import inspect
+    try:
+        return "skip" in inspect.signature(rd.find).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _stops(rds: list[tuple[str, Reader]], folders: list[Path], deadline: float, me: str = "",
+           current: Callable[[], str] | None = None):
+    """(other, file, session id, mtime, size, state) of each tool's newest main session here, newest first, whatever
+    its verdict. A tool that started this process, or whose reader fails, is left out. `me`'s own sessions (#1693) are
+    looked at only when `current()` names the conversation now starting (it is left out) and its reader can skip it:
+    its parent variables are then this very conversation's, so they do not leave it out."""
     found = []
     for name, rd in rds:
         try:
-            if any(os.environ.get(k) for k in rd.parent_env):
+            if name == me:
+                sid = current() if current and _own_find(rd) else ""
+                if not sid:
+                    continue
+                hit = rd.find(folders, deadline, skip={sid})
+            elif any(os.environ.get(k) for k in rd.parent_env):
                 continue
-            hit = rd.find(folders, deadline)
+            else:
+                hit = rd.find(folders, deadline)
             if hit:
                 f, sid, mtime, size = hit
                 found.append((name, rd, Path(f), str(sid or ""), float(mtime), int(size)))
@@ -427,15 +446,24 @@ def _stops(rds: list[tuple[str, Reader]], folders: list[Path], deadline: float):
 
 
 def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: float | None = None) -> str:
-    """The notice for `me`, or ''. The newest other tool's session that stopped mid-task wins; `commit(p)` afterwards
-    marks it as shown."""
+    """The notice for `me`, or ''. The newest session that stopped mid-task wins: another tool's, or `me`'s own earlier
+    one when a new conversation starts (#1693); `commit(p)` afterwards marks it as shown."""
     global _pending
     from .lang import current, say
     _pending = None
     from . import quota_signals, transcript  # noqa: F401 — imported before the clock starts
-    rds = readers(me)                                   # the readers' modules too
+    rds = readers(me, own=True)                         # the readers' modules too
     deadline = deadline if deadline is not None else time.monotonic() + STEP_S
-    for other, f, sid, mtime, size, st in _stops(rds, folders, deadline):
+    got: dict = {}
+
+    def starting() -> str:                              # this conversation's id, from the hook's input (read once)
+        if "in" not in got:
+            got["in"] = _hook_input() if hook is None else hook
+        if str(got["in"].get("source") or "") in NOT_NEW:
+            return ""                                   # it continues: its own earlier turns are its own context
+        return str(got["in"].get("session_id") or "")
+
+    for other, f, sid, mtime, size, st in _stops(rds, folders, deadline, me, starting):
         v = verdict(st)
         age = _age(st, mtime)
         if v is None or age > MAX_AGE_S:
@@ -443,7 +471,7 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
         key = digest(f"{other}|{sid or f.name}|{st['key'] or (size if v == 'stopped' else 'open')}")
         if key in _seen(p):
             continue
-        hook = _hook_input() if hook is None else hook
+        hook = got["in"] if "in" in got else _hook_input() if hook is None else hook
         if str(hook.get("source") or "") in NOT_NEW:
             return ""
         _pending = {"key": key, "from": other, "session": sid, "by": me,

@@ -105,10 +105,10 @@ def _started_by_ccx(f: Path) -> bool:
     return False
 
 
-def find(folders: list[Path], deadline: float) -> tuple[Path, str, float, int] | None:
+def find(folders: list[Path], deadline: float, skip=frozenset()) -> tuple[Path, str, float, int] | None:
     for mtime, size, f, cid in conversations(folders, time.time() - tk.MAX_AGE_S)[:MAX_ROWS]:
         tk.check(deadline)
-        if not _started_by_ccx(f):
+        if cid not in skip and not _started_by_ccx(f):
             return f, cid, mtime, size
     return None
 

@@ -850,3 +850,45 @@ class TestAnotherTool(Base):
         self.assertIn(STOPPED_CODEX, self.notice(reader="missing"))
         self.codex(codex_lines(*WORK, started("turn-2"), *WORK, QUOTA_CODEX, cwd=self.cwd))
         self.assertIn(STOPPED_CODEX, self.notice(reader="raises"))
+
+
+class TestOwnEarlierSession(Base):
+    """#1693: a new conversation of the same tool is told its own earlier one stopped mid-task."""
+
+    def start(self, as_, sid="new-conversation-0001", source="startup"):
+        return self.delta(as_, hook={"hook_event_name": "SessionStart", "source": source, "session_id": sid})
+
+    def test_claude_is_told_its_own_earlier_stop_once(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        out = self.start("claude")
+        self.assertIn(STOPPED_CLAUDE, out)
+        self.assertIn(f"--from-transcript claude --session {CSID} --to claude --print", out)
+        self.assertNotIn("claude's session", self.start("claude", sid="new-conversation-0002"))   # once
+
+    def test_an_open_turn_of_its_own_is_offered_read_only(self):
+        self.claude(claude_lines(*TOOL), age=20 * HOUR)
+        self.assertIn(OPEN_CLAUDE, self.start("claude"))
+
+    def test_codex_is_told_its_own_earlier_stop(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertIn(STOPPED_CODEX, self.start("codex"))
+
+    def test_the_conversation_now_starting_is_not_its_own_earlier_one(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        self.assertNotIn("claude's session", self.start("claude", sid=CSID))
+
+    def test_an_earlier_one_is_found_past_the_one_now_starting(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE), age=2 * HOUR)
+        self.claude(claude_lines(ask="hello", uuid="u-2"), age=5, sid="new-conversation-0001")
+        self.assertIn(STOPPED_CLAUDE, self.start("claude"))
+
+    def test_resume_compact_and_no_session_id_say_nothing(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        self.assertNotIn("claude's session", self.start("claude", source="resume"))
+        self.assertNotIn("claude's session", self.start("claude", source="compact"))
+        self.assertNotIn("claude's session", self.delta("claude"))         # a manual run: no hook input
+        self.assertIn(STOPPED_CLAUDE, self.start("claude"))                # still offered at a real new start
+
+    def test_finished_or_stopped_by_the_person_says_nothing(self):
+        self.claude(claude_lines(*TOOL, DONE_CLAUDE))
+        self.assertNotIn("claude's session", self.start("claude"))
