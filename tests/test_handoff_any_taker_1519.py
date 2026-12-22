@@ -157,6 +157,7 @@ def test_start_hook_holds_my_own_on_resume_and_reads_stdin_once(tmp_path, monkey
     repo = work_repo(tmp_path)
     project.init(repo)
     _handoff(repo, "claude", "codex", "## Next\n- written by claude\n")
+    _handoff(repo, "claude", "antigravity", "## Next\n- also by claude\n")   # two of mine: still one read
     reads, hooks = [], []
     source = {"source": "resume"}
     monkeypatch.setattr(takeover, "_hook_input", lambda: reads.append(1) or dict(source))
@@ -179,3 +180,4 @@ def test_converting_an_old_mark_keeps_handoffs_to_others_unseen(tmp_path):
     _put(repo, "codex", "claude", "2026-12-16T12:00:00", "## Next\n- newer to claude\n")
     assert "newer to claude" in project.pending_handoff(repo, "claude", own=False)
     assert "2026-12-16T090000-claude-to-codex.md" not in _seen(repo)["claude"]
+    assert "2026-12-16T100000-codex-to-claude.md" in _seen(repo)["claude"]   # the old mark still covers it
