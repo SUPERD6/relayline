@@ -78,7 +78,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "security.credential_guard": on_off("security.credential_guard"),
     "security.credential_dirs": folders(),
     "claude_subagent.stay_in_folder": on_off("claude_subagent.stay_in_folder"),
-    "claude_subagent.also_read": folders(),
+    "claude_subagent.also_read": ({"~/a; ~/b": ["~/a", "~/b"], "": []},
+                                  {"a": "claude_subagent.also_read takes absolute paths (or ~/...): 'a' is relative"}),
     "security.allowed_models": (
         {"codex:a": ["codex:a"], "codex:a; claude:b ;;": ["codex:a", "claude:b"], "": []},
         {"codex:a:high": "security.allowed_models needs a list of agent:model: security.allowed_models: "

@@ -509,7 +509,8 @@ SETTINGS = {
     "security.credential_guard": (_bool, "experimental credential directory tool denies; default false"),
     "security.credential_dirs": (path_list, "additional credential directories, separated by ';'"),
     "claude_subagent.stay_in_folder": (_bool, "experimental: a Claude sub-agent's file tools keep to the repository; default false"),
-    "claude_subagent.also_read": (path_list, "folders that stay readable with stay_in_folder, separated by ';'"),
+    "claude_subagent.also_read": Setting(path_list, "folders that stay readable with stay_in_folder: absolute paths or ~/..., "
+                                                    "separated by ';'", after=_absolute),
     "security.allowed_models": (_allowed_models, "agent:model texts separated by ';' (replaces the whole list); an agent "
                                                  "named here may only be started with its listed models, an agent not "
                                                  "named is not limited; empty (default) = no limit; no effort part; "

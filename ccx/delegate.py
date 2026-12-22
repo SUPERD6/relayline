@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, plan_check, quota, recover
-from . import repofiles, subagents
+from . import repofiles, stayin, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
@@ -604,23 +604,20 @@ def add_disallowed(perm: list[str], tools: tuple[str, ...]) -> None:
     perm[i] = f"{flag}={value}" if joined else value
 
 
-def stay_in_folder(perm: list[str], cfg: dict, cwd: Path) -> tuple[str, dict]:
-    """[claude_subagent] stay_in_folder: takes the bare file tools out of perm; (what run.json says, what the start of
-    Claude needs)."""
-    from . import stayin
+def stay_in_folder(perm: list[str], cfg: dict, cwd: Path, files: list[Path]) -> tuple[str, dict]:
+    """[claude_subagent] stay_in_folder: takes the bare file tools out of perm, leaving `files` readable; (what
+    run.json says, what the start of Claude needs)."""
+    from .readguard import parse_version
     from .workspace import _git, canonical
-    hit = _flag_at(perm, ("--allowed-tools", "--allowedTools"))
-    if hit is None:
-        if rules := stayin.narrow("", cfg):
-            perm += ["--allowed-tools", rules]
-    else:
-        i, flag, joined = hit
-        value = stayin.narrow(perm[i][len(flag) + 1:] if joined else perm[i], cfg)
-        perm[i] = f"{flag}={value}" if joined else value
-    here, own = canonical(cwd), _flag_at(perm, ("--settings",)) is not None
-    top = _git(here, "rev-parse", "--show-toplevel")[1]           # "" outside git; a part of a repository: all of it is inside
-    return ("on" if not own else "on, without the block on writes: your permissions pass --settings themselves",
-            {"stay_in": (canonical(top),) if top and canonical(top) != here else ()})
+    stayin.narrow(perm, cfg, files)
+    here = canonical(cwd)
+    try:
+        top = _git(here, "rev-parse", "--show-toplevel")[1]
+    except OSError:            # no git on this computer
+        top = ""
+    # a task in a part of a repository: all of it is inside. A home folder kept in git is not one task's repository
+    more = (canonical(top),) if top and canonical(top) not in (here, canonical(Path.home())) else ()
+    return stayin.holds(perm, parse_version(_claude_version())), {"stay_in": more}
 
 
 def named_write_tools(perm: list[str]) -> list[str]:
@@ -1257,6 +1254,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.allow_subagents = False
     timeout = int(cfg["defaults"].get("timeout_sec", 1800))
     stall_sec = stall_seconds(cfg)
+    if stayin.wanted(cfg):
+        stayin.also_read(cfg)          # a folder it cannot take is said here, before anything is on record
 
     prev = ledger.load_run(p, req.resume_run) if req.resume_run else None
     not_held = None
@@ -1846,10 +1845,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["read_repo_settings"] = "ignored"
             else:
                 record["read_repo_settings"] = "loaded: [codex_subagent] read_ignore_repo_settings = false"
-        from . import stayin
         if cli == "claude" and stayin.wanted(cfg):
-            record["stay_in_folder"], more = stay_in_folder(perm, cfg, cwd)
+            record["stay_in_folder"], more = stay_in_folder(perm, cfg, cwd, [p.memory_index, run_dir / GUIDANCE_FILE])
             kw.update(more)
+            if record["stay_in_folder"] != "on" and not record["attempts"]:
+                print(f"ccx: warning: [claude_subagent] stay_in_folder is {record['stay_in_folder']}", file=sys.stderr, flush=True)
         git_env_on = False
         if cli == "claude" and req.mode == "read":
             if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):

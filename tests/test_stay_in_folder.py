@@ -1,9 +1,8 @@
 """[claude_subagent] stay_in_folder: what a Claude sub-agent is started with. What Claude Code then lets through was
-measured with a real one and a stand-in model (docs/threat-model.md); no CLI is started here."""
+measured with a real one and a stand-in model (docs/advanced.md); no CLI is started here."""
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -13,26 +12,42 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import b3_capture as B  # noqa: E402
 
 import ccx.runners  # noqa: E402,F401  (as in test_read_deny_write_734.py: enter as the product does)
-from ccx import stayin  # noqa: E402
-from ccx.delegate import stay_in_folder  # noqa: E402
+from ccx import delegate, stayin  # noqa: E402
 
 ON = "[claude_subagent]\nstay_in_folder = true\n"
-FILE_TOOLS = {"Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit"}
+NEW = (2, 1, 355)
+
+
+@pytest.fixture(autouse=True)
+def claude_2_1_355(monkeypatch):
+    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.355 (Claude Code)")
+
+
+def start(mode="write", extra=ON, **kw):
+    got = B.capture("claude", mode, tiers_extra=extra, **kw)
+    return got["argv"]
 
 
 def value(argv, flag):
-    return next((argv[i + 1] for i, a in enumerate(argv) if a == flag), None)
+    assert argv.count(flag) == 1
+    return argv[argv.index(flag) + 1]
 
 
 def rules(argv):
-    return re.findall(r"[^\s,(]+(?:\([^)]*\))?", value(argv, "--allowed-tools"))
+    return stayin._split(value(argv, "--allowed-tools"))
+
+
+def narrowed(*perm, cfg=None, files=()):
+    perm = list(perm)
+    stayin.narrow(perm, cfg or {}, list(files))
+    return perm
 
 
 @pytest.mark.parametrize("mode", ["read", "write"])
 def test_on_only_the_bare_file_tools_go_and_writes_outside_are_blocked(mode):
-    off, on = (B.capture("claude", mode, tiers_extra=t)["argv"] for t in ("", ON))
-    assert FILE_TOOLS & set(rules(off)) and not FILE_TOOLS & set(rules(on))
-    assert [x for x in rules(off) if x not in FILE_TOOLS] == [x for x in rules(on) if not x.startswith("Read(")]
+    off, on = start(mode, ""), start(mode)
+    assert stayin.BARE & set(rules(off)) and not stayin.BARE & set(rules(on))
+    assert [x for x in rules(off) if x not in stayin.BARE] == [x for x in rules(on) if not x.startswith("Read(")]
     assert value(on, "--tools") == value(off, "--tools")              # they still have the tools, for the folder
     was, now = json.loads(value(off, "--settings")), json.loads(value(on, "--settings"))
     assert "permissions" not in was and now.pop("permissions") == {"blockWritesOutsideWorkingDirectories": True}
@@ -40,36 +55,72 @@ def test_on_only_the_bare_file_tools_go_and_writes_outside_are_blocked(mode):
 
 
 def test_off_is_the_default_and_codex_is_not_touched():
-    assert B.capture("claude", "write")["argv"] != B.capture("claude", "write", tiers_extra=ON)["argv"]
     assert not stayin.wanted({}) and not stayin.wanted({"claude_subagent": {"stay_in_folder": "yes"}})
-    assert B.capture("codex", "write", tiers_extra=ON)["argv"][1:4] == B.capture("codex", "write")["argv"][1:4]
+    argv = B.capture("codex", "write", tiers_extra=ON)["argv"]
+    assert not {"--add-dir", "--allowed-tools", "--settings"} & set(argv)
 
 
-def test_folders_named_stay_readable_and_so_do_the_persons_skills(monkeypatch, tmp_path):
+def test_what_ccx_itself_tells_the_sub_agent_to_read_can_be_read(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "c"))
-    got = stayin.narrow("Read", {"claude_subagent": {"also_read": [str(tmp_path / "my notes")]}})
-    assert got.count("Read(//") == 2 and "/c/skills/**)" in got and "/my notes/**)" in got
-    assert stayin._rule(Path("/srv/x")).endswith("//srv/x/**)")
-    for bad in ("shared", str(tmp_path / "a(b)"), str(tmp_path / "*")):
-        with pytest.raises(ValueError, match="also_read"):
+    got = value(narrowed("--allowed-tools", "Read", files=[tmp_path / "hub" / "MEMORY.md"]), "--allowed-tools")
+    assert got.count("Read(//") == 2 and "/hub/MEMORY.md)" in got and "/c/skills/**)" in got
+    assert any(x.endswith("/MEMORY.md)") for x in rules(start())) and any("guidance.md)" in x for x in rules(start()))
+
+
+def test_a_folder_becomes_claudes_rule_or_is_refused(tmp_path):
+    for path, rule in (("/srv/my notes/", "Read(//srv/my notes/**)"), ("D:/shared", "Read(//d/shared/**)"), ("D:/", "Read(//d/**)"),
+                       ("/a(b)", ""), ("/a[1]", ""), ("/a*", ""), ("//server/share", "")):
+        assert stayin._rule(path) == rule, path
+    assert stayin.also_read({"claude_subagent": {"also_read": [str(tmp_path)]}}) == [stayin._rule(str(tmp_path))]
+    for bad in ("shared", str(tmp_path / "a(b)")):
+        with pytest.raises(ValueError, match="also_read.*full path"):
             stayin.also_read({"claude_subagent": {"also_read": [bad]}})
     with pytest.raises(ValueError, match="list of folders"):
         stayin.also_read({"claude_subagent": {"also_read": "D:/x"}})
 
 
-def test_only_whole_names_are_taken_out(monkeypatch, tmp_path):
+def test_a_folder_it_cannot_take_is_said_before_a_run_is_on_record():
+    with pytest.raises(ValueError, match="also_read"):
+        start(extra=ON + 'also_read = ["shared"]\n')
+
+
+def test_every_way_the_tools_can_be_written(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "(c)"))      # no rule can hold that name: none is added
-    kept = "Bash(git log:*) Read(//d/x/**) mcp__a__Read ReadMcp"
-    assert stayin.narrow(f"Read,Write Edit(*) Grep(**) {kept}", {}) == kept
-    assert stayin.narrow("Read Grep", {}) == ""
+    kept = "Bash(git log:*) Read(//d/x/**) mcp__a__Read ReadMcp Bash(grep -rn Read  src) Bash(echo (Write) Read)"
+    assert narrowed("--allowed-tools", f"Read,Write Edit(*) Grep(**) {kept}") == ["--allowed-tools", kept]
+    assert narrowed("--allowedTools=Read Bash(ls:*)", "--bare") == ["--bare", "--allowed-tools", "Bash(ls:*)"]
+    assert narrowed("--allowed-tools", "Bash(ls:*)", "Read", "Write", "--x", "1", "--allowedTools", "Edit", "Bash(git:*)") == \
+        ["--x", "1", "--allowed-tools", "Bash(ls:*) Bash(git:*)"]
+    assert narrowed("--allowed-tools", "Read") == [] == narrowed()
+
+
+def test_the_acceptance_command_stays_as_it_is_written():
+    check = "grep -rn Read  src"
+    assert f"Bash({check})" in rules(start(req_kw={"check": check}))
 
 
 def test_a_task_in_a_part_of_the_repository_may_use_the_rest_of_it(tmp_path, monkeypatch):
-    repo = B.capture("claude", "write", tiers_extra=ON, git_init=True)
-    assert "--add-dir" not in repo["argv"]
+    assert "--add-dir" not in start(git_init=True)
+    part = tmp_path / "part"
+    part.mkdir()
     monkeypatch.setattr("ccx.workspace._git", lambda *a, **k: (0, str(tmp_path)))
-    (tmp_path / "part").mkdir()
-    assert stay_in_folder(["--allowed-tools", "Read"], {}, tmp_path / "part") == ("on", {"stay_in": (tmp_path.resolve(),)})
-    monkeypatch.setattr("ccx.workspace._git", lambda *a, **k: (128, ""))
-    said, more = stay_in_folder(["--settings", "{}"], {}, tmp_path)
-    assert more == {"stay_in": ()} and "without the block on writes" in said
+    more = delegate.stay_in_folder([], {}, part, [])[1]
+    assert more == {"stay_in": (tmp_path.resolve(),)}
+    from ccx.agents.claude import claude_invocation
+    argv = claude_invocation(model="m", effort="low", perm=[], cwd=part, prompt="x", run_dir=tmp_path, **more).argv
+    assert value(argv, "--add-dir") == str(tmp_path.resolve()) and argv[argv.index("--add-dir") + 2].startswith("--")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)                 # a home folder kept in git
+    assert delegate.stay_in_folder([], {}, part, [])[1] == {"stay_in": ()}
+
+    def none(*a, **k):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr("ccx.workspace._git", none)
+    assert delegate.stay_in_folder([], {}, part, []) == ("on", {"stay_in": ()})
+
+
+def test_the_record_says_what_is_not_held():
+    assert stayin.holds([], NEW) == "on"
+    assert "2.1.314, this is 2.1.300" in stayin.holds([], (2, 1, 300)) and "unknown version" in stayin.holds([], None)
+    for perm in (["--dangerously-skip-permissions"], ["--permission-mode", "bypassPermissions"], ["--permission-mode=bypassPermissions"]):
+        assert stayin.holds(perm, NEW).startswith("on, without reading"), perm
+    assert "--settings themselves" in stayin.holds(["--settings", "{}"], None)
