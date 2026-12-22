@@ -43,9 +43,9 @@ def test_without_an_id_nothing_changes(root):
     assert ids(root) == ["q1", "q2"]
 
 
-@pytest.mark.parametrize("bad", ["", "a b", "#x", "-x", "x" * 129, "a\n", "键"])
+@pytest.mark.parametrize("bad", ["", "a b", "#x", "issue#12", "-x", "x" * 129, "a\n", "键"])
 def test_an_id_that_cannot_be_used(root, bad):
-    with pytest.raises(ValueError, match="1 to 128"):
+    with pytest.raises(ValueError, match="use 1 to 128"):
         wq.add(root, "a", "do a", request_id=bad)
     with pytest.raises(ValueError, match="1 to 128"):
         wq.add_plan(root, [{"brief": "x"}], request_id=bad)
@@ -98,10 +98,35 @@ def test_another_plan_or_piece_with_the_id_of_a_plan_is_refused_whole(root):
     assert len(ids(root)) == 3
 
 
-def test_an_approved_batch_does_not_see_the_id_change(root):
-    it = wq.add(root, "a", "do a", request_id="k")
-    assert fingerprint(wq.load(root)["items"]["q1"]) == fingerprint(
-        {**wq.load(root)["items"][it["id"]], "status": "doing"})
+def test_asking_again_does_not_change_what_a_batch_was_approved_for(root):
+    wq.add(root, "a", "do a", request_id="k")
+    before = fingerprint(wq.load(root)["items"]["q1"])
+    wq.update(root, "q1", status="doing")
+    wq.add(root, "a", "do a", request_id="k")
+    assert fingerprint(wq.load(root)["items"]["q1"]) == before
+
+
+def test_what_counts_as_the_same_piece(root):
+    wq.add(root, "zero", "zero")
+    wq.add(root, "a", "do a", deps=["1"], request_id="k")
+    assert wq.add(root, "a", "do a", deps=["q1"], budget_usd=None, request_id="k")["id"] == "q2"
+    with pytest.raises(ValueError, match="other work"):
+        wq.add(root, "a", "do a", deps=["1"], parent="q1", request_id="k")
+
+
+def test_two_of_the_same_plan_at_once(root):
+    got = []
+    ts = [threading.Thread(target=lambda: got.append(wq.add_plan(root, PLAN, request_id="p")["ids"])) for _ in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert got == [got[0]] * 4 and len(ids(root)) == 3
+
+
+def test_a_plan_whose_ids_look_like_queue_ids_gives_no_new_warning(root):
+    plan = [{"id": "q1", "brief": "do a"}, {"id": "q2", "brief": "do b", "deps": ["q1"]}]
+    first = wq.add_plan(root, plan, request_id="p")
+    again = wq.add_plan(root, plan, request_id="p")
+    assert "warnings" not in first and "warnings" not in again and again["ids"] == first["ids"]
 
 
 class TestCommand(QEnv):
@@ -110,7 +135,7 @@ class TestCommand(QEnv):
         again = self.q("add", "look at a", "--request-id", "r1", "--check", "python -V")
         self.assertEqual((first["id"], again["id"], again["already_queued"]), ("q1", "q1", True))
         r = self.ccx("q", "add", "look at b", "--request-id", "r1")
-        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.returncode, 3)
         self.assertIn("was used for other work", r.stdout + r.stderr)
         f = self.work / "plan.json"
         f.write_text(json.dumps(PLAN), encoding="utf-8")

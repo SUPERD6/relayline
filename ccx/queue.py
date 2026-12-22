@@ -342,13 +342,18 @@ def request_digest(content) -> str:
         "utf-8", "surrogatepass")).hexdigest()
 
 
+def _own_id(request_id: str) -> str:
+    if not REQUEST_ID.fullmatch(request_id):
+        raise ValueError(f"request id {request_id[:60]!r}: use 1 to 128 letters, digits or . _ : / @ + - and start with "
+                         "a letter or digit")
+    return request_id
+
+
 def _asked_before(q: dict, request_id: str, digest: str) -> dict | None:
     """The piece an earlier add with this id made (#1573), or None. ValueError when that one asked for something else."""
     def key(o) -> str:                      # a plan's pieces share the id: "KEY#<plan id>"
         return str(o or "").partition("#")[0]
 
-    if not REQUEST_ID.fullmatch(key(request_id)):
-        raise ValueError("a request id has 1 to 128 letters, digits or . _ : / @ + - and starts with a letter or digit")
     same = [o for o in q["items"].values() if o.get("request_id") and key(o["request_id"]) == key(request_id)]
     if other := next((o for o in same if o.get("request_digest") != digest), None):
         raise ValueError(f"request id {key(request_id)!r} was used for other work ({other['id']}, "
@@ -357,9 +362,12 @@ def _asked_before(q: dict, request_id: str, digest: str) -> dict | None:
 
 
 def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
-        request_of: str | None = None, **extra) -> dict:
+        piece_of: tuple[str, str, str] | None = None, **extra) -> dict:
     """`request_id`: the caller's own name for this request. Asked again with the same content, the piece already
-    there is returned with `already_queued` (#1573). `request_of`: what to compare instead of this piece's content."""
+    there is returned with `already_queued` (#1573). `piece_of`: (the plan's request id and digest, this piece's id
+    in the plan), given by add_plan."""
+    if request_id is not None:
+        _own_id(request_id)
     with _lock(root):
         q = load(root)
         deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
@@ -368,9 +376,11 @@ def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, 
         unknown = [d for d in deps if d not in q["items"]]
         if unknown:
             raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
-        if request_id is not None:
-            digest = request_of or request_digest([title, brief, deps, parent, {k: v for k, v in extra.items()
-                                                                                if v is not None}])
+        if request_id is not None or piece_of:
+            if piece_of:
+                request_id, digest = f"{piece_of[0]}#{piece_of[2]}", piece_of[1]
+            else:
+                digest = request_digest([title, brief, deps, parent, {k: v for k, v in extra.items() if v is not None}])
             if old := _asked_before(q, request_id, digest):
                 return {**old, "already_queued": True}
             extra = {**extra, "request_id": request_id, "request_digest": digest}
@@ -1117,6 +1127,10 @@ def add_plan(root: Path, plan, request_id: str | None = None) -> dict:
     if not tasks:
         raise ValueError('the plan has no tasks: give {"tasks": [...]} or task-split\'s {"pieces": [...]}')
     existing = load(root)["items"]
+    digest = None
+    if request_id is not None:
+        digest = request_digest(plan)
+        _asked_before({"items": existing}, _own_id(request_id), digest)          # refused before anything is added
     keys: list[str] = []
     for n, t in enumerate(tasks):
         if not (t.get("brief") or t.get("title")):
@@ -1140,7 +1154,8 @@ def add_plan(root: Path, plan, request_id: str | None = None) -> dict:
     if unknown:
         raise ValueError(f"unknown dependencies in the plan: {', '.join(unknown)} (plan ids: {', '.join(keys)})")
     warnings = [f"plan id {k!r} is also a queue item: inside this plan it means the plan's piece"
-                for k in keys if k in existing and any(k in deps[o] for o in keys)]
+                for k in keys if k in existing and any(k in deps[o] for o in keys)
+                and not (digest and existing[k].get("request_digest") == digest)]          # its own, asked again
     order, placed = [], set()
     while len(order) < len(keys):              # earlier pieces first, each after what it waits for
         nxt = next((k for k in keys if k not in placed and all(d in placed or d not in keys for d in deps[k])), None)
@@ -1160,9 +1175,6 @@ def add_plan(root: Path, plan, request_id: str | None = None) -> dict:
                         "`ccx q run` picks each piece's tier, model and effort by routing, runs it in the project "
                         "folder and reviews it by the default (auto), not by the plan's `review`; only `ccx batch` "
                         "reads them per task")
-    digest = request_digest(plan) if request_id is not None else None
-    if digest:
-        _asked_before(load(root), request_id, digest)          # refused before anything is added
     ids: dict[str, str] = {}
     there: set[str] = set()
     for k in order:
@@ -1177,7 +1189,7 @@ def add_plan(root: Path, plan, request_id: str | None = None) -> dict:
                  mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                  mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
                  budget_usd=t.get("budget_usd", t.get("budget")),
-                 **({"request_id": f"{request_id}#{k}", "request_of": digest} if digest else {}))
+                 piece_of=(request_id, digest, k) if digest else None)
         ids[k] = it["id"]
         if it.get("already_queued"):
             there.add(k)
