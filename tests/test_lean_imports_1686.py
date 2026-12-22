@@ -116,6 +116,17 @@ class TestHooksSkipTheUI(unittest.TestCase):
                 for heavy in ("ccx.ui", "http.server", "ssl", "ccx.console"):
                     self.assertNotIn(heavy, got["modules"])
 
+    def test_the_relay_hook_that_captures_still_skips_the_ui(self):
+        """`{}` stops at "not a quota signal"; a StopFailure for a rate limit goes on to write a relay packet."""
+        event = {"hook_event_name": "StopFailure", "error": "rate_limit", "session_id": "session-1",
+                 "cwd": str(self.work), "transcript_path": "deliberately-unreadable"}
+        got = self.probe("relay", "capture", "--hook", stdin=json.dumps(event))
+        self.assertEqual(got["rc"], 0)
+        self.assertIn("ccx.relay_state", got["modules"])
+        self.assertTrue(list((self.work / ".ccx" / "relay").glob("*.json")), "no relay packet written")
+        for heavy in ("ccx.ui", "http.server", "ssl", "ccx.console"):
+            self.assertNotIn(heavy, got["modules"])
+
     def test_version_imports_no_command_module(self):
         got = self.probe("--version")
         self.assertEqual(got["rc"], 0)

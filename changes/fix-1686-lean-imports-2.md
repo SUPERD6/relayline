@@ -6,4 +6,7 @@
   and its subcommands', built alone and with all modules. `commands/ui.py` imports the web UI only to serve or
   export the page, and the session start's waiting count moved to `ccx/waitcount.py` (`ui.waiting_hint` is the
   same function), so `mem delta`, `turn`, `lead --hint` and the StopFailure relay hook no longer load `ccx/ui.py`
-  (http.server, email, ssl) unless the waiting count is due again. No command or option changed.
+  (http.server, email, ssl) unless the waiting count is due again. No command or option changed. When the count is
+  due, the web UI is imported inside the start hook's 2 s: measured on a hub with 1,200 run records, no bytecode
+  cache, the waiting count 15 minutes old, `mem delta` took 0.95 s (median of 5; 1.22 s before this change, which
+  imported the UI on every start).
