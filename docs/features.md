@@ -1541,13 +1541,16 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
 
 - `usable` is `no` when it cannot run: not installed, logged out, no model configured, or a quota window used up.
   It is `unknown` when the login or the quota is not known, or a window's reading is older than
-  `quota.auto_refresh_min` (60 minutes when that is off): an unknown quota is never taken as quota left. `tight: true` is routing's own line
+  `quota.auto_refresh_min` (60 minutes when that is off): an unknown quota is never taken as quota left. The one
+  exception: a tool that answered within that time (a ccx run, or your own Claude Code conversation, whose last line is
+  not a refusal) can be used, so it is `yes`, and the reason says that nobody knows how much is left. `tight: true` is routing's own line
   (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
   variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after
   `auto_refresh_min` unknown). When it is logged out, log in with the tool itself; ccx takes no password.
 - It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
   missing, older than `auto_refresh_min`, about another program file, followed by a login error, or was "logged out".
+  Antigravity leaves no quota on this computer, so its own quota command is started too when its last answer is that old.
 - `--refresh` reads the quota now. Codex (`codex app-server`) and Antigravity (`agy usage`, 1.6.1 or newer) say it
   themselves, without a model, in 2 to 5 seconds; so does Antigravity its list of models (`agy models`, once a day).
   Only where that is not possible (Claude), or failed for Codex, and the reading is missing or old, is the tiny quota

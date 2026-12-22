@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from ..sessions import Sessions
 
+ANSWER_FILES, ANSWER_TAIL = 5, 256 * 1024
+
 
 def _find(root, exclude, session=None, home=None, since_mtime=None, unread=None, compressed=False):
     from ..transcript import find_claude_session
@@ -60,6 +62,34 @@ def _recent(since, home=None):
     return out
 
 
+def _last_answer(since, home=None):
+    """From the ends of the newest conversations. The CLI writes a refusal ("limit reached", an API error) as a line of
+    the model `<synthetic>`; another vendor's model behind Claude Code says nothing about Claude's own service."""
+    from ..config import loads_deep_safe
+    from ..usage import _ts
+    newest = (0.0, False)
+    for _, f in sorted(_recent(since, home), reverse=True)[:ANSWER_FILES]:
+        try:
+            with open(f, "rb") as fh:
+                fh.seek(max(0, f.stat().st_size - ANSWER_TAIL))
+                lines = fh.read().split(b"\n")
+        except OSError:
+            continue
+        for line in reversed(lines):
+            if b'"assistant"' not in line:
+                continue
+            try:
+                e = loads_deep_safe(line.decode("utf-8", "replace"))
+                model = str(e["message"]["model"]) if e.get("type") == "assistant" else ""
+                at = _ts(e["timestamp"]) if model else 0
+            except (ValueError, KeyError, TypeError, AttributeError, OverflowError, OSError):
+                continue                   # a line cut at the start, or not an answer
+            if model and at:
+                newest = max(newest, (at, model.startswith("claude") and not e.get("isApiErrorMessage")))
+                break
+    return newest[0] if newest[1] and newest[0] >= since else None
+
+
 def _skill_loads(home, since):
     from ..skillstats import claude_loads
     return claude_loads(home, since)
@@ -67,4 +97,5 @@ def _skill_loads(home, since):
 
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,
                     latest_user=_latest_user, session_id=lambda f: f.stem, stream_floor=_stream_floor,
-                    has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads)
+                    has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads,
+                    last_answer=_last_answer)

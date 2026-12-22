@@ -952,12 +952,14 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 `--json` 给出同样内容的数据（`ccx/available.py` 的 `rows`、`pick`，给需要知道「谁能接手」的代码用）。
 
 - `usable` 为 `no`：真用不了，没装、没登录、没配模型，或额度用完还没重置。为 `unknown`：登录或额度不明，或某个窗口的
-  读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。`tight: true` 沿用派活时的线（`quota.avoid_above`，或照这
+  读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。只有一个例外：这段时间内
+  刚成功回答过的（ccx 派的活，或你自己的 Claude Code 对话，且最后一条不是被拒），说明用得了，算 `yes`，理由里写明剩多少
+  不明。`tight: true` 沿用派活时的线（`quota.avoid_above`，或照这
   速度撑不到重置）：还能用，但排最后。
 - 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行（成功过的
   7 天内算数；因登录被拒的算没登录，过了 `auto_refresh_min` 改为不明）。没登录就在官方工具里登录，ccx 不收密码。
 - 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了、之后出过登录错误，或上次答的是没登录时，会运行各家自己的
-  `--version` 和登录状态命令。
+  `--version` 和登录状态命令。Antigravity 不在这台电脑上留额度记录，所以上次的回答过期时也会运行它自己的额度命令。
 - 加 `--refresh` 会现在就读一次额度。Codex（`codex app-server`）和 Antigravity（`agy usage`，1.6.1 起）能自己报，
   不调模型，约 2 到 5 秒；Antigravity 还能报型号表（`agy models`，一天问一次）。自己报不了的（Claude），或 Codex 这次
   没报成，并且没有读数或读数过期，才发一次上面说的极小请求，输出里写明发给了谁（`requests`）。回答存在

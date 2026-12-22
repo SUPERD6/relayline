@@ -209,6 +209,54 @@ def test_tight_is_the_line_route_uses(monkeypatch):
     assert row("codex")["usable"] == "yes"
 
 
+def answered(*lines, age_min=1.0, name="s"):
+    """A Claude Code conversation of the person's own whose last lines are `lines` (model, or None for a refusal)."""
+    f = claude_home() / "projects" / "x" / f"{name}.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    at = time.time() - age_min * 60
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+    f.write_text("cut line\n" + "".join(json.dumps({"type": "assistant", "timestamp": stamp, **(
+        {"isApiErrorMessage": True} if m is None else {}), "message": {"model": m or "<synthetic>", "content": "secret"}}) + "\n"
+        for m in lines) + '{"type": "user"}\n', encoding="utf-8")
+    os.utime(f, (at, at))
+
+
+@pytest.mark.parametrize("quota_", ["none", "old", "reset"])
+def test_just_used_can_be_used_though_nobody_knows_what_is_left(monkeypatch, quota_):
+    installed(monkeypatch, ("claude",))
+    if quota_ != "none":
+        claude_quota(0.2, age_min=300, resets_in_h=3 if quota_ == "old" else -1)
+    answered("claude-x", age_min=90)
+    assert row("claude")["usable"] == "unknown" and row("claude")["login"]["state"] == "yes"     # too long ago
+    answered("claude-x")
+    r = row("claude")
+    assert r["usable"] == "yes" and "how much quota is left is not known" in r["why"]
+    assert [q["used"] for q in r["quota"]] == {"none": [], "old": [0.2], "reset": [None]}[quota_]
+    assert "secret" not in json.dumps(r)
+
+
+def test_what_does_not_count_as_just_used(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    for lines in (("claude-x", None), ("deepseek-x",), ()):                # refused since; another vendor behind it
+        answered(*lines)
+        assert row("claude")["usable"] == "unknown", lines
+    answered("claude-x", age_min=5)
+    answered(None, name="newer")
+    assert row("claude")["usable"] == "unknown"
+    answered("claude-x")
+    claude_quota(1.0)                                                      # a current reading says more
+    assert row("claude")["usable"] == "no"
+
+
+def test_a_known_quota_comes_before_an_unknown_one(monkeypatch):
+    installed(monkeypatch, ("codex", "claude"))
+    logged_in("codex", "claude")
+    codex_quota(70)
+    answered("claude-x")
+    assert available.pick(paths(), load_config(paths()))["agent"] == "codex"
+
+
 def test_a_quota_stop_newer_than_the_reading_counts_until_it_resets_or_a_run_works(monkeypatch):
     installed(monkeypatch, ("claude",))
     logged_in("claude")
@@ -459,9 +507,8 @@ SOON = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
 
 def test_antigravity_says_its_login_quota_and_models(monkeypatch, real_start, tmp_path):
     now, asked = agy(monkeypatch, tmp_path)
-    r, _ = now(refresh=False)
-    assert asked() == ["login --status"] and r["usable"] == "unknown"      # its quota is asked for with refresh only
-    r, got = now()
+    r, got = now(refresh=False)            # nothing on this computer says its quota: asked without --refresh too
+    assert asked()[0] == "login --status" and r["usable"] == "yes" and got["requests"] == []
     assert (r["installed"]["version"], r["login"]["state"], r["login"]["source"]) == ("1.6.2", "yes", "official_cli")
     assert [(q["group"], q["window"], q["used"], q["source"]) for q in r["quota"]] == [
         ("3p", "seven_day", 0.0, "official_cli"), ("gemini", "seven_day", 0.6, "official_cli")]
@@ -470,8 +517,10 @@ def test_antigravity_says_its_login_quota_and_models(monkeypatch, real_start, tm
     assert r["models"] == {"list": ["gemini-x-high"], "source": "config", "verified": True}
     assert (got["refreshed"], got["requests"]) == ({"antigravity": "ok"}, [])
     assert asked()[1:] and sorted(asked()[1:]) == ["models", "usage --output-format json"]
+    now(refresh=False)
+    assert len(asked()) == 3                                               # a current answer is not asked for again
     now()
-    assert asked()[3:] == ["usage --output-format json"]                   # the models once a day
+    assert asked()[3:] == ["usage --output-format json"]                   # --refresh: now; the models once a day
     r, _ = now(ask=False, refresh=False)
     assert r["usable"] == "yes" and len(asked()) == 4                      # and what it said is kept
     kept = own(paths()) + (paths().state / "agent-readiness.json").read_text(encoding="utf-8")
@@ -627,6 +676,7 @@ def test_models_are_offered_when_none_is_configured_and_checked_when_some_are(mo
     assert r["usable"] == "no" and "--model" in r["why"]
     text = available.text(got, {"agent": None, "usable": "no", "why": ""})
     assert "6 models to choose from" in text and "gpt-z-low" not in text
+    assert "gemini seven_day 60%" in text                                  # what is left shows without a model too
     now, _ = agy(monkeypatch, tmp_path, models=("gemini-gone",))
     r, _ = now()
     assert r["usable"] == "unknown" and "not in its own list" in r["why"] and r["models"]["verified"] is False
