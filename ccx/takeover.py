@@ -1,4 +1,5 @@
-"""Session start: another tool's session in this folder stopped mid-task (#1201). Experimental: the formats read
+"""Session start: another tool's session in this folder stopped mid-task (#1201), or this tool's own earlier
+conversation there (#1693). Experimental: the formats read
 were checked against source code and synthetic files, not yet against a real stop of either tool.
 
 Two layers. This module is the one shared flow: what counts as stopped mid-task (`verdict`), how old is too old,
@@ -41,6 +42,7 @@ SCAN = 16 << 20             # bytes searched further back, only when the tail do
 CHUNK = 1 << 20
 WINDOW = 64 * 1024          # bytes parsed around a mark found further back
 MAX_AGE_S = 72 * 3600       # a stop older than this is not mentioned (a weekend in between still counts)
+OWN_QUIET_S = 120                   # #1693: the same tool's own unfinished turn counts once quiet this long
 STEP_S = 0.5                # this step's own share of the session-start time limit
 SEEN_DAYS = 14
 SEEN_MAX = 200
@@ -101,7 +103,7 @@ def readers(me: str, own: bool = False) -> list[tuple[str, Reader]]:
     import importlib
     from . import agents
     out = []
-    for name in agents.NAMES:
+    for name in sorted(agents.NAMES, key=lambda n: n == me):       # its own last: other tools first within the time
         if name == me and not own:
             continue
         try:
@@ -468,7 +470,11 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
         age = _age(st, mtime)
         if v is None or age > MAX_AGE_S:
             continue
-        key = digest(f"{other}|{sid or f.name}|{st['key'] or (size if v == 'stopped' else 'open')}")
+        own = other == me
+        if own and v == "open" and age < OWN_QUIET_S:
+            continue                                    # likely another window of the same tool, still working
+        key = digest(f"{other}|{sid or f.name}|{st['key'] or (size if v == 'stopped' else 'open')}"
+                     + ("|open" if own and v == "open" else ""))   # its own: a later stop of that turn is said again
         if key in _seen(p):
             continue
         hook = got["in"] if "in" in got else _hook_input() if hook is None else hook
@@ -480,11 +486,12 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
         cmd = f"ccx handoff --from-transcript {other}" \
             + (f" --session {sid}" if _SESSION_ID.fullmatch(sid or "") else "") + f" --to {me} --print"
         params = dict(other=other, ago=_ago(age, lang), ask=_quote(st["ask"]) or "?", cmd=cmd)
+        self_ = "_self" if own else ""
         if v == "stopped":
-            return say("hint_takeover", p, lang=lang, why=say(f"takeover_why_{st['why'] or 'error'}", p, lang=lang),
+            return say(f"hint_takeover{self_}", p, lang=lang, why=say(f"takeover_why_{st['why'] or 'error'}", p, lang=lang),
                        **params)
         maybe = say("takeover_open_maybe_quota" if st["why"] == "quota" else "takeover_open_maybe", p, lang=lang)
-        return say("hint_takeover_open", p, lang=lang, maybe=maybe, **params)
+        return say(f"hint_takeover_open{self_}", p, lang=lang, maybe=maybe, **params)
     return ""
 
 

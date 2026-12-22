@@ -926,10 +926,12 @@ person's answer, one that only read files, and a stop older than 72 hours say no
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
 git state; writes nothing, never starts a model). The same tool's own earlier conversation counts too when a new one starts: the one starting is left out by the
-id in the hook's input (#1693). Shown once per stopped turn, only when a conversation starts
+id in the hook's input, so a run without one (by hand) looks only at other tools; its own unfinished turn counts
+only once nothing was written for 2 minutes (it may be another window still working), and the notice says it may be
+another window (#1693). Shown once per stopped turn, only when a conversation starts
 (not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
 `any`, or a relay notice, covers it leaves it for the next start); a
-sub-agent never sees it. This passes the person's words from one vendor's session to the other's model; switch it
+sub-agent ccx started never sees it (a CLI started by hand inside a session is not one). This passes the person's words from one vendor's session to the other's model; switch it
 off with `ccx config set hooks.takeover false` (`[relay]` is separate and unchanged). That switches off the automatic
 notice only: when the person says "continue", the task-checkpoint skill still has the model run the read command. Claude Code gets it from the
 plugin's hook or `ccx sync`; Codex from `ccx sync` (Codex can carry plugin hooks only after the person trusts them, so

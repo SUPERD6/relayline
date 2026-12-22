@@ -852,6 +852,10 @@ class TestAnotherTool(Base):
         self.assertIn(STOPPED_CODEX, self.notice(reader="raises"))
 
 
+OWN_STOPPED = "an earlier {} conversation in this folder (not this one; it may be another window still open) stopped"
+OWN_OPEN = "an earlier {} conversation in this folder (not this one; it may be another window still open) is mid-task"
+
+
 class TestOwnEarlierSession(Base):
     """#1693: a new conversation of the same tool is told its own earlier one stopped mid-task."""
 
@@ -861,34 +865,56 @@ class TestOwnEarlierSession(Base):
     def test_claude_is_told_its_own_earlier_stop_once(self):
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
         out = self.start("claude")
-        self.assertIn(STOPPED_CLAUDE, out)
+        self.assertIn(OWN_STOPPED.format("claude"), out)
         self.assertIn(f"--from-transcript claude --session {CSID} --to claude --print", out)
-        self.assertNotIn("claude's session", self.start("claude", sid="new-conversation-0002"))   # once
+        self.assertNotIn("earlier claude conversation", self.start("claude", sid="new-conversation-0002"))   # once
 
     def test_an_open_turn_of_its_own_is_offered_read_only(self):
         self.claude(claude_lines(*TOOL), age=20 * HOUR)
-        self.assertIn(OPEN_CLAUDE, self.start("claude"))
+        self.assertIn(OWN_OPEN.format("claude"), self.start("claude"))
 
     def test_codex_is_told_its_own_earlier_stop(self):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
-        self.assertIn(STOPPED_CODEX, self.start("codex"))
+        self.assertIn(OWN_STOPPED.format("codex"), self.start("codex"))
 
     def test_the_conversation_now_starting_is_not_its_own_earlier_one(self):
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
-        self.assertNotIn("claude's session", self.start("claude", sid=CSID))
+        self.assertNotIn("earlier claude conversation", self.start("claude", sid=CSID))
 
     def test_an_earlier_one_is_found_past_the_one_now_starting(self):
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE), age=2 * HOUR)
         self.claude(claude_lines(ask="hello", uuid="u-2"), age=5, sid="new-conversation-0001")
-        self.assertIn(STOPPED_CLAUDE, self.start("claude"))
+        self.assertIn(OWN_STOPPED.format("claude"), self.start("claude"))
 
     def test_resume_compact_and_no_session_id_say_nothing(self):
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
-        self.assertNotIn("claude's session", self.start("claude", source="resume"))
-        self.assertNotIn("claude's session", self.start("claude", source="compact"))
-        self.assertNotIn("claude's session", self.delta("claude"))         # a manual run: no hook input
-        self.assertIn(STOPPED_CLAUDE, self.start("claude"))                # still offered at a real new start
+        self.assertNotIn("earlier claude conversation", self.start("claude", source="resume"))
+        self.assertNotIn("earlier claude conversation", self.start("claude", source="compact"))
+        self.assertNotIn("earlier claude conversation", self.delta("claude"))         # a manual run: no hook input
+        self.assertIn(OWN_STOPPED.format("claude"), self.start("claude"))                # still offered at a real new start
+
+    def test_its_own_turn_still_being_written_is_left_alone_and_a_later_stop_is_said(self):
+        f = self.claude(claude_lines(*TOOL), age=10)                      # another window, maybe still working
+        self.assertNotIn("earlier claude conversation", self.start("claude"))
+        self.claude(claude_lines(*TOOL), age=20 * 60)
+        self.assertIn(OWN_OPEN.format("claude"), self.start("claude", sid="new-conversation-0002"))
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE), age=10 * 60)       # the same turn then ended on its limit
+        self.assertIn(OWN_STOPPED.format("claude"), self.start("claude", sid="new-conversation-0003"))
+        self.assertTrue(f.exists())
+
+    def test_the_real_hook_environment_does_not_hide_its_own_earlier_one(self):
+        # the start hook runs inside the conversation now starting: its variables are that conversation's
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        out = self.delta("claude", hook={"source": "startup", "session_id": "new-conversation-0001"},
+                         env={"CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli"})
+        self.assertIn(OWN_STOPPED.format("claude"), out)
+
+    def test_codex_hook_environment_too(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        out = self.delta("codex", hook={"source": "startup", "session_id": "new-conversation-0001"},
+                         env={"CODEX_THREAD_ID": "new-conversation-0001"})
+        self.assertIn(OWN_STOPPED.format("codex"), out)
 
     def test_finished_or_stopped_by_the_person_says_nothing(self):
         self.claude(claude_lines(*TOOL, DONE_CLAUDE))
-        self.assertNotIn("claude's session", self.start("claude"))
+        self.assertNotIn("earlier claude conversation", self.start("claude"))
