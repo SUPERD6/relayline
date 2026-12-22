@@ -114,8 +114,10 @@ class TestFixRound(AdapterEnv):
         from ccx.commands.records import _fix_may_start
         self.assertTrue(_fix_may_start({**rec, "fix_round_not_started": None}))
         self.assertFalse(_fix_may_start(rec))                       # `ccx show --wait` and the MCP job end at once
-        shown = json.loads(self.ccx("show", rec["run_id"], "--wait", "--json").stdout or "{}")
-        self.assertNotIn("fix_round", shown)
+        shown = self.ccx("show", rec["run_id"])
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn("fix_round_not_started", json.loads(shown.stdout))
+        self.assertNotIn("fix_round", json.loads(shown.stdout))
         self.assertEqual(self.wrote(), ["deepseek"])
         self.assertEqual(len(list((self.hub / "ccx" / "runs").iterdir())), 2)          # the run and its review
 
