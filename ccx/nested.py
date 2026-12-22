@@ -1,9 +1,9 @@
 """Does this process run inside a job ccx gave to a sub-agent? A sub-agent must not start jobs of its own.
 
 `CCX_DEPTH` says so for what a sub-agent starts itself. An MCP server is started by the agent's program, and Codex hands
-its servers only the variables their entry names, so there the answer comes from the process tree: a parent, or a parent's
-parent and so on, that a running job's record names. When the tree or the record of a job that may be running cannot be read the
-answer is "maybe", never "no"."""
+its servers only the variables their entry names, so there the answer comes from the process tree: a parent, or a
+parent's parent and so on, that a running job's record names. When the tree, or the record of a job that may be running,
+cannot be read the answer is "maybe", never "no"."""
 from __future__ import annotations
 
 import os
@@ -17,7 +17,8 @@ from . import ledger, runners
 from .recover import STALE_SEC
 
 DAYS = 3                    # a job still running after this long is not looked for
-QUIET = STALE_SEC           # seconds without a file written in its folder: that job has ended (a live one writes `beat`)
+QUIET = STALE_SEC           # seconds without a file written in its folder: that job ended (a live one writes `beat`)
+UNREADABLE = (OSError, ValueError, RecursionError)          # what reading a record raises: refused, or damaged
 
 
 def _parents() -> dict[int, int] | None:
@@ -57,11 +58,7 @@ def ancestors(pid: int | None = None) -> list[int] | None:
     return out
 
 
-def running(p) -> list[dict]:
-    return _look(p)[0]
-
-
-def _look(p) -> tuple[list[dict], list[str]]:
+def look(p) -> tuple[list[dict], list[str]]:
     """(the records of the running jobs, what could not be read and may be a running job too)"""
     since, out, unread = time.strftime("%Y%m%d", time.localtime(time.time() - DAYS * 86400)), [], []
     try:
@@ -71,7 +68,7 @@ def _look(p) -> tuple[list[dict], list[str]]:
     except OSError:
         return [], ["the list of jobs"]
     for name in names:
-        if name[:8] < since:
+        if not name[:8].isdigit() or name[:8] < since:
             continue
         try:
             rec = ledger.read_record(p.runs / name / "run.json")
@@ -79,8 +76,8 @@ def _look(p) -> tuple[list[dict], list[str]]:
                 raise ValueError("no record")
         except (FileNotFoundError, NotADirectoryError):    # nothing runs yet: a job has its record before its AI starts
             continue
-        except (OSError, ValueError):
-            if _moving(p.runs / name):
+        except UNREADABLE:
+            if moving(p.runs / name):
                 unread.append(f"the record of job {name}")
             continue
         if rec.get("state") == "running":
@@ -88,11 +85,20 @@ def _look(p) -> tuple[list[dict], list[str]]:
     return out, unread
 
 
-def _moving(folder: Path) -> bool:
+def moving(folder: Path) -> bool:
     """Was anything written in this job's folder lately? True when that cannot be told either."""
+    now = time.time()
     try:
         with os.scandir(folder) as files:
-            return time.time() - max((f.stat().st_mtime for f in files), default=0) < QUIET
+            for f in files:
+                try:
+                    if abs(now - f.stat(follow_symlinks=False).st_mtime) < QUIET:       # abs: a clock that was set back
+                        return True
+                except FileNotFoundError:                   # replaced meanwhile
+                    return True
+        return False
+    except (FileNotFoundError, NotADirectoryError):
+        return False
     except OSError:
         return True
 
@@ -103,8 +109,9 @@ def _elsewhere(mine: str | None, start) -> bool:
     return len(a) == len(b) == 5 and a[0] == b[0] == "linux" and a[1] == b[1] and a[2] != b[2]
 
 
-def inside_job(p) -> str | None:
-    """Why this process counts as part of a sub-agent's job, in words, or None when it does not."""
+def inside_job(p, *, lasting: bool = False) -> str | None:
+    """Why this process counts as part of a sub-agent's job, in words, or None when it does not. `lasting`: only what
+    stays so as long as this process lives; a record that cannot be read just now is then left to the next look."""
     try:
         deep = int(os.environ.get("CCX_DEPTH", "0") or 0) > 0
     except ValueError:
@@ -115,7 +122,7 @@ def inside_job(p) -> str | None:
     if ups is None:
         return "ccx cannot tell here whether this AI is itself doing a ccx job (the process list is not readable)"
     ups, mine, here = set(ups), runners.proc_start(os.getpid()), socket.gethostname()
-    jobs, unread = _look(p)
+    jobs, unread = look(p)
     for rec in jobs:
         if _elsewhere(mine, rec.get("pid_start")):         # before the host name: a container has one of its own
             return f"ccx cannot tell here whether this AI is itself doing the ccx job {rec.get('run_id')} (another container)"
@@ -124,6 +131,7 @@ def inside_job(p) -> str | None:
         for key, start in (("pid", "pid_start"), ("ccx_pid", "ccx_start")):
             if type(rec.get(key)) is int and rec[key] in ups and runners.same_process(rec[key], rec.get(start)):
                 return f"this AI is doing the ccx job {rec.get('run_id')}"
-    if unread:
-        return f"ccx cannot tell here whether this AI is itself doing a ccx job ({unread[0]} cannot be read just now)"
+    if unread and not lasting:
+        return (f"ccx cannot tell here whether this AI is itself doing a ccx job ({unread[0]} cannot be read just now; "
+                "ask again in a few minutes)")
     return None
