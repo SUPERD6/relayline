@@ -244,5 +244,9 @@ ADAPTER = Adapter(
     command="agy", needs_tier_model=True, account_model=True, over_acp=True,
     used_model=acp.model_of,                # its own flags report none
     model_aliases=(("default", ""),),       # the account's own model: nothing to compare with
+    # each of the three folders is read, from the task's folder up to the repository's top, whether or not it is a
+    # trusted workspace and over ACP too; no option or setting turns it off (1.6.2 with a stand-in model, 2026-12-22)
+    repo_files=tuple(f"{d}/{n}" for d in (".agents", ".agent", "_agents")
+                     for n in ("hooks.json", "mcp_config.json", "plugins")),
     label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; sessions are #612
 )

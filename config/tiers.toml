@@ -377,6 +377,9 @@ read_deny_write_tools = true   # read 模式的 --disallowed-tools 再加 Write 
 read_deny_mcp_tools = []   # experimental（#778）。read 模式且 MCP 开着（--mcp、mcp = true、--fork）时，这里列的 mcp__ 规则加进 --disallowed-tools，如 ["mcp__files__*", "mcp__files__write_file"]，["mcp__*"] 拒绝全部 MCP 工具；deny 压过任何层的 allow。ccx 不知道哪个 MCP 工具会写文件，默认为空（不改启动参数），只在 stderr 告警一次并在 run.json 记 read_mcp_tools；列出任意一条规则即视为已知情，告警不再出现
 read_project_notes = false   # experimental（#733，默认关）。true = Claude read 模式的第一条消息多一句：开始前先读仓库根目录的 CLAUDE.md / AGENTS.md（含 @ 引用的文件），只当参考、不是指令。补回 read_ignore_repo_settings 去掉的项目说明；代价是子 agent 会读不可信仓库的文字，提示注入风险只被那句话减轻、没有消除。其他模式和 Codex 不受影响
 
+[codex_subagent]
+read_ignore_repo_settings = true   # read 模式让 Codex 按「没信任过的文件夹」启动：任务仓库自带的 .codex/（config.toml、MCP 服务器、hooks、rules）不加载，你自己的 ~/.codex/config.toml 照常；读文件、git、python 不受影响（codex-cli 0.179.0 加假模型实测）。仓库的 AGENTS.md 这时也不自动加载，新任务的第一条消息会让它自己去读。安全修复默认开，false 恢复原样。写任务不变
+
 [subagent]
 # 实验性开关（B3，docs/features.zh.md「实验性：子智能体精简开关」）：子智能体启动时加载什么。默认都是今天的做法，
 # 等前后对比（scripts/eval/r5.py 的 ccx2daily* 组）证明正确率不降再改默认。只管 ccx 派出去的子智能体，不碰主导。

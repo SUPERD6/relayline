@@ -10,7 +10,7 @@ def decision(p, cfg: dict, spec: dict, caller: str) -> dict | None:
     """Permission to consider delegation, not an instruction or authorization to launch it."""
     if str((cfg.get("routing") or {}).get("default", "auto")).strip().lower() != "self_first":
         return None
-    from .commands.common import lead_session_id
+    from .lead import lead_session_id
 
     lead = (spec.get("lead") or caller).split(":")[0]
     ctx = spec.get("lead_ctx")

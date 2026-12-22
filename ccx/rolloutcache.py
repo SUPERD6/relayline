@@ -135,7 +135,7 @@ def _save(file: Path, key: list, rec: dict) -> None:
     if rec["why"] in _SLOW:
         tries = old.get("tries", 0) if old and old["why"] in _SLOW else 0
         data |= {"tries": (tries if isinstance(tries, int) else 0) + 1, "last_ts": time.time()}
-    from .ledger import replace
+    from .logfile import replace
     tmp = file.with_name(f"{file.stem}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         file.parent.mkdir(parents=True, exist_ok=True)
