@@ -368,9 +368,13 @@ def _named(call: ast.Call) -> str:
 
 
 def _touches(node: ast.AST, names: set[str]) -> bool:
-    """Does the expression hold a run.json path: the literal, or a name that holds one?"""
-    return any((isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value.split("/")[-1] == "run.json")
-               or (isinstance(n, ast.Name) and n.id in names) for n in ast.walk(node))
+    """Does the expression hold a run.json path: the literal, or a name that holds one? Asking whether the file is
+    there, or how old, gives no path."""
+    if isinstance(node, ast.Call) and _named(node) in ("exists", "is_file", "stat"):
+        return False
+    return ((isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.split("/")[-1] == "run.json")
+            or (isinstance(node, ast.Name) and node.id in names)
+            or any(_touches(n, names) for n in ast.iter_child_nodes(node)))
 
 
 def _holders(fn: ast.AST, names: set[str]) -> set[str]:
@@ -405,9 +409,9 @@ def direct_parsers(source: str) -> list[str]:
     functions = [n for n in ast.walk(ast.parse(source)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
     helpers = {f.name for f in functions if _parses(f, {a.arg for a in f.args.args} - {"self"})
                and any(isinstance(n, ast.Attribute) and n.attr in ("read_text", "read_bytes", "open")
-                       for n in ast.walk(f))} - {"json_file"}
-    return sorted({f.name for f in functions if _parses(f, set(), helpers)
-                   or f.name == "json_file"})
+                       for n in ast.walk(f))}
+    # json_file reads any file, so its callers are not at fault: it is reported itself, and must be in ALLOWED
+    return sorted({f.name for f in functions if _parses(f, set(), helpers - {"json_file"})} | helpers & {"json_file"})
 
 
 def test_nobody_parses_a_run_record_without_the_reader_in_ledger():
