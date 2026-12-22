@@ -509,16 +509,18 @@ def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...]
     return ranked, [ag for ag in ranked["eligible"] if ag not in out], out
 
 
-def _who_can_now(p: Paths, cfg: dict, ranked: dict, fresh: bool = False) -> tuple[list[list[str]], dict[str, str]]:
+def _who_can_now(p: Paths, cfg: dict, ranked: dict, candidates: list[str],
+                 fresh: bool = False) -> tuple[list[list[str]], dict[str, str]]:
     """(who of `ranked` can take a job over now, in groups, best first; agent -> what is known about it), from the one
     answer `ccx agents --now` gives too, read again from the disk: the run may have begun an hour ago. fresh: a quota
-    reading that is too old is asked for again first, as `ccx run` does. Last come those that lack only a model of the
-    settings: task-routing may still know one the model list allows. When the person switched quota.routing or
-    routing.require_ready off, or nothing can be read, the order is quota_candidates', as before."""
+    reading that is too old is asked for again first, as `ccx run` does. Last come those that lack only a model in
+    every tier: one tier may have it, or task-routing may know one the model list allows. When the person switched
+    quota.routing or routing.require_ready off, or nothing can be read, it is `candidates`, as before."""
     from . import available, quota
     from .agents import require_ready
+    before = [candidates] if candidates else []
     if not ranked["candidates"] or not quota_routing(cfg) or not require_ready(cfg):
-        return [ranked["eligible"]] if ranked["eligible"] else [], {}
+        return before, {}
     with quota.fresh_readings():
         for refresh in ("stale", False) if fresh else (False,):
             try:
@@ -527,10 +529,10 @@ def _who_can_now(p: Paths, cfg: dict, ranked: dict, fresh: bool = False) -> tupl
             except Exception:  # noqa: BLE001 — a full disk or a damaged file must not end the run that needs someone
                 continue
         else:
-            return [ranked["eligible"]] if ranked["eligible"] else [], {}
+            return before, {}
     groups = [[r["agent"] for r in g] for g in available.by_preference(rows)]
     last = [r["agent"] for r in rows if r.get("no_model")]
-    return groups + ([last] if last else []), {r["agent"]: r["why"] for r in rows}
+    return groups + ([last] if last else []), {r["agent"]: r["why"] for r in rows if not r.get("no_model")}
 
 
 def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (), takeover: bool = False) -> str | None:
@@ -539,10 +541,10 @@ def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] =
     ranked, candidates, out = _switch_candidates(p, cfg, agent, exclude, takeover)
     if takeover:             # each tool with its own reason
         from .agents import has_any_model, others, same_vendor
-        groups, known = _who_can_now(p, cfg, ranked)
+        groups, known = _who_can_now(p, cfg, ranked, candidates)
         able = {ag for g in groups for ag in g}
         none = "no model is set up for it that ccx may use"
-        why = {ag: none if ag in able else known.get(ag) or "not logged in" for ag in ranked["candidates"]}
+        why = {ag: none if ag in able else known.get(ag) or ("not logged in" if ag in out else "little quota left") for ag in ranked["candidates"]}
         for ag in others(agent, cfg, model=lambda name, cfg: not has_any_model(name, cfg)):
             if not any(same_vendor(ag, x, cfg) for x in exclude):
                 why.setdefault(ag, none)
@@ -564,7 +566,7 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     allow = allowlist.predicate(cfg)
     ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"], exclude, takeover)
 
-    groups, known = _who_can_now(p, cfg, ranked, fresh=True) if takeover else ([candidates], {})
+    groups, known = _who_can_now(p, cfg, ranked, candidates, fresh=True) if takeover else ([candidates], {})
     if not any(groups):
         return None
     if ranked.get("why") and req.route is not None:
@@ -619,7 +621,7 @@ def _takeover_tiers(req: Request, cfg: dict, failed: dict) -> list[str]:
         tier = tier_for_difficulty(cfg, learn.task_kind(req.mode), b)
     if tier not in work:
         from .router import classify
-        tier = classify(req.brief).tier
+        tier = classify(req.user_task or req.brief).tier         # a fix round's own brief is the reviewer's words
     at = work.index(tier) if tier in work else 0           # T0, "do it yourself": the lightest that delegates
     return sorted(work, key=lambda t: (abs(work.index(t) - at), -work.index(t)))
 

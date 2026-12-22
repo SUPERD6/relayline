@@ -38,7 +38,7 @@ def keep_prompt(run_dir, text: str) -> str | None:
     """Keep what the agent that goes on was sent, with secrets masked; the file's name, None when it could not be written."""
     from .transcript import redact
     try:
-        (run_dir / PROMPT).write_text(redact(text), encoding="utf-8")
+        (run_dir / PROMPT).write_text(redact(text), encoding="utf-8", errors="replace")
         return PROMPT
     except OSError:
         return None

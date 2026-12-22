@@ -1556,8 +1556,9 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   is asked last, whatever its quota). With `quota.routing` or `routing.require_ready` off it chooses as before. The
   result says what was known about the one chosen (`takeover.chosen`), or about each when nobody could.
 - Whoever takes over gets its own model, also when you had named one for the first agent: by the job's difficulty,
-  else by the words of the task, from the nearest tier that has a model for it (one filled tier is enough).
-- What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`).
+  else by the words of the task, from the nearest tier that has a model for it (one filled tier is enough, but
+  such a tool comes after those with a model in every tier).
+- What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity's and Gemini's login and quota cannot be read yet, so they stay `unknown`. The models come from your
   settings; `verified` says only that all of them have worked on this computer.
 

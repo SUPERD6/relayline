@@ -232,9 +232,6 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
                 "reset": _clock(w["resets_at"]) if w["resets_at"] else "?", **more}
     if row["login"]["state"] == "no":
         return end("no", "avail_why_login", cmd=ad.login_hint() if ad else cli)
-    if not models:
-        row["no_model"] = True
-        return end("no", "avail_why_not_allowed" if _models(cfg, agent, limited=False) else "avail_why_model")
     newest = max((w["at"] for w in wins.values()), default=0)
     old = {name: w for name, w in known.items() if now - w["at"] > _max_age(cfg) * 60}
     # used up holds until the reset, however old the reading is: use never goes down before it
@@ -244,6 +241,9 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     stop = _stopped(p, agent, max(newest, ran["ok"]), now)
     if stop:
         return end("no", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
+    if not models:          # last of what stops it: with a model it could take work (plan._who_can_now)
+        row["no_model"] = True
+        return end("no", "avail_why_not_allowed" if _models(cfg, agent, limited=False) else "avail_why_model")
     if row["login"]["state"] == "unknown":
         return end("unknown", "avail_why_login_unknown")
     if pv is not None or (ad and ad.pay_per_token):

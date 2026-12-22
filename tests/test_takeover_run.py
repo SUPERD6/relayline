@@ -215,6 +215,7 @@ class TestRun(AdapterEnv):
             out = run(Request(to="claude", brief="fix it", resume_run=first, review_round=1, review="off",
                                    cwd=self.repo), Paths(self.hub))
         self.assertFalse(out["ok"])
+        self.assertNotIn("prompt", out["takeover"])            # the kept text is in the earlier run's folder
         self.assertEqual({a["agent"] for a in out["attempts"]}, {"claude"})
         self.assertEqual(self.calls_of("antigravity"), 0)
 
@@ -387,7 +388,7 @@ def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expecte
     cfg = load_config(p)
     cfg["tiers"]["T2"].setdefault("gemini", cfg["tiers"]["T2"]["claude"])
     cfg["tiers"]["T2"].pop("antigravity", None)
-    req = SimpleNamespace(route={"b": b}, tier="T2", mode="write", allowlist_note=None)
+    req = SimpleNamespace(route={"b": b}, tier="T2", mode="write", allowlist_note=None, brief="", user_task=None)
 
     def cheap(p, b, candidates, *a, **kw):
         return {"rung": f"{cheapest if cheapest in candidates else candidates[0]}:m:high"}
@@ -402,7 +403,7 @@ def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expecte
         assert got["why"] == next(r["why"] for r in rows if r["agent"] == expected)
 
 
-def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), brief="write a function", tiers=None, b=None, model=False):
+def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), brief="write a function", tiers=None, b=None, settings=(), logged_in=True):
     """(who takes over from claude when only `tool` is installed, the request, the settings)"""
     from types import SimpleNamespace
     from ccx import plan
@@ -413,8 +414,11 @@ def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), brief="write a fu
     cfg["security"]["allowed_models"] = list(allowed)
     for tier, row in (tiers or {}).items():
         cfg["tiers"][tier][tool] = row
-    req = SimpleNamespace(route={"b": b} if b is not None else None, tier="rung", mode="write", allowlist_note=None, brief=brief)
-    states = {a: {"installed": True, "logged_in": True, "ready": True, "why": "", "source": "doctor", "ts": time.time()}
+    for table, key, value in settings:
+        cfg[table][key] = value
+    req = SimpleNamespace(route={"b": b} if b is not None else None, tier="rung", mode="write", allowlist_note=None, brief=brief,
+                          user_task=None)
+    states = {a: {"installed": True, "logged_in": logged_in, "ready": logged_in, "why": "", "source": "doctor", "ts": time.time()}
               for a in ("claude", tool)}
     monkeypatch.setattr("ccx.agents.readiness", lambda p, cfg, names, **kw: {a: states[a] for a in names})
     return plan._fallback_plan(req, p, cfg, {"agent": "claude", "tier": None}, takeover=True), req, (p, cfg)
@@ -433,6 +437,22 @@ def test_a_named_model_leaves_the_next_agent_its_own_and_one_filled_tier_is_enou
     assert (got or {}).get("model") == model
     if model is None:
         assert takeover_run.why_not(p, cfg, "claude") == "antigravity: no model is set up for it that ccx may use"
+
+
+def test_a_tool_with_one_filled_tier_is_not_started_when_its_quota_just_stopped_it(tmp_path, monkeypatch):
+    from ccx import available
+    monkeypatch.setattr(available, "_stopped", lambda p, agent, since, now: {"reset": time.time() + 7200})
+    got, _, (p, cfg) = target(tmp_path, monkeypatch, tool="antigravity", tiers={"T2": GEM})
+    assert got is None and "quota used up" in takeover_run.why_not(p, cfg, "claude")
+
+
+@pytest.mark.parametrize("settings", [[("quota", "routing", False)], []])
+def test_one_known_to_be_logged_out_is_not_started_also_when_the_quota_is_not_looked_at(tmp_path, monkeypatch, settings):
+    from ccx import available
+    if not settings:
+        monkeypatch.setattr(available, "rows", lambda *a, **kw: 1 / 0)
+    got, _, (p, cfg) = target(tmp_path, monkeypatch, settings=settings, logged_in=False)
+    assert got is None and takeover_run.why_not(p, cfg, "claude") == "codex: not logged in"
 
 
 def test_the_model_list_may_name_a_model_no_tier_has(tmp_path, monkeypatch):
@@ -471,9 +491,15 @@ def test_the_packet_says_what_is_known_about_each_file(tmp_path):
     for i, (name, text) in enumerate({"done.py": "a = 1\nb = 2\n", "cut.py": "def f(\n", "x.bin": "\0", "c.json": "{}"}.items()):
         (tmp_path / name).write_text(text, encoding="utf-8")
         os.utime(tmp_path / name, (1000 + i, 1000 + i) if name != "cut.py" else (5000, 5000))
-    text = relaypack.render(pack(tmp_path))
+    text = relaypack.render(pack(tmp_path, result={"summary": "half \ud83d"}))
+    text.encode("utf-8")                                    # half an emoji: a file or a pipe would refuse it
     assert "- done.py (new, 2 lines)" in text and "- cut.py (new, 1 line, does not parse, may be unfinished, written last)" in text
     assert "- x.bin (new)" in text and "- c.json (new, 1 line)" in text
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "a.py").write_text("a = 1\n", encoding="utf-8")
+    inner = relaypack.render(relaypack.build(Paths(tmp_path / "hub"), {"run_id": "r1"}, tmp_path / "sub"))
+    assert "- sub/a.py (new, 1 line, written last)" in inner and "deleted" not in inner and "(paths from " in inner
+    assert "(paths from " not in text
     assert relaypack.KEEP in text
     assert relaypack.KEEP not in relaypack.render(pack(tmp_path, state="finished", ok=True))
 
