@@ -88,7 +88,7 @@ timeout_reminder = false
 tradeoff = "save"         # 省钱 save | 平衡 balanced | 快 fast | 最便宜 cheapest（见下面 [policy.*]），或 0..1 的旋钮（0 最省，1 最快）；ccx config set defaults.tradeoff 0.3
 # save：小活先用便宜模型，没做成（含 ccx 重跑 --check 没过）就自动升一档。2026-10-25 起默认；之前是 balanced，
 # 七核心 A/B（PR #30）里它在 5 分钟的小活上选 sonnet medium，比 luna low 贵约 10 倍，luna low 那时 55/63 做对。
-ab_self_rate = 0.1        # 约 10% 的可派任务让主导自己做，用来实测“到底省了多少”（0 = 关）
+ab_self_rate = 0          # 默认关。设成 0.1 之类即恢复抽样：抽中的约一成可派任务由主导自己做、用 `ccx ab done` 记录，用来实测“到底省了多少”；已有样本不动
 namecheck = "warn"        # 写入运行后，静态查改动过的函数里有没有未定义的名字（ccx/namecheck.py，标准库，毫秒级）：
 # warn = 命中写进记录、给主导的结果和评审简报，作为弱证据，不判失败（默认）；fail = 命中算验收失败（check_failed）；
 # off = 不查。也可 ccx run --namecheck；手动查用 ccx namecheck。默认 warn 的依据：本仓库、标准库 0 误报，r5 的
