@@ -14,6 +14,7 @@ attempt whose usage is {} already means that). Field by field:
   info                          null, {} or absent is normal (a line that only refreshes the quota); absent next to a
                                 key that is not known here = it moved
   total_token_usage             absent in older logs, which have last_token_usage only; neither of the two = not known
+  last_token_usage              absent although the total says that something was used = not known
   rate_limits                   absent or null is normal, so is a window that is null; neither window named = not known
 A request record whose usage is null, {} or absent reported nothing, like info; absent next to an unknown key = it moved.
 
@@ -77,7 +78,10 @@ def token_count(payload: object) -> tuple[dict | None, dict | None] | None:
         return ({}, {}) if moved else (None, None)
     if not isinstance(info, dict) or not ("total_token_usage" in info or "last_token_usage" in info):
         return {}, {}
-    return tokens(info.get("total_token_usage")), tokens(info.get("last_token_usage"))
+    total = tokens(info.get("total_token_usage"))
+    if "last_token_usage" not in info and total is not None and (not total or total["input"] or total["output"]):
+        return total, {}
+    return total, tokens(info.get("last_token_usage"))
 
 
 def turn_model(entry: dict) -> str | None:
