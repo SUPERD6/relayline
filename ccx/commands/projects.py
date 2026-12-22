@@ -16,8 +16,12 @@ def cmd_projects(a) -> int:
     sub = getattr(a, "projects_cmd", None)
     if sub == "scan":
         cat = projects.refresh(p, cfg, roots=a.root or None)
-        _out({"catalog": str(projects.store(p)), "roots": cat["roots"], "missing_roots": cat["missing_roots"],
-              "projects": len(cat["projects"]), "newest": [projects.brief_row(e) for e in cat["projects"][:10]]})
+        out = {"catalog": str(projects.store(p)), "roots": cat["roots"], "missing_roots": cat["missing_roots"],
+               "projects": len(cat["projects"]), "newest": [projects.brief_row(e) for e in cat["projects"][:10]]}
+        if cat.get("ignored_exclude"):
+            out["ignored_exclude"] = cat["ignored_exclude"]
+            out["note"] = "projects.exclude takes absolute paths (or ~/...): these entries were not used"
+        _out(out)
         return 0
     cat = projects.load(p)
     if not cat:

@@ -53,7 +53,7 @@ class TestParseResetTime(unittest.TestCase):
         self.assertIsNone(parse_reset_time("try again at Dec 19th, 2026", UTC))
 
     def test_unknown_formats_stay_empty(self):
-        for text in ("", "usage limit reached, try again at 18:00", "try again at 6:00 PM",
+        for text in ("", "usage limit reached, try again at 18:00",
                      "try again in 3 hours", "try again at 2026-12-19 00:30",
                      "try again at Foo 19th, 2026 12:30 AM", "try again at Dec 32nd, 2026 12:30 AM",
                      "try again at Feb 30th, 2026 12:30 AM", "try again at Dec 19th, 2026 13:30 PM",

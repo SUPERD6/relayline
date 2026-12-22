@@ -92,8 +92,10 @@ def test_codex_database_folder_gets_read_and_shell_rules(guarded, monkeypatch, t
     inv, cfg, env = guarded
     db = tmp_path / "separate-db"
     env["CODEX_SQLITE_HOME"] = str(db)
+    inv.spill_dir = tmp_path / "run"        # as in a real run: rules too long for the command line go to a file
     protect("claude", inv, cfg, inv.cwd, env)
-    rules = json.loads(inv.argv[-1])["permissions"]["deny"]
+    settings = inv.settings_file.read_text(encoding="utf-8") if inv.settings_file else inv.argv[-1]
+    rules = json.loads(settings)["permissions"]["deny"]
     posix = db.as_posix()
     read = ("//" + posix[0].lower() + posix[2:]) if posix[1:3] == ":/" else "/" + posix
     assert f"Read({read}/*.sqlite*)" in rules

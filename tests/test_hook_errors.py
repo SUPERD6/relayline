@@ -97,6 +97,7 @@ class Hooks(Env):
     def forget(self):
         hooktimeout.error_log(self.p).unlink(missing_ok=True)
         startup_maintenance.stamp_file(self.p).unlink(missing_ok=True)      # #1288: the upkeep is due again at the next start
+        (self.p.state / "waiting-count.json").unlink(missing_ok=True)       # #1520: count the waiting items again
 
     def make_project(self):
         subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)

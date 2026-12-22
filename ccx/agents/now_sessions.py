@@ -6,6 +6,7 @@ at a time. No cursor, transcript summary, external decoder or hook error log.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -17,6 +18,7 @@ from ..config import codex_home
 from . import leads
 
 RECENT_SECONDS = 24 * 3600
+AGY_STORES = ("antigravity-cli", "antigravity")     # under ~/.gemini: the CLI's and the desktop app's own index
 
 
 def _open(path):
@@ -200,6 +202,7 @@ def collect(cwd: Path, root: Path, now: float, excluded: set[str]):
     if folders[0].is_relative_to(root) and (outside_git or root.is_relative_to(folders[-1])):
         folders = list(dict.fromkeys((folders[0], root)))
     found, incomplete = {}, set()
+    agy_status: dict[str, str] = {}
     for worker in leads():
         try:
             files, read = READERS[worker]
@@ -215,11 +218,124 @@ def collect(cwd: Path, root: Path, now: float, excluded: set[str]):
         except Exception:  # Missing reader or failed discovery. The other tools can still report.
             incomplete.add(worker)
 
+    try:
+        bad: list = []
+        for sid, (at, status) in _antigravity(folders, now, excluded, bad).items():
+            found["antigravity", sid] = at, None
+            agy_status[sid] = status
+        if bad:
+            incomplete.add("antigravity")
+    except Exception:  # an unreadable index hides no other tool and leaks no text
+        incomplete.add("antigravity")
+
     labels = _short_ids(found)
     rows = []
     for (worker, sid), (at, edit) in found.items():
         short = labels[worker, sid]
+        status = "not linked" if worker != "antigravity" else f"not linked, {agy_status.get(sid, 'idle')}"
         rows.append({"source": "session", "group": "active", "worker": worker, "session_id": short,
-                     "status": "not linked", "title": f"{worker} session", "at": at, "facts": {"edit_call": edit},
+                     "status": status, "title": f"{worker} session", "at": at, "facts": {"edit_call": edit},
                      "run_id": None, "queue_id": None, "next": None})
     return rows, sorted(incomplete)
+
+
+def _agy_home() -> Path:
+    """Antigravity's folder, `~/.gemini`; `CCX_AGY_HOME` points elsewhere (the tests use it)."""
+    return Path(os.environ.get("CCX_AGY_HOME") or Path.home() / ".gemini")
+
+
+def _agy_time(text) -> float:
+    """'2026-12-22 08:28:56.4204748+00:00' (7 fraction digits) as epoch seconds."""
+    from datetime import datetime
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?", str(text).strip())
+    if not m:
+        raise ValueError("unreadable time")
+    zone = "+00:00" if m.group(4) in (None, "Z") else m.group(4)
+    return datetime.fromisoformat(f"{m.group(1)}T{m.group(2)}.{(m.group(3) or '0')[:6]:0<6}{zone}").timestamp()
+
+
+def _agy_folders(uris) -> list[str]:
+    """The local folders in a row's `workspace_uris` (a JSON list of file URIs). Anything else gives none: the row is
+    then simply not this workspace's. A URI naming another host (a share, WSL) is left out, not guessed at."""
+    from urllib.parse import unquote, urlsplit
+    try:
+        items = json.loads(uris or "[]")
+    except (TypeError, ValueError):
+        return []
+    out = []
+    for u in items if isinstance(items, list) else []:
+        try:
+            s = urlsplit(str(u))
+        except ValueError:                           # e.g. "file://[abc"
+            continue
+        if s.scheme != "file" or s.netloc not in ("", "localhost"):
+            continue
+        path = unquote(s.path)
+        if re.match(r"/[A-Za-z]:", path):            # file:///C:/x on Windows
+            path = path[1:]
+        out.append(path)
+    return out
+
+
+def _agy_open(db: Path, bad: list | None = None):
+    """Read only, writing nothing next to the file. A WAL database (header bytes 18-19 are 2) opened `mode=ro` makes
+    its `-wal` and `-shm` files when they are not there (Antigravity closed) and leaves them behind; so a WAL file
+    with no pending writes is read as it is (`immutable=1`: nothing written, nothing locked). With pending writes and
+    its `-shm` there (an Antigravity session at work) `mode=ro` sees them; SQLite then updates its own read marks in
+    `-shm`, as any reader does. Pending writes without `-shm` are not read: the index is read as it is and counted in
+    `bad`. A database in another journal mode is opened `mode=ro`, which creates nothing."""
+    import sqlite3
+    from urllib.parse import quote
+    with open(db, "rb") as f:
+        head = f.read(20)
+    wal_mode = len(head) == 20 and head[18] == 2 and head[19] == 2
+    try:
+        pending = db.with_name(db.name + "-wal").stat().st_size > 0
+    except OSError:
+        pending = False
+    shm = db.with_name(db.name + "-shm").exists()
+    if wal_mode and pending and not shm and bad is not None:
+        bad.append(db.parent.name)
+    how = "immutable=1" if wal_mode and not (pending and shm) else "mode=ro"
+    return sqlite3.connect(f"file:{quote(db.as_posix())}?{how}", uri=True, timeout=0.2)
+
+
+def _antigravity(folders, now, excluded, bad: list | None = None) -> dict[str, tuple[float, str]]:
+    """Antigravity's conversations opened in this workspace in the last day, from its own summary index
+    (`conversation_summaries.db`, read only): id -> (last change, state). The conversations themselves are
+    protocol-buffer records and are not read, so whether one edited files is unknown (edit_call None).
+    Sub-conversations (a parent id) and ccx's own runs (`excluded`) are left out. A store that cannot be read, or a
+    row of this workspace that cannot be, is skipped and counted in `bad`; rows of other workspaces are not looked at
+    further. Checked against Antigravity CLI 1.6.1's index."""
+    out: dict[str, tuple[float, str]] = {}
+    bad = [] if bad is None else bad
+    for store in AGY_STORES:
+        db = _agy_home() / store / "conversation_summaries.db"
+        if not db.is_file():
+            continue
+        try:
+            con = _agy_open(db, bad)
+            try:
+                rows = con.execute("SELECT conversation_id, last_modified_time, workspace_uris, killed, "
+                                   "not_fully_idle, parent_conversation_id FROM conversation_summaries").fetchall()
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001 — a damaged or changed store hides only itself
+            bad.append(store)
+            continue
+        for sid, changed, uris, killed, busy, parent in rows:
+            try:
+                if parent or sid in excluded or not any(_here(f, folders) for f in _agy_folders(uris)):
+                    continue
+                if not isinstance(sid, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", sid):
+                    raise ValueError("invalid session id")
+                at = _agy_time(changed)
+            except (ValueError, TypeError, OSError, RuntimeError):
+                bad.append(store)
+                continue
+            if at < now - RECENT_SECONDS:
+                continue
+            state = "stopped" if killed else "busy" if busy else "idle"
+            if sid not in out or out[sid][0] < at:
+                out[sid] = at, state
+    return out

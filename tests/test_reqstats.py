@@ -6,6 +6,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -126,6 +128,7 @@ class TestLedgerAndPage(Env):
 
 
 class TestEndToEnd(Env):
+    @pytest.mark.serial
     def test_a_codex_attempt_records_its_requests_from_the_rollout(self):
         # fake codex in "hang" mode writes a token_usage_record per request (as codex-cli 0.164), then times out
         (self.hub / "ccx").mkdir(parents=True, exist_ok=True)

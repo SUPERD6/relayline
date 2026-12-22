@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import agents, available, ledger, quota
+from ccx import agents, available, doctor, ledger, quota      # doctor now: imported later it would keep a fake find_bin
 from ccx.config import claude_home, codex_home, load_config, paths
 from test_ccx import FAKES, Env
 from vendor_combo import installed
@@ -37,12 +37,12 @@ def claude_quota(used, *, age_min=1.0, resets_in_h=3.0):
                              "resets_at": time.time() + resets_in_h * 3600, "window_minutes": 300}) + "\n")
 
 
-def ran(agent, ok, *, kind=None, age_min=1.0, model="m"):
+def ran(agent, ok, *, kind=None, age_min=1.0, model="m", first=(), **more):
     p = paths()
     p.state.mkdir(parents=True, exist_ok=True)
     with open(p.ledger, "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"run_id": f"r{time.time_ns()}", "ts": time.time() - age_min * 60, "ok": ok, "kind": kind,
-                             "to": agent, "rungs": [f"{agent}:{model}:medium"]}) + "\n")
+                             "to": agent, "rungs": [*first, f"{agent}:{model}:medium"], **more}) + "\n")
 
 
 def logged_in(*names):
@@ -72,6 +72,13 @@ def asks(monkeypatch):
         return answers.get(agent, (0, "Logged in using a fake"))
     monkeypatch.setattr(available, "_run", ask)
     return seen, answers
+
+
+def no_own_answer(monkeypatch):
+    """The tools' own quota questions fail, so what is left is the request to a model. -> who was asked."""
+    seen = []
+    monkeypatch.setattr(available, "_ask_official", lambda p, cfg, a, want: seen.append(a) or {"quota": [], "error": "x"})
+    return seen
 
 
 def row(agent, **how):
@@ -202,6 +209,101 @@ def test_tight_is_the_line_route_uses(monkeypatch):
     assert row("codex")["usable"] == "yes"
 
 
+def answered(*lines, age_min=1.0, name="s"):
+    """A Claude Code conversation of the person's own whose last lines are `lines` (model, or None for a refusal)."""
+    f = claude_home() / "projects" / "x" / f"{name}.jsonl"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    at = time.time() - age_min * 60
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
+    f.write_text("cut line\n" + "".join(json.dumps({"type": "assistant", "timestamp": stamp, **(
+        {"isApiErrorMessage": True} if m is None else {}), "message": {"model": m or "<synthetic>", "content": "secret"}}) + "\n"
+        for m in lines) + '{"type": "user"}\n', encoding="utf-8")
+    os.utime(f, (at, at))
+
+
+@pytest.mark.parametrize("quota_", ["none", "old", "reset"])
+def test_just_used_can_be_used_though_nobody_knows_what_is_left(monkeypatch, quota_):
+    installed(monkeypatch, ("claude",))
+    if quota_ != "none":
+        claude_quota(0.2, age_min=300, resets_in_h=3 if quota_ == "old" else -1)
+    answered("claude-x", age_min=90)
+    assert row("claude")["usable"] == "unknown" and row("claude")["login"]["state"] == "yes"     # too long ago
+    answered("claude-x")
+    r = row("claude")
+    assert r["usable"] == "yes" and "how much quota is left is not known" in r["why"]
+    assert [q["used"] for q in r["quota"]] == {"none": [], "old": [0.2], "reset": [None]}[quota_]
+    assert "secret" not in json.dumps(r)
+
+
+def test_what_does_not_count_as_just_used(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    for lines in (("claude-x", None), ("deepseek-x",), ()):                # refused since; another vendor behind it
+        answered(*lines)
+        assert row("claude")["usable"] == "unknown", lines
+    for lines in (("claude-x", "deepseek-x"), ("claude-x", "deepseek-x", None), ("claude-x", "<synthetic>")):
+        answered(*lines)                                                   # nothing about Claude either way
+        assert row("claude")["usable"] == "yes", lines
+    for i in range(6):                                                     # nor do they hide what Claude said before
+        answered("deepseek-x", None, age_min=0.1, name=f"other{i}")
+    assert row("claude")["usable"] == "yes"
+    answered("claude-x", age_min=5)
+    answered(None, name="newer")
+    assert row("claude")["usable"] == "unknown"
+    answered("claude-x")
+    claude_quota(1.0)                                                      # a current reading says more
+    assert row("claude")["usable"] == "no"
+
+
+def test_an_answer_does_not_count_once_the_service_failed_again(monkeypatch):
+    installed(monkeypatch, ("claude", "gemini"))
+    logged_in("claude")
+    ran("claude", True, age_min=30)
+    assert row("claude")["usable"] == "yes"
+    answered(None)                                                         # refused in the person's own conversation
+    assert row("claude")["usable"] == "unknown"
+    ran("claude", True, age_min=0)
+    assert row("claude")["usable"] == "yes"
+
+
+@pytest.mark.parametrize("how, usable", [
+    ({"kind": "error"}, "unknown"), ({"kind": "capacity"}, "unknown"), ({"kind": "timeout"}, "unknown"),
+    ({"kind": "check_failed"}, "yes"), ({"kind": "user_stopped"}, "yes")])   # it did answer; or nobody knows better
+def test_which_failures_say_that_the_service_did_not_answer(monkeypatch, how, usable):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    ran("claude", True, age_min=30)
+    ran("claude", False, **how)
+    assert row("claude")["usable"] == usable
+
+
+def test_a_tool_another_one_took_over_from_did_not_answer(monkeypatch):
+    installed(monkeypatch, ("claude", "codex"))
+    logged_in("claude", "codex")
+    ran("claude", True, age_min=30)
+    ran("codex", True, first=["claude:m:medium"])
+    assert row("claude")["usable"] == "unknown" and row("codex")["usable"] == "yes"
+
+
+def test_a_long_run_counts_from_its_end(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    ran("claude", True, age_min=70, seconds=69 * 60)
+    assert row("claude")["usable"] == "yes"
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_a_known_quota_comes_before_an_unknown_one(monkeypatch, old):
+    installed(monkeypatch, ("codex", "claude"))
+    logged_in("codex", "claude")
+    codex_quota(70)
+    if old:                                                                # an old reading is not quota left
+        claude_quota(0.2, age_min=300)
+    answered("claude-x")
+    assert row("claude")["usable"] == "yes"
+    assert available.pick(paths(), load_config(paths()))["agent"] == "codex"
+
+
 def test_a_quota_stop_newer_than_the_reading_counts_until_it_resets_or_a_run_works(monkeypatch):
     installed(monkeypatch, ("claude",))
     logged_in("claude")
@@ -272,7 +374,8 @@ def test_the_tools_own_answer_counts_with_automatic_refresh_off(monkeypatch, ask
     for _ in range(2):
         r = available.rows(paths(), cfg, ["codex"], ask=True)[0]
         assert (r["login"]["state"], r["usable"]) == ("no", "no")
-    assert len(seen) == 2                                                  # and it is kept
+    assert len(seen) == 4                                                  # a "no" is asked again: they may have
+    assert available.rows(paths(), cfg, ["codex"])[0]["usable"] == "no"    # logged in; on record it is kept
 
 
 def test_a_new_login_file_beats_an_older_login_error(monkeypatch):
@@ -340,10 +443,12 @@ def test_models_the_person_does_not_allow_are_the_reason(monkeypatch):
 def test_refresh_leaves_a_current_reading_alone(monkeypatch):
     installed(monkeypatch, ("codex", "claude"))
     monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: pytest.fail(f"asked {agent}"))
+    no_own_answer(monkeypatch)
     logged_in("codex", "claude")
     codex_quota(20)
     claude_quota(0.2)
-    assert available.survey(paths(), load_config(paths()), refresh=True)["refreshed"] == {}
+    got = available.survey(paths(), load_config(paths()), refresh=True)
+    assert got["refreshed"] == {"codex": "x"} and got["requests"] == []    # its own answer failed, the reading is current
 
 
 def test_one_old_or_reset_window_is_enough_for_refresh_and_a_failure_is_said(monkeypatch):
@@ -359,8 +464,18 @@ def test_one_old_or_reset_window_is_enough_for_refresh_and_a_failure_is_said(mon
     got = available.survey(p, cfg, refresh=True)
     assert got["refreshed"] == {"claude": "no network"}
     assert [q["used"] for r in got["agents"] if r["agent"] == "claude" for q in r["quota"]] == [0.1, 0.5]
-    claude_quota(0.1, resets_in_h=-0.1, age_min=0)                          # the 5-hour window has reset since
-    assert available.survey(p, cfg, refresh=True)["refreshed"] == {"claude": "no network"}
+
+
+def test_a_reset_window_alone_is_enough_for_refresh(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: {"ts": time.time(), "agent": agent, "error": "no network"})
+    p = paths()
+    claude_quota(0.1, resets_in_h=-0.01)
+    with open(p.state / "quota.jsonl", "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": time.time(), "agent": "claude", "window": "seven_day", "used": 0.5,
+                             "resets_at": time.time() + 86400, "window_minutes": WEEK}) + "\n")
+    assert available.survey(p, load_config(p), refresh=True)["refreshed"] == {"claude": "no network"}
 
 
 def test_nothing_installed(monkeypatch):
@@ -373,7 +488,7 @@ def test_nothing_installed(monkeypatch):
 
 def test_refresh_never_asks_a_tool_that_is_out_or_excluded(monkeypatch):
     installed(monkeypatch, ("codex", "claude"))
-    probed = []
+    probed, own_asked = [], no_own_answer(monkeypatch)
     monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: probed.append(agent) or {"ts": time.time(), "agent": agent})
     p, cfg = paths(), load_config(paths())
     agents.cache_login(p, "claude", False)
@@ -384,7 +499,7 @@ def test_refresh_never_asks_a_tool_that_is_out_or_excluded(monkeypatch):
     got = available.survey(p, cfg, refresh=True)
     assert probed == ["codex"] and got["refreshed"] == {"codex": "ok"}
     available.pick(p, cfg, exclude=("codex",), fresh=True)
-    assert probed == ["codex"]
+    assert probed == ["codex"] and own_asked == ["codex"]
 
 
 def test_fresh_refreshes_only_a_reading_that_is_too_old(monkeypatch):
@@ -396,8 +511,285 @@ def test_fresh_refreshes_only_a_reading_that_is_too_old(monkeypatch):
     p, cfg = paths(), load_config(paths())
     codex_quota(20, age_min=5)
     claude_quota(0.2, age_min=300)
+    own_asked = no_own_answer(monkeypatch)
     available.pick(p, cfg, fresh=True)
-    assert probed == ["claude"]
+    assert probed == ["claude"] and own_asked == []
+
+
+# ---------------------------------------------------------------- what a tool says of its own quota and models (no model)
+@pytest.fixture
+def real_start(monkeypatch, asks):
+    """The fakes are really started for these questions. Never a request to a model."""
+    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: pytest.fail(f"a model request to {agent}"))
+    monkeypatch.setattr(available, "_run", _doctor_run)
+
+
+def _doctor_run(argv):
+    return doctor._run(argv, 20)
+
+
+def own(p):
+    f = available._asked_file(p)
+    return f.read_text(encoding="utf-8") if f.exists() else ""
+
+
+def agy(monkeypatch, tmp_path, *, version="1.6.2", models=("gemini-x-high",), usage=None):
+    installed(monkeypatch, ("antigravity",))
+    monkeypatch.setenv("FAKE_AGY_VERSION", version)
+    monkeypatch.setenv("FAKE_AGY_OWN", str(tmp_path / "own.txt"))
+    if usage:
+        monkeypatch.setenv("FAKE_AGY_USAGE", usage if isinstance(usage, str) else json.dumps(usage))
+    cfg = load_config(paths())
+    for i, t in enumerate(("T1", "T2", "T3", "T4") if models else ()):
+        cfg["tiers"][t]["antigravity"] = {"model": models[i % len(models)], "effort": "default"}
+
+    def now(**how):
+        got = available.survey(paths(), cfg, ["antigravity"], **{"ask": True, "refresh": True, **how})
+        return got["agents"][0], got
+    return now, lambda: (tmp_path / "own.txt").read_text(encoding="utf-8").split("\n")[:-1] if (tmp_path / "own.txt").exists() else []
+
+
+SOON = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 7200))
+
+
+def test_antigravity_says_its_login_quota_and_models(monkeypatch, real_start, tmp_path):
+    now, asked = agy(monkeypatch, tmp_path)
+    monkeypatch.delenv("CCX_NO_QUOTA_PROBE")
+    r, got = now(refresh=False)            # nothing on this computer says its quota: asked without --refresh too
+    assert asked()[0] == "login --status" and r["usable"] == "yes" and got["requests"] == []
+    assert (r["installed"]["version"], r["login"]["state"], r["login"]["source"]) == ("1.6.2", "yes", "official_cli")
+    assert [(q["group"], q["window"], q["used"], q["source"]) for q in r["quota"]] == [
+        ("3p", "seven_day", 0.0, "official_cli"), ("gemini", "seven_day", 0.6, "official_cli")]
+    assert r["usable"] == "yes" and "Gemini models weekly quota 60% used" in r["why"]
+    assert abs(r["models"].pop("at") - time.time()) < 60                   # when its own list was read
+    assert r["models"] == {"list": ["gemini-x-high"], "source": "config", "verified": True}
+    assert (got["refreshed"], got["requests"]) == ({"antigravity": "ok"}, [])
+    assert asked()[1:] and sorted(asked()[1:]) == ["models", "usage --output-format json"]
+    now(refresh=False)
+    assert len(asked()) == 3                                               # a current answer is not asked for again
+    now()
+    assert asked()[3:] == ["usage --output-format json"]                   # --refresh: now; the models once a day
+    r, _ = now(ask=False, refresh=False)
+    assert r["usable"] == "yes" and len(asked()) == 4                      # and what it said is kept
+    kept = own(paths()) + (paths().state / "agent-readiness.json").read_text(encoding="utf-8")
+    assert "nobody@" not in kept + json.dumps(got)
+
+
+def test_an_antigravity_without_these_commands_is_not_asked(monkeypatch, real_start, tmp_path):
+    now, asked = agy(monkeypatch, tmp_path, version="1.6.0")
+    r, got = now()
+    assert asked() == [] and got["refreshed"] == {}
+    assert (r["login"]["state"], r["quota"], r["usable"]) == ("unknown", [], "unknown")
+
+
+def test_a_logged_out_antigravity_is_not_asked_for_its_quota(monkeypatch, real_start, tmp_path):
+    monkeypatch.setenv("FAKE_AGY_LOGIN", "out")
+    now, asked = agy(monkeypatch, tmp_path)
+    r, _ = now()
+    assert asked() == ["login --status"]
+    assert (r["login"]["state"], r["usable"]) == ("no", "no") and "`agy login`" in r["why"]
+
+
+@pytest.mark.parametrize("usage", ["bad", {"gemini-weekly": [None, SOON], "3p-weekly": [1, None]}])
+def test_an_answer_without_the_share_left_is_unknown(monkeypatch, real_start, tmp_path, usage):
+    """`remaining_fraction` missing may well mean 0: never quota left."""
+    now, _ = agy(monkeypatch, tmp_path, usage=usage)
+    r, got = now()
+    assert r["usable"] == "unknown" and r["why"] == "Gemini models quota unknown"
+    assert "nobody@" not in json.dumps(got) + own(paths())
+    if usage == "bad":
+        assert got["refreshed"] == {"antigravity": "no quota in the answer of `agy usage`"}
+
+
+def test_one_quota_left_out_is_not_covered_up_by_another(monkeypatch, real_start, tmp_path):
+    usage = {"gemini-weekly": [None, SOON], "3p-weekly": [1, None]}
+    now, _ = agy(monkeypatch, tmp_path, usage=usage, models=("gemini-x-high", "claude-y-low"))
+    r, _ = now()
+    assert r["usable"] == "unknown" and r["why"] == "Gemini models quota unknown"
+
+
+def test_logging_in_shows_at_once(monkeypatch, real_start, tmp_path):
+    now, asked = agy(monkeypatch, tmp_path)
+    monkeypatch.setenv("FAKE_AGY_LOGIN", "out")
+    assert now(refresh=False)[0]["login"]["state"] == "no"
+    monkeypatch.setenv("FAKE_AGY_LOGIN", "")
+    assert now()[0]["usable"] == "yes"
+
+
+def test_logged_out_without_a_login_file_holds_only_briefly_for_the_other_commands(monkeypatch):
+    installed(monkeypatch, ("antigravity",))
+    p, cfg = paths(), load_config(paths())
+    agents.cache_login(p, "antigravity", False)
+    assert agents.readiness(p, cfg, ["antigravity"])["antigravity"]["logged_in"] is False
+    f = p.state / "agent-readiness.json"
+    saved = json.loads(f.read_text(encoding="utf-8"))
+    saved["antigravity"].update(ts=time.time() - 400, source="doctor")
+    f.write_text(json.dumps(saved), encoding="utf-8")
+    assert agents.readiness(p, cfg, ["antigravity"])["antigravity"]["logged_in"] is None
+
+
+def test_an_orphan_that_holds_the_output_open_does_not_hold_up_the_caller(monkeypatch, asks):
+    """The started program ends at once and leaves one behind (a .cmd shim, a background helper)."""
+    import sys
+    from ccx import runners
+    monkeypatch.setattr(runners, "kill_tree", lambda pid: False)           # as on Windows: the orphan is not found
+    child = "import time; time.sleep(8)"
+    code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}]); print('hello', flush=True)"
+    began = time.time()
+    with pytest.raises(TimeoutError):
+        runners.converse([sys.executable, "-c", code], [], lambda line: False, env=dict(os.environ), timeout=2)
+    assert time.time() - began < 7
+
+
+def test_an_answer_that_cannot_be_kept_is_said(monkeypatch, real_start, tmp_path):
+    now, _ = agy(monkeypatch, tmp_path)
+    monkeypatch.setattr(available, "_asked_file", lambda p: tmp_path)      # a folder: cannot be written
+    r, got = now()
+    assert "could not be kept" in got["refreshed"]["antigravity"] and r["usable"] == "unknown"
+
+
+def test_codex_is_not_asked_through_a_model_when_only_the_file_failed(monkeypatch, real_start, tmp_path):
+    installed(monkeypatch, ("codex",))
+    logged_in("codex")
+    monkeypatch.setenv("FAKE_CODEX_LIMITS", json.dumps({"primary": {"usedPercent": 30, "windowDurationMins": WEEK}}))
+    monkeypatch.setattr(available, "_asked_file", lambda p: tmp_path)
+    got = available.survey(paths(), load_config(paths()), ["codex"], refresh=True)      # _probe_agent fails the test
+    assert "could not be kept" in got["refreshed"]["codex"] and got["requests"] == []
+
+
+def test_one_that_never_stops_printing_is_ended(asks):
+    import sys
+    from ccx import runners
+    began = time.time()
+
+    def never(line):
+        time.sleep(0.001)
+        assert time.time() - began < 8     # without the limit this fails instead of hanging
+    with pytest.raises(TimeoutError):
+        runners.converse([sys.executable, "-c", "while True: print('x', flush=True)"], [], never,
+                         env=dict(os.environ), timeout=1)
+
+
+@pytest.mark.parametrize("code, state, setup_says", [(1, "WARN", False), (3, "Unknown", None)])
+def test_doctor_and_setup_read_the_exit_code_alike(monkeypatch, asks, capsys, code, state, setup_says):
+    from ccx import setup
+    from ccx.runners import cli_version
+    installed(monkeypatch, ("antigravity",))
+    monkeypatch.setenv("FAKE_AGY_VERSION", "1.6.2")
+    monkeypatch.setenv("FAKE_AGY_LOGIN", str(code))
+    doctor.doctor(paths(), verbose=True)
+    line = next(x for x in capsys.readouterr().out.splitlines() if "antigravity login" in x)
+    assert state in line and "FAIL" not in line
+    cli_version.cache_clear()              # kept for the whole process: another test's version
+    assert setup._login_ok("antigravity") is setup_says
+    cli_version.cache_clear()
+
+
+def test_pick_ranks_by_the_quota_the_models_use(monkeypatch):
+    installed(monkeypatch, ())
+
+    def r(agent, quota_, models):
+        return {"agent": agent, "installed": {"ok": True}, "models": {"list": models}, "quota": [{"at": time.time(), **q} for q in quota_], "usable": "yes", "why": agent}
+    rows_ = [r("gemini", [{"used": 0.5}], ["m"]),
+             r("antigravity", [{"used": 0.1, "group": "gemini"}, {"used": 1.0, "group": "3p"}], ["gemini-x-high"])]
+    assert available.pick(paths(), load_config(paths()), rows_=rows_)["agent"] == "antigravity"
+
+
+def test_a_question_that_takes_too_long_is_ended(monkeypatch, real_start, tmp_path):
+    monkeypatch.setattr("ccx.agents.antigravity.ASK_TIMEOUT", 1.5)
+    now, _ = agy(monkeypatch, tmp_path, usage="slow")
+    began = time.time()
+    r, got = now()
+    assert "no answer within" in got["refreshed"]["antigravity"] and r["usable"] == "unknown"
+    assert time.time() - began < 30
+
+
+def test_only_the_quota_of_the_configured_models_counts(monkeypatch, real_start, tmp_path):
+    out = {"gemini-weekly": [0.9, SOON], "gemini-5h": [0, SOON], "3p-weekly": [0.5, SOON], "3p-5h": [1, None]}
+    now, _ = agy(monkeypatch, tmp_path, usage=out)
+    r, _ = now()
+    assert r["usable"] == "no" and "Gemini models 5-hour quota used up" in r["why"]
+    now, _ = agy(monkeypatch, tmp_path, usage=out, models=("claude-y-low",))
+    r, _ = now()
+    assert r["usable"] == "yes" and "tight" not in r and "Claude/GPT models weekly quota 50%" in r["why"]
+    now, _ = agy(monkeypatch, tmp_path, usage=out, models=("gemini-x-high", "claude-y-low"))
+    r, _ = now()
+    assert r["usable"] == "yes" and r["tight"] is True and "Claude/GPT" in r["why"]
+
+
+def test_models_are_offered_when_none_is_configured_and_checked_when_some_are(monkeypatch, real_start, tmp_path):
+    now, _ = agy(monkeypatch, tmp_path, models=())
+    r, got = now()
+    assert r["models"]["source"] == "official_cli" and len(r["models"]["list"]) == 6 and r["models"]["at"]
+    assert r["usable"] == "no" and "--model" in r["why"]
+    text = available.text(got, {"agent": None, "usable": "no", "why": ""})
+    assert "6 models to choose from" in text and "gpt-z-low" not in text
+    assert "gemini seven_day 60%" in text                                  # what is left shows without a model too
+    now, _ = agy(monkeypatch, tmp_path, models=("gemini-gone",))
+    r, _ = now()
+    assert r["usable"] == "unknown" and "not in its own list" in r["why"] and r["models"]["verified"] is False
+
+
+def test_codex_says_its_quota_without_a_model(monkeypatch, real_start):
+    installed(monkeypatch, ("codex",))
+    logged_in("codex")
+    codex_quota(100, minutes=300, name="old", age_min=200)                 # a window the plan no longer has
+    monkeypatch.setenv("FAKE_CODEX_LIMITS", json.dumps({"primary": {
+        "usedPercent": 30, "windowDurationMins": WEEK, "resetsAt": int(time.time()) + 86400}, "secondary": None}))
+    p, cfg = paths(), load_config(paths())
+    got = available.survey(p, cfg, ["codex"], refresh=True)
+    r, = got["agents"]
+    assert [(q["window"], q["used"], q["source"]) for q in r["quota"]] == [("seven_day", 0.3, "official_cli")]
+    assert r["usable"] == "yes" and got["refreshed"] == {"codex": "ok"} and got["requests"] == []
+    assert "secret" not in own(p) + json.dumps(got)
+
+
+def test_codex_falls_back_to_the_small_request(monkeypatch, asks):
+    installed(monkeypatch, ("codex",))
+    logged_in("codex")
+    sent = []
+    monkeypatch.setattr(quota, "_probe_agent", lambda p, a: sent.append(a) or {"ts": time.time(), "agent": a, "source": "probe"})
+    got = available.survey(paths(), load_config(paths()), ["codex"], refresh=True)
+    assert sent == ["codex"] and got["requests"] == ["codex"]
+    assert "tiny model request: codex" in available.text(got, {"agent": None, "usable": "no", "why": ""})
+
+
+def test_handing_out_work_asks_only_when_the_reading_is_old_and_once(monkeypatch, real_start, tmp_path):
+    monkeypatch.delenv("CCX_NO_QUOTA_PROBE", raising=False)
+    now, asked = agy(monkeypatch, tmp_path, usage="bad")
+    monkeypatch.delenv("CCX_NO_QUOTA_PROBE", raising=False)
+    agents.cache_version(paths(), "antigravity", "1.6.2", available._binary("antigravity"))
+    agents.cache_login(paths(), "antigravity", True)
+    now(ask=False, refresh="stale")
+    now(ask=False, refresh="stale")                                        # it failed: not again at every call
+    assert asked().count("usage --output-format json") == 1
+    now(ask=False, refresh=True)                                           # asked for by a person: always
+    assert asked().count("usage --output-format json") == 2
+
+
+def test_the_plain_command_asks_once_an_hour_and_not_when_that_is_switched_off(monkeypatch, real_start, tmp_path):
+    now, asked = agy(monkeypatch, tmp_path, usage="bad")
+    monkeypatch.setenv("CCX_NO_QUOTA_PROBE", "1")
+    assert now(refresh=False)[0]["usable"] == "unknown" and asked() == ["login --status"]
+    monkeypatch.delenv("CCX_NO_QUOTA_PROBE")
+    cfg = load_config(paths())
+    cfg["quota"]["auto_refresh_min"] = 0
+    available.survey(paths(), cfg, ["antigravity"], ask=True)
+    assert asked() == ["login --status"]
+    now(refresh=False)
+    now(refresh=False)                                                     # it failed: not again at every call
+    assert asked().count("usage --output-format json") == 1
+
+
+def test_the_account_is_never_shown():
+    assert available.login_answer(0, "Signed in as notme@example.com (Google OAuth).") == (
+        True, "Signed in as <account> (Google OAuth).")
+    assert available.login_answer(0, "Signed in as o'brien@example.com") == (True, "Signed in as <account>")
+    assert available.login_answer(1, "Not signed in.") == (False, "Not signed in.")
+    assert available.login_answer(3, "keyring locked for nobody@example.com") == (None, "keyring locked for <account>")
+    for indent in (None, 2):                                               # JSON is read first, whatever else it names
+        out = json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "nobody@example.com", "orgName": "x"}, indent=indent)
+        assert available.login_answer(0, out) == (True, "claude.ai")
 
 
 # ---------------------------------------------------------------- the command
@@ -417,12 +809,13 @@ class TestCommand(Env):
         self.assertEqual(got["pick"]["agent"], "codex")
 
     def test_doctor_and_now_share_what_the_tools_said(self):
-        self.ccx("doctor", env={"FAKE_CLAUDE_AUTH": '{"loggedIn": false}'})
+        self.ccx("doctor")
         saved = json.loads((Path(self.hub) / "ccx" / "agent-readiness.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["claude"]["cli"]["version"], "2.1.316")
-        got = json.loads(self.ccx("agents", "--now", "--json").stdout)["agents"]
+        out = {"FAKE_CLAUDE_AUTH": '{"loggedIn": false}'}                    # not asked again: doctor's answer is current
+        got = json.loads(self.ccx("agents", "--now", "--json", env=out).stdout)["agents"]
         claude = next(r for r in got if r["agent"] == "claude")
-        self.assertEqual((claude["login"]["state"], claude["login"]["source"]), ("no", "official_cli"))
+        self.assertEqual((claude["login"]["state"], claude["login"]["source"]), ("yes", "official_cli"))
 
     def test_chinese(self):
         self.ccx("config", "set", "ui.lang", "zh")

@@ -4,6 +4,7 @@ only; thresholds are a few seconds (stall_minutes accepts fractions)."""
 import time
 import unittest
 
+import pytest
 from test_delegate_v02 import V02
 
 from ccx.delegate import stall_seconds
@@ -31,6 +32,7 @@ class TestStallRun(V02):
         (self.hub / "ccx").mkdir(exist_ok=True)
         (self.hub / "ccx" / "tiers.toml").write_text(text, encoding="utf-8")
 
+    @pytest.mark.serial
     def test_on_stops_a_quiet_cli_near_the_threshold(self):
         # 3 s of silence after the first events; the whole-attempt timeout (60 s) and the hang (40 s) are far off
         self.tiers("[defaults]\ntimeout_sec = 60\n[run]\nstall_minutes = 0.05\n")

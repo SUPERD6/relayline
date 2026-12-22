@@ -14,6 +14,8 @@ import hashlib
 import json
 import os
 import re
+import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -139,6 +141,85 @@ def _sweep(path: Path) -> None:
                 old.unlink()
             except OSError:
                 pass
+
+
+def read_json(path: Path) -> dict:
+    """The JSON object in `path`, for a file that is changed and handed to `save_json`. A missing file is empty, a
+    damaged one too (save_json keeps it); one that cannot be read raises, so nothing is written over it."""
+    for i in range(3):                # an older ccx writes in place: it may be in the middle of that
+        if i:
+            time.sleep(0.05)
+        try:
+            obj = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(obj, dict):
+                return obj
+        except FileNotFoundError:
+            return {}
+        except PermissionError:       # Windows, while another process replaces it
+            if i == 2:
+                raise
+        except (ValueError, RecursionError):
+            pass
+    return {}
+
+
+def save_json(path: Path, obj: dict) -> None:
+    """Replace `path` in one step (under the caller's lock); a damaged file there is first moved to
+    `<name>.bad-<time>`. Unlike `write_json` this is for a file worth keeping: OSError when it could not be done, and
+    the old file is then as it was. Windows does not replace a file while someone reads it: waits up to 0.5 s.
+    The standalone skills/task-routing/scripts/task_routing.py has its own copy."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _sweep(path)
+    try:
+        for i in range(6):
+            try:
+                _keep_bad(path)
+                tmp.write_text(json.dumps(obj), encoding="utf-8")
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if i == 5:
+                    raise
+                time.sleep(0.1)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass                      # the next save sweeps it
+
+
+def damage(path: Path) -> str:
+    """Why `path` is not a JSON object; '' when it is one, or is not there. OSError when it cannot be read."""
+    why = ""
+    for i in range(2):                # looked at twice: an older ccx may be in the middle of writing it
+        if i:
+            time.sleep(0.05)
+        try:
+            if isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+                return ""
+            why = "not a JSON object"
+        except FileNotFoundError:
+            return ""
+        except (ValueError, RecursionError) as e:
+            why = type(e).__name__
+    return why
+
+
+def _keep_bad(path: Path) -> None:
+    """Move `path` aside when it is damaged."""
+    why = damage(path)
+    if not why:
+        return
+    name, n = f"{path.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
+    kept = path.with_name(name)
+    while kept.exists():
+        n += 1
+        kept = path.with_name(f"{name}-{n}")
+    os.rename(path, kept)
+    print(f"ccx: {path.name} was damaged ({why}); kept as {kept.name}, a new one was started", file=sys.stderr)
+    from . import hooktimeout
+    hooktimeout.note("Damaged", f"{path.name} kept aside")       # a hook's stderr is rarely seen; `ccx doctor` is
 
 
 def write_json(path: Path, obj) -> None:

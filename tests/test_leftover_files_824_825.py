@@ -9,6 +9,7 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
+import pytest
 from test_ccx import Env
 from test_incremental_hook import DeltaBase
 from ccx import context_share as cs
@@ -276,6 +277,7 @@ class TestPacketMerge825(RelayBase):
         self.assertNotEqual(again, path)
         self.assertEqual(len(self.packets()), 2)
 
+    @pytest.mark.serial
     def test_the_hook_gives_up_on_a_busy_packet_within_about_a_second_and_a_half(self):
         path, _ = self.cap(context={"goal": "G"}, at=self.T1)
         real, seen = os.replace, []

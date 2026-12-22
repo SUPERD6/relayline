@@ -8,6 +8,7 @@ import unittest
 from datetime import datetime, timezone
 from unittest import mock
 
+import pytest
 from test_ccx import Env, FAKES
 from ccx import quota, ui
 from ccx.config import Paths, load_config
@@ -532,6 +533,7 @@ class TestQuotaRouting(Env):
         self.j("route", "--b", "4", env={"CCX_NO_QUOTA_PROBE": "0"})
         self.assertEqual([c["agent"] for c in self.model_calls()], ["claude", "codex"])
 
+    @pytest.mark.serial
     def test_probe_timeout_is_configurable_and_only_warns(self):
         self.config('[quota]\nprobe_timeout = 0.2\n')
         start = time.monotonic()
@@ -765,6 +767,7 @@ class TestQuotaRouting(Env):
         self.assertIn("effort=auto", route["role_effort_reason"])
 
     @unittest.skipUnless(os.name == "nt", "Windows cmd shim process tree")
+    @pytest.mark.serial
     def test_probe_timeout_kills_cmd_shim_descendants(self):
         from ccx.runners import pid_alive, kill_tree
         pid_file = self.work / "probe-child.pid"

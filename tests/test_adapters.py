@@ -5,6 +5,7 @@ import time
 import unittest
 from pathlib import Path
 
+import pytest
 from test_ccx import FAKES, Env
 
 from ccx.runners import parse_gemini
@@ -577,6 +578,7 @@ class TestStartupAndHeartbeat(AdapterEnv):
                 _Heartbeat(Paths(self.hub), self.work, task, "codex").close()
             thread.assert_not_called()
 
+    @pytest.mark.serial
     def test_heartbeat_close_waits_for_real_in_flight_beat_and_bounds_stalled_beat(self):
         import os, threading
         from unittest import mock

@@ -1,0 +1,1 @@
+- `ccx now`: a checkpoint task whose last progress entry is older than runs or PRs updated since says it may be out of date, with how many (JSON `later`); running checkpoints and sessions are left out. (#1550)

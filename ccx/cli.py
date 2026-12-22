@@ -19,13 +19,13 @@ DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand
 # "Between agents" are the commands open sessions call to talk to each other (the person reads and answers the
 # board in `ccx ui`). Advanced: the work queue, the hub, several projects, installing and wiring.
 GROUPS = (
-    ("Everyday", ("setup", "doctor", "run", "ask", "resume", "stop", "undo", "verify", "show", "ui", "mem",
-                  "handoff", "now", "demo")),
+    ("Everyday", ("setup", "doctor", "run", "resume", "stop", "undo", "verify", "show", "ui", "mem", "handoff",
+                  "demo")),
     ("Memory and context", ("ctx", "project", "fresh", "inbox", "skills")),
     ("Accounting and reports", ("stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
     ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents",
-                  "ability", "roles", "relay", "notify")),
+                  "ability", "roles", "relay", "notify", "ask", "now")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),
     ("Developer", ("trial", "ab", "bench", "improve", "namecheck")),

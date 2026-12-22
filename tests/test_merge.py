@@ -378,3 +378,11 @@ def test_a_check_that_passed_is_run_again_after_later_runs(monkeypatch):
 def test_a_run_without_a_result_leaves_unchecked_pieces_not_run(monkeypatch):
     out, fake = _finish(monkeypatch, rec("M", "error", ok=False, result=False), [req("a"), req("b")])
     assert [r["piece_state"] for r in out["results"]] == ["not_run", "not_run"] and fake.started == []
+
+
+def test_a_piece_done_again_on_its_own_goes_on_when_its_named_reviewer_is_gone(monkeypatch):
+    out, fake = _finish(monkeypatch, rec("M", None, "[a] done: x\n[b] failed: no"),
+                        [req("a", reviewer="claude"), req("b", reviewer="claude")], runs=[(None, "[b] failed: no"), (None, "")])
+    assert out["results"][1]["spun_off"] is True
+    again = fake.started[1][1]
+    assert (again.reviewer, again.reviewer_kept) == ("claude", True)      # its review says so; the batch is not lost

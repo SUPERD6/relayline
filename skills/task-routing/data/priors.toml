@@ -16,6 +16,11 @@ rungs = [
   # gpt-6.3-astra (#1313): selectable, not a default. `unmeasured`: no automatic pick (ccx run, quota fallback) chooses it
   # until an outcome is recorded on that rung; `--model`, roles, and an allow list that leaves only it still reach it.
   # It gets gpt-6-astra's theta and sits after it, so a climb reaches gpt-6-astra first.
+  # low, medium and high (efforts the model page lists, checked 2026-12-22): so that an allow list with only this model
+  # does not send a small task to xhigh. Guesses, a little above gpt-6.1-sol at the same effort.
+  { agent = "codex", model = "gpt-6.3-astra", effort = "low", theta = 5.0, price = "gpt-6-3-astra", unmeasured = true },
+  { agent = "codex", model = "gpt-6.3-astra", effort = "medium", theta = 6.4, price = "gpt-6-3-astra", unmeasured = true },
+  { agent = "codex", model = "gpt-6.3-astra", effort = "high", theta = 7.5, price = "gpt-6-3-astra", unmeasured = true },
   { agent = "codex", model = "gpt-6.3-astra", effort = "xhigh", theta = 8.5, price = "gpt-6-3-astra", unmeasured = true },
   { agent = "codex", model = "gpt-6.3-astra", effort = "max", theta = 9.2, price = "gpt-6-3-astra", unmeasured = true },
   { agent = "claude", model = "haiku", effort = "low", theta = 2.5, price = "haiku" },

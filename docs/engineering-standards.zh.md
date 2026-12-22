@@ -90,6 +90,10 @@
 
 - 只用标准库，兼容 Python 3.11+、Windows、Linux 和 macOS。
 - 新逻辑优先放小模块，不继续把 `ccx/delegate.py`、`ccx/ui.py` 变大。单个 PR 一个主题。
+- 模块只能导入自己这层和前面几层：base（通用小工具）、tools（各家 AI）、records（记录）、work（干活）、views（查看）、shells（外壳）；
+  最后是 extras（可装可卸的附加功能），前面各层都不能导入它。
+  表在 `scripts/layers.toml`，一个模块一行，新模块自己加一行；新增反方向的导入，`tests/test_layers.py` 会报错。
+  表里 `known` 是旧的，只减不加：去掉一条导入，就把它那一行一起删掉。
 - 配置键变化时，同时更新 `ccx/config.py`、`config/tiers.toml` 和文档。
 - 环境错误和任务失败分开归类。环境错误不升档，不算任务做错；仍保留在全部行记录和成本账目中。
 - 修 bug 要有不修就失败的回归测试。测试用假 CLI，不依赖时钟、执行顺序和机器环境。

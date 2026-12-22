@@ -7,7 +7,7 @@ Two ways to hand the lead (the coordinating session on your computer) a task whe
 | | How | Needs | What runs |
 |---|---|---|---|
 | **Phone → the lead's session** | Claude Code's Remote Control: you type into the coordinating session itself from the Claude app | your computer awake, that session open | nothing new: it is the same session |
-| **An issue → the lead** | open an issue labelled `ccx-task` in a **private** repository of yours; the lead runs `ccx intake pull`, does it, and reports in the issue | `gh` signed in, `intake.github` set | one-off commands; nothing polls by itself |
+| **An issue → the lead** | open an issue labelled `ccx-task` in a **private** repository of yours; the lead runs `ccx intake pull`, does it, and reports in the issue (not recommended: give the lead session the issue link instead) | `gh` signed in, `intake.github` set | one-off commands; nothing polls by itself |
 
 **Experimental:** the issue path has run only against a stand-in `gh` (the tests), never against real GitHub.
 
@@ -34,6 +34,8 @@ outbound HTTPS, no port is opened. If you have `DISABLE_TELEMETRY` or `DO_NOT_TR
 auto-connect. **Trusted Devices** (your account settings) can require each phone or browser to be enrolled first.
 
 ## 2. Issues as an inbox: `ccx intake`
+
+**Not recommended:** give the lead session the issue link instead. The command stays and works as described below.
 
 You (or a cloud assistant acting for you) open an issue in a **private** repository of your own and give it the
 label `ccx-task`. On the computer the lead runs `ccx intake pull`, finds the project, does the work, and comments

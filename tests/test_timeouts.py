@@ -11,6 +11,7 @@ from test_ccx import Env, FAKES
 from ccx.timeouts import MESSAGE_CHARS, deadline_prompt, last_assistant_message, timeout_context
 
 
+@pytest.mark.serial
 class TestTimeouts(Env):
     def setUp(self):
         super().setUp()

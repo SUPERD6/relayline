@@ -320,6 +320,7 @@ class TestSubAgentLost(Drill):
         self.assertTrue((attempt.get("usage") or {}).get("output_tokens", 0) > 0 or attempt.get("ae_usd") is None,
                         f"recorded as free: {attempt.get('usage')} ae_usd={attempt.get('ae_usd')}")
 
+    @pytest.mark.serial
     def test_goes_quiet_after_writing_then_resume(self):
         (self.hub / "ccx").mkdir(exist_ok=True)
         (self.hub / "ccx" / "tiers.toml").write_text("[run]\nstall_minutes = 0.03\n", encoding="utf-8")

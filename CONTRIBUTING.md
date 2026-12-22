@@ -24,6 +24,11 @@ python -m pip install -e . pytest
 python -m pytest -q tests            # must pass before every commit
 ```
 
+To run it faster, on one worker per core as CI does: `python -m pip install pytest-xdist`, then
+`python scripts/test_part.py 1/1 --workers auto -q`. A test must not rely on another file's tests, a fixed port or a shared
+folder. Mark one that fails when the machine is busy, because it allows the code only a few seconds of real time, with
+`@pytest.mark.serial`: it then runs on its own.
+
 Agents sharing one machine have exceptions (an evaluation running, parallel agents): see [AGENTS](AGENTS.md).
 
 The tests never call a real agent: `tests/fakes/` holds stand-in `codex`, `claude` and `gemini` CLIs that speak the

@@ -119,6 +119,7 @@ def test_the_look_finds_only_this_checks_processes(monkeypatch):
     assert sorted(p for p, _, _ in runners._tree_left(m)[0]) == [11, 12, 13, 18, 19]
 
 
+@pytest.mark.serial
 def test_a_look_that_hangs_gives_up_in_time(monkeypatch):
     release = threading.Event()
 
@@ -352,6 +353,7 @@ os.replace("bg-959.tmp", "bg-959.pid")
 
 
 @pytest.mark.skipif(not LINUX, reason="Linux only (#959)")
+@pytest.mark.serial
 def test_others_processes_are_not_listed_and_a_normal_end_reports_nothing(tmp_path, linux_proc_scan):
     """Not listed: processes of this test in sessions of their own, without a token or with another check's, and
     what an earlier check that ended normally left running (it carries that check's token). Those started before the
