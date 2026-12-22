@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import locale
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -66,7 +67,16 @@ def decode_output(data: bytes) -> str:
 
 AUTH_HINTS = ("401", "unauthorized", "not logged in", "login", "authenticate", "api key")
 QUOTA_HINTS = ("429", "rate limit", "rate_limit", "usage limit", "quota", "resource_exhausted", "too many requests",
-               "limit reached", "credits", "exhausted your capacity")
+               "limit reached", "credits", "exhausted your capacity",
+               # an account out of allowance or money, said without any of the words above: Claude Code's "You've hit
+               # your weekly limit", Codex's "You hit your spend cap", agy's "prepaid balance is insufficient",
+               # Anthropic's "credit balance is too low", DeepSeek's "Insufficient Balance"
+               "hit your limit", "hit your weekly limit", "hit your session limit", "hit your 5-hour limit",
+               "hit your opus limit", "hit your sonnet limit", "hit your spend cap", "prepaid balance",
+               "credit balance is too low", "insufficient balance")
+# a full disk (EDQUOT: "Disk quota exceeded", "Disc" on macOS), a tool-call cap and the OS file watcher are no account's
+# allowance: another vendor's agent would meet the same wall
+_NOT_ACCOUNT = re.compile(r"\bdis[ck] quota\b|\b(?:tool[ -]call|file[ -]watch(?:er)?|watch) limit reached\b", re.I)
 
 
 MODEL_HINTS = ("model is not supported", "is not supported when using", "model_not_found", "model not found",
@@ -100,7 +110,7 @@ def match_hint(text: str, hints: tuple[str, ...]) -> tuple[str, int] | None:
 def classify(text: str) -> str:
     if match_hint(text, MODEL_HINTS):
         return "model"          # this account can't use this model: try another model, not a stronger effort
-    if match_hint(text, QUOTA_HINTS):
+    if match_hint(_NOT_ACCOUNT.sub(" ", text or ""), QUOTA_HINTS):
         return "quota"
     if match_hint(text, AUTH_HINTS):
         return "auth"
@@ -1164,6 +1174,9 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}
         oc.receipt = {key: reported.get(key) for key in inv.receipt}
+    if oc.kind == "quota" and not oc.retry_after:
+        from .quota_signals import parse_reset_time     # whatever the agent: None for a wording it does not know
+        oc.retry_after = parse_reset_time(oc.error or "")
     oc.started_at = started_at
     if first_event:
         oc.first_event_at = first_event[0][0]

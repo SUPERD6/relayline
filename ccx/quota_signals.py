@@ -48,25 +48,43 @@ _MONTHS = {name: n for n, names in enumerate((
     ("dec", "december")), 1) for name in names}
 # "try again at Dec 19th, 2026 12:30 AM" (Codex's usage-limit text; wording of the reset time made up around the
 # captured sentence, see tests/fakes/fake_codex.py quota_real). Only this full form: month, day (optional
-# st/nd/rd/th), year, hour:minute and AM/PM. A time-only form has no captured sample and is not read.
+# st/nd/rd/th), year, hour:minute and AM/PM.
 _RESET_RE = re.compile(r"try again at\s+([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\s+"
                        r"(\d{1,2}):(\d{2})\s*([AaPp][Mm])(?![A-Za-z])", re.I)
+# The same sentence with the time alone, "try again at 3:05 PM": Codex drops the date when the reset is today in the
+# machine's own zone (openai/codex, codex-rs/protocol/src/error.rs, format_retry_timestamp, read 2026-12-22).
+_RESET_TODAY_RE = re.compile(r"try again at\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm])(?![A-Za-z])", re.I)
+# Google's CLIs give a span instead: agy "Resets in 111h1m51s", Gemini "Your quota will reset after 2h3m4s". The
+# wordings are those listed by Enderfga/claw-orchestrator (THIRD_PARTY_NOTICES.md); ccx has not captured one itself.
+_RESET_IN_RE = re.compile(r"\bresets?\s+(?:in|after)\s+(?=\d)(?:(\d{1,3})d\s?)?(?:(\d{1,4})h\s?)?(?:(\d{1,4})m\s?)?"
+                          r"(?:(\d{1,6})(?:\.\d+)?s)?(?!\w|\s\d)", re.I)
 
 
-def parse_reset_time(text: str, tz=None) -> int | None:
-    """Epoch seconds of the reset time in Codex's "try again at <Mon> <d>, <yyyy> <h:mm> AM/PM", read in `tz`
-    (default: this machine's time zone); None for any other wording or an impossible date. Never guesses."""
+def parse_reset_time(text: str, tz=None, now: float | None = None) -> int | None:
+    """Epoch seconds of the reset time an agent's usage-limit text names: Codex's "try again at <Mon> <d>, <yyyy>
+    <h:mm> AM/PM", or the time alone for today, both read in `tz` (default: this machine's time zone), or a span from
+    `now` (default: the clock), "resets in 1h2m3s". None for any other wording or an impossible date. Never guesses."""
+    import time
     from datetime import datetime
+    now = time.time() if now is None else now
     m = _RESET_RE.search(text or "")
-    month = _MONTHS.get(m.group(1).lower()) if m else None
-    if not m or not month:
-        return None
-    hour, minute = int(m.group(4)), int(m.group(5))
+    if m:
+        month = _MONTHS.get(m.group(1).lower())
+        if not month:
+            return None
+        year, day, clock = int(m.group(3)), int(m.group(2)), m.groups()[3:]
+    elif m := _RESET_TODAY_RE.search(text or ""):
+        today = datetime.fromtimestamp(now, tz)
+        year, month, day, clock = today.year, today.month, today.day, m.groups()
+    else:
+        m = _RESET_IN_RE.search(text or "")
+        return int(now + sum(int(n or 0) * unit for n, unit in zip(m.groups(), (86400, 3600, 60, 1)))) if m else None
+    hour, minute = int(clock[0]), int(clock[1])
     if not 1 <= hour <= 12 or minute > 59:
         return None
-    hour = hour % 12 + (12 if m.group(6).lower() == "pm" else 0)
+    hour = hour % 12 + (12 if clock[2].lower() == "pm" else 0)
     try:
-        when = datetime(int(m.group(3)), month, int(m.group(2)), hour, minute)
+        when = datetime(year, month, day, hour, minute)
         return int(when.replace(tzinfo=tz).timestamp() if tz else when.astimezone().timestamp())
     except (ValueError, OverflowError, OSError):
         return None
