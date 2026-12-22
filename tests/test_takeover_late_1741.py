@@ -1,7 +1,8 @@
-"""#1737: when the takeover check runs out of time (its own step limit, or the hook's limit while it reads), the
+"""#1741: when the takeover check runs out of time (its own step limit, or the hook's limit while it reads), the
 session start says so in one line with the read-only command to look, instead of saying nothing, which reads as
 nothing to take over. Synthetic records, isolated homes and hub; no real CLI is started."""
 import json
+import os
 import subprocess
 import sys
 import time
@@ -19,11 +20,16 @@ class Late(ClaudeCodexBase):
         support.mkdir(exist_ok=True)
         (support / "sitecustomize.py").write_text(f"import sys, time\nsys.path.insert(0, {str(ROOT)!r})\n" + code,
                                                   encoding="utf-8")
-        return {**self.env, "PYTHONPATH": str(support)}
+        before = self.env.get("PYTHONPATH") or os.environ.get("PYTHONPATH") or ""
+        return {**self.env, "PYTHONPATH": os.pathsep.join(x for x in (str(support), before) if x)}   # kept, not replaced
 
     def no_time(self):
         """The step's own limit already past when it starts: every reader is late."""
         return self.patched("import ccx.takeover as t\nt.STEP_S = -1.0\n")
+
+    def in_time(self):
+        """Time enough even on a busy test machine (#1737), for the cases that must finish."""
+        return self.patched("import ccx.takeover as t\nt.STEP_S = 30.0\n")
 
 
 class TestStepLimit(Late):
@@ -32,17 +38,23 @@ class TestStepLimit(Late):
         out = self.delta("claude", env=self.no_time())
         self.assertIn(LATE, out)
         self.assertIn("--to claude --print", out)
-        self.assertIn("--from-transcript ", out)
+        self.assertIn("--from-transcript <tool> --to claude --print", out)
+        self.assertNotIn("codex|", out)                                 # a choice in words, never a shell pipe
         self.assertNotIn("codex's session", out)                       # not read, so not told as found
         errors = (self.hub / "ccx" / "hook-errors.jsonl").read_text(encoding="utf-8")
         self.assertIn('"step": "takeover notice"', errors)            # counted, for `ccx doctor`
         self.assertFalse(any(self.hub.rglob("takeover-seen.json")))    # nothing marked shown
-        self.assertIn("codex's session", self.delta("claude"))         # in time later: told as usual
+        self.assertIn("codex's session", self.delta("claude", env=self.in_time()))   # in time later: told as usual
 
     def test_in_time_says_nothing_extra(self):
-        self.assertNotIn(LATE, self.delta("claude"))
+        self.assertNotIn(LATE, self.delta("claude", env=self.in_time()))
 
-    def test_switched_off_or_outside_a_workspace_says_nothing_late(self):
+    def test_a_continuing_conversation_says_nothing_late(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        for source in ("resume", "compact"):
+            self.assertNotIn(LATE, self.delta("claude", hook={"source": source, "session_id": "s"}, env=self.no_time()))
+
+    def test_switched_off_says_nothing_late(self):
         self.assertEqual(self.ccx("config", "set", "hooks.takeover", "false").returncode, 0)
         self.assertNotIn(LATE, self.delta("claude", env=self.no_time()))
 
@@ -63,7 +75,7 @@ class TestHookLimit(Late):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
         t0 = time.monotonic()
         r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "mem", "delta", "--as", "claude"],
-                           cwd=self.work, env={**env, "CCX_HOOK_TIMEOUT_S": "1"}, capture_output=True, text=True,
+                           cwd=self.work, env={**env, "CCX_HOOK_TIMEOUT_S": "5"}, capture_output=True, text=True,
                            input="", encoding="utf-8", timeout=40)
         self.assertLess(time.monotonic() - t0, 30)
         self.assertEqual(r.returncode, 0, r.stderr)

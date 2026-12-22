@@ -486,8 +486,9 @@ def cmd_mem(a) -> int:
             slim = [minimal_memory_block() if p.snapshot_external else "", relay]
             hints(slim, a.as_)
             hook = now_hook.start_input(p)
-            hints([*slim, takeover.pending_line(a.as_, Path.cwd(), p, skip=bool(relay))], a.as_)  # #1737: cut off here
-            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hook))
+            hin = takeover._hook_input() if hook is None else hook    # read once, for the late line and the notice
+            hints([*slim, takeover.pending_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hin)], a.as_)  # #1741
+            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hin))
             hints(slim, a.as_)             # saved before the notice is marked shown, as on the full path
             if not a.peek:
                 takeover.commit(p)
@@ -549,8 +550,11 @@ def cmd_mem(a) -> int:
         relay = pending_line(Path.cwd(), a.as_, p)
         parts.append(relay)
         hints(parts, a.as_)
-        hints([*parts, takeover.pending_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay))], a.as_)  # #1737
-        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in.get("in")))
+        if "in" not in hook_in:
+            hook_in["in"] = takeover._hook_input()          # read once, for the late line and the notice
+        hints([*parts, takeover.pending_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in["in"])],
+              a.as_)                                        # #1741: what a hook cut off in the step prints
+        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in["in"]))
         hints(parts, a.as_)
         if not a.peek:
             takeover.commit(p)                     # only once the notice is in the saved output

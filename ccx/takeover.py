@@ -18,7 +18,7 @@ read only and ask first.
 
 Rather no notice than a wrong one: a finished turn, a turn the person stopped themselves, a turn waiting on the
 person's answer, a turn that only read or answered, a stop older than MAX_AGE_S, or anything that cannot be read says
-nothing. No model, no network, no git; at most STEP_S seconds, and a reader reads at most TAIL + SCAN bytes of a file.
+nothing. The exception is time (#1741): a check that did not finish says so in one line (`late_line`). No model, no network, no git; at most STEP_S seconds, and a reader reads at most TAIL + SCAN bytes of a file.
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ CHUNK = 1 << 20
 WINDOW = 64 * 1024          # bytes parsed around a mark found further back
 MAX_AGE_S = 72 * 3600       # a stop older than this is not mentioned (a weekend in between still counts)
 OWN_QUIET_S = 120                   # #1693: the same tool's own unfinished turn counts once quiet this long
-STEP_S = 1.0                # this step's own share of the session-start time limit (#1737: 0.03 s idle on a Windows
+STEP_S = 1.0                # this step's own share of the session-start time limit (#1741: 0.03 s idle on a Windows
                             # desktop, up to 0.32 s with every core busy, so 0.5 s left too little margin)
 SEEN_DAYS = 14
 SEEN_MAX = 200
@@ -80,7 +80,7 @@ class Reader:
 
 
 class _Late(Exception):
-    """This step ran past STEP_S: stop reading and say so in one line (`late_line`, #1737)."""
+    """This step ran past STEP_S: stop reading and say so in one line (`late_line`, #1741)."""
 
 
 Late = _Late                        # the name readers see
@@ -525,13 +525,13 @@ def _writable(p) -> bool:
 
 
 def late_line(me: str, p) -> str:
-    """#1737: the one line said when the check did not finish (the step's limit, or the hook's when it is cut off
+    """#1741: the one line said when the check did not finish (the step's limit, or the hook's when it is cut off
     during the step): not silence, which reads as nothing to take over. Names the read-only command to look."""
     from .lang import say
     names = [name for name, _ in readers(me, own=True)]
     if not names:
         return ""
-    return say("hint_takeover_late", p, tools="|".join(names), me=me)
+    return say("hint_takeover_late", p, tools=", ".join(names), me=me)
 
 
 def _applies(me: str | None, cwd: Path, p, skip: bool) -> list[Path]:
@@ -542,11 +542,17 @@ def _applies(me: str | None, cwd: Path, p, skip: bool) -> list[Path]:
     return here if here and _writable(p) else []
 
 
-def pending_line(me: str | None, cwd: Path, p, skip: bool = False) -> str:
-    """What a hook cut off at its own limit during this step prints in its place (saved before the step runs, #1737):
-    `late_line` when the notice applies here, else ''. Never raises."""
+def _continues(hook: dict | None) -> bool:
+    """The hook's input says the conversation continues (resume, compact): never a notice, nor a late line."""
+    return str((hook or {}).get("source") or "") in NOT_NEW
+
+
+def pending_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict | None = None) -> str:
+    """What a hook cut off at its own limit during this step prints in its place (saved before the step runs, #1741):
+    `late_line` when the notice applies here, else ''. `hook`: the hook's input, read already by the caller (it can
+    be read only once); a continuing conversation gets nothing. Never raises."""
     try:
-        return late_line(me, p) if _applies(me, cwd, p, skip) else ""
+        return late_line(me, p) if not _continues(hook) and _applies(me, cwd, p, skip) else ""
     except hookbudget.Exhausted:
         raise
     except Exception as e:  # noqa: BLE001 — never break session start
@@ -568,6 +574,7 @@ def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict |
         here = scope(cwd)
         if not here or not _writable(p):
             return ""
+        hook = _hook_input() if hook is None else hook   # read here: a late check must know whether it continues
         return notice(me, here, p, hook=hook)
     except hookbudget.Exhausted:
         raise
@@ -575,7 +582,7 @@ def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict |
         _pending = None
         hooktimeout.note("Late", "takeover notice")      # counted in `ccx doctor`, as a step that ran out of time
         try:
-            return late_line(me, p)
+            return "" if _continues(hook) else late_line(me, p)
         except Exception as e:  # noqa: BLE001
             hooktimeout.note(e, "takeover late line")
             return ""
