@@ -176,15 +176,17 @@ def test_an_agent_that_printed_nothing_leaves_the_error_visible(run_dir):
 
 
 @pytest.mark.parametrize("pid, host, alive", [
-    (os.getpid(), socket.gethostname(), True), ("exited", socket.gethostname(), False),
-    ("abc", socket.gethostname(), False), (10**20, socket.gethostname(), False),
-    (os.getpid(), "another machine", False), (None, None, False)])
+    ("alive", "here", True), ("exited", "here", False), ("abc", "here", False), (10**20, "here", False),
+    ("alive", "another machine", False), (None, None, False)])
 def test_an_abandoned_run_goes_on_until_its_ccx_is_gone(run_dir, pid, host, alive):
     p, d, _ = run_dir
     if pid == "exited":
         child = subprocess.Popen([sys.executable, "-c", ""])
         child.wait()
         pid = child.pid
+    elif pid == "alive":
+        pid = os.getpid()
+    host = socket.gethostname() if host == "here" else host
     ledger.write_record(d, {"run_id": "r", "state": "abandoned", "to": "codex", "ccx_pid": pid, "host": host})
     (d / "bg.log").write_bytes(b"ccx: closed\n")
     (d / "events.0.log").write_bytes((says("one") + "\n").encode())
