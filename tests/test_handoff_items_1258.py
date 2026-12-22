@@ -31,6 +31,11 @@ class Base(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    @staticmethod
+    def no_hurry():
+        """Pairing gives up after PAIR_SECONDS of real time, which a busy machine can use up."""
+        return mock.patch.object(hi, "PAIR_SECONDS", 3600)
+
     clock = 0
 
     def write(self, by, to, text):
@@ -65,7 +70,8 @@ class TestDiff(Base):
         b = hi.items(short(("add a retry",)))
         self.assertEqual([i["text"] for i in hi.diff(a, b)["added"]], ["add a retry"])
         c = hi.items(short().replace("wire the cache", "wire the caches").replace("- money is integer cents\n", ""))
-        d = hi.diff(a, c)
+        with self.no_hurry():
+            d = hi.diff(a, c)
         self.assertEqual([i["text"] for i in d["removed"]], ["money is integer cents"])
         self.assertEqual((d["changed"][0]["before"], d["changed"][0]["after"]), ("wire the cache", "wire the caches"))
         self.assertEqual(d["added"], [])
@@ -283,6 +289,14 @@ class TestReview(Base):
             f"- rule {k} " + " ".join(words[(k + j) % 10] if j != gen % 7 else f"w{gen}" for j in range(70)) + "\n"
             for k in range(n))
 
+    def test_out_of_time_every_item_is_still_reported(self):
+        prev, cur = self.reworded(1), self.reworded(2)
+        with mock.patch.object(hi, "PAIR_SECONDS", -1):
+            d = hi.diff(hi.parse(prev)["items"], hi.parse(cur)["items"])
+            gone = hi.dropped(prev, cur)
+        self.assertEqual((d["changed"], len(d["removed"]), len(d["added"])), ([], 60, 60))
+        self.assertEqual(gone, d["removed"])
+
     def test_rewording_many_long_decisions_does_few_full_comparisons(self):
         a = hi.parse(self.reworded(1))["items"]
         b = hi.parse(self.reworded(2))["items"]
@@ -292,11 +306,10 @@ class TestReview(Base):
         def counting(sm):
             calls.append(1)
             return real(sm)
-        with mock.patch.object(hi.difflib.SequenceMatcher, "ratio", counting):
+        with mock.patch.object(hi.difflib.SequenceMatcher, "ratio", counting), self.no_hurry():
             d = hi.diff(a, b)
         self.assertLessEqual(len(calls), 60 * 4)            # not 60 x 60
-        self.assertEqual(d["removed"] + d["added"], d["removed"] + d["added"])
-        self.assertEqual(len(d["changed"]) + len(d["added"]), 60)
+        self.assertEqual((len(d["changed"]), d["removed"], d["added"]), (60, [], []))
 
     def test_dropped_looks_only_at_decisions(self):
         prev = self.reworded(1) + "## Next\n" + "".join(f"- step {i} " + "z" * 300 + "\n" for i in range(60))
@@ -304,7 +317,7 @@ class TestReview(Base):
         calls = []
         real = hi.difflib.SequenceMatcher.ratio
         with mock.patch.object(hi.difflib.SequenceMatcher, "ratio",
-                               lambda sm: (calls.append((sm.a[:1], sm.b[:1])), real(sm))[1]):
+                               lambda sm: (calls.append((sm.a[:1], sm.b[:1])), real(sm))[1]), self.no_hurry():
             self.assertEqual(hi.dropped(prev, cur), [])
         self.assertTrue(calls)
         self.assertTrue(all(a == ["rule"] for a, _ in calls))        # no comparison of the "step" / "other" items

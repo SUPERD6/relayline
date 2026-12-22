@@ -714,8 +714,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
      and the result says `max_usd: {cap, spent, stopped_before, note: "budget cap reached"}` with a `needs_lead`
      (`needs_lead=max_usd` in the recap). Such a run gets no automatic "probably right" and is no evidence for an L2
-     merge: you decide. It is checked between steps, so a running step finishes and the total can go over by one
-     step (an attempt, or one review with its reviewers). `ccx run` / `ccx resume` read it, and `ccx way --preset`
+     merge: you decide. It is checked between steps, and every 5 s while an attempt works (#1616): the attempt is stopped after
+     the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
+     undone, and `ccx resume` goes on in its session. So the total can go over by the requests that were under way. How the usage
+     of finished requests is read: Claude Code and Codex, their session files, those of
+     their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
+     reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
+     before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
+     (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
+     price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's. `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
@@ -1599,7 +1606,8 @@ check; no improvement in task success or savings has been measured here.
 ### Which AI can take work now (`ccx agents --now`)
 
 One line per installed tool: version, login, quota and the models ccx would use, each with where it was read and
-when, and at the end who can take work, with a reason. `--json` gives the same as rows (`ccx/available.py`: `rows`,
+when, and at the end who can take work, with a reason. A share is always what is left ("weekly quota 36% left, resets
+12-26 17:33"), and an old reading is called one. `--json` gives the same as rows (`ccx/available.py`: `rows`,
 `pick`, for code that needs to know who can take over).
 
 - `usable` is `no` when it cannot run: not installed, logged out, no model configured (Antigravity can do without one, below),
@@ -1611,8 +1619,10 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   is known is picked before it. (A Claude model reached through a gateway or an API key looks the same to ccx.)
   When your own Claude Code conversation says that the limit is reached, after the last reading and the last answer, it
   is `no` until a newer reading or answer, or until that window resets; when the reset is not known, for as long as a
-  reading counts (at least an hour, at most five for the five-hour one). A refusal in words ccx does not know
-  makes it `unknown`.
+  reading counts (at least an hour, at most five for the five-hour one). When a run met one
+  limit and your own conversation the other, the one that ends later counts, as far as both
+  resets are known. A refusal in words ccx does not know makes it `unknown`. That and a refused login
+  count only when the last answer before it in that conversation came from a Claude model: another vendor's model can sit behind Claude Code.
   `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
   variable, and the last run or answer in your own conversation (one that worked counts for 7 days; one refused for its
@@ -1644,7 +1654,8 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
 - The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
-  you configure one or name one with `--model`. Antigravity without one can still be named: it then runs on the account's own model
+  you configure one or name one with `--model`: the line then says "no model set" instead of "not usable", with how to set
+  one below it (`set_model` in the rows; "some tiers have no model" when others have one). Antigravity without one can still be named: it then runs on the account's own model
   (`by_name` in the rows; the last line never names it). Which of its two quotas that model uses is not known beforehand, so it
   is `yes` only when both have some left, and `no` when both are used up, or
   when `security.allowed_models` does not list `antigravity:default`.
