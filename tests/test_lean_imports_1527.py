@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -55,9 +56,14 @@ class TestLeanImports(unittest.TestCase):
             code = ("import sys, time\nfrom pathlib import Path\nfrom ccx import oslock\nfrom ccx.config import Paths\n"
                     "with oslock.wait_lock(Paths(Path(sys.argv[1])), name='ledger.lock'):\n"
                     "    print('held', flush=True)\n    time.sleep(30)\n")
-            holder = subprocess.Popen([sys.executable, "-c", code, hub], cwd=ROOT, stdout=subprocess.PIPE, text=True)
+            holder = subprocess.Popen([sys.executable, "-c", code, hub], cwd=ROOT, stdout=subprocess.PIPE, text=True,
+                                      encoding="utf-8", errors="replace")
             try:
-                self.assertEqual(holder.stdout.readline().strip(), "held")
+                got = []
+                reader = threading.Thread(target=lambda: got.append(holder.stdout.readline()), daemon=True)
+                reader.start()
+                reader.join(60)                       # a holder that never says "held" fails here, not at CI's timeout
+                self.assertEqual(got[:1] and got[0].strip(), "held", "the lock holder did not start")
                 with self.assertRaisesRegex(TimeoutError, "ability table is busy"):
                     with oslock.wait_lock(p, name="ledger.lock", timeout=0.2):
                         pass

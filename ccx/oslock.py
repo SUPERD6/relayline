@@ -3,9 +3,9 @@
 keeps anyone out and no process id is trusted for it. A lock another process holds is told apart from one that cannot
 be taken at all (the file cannot be made or written, or the file system refuses locks): the caller goes on without it
 then and says so. Each caller keeps its own wait, wording and note of who holds it. `wait_lock` below (the ability
-table's, also taken for the ledger, hook errors and archiving; ability._lock is the same function) is a separate one:
-it waits up to its timeout and raises TimeoutError, with no Unlockable. It lives here, not in ability, so that taking
-it does not import ability and the web UI (#1527)."""
+table's, also taken for the ledger, hook errors, archiving and workbench.lock in workbench_actions; ability._lock
+is the same function) is a separate one: it waits up to its timeout and raises TimeoutError, with no Unlockable.
+It lives here, not in ability, so that taking it does not import ability and the web UI (#1527)."""
 import errno
 import os
 import time

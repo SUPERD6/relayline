@@ -7,7 +7,6 @@ import math
 import os
 import re
 import tempfile
-import time
 import tomllib
 from collections import Counter, defaultdict
 from contextlib import nullcontext
@@ -19,7 +18,7 @@ from . import ledger
 from .agents import vendor as agent_vendor
 from .config import Paths, load_config, toml_string
 from .rungs import split_rung
-from .oslock import wait_lock as _lock  # noqa: F401  (ability._lock: the same lock, now in oslock, #1527)
+from .oslock import wait_lock as _lock  # used here; also kept as ability._lock for older callers (#1527)
 from .stopreasons import NOT_WRONG  # Shared with ui (including max_usd), rather than a drifting copy.
 
 
