@@ -11,7 +11,7 @@ import sys
 import time
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, router, usage
@@ -154,8 +154,8 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: li
     """`--bg`: detach and print the run id. `--bg --wait N` (one call instead of `--bg` then `ccx show --wait`):
     the id goes to stderr at once (flushed: a lead whose tool call is cut off still has it), then this process waits
     up to N s. Finished: the final compact result on stdout (exit 0 / 2 as a foreground run). Not finished:
-    exactly what plain --bg prints. A child that exits without writing its record (a crash before the run
-    started) ends the wait at once with the end of its log; refusals write a finished record (_bg_refused /
+    exactly what plain --bg prints. A child that ends before its run started (an error, a crash) ends the wait at
+    once with the end of its log; refusals write a finished record (_bg_refused /
     _bg_not_delegated) and end it the same way."""
     procs: list = []
     bg = _background(argv, p, procs)
@@ -184,7 +184,11 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
     swept = time.time()
     while True:
         rec = waiter.poll()
-        if rec is not None:
+        early = rec.get("log") if rec is not None else None       # it ended before its run started (_background_ended)
+        if early and proc is not None:
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=30)            # what it still prints is in the tail
+        elif rec is not None:
             res = _result(rec, rid, waiter.rid, False)
             extra = _child_extras(proc, p.runs / rid / "bg.log", deadline)
             if extra:                            # what the foreground run adds after run(): route, L2 merge, ...
@@ -197,14 +201,15 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
         if time.time() - swept >= 20:            # a run whose ccx process died: interrupted, not running forever
             recover.sweep(p)
             swept = time.time()
-        if proc is not None and proc.poll() is not None and not (p.runs / rid / "run.json").exists():
+        if proc is not None and (early or proc.poll() is not None and not (p.runs / rid / "run.json").exists()):
             tail = ""
             try:
                 tail = (p.runs / rid / "bg.log").read_text(encoding="utf-8", errors="replace")[-2000:]
             except OSError:
                 pass
             _out({"run_id": rid, "state": "failed", "ok": False, "exit": proc.returncode,
-                  "error": "the background ccx process ended before the run started", "log": bg["log"],
+                  "error": "the background ccx process ended before the run started"
+                           + (f": {rec['error']}" if early else ""), "log": bg["log"],
                   "log_tail": tail.strip()})
             return 2
         if time.time() >= deadline:
@@ -309,7 +314,7 @@ def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str |
 
 
 def _write_refused(p, a, rid: str, caller: str, error: str, cwd: str | None = None, to: str | None = None,
-                   next_step: str | None = None) -> None:
+                   next_step: str | None = None, **more) -> None:
     rec = {"run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "refused",
            "to": to or getattr(a, "to", None) or "-", "tier": getattr(a, "tier", None) or "-", "mode": None,
            "caller": caller, "route": {"proposal": getattr(a, "proposal", None)},
@@ -318,7 +323,8 @@ def _write_refused(p, a, rid: str, caller: str, error: str, cwd: str | None = No
            "attempts": [], "error": error, "proposal": getattr(a, "proposal", None),
            "ephemeral": True,                       # no session, no spend: not a piece of work in stats or the ui
            "result": {"status": "refused", "summary": error,
-                      "next_step": next_step or "run `ccx propose` again for this task, then run it with the new id"}}
+                      "next_step": next_step or "run `ccx propose` again for this task, then run it with the new id"},
+           **more}
     ledger.write_record(p.runs / rid, rec)
 
 
@@ -366,7 +372,7 @@ def cmd_run(a) -> int:
     rid = os.environ.get("CCX_RUN_ID")          # the detached child of --bg (run() takes the variable away)
     if rid:                                      # nobody reads its stdout: tell the lead, however it ends (wake.py)
         from ..wake import after_bg
-        with after_bg(paths(), rid):
+        with after_bg(paths(), rid), _background_ended(paths(), a, rid):
             return _with_grant(a, _cmd_run)
     if getattr(a, "dry_run", False):
         # no quota probe (it may run a CLI and write quota readings): the pick uses the readings already saved
@@ -557,8 +563,27 @@ def _nothing_came(p, a, rid: str, error=None) -> None:
     except OSError:
         if not (folder / "run.json").exists():
             with suppress(OSError):              # what ended the run is said by the run itself
-                _write_refused(p, a, rid, _caller(a.caller), str(error or "") or "it ended before a sub-agent was started",
-                               next_step="run the task again, after putting right what stopped it")
+                log = folder / "bg.log"
+                known = isinstance(error, (ValueError, OSError)) or error is None      # written for the reader
+                why = str(error or "") if known else f"{type(error).__name__}: {error}"
+                _write_refused(p, a, rid, _caller(a.caller), why or "it ended before a sub-agent was started",
+                               next_step="run the task again, after putting right what stopped it"
+                               + (f" (all it printed: {log})" if log.exists() else ""),
+                               **({"log": str(log)} if log.exists() else {}))
+
+
+@contextmanager
+def _background_ended(p, a, rid: str):
+    """Around the detached half of `--bg`: it never ends without a record (#1613), or `ccx show ID --wait` in another
+    call waits out its whole time while the reason stands only in bg.log."""
+    error = None
+    try:
+        yield
+    except BaseException as e:
+        error = e
+        raise
+    finally:
+        _nothing_came(p, a, rid, error)
 
 
 def _still_going(p, a, held) -> tuple[bool, str | None]:
@@ -1301,7 +1326,7 @@ def cmd_resume(a) -> int:
     rid = os.environ.get("CCX_RUN_ID")          # the detached child of --bg resume, as cmd_run's
     if rid:
         from ..wake import after_bg
-        with after_bg(paths(), rid):
+        with after_bg(paths(), rid), _background_ended(paths(), a, rid):
             return _with_grant(a, _cmd_resume)
     return _with_grant(a, _cmd_resume)
 
