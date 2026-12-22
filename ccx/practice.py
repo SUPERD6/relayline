@@ -10,12 +10,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config, demo
+from . import config, demo, oslock
 from .handoff_store import Rejected, init, validate_id
 from .mcp_jobs import OURS
 from .runners import exe_path
 
 MARK = "ccx-practice.txt"
+LOCK = "setup.lock"
 ROOM = "practice"
 PLAYED = ("claude", "codex")                               # the AIs practice_ai.py pretends to be
 # what could lead to a real AI, its login, this machine's own ccx or a repository of the person's
@@ -43,8 +44,20 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
     if not shutil.which("git"):
         raise Rejected("practice needs git, and there is none on PATH")
     mark = folder / MARK
-    if folder.exists() and (not folder.is_dir() or any(folder.iterdir()) and not mark.is_file()):
+    if folder.exists() and (not folder.is_dir() or not mark.is_file() and any(f.name != LOCK for f in folder.iterdir())):
         raise Rejected(f"{folder} holds something else; practice needs a new or empty folder")
+    try:                                                   # two programs may start on a new folder at the same moment
+        lock = oslock.take(folder / LOCK, 60, lambda: Rejected(f"another practice server is setting up {folder}; try again"))
+    except oslock.Unlockable:
+        lock = None
+    try:
+        return _set_up(folder, mark, actor, ask, agree)
+    finally:
+        if lock:
+            oslock.let_go(lock)
+
+
+def _set_up(folder: Path, mark: Path, actor: str, ask: bool, agree: bool) -> tuple[Path, dict]:
     named = re.search(r"--actor (\S+)\n", mark.read_text(encoding="utf-8")) if mark.is_file() else None
     made_for = named[1] if named else actor
     if actor not in (made_for, *PLAYED):

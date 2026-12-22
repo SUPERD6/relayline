@@ -61,7 +61,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `failed` | 结束了，但没有能用的结果；原因看 `problem` |
 | `check failed` | 验收没过 |
 | `review found problems` | 审查找出问题，而且没改掉；看 `findings` |
-| `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（`cost_cap` 写明哪一步没做） |
+| `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（这时 `cost_cap` 写明哪一步没做） |
 | `interrupted` | 做到一半，它的 ccx 进程没了 |
 | `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次 |
 
@@ -71,13 +71,14 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 `request_id` 是派活方自己取的编号。同样的请求带同一个 `request_id` 再发，得到的还是原来那件（回答里有 `repeated`），超时或重启以后也一样；
 只想问这个编号后来怎样了，用 `ccx_show` 带 `request_id`，不用再发一遍任务。只有什么都没跑成的活，或者刚开工就被你取消的，再发才会重新开工。
 要是同一个文件夹里正好有另一件活在做同样的任务，就不会再开工，回答里的 `same_as` 写着是哪一件，用 `ccx_show` 等它就行。
+不同的任务，如果也要改文件，这时会在项目的另一份副本里做（`own_copy`）。
 
 ## 跟进度
 
 活在做的时候，`ccx_show` 的 `step` 用一句话说现在在干什么（例如「codex is doing the task; last seen: ran pytest -q」「claude is reviewing the change」）。
 这句话是从记录里拼出来的，不问任何 AI；AI 的输出里看不出最近做了什么时，就不写后半句。`usd_so_far` 是已经结束的步骤花了多少（ccx 估算），`usd_cap` 是花费上限。
 一步要结束了才知道花了多少，所以第一步还在做时没有 `usd_so_far`。
-`steps_without_price` 是不知道花了多少的步骤有几个，它们没算进总数。
+`steps_without_price` 是不知道花了多少的步骤有几个，它们没算进总数。`cost_cap` 在这几种情况下出现：花到上限了；上限没法在某个 AI 干到一半时叫停它；有的花费不知道价钱，没算进上限。
 换了一家 AI 接着做时，`moved` 写从谁换到谁；没人能接手时，`not_moved` 写为什么。
 
 想一次跟住所有的活，就问「有什么新变化」：不给编号的 `ccx_show` 回答里有 `upto`，下次把它当 `since` 发回来，只会得到这之后状态变了的活
@@ -119,7 +120,7 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 | `practice: no-quota` | `codex` 没额度了，换 `claude` 接着做（`moved`） |
 
 可以点名的验收有两个：`passes` 一定过，`fails` 一定不过。加 `--ask`，会改文件的活先回答 `needs the person`；再用同一条命令加 `--agree` 运行一次，
-就等于你本人同意了。同意以后这个文件夹里就不再问；想再试一次被问，换个新文件夹。显示的花费是编的。它能看出你的程序会不会处理这些回答，看不出真 AI 的活做得好不好。
+就等于你本人同意了。这两样对这个文件夹一直有效，下次不加选项也一样；想从头试，换个新文件夹。显示的花费是编的。它能看出你的程序会不会处理这些回答，看不出真 AI 的活做得好不好。
 
 ## 它不让 AI 做的事
 

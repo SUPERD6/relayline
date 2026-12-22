@@ -65,7 +65,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 | `failed` | it ended without a usable result; `problem` says why |
 | `check failed` | the acceptance check did not pass |
 | `review found problems` | the reviewer found problems and they were not corrected; see `findings` |
-| `stopped` | stopped on request, withdrawn before it began, or cut short by its spending cap (`cost_cap` says what did not run) |
+| `stopped` | stopped on request, withdrawn before it began, or cut short by its spending cap (then `cost_cap` says what did not run) |
 | `interrupted` | its ccx process ended in the middle |
 | `not started` | nothing ran; `why` says why. The same call may be sent again |
 
@@ -76,7 +76,8 @@ does not start by itself, and `ccx now` and the web page do not show it yet: the
 `request_id` is an id of the caller's own. The same call with the same `request_id` gives the same job (`repeated`), also
 after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran,
 or whose start you cancelled, is started anew. When another job is doing the same task in the same folder at that moment,
-nothing is started and `same_as` names that job: wait for it with `ccx_show`.
+nothing is started and `same_as` names that job: wait for it with `ccx_show`. A different task that changes files gets a
+copy of the project of its own meanwhile (`own_copy`).
 
 ## Follow the work
 
@@ -84,7 +85,8 @@ While a job is running, `ccx_show` says in `step` what is being done now ("codex
 pytest -q", "claude is reviewing the change"). It is put together from the record, no AI is asked; the last thing seen is
 left out where the AI's own output does not show it. `usd_so_far` is what the finished steps cost, by ccx's estimate, and `usd_cap` the
 spending cap. What a step costs is known only when it ends, so `usd_so_far` is missing during the first one.
-`steps_without_price` counts steps whose cost is not known; they are not in the sum.
+`steps_without_price` counts steps whose cost is not known; they are not in the sum. `cost_cap` is there when the cap was
+reached, when it cannot stop an AI while that works, or when it leaves out what has no known price.
 When another AI took over, `moved` says from whom to whom; `not_moved` says why nobody did.
 
 To follow all jobs at once, ask for what is new. An answer of `ccx_show` without an id has an `upto`; send it back as
@@ -133,7 +135,7 @@ should happen, for example `{"task": "Add a file. practice: issues", "to": "code
 | `practice: no-quota` | `codex` has no quota left and `claude` takes over (`moved`) |
 
 Two checks can be named: `passes` and `fails`. With `--ask`, jobs that change files answer `needs the person` first; run the same command
-once with `--agree` to be the person who agrees. That holds for the folder from then on; to be asked again, take a new one. The costs shown are made up. It shows whether your program handles the answers, not how good a real AI's work is.
+once with `--agree` to be the person who agrees. Both hold for the folder from then on, also without the option; to start afresh, take a new one. The costs shown are made up. It shows whether your program handles the answers, not how good a real AI's work is.
 
 ## What it does not let an AI do
 

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from ccx import practice_ai
@@ -131,7 +132,9 @@ class TestPractice(unittest.TestCase):
         subprocess.run(self.argv("--ask", "--agree"), env=self.env, capture_output=True, timeout=90, stdin=subprocess.DEVNULL)
         out = self.client("--ask").call("run", **example)
         self.assertEqual(out["state"], "running", out)
-        self.assertEqual(self.client("--actor", "claude").call("run", **example)["state"], "running")
+        other = self.client("--actor", "claude")
+        self.assertIn(other.call("show", id=out["id"], wait=50)["state"], "done")
+        self.assertEqual(other.call("run", **example)["state"], "running")
 
     def test_a_folder_with_other_files_is_left_alone(self):
         self.folder.mkdir()
@@ -153,10 +156,14 @@ class TestPractice(unittest.TestCase):
         (self.folder / "ccx-practice.txt").write_text("Made for --actor home-brain\n", encoding="utf-8")
         subprocess.run(["git", "init", "-q", str(self.folder / "project")], check=True)
         c = self.client()
-        first, second = (c.call("run", task="practice: slow 3", to="codex", mode="write") for _ in range(2))
-        self.assertTrue(second.get("own_copy"), second)                    # which needs a commit to start from
-        for out in (first, second):
-            self.assertEqual(c.call("show", id=out["id"], wait=50)["state"], "done")
+        first, second = (c.call("run", task=f"add part {i}. practice: slow 8", to="codex", mode="write") for i in range(2))
+        ends = [c.call("show", id=out["id"], wait=50) for out in (first, second)]
+        self.assertEqual([x["state"] for x in ends], ["done", "done"], ends)
+        self.assertTrue(ends[1].get("own_copy"), ends)                     # which needs a commit to start from
+
+    def test_two_first_starts_at_once_both_work(self):
+        with ThreadPoolExecutor() as pool:
+            self.assertEqual([len(c.tools) for c in pool.map(lambda _: self.client(), range(3))], [4, 4, 4])
 
     def test_what_cannot_work_is_said_plainly(self):
         self.client()

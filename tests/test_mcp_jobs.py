@@ -16,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import ledger, mcp_handoff, mcp_jobs, nested, runners
+from ccx import ledger, mcp_handoff, mcp_jobs, nested, recover, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
 from test_adapters import AdapterEnv
@@ -249,17 +249,18 @@ class TestJobs(AdapterEnv):
     def test_a_task_another_job_is_doing_is_not_started_again(self):
         task = "Read all of it and say what each of the modules is for"
         self.env |= {"FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "8"}
-        byhand = json.loads(self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "read", "--cwd", str(self.repo), "--bg",
-                                     task).stdout)["run_id"]
-        locks, until = Paths(self.hub).state / "task-locks", time.time() + 20
-        while not any(byhand in f.read_text(encoding="utf-8") for f in locks.glob("*.run")) and time.time() < until:
-            time.sleep(0.05)                                                   # its detached half holds the task from then on
-        c = self.client()
-        got = c.call("run", to="codex", mode="read", task=task, request_id="r")
-        self.assertEqual((got["state"], got["same_as"]), ("not started", byhand), got)
-        self.assertNotIn("same_as", c.call("show", id=byhand, wait=30))
-        again = c.call("run", to="codex", mode="read", task=task, request_id="r")        # that one is over: now it is done
-        self.assertEqual(again["state"], "running", again)
+        for mode in ("read", "write"):                     # a job that writes would get a copy of its own: the same task all the same
+            byhand = json.loads(self.ccx("run", "--from", "claude", "--to", "codex", "--mode", mode, "--cwd", str(self.repo), "--bg",
+                                         task).stdout)["run_id"]
+            locks, until = Paths(self.hub).state / "task-locks", time.time() + 20
+            while not any(byhand in f.read_text(encoding="utf-8") for f in locks.glob("*.run")) and time.time() < until:
+                time.sleep(0.05)                                                   # its detached half holds the task from then on
+            c = self.client()
+            got = c.call("run", to="codex", mode=mode, task=task, request_id=mode)
+            self.assertEqual((got["state"], got["same_as"]), ("not started", byhand), got)
+            self.assertNotIn("same_as", c.call("show", id=byhand, wait=30))
+            again = c.call("run", to="codex", mode=mode, task=task, request_id=mode)        # that one is over: now it is done
+            self.assertEqual(again["state"], "running", again)
         self.assertNotEqual(again["id"], byhand)
 
     def test_an_upto_of_an_earlier_store_leaves_nothing_out(self):
@@ -1370,6 +1371,28 @@ class TestJobs(AdapterEnv):
                     real(jobs, "stop", again["id"], "--wait", "10")
                 else:                                                      # its work is there: not done a second time
                     self.assertEqual((again["id"], again["state"], again["repeated"]), (rid, "done", True))
+
+    def test_a_cancelled_job_gives_its_request_to_the_one_that_waits_for_the_person(self):
+        jobs, ask = self._jobs(), {"task": "add half.py", "to": "codex", "request_id": "r"}
+        rid = self._record_of(state="stopped", ok=False, kind="user_stopped")
+        self._job_row(jobs, rid, "r")
+        (jobs.p.runs / rid / mcp_jobs.CANCELLED).touch()
+        held = jobs._put_off(ask, "write", {})["id"]                       # the project asks for the person again
+        self.assertNotEqual(held, rid)
+        self.assertEqual(self._in_env(jobs.call, "ccx_show", {"request_id": "r"})["id"], held)
+
+    def test_a_cancelled_job_whose_ai_is_still_at_work_is_not_begun_again(self):
+        jobs, rid = self._jobs(), self._record_of(state="finished", ok=False, kind="interrupted")
+        (jobs.p.runs / rid / mcp_jobs.CANCELLED).touch()
+        for left, free in ((recover.Left(1234, True), False), (None, True)):
+            with mock.patch.object(recover, "left_running", return_value=left):
+                self.assertEqual(jobs._cancelled(rid), free)
+
+    def test_no_copy_of_the_task_stays_when_the_person_has_to_agree(self):
+        jobs = self._jobs()
+        with mock.patch.object(mcp_jobs.Jobs, "_consent", return_value={"state": "needs the person", "why": "w"}):
+            self.assertEqual(self._in_env(jobs.call, "ccx_run", {"task": "add half.py", "to": "codex"})["state"], "needs the person")
+        self.assertEqual(list((self.state / "tasks").glob("*")), [])
 
     def test_a_row_is_not_forgotten_for_another_job(self):
         jobs, a = self._jobs(), {"task": "x", "request_id": "r"}

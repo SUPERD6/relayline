@@ -326,10 +326,7 @@ class Jobs:
                     done = self._cancelled(old["run_id"])
                     if not done and not self._nothing_ran(old["run_id"]):
                         return 0, "", _again(old)
-                    db.execute("DELETE FROM jobs WHERE seq=?", (old["seq"],))
-                    if done:                               # it began, so it waits for the person no longer
-                        db.execute("DELETE FROM waiting WHERE run_id=?", (old["run_id"],))
-                    self._saw(db, old["run_id"], "stopped" if done else "not started")     # its id is given up: a new one follows
+                    self._give_up(db, old["run_id"], done)
                 if gone := self._withdrawn(db, rid):       # while this call was on its way
                     return 0, "", gone
                 live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
@@ -360,6 +357,13 @@ class Jobs:
                 return cur.lastrowid, job, None
         finally:
             db.close()
+
+    def _give_up(self, db, rid: str, began: bool) -> None:
+        """The request goes to a new job. In the caller's write transaction."""
+        db.execute("DELETE FROM jobs WHERE run_id=?", (rid,))
+        if began:                                          # so it waits for the person no longer
+            db.execute("DELETE FROM waiting WHERE run_id=?", (rid,))
+        self._saw(db, rid, "stopped" if began else "not started")
 
     # ---- asked before, and waiting for the person ----
 
@@ -404,6 +408,10 @@ class Jobs:
                 db.execute("BEGIN IMMEDIATE")
                 if known := self._meanwhile(db, request):
                     return known
+                old = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND request_id=?",
+                                 (self.room, self.actor, request)).fetchone()
+                if old and self._cancelled(old["run_id"]):
+                    self._give_up(db, old["run_id"], True)
                 job = self._held_id(db, a, digest)
                 if job:
                     db.execute("UPDATE waiting SET created=?, refused=NULL WHERE run_id=?", (time.time(), job))
@@ -539,8 +547,10 @@ class Jobs:
         if self._live(rid):
             raise Rejected(f"the call that started {rid} was cancelled and the job is being stopped; ask again in a moment, "
                            "or look with ccx_show")
+        from . import recover
         try:
-            return ledger.load_run(self.p, rid).get("kind") in ("user_stopped", "interrupted")
+            rec = ledger.load_run(self.p, rid)             # with its sub-agent still at work it is not begun again
+            return rec.get("kind") in ("user_stopped", "interrupted") and not recover.left_running(rec, self.p.runs / rid)
         except DAMAGED:
             return False
 
@@ -648,9 +658,11 @@ class Jobs:
         return {"private": True} if (last or {}).get("shared_notes") == "left out" else {}
 
     def _ccx(self, *argv: str, rid: str | None = None, private: bool = False) -> dict:
-        env = {k: v for k, v in os.environ.items() if k not in ("CCX_RUN_ID", "CCX_BG_ID", "CCX_ASKED_BY", "CCX_NO_NOTES")}
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("CCX_RUN_ID", "CCX_BG_ID", "CCX_ASKED_BY", "CCX_NO_NOTES", "CCX_COPY_ADDED")}
         env |= {"CCX_LEAD_VIEW": "full", "CCX_HUB": str(Path(self.p.hub).resolve()), **({"CCX_BG_ID": rid} if rid else {}),
-                **({"CCX_ASKED_BY": self.actor} if self.program else {}), **({"CCX_NO_NOTES": "1"} if private else {})}
+                **({"CCX_ASKED_BY": self.actor} if self.program else {}), **({"CCX_NO_NOTES": "1"} if private else {}),
+                **({"CCX_COPY_ADDED": "1"} if "--worktree" in argv else {})}
         r = subprocess.run([*config.ccx_argv(), *argv], cwd=self.where[0], env=env,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
                            stdin=subprocess.DEVNULL)
@@ -720,7 +732,10 @@ class Jobs:
                      or model_of(last.get("first_rung") or ""))     # stopped before its first attempt was recorded
             return _kept({"state": "plan", "by": f"{agent}, in the session of {last['run_id']}", "mode": mode,
                           "cost_cap": self._cap_of(agent, model or "")})
-        out = self._ccx(*argv, "--dry-run", **self._private(last))
+        try:
+            out = self._ccx(*argv, "--dry-run", **self._private(last))
+        finally:
+            Path(argv[argv.index("--brief-file") + 1]).unlink(missing_ok=True)         # the task is not kept for a job that waits
         if not out.get("first_rung"):
             return self._refused(out)
         return _kept({"state": "plan", "by": out["first_rung"], "why": self._reason(out.get("rung_why")), "mode": mode,
