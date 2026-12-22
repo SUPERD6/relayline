@@ -30,11 +30,7 @@ known = [
 # An open pull request adds or removes these. Once it is merged, delete the line of one it removed (lower the number in
 # the test too) and move one it added to `known`.
 moving = [
-    "ability -> ui",  # removed by #1545
     "config -> modeltable",  # added by #1597
-    "delegate -> ui",  # removed by #1545
-    "hooktimeout -> ability",  # removed by #1545
-    "verify_list -> ui",  # removed by #1545
 ]
 
 [layers]
