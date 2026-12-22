@@ -277,7 +277,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         done += bool(ok)
         verified_ok += bool(verdict)
         caller = r.get("caller")
-        b = _difficulty(r.get("b"))
+        b = None if r.get("b_from") else _difficulty(r.get("b"))       # guessed from the words: not a measure
         saving = None
         # a lead with its model in [lead] (claude, codex as shipped; #1199: no names here); a failed run saved nothing
         if isinstance(data["lead_models"].get(caller), str) and ok:

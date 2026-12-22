@@ -42,6 +42,10 @@ class TestBadDifficulty(Base):
                 json.dumps(got, allow_nan=False)
                 self.assertEqual(got, control)
 
+    def test_a_row_with_a_guessed_b_is_read_as_one_without_b(self):       # routing.guess_difficulty: no measure
+        self.assertEqual(self.summary(self.rows(delegated={"b": 3, "b_from": "keywords"})), self.summary(self.rows()))
+        self.assertNotEqual(self.summary(self.rows(delegated={"b": 3})), self.summary(self.rows()))
+
     def test_a_selfrun_row_is_read_as_one_without_b(self):
         control = self.summary(self.rows())
         for kind, bad in BAD.items():

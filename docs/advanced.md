@@ -175,6 +175,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `routing.small_self_overhead_usd` (0.035), `routing.small_self_quota` (0.9) | `cost` threshold and the quota share from which small tasks are delegated again | Experimental (0.035 is the pg1 ledger median) |
 | `routing.small_self_run` (`false`) | refuse small-task `ccx run` for leads; `--force` bypasses | Experimental |
 | `routing.strict_escalate` (`false`) | unchecked writes or strict interfaces skip the cheapest rung | Experimental |
+| `routing.guess_difficulty` (`false`) | a run without a difficulty gets one from the words of its task, so learned results pick its model too | Experimental (not measured) |
 | `routing.cold_start` (`false`) | with no learned outcome for the candidates, the first tier comes from `[cold_start]` | Experimental (bounds provisional) |
 | `defaults.ab_self_rate` (0.1), env `CCX_AB_RATE` | share of routable tasks the lead does itself to measure savings; 0 = off | Shipped |
 | `defaults.max_escalations` (1) | stronger rungs to try after a verified failure | Shipped |

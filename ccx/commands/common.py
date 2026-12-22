@@ -204,6 +204,23 @@ def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
     return r.tier, r.as_dict()
 
 
+def _guessed_difficulty(p, cfg: dict, spec: dict, agents: list[str]) -> float | None:
+    """routing.guess_difficulty (experimental, off): a difficulty for a run nobody gave one, so that what was learned
+    picks its model too: the middle of the [cold_start] band of the tier the words of the task give. None: as without
+    the setting (it is off, a tier was named, the task is too small to hand over, or a model
+    [tiers] gives one of `agents` is not rated: ranking the others only would shut that one out)."""
+    from ..plan import difficulty_of_tier, tier_models
+    from ..small_tasks import enabled
+    if (not enabled(cfg, "guess_difficulty") or spec.get("tier", "auto") != "auto" or spec.get("_sizing_only")):
+        return None
+    tier, _ = _tier("auto", spec.get("brief", ""), int(spec.get("files") or 0))
+    named = {x for x in tier_models(cfg) if x[0] in agents}
+    if (tier == "T0" and not spec.get("force") or {agent for agent, _ in named} != set(agents)
+            or not learn.all_rated(p, named)):
+        return None
+    return difficulty_of_tier(cfg, "T1" if tier == "T0" else tier)
+
+
 def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
     """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
     named = tiermodels.agent_of(cfg or {}, model)
@@ -523,10 +540,17 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                 "tier": "auto", "route": route}, route
     agents = None
     named_tier = None
-    if "b" in route and spec.get("tier", "auto") == "auto":
+    guessed = _guessed_difficulty(p, cfg, spec, pool if to == "auto" else [to]) if "b" not in route else None
+    if guessed is not None:
+        route.update(b=guessed, b_from="keywords")
+        # it ranks the tools the words choose among (none paid per token), once ccx learned something about them. Until
+        # then, or with nothing task-routing can start, the words pick as ever; the outcome is learned from all the same
+        agents = list(pool) if to == "auto" else [to]
+        if spec.get("_by_words") or not learn.has_history(p, agents, learn.task_kind(spec.get("mode"), spec.get("kind"))):
+            agents = None
+    elif "b" in route and spec.get("tier", "auto") == "auto":
         agents = ((auto_agents(cfg, installed_agents()) or list(auto_routed()))
-                  + cash_ready(p, cfg, spec.get("quota") or {})
-                  if to == "auto" else [to])
+                  + cash_ready(p, cfg, spec.get("quota") or {}) if to == "auto" else [to])
         if to == "auto":
             # none of the agents ccx reads quota for is installed: the installed ones that can work on a
             # subscription (auto_pool; never a pay-per-token one the cash rule did not authorise)
@@ -557,13 +581,18 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         # #1059: ccx picks among the models the list allows, not one it then refuses. #1314: not when the pick only
         # sizes the effort for a model the person's role already fixed; the list is checked for that model when it runs
         allow = None if spec.get("_sizing_only") else predicate(cfg)
+        if guessed is not None:
+            from ..plan import in_tiers         # among the models [tiers] names: the person's own choice of models holds
+            allow = in_tiers(cfg, allow)
         pick_args = (p, route["b"], eligible, tradeoff)
         pick_kw = dict(max_escalations=int(cfg["defaults"].get("max_escalations", 1)), mode=spec.get("mode"),
                        kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"))
         try:
             pk = learn.pick(*pick_args, **pick_kw, allow=allow)
-        except ValueError:
-            if allow is None:
+        except Exception as e:  # noqa: BLE001 — a broken skill copy too: a run nobody gave a difficulty needs none
+            if guessed is not None:
+                return resolve({**spec, "_by_words": True}, caller, p, cfg)
+            if allow is None or not isinstance(e, ValueError):
                 raise
             learn.pick(*pick_args, **pick_kw)       # without the list too: the error is not the list's, say it as it is
             from ..allowlist import ModelNotAllowed     # a refusal, as it was when ccx picked first and the run said no
@@ -572,8 +601,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                                   "--model, or add one to the list")
         route["kind"] = learn.task_kind(spec.get("mode"), spec.get("kind"))
         from ..plan import cold_start
-        cold = cold_start(p, cfg, spec, route, pk, eligible,      # #426: experimental, off unless switched on
-                          max_esc=int(cfg["defaults"].get("max_escalations", 1)))
+        cold = None if guessed is not None else cold_start(       # #426: experimental, off unless switched on
+            p, cfg, spec, route, pk, eligible, max_esc=int(cfg["defaults"].get("max_escalations", 1)))
         if cold:
             pk = {**pk, **{k: cold[k] for k in ("rung", "agent", "model", "effort", "ladder")}}
         route.update(source="task-routing", rung=pk["rung"], ladder=pk["ladder"], p=pk["p"],
@@ -586,7 +615,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         if pk.get("advice") and not spec.get("force") and spec.get("person_to") \
                 and pk["advice"].startswith("do-it-yourself"):
             route["cheaper_self"] = PERSON_TO_NOTE
-        elif pk.get("advice") and not spec.get("force"):
+        elif pk.get("advice") and not spec.get("force") and guessed is None:      # a guess sends no work back
             route["advice"] = pk["advice"]
             return None, route
         from .. import trial
@@ -594,7 +623,7 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         # only the run of a proposal the person's picked tier pre-authorised skips the random A/B self-run and the
         # trial (the tier decided who does it). A plain --tradeoff (project-manager passes --tradeoff save) is a
         # model pick and keeps A/B and the H11 trial exactly as before
-        explicit = bool(spec.get("tier_preauth"))
+        explicit = bool(spec.get("tier_preauth")) or guessed is not None        # nor does it make a sample of it
         tr = (trial.active(p) if reads_lead(caller) and not spec.get("force") and not spec.get("no_ab")
               and not explicit else None)
         if tr:                                # H11: a formal comparison is running: balanced halves

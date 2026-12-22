@@ -212,7 +212,7 @@ def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None
     if route.get("role"):
         from .. import roles
         res.update(role=route["role"], role_receipt=roles.receipt(route))
-        res["route"] = {key: route[key] for key in ("role", "source", "rung", "b", "tier", "why", "rubric",
+        res["route"] = {key: route[key] for key in ("role", "source", "rung", "b", "b_from", "tier", "why", "rubric",
                                                   "difficulty", "role_effort_auto", "role_effort_reason")
                         if key in route}
         auto = roles.effort_receipt(route)

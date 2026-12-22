@@ -109,7 +109,7 @@ def signals_of(r: dict) -> dict:
     route = r.get("route") if isinstance(r.get("route"), dict) else {}
     out = {}
     b = R._num(r["b"] if r.get("b") is not None else route.get("b"))
-    if b is not None:
+    if b is not None and not (r.get("b_from") or route.get("b_from")):      # ccx's own guess from the words is no signal
         out["b"] = b
     minutes = next((m for m in (R._num(r.get("estimate_minutes")), R._num(_dig(route, "policy", "signals", "minutes")),
                                 R._num(route.get("minutes"))) if m), None)

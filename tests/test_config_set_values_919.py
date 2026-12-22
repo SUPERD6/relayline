@@ -120,6 +120,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "routing.require_ready": on_off("routing.require_ready"),
     "routing.small_self_run": on_off("routing.small_self_run"),
     "routing.strict_escalate": on_off("routing.strict_escalate"),
+    "routing.guess_difficulty": on_off("routing.guess_difficulty"),
     "routing.cold_start": on_off("routing.cold_start"),
     "routing.small_self": on_off("routing.small_self"),
     "routing.small_self_files": whole("routing.small_self_files"),

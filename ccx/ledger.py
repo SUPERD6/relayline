@@ -302,6 +302,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     slim["rungs"] = [a.get("rung") for a in atts]
     slim["sessions"] = sorted({a["session_id"] for a in atts if a.get("session_id")})
     slim["b"] = (record.get("route") or {}).get("b")
+    if (record.get("route") or {}).get("b_from"):       # nobody gave it: guessed from the words of the task
+        slim["b_from"] = record["route"]["b_from"]
     for k in ("trial", "bucket", "no_ab", "proposal"):  # H11: which half of a formal comparison; H12: the offer
         if (record.get("route") or {}).get(k):
             slim[k] = record["route"][k]

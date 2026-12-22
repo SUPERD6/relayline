@@ -157,7 +157,7 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
         ladder = list((req.route or {}).get("ladder") or [])
         if not ladder and not (req.route or {}).get("role_fixed_model"):
             try:
-                ladder = learn.ladder_after(p, rung, max_esc)
+                ladder = learn.ladder_after(p, rung, max_esc, allow=_on_a_guess(req, cfg))
             except Exception:  # noqa: BLE001 — routing skill missing: no escalation path
                 ladder = []
         nxt = learn.escalates_to(p, req.to)           # e.g. a DeepSeek ladder continues on Claude
@@ -183,6 +183,12 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
     return _strict_start(req, p, cfg, out)
 
 
+def _on_a_guess(req: Request, cfg: dict):
+    """The models a run may climb to when its first one was picked on a guessed difficulty: those of [tiers]. None: any."""
+    route = req.route or {}
+    return in_tiers(cfg) if route.get("b_from") and route.get("source") == "task-routing" else None
+
+
 def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[dict]:
     """Opt-in floor: skip the configured T1 rung (or Luna low), never lower a stronger start.
 
@@ -205,7 +211,7 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     stronger = out[1:]
     if not stronger:
         try:
-            ladder = learn.ladder_after(p, first["rung"], 1)
+            ladder = learn.ladder_after(p, first["rung"], 1, allow=_on_a_guess(req, cfg))
         except Exception:  # noqa: BLE001 — no routing skill: the configured T2 floor still applies
             ladder = []
         if ladder:
@@ -279,6 +285,30 @@ def tier_for_difficulty(cfg: dict, kind: str, b: float) -> str | None:
         except (TypeError, ValueError):
             continue                                  # a bad hand-edited bound is skipped, not fatal
     return tier
+
+
+def difficulty_of_tier(cfg: dict, tier: str) -> float | None:
+    """A difficulty that stands for `tier`: the middle of its [cold_start] default band (the first starts at 2, below
+    which nothing is handed over; the last is one above the last bound). None without a usable table."""
+    bands = (cfg.get("cold_start") or {}).get("default")
+    try:
+        bounds = [2.0, *(float(bands[t]) for t in COLD_START_TIERS[:-1])]
+    except (TypeError, ValueError, KeyError):
+        return None
+    i = COLD_START_TIERS.index(tier)
+    return (bounds[i] + bounds[i + 1]) / 2 if i + 1 < len(bounds) else bounds[-1] + 1
+
+
+def tier_models(cfg: dict) -> set[tuple[str, str]]:
+    """Every (agent, model) [tiers] names."""
+    return {(agent, row["model"]) for t in (cfg.get("tiers") or {}).values() if isinstance(t, dict)
+            for agent, row in t.items() if isinstance(row, dict) and row.get("model")}
+
+
+def in_tiers(cfg: dict, allow=None):
+    """(agent, model) -> whether [tiers] names this model for this agent, and `allow` (security.allowed_models) lets it."""
+    named = tier_models(cfg)
+    return lambda agent, model: (agent, model) in named and (allow is None or allow(agent, model))
 
 
 def cold_start(p: Paths, cfg: dict, spec: dict, route: dict, pk: dict, agents: list[str],
@@ -374,6 +404,7 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
         b, pr = route.get("b"), route.get("p")
         why_agent = (f"task-routing (tradeoff {route.get('tradeoff', 'save')}) among {cands}"
                      + (f": difficulty b={b:.2f}" if isinstance(b, (int, float)) else "")
+                     + (" guessed from the words of the task" if route.get("b_from") == "keywords" else "")
                      + (f", learned pass rate p={pr:.2f}" if isinstance(pr, (int, float)) else ""))
     else:
         # the rule of commands.common._target, stated as the code has it; then the swap resolve() makes when that
@@ -531,15 +562,17 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     if ranked.get("why") and req.route is not None:
         req.route["fallback"] = {"candidates": ranked["candidates"], "why": ranked["why"]}
     to = candidates[0]
-    b = (req.route or {}).get("b")
-    if b is not None:
+    b, guess = (req.route or {}).get("b"), (req.route or {}).get("b_from")
+    tier = failed.get("tier") or req.tier
+    if guess and tier not in cfg["tiers"]:             # guessed from a tier: the other vendor's model for that tier
+        tier = tier_for_difficulty(cfg, "default", b)
+    if b is not None and not guess:
         try:
             pk = learn.pick(p, float(b), candidates,
                             (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
             return _rung_spec(pk["rung"]) | {"why": ranked.get("why", "")}
         except Exception:  # noqa: BLE001
             pass
-    tier = failed.get("tier") or req.tier
     left_out = None
     for to in (candidates if allow is not None else [to]):
         if tier in cfg["tiers"] and cfg["tiers"][tier].get(to):

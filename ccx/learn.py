@@ -249,11 +249,19 @@ def rated(p: Paths, agents: list[str]) -> list[str]:
     return [a for a in agents if a in have]
 
 
-def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
+def all_rated(p: Paths, named: set[tuple[str, str]]) -> bool:
+    """Whether the price table has a rung for every (agent, model) of `named`."""
+    try:
+        return named <= {(r["agent"], r["model"]) for r in module(p, "routing").load_priors()["rungs"]}
+    except Exception:  # noqa: BLE001 — no routing skill, or a broken copy: nothing is rated
+        return False
+
+
+def ladder_after(p: Paths, rung: str, n: int, allow=None) -> list[str]:
     """Next n stronger rungs of the same agent (escalation path for an explicit --model/--effort), then of the
-    agent it escalates to."""
+    agent it escalates to. `allow`: only the steps it lets, (agent, model) -> bool."""
     tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    pri, st = _listed(tr.load_priors(), allow, rung), tr.load_state()
     agent = rung.split(":", 1)[0]
     th = lambda r: r["theta"] + st["offsets"].get(tr.rung_key(r), 0.0)   # noqa: E731
     start_model = rung.split(":")[1] if rung.count(":") >= 2 else ""
@@ -550,6 +558,15 @@ def kind_history(state: dict, agents: list[str], kind: str | None) -> dict | Non
     return {"kind": same, "other": other, "unknown": unknown}
 
 
+def has_history(p: Paths, agents: list[str], kind: str) -> bool:
+    """Whether an outcome of this kind of work, or of no recorded kind, was learned for any of `agents`."""
+    try:
+        hist = kind_history(module(p, "routing").load_state() or {}, agents, kind)
+    except Exception:  # noqa: BLE001 — no routing skill or an unreadable state: nothing learned that could be used
+        return False
+    return bool(hist and (hist["kind"] or hist["unknown"]))
+
+
 # attempt failures that say nothing about the model's ability: record_outcomes skips them, and so does the backfill
 NOT_ABILITY = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
                "user_stopped", "killed", "interrupted")
@@ -690,6 +707,8 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
             except TypeError:                            # skill copy without time learning
                 r = tr.record(rung, float(b), ok, pri, st, cost_usd=cost)
             note_kind(st, rung, kind)                    # #437: kind of work, for the per-kind cold-start check
+            if route.get("b_from") and st.get("outcomes"):
+                st["outcomes"][-1]["b_from"] = route["b_from"]       # told apart from one with a difficulty somebody gave
             if kind:
                 record["kind_noted"] = True              # #440: the backfill must not count this run again
             tr.save_state(st)
@@ -702,7 +721,7 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
                     out.append({"split": sp.record(rung, float(route["minutes"]), ok)})
             except SystemExit:
                 pass                      # rung without a horizon prior: skip
-    if first_p is not None and record.get("caller") and hasattr(tr, "record_bias"):
+    if first_p is not None and record.get("caller") and hasattr(tr, "record_bias") and not route.get("b_from"):
         # the lead's estimate vs what happened: learns whether this lead tends to under- or over-estimate
         secs = sum(a.get("seconds") or 0 for a in atts)
         with tr._Lock(tr.state_path()):
