@@ -68,7 +68,7 @@ def cmd_handoff(a) -> int:
     by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
     if by == "user":
         raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
-    text = read_user_text(a.file) if a.file else (" ".join(a.text) if a.text else "")
+    text = read_user_text(a.file, "--file", text=True) if a.file else (" ".join(a.text) if a.text else "")
     src, unread = None, []
     if a.from_transcript:
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, not a.no_model,

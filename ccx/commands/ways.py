@@ -69,7 +69,7 @@ def _preset(a, p) -> int:
         raise ValueError("--stats can't go with --preset: --stats only reads past runs; run one or the other")
     brief = " ".join(a.brief).strip()
     if a.brief_file:
-        brief = read_user_text(a.brief_file).strip()
+        brief = read_user_text(a.brief_file, "--brief-file", text=True).strip()
     if not brief:
         raise ValueError("give the task: ccx way --preset NAME \"...\" (or --brief-file)")
     cfg = load_config(p)
@@ -141,7 +141,7 @@ def cmd_way(a) -> int:
         return 0
     brief = " ".join(a.brief).strip()
     if a.brief_file:
-        brief = read_user_text(a.brief_file).strip()
+        brief = read_user_text(a.brief_file, "--brief-file", text=True).strip()
     if not brief:
         raise ValueError("give the task: ccx way \"...\" (or --brief-file)")
     from ..learn import task_kind

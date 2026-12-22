@@ -31,12 +31,12 @@ def cmd_discuss(a) -> int:
         return 0
     question = " ".join(a.question).strip()
     if a.question_file:
-        question = read_user_text(a.question_file).strip()
+        question = read_user_text(a.question_file, "--question-file", text=True).strip()
     if not question:
         raise ValueError("give the question: ccx discuss \"...\" (or --question-file)")
     cfg = load_config(p)
+    context = read_user_text(a.context_file, "--context-file") if a.context_file else ""
     names = discuss.participants(cfg, a.with_.split(",") if a.with_ else None)
-    context = read_user_text(a.context_file) if a.context_file else ""
     tiers, why = discuss.tiers(p, names, a.tier)
     discuss.check_listed(cfg, names, tiers)       # #1059: before the estimate, the dry run and every turn
     est = discuss.estimate(p, names, a.rounds, tier=tiers, cfg=cfg, question=question, context=context)
