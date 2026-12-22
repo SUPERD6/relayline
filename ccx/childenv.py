@@ -54,7 +54,7 @@ CODEX_BEDROCK = ("amazon-bedrock", "amazon-bedrock-runtime")
 NEVER_SUGGESTED = frozenset(CLAUDE_LOGIN + SHARED_LOGIN + CLAUDE_ROUTE + OPENAI_LOGIN + OPENAI_ROUTE)
 # hint(): run kinds a missing variable plainly did not cause
 UNRELATED_KINDS = frozenset(("quota", "capacity", "timeout", "env", "user_stopped", "interrupted", "killed",
-                             "over_budget", "model", "split", "needs_write", "error"))
+                             "over_budget", "max_usd", "model", "split", "needs_write", "error"))
 
 # subscription_env: besides these suffixes and every name above
 SUBSCRIPTION_SUFFIXES = ("_API_KEY", "_AUTH_TOKEN", "_BASE_URL")
