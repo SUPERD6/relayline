@@ -290,7 +290,7 @@ def _sessions(p: Paths, run_id: str, patience: ledger.Patience | None = None) ->
         sid = a.get("session_id")
         if sid and isinstance(sid, str) and sid not in seen:
             seen.add(sid)
-            out.append((a.get("agent") or rec.get("to"), sid))
+            out.append((next((x for x in (a.get("agent"), rec.get("to")) if x and isinstance(x, str)), None), sid))
     return out
 
 
@@ -778,8 +778,8 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
     protected = set().union(*state.restoring.values()) if startup else set()
     # Keep the original path for restore even when a retry skips a successful move.
     handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items() if key not in retry}
-    busy, unread, quiet = running_sessions(p)
     patience = ledger.Patience()          # one for all: the archive lock is held meanwhile, and a resume waits for it
+    busy, unread, quiet = running_sessions(p, patience)
     for run_id in dict.fromkeys(run_ids):
         try:
             sessions = _sessions(p, run_id, patience)

@@ -83,7 +83,7 @@ def test_many_finished_runs_that_cannot_be_read_share_one_wait(hub, archived):
         age(hub, rid, "run.json")
     with refused({record_of(hub, rid) for rid in many}, FOREVER) as seen:
         out = archive.archive(hub, None, apply=True)
-    assert seen.waited < 10 and sorted(archived) == [("archive", "s1"), ("archive", "s2")]
+    assert seen.waited < 7 and sorted(archived) == [("archive", "s1"), ("archive", "s2")]
     assert out["unreadable_runs"] == many
 
 
@@ -96,7 +96,8 @@ def test_a_run_asked_for_by_name_that_cannot_be_read_is_a_failure(hub, archived)
 
 def test_a_record_with_odd_fields_does_not_stop_the_others(hub, archived):
     write(hub, "new", {"state": "running", "session_id": ["s1"], "attempts": [{"session_id": {}}]})
-    write(hub, "old", {"state": "finished", "attempts": [{"session_id": "s1"}, {"session_id": ["x"]}]})
+    write(hub, "old", {"state": "finished", "to": {}, "attempts": [
+        {"session_id": "s1"}, {"agent": ["codex"], "session_id": "s3"}, {"agent": "codex", "session_id": ["x"]}]})
     out = archive.archive(hub, None, apply=True)
     assert archived == [("archive", "s2")] and out["failed"] == []
 
