@@ -157,7 +157,7 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
         ladder = list((req.route or {}).get("ladder") or [])
         if not ladder and not (req.route or {}).get("role_fixed_model"):
             try:
-                ladder = learn.ladder_after(p, rung, max_esc)
+                ladder = learn.ladder_after(p, rung, max_esc, allow=_on_a_guess(req, cfg))
             except Exception:  # noqa: BLE001 — routing skill missing: no escalation path
                 ladder = []
         nxt = learn.escalates_to(p, req.to)           # e.g. a DeepSeek ladder continues on Claude
@@ -183,6 +183,12 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
     return _strict_start(req, p, cfg, out)
 
 
+def _on_a_guess(req: Request, cfg: dict):
+    """The models a run may climb to when its first one was picked on a guessed difficulty: those of [tiers]. None: any."""
+    route = req.route or {}
+    return in_tiers(cfg) if route.get("b_from") and route.get("source") == "task-routing" else None
+
+
 def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[dict]:
     """Opt-in floor: skip the configured T1 rung (or Luna low), never lower a stronger start.
 
@@ -205,7 +211,7 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     stronger = out[1:]
     if not stronger:
         try:
-            ladder = learn.ladder_after(p, first["rung"], 1)
+            ladder = learn.ladder_after(p, first["rung"], 1, allow=_on_a_guess(req, cfg))
         except Exception:  # noqa: BLE001 — no routing skill: the configured T2 floor still applies
             ladder = []
         if ladder:
@@ -293,10 +299,15 @@ def difficulty_of_tier(cfg: dict, tier: str) -> float | None:
     return (bounds[i] + bounds[i + 1]) / 2 if i + 1 < len(bounds) else bounds[-1] + 1
 
 
+def tier_models(cfg: dict) -> set[tuple[str, str]]:
+    """Every (agent, model) [tiers] names."""
+    return {(agent, row["model"]) for t in (cfg.get("tiers") or {}).values() if isinstance(t, dict)
+            for agent, row in t.items() if isinstance(row, dict) and row.get("model")}
+
+
 def in_tiers(cfg: dict, allow=None):
     """(agent, model) -> whether [tiers] names this model for this agent, and `allow` (security.allowed_models) lets it."""
-    named = {(agent, row["model"]) for t in (cfg.get("tiers") or {}).values() if isinstance(t, dict)
-             for agent, row in t.items() if isinstance(row, dict) and row.get("model")}
+    named = tier_models(cfg)
     return lambda agent, model: (agent, model) in named and (allow is None or allow(agent, model))
 
 

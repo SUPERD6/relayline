@@ -1415,8 +1415,9 @@ A run without one goes by the words of the task to a tier and by the order of th
 routing.guess_difficulty on` gives such a run the difficulty in the middle of that tier's `[cold_start]` band (2.5, 4,
 6 and 8 as shipped); its outcome is learned from, and once an outcome of that kind of work was learned for one of the
 tools, the pick is made as with `--b`. No model is asked. `route.b_from = "keywords"` and `rung_why` say it was a guess.
-- It picks among the models `[tiers]` names (and `security.allowed_models` lets), so a model you did not choose never
-  comes in. Until something was learned, and when nothing can be ranked, the tier picks as before.
+- It picks, and climbs after a failure, among the models `[tiers]` names (and `security.allowed_models` lets), so a model
+  you did not choose never comes in; the effort may be another one. Until something was learned, and when a tool has a
+  model in `[tiers]` that is not rated yet, the tier picks as before.
 - A guess sends no work back: no "split" advice and no A/B sample. A task too small to hand over is told as before.
 - It never brings in an agent paid per token, teaches nothing about how well the lead estimates, and stays out of the
   report's comparison of tasks of the same difficulty.

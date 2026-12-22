@@ -207,13 +207,16 @@ def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
 def _guessed_difficulty(p, cfg: dict, spec: dict, agents: list[str]) -> float | None:
     """routing.guess_difficulty (experimental, off): a difficulty for a run nobody gave one, so that what was learned
     picks its model too: the middle of the [cold_start] band of the tier the words of the task give. None: as without
-    the setting (it is off, a tier was named, the task is too small to hand over, or none of `agents` is rated)."""
-    from ..plan import difficulty_of_tier
+    the setting (it is off, a tier was named, the task is too small to hand over, or a model
+    [tiers] gives one of `agents` is not rated: ranking the others only would shut that one out)."""
+    from ..plan import difficulty_of_tier, tier_models
     from ..small_tasks import enabled
     if (not enabled(cfg, "guess_difficulty") or spec.get("tier", "auto") != "auto" or spec.get("_sizing_only")):
         return None
     tier, _ = _tier("auto", spec.get("brief", ""), int(spec.get("files") or 0))
-    if tier == "T0" and not spec.get("force") or not learn.rated(p, agents):
+    named = {x for x in tier_models(cfg) if x[0] in agents}
+    if (tier == "T0" and not spec.get("force") or {agent for agent, _ in named} != set(agents)
+            or not learn.all_rated(p, named)):
         return None
     return difficulty_of_tier(cfg, "T1" if tier == "T0" else tier)
 

@@ -89,8 +89,28 @@ def test_only_models_of_the_tiers_table_and_the_list(p):
     kw, route = ask(p, listed, to="codex")
     assert (kw["model"], route["source"]) == ("gpt-6-astra", "task-routing")
     assert all(":gpt-6-astra:" in r for r in route["ladder"])
+    # one model for every tier: nothing stronger of it is left, and the climb after a failure stays on it too
+    small = conf(p)
+    small["tiers"] = {t: {**row, **({"claude": {"model": "haiku", "effort": "low"}} if "claude" in row else {})}
+                      for t, row in small["tiers"].items()}
+    teach(p, "claude:haiku:low", 0.0)
+    kw, route = ask(p, small, to="claude")
+    assert (route["rung"], route["ladder"]) == ("claude:haiku:low", [])
+    req = SimpleNamespace(to="claude", model="haiku", effort="low", pinned=False, route=route, mode="write", check="x",
+                          brief=BRIEF)
+    assert [r["rung"] for r in plan._plan(req, p, small, 2)] == ["claude:haiku:low"]
+    req.route = {k: v for k, v in route.items() if k != "b_from"}               # a given difficulty: as before
+    assert [r["model"] for r in plan._plan(req, p, small, 2)][:2] == ["haiku", "sonnet"]
     none = {**own, "security": {**own["security"], "allowed_models": ["codex:gpt-6-astra"]}}      # not in the table
     assert ask(p, none, to="codex")[1]["source"] == "keywords"
+
+
+def test_a_model_not_rated_yet_does_not_shut_its_tool_out(p):
+    teach(p, "claude:sonnet:medium", 0.0)
+    cfg = conf(p)
+    cfg["tiers"] = {**cfg["tiers"], "T2": {**cfg["tiers"]["T2"], "codex": {"model": "gpt-9-new", "effort": "medium"}}}
+    kw, route = ask(p, cfg)
+    assert (kw["to"], kw["tier"], route["source"]) == ("codex", "T2", "keywords") and "b" not in route
 
 
 @pytest.mark.parametrize("tier", ["T2", None])
