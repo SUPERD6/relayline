@@ -41,7 +41,7 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
     mark = folder / MARK
     if folder.exists() and (not folder.is_dir() or any(folder.iterdir()) and not mark.is_file()):
         raise Rejected(f"{folder} holds something else; practice needs a new or empty folder")
-    named = re.search(r"--actor (\S+)", mark.read_text(encoding="utf-8")) if mark.is_file() else None
+    named = re.search(r"--actor (\S+)\n", mark.read_text(encoding="utf-8")) if mark.is_file() else None
     made_for = named[1] if named else actor
     if actor not in (made_for, "claude", "codex"):
         raise Rejected(f"{folder} was made for --actor {made_for}: use that name or a new folder")
