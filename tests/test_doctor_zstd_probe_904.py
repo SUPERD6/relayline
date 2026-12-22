@@ -78,6 +78,7 @@ def test_output_that_is_not_the_protocol_is_silent_too(node):
     assert zstdlines.probe_node()[0] == "silent"
 
 
+@pytest.mark.serial
 def test_a_node_that_does_not_answer_is_cut_off_after_the_limit_and_only_our_process_is_ended(node, tmp_path, monkeypatch):
     node.use(HANG)
     pids = []

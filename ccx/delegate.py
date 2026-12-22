@@ -100,6 +100,8 @@ class Request:
     lead_session: str | None = None # the lead conversation this run belongs to (for auto-continue)
     review: str | None = "auto"     # independent review by another vendor's cheap model: auto | on | off (F1);
                                     # None (a resume not given one): the resumed run's own setting
+    reviewer: str | None = None     # who reviews, agent[:model[:effort]] (--reviewer); None: ccx picks (review.reviewers)
+    reviewer_kept: bool = False     # named for an earlier run of this work: when it cannot be asked, the review says so
     risk: str | None = None         # low | visible | critical (from the routing rubric): visible+ is reviewed
     review_round: int = 0           # 1 = this run fixes what a review found
     prior_issues: list[str] | None = None   # a fix round: the review issues it was handed ([review] fix_rereview)
@@ -1282,6 +1284,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.namecheck = req.namecheck or prev.get("namecheck_mode")
         # and its review setting: a run started with --review off was resumed with the default auto, so a resume
         # reviewed what the person had asked not to (found 2026-10-29); an explicit --review on the resume wins
+        if req.review != "off" and not req.side_message:
+            if req.reviewer and req.review is None:
+                req.review = "on"         # named now: it wins over an `off` of the earlier run
+            if not req.reviewer and prev.get("reviewer"):
+                req.reviewer, req.reviewer_kept = prev["reviewer"], True
+                if req.review == "auto":
+                    req.review = "on"     # as a name always does
         if req.review is None:
             req.review = prev.get("review_mode") or "auto"
         req.pinned = req.pinned or bool(prev.get("pinned"))
@@ -1302,6 +1311,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
+    if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work
+        # already under way goes on, and its review says when the one named at the start cannot be asked any more
+        from .review import check_reviewer
+        check_reviewer(cfg, req)
     if req.pinned:                                  # here, after a resume inherited it
         req.fallback = False
     max_esc = max_escalations(req, cfg)
@@ -1517,6 +1530,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"merge_of": req.merge_of} if req.merge_of else {}),
         # the review the person asked for, which a later resume inherits; a review fix round (forced "on")
         # keeps the setting of the run it fixes
+        **({"reviewer": req.reviewer} if req.reviewer else {}),
         "review_mode": ((prev or {}).get("review_mode") or "auto") if req.review_round else req.review,
         "shared_context": shared_meta,
         "user_words": words_meta,
@@ -1615,6 +1629,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if fix_round and (takeover.switched_before(prev) or not takeover.enabled(cfg)):
         fell_back = True                 # one switch a job, its fix round included; the setting off: none in a fix round
     reviewed_by = takeover.reviewers(prev) if fix_round else ()
+    named = (req.reviewer.split(":", 1)[0],) if req.reviewer and not fix_round else ()     # stays free to review if it can
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
     def takeover_prompt(oc: Outcome) -> str | None:
@@ -1628,7 +1643,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         body = brief if not fix_round else first_task
         if req.mode == "write":
             raw, err = (oc.raw_text or "").strip(), (oc.error or "").strip()
-            said = (oc.result or {}).get("summary") or ("" if raw[:200] == err[:200] else raw)     # not the refusal itself
+            said = (oc.result or {}).get("summary") or ("" if raw and err.startswith(raw[:200]) else raw)     # not the refusal itself
             chk = {**early_check[1], "stale": early_check[0] < len(record["attempts"])} if early_check else None
             pack = relaypack.build(p, record, cwd, task=first_task, check=chk,
                                    said=said,
@@ -2144,7 +2159,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             i += 1
             continue
         if oc.kind == "quota" and req.fallback and not fell_back and (not prev or cont or fix_round):
-            fb = _fallback_plan(req, p, cfg, spec, exclude=reviewed_by, takeover=fix_round)
+            fb = (named and _fallback_plan(req, p, cfg, spec, exclude=named)
+                  or _fallback_plan(req, p, cfg, spec, exclude=reviewed_by, takeover=fix_round))
             next_prompt = takeover_prompt(oc) if fb else None
             no_task, fb = bool(fb and not next_prompt), fb if next_prompt else None
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the fallback is not in the list
@@ -2158,7 +2174,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if why:             # the other tool is logged out: said, not only "stopped on its quota" (#1199)
                     # its own key: quota_fallback means it did switch (daily stats count it so)
                     record["quota_no_switch"] = {"from": to, "why": why,
-                                                 "message": f"{to} 限额已停；{'没有能接的另一家' if fix_round else '另一家没登录'}，所以没有改派（{why}）"}
+                                                 "message": f"{to} 限额已停{'' if fix_round else '；另一家没登录'}，没有改派（{why}）"}
                     _write_record(run_dir, record)
             if fb:
                 fell_back = True
@@ -2341,7 +2357,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200]}
             tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
             left = takeover.still_running(*ended)
-            fb = None if left else _fallback_plan(req, p, cfg, spec, takeover=True, exclude=tried + reviewed_by)
+            fb = None if left else (
+                named and _fallback_plan(req, p, cfg, spec, takeover=True, exclude=tried + named)
+                or _fallback_plan(req, p, cfg, spec, takeover=True, exclude=tried + reviewed_by))
             listed = (req.allowlist_note or {}).pop("stopped", None)      # #1059: the one to go on is not in the list
             next_prompt = takeover_prompt(oc) if fb else None
             if next_prompt:
@@ -2586,7 +2604,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               + ("; not the whole check, ccx runs that itself. " if req.check else ". ") +
                               "Change only what the task needs; do not add checks or hardening it did not ask for."
                               + (REVIEW_LINE if req.finish_note else ""),
-                              resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", risk=req.risk,
+                              resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", reviewer=req.reviewer, risk=req.risk,
                               review_round=req.review_round + 1, check=req.check, fallback=req.fallback, task=req.task,
                               check_not_run=req.check_not_run, check_origin=req.check_origin,
                               check_spec=req.check_spec,
