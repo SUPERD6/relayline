@@ -84,15 +84,15 @@ def test_setup_yes_finishes_with_any_tool_that_can_work(tmp_path, monkeypatch, c
     assert any(f"--to {a} " in plan for a in have), plan
 
 
-def test_setup_with_only_antigravity_says_to_give_it_a_model(tmp_path, monkeypatch):
-    """It ships no model (needs_tier_model): the suggested first delegation alone would stop at "no model"."""
+def test_setup_with_only_antigravity_asks_for_no_model(tmp_path, monkeypatch):
+    """It ships no model, and the suggested first delegation runs all the same, on the account's own."""
     installed(monkeypatch, ("antigravity",))
     snap = install_snapshot(tmp_path, monkeypatch)
     text = snap["setup_yes"]["text"]
     assert snap["setup_yes"]["rc"] == 0, text
-    assert "ccx run --to antigravity " in text and "first give antigravity a model: add antigravity = " in text
+    assert "ccx run --to antigravity " in text and "first give" not in text       # the account's own model
     assert "Antigravity CLI (agy): can't lead" in text
-    assert "first give antigravity a model" in snap["setup_plan"]["text"]
+    assert "ccx run --to antigravity " in snap["setup_plan"]["text"]
 
 
 @pytest.mark.parametrize("combo", ["codex+gemini", "claude+gemini", "codex", "claude", "gemini"])

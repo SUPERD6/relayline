@@ -8,6 +8,7 @@ known = [
     "agents.now_sessions -> context_share",
     "available -> commands.common",
     "config -> agents",
+    "config -> agents.acp",
     "delegate -> commands.common",
     "desk_events -> ui",
     "now -> ui",
@@ -30,7 +31,6 @@ known = [
 # the test too) and move one it added to `known`.
 moving = [
     "ability -> ui",  # removed by #1545
-    "config -> agents.acp",  # added by #1543
     "config -> modeltable",  # added by #1597
     "delegate -> ui",  # removed by #1545
     "hooktimeout -> ability",  # removed by #1545
