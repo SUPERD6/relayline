@@ -906,15 +906,17 @@ def repair(p: Paths, apply: bool = False) -> dict:
         out["skipped_runs"] = skipped
     if unread:                        # a later run of the same session would be charged for these too (#1566)
         out["unreadable_runs"] = unread
-    if refused and apply and fixed:   # a damaged record stays damaged, so it does not stop the repair of the others
+    held = refused and apply and fixed      # a damaged record stays damaged: it does not stop the repair of the others
+    if held or not apply or not fixed:
+        try:
+            out["unreadable_lines"] = unreadable_lines(p)
+        except OSError:     # these paths never read the ledger before the count was added: stay at 0, don't fail
+            pass
+    if held:
         out.update(applied=False, locked=True, note="a run record is locked or closed to this user, so what later runs "
                    "of its session used cannot be told; nothing was rewritten", next="run `ccx repair --apply` again")
         return out
     if not apply or not fixed:
-        try:
-            out["unreadable_lines"] = unreadable_lines(p)
-        except OSError:     # these two paths never read the ledger before the count was added: stay at 0, don't fail
-            pass
         out["note"] = "dry run: add --apply" if not apply else "nothing to fix"
         return out
     # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
