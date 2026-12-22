@@ -23,9 +23,9 @@ class TheRepository(unittest.TestCase):
     def test_no_new_wrong_way_import_and_every_module_has_a_layer(self):
         wrong, _ = layers.check(*layers.imports(), REAL)
         self.assertEqual(wrong, [], "\n".join(wrong))
-        self.assertEqual(len(REAL["known"]) + len(REAL["moving"]), 25,
+        self.assertEqual(len({*REAL["known"], *REAL["moving"]}), 25,
                          "the lists of old wrong-way imports in scripts/layers.toml only get shorter: fewer lines, "
-                         "lower this number; more, take the new import out")
+                         "lower this number (again, after a merge that lowered it too); more, take the new import out")
 
     def test_the_command_line_may_not_import_an_optional_feature(self):
         self.assertEqual(list(REAL["layers"])[-1], "extras")
@@ -74,7 +74,9 @@ class TheCheck(unittest.TestCase):
 
     def test_a_module_may_not_be_in_an_earlier_layer_than_its_package(self):
         table = {**TABLE, "layers": {"low": ["__init__", "a", "b", "d.e"], "high": ["c", "d"]}}
-        self.assertIn("d.e (low) is in an earlier layer than its package d (high)", self.run_on({}, table)[0][0])
+        self.assertEqual(self.run_on({}, table)[0], [
+            "d.e (low) is in an earlier layer than its package d (high): importing it runs the package too. "
+            "Put it in high or later"])
 
     def test_a_module_inside_a_package(self):
         self.assertEqual(self.run_on({"a": "from .d import e\n"})[1], {("a", "d.e")})
@@ -94,7 +96,9 @@ class TheCheck(unittest.TestCase):
     def test_a_known_one_passes_and_its_line_must_go_once_it_is_gone(self):
         table = {**TABLE, "known": ["a -> c"]}
         self.assertEqual(self.run_on({"a": "from . import c\n"}, table)[0], [])
-        self.assertIn("a -> c: no longer a wrong-way import, delete its line", self.run_on({}, table)[0][0])
+        self.assertEqual(self.run_on({}, table)[0], [
+            "a -> c: no longer a wrong-way import, delete its line under `known` in scripts/layers.toml "
+            "and lower the number in tests/test_layers.py by one"])
 
     def test_one_that_an_open_pull_request_moves_may_be_there_or_not(self):
         table = {**TABLE, "moving": ["a -> c"]}
