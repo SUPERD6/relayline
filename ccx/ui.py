@@ -1188,12 +1188,11 @@ def quota_view(rd: Reader, wait: bool = True, *, sources: dict | None = None) ->
                 readings = quota.claude_readings(rd.p, **({} if sources is None else {"_source": source}))
                 if sources is not None:
                     sources[agent] = source.report(readings)
-            for win, w in (quota.pace(readings) if readings else {}).items():
+            for win, w in quota.windows(readings).items():
                 out.append({"agent": agent, "window": quota.window_name(win), **{k: w.get(k) for k in (
                     "used", "projected", "projected_at_reset", "resets_at", "hours_left", "reading_age_min",
                     "freshness", "note")},
-                    "read_at": max(r["ts"] for r in readings if r["window"] == win),
-                    "minutes": next((r.get("window_minutes") for r in reversed(readings) if r["window"] == win), None)})
+                    "read_at": w["at"], "minutes": w["minutes"]})
             if not any(w["agent"] == agent for w in out):
                 out.append({"agent": agent, "window": None, "used": None, "projected": None,
                             "resets_at": None, "read_at": None, "freshness": None, "reading_age_min": None})
