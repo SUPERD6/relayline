@@ -24,16 +24,18 @@ class Loops(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         self.lock, self.live, self.peak, self.started = threading.Lock(), 0, 0, []
+        self.live_at_start: list[int] = []
         orig = workqueue._one
         self.addCleanup(setattr, workqueue, "_one", orig)
         workqueue._one = self.one
-        self.said = ""
+        self.said, self.stop_after = "", None
 
     def one(self, it, root, caller, p, cfg, warm=None, got=None):
         with self.lock:
             self.live += 1
             self.peak = max(self.peak, self.live)
             self.started.append(it["id"])
+            self.live_at_start.append(self.live)
         wq.update(root, it["id"], status="doing")
         time.sleep(0.3)
         with self.lock:
@@ -46,7 +48,8 @@ class Loops(unittest.TestCase):
         return [wq.add(self.root, "t", str(cost), mode="read", **kw)["id"] for _ in range(n)]
 
     def run_queue(self, how="refill", width=4, once=False):
-        args, done, err = SimpleNamespace(once=once), [], io.StringIO()
+        asked = SimpleNamespace(exists=lambda: self.stop_after is not None and len(self.started) >= self.stop_after)
+        args, done, err = SimpleNamespace(once=once, stop_request=asked, queue_run="x"), [], io.StringIO()
         with contextlib.redirect_stderr(err):
             stop = (workqueue._refill(args, self.root, "claude", None, {}, width, done) if how == "refill" else
                     workqueue._waves(args, self.root, "claude", None, {}, width, width, done))
@@ -88,10 +91,10 @@ class TestSideBySide(Loops):
 
     @both
     def test_an_unknown_cost_lets_one_go_first_then_counts_like_it(self, how):
-        self.add(2, 5)
+        self.add(2, 4)
         wq.set_budget(self.root, 11)
-        self.assertEqual(self.run_queue(how), (None, 10))
-        self.assertEqual(self.peak, 4)
+        self.assertEqual(self.run_queue(how), (None, 8))
+        self.assertEqual((self.live_at_start[:2], self.peak), ([1, 1], 3))
         self.assertIn("nothing tells yet what a piece costs", self.said)
 
     @both
@@ -106,14 +109,53 @@ class TestSideBySide(Loops):
         small, = self.add(1, budget_usd=1)
         wq.set_budget(self.root, 5)
         self.run_queue()
-        self.assertEqual(self.started[:2], [big, small])
+        self.assertEqual(set(self.started[:2]), {big, small})
         self.assertEqual(self.started[2:], [big2])
 
-    def test_once_leaves_what_does_not_fit(self):
-        first, second = self.add(3, 2, budget_usd=3)
-        wq.set_budget(self.root, 5)
-        self.run_queue(once=True)
-        self.assertEqual(wq.load(self.root)["items"][second]["status"], "todo")
+    def test_once_runs_its_pieces_one_after_another_and_no_other(self):
+        ids = self.add(3, 4, budget_usd=3)
+        self.add(0.1, deps=[ids[0]])
+        wq.set_budget(self.root, 20)
+        wq.update(self.root, ids[3], cost_usd=15)            # an earlier try: 5 are left
+        self.run_queue(width=2, once=True)
+        self.assertEqual((self.started, self.peak), (ids[:2], 1))
+
+    @both
+    def test_a_budget_that_is_no_number_stops_only_its_piece(self, how):
+        bad, = self.add(1, budget_usd="$3")
+        good = self.add(1, 2, budget_usd=1)
+        wq.set_budget(self.root, 10)
+        self.run_queue(how)
+        self.assertEqual(sorted(self.started), sorted([bad, *good]))         # the real _one reports `bad` as failed
+
+    @both
+    def test_costs_that_are_never_known_do_not_put_the_queue_in_line(self, how):
+        self.add(0, 4)
+        wq.set_budget(self.root, 10)
+        self.assertEqual(self.run_queue(how), (None, 0))
+        self.assertEqual((self.live_at_start[:2], self.peak), ([1, 1], 3))
+
+    @both
+    def test_a_stop_ends_the_wait(self, how):
+        self.add(3, 3, budget_usd=3)
+        wq.set_budget(self.root, 4)
+        self.stop_after = 1
+        stop, _ = self.run_queue(how)
+        self.assertEqual((stop["stopped"], len(self.started)), ("ccx stop", 1))
+
+    def test_a_budget_set_while_a_piece_runs_counts_that_piece(self):
+        holds = workqueue._holds(None, None)
+        q = {"items": {}, "budget_usd": None}
+        self.assertTrue(holds.take(q, {"id": "q1", "budget_usd": 3, "brief": "x"}))
+        self.assertFalse(holds.take({**q, "budget_usd": 5}, {"id": "q2", "budget_usd": 3, "brief": "x"}))
+
+    def test_an_approved_batch_counts_against_its_own_limit(self):
+        holds = workqueue._holds(None, SimpleNamespace(budget=lambda q: 5))
+        q = {"items": {}, "budget_usd": 100}
+        self.assertTrue(holds.take(q, {"id": "q1", "budget_usd": 3, "brief": "x"}))
+        self.assertFalse(holds.take(q, {"id": "q2", "budget_usd": 3, "brief": "x"}))
+        holds.give("q1")
+        self.assertTrue(holds.take(q, {"id": "q2", "budget_usd": 3, "brief": "x"}))
 
     @both
     def test_a_piece_that_ends_at_once_gives_its_share_back(self, how):
@@ -133,13 +175,22 @@ class TestSideBySide(Loops):
 
 class TestExpected(unittest.TestCase):
     def test_what_a_piece_may_cost(self):
-        q = {"items": {"q1": {"status": "done", "cost_usd": 1.5}, "q2": {"status": "failed", "cost_usd": 0.5},
-                       "q3": {"status": "doing", "cost_usd": 9}, "q4": {"status": "todo"}}}
-        holds = budget_hold.Holds(None, lambda q: 5, lambda it: "write")
-        self.assertEqual(holds.expected(q, {"budget_usd": 4, "cost_usd": 1}), 3)
-        self.assertEqual(holds.expected(q, {"budget_usd": 1, "cost_usd": 2}), 0)
-        self.assertEqual(holds.expected(q, {}), 1.5)
-        self.assertIsNone(holds.expected({"items": {}}, {}))
+        q = {"items": {"q1": {"status": "done", "cost_usd": 1.5, "mode": "write"},
+                       "q2": {"status": "failed", "cost_usd": 0.5, "mode": "write"},
+                       "q3": {"status": "doing", "cost_usd": 9, "mode": "write"},
+                       "q4": {"status": "done", "cost_usd": 0.05, "mode": "read"}, "q5": {"status": "todo"}}}
+        holds = budget_hold.Holds(None, lambda q: 5, lambda it: it.get("mode"))
+        for it, want in (({"budget_usd": 4, "cost_usd": 1}, 3), ({"budget_usd": 1, "cost_usd": 2}, 0),
+                         ({"budget_usd": "$3"}, 0), ({"mode": "write"}, 1.5), ({"mode": "read"}, 0.05)):
+            self.assertEqual(holds.expected(q, it), want)
+        self.assertIsNone(holds.expected({"items": {}}, {"mode": "read"}))
+
+    def test_a_cheap_read_does_not_stand_for_a_write(self):
+        q = {"items": {"q1": {"status": "done", "cost_usd": 0.05, "mode": "read"}}}
+        holds = budget_hold.Holds(None, lambda q: 5, lambda it: it.get("mode"))
+        self.assertEqual(holds.expected(q, {"mode": "write"}), 0.05)         # nothing better is known
+        holds._past = {"write": 3.0}
+        self.assertEqual(holds.expected(q, {"mode": "write"}), 3.0)
 
 
 class TestRealRuns(QEnv):

@@ -996,10 +996,12 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
 
         def step(it, warm):
             holds.wait(lambda: wq.load(root), it, lambda: bool(hit) or _queue_stop(a))
+            rec = None
             try:
-                return start(it, warm)
+                res, rec = start(it, warm)
+                return res, rec
             finally:
-                holds.give(it["id"])
+                holds.give(it["id"], ran=rec is not None)
 
         def start(it, warm):
             if not hit and (requested := _queue_stop(a) or _over_budget(root, approved)):
@@ -1042,6 +1044,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     gate = bool(getattr(a, "gate", False))
     st = {"git": None, "shared": shared if shared is not None else []}
     started: set[str] = set()           # an item is tried once per `q run` (one routing skipped stays todo)
+    later: set[str] = set()             # --once: its pieces that wait for room in the budget
     stop: dict | None = None
     first = True
     approved = getattr(a, "approved_batch", None)
@@ -1052,7 +1055,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
         while True:
             held: dict = {}             # #1259: item id -> the other folders' runs it waits for this round
             claims: dict[str, str | None] = {}
-            if stop is None and (first or not a.once):
+            if stop is None and (first or later or not a.once):
                 wq.propagate(root, wq.failure_limit(cfg))
                 stop = _queue_stop(a) or _over_budget(root, approved)
                 if stop is None:
@@ -1063,15 +1066,18 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     asked: set[str] = set()
                     ready = _ready(a, q, gate)
                     for it in ready:
-                        if len(live) + len(new) >= width:
+                        if len(live) + len(new) + (len(later) if a.once and first else 0) >= width:
                             break
-                        if it["id"] in started:
+                        if it["id"] in started or (a.once and not first and it["id"] not in later):
                             continue
                         # held_by sees a run as `doing` only once its thread wrote that: check the runs in flight
                         if any(wq.clash(it, o, root) for o in running + new):
                             continue
                         if not holds.take(q, it):
+                            if a.once:
+                                later.add(it["id"])
                             continue
+                        later.discard(it["id"])
                         asked.add(it["id"])
                         go, claims[it["id"]] = _may_start(p, root, it, report, held, not a.once)
                         if go:
@@ -1110,7 +1116,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                 resources.drop_waiting(p)
             for fu in fin:
                 it, got, _ = live.pop(fu)
-                holds.give(it["id"])
+                holds.give(it["id"], ran=got.get("rec") is not None)
                 done.append(fu.result())
                 stop = stop or got.get("stop")
                 kind = _pressure(got.get("rec"))

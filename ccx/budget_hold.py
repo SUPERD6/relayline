@@ -9,7 +9,7 @@ import threading
 
 from . import queue as wq
 
-HISTORY = 20        # queue pieces of the ledger looked at when this queue has no finished one yet
+HISTORY = 20        # runs of queue pieces in the ledger, per mode, looked at when this queue has no finished one yet
 
 
 def _amount(x) -> float | None:
@@ -20,7 +20,7 @@ def _amount(x) -> float | None:
 
 
 def from_ledger(p) -> dict[str, float]:
-    """{mode: the highest cost among the last HISTORY queue pieces of any project}; {} when nothing can be read."""
+    """{mode: the highest cost among the last HISTORY runs of queue pieces, any project}; {} when none can be read."""
     from . import ledger
     seen: dict[str, list[float]] = {}
     try:
@@ -39,27 +39,36 @@ class Holds:
         self.p, self.budget, self.mode = p, budget, mode
         self.held: dict[str, float] = {}
         self._past: dict[str, float] | None = None
+        self._ran = False                       # a piece of this `q run` ended
         self._said: set[str] = set()
         self._freed = threading.Condition()
 
-    def expected(self, q: dict, it: dict) -> float | None:
-        """What this piece may still cost: what is left of its own budget, else as much as the dearest piece this
-        queue has finished, else as the dearest of the last ones elsewhere. None: nothing to go by."""
+    def expected(self, q: dict, it: dict, ledger: bool = True) -> float | None:
+        """What this piece may still cost: what is left of its own budget, else as much as the dearest piece of the
+        same mode this queue has finished, else as the dearest such run in the ledger, else as this queue's dearest
+        of the other mode. None: nothing to go by."""
         if it.get("budget_usd") is not None:
-            return max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))
-        costs = [c for o in q["items"].values() if o["status"] != "doing" and (c := _amount(o.get("cost_usd")))]
-        if costs:
-            return max(costs)
-        if self._past is None:
+            try:
+                return max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))
+            except (TypeError, ValueError, OverflowError):
+                return 0.0                      # not a number: the piece's own start reports it as failed
+        ended = [(o, c) for o in q["items"].values() if o["status"] != "doing" and (c := _amount(o.get("cost_usd")))]
+        mode = self.mode(it) if ended or ledger else None
+        if alike := [c for o, c in ended if self.mode(o) == mode]:
+            return max(alike)
+        if ledger and self._past is None:
             self._past = from_ledger(self.p)
-        return self._past.get(self.mode(it))
+        return (self._past or {}).get(mode) or max((c for _, c in ended), default=None)
 
     def _take(self, q: dict, it: dict) -> bool:
         limit = self.budget(q)
-        if limit is None:
+        if limit is None:                       # noted all the same: a budget may be set while it runs
+            self.held[it["id"]] = self.expected(q, it, ledger=False) or 0.0
             return True
         left = float(limit) - wq.spent(q)
         want = self.expected(q, it)
+        if want is None and self._ran:          # one ended and its cost is not known either (no price, no usage):
+            want = 0.0                          # waiting for more of them would tell nothing
         if self.held and (want is None or sum(self.held.values()) + want > left + 1e-9):
             if it["id"] not in self._said:
                 self._said.add(it["id"])
@@ -83,8 +92,9 @@ class Holds:
             while not stop() and not self._take(load(), it):
                 self._freed.wait(1.0)
 
-    def give(self, item_id: str) -> None:
-        """The piece ended (its real cost is in the queue now) or did not start."""
+    def give(self, item_id: str, ran: bool = False) -> None:
+        """The piece ended (`ran`; its real cost is in the queue now) or did not start."""
         with self._freed:
+            self._ran = self._ran or ran
             self.held.pop(item_id, None)
             self._freed.notify_all()

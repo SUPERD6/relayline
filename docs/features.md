@@ -702,8 +702,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
      each may still cost is held out of the budget until it ends (#1571). That is what is left of its own `--budget`, else
-     the cost of the dearest piece this queue has finished, else of the dearest among the last 20 queue pieces of the same
-     mode in the ledger. When nothing is known, one piece runs first. A piece that does not fit waits for a running one to
+     the cost of the dearest piece of the same mode (read or write) this queue has finished, else of the dearest among the
+     last 20 such runs of queue pieces in the ledger, else of this queue's dearest of the other mode. When nothing is
+     known, one piece runs first; if its cost stays unknown too (no price, no usage), the rest no longer wait. A piece that does not fit waits for a running one to
      end, with a line on stderr. A piece that would run alone starts as long as the budget is not used up, so the queue can
      still go over by that piece, and by more when a piece costs more than was held for it.
    - How to use a preset, step by step: [pipeline](pipeline.md).
