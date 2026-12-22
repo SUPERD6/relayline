@@ -37,6 +37,8 @@ A new `ccx q ls` process finds the unaccepted price under the same ID. The scrip
 The temporary project and ledger are cleaned up on normal exit. No MCP client or model runs in this example.
 If the script stops early, check the first error and make sure the whole source tree was extracted.
 
+To give work to another AI instead of leaving it a note, see [four tools to run jobs](mcp-jobs.md).
+
 ## Connect your own clients
 
 Run these commands in a trusted copy of the source. Pick an existing, trusted project, a stable room name and

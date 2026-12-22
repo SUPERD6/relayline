@@ -116,6 +116,19 @@ class TestVerdictFollows(GrantEnv):
         self.assertIn(f"{i}: check the repair {new}, merge what is new on", out["next"])
         self.assertNotIn("they wait for your verdict", out["next"])
 
+    def test_a_repair_that_was_never_merged_is_landed_before_what_waits_goes_on(self):
+        i = self.piece("one", {"one.txt": "a\n"})
+        wq.add(self.work, "two", "goes on from one", deps=[i])
+        self.ccx("q", "done", i, "--ok", "1", "--cwd", str(self.work))
+        run = self.item(i)["run"]
+        self.verify(run, "0")
+        self.redone_after_the_merge(run)
+        said = json.loads(self.ccx("q", "run", "--cwd", str(self.work)).stdout)["next"]
+        self.assertIn(f"`ccx q done {i} --ok 1` if it is right, then land it with `ccx q accept {i}`", said)
+        self.ccx("q", "done", i, "--ok", "1", "--cwd", str(self.work))
+        self.assertEqual(self.ccx("q", "accept", i, "--cwd", str(self.work)).returncode, 0)
+        self.assertTrue((self.work / "one.txt").is_file())
+
     def test_an_item_that_does_not_name_the_run_its_verdict_is_about(self):
         """As an older ccx wrote it."""
         i, run, _ = self.accepted()

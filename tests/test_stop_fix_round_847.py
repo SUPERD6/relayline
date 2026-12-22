@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 
+import pytest
 from test_stop import StopEnv, wait_for
 
 from ccx import autonomy, ledger
@@ -134,6 +135,7 @@ class TestStopFollowsTheFixRound(StopEnv):
         self.assertIn(f"ccx show {rid} --wait", out["why"])
         self.assertFalse((self.run_dir(rid) / "stop.request").exists())
 
+    @pytest.mark.serial
     def test_no_waiting_when_no_fix_round_is_due(self):
         plain = {"state": "finished", "kind": "review_issues", "ok": True, "session_id": "s1"}
         dead = subprocess.Popen([sys.executable, "-c", "pass"])

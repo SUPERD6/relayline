@@ -720,8 +720,10 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
             err = f"exit {ex}" if ex not in (None, "") else ""
         why = (("w_env_codex" if agent == "codex" else "w_env") if err else
                ("w_env_codex_noerr" if agent == "codex" else "w_env_noerr"))
-        from .delegate import env_cause
-        if env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
+        from .delegate import disk_full, env_cause
+        if disk_full(err):
+            why = "w_env_disk"
+        elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
             why = "w_env_codex_uac"
         return {"kind": "decide", "what": "a_env",
                 "why": [why, {"agent": agent, "err": err, "rid": rid}],
@@ -1880,8 +1882,13 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         except OSError:
             continue
         hit = rd._json.get(qf)
-        q = hit[1] if hit and hit[0] == key else wq.load(root)
-        rd._json[qf] = (key, q)
+        try:
+            q = hit[1] if hit and hit[0] == key else wq.load(root, wait=0)
+            rd._json[qf] = (key, q)
+        except wq.QueueUnreadable:                   # asked again at the next poll; the other projects still show
+            if not hit:
+                continue
+            q = hit[1]
         if not q["items"]:
             continue
         last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
@@ -4424,6 +4431,36 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
     n = sum(rid not in gone for rid in open_)
     rd._waiting = (key, n)
+    return n
+
+
+WAITING_TTL_S = 600     # the session-start line may be this old: counting reads every recent run record
+
+
+def waiting_hint(p: Paths, ttl: float = WAITING_TTL_S) -> int:
+    """`waiting(p)` for the session-start line, from a small cache in the hub when it is younger than `ttl`.
+    Counting reads every run record of the last 7 days; several sessions starting at once on a cold disk ran past
+    the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the ledger changed
+    (a run ended, a verdict or a dismissal was recorded). Changes that touch run records but not the ledger show
+    up at most `ttl` late: a run folder deleted or edited by hand, a project root removed, a run passing 7 days, a
+    resume just started (its run.json is written at once, the ledger line only when it ends). Never raises on a broken cache: it is counted again."""
+    from .tailread import write_json
+    f = p.state / "waiting-count.json"
+    try:
+        st = p.ledger.stat()
+        book = [st.st_mtime_ns, st.st_size]
+    except OSError:
+        book = None
+    try:
+        c = json.loads(f.read_text(encoding="utf-8"))
+        n = c.get("n") if isinstance(c, dict) else None
+        if (type(n) is int and n >= 0 and c.get("ledger") == book
+                and 0 <= time.time() - float(c.get("at", 0)) < ttl):
+            return n
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        pass
+    n = waiting(p)
+    write_json(f, {"n": n, "at": time.time(), "ledger": book})
     return n
 
 
