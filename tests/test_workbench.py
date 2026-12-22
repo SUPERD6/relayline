@@ -1505,7 +1505,7 @@ def test_an_accept_whose_parents_cannot_be_updated_now_still_counts(tmp_path, de
     root = tmp_path / "work"
     row = _unverified(desk, root)
 
-    def busy(_):
+    def busy(*_, **__):
         raise RuntimeError("queue lock still busy")
     monkeypatch.setattr(queue, "close_parents", busy)
     out = clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})

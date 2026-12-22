@@ -116,6 +116,25 @@ class TestSettleBusy(VerdictEnv):
         grant_dispatch.target(self.p, {"project": str(self.work), "executor": "q run", "payload": {}}, preview=preview)
         self.assertEqual(preview["ready_count"], 1)
 
+    def test_a_part_judged_wrong(self):
+        """The same promise when the answer was no: the whole piece fails and what waits on it says why it stands."""
+        i, whole = self.split("no")
+        code, out, _ = self.when_busy(["q", "done", i, "--ok", "0", "--note", "wrong", "--cwd", str(self.work)], ERRORS[0])
+        self.assertEqual((code, "not_updated" in json.loads(out)), (0, True), out)
+        said = json.loads(self.ccx("q", "run", "--cwd", str(self.work)).stdout)
+        items = wq.load(self.work)["items"]
+        self.assertEqual(items[whole]["status"], "failed")
+        self.assertEqual(list(said["dep_blocked"].values()), [[whole]])
+
+    def test_a_retried_part_still_completes_the_whole(self):
+        whole = wq.add(self.work, "whole", "in parts")["id"]
+        i = wq.add(self.work, "part", "look", parent=whole, status="failed")["id"]
+        wq.update(self.work, whole, status="split")
+        out = self.ccx("q", "run", "--retry", i, "--force", "--reason", "fixed", "--cwd", str(self.work),
+                       env={"FAKE_TOUCH": "1"})
+        items = wq.load(self.work)["items"]
+        self.assertEqual((items[i]["status"], items[whole]["status"]), ("done", "done"), out.stdout + out.stderr)
+
     def test_a_failed_part_about_to_be_retried_does_not_fail_the_whole(self):
         i, whole = self.split("again")
         wq.update(self.work, i, status="failed")
