@@ -541,18 +541,27 @@ def _cmd_run(a, admission=None) -> int:
         return _run_task(a, admission, held)
 
 
-def _still_going(p, a, held):
-    """Hold the task of this run (#1588) -> the function that notes its run id, or None after telling the lead that
-    another run is doing this same task."""
+def _still_going(p, a, held) -> tuple[bool, str | None]:
+    """Hold the task of this run until it has ended (#1588) -> (False, the run id drawn for it, when one was); (True,
+    None) after telling the lead that another run is doing this same task."""
     from .. import same_task
-    rid = os.environ.get("CCX_RUN_ID")
+    child = os.environ.get("CCX_RUN_ID")         # the detached half of --bg has its id already
+    name = same_task.key(a, _brief(a))
     try:
-        name = same_task.key(a, _brief(a))
         if a.bg:                                 # a look only: the detached child holds it
-            with same_task.hold(p, name):
-                return lambda run_id: None
-        return held.enter_context(same_task.hold(p, name, rid))
+            if not a.again:
+                with same_task.hold(p, name):
+                    pass
+            return False, None
+        note = held.enter_context(same_task.hold(p, name))
+        rid = child or ledger.new_run_id(p)      # drawn now, so that the next one is told whom to wait for
+        if not child:
+            held.callback(same_task.drop_empty, p.runs / rid)        # nothing came of it
+        note(rid)
+        return False, None if child else rid
     except same_task.Going as e:
+        if a.again:
+            return False, None
         first = e.run_id
         why = f"{e}; a second one would do the work twice"
         look = f"`ccx show {first} --wait` gives its result" if first else "`ccx now` lists it once it has started"
@@ -562,7 +571,7 @@ def _still_going(p, a, held):
         _bg_refused(p, a, _caller(a.caller), why, next_step=nxt)
         _out({"delegated": False, "why": why, **({"same_task": first} if first else {}), "next": nxt})
         human_tail([f"Not delegated: {why}", "Cost: $0 (nothing ran)", f"Next: {nxt}"])
-        return None
+        return True, None
 
 
 def _run_task(a, admission, held) -> int:
@@ -608,10 +617,10 @@ def _run_task(a, admission, held) -> int:
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
-    note_run = None
-    if not dry_run and not getattr(a, "again", False):
-        note_run = _still_going(p, a, held)
-        if note_run is None:
+    own_id = None
+    if not dry_run:
+        going, own_id = _still_going(p, a, held)
+        if going:
             return 0
     if getattr(a, "base", None) and not os.environ.get("CCX_RUN_ID") and not (a.worktree and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write"):
         print("ccx: note: --base only applies to a write run with --worktree; ignored", file=sys.stderr, flush=True)
@@ -809,11 +818,7 @@ def _run_task(a, admission, held) -> int:
             _bg_refused(p, a, caller, err)
             raise ValueError(err)
         proposals.answer(p, a.proposal, True, source="tier")
-    from .. import same_task
-    if note_run and not os.environ.get("CCX_RUN_ID"):      # the detached child of --bg has its id already
-        req.run_id = ledger.new_run_id(p)
-        held.callback(same_task.drop_empty, p.runs / req.run_id)     # a run refused before its record
-        note_run(req.run_id)
+    req.run_id = own_id
     try:
         rec = run(req, p)
     except DispatchStopped as e:

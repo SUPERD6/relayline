@@ -30,7 +30,7 @@ def key(a, text: str) -> str:
 
 
 @contextmanager
-def hold(p, name: str, run_id: str | None = None):
+def hold(p, name: str):
     """Hold the task for the block; Going when another process has it. Gives a function that notes the run id. Where
     nothing can be locked, nothing is held and the run goes on as before."""
     lock = p.state / "task-locks" / f"{name}.lock"
@@ -47,7 +47,7 @@ def hold(p, name: str, run_id: str | None = None):
         yield lambda rid: None
         return
     try:
-        note(run_id)
+        note(None)                              # one a killed holder left
         yield note
     finally:
         try:

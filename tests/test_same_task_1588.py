@@ -112,6 +112,19 @@ class TestSameTask(Env):
         self.go_file.touch()
         self.assertTrue(self.said("look at a.py").get("run_id"))
 
+    def test_one_started_with_again_keeps_the_next_one_out(self):
+        self.start("--again", "look at a.py")
+        self.working()
+        self.assertEqual(self.said("look at a.py")["same_task"], self.runs()[0])
+
+    def test_other_words_of_the_person_make_it_another_task(self):
+        for n in ("one", "two"):
+            (self.work / n).write_text(n, encoding="utf-8")
+        self.start("--user-words-file", "one", "look at a.py")
+        self.working()
+        self.start("--user-words-file", "two", "look at a.py")
+        self.working(2)
+
     def test_a_dry_run_is_shown_all_the_same(self):
         self.start("look at a.py")
         self.working()
@@ -133,7 +146,8 @@ class TestHold(unittest.TestCase):
         def one():
             gate.wait()
             try:
-                with same_task.hold(self.p, "k", "r1"):
+                with same_task.hold(self.p, "k") as note:
+                    note("r1")
                     got.append(1)
                     while len(turned) < 5:
                         time.sleep(0.01)
@@ -156,8 +170,9 @@ class TestHold(unittest.TestCase):
         from ccx import same_task
         with self.assertRaises(KeyError), same_task.hold(self.p, "k"):
             raise KeyError
-        with same_task.hold(self.p, "k"):
-            pass
+        with same_task.hold(self.p, "k") as note:
+            note("r1")
+        self.assertEqual([f.name for f in (self.p.state / "task-locks").iterdir()], ["k.lock"])
 
 
 if __name__ == "__main__":
