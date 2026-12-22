@@ -144,6 +144,18 @@ class TestSameTask(Env):
         self.assertIn("was refused before it started", r.stdout + r.stderr)
         self.assertEqual(self.runs(), [rid])                        # and no second record of nothing
 
+    def test_a_run_refused_with_its_settings_can_still_be_resumed(self):
+        from ccx.config import Paths
+        from ccx.delegate import NothingToResume, _restart_brief
+        p = Paths(self.hub)
+        d = p.runs / "20260101-000000-model"
+        d.mkdir(parents=True)
+        (d / "brief.md").write_text("look at a.py", encoding="utf-8")
+        rec = {"run_id": d.name, "kind": "refused", "error": "not on the list", "mode": "read"}    # delegate.run's own
+        self.assertIn("look at a.py", _restart_brief(p, rec, "go on"))
+        with self.assertRaises(NothingToResume):
+            _restart_brief(p, {**rec, "mode": None}, "go on")
+
     def test_whoever_waits_for_a_run_that_did_not_start_is_told(self):
         from types import SimpleNamespace
 
