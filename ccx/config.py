@@ -283,7 +283,8 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
             if documents is not None:
                 documents[f] = over
             cfg = _deep_merge(cfg, over)
-    return cfg
+    from . import modeltable
+    return modeltable.apply(cfg, modeltable.in_use(p))      # `ccx models use`
 
 
 def notify_settings(cfg: dict) -> dict:

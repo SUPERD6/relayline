@@ -92,6 +92,17 @@ class TestRun(AdapterEnv):
         self.assertIn("[ccx relay:", kept.read_text(encoding="utf-8"))
         self.assertNotIn("[ccx relay:", (kept.parent / "prompt.md").read_text(encoding="utf-8"))
 
+    def test_a_read_run_whose_settings_name_a_writing_tool_is_taken_over_too(self):
+        """Claude's read run is refused that tool; the names of such tools were once taken for the reviewer's."""
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("codex", "fake_codex.py", ())
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text('[claude_subagent]\ntools_read = "Read,Write"\n', encoding="utf-8")
+        r = self.ccx("run", "--from", "user", "--to", "claude", "--mode", "read", "--cwd", str(self.repo), "look around")
+        self.assertIn("read mode refuses Write", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual(json.loads(r.stdout)["takeover"]["to"], "codex", r.stdout + r.stderr)
+
     def test_an_agent_whose_model_was_named_is_taken_over_too(self):
         self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
         self.crashing("codex", "fake_codex.py", ())
