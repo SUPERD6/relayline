@@ -1,0 +1,283 @@
+"""#1639, #1632, #1633: a queue file or a lock that another program holds for a moment (Windows) must not leave half a
+plan behind, turn finished work into a failure, or cost a live `ccx q run` its lock. The refusals are played by the
+file calls raising PermissionError; made-up tasks and runs only, no agent CLI."""
+import json
+import os
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import pytest
+
+from ccx import queue as wq
+from ccx.commands import workqueue
+from ccx.config import paths
+
+DENIED = PermissionError(13, "in use")
+PLAN = {"tasks": [{"id": "a", "brief": "x"}, {"id": "b", "brief": "y", "deps": ["a"]}, {"id": "c", "brief": "z"}]}
+SPLIT = [{"title": "P1", "brief": "one", "deps": []}, {"title": "P2", "brief": "two", "deps": [0]}]
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
+    work = tmp_path / "work"
+    work.mkdir()
+    wq.add(work, "One", "Keep me", minutes=5)
+    return work
+
+
+@contextmanager
+def refused(name, read=True, write=True, after=0, times=10 ** 9):
+    """`times` tries to open the file `name` that way are refused, once `after` of them went through."""
+    n, opened, text, raw = SimpleNamespace(left=after, no=times), open, Path.read_text, Path.read_bytes
+
+    def deny(f):
+        if Path(str(f)).name != name:
+            return
+        if n.left > 0:
+            n.left -= 1
+        elif n.no > 0:
+            n.no -= 1
+            raise DENIED
+
+    def open_(f, mode="r", *a, **kw):
+        if (read and "r" in mode) or (write and ("a" in mode or "w" in mode)):
+            deny(f)
+        return opened(f, mode, *a, **kw)
+
+    def read_text(self, *a, **kw):
+        if read:
+            deny(self)
+        return text(self, *a, **kw)
+
+    def read_bytes(self):
+        if read:
+            deny(self)
+        return raw(self)
+    with mock.patch("builtins.open", open_), mock.patch.object(Path, "read_text", read_text), \
+            mock.patch.object(Path, "read_bytes", read_bytes), mock.patch("time.sleep", lambda s: None):
+        yield
+
+
+def items(root):
+    return wq.load(root)["items"]
+
+
+# ---- #1639: a plan or a split is in as a whole or not at all
+
+@pytest.mark.parametrize("after", [0, 1, 2])
+def test_a_plan_whose_write_is_refused_leaves_nothing_behind(root, after):
+    with refused("queue.jsonl", read=False, after=after):
+        try:
+            wq.add_plan(root, PLAN)
+        except PermissionError:
+            assert list(items(root)) == ["q1"]
+    if len(items(root)) == 1:
+        wq.add_plan(root, PLAN)                         # the second try after an error adds it once
+    assert [it["title"] for it in items(root).values()] == ["One", "x", "y", "z"]
+
+
+def test_a_plan_is_one_write_and_keeps_its_ids_and_dependencies(root):
+    with mock.patch.object(wq, "_append_many", wraps=wq._append_many) as write:
+        out = wq.add_plan(root, {"tasks": [{"id": "b", "brief": "y", "deps": ["a", "q1"]}, {"id": "a", "brief": "x"}]})
+    assert write.call_count == 1
+    assert out == {"added": ["q3", "q2"], "ids": {"b": "q3", "a": "q2"}}
+    assert items(root)["q3"]["deps"] == ["q2", "q1"]
+
+
+@pytest.mark.parametrize("after", [0, 1, 2])
+def test_a_split_whose_write_is_refused_leaves_nothing_behind(root, after):
+    parent = items(root)["q1"]
+    with refused("queue.jsonl", read=False, after=after):
+        try:
+            wq.add_split(root, parent, SPLIT)
+        except PermissionError:
+            assert list(items(root)) == ["q1"] and items(root)["q1"]["status"] == "todo"
+    if len(items(root)) == 1:
+        wq.add_split(root, parent, SPLIT)
+    got = items(root)
+    assert list(got) == ["q1", "q2", "q3"] and got["q1"]["status"] == "split" and got["q3"]["deps"] == ["q2"]
+    assert [got[i]["depth"] for i in ("q2", "q3")] == [1, 1] and got["q2"]["parent"] == "q1"
+
+
+# ---- #1632: the queue is out of reach after the run ended
+
+def _run_of(root, p, answer, ok=True):
+    """A stand-in for delegate.run: writes the finished record as the real one does, then returns it."""
+    def run(req, _p):
+        rec = {"run_id": req.run_id, "label": req.label, "cwd": str(root), "to": "codex", "agent": "codex", "tier": None, "ok": ok,
+               "kind": "ok" if ok else "error", "state": "finished", "ts": time.time(), "attempts": [], "mode": "read",
+               "result": answer, "session_id": "s-1"}
+        d = p.runs / req.run_id
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        return rec
+    return run
+
+
+def _one(root, monkeypatch, answer, deny):
+    p, inside = paths(), []
+    monkeypatch.setattr(workqueue, "resolve", lambda *a: ({"to": "codex"}, {}))
+    real = _run_of(root, p, answer)
+
+    def run(req, q):
+        rec = real(req, q)
+        block = deny()
+        block.__enter__()                               # from the moment the run has ended
+        inside.append(block)
+        return rec
+    monkeypatch.setattr(workqueue, "run", run)
+    try:
+        return workqueue._one(items(root)["q1"], root, "claude", p, {})
+    finally:
+        for block in inside:
+            block.__exit__(None, None, None)
+
+
+def _busy_lock(times=10 ** 9):
+    real, left = wq._lock, [times]
+
+    @contextmanager
+    def lock(*a, **kw):
+        if left[0] > 0:
+            left[0] -= 1
+            raise wq.LockBusy("queue lock still busy")
+        with real(*a, **kw) as held:
+            yield held
+    return mock.patch.object(wq, "_lock", lock)
+
+
+# out of reach from then on, or only for one try of the queue code (a read asks 61 times) and free again right after:
+# the second is where the failure used to be written down
+OUT_OF_REACH = {"read": lambda: refused("queue.jsonl"), "write": lambda: refused("queue.jsonl", read=False),
+                "lock": _busy_lock, "one read": lambda: refused("queue.jsonl", times=61),
+                "one write": lambda: refused("queue.jsonl", read=False, times=1), "one lock": lambda: _busy_lock(1)}
+out_of_reach = pytest.mark.parametrize("deny", OUT_OF_REACH.values(), ids=OUT_OF_REACH)
+
+
+@out_of_reach
+@pytest.mark.parametrize("answer", [
+    {"status": "done", "summary": "all of it"},
+    {"status": "blocked", "summary": "SPLIT: two parts", "next_step": json.dumps(SPLIT)}],
+    ids=["done", "split"])
+def test_a_finished_run_is_not_a_failure_when_the_queue_is_out_of_reach(root, monkeypatch, answer, deny):
+    row = _one(root, monkeypatch, answer, deny)
+    it = items(root)["q1"]
+    assert not it.get("failures") and it["status"] == "doing" and it["live"] == row["run"]
+    assert list(items(root)) == ["q1"]
+    assert row["status"] == "doing" and row["not_recorded"] and "ccx q resume" in row["next"]
+    assert [r["run_id"] for r in workqueue.item_runs(paths(), root, it)] == [row["run"]]
+
+
+def test_resume_takes_the_finished_run_and_runs_nothing_again(root, monkeypatch, capsys):
+    row = _one(root, monkeypatch, {"status": "done", "summary": "all of it"}, OUT_OF_REACH["one read"])
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("the finished work was started again"))
+    from ccx import cli
+    monkeypatch.chdir(root)
+    assert cli.main(["q", "resume"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [(r["run"], r["restored"]) for r in out["results"]] == [(row["run"], "finished")]
+    it = items(root)["q1"]
+    assert it["status"] == "done" and it["run"] == row["run"] and not it.get("failures")
+
+
+def test_resume_leaves_a_piece_whose_run_it_cannot_read(root, monkeypatch, capsys):
+    row = _one(root, monkeypatch, {"status": "done", "summary": "all of it"}, OUT_OF_REACH["one read"])
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("the finished work was started again"))
+    from ccx import cli
+    monkeypatch.chdir(root)
+    with refused("run.json"):
+        assert cli.main(["q", "resume"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["results"][0]["id"] == "q1" and row["run"] in out["results"][0]["skipped"]
+    assert items(root)["q1"]["status"] == "doing" and items(root)["q1"]["live"] == row["run"]
+
+
+@out_of_reach
+def test_a_piece_that_could_not_be_started_has_not_failed(root, monkeypatch, deny):
+    monkeypatch.setattr(workqueue, "resolve", lambda *a: ({"to": "codex"}, {}))
+    monkeypatch.setattr(workqueue, "run", lambda *a: pytest.fail("started without its row in the queue"))
+    it = items(root)["q1"]
+    with deny():
+        row = workqueue._one(it, root, "claude", paths(), {})
+    assert row["skipped"] and "status" not in row
+    assert items(root)["q1"]["status"] == "todo" and not items(root)["q1"].get("failures")
+
+
+# ---- #1633: a lock that cannot be read is not a lock nobody holds
+
+def _lock_file(root, text):
+    f = wq.qdir(root) / workqueue.RUNNER
+    f.write_text(text, encoding="utf-8")
+    return f
+
+
+def test_a_live_lock_that_cannot_be_read_keeps_the_second_runner_out(root, capsys):
+    f = _lock_file(root, json.dumps({"pid": os.getpid(), "started": time.time()}))
+    with refused("run.lock"):
+        assert workqueue._run(SimpleNamespace(bg=False, q_cmd="run"), root) == 2
+        assert workqueue._run(SimpleNamespace(bg=True, q_cmd="run"), root) == 2
+        from ccx.workbench_actions import _queue_busy
+        assert _queue_busy(root)
+        assert "cannot be read" in workqueue.compact_ls(root, wq.load(root), False)
+    assert f.exists()
+    answers = capsys.readouterr().out
+    assert answers.count("cannot be read") == 2 and "None" not in answers
+
+
+def test_a_lock_refused_for_a_moment_is_read_after_all(root):
+    f = _lock_file(root, json.dumps({"pid": os.getpid()}))
+    real, tries = Path.read_text, []
+
+    def read_text(self, *a, **kw):
+        if self == f and len(tries) < 3:
+            tries.append(1)
+            raise DENIED
+        return real(self, *a, **kw)
+    with mock.patch.object(Path, "read_text", read_text):
+        assert workqueue.runner(root)["pid"] == os.getpid()
+
+
+def test_a_lock_just_made_and_still_empty_is_held(root):
+    f = _lock_file(root, "")
+    real, looks = time.sleep, []
+
+    def sleep(s):                                       # its owner writes who it is a moment later
+        looks.append(s)
+        if len(looks) == 2:
+            f.write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        real(0)
+    with mock.patch("time.sleep", sleep):
+        assert workqueue._claim(root)["pid"] == os.getpid()
+    assert f.exists()
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '{"pid": 0}'])
+def test_a_lock_that_names_no_living_process_is_taken_over(root, text):
+    _lock_file(root, text)
+    with mock.patch("time.sleep", lambda s: None):
+        assert workqueue._claim(root) is None
+        assert workqueue.runner(root)["pid"] == os.getpid()
+        workqueue._release(root)
+    assert workqueue.runner(root) is None
+
+
+def test_a_release_outlasts_a_short_refusal(root):
+    assert workqueue._claim(root) is None
+    with refused("run.lock"), mock.patch("time.sleep", side_effect=lambda s: None):
+        workqueue._release(root)                        # refused all along: left, never raised
+    f = wq.qdir(root) / workqueue.RUNNER
+    assert f.exists()
+    real, tries = Path.read_text, []
+
+    def read_text(self, *a, **kw):
+        if self == f and len(tries) < 2:
+            tries.append(1)
+            raise DENIED
+        return real(self, *a, **kw)
+    with mock.patch.object(Path, "read_text", read_text):
+        workqueue._release(root)
+    assert not f.exists()

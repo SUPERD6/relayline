@@ -105,6 +105,10 @@ def _local_lock(lock: Path) -> _Turns:
         return _LOCAL.setdefault(key, _Turns())
 
 
+class LockBusy(RuntimeError):
+    """Another writer held the queue lock all the time we may wait: nothing was read or written."""
+
+
 def _wait_turn(turns: _Turns, lock: Path, timeout: float, t0: float) -> None:
     """Take this process's turn: the same deadline rules as the file (2 * timeout since the last time a turn was
     taken, MAX_WAIT_FACTOR * timeout in all), so a thread that hangs holding the lock stalls the others no longer than
@@ -115,7 +119,7 @@ def _wait_turn(turns: _Turns, lock: Path, timeout: float, t0: float) -> None:
         if turns.n != seen:
             seen, progress = turns.n, now
         if now - progress > 2 * timeout or now - t0 > MAX_WAIT_FACTOR * timeout:
-            raise RuntimeError(f"queue lock {lock} still busy in this process after {now - t0:.1f}s")
+            raise LockBusy(f"queue lock {lock} still busy in this process after {now - t0:.1f}s")
     turns.n += 1
 
 
@@ -221,7 +225,7 @@ def _take(lock: Path, d: Path, timeout: float, t0: float, start: float | None = 
             now = time.time()
             if now - progress > 2 * timeout or now - t0 > MAX_WAIT_FACTOR * timeout:
                 msg = f"queue lock {lock} still busy after {now - t0:.1f}s ({type(last).__name__}: {last})"
-                raise (PermissionError(msg) if isinstance(last, PermissionError) else RuntimeError(msg)) from last
+                raise (PermissionError(msg) if isinstance(last, PermissionError) else LockBusy(msg)) from last
             time.sleep(pause * (0.5 + random.random()))       # short at first, jittered: waiters do not move in step
             pause = min(0.05, pause * 1.5)
 
@@ -348,17 +352,24 @@ def norm_id(x, items: dict | None = None) -> str:
 
 def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, **extra) -> dict:
     with _lock(root):
-        q = load(root)
-        deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
-        n = 1 + max((int(i[1:]) for i in q["items"] if i[1:].isdigit()), default=0)
-        depth = (q["items"][parent]["depth"] + 1) if parent in q["items"] else 0
-        unknown = [d for d in deps if d not in q["items"]]
-        if unknown:
-            raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
-        it = {"id": f"q{n}", "title": title, "brief": brief, "deps": list(deps), "parent": parent, "depth": depth,
-              **{k: v for k, v in extra.items() if v is not None}}
+        it = _new_item(load(root), title, brief, deps, parent, **extra)
         _append(root, {"ev": "add", **it})
         return {**it, "status": "todo"}
+
+
+def _new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, **extra) -> dict:
+    """The next piece of the queue `q`, put into `q` and returned as the fields of its "add" row, not yet written: the
+    caller holds the lock from before it loaded `q` until it has written all its new pieces at once (#1639)."""
+    deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
+    n = 1 + max((int(i[1:]) for i in q["items"] if i[1:].isdigit()), default=0)
+    depth = (q["items"][parent]["depth"] + 1) if parent in q["items"] else 0
+    unknown = [d for d in deps if d not in q["items"]]
+    if unknown:
+        raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
+    it = {"id": f"q{n}", "title": title, "brief": brief, "deps": list(deps), "parent": parent, "depth": depth,
+          **{k: v for k, v in extra.items() if v is not None}}
+    q["items"][it["id"]] = {"status": "todo", **it}
+    return it
 
 
 def open_question(item: dict) -> dict | None:
@@ -1033,10 +1044,12 @@ def parse_split(result: dict | None) -> list[dict] | None:
     return out or None
 
 
-def add_split(root: Path, parent: dict, pieces: list[dict]) -> list[str]:
+def add_split(root: Path, parent: dict, pieces: list[dict], still=None, **fields) -> list[str] | None:
     """Children of `parent`, their deps given as indexes into the pieces list; the parent waits on them. Each part
     takes the parent's check and where it came from (ccx/plan_check.py: a check typed as `ccx q add --check` runs as
-    given, one from a plan runs only a listed command); with none, the parts have none (not verified)."""
+    given, one from a plan runs only a listed command); with none, the parts have none (not verified).
+    The parts and the parent's own row (split, plus `fields`) are written in one step, so a refused write leaves the
+    parent as it was (#1639). `still(parent as it is now)` is asked under the lock: False -> None, nothing written."""
     ids: list[str] = []
     share = None
     if parent.get("budget_usd") is not None:       # each part gets an equal share of what the parent has left
@@ -1052,13 +1065,20 @@ def add_split(root: Path, parent: dict, pieces: list[dict]) -> list[str]:
             # The queue stores JSON numbers. Conversion to float can round a large share back up.
             if Decimal(str(share)) > cap:
                 share = math.nextafter(share, 0.0)
-    for p in pieces:
-        deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
-        it = add(root, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
-                 check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"), to=parent.get("to"),
-                 budget_usd=share)
-        ids.append(it["id"])
-    update(root, parent["id"], status="split", summary=f"split into {', '.join(ids)}")
+    with _lock(root):
+        q = load(root)
+        if still and not still(q["items"][parent["id"]]):
+            return None
+        rows = []
+        for p in pieces:
+            deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
+            it = _new_item(q, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
+                           check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"),
+                           to=parent.get("to"), budget_usd=share)
+            ids.append(it["id"])
+            rows.append({"ev": "add", **it})
+        _append_many(root, [*rows, {"ev": "update", "id": parent["id"], **fields, "status": "split",
+                                    "summary": f"split into {', '.join(ids)}"}])
     return ids
 
 
@@ -1086,13 +1106,21 @@ def add_plan(root: Path, plan) -> dict:
     what comes before it, and its read/write mode is inferred from its own title) or a bare list. Dependencies may
     name any piece of the plan, earlier or later, or an item already in the queue (a plan id wins over a queue id
     of the same name); they are resolved once every id is known, and an unknown id or a cycle is an error before
-    anything is added (it used to be dropped silently, so a piece ran before what it needed).
+    anything is added (it used to be dropped silently, so a piece ran before what it needed). All pieces are written
+    in one step: after an error none is in (#1639).
     -> {"added": [queue ids in plan order], "ids": {plan id: queue id}, "warnings": [...] when there are any}"""
     tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
     plan_title = "" if isinstance(plan, list) else str(plan.get("title") or "")
     if not tasks:
         raise ValueError('the plan has no tasks: give {"tasks": [...]} or task-split\'s {"pieces": [...]}')
-    existing = load(root)["items"]
+    with _lock(root):
+        return _add_plan(root, tasks, plan_title)
+
+
+def _add_plan(root: Path, tasks: list[dict], plan_title: str) -> dict:
+    """add_plan, under the queue lock."""
+    q = load(root)
+    existing = set(q["items"])
     keys: list[str] = []
     for n, t in enumerate(tasks):
         if not (t.get("brief") or t.get("title")):
@@ -1137,26 +1165,22 @@ def add_plan(root: Path, plan) -> dict:
                         "folder and reviews it by the default (auto), not by the plan's `review`; only `ccx batch` "
                         "reads them per task")
     ids: dict[str, str] = {}
+    rows = []
     for k in order:
         t = tasks[keys.index(k)]
         own = str(t.get("brief") or t["title"])
         brief = own if t.get("brief") else _piece_brief(t, plan_title, titles, deps[k])
         files = [str(f) for f in t.get("files") or []] or None
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
-        try:
-            it = add(root, str(t.get("title") or own[:60]), brief,
-                     deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
-                     check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
-                     mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
-                     mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
-                     budget_usd=t.get("budget_usd", t.get("budget")))
-        except QueueUnreadable as exc:
-            if ids:                               # each piece is written on its own: say what a second try must leave out
-                raise QueueUnreadable(f"{exc}. Already added from this plan: "
-                                      + ", ".join(f"{done} as {qid}" for done, qid in ids.items())
-                                      + "; add only the rest") from exc
-            raise
+        it = _new_item(q, str(t.get("title") or own[:60]), brief,
+                       deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
+                       check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
+                       mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
+                       mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
+                       budget_usd=t.get("budget_usd", t.get("budget")))
+        rows.append({"ev": "add", **it})
         ids[k] = it["id"]
+    _append_many(root, rows)
     out = {"added": [ids[k] for k in keys], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
     if warnings:
         out["warnings"] = warnings

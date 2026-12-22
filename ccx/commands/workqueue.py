@@ -330,7 +330,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         tail.insert(0, "ready " + ",".join(ready))
     held = runner(root)
     if held:
-        tail.append(f"runner pid {held.get('pid')}" + (f" {held['run_id']}" if held.get("run_id") else ""))
+        tail.append(f"runner unknown: {held['unknown']}" if held.get("unknown") else
+                    f"runner pid {held.get('pid')}" + (f" {held['run_id']}" if held.get("run_id") else ""))
     try:
         last = json.loads((wq.qdir(root) / LAST).read_text(encoding="utf-8"))
         tail.append(f"last_run exit {last.get('code')}" + (f" stopped: {last['stopped']}" if last.get("stopped")
@@ -514,10 +515,11 @@ def _write_back(p, root: Path, item_id: str, dispatch_id: str | None, *, recover
         return True
 
 
-def item_runs(p, root: Path, it: dict) -> list[dict]:
+def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[dict]:
     """The ccx runs this item started since it last went 'doing' (label q:<id>, this project), oldest first: the
     first run and a review's fix round. Found from the runs folder because the item hears of them only when
-    run() returns, which a killed `q run` never reaches."""
+    run() returns, which a killed `q run` never reaches. `unread` takes the ids of the runs whose record is there and
+    could not be opened: whose they are is not known (#1632)."""
     from .. import ledger
     import time as _t
     if not p.runs.exists():
@@ -532,6 +534,9 @@ def item_runs(p, root: Path, it: dict) -> list[dict]:
             if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root):
                 if _current_receipt(p, it, rec):
                     out.append(rec)
+        except PermissionError:
+            if unread is not None:
+                unread.append(d.name)
         except (OSError, ValueError):
             continue
     return _by_start(out)
@@ -624,7 +629,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     warm: a lane's last run (ccx/lanes.py), whose session takes this item as a new task; got["rec"]: its record.
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`)."""
     rec, live = None, None
-    published = False
+    published = finished = False
 
     def stale():
         return {"id": it["id"], "status": "ignored", "why": "stale_receipt"}
@@ -685,6 +690,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
                           resume_run=resume or warm, continued=bool(warm and not resume),
                           budget_usd=left, worktree=worktree, **kw), p)
+        finished = True
         current = wq.load(root)["items"][it["id"]]
         if not _still_live(p, current, live):
             return stale()
@@ -711,9 +717,11 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         fields.update(where)
         pieces = wq.parse_split(rec.get("result")) if status == "blocked" else None
         if pieces and it.get("depth", 0) < wq.MAX_DEPTH:
-            if not _write_back(p, root, it["id"], live, **fields):
+            kids = wq.add_split(root, {**it, "cost_usd": fields["cost_usd"]}, pieces,
+                                still=lambda now: _still_live(p, now, live), **fields)
+            if kids is None:
                 return stale()
-            kids = wq.add_split(root, {**it, "cost_usd": fields["cost_usd"]}, pieces)
+            finished = False                         # written: nothing below is about the queue any more
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
@@ -751,6 +759,14 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         return {"id": it["id"], "skipped": str(e)}
     except Exception as e:  # noqa: BLE001
         why = f"{type(e).__name__}: {e}"[:300]
+        if isinstance(e, (wq.QueueUnreadable, wq.LockBusy, PermissionError)):    # #1632: the queue is out of reach
+            if finished:                 # the piece stays `doing` with this run as `live`: that is where resume looks
+                return {"id": it["id"], "status": "doing", "run": rec.get("run_id") or live, "not_recorded": why,
+                        "next": "the run ended and its result is kept, but the queue could not be updated: once "
+                                "nothing holds the queue file open, `ccx q resume` takes the result over"}
+            if not published:                               # no attempt was made
+                _dropped_empty_run(p, live)
+                return {"id": it["id"], "skipped": why}
         row = {"id": it["id"], "status": "failed", "error": why}
         ran = {}
         if not isinstance(rec, dict) and live:          # run() itself raised: its run (named up front) may exist
@@ -1100,14 +1116,29 @@ RUNNER = "run.lock"                     # the live `q run` / `q resume` of this 
 LAST = "last-run.json"                  # how the last one ended (read by `ccx q ls`, for a --bg run's lead)
 
 
+LOCK_WAIT_S = 1.0                       # a scanner lets go, and a new owner has written who it is, well within this
+
+
 def runner(root: Path) -> dict | None:
-    """The `q run` working on this queue now, or None (no lock, or its process is gone)."""
+    """The `q run` working on this queue now, or None (no lock, or the process it names is gone). A lock that is there
+    and stays refused (Windows, another program has it open) is held by someone not known: {"pid": None, "unknown":
+    why} (#1633). One that is still empty was made this moment, or its owner was killed right then: asked again too."""
     from ..runners import pid_alive
-    try:
-        info = json.loads((wq.qdir(root) / RUNNER).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return info if isinstance(info, dict) and pid_alive(info.get("pid")) else None
+    f = wq.qdir(root) / RUNNER
+    for left in reversed(range(round(LOCK_WAIT_S / 0.05))):
+        try:
+            info = json.loads(f.read_text(encoding="utf-8"))
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as e:
+            if not left:
+                return {"pid": None, "unknown": f"{f} cannot be read ({e.strerror or e})"}
+        except ValueError:
+            if not left:
+                return None
+        else:
+            return info if isinstance(info, dict) and pid_alive(info.get("pid")) else None
+        time.sleep(0.05)
 
 
 def _claim(root: Path, run_id: str | None = None) -> dict | None:
@@ -1135,11 +1166,15 @@ def _claim(root: Path, run_id: str | None = None) -> dict | None:
 
 def _release(root: Path) -> None:
     f = wq.qdir(root) / RUNNER
-    try:
-        if json.loads(f.read_text(encoding="utf-8")).get("pid") == os.getpid():
-            f.unlink()
-    except (OSError, ValueError):
-        pass
+    for _ in range(round(LOCK_WAIT_S / 0.05)):
+        try:
+            if json.loads(f.read_text(encoding="utf-8")).get("pid") == os.getpid():
+                f.unlink()
+            return
+        except PermissionError:           # held open for a moment: left behind, it would name a process that goes on
+            time.sleep(0.05)
+        except (OSError, ValueError):
+            return
 
 
 BG = "CCX_QUEUE_BG"                     # set for the detached child of `q run --bg`, which tells the lead when it ends
@@ -1175,6 +1210,10 @@ def _background(a, root: Path) -> int:
 
 
 def _busy(held: dict) -> dict:
+    if held.get("unknown"):
+        return {"stopped": "already running", "unknown": held["unknown"],
+                "ask": "whether another `ccx q run` is working on this queue is not known, so nothing was started: "
+                       "close the program that has that file open, then try again"}
     return {"stopped": "already running", "pid": held.get("pid"),
             "ask": "another `ccx q run` is working on this queue: follow it with `ccx q ls`, or stop that process "
                    "first"}
@@ -1344,7 +1383,12 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
         q = wq.load(root)
         for it in q["items"].values():
             if it["status"] == "doing" and (not batch or batch.can_recover(it)):
-                runs = item_runs(p, root, it)
+                unread: list[str] = []
+                runs = item_runs(p, root, it, unread)
+                if it.get("live") in unread:                 # it may have finished: starting it again could redo it
+                    done.append({"id": it["id"], "skipped": f"the record of its run {it['live']} cannot be read now, so "
+                                 "how it ended is not known: try `ccx q resume` again"})
+                    continue
                 spent = _runs_cost(runs)                     # never reached the item: run() didn't return
                 cost = round(float(it.get("cost_usd") or 0) + spent, 6)
                 unk = {"cost_unknown": True} if any(_cost_unknown(p, r) for r in runs) else {}
