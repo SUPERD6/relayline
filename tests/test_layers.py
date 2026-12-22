@@ -73,7 +73,7 @@ class TheCheck(unittest.TestCase):
     def test_a_known_one_passes_and_its_line_must_go_once_it_is_gone(self):
         table = {**TABLE, "known": ["a -> c"]}
         self.assertEqual(self.run_on({"a": "from . import c\n"}, table)[0], [])
-        self.assertIn("a -> c: this import is gone, delete its line", self.run_on({}, table)[0][0])
+        self.assertIn("a -> c: no longer a wrong-way import, delete its line", self.run_on({}, table)[0][0])
 
     def test_one_that_an_open_pull_request_moves_may_be_there_or_not(self):
         table = {**TABLE, "moving": ["a -> c"]}
@@ -83,9 +83,11 @@ class TheCheck(unittest.TestCase):
     def test_a_module_without_a_layer_or_with_two(self):
         said = self.run_on({"new": ""})[0][0]
         self.assertIn("ccx module new is in no layer: add the line `\"new\",`", said)
-        self.assertIn("allow low or high", said)
+        self.assertTrue(said.endswith("allow low or high"))
         self.assertTrue(self.run_on({"new": "from . import c\n"})[0][0].endswith("allow high"))
-        self.assertTrue(self.run_on({"a": "from . import new\n", "new": ""})[0][0].endswith("allow low"))
+        self.assertIn("allow low. An optional feature goes in high,",
+                      self.run_on({"a": "from . import new\n", "new": ""})[0][0])
+        self.assertIn("allow none of them", self.run_on({"a": "from . import new\n", "new": "from . import c\n"})[0][0])
         twice = {**TABLE, "layers": {"low": ["__init__", "a", "b"], "high": ["a", "c", "d", "d.e"]}}
         self.assertIn("a is in two layers", self.run_on({}, twice)[0][0])
 

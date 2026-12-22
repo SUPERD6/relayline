@@ -52,7 +52,8 @@ known = [
     "zstdlines -> context_share",
 ]
 
-# An open pull request adds or removes these. Once it is merged: delete the line, or move it to `known`.
+# An open pull request adds or removes these. Once it is merged, delete the line of one it removed (lower the number in
+# the test too) and move one it added to `known`.
 moving = [
     "ability -> ui",  # removed by #1545
     "config -> agents.acp",  # added by #1543
@@ -274,6 +275,6 @@ shells = [
     "ui_grants",
     "workbench_actions",
 ]
-# optional features that can be installed and removed: nothing in ccx may import them, so that a missing or broken one
+# optional features that can be installed and removed: no earlier layer may import them, so that a missing or broken one
 # never stops ccx; they are found by name at run time and use what the layers before offer
 extras = []

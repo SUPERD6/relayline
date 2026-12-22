@@ -68,14 +68,16 @@ def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], set[t
         last = min((rank[a][0] for a, b in found if b == n and a in rank), default=len(names) - 1)
         wrong.append(f"ccx module {n} is in no layer: add the line `\"{n}\",` to one list under [layers] in "
                      f"scripts/layers.toml, by what it does; what it imports and what imports it allow "
-                     f"{' or '.join(names[first:last + 1]) or 'none of them: one of those imports goes the wrong way'}")
+                     f"{' or '.join(names[first:last + 1]) or 'none of them: one of those imports goes the wrong way'}"
+                     + (f". An optional feature goes in {names[-1]}, and then nothing before it may import it"
+                        if last < len(names) - 1 else ""))
     known = set(table["known"])
     back = {(a, b) for a, b in found if a in rank and b in rank and rank[a][0] < rank[b][0]}
     for a, b in sorted(back):
         if f"{a} -> {b}" not in known | set(table["moving"]):
             wrong.append(f"{found[a, b]}: {a} ({rank[a][1]}) imports {b} ({rank[b][1]}), a later layer. "
                          f"Move the shared part down, or have the caller pass it in")
-    wrong += [f"{line}: this import is gone, delete its line under `known` in scripts/layers.toml"
+    wrong += [f"{line}: no longer a wrong-way import, delete its line under `known` in scripts/layers.toml"
               for line in sorted(known - {f"{a} -> {b}" for a, b in back})]
     return wrong, back
 
@@ -115,6 +117,8 @@ def main(argv: list[str]) -> int:
               f"pairs importing each other {sum((b, a) in found for a, b in found) // 2}, "
               f"groups that all reach each other {knots(found)}, "
               f"without the wrong-way ones {knots(found.keys() - back)}")
+        there = {f"{a} -> {b}" for a, b in back}
+        print("under `moving`, not there now:", *sorted(set(table["moving"]) - there), sep="\n  ")
         print("in the table, no such file:", *sorted({n for v in table["layers"].values() for n in v} - modules))
     for line in wrong:
         print(line, file=sys.stderr)
