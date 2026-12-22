@@ -76,6 +76,7 @@ class TestSameTask(Env):
             self.assertEqual((out["run_id"], out["state"]), (out["same_task"], "running"))     # goes on with that one
             self.assertEqual(out["next"], f"ccx show {out['run_id']} --wait")
             self.assertIn("--again", out["again"])
+            self.assertIn("no message comes", out["note"])
         self.assertEqual(len(self.runs()), 1)                    # nothing started, no empty folder left
         self.go_file.touch()
         self.assertEqual(json.loads(first.communicate(timeout=120)[0])["run_id"], self.runs()[0])
@@ -119,6 +120,13 @@ class TestSameTask(Env):
         self.start("--again", "look at a.py")
         self.working()
         self.assertEqual(self.said("look at a.py")["same_task"], self.runs()[0])
+
+    def test_a_sub_agent_is_not_told_to_wait_for_the_run_it_works_in(self):
+        self.start("look at a.py")
+        self.working()
+        r = self.ccx(*RUN, "look at a.py", env={"CCX_DEPTH": "1", "CCX_PARENT_RUN": self.runs()[0]})
+        self.assertIn("refusing to delegate from inside a sub-agent", r.stdout + r.stderr)
+        self.assertNotIn("same_task", r.stdout)
 
     def test_other_words_of_the_person_make_it_another_task(self):
         for n in ("one", "two"):
