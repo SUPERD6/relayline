@@ -4,6 +4,8 @@ written once, in ccx/agents/codex_log.py: the last test finds them spelled anywh
 import ast
 import json
 import os
+import shutil
+import subprocess
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -12,7 +14,7 @@ import pytest
 
 from test_ccx import Env
 
-from ccx import actual_model, context, learn, leadcost, ledger, quota, recover, relay_usage, reqstats
+from ccx import actual_model, context, delegate, learn, leadcost, ledger, quota, recover, relay_usage, reqstats
 from ccx import rolloutcache, trial, ui, usage
 from ccx.agents.codex import parse_codex
 from ccx.config import Paths, codex_home, paths
@@ -132,6 +134,44 @@ class TestARunThroughCcx(Env):
         [b] = ledger.load_run(Paths(self.hub), out["run_id"])["attempts"]
         assert b["usage"]["output_tokens"] == 300
 
+    def cap(self, *args, **env):
+        """A run whose own sub-agent's session cannot be read, watched against `[subagents] max_usd`: (stderr, attempt)."""
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text("[subagents]\nmax_usd = 0.5\nwatch_every_sec = 0.3\n", encoding="utf-8")
+        r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--no-escalate", "--no-fallback", *args, "x",
+                     env={"FAKE_BIG_CHILD": "1", "FAKE_CHILD_RENAMED": "1", "FAKE_STATUS": "hang", **env})
+        [a] = ledger.load_run(Paths(self.hub), json.loads(r.stdout)["run_id"])["attempts"]
+        return r.stderr, a
+
+    def test_the_spending_cap_says_that_it_cannot_see_a_sub_agent_and_goes_on(self):
+        err, a = self.cap(FAKE_HANG_S="2.5")
+        assert a["ok"], a
+        assert err.count("does not count them") == 1 and "[subagents] max_usd" in err
+        assert a["subagents_unread"]["n"] == 1 and "does not count them" in a["subagents_unread"]["note"]
+        # its own usage is known: a lower bound for the caps, not a price
+        assert a["usage"]["output_tokens"] == 150 and a["ae_usd"] > 0 and a["usage_partial"] and learn.cost_unknown(a)
+
+    def test_a_stopped_run_with_such_a_sub_agent_is_of_unknown_cost_too(self):
+        _, a = self.cap("--timeout", "4", FAKE_HANG_S="30")
+        assert a["kind"] == "timeout" and a["usage"]["output_tokens"] > 0
+        assert a["usage_partial"] and a["subagents_unread"]["n"] == 1
+
+
+def child_session(*rows, n=5):
+    child = SID[:-1] + str(n)
+    return child, session(meta(child, parent=SID), *rows, sid=child)
+
+
+def test_the_known_part_alone_can_reach_the_sub_agents_cap(capsys):
+    child_session(count(FORMS["output renamed"]))
+    check = lambda usd: delegate._spend_watch(paths(), {}, "codex", {"model": "gpt-6-luna"},  # noqa: E731
+                                              {"session_id": SID, "run_id": "r1"}, 0.0, usd)
+    under = check(0.5)
+    assert under() is None and under() is None
+    assert capsys.readouterr().err.count("--budget") == 1                    # said once, not at every look
+    child_session(count(dict(times(1), input_tokens=50_000_000)), n=6)
+    assert check(0.5)().startswith("stopped: its own sub-agents spent $")
+
 
 @forms
 def test_the_new_leads_usage_after_a_relay_is_unknown(bad):
@@ -200,12 +240,8 @@ def test_a_model_that_cannot_be_read_is_unknown():
 
 
 def test_a_compressed_session_with_unreadable_usage_is_read_in_part(monkeypatch):
-    from ccx import zstdlines
+    packed(monkeypatch)
     f = session(meta(), turn(), count(times(1)), count(FORMS["output renamed"]), ext=".zst")
-    rolloutcache.forget()
-    monkeypatch.setattr(zstdlines, "decoder_available", lambda: "node")
-    monkeypatch.setattr(zstdlines, "iter_rollouts", lambda files, needles, *a: (
-        zstdlines.RolloutResult(x, "ok", "", x.read_text(encoding="utf-8").splitlines()) for x in files))
     for _ in range(2):                                                     # decoded, then from the cache
         events, unread, skipped = read(compressed=True)
         assert len(events) == 1 and unread == [f.name] and len(skipped) == 1
@@ -236,6 +272,47 @@ def test_a_window_with_unreadable_usage_is_not_summed_as_a_smaller_one():
     assert got is None and "form this ccx does not know" in why
 
 
+def packed(monkeypatch):
+    """Compressed session files are "decoded" by reading them as they are."""
+    from ccx import zstdlines
+    rolloutcache.forget()
+    monkeypatch.setattr(zstdlines, "decoder_available", lambda: "node")
+    monkeypatch.setattr(zstdlines, "iter_rollouts", lambda files, needles, *a: (
+        zstdlines.RolloutResult(x, "ok", "", x.read_text(encoding="utf-8").splitlines()) for x in files))
+
+
+@pytest.mark.parametrize("ext", ["", ".zst"])
+def test_a_leads_own_sub_agent_with_unreadable_usage_makes_its_window_unknown(monkeypatch, ext):
+    packed(monkeypatch)
+    child = SID[:-1] + "5"
+    session(meta(), turn(), count(times(1)))
+    session(meta(child, parent=SID), turn(), count(times(1)), count(FORMS["output renamed"]), sid=child, ext=ext)
+    if not ext:                                                            # `window_usage` reads no compressed files
+        w = usage.window_usage("codex", 0, None, set(), SID)
+        assert w["usage"] == {} and w["unread"] == 1
+    for _ in range(2):                                                     # decoded, then from the cache
+        lead = trial._lead(paths(), "codex", 0, time.time(), SID, set(), compressed=True)
+        assert "form this ccx does not know" in lead["unmeasured"] and lead["usd"] == 0
+        rolloutcache.forget()
+
+
+@pytest.mark.parametrize("ext", ["", ".zst"])
+def test_only_the_window_the_unreadable_usage_falls_in_is_unknown(monkeypatch, ext):
+    packed(monkeypatch)
+    now = time.time()
+    session(meta(t=now - 100), turn(), count(times(1), t=now - 90), count(FORMS["input renamed"], t=now - 60),
+            count(FORMS["input renamed"], t=now - 50), count(times(4), t=now - 30), ext=ext)
+
+    def known(start, end):
+        lead = trial._lead(paths(), "codex", now - start, now - end, SID, set(), compressed=True)
+        if not ext:
+            assert ("unread" in usage.window_usage("codex", now - start, now - end, set(), SID)) == ("unmeasured" in lead)
+        return None if "unmeasured" in lead else lead["tokens"]
+    assert known(95, 70) == 1010                                           # before it
+    assert known(95, 55) is known(95, 40) is None                          # in it, not made up for yet
+    assert known(95, 10) == 4040                                           # the next running total has it
+
+
 def test_a_self_run_of_unknown_usage_is_left_out_of_a_trial(monkeypatch):
     row = {"type": "selfrun", "trial": "t1", "usage4": {}, "ae_usd": None, "ts": 1.0, "ok": True, "bucket": "b", "agent": "codex"}
     monkeypatch.setattr(ledger, "rows", lambda p: [row, {**row, "usage4": usage.usage_dict(fresh=5), "ae_usd": 0.1}])
@@ -264,6 +341,35 @@ def test_a_running_total_after_the_unreadable_record_is_enough_for_a_stopped_run
     assert recover.partial_usage("codex", SID, since=time.time() - 50)[0]["output_tokens"] == 20
 
 
+def test_a_repeated_running_total_does_not_cover_a_request_it_was_written_before():
+    now = time.time()
+    session(meta(), count(times(1), t=now - 40), request(FORMS["output renamed"], t=now - 30), count(times(1), t=now - 20))
+    assert recover.partial_usage("codex", SID, since=now - 50)[0] == {}
+
+
+NOTHING = pytest.mark.parametrize("payload", [{"usage": None}, {"usage": {}}, {"thread_id": SID}], ids=["null", "empty", "absent"])
+
+
+@NOTHING
+def test_a_request_that_reports_no_usage_is_passed_over(payload):
+    row = {**request(None), "payload": payload}
+    session(meta(), request(times(1)), row)
+    assert reqstats.codex_inputs(SID, 0.0) == [1000]
+    assert recover.partial_usage("codex", SID, since=1.0)[0]["output_tokens"] == 10
+
+
+@NOTHING
+def test_a_request_without_usage_still_says_that_the_session_is_older(payload):
+    now = time.time()
+    session(meta(), {**request(None, t=now - 60), "payload": payload}, count(times(5), t=now - 20))
+    assert recover.partial_usage("codex", SID, since=now - 50)[0] == {}     # how much of the total is this attempt's: unknown
+
+
+def test_a_request_whose_usage_moved_is_unknown():
+    session(meta(), request(times(1)), {**request(None), "payload": {"thread_id": SID, "token_usage": GOOD}})
+    assert reqstats.codex_inputs(SID, 0.0) == [] and recover.partial_usage("codex", SID, since=1.0)[0] == {}
+
+
 @forms
 def test_request_sizes_are_unknown_when_one_cannot_be_read(bad):
     session(meta(), request(times(1)), request(bad))
@@ -271,13 +377,16 @@ def test_request_sizes_are_unknown_when_one_cannot_be_read(bad):
 
 
 @forms
-def test_a_runs_own_sub_agent_that_cannot_be_read_makes_the_usage_unknown(bad):
+def test_a_runs_own_sub_agent_that_cannot_be_read_leaves_the_known_part(bad):
     from ccx.agents.codex import _add_children
-    child = SID[:-1] + "5"
-    session(meta(child, parent=SID), count(times(1)), count(bad), sid=child)
-    unread, kids = [], {}
+    child, _ = child_session(count(times(1)), count(bad))
+    unread = []
     assert usage.codex_children(SID, 0.0, unread=unread) == {} and unread == [child]
-    assert _add_children(usage.usage_dict(fresh=1, out=1), SID, 0.0, kids) == {} and kids == {}
+    other, _ = child_session(count(times(2)), n=6)
+    unread, kids = [], {}
+    got = _add_children(usage.usage_dict(fresh=1, out=1), SID, 0.0, kids, unread)
+    assert (got["input_tokens"], got["cached_input_tokens"], got["output_tokens"]) == (1201, 800, 21)
+    assert unread == [child] and list(kids) == [other]                     # said, and counted once it can be read
 
 
 # ------------------------------------------------------------------ the page, the lead's cost view, the quota
@@ -286,12 +395,27 @@ def test_live_tokens_on_the_page_are_unknown(bad):
     session(meta(), count(times(1)), count(bad))
     rec = {"run_id": "r1", "to": "codex", "session_id": SID, "state": "running", "ts": time.time()}
     assert ui.live(ui.Reader(paths()), rec)["tokens"] is None
+    # not what the attempts before this one used
+    rec["attempts"] = [{"usage": usage.usage_dict(fresh=700, out=50)}]
+    assert ui.piece_of_run(ui.Reader(paths()), rec, None, time.time(), "t")["tokens"] is None
 
 
 @forms
 def test_the_first_turn_of_a_lead_is_unknown_not_a_later_turn(bad):
     f = session(meta(), turn(), count(info={"last_token_usage": bad}), count(info={"last_token_usage": times(30)}))
     assert leadcost.breakdown(paths(), "codex", f)["first_turn_tokens"] is None
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs node")
+def test_the_page_says_an_unknown_first_turn_is_unknown():
+    js = (ROOT / "ccx" / "ui_static" / "app.js").read_text(encoding="utf-8")
+    body = js[js.index("  function leadBody(key) {"):js.index("  function leadsCostHTML(d) {")]
+    code = ("const LEADC = {k: {ok: {found: true, first_turn_tokens: null}}, n: {ok: {found: true, first_turn_tokens: 7}}};"
+            "const t = (k, p) => p ? k + JSON.stringify(p) : `<${k}>`, tok = String;" + body +
+            "console.log(leadBody('k')); console.log(leadBody('n'));")
+    out = subprocess.run([shutil.which("node"), "-e", code], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    unknown, known = out.splitlines()
+    assert '"t":"<unknown>"' in unknown and '"t":"7"' in known
 
 
 def test_cache_breaks_say_how_many_requests_could_not_be_read():
