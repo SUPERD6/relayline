@@ -272,7 +272,7 @@
         if (destroyed) return;
         lines = [];
       },
-      onChunk(newChunks) {
+      onChunk(newChunks, meta) {
         if (destroyed || !Array.isArray(newChunks)) return;
         for (const c of newChunks) {
           lines.push({ seq: c.seq ?? lines.length, kind: c.kind || "stdout", text: String(c.text ?? "") });
@@ -281,7 +281,7 @@
           lines = lines.slice(lines.length - maxLines);
         }
         state = "streaming";
-        render();
+        if (!meta) render();                 // else onMeta follows and draws once for both
       },
       onMeta(meta) {
         if (destroyed || !meta) return;

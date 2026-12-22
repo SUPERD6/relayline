@@ -53,16 +53,19 @@ class TestLiveRun(Env):
                         if (body and ready(body)) or time.time() > end:
                             return body
                         time.sleep(.1)
-                live = until(lambda b: b["chunks"] or b["status"] == "finished")
+                live = until(lambda b: b["source"] == "events" and b["chunks"] or b["status"] == "finished")
                 self.go.touch()
                 done = until(lambda b: b["status"] == "finished", live["next_cursor"])
         finally:
             self.go.touch()
             proc.wait(timeout=60)
-        return live, done, look
+            end = time.time() + 30                # a --bg run writes a little more after it says finished
+            while any(runners.ccx_alive(ledger.read_record(f)) for f in p.runs.glob("*/run.json")) and time.time() < end:
+                time.sleep(.05)
+        return live, done
 
     def test_a_foreground_run_shows_its_agents_words_while_it_works(self):
-        live, done, _ = self.watch()
+        live, done = self.watch()
         self.assertEqual((live["status"], live["source"], live["eof"]), ("running", "events", False))
         self.assertEqual([(c["kind"], c["text"]) for c in live["chunks"]], [("message", "reading the parser first")])
         self.assertEqual((done["source"], done["reset"], done["cursor"]), ("events", False, live["next_cursor"]))
@@ -70,7 +73,7 @@ class TestLiveRun(Env):
         self.assertNotIn("reading the parser first", [c["text"] for c in done["chunks"]])       # not shown twice
 
     def test_a_background_run_shows_them_too(self):
-        live, done, _ = self.watch("--bg")
+        live, done = self.watch("--bg")
         self.assertEqual((live["status"], live["source"]), ("running", "events"))
         self.assertEqual([c["text"] for c in live["chunks"]], ["reading the parser first"])
         self.assertEqual((done["source"], done["reset"]), ("events", False))
@@ -149,7 +152,7 @@ def test_a_long_unfinished_event_is_held_back(run_dir):
 
 def test_two_large_attempts_open_at_the_tail(run_dir):
     p, d, state = run_dir
-    half = (says("y" * 200) + "\n") * (ws.MAX_TAIL_READ_BYTES // 400)
+    half = (says("y" * 60_000) + "\n") * (ws.MAX_TAIL_READ_BYTES // 100_000)
     for n in (0, 1, 2):
         (d / f"events.{n}.log").write_text(half, encoding="utf-8", newline="")
     state("finished")
@@ -158,6 +161,36 @@ def test_two_large_attempts_open_at_the_tail(run_dir):
     assert all(c["kind"] == "message" for c in body["chunks"])
     again = ws.read_stream(p, "r", after=body["next_cursor"])
     assert not again["reset"] and again["chunks"][0]["seq"] == body["next_cursor"]
+
+
+def test_an_agent_that_printed_nothing_leaves_the_error_visible(run_dir):
+    p, d, _ = run_dir
+    ledger.write_record(d, {"run_id": "r", "state": "finished", "to": "codex", "error": "unknown option --x"})
+    (d / "events.0.log").write_bytes(b"")
+    body = ws.read_stream(p, "r")
+    assert (body["source"], texts(body)) == ("summary", ["unknown option --x"])
+    (d / "bg.log").write_bytes(b"ccx: could not start\n")
+    assert texts(ws.read_stream(p, "r")) == ["ccx: could not start"]
+
+
+@pytest.mark.parametrize("alive", [True, False])
+def test_an_abandoned_run_goes_on_until_its_ccx_is_gone(run_dir, monkeypatch, alive):
+    p, d, state = run_dir
+    state("abandoned")
+    monkeypatch.setattr(ws, "ccx_alive", lambda rec: alive)
+    (d / "bg.log").write_bytes(b"ccx: closed\n")
+    (d / "events.0.log").write_bytes((says("one") + "\n").encode())
+    body = ws.read_stream(p, "r")
+    assert (texts(body), body["eof"]) == ((["one"], False) if alive else (["one", "ccx: closed"], True))
+
+
+def test_a_claude_agents_commands_and_files_are_named():
+    def line(*blocks):
+        return ws._format_event_line(json.dumps({"type": "assistant", "message": {"content": list(blocks)}}))[:2]
+    assert line({"type": "tool_use", "name": "Bash", "input": {"command": "pytest -q"}}) == ("tool", "tool: Bash pytest -q")
+    assert line({"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}},
+                {"type": "tool_use", "name": "Todo", "input": None}) == ("tool", "tool: Read a.py, Todo")
+    assert line({"type": "thinking", "thinking": "x", "signature": "y" * 900}) == ("tool", "tool: (thinking)")
 
 
 def test_bookkeeping_events_are_named_not_dumped():

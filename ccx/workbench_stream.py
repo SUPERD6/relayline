@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import guardrails, ledger
 from .config import Paths, loads_deep_safe
+from .runners import ccx_alive
 
 EVENTS_RE = re.compile(r"events\.(\d{1,6})\.log")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -70,7 +71,11 @@ def _format_event_line(raw: str) -> tuple[str, str, str | None]:
                     body = next((x["text"] for x in body if isinstance(x, dict) and x.get("text")), "")
                 return "tool", _clip_line("result: " + (str(body or "").strip().splitlines() or [""])[0][:240]), ts
             if isinstance(blk, dict) and blk.get("type") == "tool_use":
-                names.append(str(blk.get("name") or "tool"))
+                args = blk.get("input") if isinstance(blk.get("input"), dict) else {}
+                what = next((args[k] for k in ("command", "file_path", "path", "pattern") if args.get(k)), "")
+                names.append(f"{blk.get('name') or 'tool'} {str(what).strip()[:240]}".strip())
+            elif isinstance(blk, dict) and blk.get("type") in ("thinking", "redacted_thinking"):
+                names.append("(thinking)")
             elif isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text"):
                 return "message", _clip_line(str(blk["text"])), ts
         if names:
@@ -92,7 +97,7 @@ def _read_part(path: Path, at: int, end: int, *, base: int, limit: int, used: in
         fh.seek(at)
         # If we jumped into the middle of a huge file, advance past a bounded partial first line.
         if skip:
-            skipped = fh.readline(MAX_LINE_CHARS * 4)
+            skipped = fh.readline(MAX_EVENT_BYTES if formatter else MAX_LINE_CHARS * 4)
             if skipped.endswith(b"\n"):
                 at += len(skipped)
             else:
@@ -173,8 +178,9 @@ def _stream_parts(p: Paths, run_dir: Path, is_running: bool) -> tuple[str, list[
 
     bg = [(f, None) for f in (run_dir / "bg.log",) if inside(f)]
     # What each attempt's sub-agent printed, written as it comes (delegate.py). An earlier attempt no longer changes.
+    # One that printed nothing leaves an empty file: what ccx says about the failure is worth more than that.
     numbered = sorted((int(m[1]), f) for f in run_dir.glob("events.*.log") if (m := EVENTS_RE.fullmatch(f.name)))
-    events = [(f, _format_event_line) for _, f in numbered if inside(f)]
+    events = [(f, _format_event_line) for _, f in numbered if inside(f) and f.stat().st_size]
     if events:
         # ccx's own output comes last, and only once it cannot grow in front of another attempt.
         return "events", events + ([] if is_running else bg)
@@ -207,7 +213,8 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
 
     raw_state = rec.get("state")
     status = raw_state if isinstance(raw_state, str) and raw_state else "unknown"
-    is_running = status == "running"
+    # After `ccx stop --abandon` the closed run's ccx, and its sub-agent, may still be writing.
+    is_running = status == "running" or (status == "abandoned" and ccx_alive(rec))
     chunks: list[dict] = []
     start = 0
     next_cursor = 0
