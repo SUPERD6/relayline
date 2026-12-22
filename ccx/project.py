@@ -412,10 +412,10 @@ def _mark_seen(root: Path, me: str, todo: list) -> None:
     seen = _seen(root)
     old = seen.get(me)
     names = old if isinstance(old, list) else []
-    if isinstance(old, str):                 # convert: everything up to that timestamp was shown
+    if isinstance(old, str):                 # convert: everything to me up to that timestamp was shown
         for f in (root / ".ccx" / "handoffs").glob("*.md"):
             m = _HEAD.match(f.read_text(encoding="utf-8", errors="replace"))
-            if m and m.group(3) <= old:
+            if m and m.group(3) <= old and m.group(2) in (me, "any"):   # (it never covered ones to others, #1519)
                 names.append(f.name)
     hdir = root / ".ccx" / "handoffs"      # forget only files that are gone, never one that still exists
     keep = {n for n in (*names, *(f.name for f, _, _ in todo)) if (hdir / n).exists() or (hdir.parent / n).exists()}

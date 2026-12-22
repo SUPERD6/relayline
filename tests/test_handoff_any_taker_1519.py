@@ -149,3 +149,33 @@ def test_start_hook_takeover_notice_yields_only_to_handoffs_to_me(tmp_path, monk
     _handoff(repo, "codex", "claude", "## Next\n- to claude\n")
     main(["mem", "delta", "--as", "claude"])
     assert calls == [False, True]
+
+
+def test_start_hook_holds_my_own_on_resume_and_reads_stdin_once(tmp_path, monkeypatch):
+    from ccx import takeover
+    from ccx.cli import main
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    _handoff(repo, "claude", "codex", "## Next\n- written by claude\n")
+    reads, hooks = [], []
+    source = {"source": "resume"}
+    monkeypatch.setattr(takeover, "_hook_input", lambda: reads.append(1) or dict(source))
+    monkeypatch.setattr(takeover, "start_line", lambda *a, **k: hooks.append(k.get("hook")) or "")
+    monkeypatch.chdir(repo)
+    main(["mem", "delta", "--as", "claude"])
+    assert len(reads) == 1 and hooks == [{"source": "resume"}]       # read once, handed on to the notice
+    assert "claude" not in _seen(repo)                                # held back, not marked
+    source["source"] = "startup"
+    main(["mem", "delta", "--as", "claude"])
+    assert "claude" in _seen(repo) and hooks[-1] == {"source": "startup"}
+
+
+def test_converting_an_old_mark_keeps_handoffs_to_others_unseen(tmp_path):
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    _put(repo, "claude", "codex", "2026-12-16T09:00:00", "## Next\n- mine to codex\n")
+    _put(repo, "codex", "claude", "2026-12-16T10:00:00", "## Next\n- to claude\n")
+    (repo / ".ccx" / "handoff.seen.json").write_text(json.dumps({"claude": "2026-12-16T11:00:00"}), encoding="utf-8")
+    _put(repo, "codex", "claude", "2026-12-16T12:00:00", "## Next\n- newer to claude\n")
+    assert "newer to claude" in project.pending_handoff(repo, "claude", own=False)
+    assert "2026-12-16T090000-claude-to-codex.md" not in _seen(repo)["claude"]
