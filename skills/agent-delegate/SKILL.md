@@ -48,6 +48,10 @@ odds, and `say`.
 - `worth_offering: false` → do it yourself and don't mention it.
 - `worth_offering: true` without `authorized` → ask with that one line (cost and odds, nothing more) and wait;
   don't start the work meanwhile.
+- A standing instruction of the person's own that already covers this kind of work (e.g. "in my own repositories,
+  delegate file edits without asking: limit the files, review afterwards as usual") is the yes: don't ask again;
+  tell them the `say` line and go on as below, scoped, checked and reviewed as usual. This skill's other limits stay;
+  other people's, team and research projects follow their own rules.
 - yes → `ccx run --proposal <id> --minutes <n> [--check "CMD"] "brief"`, **without `--no-ab`** (that flag marks an
   evaluation run, which no statistic counts; a running `ccx trial` may hand the task back to you: then do it and
   close it with `ccx ab done`). Check it (section 4) and always give `ccx verify <run_id> --ok 1|0`.
@@ -164,8 +168,9 @@ sub-agent. The extra requests came from the habits below.
   `ccx q run --retry ID --force --reason "what changed"` (see `references/three-way.md`).
   `last_run` with `stopped: backpressure` (quota/auth): start nothing new
   until it has reset.
-- **Leave `--review` at its default (auto)**; `--review on` / `--risk visible` only for risky or user-facing work
-  (and for an L2 auto-merge, which needs a passed review).
+- **Leave `--review` at its default (auto)** unless the person's own rules set it otherwise (some turn the automatic
+  extra review off with `--review off` and arrange reviews separately); `--review on` / `--risk visible` only for risky
+  or user-facing work (and for an L2 auto-merge, which needs a passed review).
 - **Never ask the sub-agent to commit** (Codex's sandbox blocks `.git` writes: wasted turns). You commit after
   accepting.
 - **A project named, no path given** ("the desk pet"): `ccx where "<their words>"` (code only, free); one `pick` →
