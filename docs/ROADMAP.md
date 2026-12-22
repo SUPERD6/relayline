@@ -98,7 +98,7 @@ linked closed issues.
 | Real lead re-read per request (cache read, median) | **225,389** tokens; input total median 228,362; p25 152,060, p75 358,902, p90 545,958; 40,242 requests, 706 sessions, 2026-10-23 to 11-25; weekly medians 151k–284k; this repo's main directory median 304,944 | 352k (one week in October) | [#532](https://github.com/SUPERD6/relayline/issues/532) |
 | Install-but-not-used overhead (lead's first request) | ≈ 710 tokens fresh default install (600–1,310), ≈ 470 on the maintainer's machine; 0.31% / 0.21% of 225k; worst case ≈ 1,700 = 0.75% (estimate, ±30%) | — | [#531](https://github.com/SUPERD6/relayline/issues/531) |
 | Delegation cost split (26 units, estimate) | lead handover 22.7% of cost / 5.2% of time; work 37.3% / 62.5%; check and review 3.3% / 13.9%; repair or escalation 36.7% / 18.0% (sub-agent start 0.4% of time, cost folded into work). Fixed overhead (handover + sub-agent start + check/review) is only about 19.5% of wall time; serial slowness comes mainly from the sub-agent redoing the work and re-checking, not from handover, and the cost shares are pulled by a few escalation events | — | [#530](https://github.com/SUPERD6/relayline/issues/530) |
-| Daily A/B samples (10% of delegable tasks done alone) | 0 | — | [#532](https://github.com/SUPERD6/relayline/issues/532) |
+| Daily A/B samples (delegable tasks done alone; 10% until 2026-12-22, now off by default) | 0 | — | [#532](https://github.com/SUPERD6/relayline/issues/532) |
 
 **Why $182 was wrong.** It appears in no repository file and the ledger cannot reproduce it. The repository only
 holds two lead estimates ($154 on 2026-11-07, about $165 on 2026-11-16). On the evaluation basis the ledger gives

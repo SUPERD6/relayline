@@ -72,7 +72,7 @@ mechanism; the content stays on their own machine.
 7. **Accounting and dashboard** (`ccx/ledger.py`, `ccx/usage.py`, `ccx/report.py`):
    - Tokens are normalized to 4 buckets (fresh, cache write, cache read, output) and priced into API-equivalent USD.
    - The lead's own usage is read from the tools' session logs, excluding sub-agent sessions.
-   - Savings come two ways: a per-run estimate with a CI, and ~10% measured A/B samples.
+   - Savings come two ways: a per-run estimate with a CI, and measured A/B samples (off by default).
    - `ccx report` writes an offline one-file dashboard; `--publish` commits it to a private repo.
 8. **Reading compressed Codex sessions** (`ccx/zstdlines.py` decodes, `ccx/rolloutcache.py` caches; #904;
    experimental):

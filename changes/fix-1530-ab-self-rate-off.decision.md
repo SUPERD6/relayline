@@ -1,0 +1,1 @@
+| 2026-12-22 | A/B self-run sampling is off by default (`ab_self_rate` 0.1 to 0); switch, `ccx ab` and collected samples stay (lead decision, no new measurement) | A/B 自己做抽样默认关（`ab_self_rate` 0.1 改 0）；开关、`ccx ab` 和已有样本保留（统筹决定，没有新实测） | Spends lead tokens nobody asked for and is hard to understand (#1530) / 花了没人要求的主导 token，行为难懂 | `config/tiers.toml`, #1530 |
