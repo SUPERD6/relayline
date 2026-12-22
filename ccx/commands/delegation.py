@@ -101,11 +101,17 @@ def _background(argv: list[str], p, procs: list | None = None) -> dict:
     """Re-run this exact command detached; the run id is fixed up front so the caller can poll it. `procs`, when
     given, gets the detached process (for `--bg --wait N`, which waits on it in the same call)."""
     from .common import detach
-    run_id = ledger.new_run_id(p)                # its folder made here: no other run can draw the same id
+    given = os.environ.pop("CCX_BG_ID", "")      # drawn by a caller that must know the id whatever happens (mcp_jobs)
+    if given and (not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", given) or not (p.runs / given).is_dir()
+                  or any((p.runs / given / f).exists() for f in ("bg.log", "run.json"))):     # a stop.request may be there
+        raise ValueError("CCX_BG_ID names no run id reserved here; nothing was started")
+    run_id = given or ledger.new_run_id(p)       # its folder made here: no other run can draw the same id
     log = p.runs / run_id / "bg.log"
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)
     proc = detach(_without_wait(argv), log, {"CCX_RUN_ID": run_id, "CCX_LEAD_VIEW": "full"})
+    if run_id == given:
+        (p.runs / run_id / "bg.pid").write_text(str(proc.pid), encoding="ascii")
     if procs is not None:
         procs.append(proc)
     # peek: a look now, without waiting (it follows a review fix round too). Named `check` earlier: renamed so it
@@ -938,12 +944,14 @@ def cmd_ask(a) -> int:
     else:
         if a.effort:
             print(EFFORT_ALONE_NOTE, file=sys.stderr, flush=True)
-        spec = tier_spec_safe(cfg, "T2", to)
+        from ..agents import model_hint, own_model
+        row = tier_spec_safe(cfg, "T2", to)
+        spec = row or own_model(to)
         if not spec:
-            from ..agents import model_hint
             raise ValueError(f"no T2 model configured for {to}{model_hint(to)}")
         model = spec["model"]
-        effort = default_effort(cfg, to, "low")      # takes no effort setting: said by its tier table (#1199)
+        # takes no effort setting: said by its tier table (#1199); the account's own model keeps the account's effort
+        effort = default_effort(cfg, to, "low") if row else spec["effort"]
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=model, effort=effort, ephemeral=True,
                   # #1329: pinned = one rung as named, no model swap, no other vendor (the same switch `way` stages use)
