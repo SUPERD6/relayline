@@ -35,6 +35,8 @@ auto-connect. **Trusted Devices** (your account settings) can require each phone
 
 ## 2. Issues as an inbox: `ccx intake`
 
+**Not recommended:** give the lead session the issue link instead. The command stays and works as described below.
+
 You (or a cloud assistant acting for you) open an issue in a **private** repository of your own and give it the
 label `ccx-task`. On the computer the lead runs `ccx intake pull`, finds the project, does the work, and comments
 the result on the issue. When a step needs your approval, it comments the question and waits; your reply in the

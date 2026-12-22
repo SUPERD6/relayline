@@ -408,7 +408,7 @@ ccx run --context auto|on|off ...     # attach the lead's recent work to a deleg
 ccx config set board.github owner/repo   # optional: mirror the board to a PRIVATE repo of yours (ccx board --sync)
 ccx skills find pdf table             # search the shared skill library before writing a new skill
 ccx skills install [--replace] [--apply]   # link this repo's skills into the hub (dry run first), so `git pull` upgrades them
-ccx improve add <skill> "concrete problem" --fix "what to change"   # log real problems only
+ccx improve add <skill> "concrete problem" --fix "what to change"   # not recommended: file a GitHub issue instead
 ccx mem add "one sentence" --by claude    # shared memory
 ccx mem delta --as codex                  # the other side's new lines (the hook runs this)
 ccx mem compact                           # fold the journal into the snapshot
@@ -422,7 +422,7 @@ ccx where "the desk pet"                # which project a sentence is about: one
                                          # a linked worktree is listed under its repository; two clones of one remote stay two, marked `same_repo_as`; a deleted folder is skipped
 ccx run --project "the desk pet" "brief"   # delegate into it (its rules first; approval rules quoted, then --rules-ok)
 ccx autonomy --project desk-pet            # how much the manager does without asking: L0 / L1 (default) / L2
-ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file mail.eml   # project layer (`ccx ctx init` also does the init)
+ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file mail.eml   # project layer (not recommended: `ccx ctx init`, use `project init`; `ccx inbox`, give the session the file's path)
 ccx sync [--apply] [--only skills,memory,hooks,mcp] ; ccx doctor ; ccx uninstall [--apply]
 ```
 
