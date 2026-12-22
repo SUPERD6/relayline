@@ -213,7 +213,7 @@ ccx run "任务" --from claude --files 3 --coupling cross --clarity goal   # 按
 ccx run "任务" --model gpt-6.1-sol --effort high                       # 自己指定模型和强度
 ccx run "任务" --tier T2                                               # 按固定分级
 ccx run "任务" --check "pytest -q" --review on                        # ccx 自己重跑验收；另一家的模型独立审查改动
-     [--mode read] [--check CMD] [--review auto|on|off] [--worktree] [--task <id> --step <n>] [--minutes 60] [--no-fallback] [--force] [--no-ab]
+     [--mode read] [--check CMD] [--review auto|on|off] [--reviewer 哪家[:型号[:强度]]] [--worktree] [--task <id> --step <n>] [--minutes 60] [--no-fallback] [--force] [--no-ab]
 ccx verify <run_id> --ok 1|0 [--note "说明"]  # 主导验收结论：校准选模型/拆分，并关掉 checkpoint 这一步
 ccx resume <run_id> "追问"          # 在同一个子会话里继续；中断后也用它接着做
 ccx stop <run_id>                   # 连同子任务一起停；停整批队列用 ccx q ls --long 中的 runner.run_id
@@ -282,6 +282,8 @@ ccx batch plan.json                 # 互不依赖的任务并行；多个写任
                                     # （队列不保留每个任务的 cwd / tier / model / effort / review，加进去时会警告；队列自己路由，审查按默认的 auto）
 ccx q add "标题" --brief "..." [--dep q1] [--check CMD]   # 项目的待办队列；--plan plan.json 一次加整份计划
                                     # （{"tasks": ...} 或 task-split 的 {"pieces": ...}，认 depends_on、files）
+ccx q add ... --request-id 编号      # 不确定上次 q add 成没成功？带同一个编号再发一次：已经排上的原样返回（失败或做完的也是，
+                                    # 不会重跑），不会加两份；同一个编号换了内容、或计划文件改过，会拒绝
 ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；多个写任务各开 worktree（仅限没有未提交改动时），依赖它们的块
                                     # 等你合并并 q done --ok 1；--gate（默认关）让所有下游都等你的结论；
                                     # 依赖失败的块标成 dep_blocked，不再一直卡着
@@ -316,7 +318,7 @@ ccx config set ui.lang zh          # ccx ui 和 ccx 写进会话的提示用中�
 ccx config set defaults.tradeoff 0.3   # 省钱↔快 的旋钮：save / balanced / fast，或 0..1
 ccx config set routing.mode off       # 不派活：活都自己做；ccx ask / discuss / run --mode read（跨厂商审查）、mem、
                                       # board 照常；run / batch / q run / q resume / way 不带 --force 就拒绝（auto = 出厂）
-ccx ab done <id> --ok 1             # 结束一次 A/B 抽样（主导自己做的那 10%）；账本行记下这次任务的规模信号
+ccx ab done <id> --ok 1             # 结束一次 A/B 抽样（抽样默认关）；账本行记下这次任务的规模信号
 ccx run "任务" --to gemini --tier T2                       # 派给 Gemini CLI
 ccx run "任务" --to deepseek      # 通过 Claude Code 用 DeepSeek flash（密钥放环境变量 DEEPSEEK_API_KEY），思考强度按难度选
 ccx run "任务" --provider deepseek-codex   # 同一个模型经 Codex（用 -c 设 model provider，密钥从环境变量读）
@@ -337,16 +339,17 @@ ccx run --context auto|on|off ...     # 派活时附上主导最近的工作（a
 ccx config set board.github owner/repo   # 可选：对话板同步到你自己的私人仓库（ccx board --sync）
 ccx skills find pdf 表格             # 先在共享技能库里找，别重复写
 ccx skills install [--replace] [--apply]   # 把仓库里的技能链接进 hub（默认先预演），以后 git pull 就是升级
-ccx improve add <技能> "遇到的具体问题" --fix "怎么改"   # 只记真实遇到的问题
+ccx improve add <技能> "遇到的具体问题" --fix "怎么改"   # 不推荐：改进项走 GitHub issue
 ccx mem add "一句话" --by claude     # 写入共享记忆
 ccx mem delta --as codex            # 拿对方新增的条目（hook 会自动运行）
 ccx mem compact                     # 把日志合并进快照
 ccx mem search gradle 签名           # 最相关的排前面（BM25）；--all-words：只要每个词都有的
 ccx mem add "..." --kind 坑          # 偏好|约束|事实|坑|事件；`ccx mem kinds --list` 看归类
 ccx mem compact --by project        # 每个项目一小段场景块，写到 memory/scenes.md
-ccx project init | status | compact | prune [--apply]   # 项目层（`ccx ctx init` 建项目层）
+ccx project init | status | compact | prune [--apply]   # 项目层（不推荐：`ccx ctx init`，用 `project init`；`ccx inbox`，直接把文件路径给会话）
 ccx ctx add "…" | show              # 项目背景文件
 ccx config set projects.roots "目录;目录" ; ccx projects scan   # 本机项目目录（只存在 hub，不进仓库）
+ccx config set projects.exclude "目录;目录"   # 这些目录不扫（写绝对路径）；临时目录本来就跳过
 ccx projects | projects show <名字>        # 列出项目 / 看一个：路径、简介、先读的规则、最近在做什么
 ccx where "改一下那个桌宠"               # 一句话说的是哪个项目：只有一个明显的才直接给，否则列候选和理由
                                          # 关联工作树归到主仓库；同一远端的两份克隆仍是两个，标 `same_repo_as`；已删除的目录不再推荐

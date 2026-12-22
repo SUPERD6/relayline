@@ -2,12 +2,15 @@
 command line, its output, where its files are, what it can do) lives in ccx/agents/<name>.py."""
 from __future__ import annotations
 
+import json
 import locale
 import os
+import re
 import shutil
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -67,6 +70,15 @@ def decode_output(data: bytes) -> str:
 AUTH_HINTS = ("401", "unauthorized", "not logged in", "login", "authenticate", "api key")
 QUOTA_HINTS = ("429", "rate limit", "rate_limit", "usage limit", "quota", "resource_exhausted", "too many requests",
                "limit reached", "credits", "exhausted your capacity")
+# an account out of allowance or money, said without any of the words above: Claude Code's "You've hit your weekly limit"
+# (or daily, Opus, ...), Codex's "You hit your spend cap", agy's "prepaid balance is insufficient", Anthropic's "credit
+# balance is too low". DeepSeek's "Insufficient Balance" counts only with its 402: the words alone are everyday payment code
+_OUT_OF_ALLOWANCE = re.compile(r"hit your (?:\S+ ){0,2}(?:limit|cap)\b|prepaid balance|credit balance is too low"
+                               r"|\b402\b.{0,60}?insufficient balance", re.I)
+# limits that are no account's allowance, so nobody is out of quota ("Disk quota exceeded" is EDQUOT, "Disc" on macOS);
+# of the token limits only the one on a single answer: "daily token limit reached" is the account's
+_NOT_ACCOUNT = re.compile(r"\bdis[ck] quota\b|\b(?:tool[ -](?:calls?|use)|watch(?:er)?|context(?: window| length)?"
+                          r"|(?:output|max(?:imum)?)[ -]tokens?|steps?|turns?|file size) limit\b(?: reached\b)?", re.I)
 
 
 MODEL_HINTS = ("model is not supported", "is not supported when using", "model_not_found", "model not found",
@@ -97,10 +109,20 @@ def match_hint(text: str, hints: tuple[str, ...]) -> tuple[str, int] | None:
     return None
 
 
+def quota_hint(text: str) -> tuple[str, int] | None:
+    """The words that say the account is out of allowance, and where they are in `text`; None when nothing does."""
+    text = _NOT_ACCOUNT.sub(lambda m: " " * len(m.group()), text or "")        # same length: positions stay valid
+    hit = match_hint(text, QUOTA_HINTS)
+    if hit:
+        return hit
+    m = _OUT_OF_ALLOWANCE.search(text)
+    return (m.group().lower(), m.start()) if m else None
+
+
 def classify(text: str) -> str:
     if match_hint(text, MODEL_HINTS):
         return "model"          # this account can't use this model: try another model, not a stronger effort
-    if match_hint(text, QUOTA_HINTS):
+    if quota_hint(text):
         return "quota"
     if match_hint(text, AUTH_HINTS):
         return "auth"
@@ -311,7 +333,7 @@ def _first_session_id(agent: str, line: str) -> str | None:
     if agent == "codex" and ev.get("type") == "thread.started":
         return ev.get("thread_id")
     if agent != "codex":
-        return ev.get("session_id")
+        return ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
     return None
 
 
@@ -321,6 +343,81 @@ def group_flags() -> dict:
     if os.name == "nt":
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
+
+
+ASK_TIMEOUT = 15                # seconds for one such question (seen: 2 to 4.3)
+ASK_IN_OWN_GROUP = True         # False in agents/acp_client.py, itself a run's process: what stops the run ends the question too
+
+
+def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: float) -> list[str]:
+    """Start a program that answers without a model, write `send` to it (one JSON object a line), and return its
+    output lines up to the first one `done` accepts, or all of them; TimeoutError after `timeout` seconds. It runs in an
+    empty folder. Its input is closed when it is done; if it does not end by that, or is late, it is killed with what it
+    started (on Windows not what outlives a parent that has already ended; without a group of its own, on POSIX, only
+    the program itself: the rest goes with the caller's group)."""
+    import queue
+    import tempfile
+    import threading
+    lines: queue.Queue = queue.Queue()
+
+    def read():
+        # in a thread: a program it left behind can hold the output open after it has ended (Windows cannot find such
+        # an orphan by its parent), and the caller must not wait for that one
+        try:
+            for line in proc.stdout:
+                lines.put(line.rstrip("\r\n"))
+        except (OSError, ValueError):
+            pass
+        lines.put(None)
+    with tempfile.TemporaryDirectory(prefix="ccx-ask-", ignore_cleanup_errors=True) as tmp:
+        until = time.monotonic() + timeout
+        proc = subprocess.Popen(argv, cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                **(group_flags() if ASK_IN_OWN_GROUP else {}))
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        out: list[str] = []
+        try:
+            try:
+                for message in send:
+                    proc.stdin.write(json.dumps(message) + "\n")
+                if send:
+                    proc.stdin.flush()
+                else:
+                    proc.stdin.close()
+            except OSError:                # it ended at once: what it printed says why
+                pass
+            while True:
+                try:
+                    left = until - time.monotonic()
+                    if left <= 0:          # also for one that never stops printing
+                        raise queue.Empty
+                    line = lines.get(timeout=left)
+                except queue.Empty:
+                    kill_tree(proc.pid)
+                    raise TimeoutError(f"no answer within {timeout:g} s") from None
+                if line is None:
+                    return out
+                out.append(line)
+                if done(line):
+                    return out
+        finally:
+            try:
+                proc.stdin.close()         # the end of its input is its sign to stop
+            except OSError:
+                pass
+            try:
+                proc.wait(3)
+            except subprocess.TimeoutExpired:
+                if not kill_tree(proc.pid):
+                    proc.kill()
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    pass
+            reader.join(1)
+            if not reader.is_alive():
+                proc.stdout.close()
 
 
 def kill_tree(pid: int | None) -> bool:
@@ -724,8 +821,10 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
         holder = None
         if pid in table:
             holder = _win_start_int(pid)
-            if holder is None:
-                return []                      # something holds the number and cannot be read: nothing to compare with
+            # Not readable: it left the system after the snapshot, as if it had never been in it (#1636), or something
+            # holds the number and refuses. pid_alive says no to both; a new snapshot tells them apart.
+            if holder is None and pid in (_win_table() or {pid: None}):
+                return []                      # nothing to compare with
             if holder == s0 and pid_alive(pid):
                 return []                      # the sub-agent itself is still there: nothing was left
             holder = None if holder == s0 else holder
@@ -1039,9 +1138,10 @@ def wall_now() -> str:
 
 def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=None, watch=None,
             watch_every: float = 20.0, on_start=None, stop_file: Path | None = None,
-            stall_sec: float = 0) -> tuple[Outcome, str, str]:
+            stall_sec: float = 0, on_line=None) -> tuple[Outcome, str, str]:
     """Run the sub-agent, streaming stdout so the session id is persisted the moment it appears. `watch()` is
     asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap).
+    `on_line(line)` gets each stdout line as it arrives.
     `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
     timeout marked `stalled`; 0 leaves the run exactly as before. A `stop_file` that already exists starts no
@@ -1149,6 +1249,11 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                 first_event.append((wall_now(), time.perf_counter()))
             line = decode_output(raw)
             out_lines.append(line)
+            if on_line:
+                try:
+                    on_line(line)
+                except Exception:  # noqa: BLE001 — showing the output must never kill the run
+                    pass
             if not seen and on_session:
                 sid = _first_session_id(agent, line.strip())
                 if sid:
@@ -1187,6 +1292,10 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             # kept as a timeout: every rule for a timeout (no climb, resumable, not learned as the model's
             # failure, ccx resume / ui / lanes / merge) applies unchanged; `stalled` says which kind of timeout
             oc.kind, oc.stalled = "timeout", True
+    if oc.kind == "quota" and not oc.retry_after and quota_hint(oc.error or ""):
+        # whatever the agent, but only from an error that is itself the quota one: a later error may name another time
+        from .quota_signals import parse_reset_time
+        oc.retry_after = parse_reset_time(oc.error)
     return oc, so, se
 
 

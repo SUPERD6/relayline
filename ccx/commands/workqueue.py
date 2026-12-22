@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
 from ..assessment import assess
+from ..budget_hold import Holds
 from ..config import load_config, paths
 from ..delegate import Request, compact, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
@@ -42,7 +43,7 @@ def cmd_q(a) -> int:
     if a.q_cmd == "add":
         if a.plan:
             plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
-            out = wq.add_plan(root, plan)
+            out = wq.add_plan(root, plan, request_id=a.request_id)
             tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
             told = plan_check.warnings(tasks, load_config(paths()), lambda n, t: f"plan task {t.get('id') or n}")
             if told:                         # a check from a plan runs only listed commands (ccx/plan_check.py)
@@ -53,7 +54,8 @@ def cmd_q(a) -> int:
         # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed)
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
-                    minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget)
+                    minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
+                    request_id=a.request_id)
         if a.check:
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
@@ -644,6 +646,10 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if kw is None:
             wq.update(root, it["id"], summary=route.get("advice"))
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": route.get("advice")}
+        if warm and ledger.load_run(p, warm).get("to") != kw["to"]:
+            warm = None                                    # #1612: routed to another agent than the lane's session
+            if got is not None:
+                got["fresh"] = True
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
@@ -822,8 +828,16 @@ def _over_budget(root: Path, batch=None) -> dict | None:
     return _budget_stop(wq.load(root), batch)
 
 
+def _limit(q, batch=None) -> float | None:
+    return batch.budget(q) if batch else q["budget_usd"]
+
+
+def _holds(p, batch) -> Holds:
+    return Holds(p, lambda q: _limit(q, batch), lambda it: _mode(it)["mode"])
+
+
 def _budget_stop(q, batch):
-    limit = batch.budget(q) if batch else q["budget_usd"]
+    limit = _limit(q, batch)
     if limit is not None and wq.spent(q) >= float(limit):
         return {"stopped": "budget reached", "spent_usd": wq.spent(q), "budget_usd": limit,
                 "ask": "approve a new batch with a sufficient budget" if batch else
@@ -847,20 +861,23 @@ def _writer(it: dict) -> bool:
     return _mode(it)["mode"] == "write"
 
 
-def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict) -> dict[str, bool]:
+def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, waiting: int = 0) -> dict[str, bool]:
     """{writer id: True} for the writers about to start that get their own git worktree. Writers that run at the
     same time (these and `alongside`, {writer still running: in a worktree}) must not trample each other: with more
     than one, each new one gets a worktree, as in `ccx batch`. Outside git there is no worktree, and with uncommitted
     changes a worktree (made from the last commit) would miss them: then they share the folder, as before (listed
-    in st["shared"]); task-split's `files` keep them apart. st["git"] caches whether the project is in git."""
-    if not new or len(new) + len(alongside) < 2:
+    in st["shared"]); task-split's `files` keep them apart. st["git"] caches whether the project is in git.
+    `waiting`: writers that take turns with these only because of the budget (#1571). In one folder the changes of the
+    first would stand in the way of the next, and of accepting it, so they count as if they started now."""
+    if not new or len(new) + len(alongside) + waiting < 2:
         return {}
     if st.get("git") is None:
         st["git"] = _in_git(root)
     if not st["git"]:
         return {}
     if not _clean(root):
-        st["shared"] += [i for i, tree in alongside.items() if not tree] + new
+        if len(new) + len(alongside) > 1:              # else it is alone in the folder: nobody to share it with
+            st["shared"] += [i for i, tree in alongside.items() if not tree] + new
         return {}
     return {i: True for i in new}
 
@@ -955,6 +972,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     hit: dict = {}
     approved = getattr(a, "approved_batch", None)
     report = report or resources.Report("ccx q run")
+    holds = _holds(p, approved)
     while True:
         wq.propagate(root, wq.failure_limit(cfg))
         stop = _queue_stop(a) or _over_budget(root, approved)
@@ -985,6 +1003,15 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         tree = _place(root, [it["id"] for it in batch if _writer(it)], {}, st)
 
         def step(it, warm):
+            holds.wait(lambda: wq.load(root), it, lambda: bool(hit) or _queue_stop(a))
+            res = None
+            try:
+                res, rec = start(it, warm)
+                return res, rec
+            finally:
+                holds.give(it, res)
+
+        def start(it, warm):
             if not hit and (requested := _queue_stop(a) or _over_budget(root, approved)):
                 hit.setdefault("stop", requested)
             if hit:
@@ -1005,7 +1032,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             kind = _pressure(got.get("rec"))
             if kind:
                 hit.setdefault("stop", _backpressure(kind, got.get("rec")))
-            return res, got.get("rec")
+            return {**res, **({"warm": False} if got.get("fresh") else {})}, got.get("rec")
         done += lanes.run_lanes(lanes.split(batch, n, lambda it: (it.get("to"), it.get("mode"))), step,
                                 lanes.limits(cfg), width)
         wq.close_parents(root)
@@ -1025,16 +1052,20 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     gate = bool(getattr(a, "gate", False))
     st = {"git": None, "shared": shared if shared is not None else []}
     started: set[str] = set()           # an item is tried once per `q run` (one routing skipped stays todo)
+    later: set[str] = set()             # --once: its pieces that wait for room in the budget
+    turns: set[str] = set()             # #1571: writers the budget held back while another one works in its own worktree
     stop: dict | None = None
     first = True
     approved = getattr(a, "approved_batch", None)
     report = report or resources.Report("ccx q run")
+    holds = _holds(p, approved)
     with ThreadPoolExecutor(max_workers=max(1, width)) as ex:
         live: dict = {}                 # future -> (item, got, in a worktree)
         while True:
             held: dict = {}             # #1259: item id -> the other folders' runs it waits for this round
+            short: list[dict] = []      # #1571: the ones with a free slot that wait for room in the budget
             claims: dict[str, str | None] = {}
-            if stop is None and (first or not a.once):
+            if stop is None and (first or later or not a.once):
                 wq.propagate(root, wq.failure_limit(cfg))
                 stop = _queue_stop(a) or _over_budget(root, approved)
                 if stop is None:
@@ -1045,23 +1076,34 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     asked: set[str] = set()
                     ready = _ready(a, q, gate)
                     for it in ready:
-                        if len(live) + len(new) >= width:
+                        if len(live) + len(new) + (len(later) if a.once and first else 0) >= width:
                             break
-                        if it["id"] in started:
+                        if it["id"] in started or (a.once and not first and it["id"] not in later):
                             continue
                         # held_by sees a run as `doing` only once its thread wrote that: check the runs in flight
                         if any(wq.clash(it, o, root) for o in running + new):
                             continue
+                        if not holds.take(q, it):
+                            short.append(it)
+                            if a.once:
+                                later.add(it["id"])
+                            continue
+                        later.discard(it["id"])
                         asked.add(it["id"])
                         go, claims[it["id"]] = _may_start(p, root, it, report, held, not a.once)
                         if go:
                             new.append(it)
+                        else:
+                            holds.give(it)
                     for it in ready:                # not asked about this time: no place in the line meanwhile
                         if it.get("uses") and it["id"] not in asked and it["id"] not in started:
                             resources.withdraw(p, root, it["id"])
                     _peers(report, running + new)
                     tree = _place(root, [it["id"] for it in new if _writer(it)],
-                                  {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st)
+                                  {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st,
+                                  waiting=sum(map(_writer, short)) + any(it["id"] in turns for it in new))
+                    if tree or any(x[2] for x in live.values()):
+                        turns.update(it["id"] for it in short if _writer(it))
                     for it in new:
                         started.add(it["id"])
                         got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None),
@@ -1078,16 +1120,19 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         continue
                     report.give_up(held)
                 return stop
-            # a piece held by another folder is asked about again every POLL seconds, not only when one of ours ends
+            # a piece held by another folder, or by a budget the person may raise, is asked about again every POLL
+            # seconds, not only when one of ours ends
             t0 = time.monotonic()
-            fin, _ = wait(list(live), timeout=resources.POLL if held and stop is None and not a.once else None,
+            look = stop is None and (short or held and not a.once)
+            fin, _ = wait(list(live), timeout=resources.POLL if look else None,
                           return_when=FIRST_COMPLETED)
             if held and not fin and not a.once and not report.tick(time.monotonic() - t0):
                 report.give_up(held)                  # the line is given up: no one is asked for these again
                 started.update(held)
                 resources.drop_waiting(p)
             for fu in fin:
-                _, got, _ = live.pop(fu)
+                it, got, _ = live.pop(fu)
+                holds.give(it, None if fu.exception() else fu.result())
                 done.append(fu.result())
                 stop = stop or got.get("stop")
                 kind = _pressure(got.get("rec"))
@@ -1410,6 +1455,8 @@ def register(sub) -> None:
     ad.add_argument("--kind", choices=["code", "read", "research", "write"])
     ad.add_argument("--to")
     ad.add_argument("--budget", type=float, help="this item's budget (API-equivalent USD); split parts share it")
+    ad.add_argument("--request-id", metavar="KEY", help="your own name for this request: asked again with the same "
+                    "content, the piece (or plan) already queued is returned and nothing is added twice")
     ad.add_argument("--plan", help="plan JSON: {\"tasks\": [{id, title?, brief, deps?, check?, minutes?, mode?, kind?, "
                     "to?, files?}]} or task-split's {\"pieces\": [{id, title, depends_on?, files?}]}; a dependency may "
                     "name a later piece; an unknown id is an error")

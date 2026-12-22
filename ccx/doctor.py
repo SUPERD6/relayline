@@ -60,7 +60,8 @@ def auto_takers(p: Paths) -> tuple[list[str], dict[str, str]]:
             unpicked[ad.name] = (f"{ad.display()} is billed per token, so --to auto never picks it by itself: name it "
                                  f"(ccx run --to {ad.name} ...), or install a subscription tool")
         elif not has_model(ad.name, cfg):
-            unpicked[ad.name] = f"{ad.display()} has no model yet{model_hint(ad.name)}"
+            unpicked[ad.name] = (f"{ad.display()} has no model yet{model_hint(ad.name)}"
+                                 + (f"; named (--to {ad.name}) it runs on the account's own" if ad.account_model else ""))
     return [get(a).display() for a in picked], unpicked
 
 
@@ -498,7 +499,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         lay = None
         add("hub layout", "FAIL", str(e))
 
-    from .agents import all_adapters
+    from .agents import all_adapters, can_ask
     workers, unpicked = auto_takers(p)
     # ccx needs one installed tool `--to auto` can pick by itself (#1199; the same question auto_pool asks). With none,
     # each official one is a FAIL to install, as before, and a tool that is installed but not picked by itself says
@@ -524,10 +525,10 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             add(f"{agent} version", *drift)
         if ad.locate and find_bin(agent) == ad.locate():        # not on PATH: say where ccx found it
             add(f"{agent} location", "ok", f"{find_bin(agent)} (found from the installed app, not on PATH)")
-        if not ad.login_argv:
+        if not ad.login_argv or not can_ask(agent, ver):
             add(f"{agent} login", "Unknown", "ccx can't check this tool's login; its first run will tell")
         elif got["logged_in"] is False:
-            add(f"{agent} login", "FAIL", f"{got['said']} -> run {login_cmd(agent)}")
+            add(f"{agent} login", "FAIL" if official else "WARN", f"{got['said']} -> run {login_cmd(agent)}")
         else:
             add(f"{agent} login", "ok" if got["logged_in"] else "Unknown", got["said"])
     if not workers:

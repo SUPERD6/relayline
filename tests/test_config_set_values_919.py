@@ -81,6 +81,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {"codex:a": ["codex:a"], "codex:a; claude:b ;;": ["codex:a", "claude:b"], "": []},
         {"codex:a:high": "security.allowed_models needs a list of agent:model: security.allowed_models: "
                          "'codex:a:high' has three parts; write agent:model (this list does not limit effort)"}),
+    "acp.agents": (
+        {"antigravity": ["antigravity"], " antigravity ;;": ["antigravity"], "": []},
+        {"codex": "acp.agents needs a list of agent names: [acp] agents must be a list of agents ccx can drive over ACP "
+                  "(antigravity) or empty, not ['codex']"}),
     "dispatch.cheap_first": on_off("dispatch.cheap_first"),
     "check.baseline": choice("check.baseline", "off or on_fail", "off", "on_fail"),
     "check.sensitivity": choice("check.sensitivity", "off, warn or escalate", "off", "warn", "escalate"),
@@ -173,6 +177,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "intake.label": text(),
     "board.max_machine_turns": whole("board.max_machine_turns"),
     "projects.roots": folders(),
+    "projects.exclude": ({"~/a; ~/b": ["~/a", "~/b"], "": []},
+                         {"a": "projects.exclude takes absolute paths (or ~/...): 'a' is relative"}),
     "autonomy.level": choice("autonomy.level", "L0, L1 or L2", "L0", "L1", "L2"),
     "memory.by_kind": on_off("memory.by_kind"),
     "memory.start_scene": on_off("memory.start_scene"),
