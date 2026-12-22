@@ -102,18 +102,20 @@ class TestJobs(AdapterEnv):
         while (left := self._going()) and time.time() < until:
             for rid in left:
                 self.ccx("stop", rid, "--wait", "5")
+            time.sleep(0.02)
         left = self._going()
         super().tearDown()
         self.assertEqual(left, [], "still running after ccx stop")
 
     def _going(self):
-        """The jobs a test really started (the made-up records have no bg.pid) and left behind."""
+        """The jobs a test really started (the made-up records have no bg.pid) and left behind. One whose record has
+        ended still writes for a moment (its ledger line, its log): it is gone when its process is."""
         out = []
         for d in Paths(self.hub).runs.glob("*/bg.pid"):
             f = d.parent / "run.json"
             pid = int(d.read_text(encoding="utf-8"))
-            if (ledger.read_record(f).get("state") == "running" if f.exists() else
-                    runners.pid_alive(pid) and not runners.unreaped(pid)):
+            if (runners.pid_alive(pid) and not runners.unreaped(pid)
+                    or f.exists() and ledger.read_record(f).get("state") == "running"):
                 out.append(d.parent.name)
         return out
 
