@@ -271,18 +271,32 @@ def _append_many(root: Path, events, check=None) -> None:
         os.fsync(f.fileno())
 
 
-def _journal_lines(root: Path) -> list[str]:
+class QueueUnreadable(ValueError):
+    """The queue file is there and could not be opened: what is in the queue is not known (#1580)."""
+
+
+def _journal_lines(root: Path, wait: float = 3.0) -> list[str]:
+    """[] only when there is no queue file. A file that is refused (Windows, another program has it open) is asked for
+    again for `wait` seconds; still refused, it is an error: taken for empty, the next piece got an id already in use."""
     from .memory import log_lines
-    return log_lines(_file(root).read_text(encoding="utf-8"))
+    left = round(wait / 0.05)
+    while True:
+        try:
+            return log_lines(_file(root).read_text(encoding="utf-8"))
+        except (FileNotFoundError, NotADirectoryError):
+            return []
+        except OSError as exc:
+            if not isinstance(exc, PermissionError) or left <= 0:
+                raise QueueUnreadable(f"cannot read the work queue {_file(root)} ({exc.strerror or exc}), so what is in "
+                                      "it is not known. Close the program that has it open, then try again") from exc
+        left -= 1
+        time.sleep(0.05)
 
 
-def load(root: Path) -> dict:
-    """-> {"items": {id: item}, "order": [ids], "budget_usd": float|None, "meta": {...}}"""
-    try:
-        lines = _journal_lines(root)
-    except OSError:
-        lines = []
-    return from_events(root, _events(lines))
+def load(root: Path, wait: float = 3.0) -> dict:
+    """-> {"items": {id: item}, "order": [ids], "budget_usd": float|None, "meta": {...}}; QueueUnreadable when the file
+    is there and cannot be read."""
+    return from_events(root, _events(_journal_lines(root, wait)))
 
 
 def _events(lines, *, skip_damaged=True):
@@ -408,11 +422,8 @@ class BudgetRaise(ValueError):
 
 
 def current_budget(root: Path) -> float | None:
-    # load() tolerates unreadable files and damaged rows for display. Neither proves there is no limit.
-    try:
-        lines = _journal_lines(root)
-    except FileNotFoundError:
-        lines = []
+    # load() tolerates damaged rows for display. They do not prove there is no limit.
+    lines = _journal_lines(root)
     try:
         return from_events(root, _events(lines, skip_damaged=False))["budget_usd"]
     except (AttributeError, TypeError, KeyError) as exc:
@@ -1161,12 +1172,19 @@ def add_plan(root: Path, plan) -> dict:
         brief = own if t.get("brief") else _piece_brief(t, plan_title, titles, deps[k])
         files = [str(f) for f in t.get("files") or []] or None
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
-        it = add(root, str(t.get("title") or own[:60]), brief,
-                 deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
-                 check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
-                 mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
-                 mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
-                 budget_usd=t.get("budget_usd", t.get("budget")))
+        try:
+            it = add(root, str(t.get("title") or own[:60]), brief,
+                     deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
+                     check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
+                     mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
+                     mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
+                     budget_usd=t.get("budget_usd", t.get("budget")))
+        except QueueUnreadable as exc:
+            if ids:                               # each piece is written on its own: say what a second try must leave out
+                raise QueueUnreadable(f"{exc}. Already added from this plan: "
+                                      + ", ".join(f"{done} as {qid}" for done, qid in ids.items())
+                                      + "; add only the rest") from exc
+            raise
         ids[k] = it["id"]
     out = {"added": [ids[k] for k in keys], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
     if warnings:
@@ -1224,7 +1242,11 @@ def tree(q: dict) -> list[str]:
 
 def unfinished_line(root: Path) -> str:
     """For the session-start hook: one line when this project's queue has open work, else ''."""
-    q = load(root)
+    try:
+        q = load(root, wait=0.2)                  # a hook has 2 s for everything
+    except QueueUnreadable:                       # said, not raised: a handoff is written with this line in it
+        from .lang import say
+        return say("hint_queue_unreadable")
     open_ = [it for it in q["items"].values() if it["status"] not in TERMINAL + ("split",)]
     pending = [i for i in q["order"] if q["items"][i]["status"] == "unverified"]
     questions = [question["id"] for it in q["items"].values() if (question := open_question(it))]
