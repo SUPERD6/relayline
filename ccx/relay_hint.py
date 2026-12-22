@@ -92,6 +92,8 @@ def pending_line(cwd: Path, me: str | None, p=None, *, git=None) -> str:
             return ""
         try:
             if git is not None and git.cwd == Path(cwd).resolve():
+                if git.error is not None:
+                    raise git.error          # git missing or too slow: recorded below, as when asked here
                 if git.top is None:
                     raise ValueError("no Git workspace")
                 root = git.top.resolve()

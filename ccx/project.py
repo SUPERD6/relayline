@@ -71,28 +71,44 @@ class ProjectPaths:
 
 @dataclass(frozen=True)
 class GitDirs:
-    """What one `git rev-parse` said about a folder: the shared git dir (main checkout's `.git` in a worktree) and
-    this working tree's top; None where git gave no answer (not a repo, inside `.git` itself, git missing)."""
+    """What git said about a folder: the shared git dir (main checkout's `.git` in a worktree) and this working
+    tree's top; None where git gave no answer (not a repo, inside `.git` itself). `error`: git could not be run or
+    did not answer in time (OSError, TimeoutExpired), kept so a caller that used to see it still records it."""
     cwd: Path
     common: Path | None
     top: Path | None
+    error: BaseException | None = None
+
+
+def _rev_parse(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([exe_path("git"), "rev-parse", *args], cwd=cwd, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=20)
 
 
 def git_dirs(start: Path | None = None) -> GitDirs:
     """One git process for both answers the session start needs (#1678): find_root wants the common dir, the relay
     hint the top, the task-checkpoint lines either. Inside `.git` git prints the common dir and then fails on
-    `--show-toplevel`; the first line still counts, as it did when it was asked alone."""
+    `--show-toplevel`; that line still counts, as it did when it was asked alone. Any other answer that is not two
+    absolute paths (git before 2.31 does not know --path-format and prints it back, and gives the common dir
+    relative) is asked again the old way, one question at a time."""
     cwd = (start or Path.cwd()).resolve()
     try:
-        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir",
-                            "--show-toplevel"], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", stdin=subprocess.DEVNULL, timeout=20)
+        r = _rev_parse(cwd, "--path-format=absolute", "--git-common-dir", "--show-toplevel")
         lines = [x.strip() for x in r.stdout.splitlines() if x.strip()]
-    except (OSError, subprocess.TimeoutExpired):
-        lines = []
-    common = Path(lines[0]) if lines else None
-    top = Path(lines[1]) if len(lines) > 1 and r.returncode == 0 else None
-    return GitDirs(cwd, common, top)
+        absolute = [Path(x).is_absolute() for x in lines]
+        if r.returncode == 0 and len(lines) == 2 and all(absolute):
+            return GitDirs(cwd, Path(lines[0]), Path(lines[1]))
+        if r.returncode != 0 and len(lines) == 1 and all(absolute):
+            return GitDirs(cwd, Path(lines[0]), None)          # inside `.git`
+        if r.returncode != 0 and not lines:
+            return GitDirs(cwd, None, None)                    # not a repository
+        c = _rev_parse(cwd, "--git-common-dir")                # an older git: the old questions
+        t = _rev_parse(cwd, "--show-toplevel")
+        common = (cwd / c.stdout.strip()).resolve() if c.returncode == 0 and c.stdout.strip() else None
+        top = Path(t.stdout.strip()) if t.returncode == 0 and t.stdout.strip() else None
+        return GitDirs(cwd, common, top)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return GitDirs(cwd, None, None, e)
 
 
 def find_root(start: Path | None = None, *, git: GitDirs | None = None) -> Path | None:
