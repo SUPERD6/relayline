@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from ccx import agents, available, modeltable, startup_maintenance
+from ccx import agents, available, hookbudget, modeltable, startup_maintenance
 from ccx.commands.models import cmd_models
 from ccx.config import load_config, paths
 from ccx.plan import tier_spec
@@ -191,12 +191,14 @@ def test_the_session_start_says_it(monkeypatch, capsys):
     capsys.readouterr()
     cli.main(["mem", "delta", "--as", "claude", "--peek"])
     assert "codex gpt-7-sol" in capsys.readouterr().out               # a look does not count as told
-    real, modeltable_told = modeltable.told, []
-    monkeypatch.setattr(modeltable, "told", lambda p_: modeltable_told.append(1) or real(p_))
+    order, told, saved = [], modeltable.told, hookbudget.hints
+    monkeypatch.setattr(hookbudget, "hints", lambda parts, *a: (
+        order.append("saved") if "gpt-7-sol" in str(parts) and "saved" not in order else None, saved(parts, *a))[1])
+    monkeypatch.setattr(modeltable, "told", lambda p_: order.append("told") or told(p_))
     cli.main(["mem", "delta", "--as", "claude"])
     first = capsys.readouterr().out
     cli.main(["mem", "delta", "--as", "claude"])
-    assert "codex gpt-7-sol" in first and "gpt-7-sol" not in capsys.readouterr().out and modeltable_told == [1]
+    assert "codex gpt-7-sol" in first and "gpt-7-sol" not in capsys.readouterr().out and order == ["saved", "told"]
     time.sleep(0.02)
     wrote(p, "codex", (time.time() + 1, [SOL, *(f"gpt-8-{i}" for i in range(9))]))
     cli.main(["mem", "delta", "--as", "claude"])
