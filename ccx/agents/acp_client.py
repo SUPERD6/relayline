@@ -97,9 +97,10 @@ def own_secrets() -> list[str]:
     out = set()
     for v in (v for k, v in os.environ.items() if SECRET_NAME.search(k)):
         whole = v.strip()
-        if len(whole) >= 8 and not (len(whole) < 20 and whole.isalpha() and (whole.islower() or whole.isupper())) \
+        if len(whole) >= 8 and not (len(whole) < 16 and whole.isalpha() and (whole.islower() or whole.isupper())) \
                 and not (re.match(r"[~/\\]|[A-Za-z]:[\\/]", whole) and os.path.exists(os.path.expanduser(whole))):
-            out |= {whole, json.dumps(whole)[1:-1], *(p for p in whole.split() if len(p) >= 16)}
+            out |= {whole, json.dumps(whole)[1:-1]}
+            out |= {p for p in re.split(r"\s+|\\n", whole) if len(p) >= 16 and "://" not in p and re.search(r"\d|[a-z][A-Z]", p)}
     return sorted(out, key=len, reverse=True)
 
 
@@ -746,9 +747,10 @@ class Client:
         if self.modes:
             said = self.current("mode")      # reported there too, by some
             if mode != self.mode_now or said not in (None, mode):      # Kimi Code answers "Already in plan mode" with an error
+                self.mode_now = None
                 self.call("session/set_mode", {"sessionId": self.session, "modeId": mode})
-                self.mode_now = mode
-                if option := self.option("mode"):                # that report is from before
+                self.mode_now = self.mode_now or mode            # what it reported meanwhile counts
+                if (option := self.option("mode")) and option.get("currentValue") == said:        # that report is from before
                     option["currentValue"] = mode
         else:
             self.set("mode", mode)

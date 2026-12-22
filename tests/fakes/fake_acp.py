@@ -143,6 +143,8 @@ def prompt(rid, text):
     if status in ("retries", "busy_once"):   # as Qwen Code 0.30.9 tells it: refused by the service, and trying again
         if status == "retries":
             children()
+        if os.environ.get("FAKE_WORKED"):
+            tool("list_dir", "read", "List .")
         for n in range(1, 8 if status == "retries" else 2):
             put({"method": "demo/notify/retry-status", "params": {
                 "sessionId": sid, "active": True, "attempt": n, "statusCode": int(os.environ.get("FAKE_CODE", "429")),
@@ -308,7 +310,7 @@ while True:
     elif method == "session/set_mode" and params["modeId"] == state["mode"] and status == "same_mode":
         put({"error": {"code": -32603, "message": f"Already in {state['mode']} mode"}, "id": rid})     # Kimi Code 2.10.2
     elif method == "session/set_mode":
-        state["mode"] = params["modeId"]
+        state["mode"] = "auto" if status == "other_mode" else params["modeId"]
         update(sessionUpdate="current_mode_update", currentModeId=state["mode"])
         put({"result": {}, "id": rid})
     elif method == "session/set_config_option":

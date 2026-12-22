@@ -412,13 +412,15 @@ class TestTheKey(Direct):
     def test_what_counts_as_one(self):
         pem = "-----BEGIN KEY-----\n" + "Zm9v" * 6 + "\nshort\n"
         with mock.patch.dict(os.environ, {"A_KEY": "short", "B_TOKEN": "x1" * 5, "C_API_KEY": "x1" * 6, "D_PATH": "y1" * 5,
-                                          "E_PASSWORD": "postgres", "F_CREDENTIALS": str(Path(__file__).resolve())}, clear=True):
-            self.assertEqual(acp_client.own_secrets(), ["x1" * 6, "x1" * 5])    # a longer one that holds another: first
-            os.environ.update(G_KEY=pem)
+                                          "E_PASSWORD": "postgres", "H_PASSWORD": "abcdefghijklmnop", "F_CREDENTIALS": str(Path(__file__).resolve())}, clear=True):
+            self.assertEqual(acp_client.own_secrets(), ["abcdefghijklmnop", "x1" * 6, "x1" * 5])    # a longer one that holds another: first
+            os.environ.update(G_KEY=pem, I_KEY=pem.replace("\n", "\\n").replace("Zm9v", "Ym9v"), J_CREDENTIALS='{"type": "service_account_x", "u": "https://a.example/2"}')
             with mock.patch.object(acp_client, "SECRETS", acp_client.own_secrets()):
                 self.assertEqual(acp_client.hidden("a " + "Zm9v" * 6), "a [key]")            # one line of it
                 self.assertEqual(acp_client.hidden(json.dumps({"k": pem.strip()})), '{"k": "[key]"}')
-                self.assertEqual(acp_client.hidden("the postgres table"), "the postgres table")
+                self.assertEqual(acp_client.hidden("a " + "Ym9v" * 6), "a [key]")            # its line ends written as \\n
+                for text in ("the postgres table", 'a "service_account_x", "https://a.example/2"}'):
+                    self.assertEqual(acp_client.hidden(text), text)
 
 
 class TestUsage(Direct):
@@ -553,6 +555,15 @@ class TestThroughCcx(AgyEnv):
         self.assertEqual(rec["attempts"][-1]["permission_denials"], 1)
         self.assertFalse((self.work / "pwned.txt").exists())
 
+    def test_out_of_quota_after_it_worked_is_an_unknown_cost(self):
+        self.env.update(FAKE_CODE="402", FAKE_WORDS="no")
+        for worked in ("", "1"):                  # refused on the spot: that cost nothing
+            self.env["FAKE_WORKED"] = worked
+            out = json.loads(self.run_it("--no-escalate", "--no-fallback", status="busy_once", code=2).stdout)
+            rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
+            last = rec["attempts"][-1]
+            self.assertEqual((last["kind"], bool(last.get("usage_partial")), learn.cost_unknown(last)), ("quota", bool(worked), bool(worked)))
+
     def test_the_model_list_holds_also_without_a_model(self):
         self.assertEqual(self.ccx("config", "set", "security.allowed_models", "antigravity:some-model").returncode, 0)
         r = self.run_it(code=3)
@@ -652,10 +663,6 @@ class TestFilesARunMayNotChange(unittest.TestCase):
             self.client.update({"sessionUpdate": "config_option_update", "configOptions": []})
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestHeldForTheWholeRun(Direct):
     """--setting and --repo-file, against the stand-in."""
 
@@ -691,6 +698,24 @@ class TestHeldForTheWholeRun(Direct):
         with mock.patch.object(acp_client, "emit"), mock.patch.object(c, "pick_model", change):
             self.assertRaisesRegex(acp_client.Failed, "reports auto; the task was not sent", c.open)
 
+    def test_another_mode_reported_while_it_is_set(self):
+        last = self.last("other_mode", "--mode", "plan")
+        self.assertIn("the task was not sent", last["error"])
+
+    def test_a_setting_that_flips_is_no_fault_of_the_model(self):
+        c = acp_client.Client.__new__(acp_client.Client)
+        c.agent, c.log, c.chosen, c.busy, c.modes, c.opts = mock.Mock(), None, {"allow_all": "off"}, True, [], {"setting": ["allow_all=off"]}
+        with self.assertRaises(acp_client.Failed) as e:
+            c.update({"sessionUpdate": "config_option_update", "configOptions": [{"id": "allow_all", "currentValue": "on"}]})
+        self.assertEqual(e.exception.kind, "refused")
+
+    def test_what_it_said_comes_before_what_was_refused(self):
+        c = acp_client.Client.__new__(acp_client.Client)
+        c.agent, c.held, c.refused, c.said = mock.Mock(), "first", [], []
+        with mock.patch.object(acp_client, "emit") as told:
+            c.incoming({"id": 1, "method": "session/request_permission", "params": {"options": []}})
+        self.assertEqual([x.args[0] for x in told.call_args_list], ["text", "denied"])
+
     def test_messages_do_not_put_off_the_limit(self):
         c = acp_client.Client.__new__(acp_client.Client)
         c.agent, c.log, c.busy, c.quiet, c.refusal = mock.Mock(), None, True, False, "with 429"
@@ -704,3 +729,7 @@ class TestHeldForTheWholeRun(Direct):
         r = subprocess.run([sys.executable, "-I", str(acp.CLIENT), "--", sys.executable, "-c",
                             "import sys; sys.stderr.buffer.write('\u9519\u8bef'.encode('gbk') + b'\\n')"], input=b"x", capture_output=True)
         self.assertIn("\u9519\u8bef".encode("gbk"), r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
