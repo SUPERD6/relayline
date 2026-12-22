@@ -50,6 +50,16 @@ def test_no_list_or_a_listed_t1_model_changes_nothing():
         assert review.reviewers(cfg, "claude", both, paths())[0] == CODEX
 
 
+def test_a_reviewer_named_without_a_model_or_effort_gets_the_same_ones():
+    yes = lambda a: True  # noqa: E731
+    cfg = settings(f"codex:{ASTRA}")
+    assert review.named_reviewer(cfg, "codex", yes) == ("codex", ASTRA, "xhigh")
+    assert review.named_reviewer(cfg, f"codex:{ASTRA}", yes) == ("codex", ASTRA, "xhigh")
+    assert review.named_reviewer(cfg, f"codex:{ASTRA}:low", yes)[2] == "low"             # said for this run
+    by = settings(f"codex:{ASTRA}", by={"claude": f"codex:{ASTRA}:medium"})
+    assert review.named_reviewer(by, "codex", yes)[2] == "medium"                        # said in the settings
+
+
 def test_a_reviewer_short_of_quota_goes_behind_the_others(monkeypatch):
     installed(monkeypatch, ["codex", "claude", "gemini"])
     logged_in("codex", "claude")

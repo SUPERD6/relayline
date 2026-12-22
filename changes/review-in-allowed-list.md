@@ -4,6 +4,8 @@
   `gpt-6.3-astra` for Codex meant that Codex never reviewed Claude's work unless `[review] by` named it. Which runs
   are due for a review does not change; those reviews now do run, on `gpt-6.3-astra` at `xhigh`, and use Codex quota
   (`review.weak`, `review.weak_daily` limit the small ones).
+- `ccx run --reviewer codex` finds a listed model in the same way, and without an effort it never takes one of the
+  guessed low ones of `gpt-6.3-astra`.
 - A reviewer close to its quota limit is asked after the ones with room (unless `[review] by` names it or
   `quota.routing` is off), and one whose quota is used up or that is logged out after everyone else. The receipt's
   `review.passed_over` says who was put behind or left out, and why. Only what `ccx agents --now` already knows is

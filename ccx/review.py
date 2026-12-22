@@ -833,6 +833,16 @@ def review_overlap(writers: tuple[Writer, ...], result: dict, *, wrote_tests: bo
     return same, unknown
 
 
+def _routed(p: Paths, agent: str, allow) -> list[str]:
+    """The agent's cheapest rung for an easy read, by routing, among the models `allow` accepts (None: all); [] when
+    routing has no data for one."""
+    try:
+        x = learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read", allow=allow)
+    except Exception:  # noqa: BLE001 — the pinned ones still apply
+        return []
+    return [f"{agent}:{x['model']}:{learn.not_routine(p, agent, x['model'], x['effort'])}"]
+
+
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,
               unlisted: list | None = None, coauthors: tuple[str | Writer, ...] = ()) -> list[tuple[str, str, str]]:
     """(agent, model, effort) candidates for reviewing `worker`'s work, best first: models of another vendor (I3),
@@ -852,24 +862,17 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     # A reassigned provider can exclude an eligible vendor from others(). Filter by the saved vendors below.
     anchor = worker if writer_vendor(worker, writers, cfg) else ""
     allow = allowlist.predicate(cfg)       # #1059: a reviewer the list does not allow is not a candidate (the next is)
-
-    def routed(agent: str) -> list[str]:
-        try:
-            x = learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read", allow=allow)
-        except Exception:  # noqa: BLE001 — no routing data for it: the pinned ones still apply
-            return []
-        return [f"{agent}:{x['model']}:{learn.not_routine(p, agent, x['model'], x['effort'])}"]
     # cheapest rung of each other vendor first: routing picked sonnet medium for reviews in the seven-cores A/B,
     # 20–40x the luna-low work it reviewed, with no gain in pass rate (PR #30); sonnet stays as the fallback (also)
     for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
         t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
         if isinstance(t1, dict) and t1.get("model"):
             if p is not None and allow is not None and not allow(agent, t1["model"]):
-                rungs += routed(agent)
+                rungs += _routed(p, agent, allow)
             rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
     if p is not None and not cheapest:
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
-            rungs += routed(agent)
+            rungs += _routed(p, agent, allow)
     out, pinned = [], set(filter(None, by.values()))
     for rung in filter(None, rungs + ([] if cheapest else list(rc.get("also") or []))):
         agent, model, effort = split_rung(rung)
@@ -916,6 +919,68 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
         order = list(dict.fromkeys([order[0], *other, *order]))
     return [cands[i] for i in order], [f"{cands[i][0]}:{cands[i][1]}: {ranks[i][1]}" for i in range(min(2, len(cands)))
                                        if ranks[i][1] and order.index(i) > i]
+
+
+def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
+    """(agent, model, effort) for a reviewer the person named for one run: `agent[:model[:effort]]`. What the text leaves
+    out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also, routing's pick),
+    those outside security.allowed_models left out. ValueError, in words for the person, when it cannot be used."""
+    from .agents import NAMES
+    from .config import paths
+    from .rungs import EFFORT_NAMES, split_rung, split_spec
+    say = f"reviewer {spec!r}: "
+    agent, model, effort = split_spec(str(spec).strip())
+    if agent not in NAMES:
+        raise ValueError(f"{say}no such tool; one of {', '.join(NAMES)}, optionally AGENT:MODEL[:EFFORT]")
+    if not installed(agent):
+        raise ValueError(f"{say}{agent} is not installed here")
+    rc = cfg.get("review") or {}
+    t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
+    known = [split_rung(x) for x in (rc.get("by") or {}).values() if x and x.startswith(f"{agent}:")]
+    if isinstance(t1, dict) and t1.get("model"):
+        known.append((agent, t1["model"], learn.not_routine(paths(), agent, t1["model"], t1.get("effort") or "low")))
+    known += [split_rung(x) for x in (rc.get("also") or []) if x and x.startswith(f"{agent}:")]
+    # a mistyped effort ends up in the model (`claude:opus:hihg`): seen when the rest is a model of the settings
+    parts, tiers = (model or "").split(":"), [t.get(agent) for t in (cfg.get("tiers") or {}).values() if isinstance(t, dict)]
+    models = {k[1] for k in known} | {t.get("model") for t in tiers if isinstance(t, dict)}
+    if ":" in str(spec) and (not all(parts) or effort is None and (
+            EFFORT_NAMES.intersection(parts) or len(parts) > 1 and model.rsplit(":", 1)[0] in models)):
+        raise ValueError(f"{say}write AGENT:MODEL:EFFORT, the effort one of {', '.join(sorted(EFFORT_NAMES))}")
+    if model:
+        verdict = allowlist.verdict(cfg, agent, model)
+        if not verdict["allowed"]:
+            raise ValueError(f"{say}{agent}:{model} is not in security.allowed_models "
+                             f"({agent} allows: {', '.join(verdict['allowed_models'])})")
+    else:
+        if not known:
+            raise ValueError(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL")
+        known = ([k for k in known if allowlist.verdict(cfg, agent, k[1])["allowed"]]
+                 or [split_rung(x) for x in _routed(paths(), agent, allowlist.predicate(cfg))])
+        if not known:
+            raise ValueError(f"{say}none of the models ccx would pick for {agent} is in security.allowed_models; "
+                             f"name one that is: {agent}:MODEL")
+        model = known[0][1]
+    effort = effort or next((k[2] for k in known if k[1] == model), "")
+    return agent, model, effort or learn.not_routine(paths(), agent, model, known[0][2] if known else "default")
+
+
+def check_reviewer(cfg: dict, req) -> str:
+    """--reviewer before anything starts: turns the review on and returns the rung that will be asked. ValueError when
+    it cannot be used."""
+    from . import agents, review_tests
+    from .runners import find_bin
+    if req.mode != "write" or req.ephemeral:
+        raise ValueError("--reviewer needs a write run: a read-only run changes nothing to review")
+    if req.review == "off":
+        raise ValueError("--reviewer and --review off contradict each other")
+    agent, model, effort = named_reviewer(cfg, req.reviewer, find_bin)
+    writer = req.provider or req.to
+    if (review_tests.mode(cfg.get("review") or {}) == "tests" and writer in agents.NAMES
+            and agents.same_vendor(agent, writer, cfg)):
+        raise ValueError(f"reviewer {req.reviewer!r}: {agent} is of the same vendor as {writer}, which does the work, and "
+                         "reviews that write tests ([review] mode = \"tests\") need another vendor")
+    req.review = "on"
+    return f"{agent}:{model}:{effort}"
 
 
 def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: list | None = None,
@@ -1358,12 +1423,21 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     unlisted: list[str] = []
     writers = implementation_writers(req, record, cfg)
     worker = writers[0]
-    cands = rv.reviewers(cfg, worker, find_bin, p, cheapest=weak, unlisted=unlisted, coauthors=writers[1:])
     passed_over: list[str] = []          # who was put behind others or left out, and why: said in the receipt
-    if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):         # a named test reviewer stays that one
-        cands, passed_over = with_room_first(p, cfg, cands)
-        passed_over += [f"{a}: no model ccx picks for this review is in security.allowed_models; [review] by can name one"
-                        for a in dict.fromkeys(x.split(":")[0] for x in unlisted) if a not in {c[0] for c in cands}]
+    if req.reviewer:                  # named for this run: that one or none, also when it is of the writer's own vendor
+        try:
+            cands = [rv.named_reviewer(cfg, req.reviewer, find_bin)]
+        except ValueError as e:       # it was usable when the run began
+            record["review"] = {"verdict": "not-run", "reason": why, "error": str(e)}
+            return
+        cfg = {**cfg, "review": {**rc, "tests_model": "", "tests_effort": ""}}
+    else:
+        cands = rv.reviewers(cfg, worker, find_bin, p, cheapest=weak, unlisted=unlisted, coauthors=writers[1:])
+        if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):     # a named test reviewer stays that one
+            cands, passed_over = with_room_first(p, cfg, cands)
+            passed_over += [f"{a}: no model ccx picks for this review is in security.allowed_models; [review] by can "
+                            "name one" for a in dict.fromkeys(x.split(":")[0] for x in unlisted)
+                            if a not in {c[0] for c in cands}]
     nobody = "no reviewer from another vendor installed" if not unlisted else (
         f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
         "nothing was started; list a model of another vendor, or review it yourself")
@@ -1420,7 +1494,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
         rev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
-                          ephemeral=True, label=f"review:{record['run_id']}"), p)
+                          pinned=bool(req.reviewer), ephemeral=True, label=f"review:{record['run_id']}"), p)
         attempts = attempts_of(rev)
         usd += sum(a.get("ae_usd") or 0 for a in attempts)
         unknown += sum(1 for a in attempts if learn.cost_unknown(a))
@@ -1439,7 +1513,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             # every [must] lacks a repro: the next stronger reviewer settles them once (not after a downgrade)
             # a stronger reviewer: one of [review] also (the costlier fall-backs), never one already asked
             also = {str(x) for x in (rc.get("also") or [])}
-            others = rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
+            others = [] if req.reviewer else rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
             more = [c for c in with_room_first(p, cfg, others)[0]
                     if f"{c[0]}:{c[1]}:{c[2]}" not in tried and f"{c[0]}:{c[1]}:{c[2]}" in also]
             if more and not (cancel is not None and cancel.is_set()):
