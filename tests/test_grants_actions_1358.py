@@ -331,9 +331,25 @@ class TestNotUsedUp(GrantEnv):
     def test_undo_while_the_run_goes_on(self):
         argv = self.argv("undo")
         gid = self.issue(argv)
-        with mock.patch("ccx.workspace.undo_blocked_by", return_value=(argv[1], "running")):
+        with mock.patch("ccx.workspace.undo_blocked_by", return_value=(argv[1], True, None)):
             code, out = self.in_process(argv, gid)
-        self.assertEqual(code, 2, out)
+        self.assertEqual((code, out["running"]), (2, argv[1]), out)
+        self.assertEqual(self.row(gid)["state"], "approved")
+
+    def test_undo_while_a_record_cannot_be_read(self):
+        """#1566: whether that run works on these files is not known. Turned away before the yes is used."""
+        argv = self.argv("undo")
+        gid = self.issue(argv)
+        other = self.p.runs / "20261211-100009-gone"
+        other.mkdir()
+        (other / "run.json").write_text("{", encoding="utf-8")
+        (other / "beat").write_text("1", encoding="utf-8")
+        before = self.state()
+        code, out = self.in_process(argv, gid)
+        self.assertEqual((code, out["applied"], out["unreadable"]), (2, False, other.name), out)
+        self.assertIn(f"the record of run {other.name} cannot be read", out["refused"])
+        self.assertNotIn("running", out)
+        self.assertEqual(self.state(), before)
         self.assertEqual(self.row(gid)["state"], "approved")
 
     def test_only_with_the_form_that_acts_on_one_target(self):
