@@ -5,8 +5,8 @@ Each row (`rows`) says: installed and which version, logged in, the models ccx w
 every fact with its source and the time it was read. What could not be found out is `unknown`, never "has quota".
 
   usable  no       it cannot run: not installed, logged out, no model configured, or a quota window used up
-          unknown  something needed is not known: the login, or the quota (no reading, or one older than
-                   quota.auto_refresh_min)
+          unknown  something needed is not known: the login, or the quota (no reading, or a window whose reading
+                   is older than quota.auto_refresh_min)
           yes      installed, logged in, and a fresh reading with quota left (or it is billed per token)
   tight   a window is above quota.avoid_above or on course to run out: still usable, but `pick` takes it last
 
@@ -148,7 +148,7 @@ def _login(state: dict, ran: dict, now: float, max_age: float) -> dict:
     return {"state": "yes" if logged else "no", "source": source, "at": round(at)}
 
 
-def _models(cfg: dict, agent: str) -> list[str]:
+def _models(cfg: dict, agent: str, limited: bool = True) -> list[str]:
     """The models ccx would use for it, strongest first: from the settings, minus what security.allowed_models
     leaves out. Nobody asked the vendor whether the account may use them."""
     from . import allowlist
@@ -160,18 +160,24 @@ def _models(cfg: dict, agent: str) -> list[str]:
     else:
         tiers = cfg.get("tiers") or {}
         names = [((tiers.get(t) or {}).get(agent) or {}).get("model") for t in ("T4", "T3", "T2", "T1")]
-    allowed = allowlist.predicate(cfg)
+    allowed = allowlist.predicate(cfg) if limited else None
     return [m for m in dict.fromkeys(names) if m and (allowed is None or allowed(agent, m))]
 
 
 def _quota(p, agent: str) -> tuple[list[dict], dict]:
-    """(the rows to show, the windows they came from: quota.windows)."""
+    """(the rows to show, {the row's window name: what quota.windows says about it})."""
     source = agents.get(agent).quota_source if agent in agents.quota_readers() else ""
     wins = quota.windows(quota._readings(p, agent)) if source else {}
-    shown = [{"window": WINDOWS.get(w["minutes"]) or quota.window_name(name), "used": w["used"],
-              "resets_at": w["resets_at"], "source": source, "at": round(w["at"])}
-             for name, w in wins.items()]
-    return shown, dict(zip((r["window"] for r in shown), wins.values()))
+    named: dict = {}
+    for name, w in wins.items():
+        name = WINDOWS.get(w["minutes"]) or quota.window_name(name)
+        old = named.get(name)
+        # two of one length: after a change of plan the old one's last reading stays around. The newer reading holds;
+        # of two read together, the fuller one
+        if old is None or (w["at"], w["used"] or 0) > (old["at"], old["used"] or 0):
+            named[name] = w
+    return [{"window": name, "used": w["used"], "resets_at": w["resets_at"], "source": source, "at": round(w["at"])}
+            for name, w in named.items()], named
 
 
 def _stopped(p, agent: str, since: float, now: float) -> dict | None:
@@ -226,11 +232,11 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if row["login"]["state"] == "no":
         return end("no", "avail_why_login", cmd=ad.login_hint() if ad else cli)
     if not models:
-        return end("no", "avail_why_model")
+        return end("no", "avail_why_not_allowed" if _models(cfg, agent, limited=False) else "avail_why_model")
     newest = max((w["at"] for w in wins.values()), default=0)
-    fresh = newest > 0 and now - newest <= _max_age(cfg) * 60
+    old = {name: w for name, w in known.items() if now - w["at"] > _max_age(cfg) * 60}
     # used up holds until the reset, however old the reading is: use never goes down before it
-    spent = [(n, w) for n, w in known.items() if w["used"] >= 1 and (w["resets_at"] or fresh)]
+    spent = [(n, w) for n, w in known.items() if w["used"] >= 1 and (w["resets_at"] or n not in old)]
     if spent:
         return end("no", "avail_why_spent", **window(*max(spent, key=lambda x: x[1]["resets_at"] or 0)))
     stop = _stopped(p, agent, max(newest, ran["ok"]), now)
@@ -242,8 +248,8 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         return end("yes", "avail_why_paid")
     if not known:
         return end("unknown", "avail_why_reset" if wins else "avail_why_noquota")
-    name, w = max(known.items(), key=lambda x: (quota.is_tight(x[1], limit), x[1]["used"]))
-    if not fresh:
+    name, w = max((old or known).items(), key=lambda x: (quota.is_tight(x[1], limit), x[1]["used"]))
+    if old:
         return end("unknown", "avail_why_stale", **window(name, w))
     # "on course to run out" is the reason only when the share used is not already over the line
     return end("yes", "avail_why_pace" if quota.is_tight(w, limit) and w["used"] <= limit else "avail_why_used",
@@ -262,14 +268,16 @@ def _max_age(cfg: dict) -> float:
 @quota.reading_scope()
 def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str = False, exclude=()) -> dict:
     """{"agents": rows, "refreshed": {agent: "ok" or what went wrong}}. `names`: default every tool ccx knows, plus
-    the pay-per-token providers whose key is set. ask / refresh: see the top of the file; refresh="stale" asks only
-    where `ccx run` would (quota.maybe_refresh: an existing reading that is too old). A tool that is missing, logged
-    out or in `exclude` is never asked for its quota."""
+    the pay-per-token providers whose key is set. ask: see the top of the file. refresh=True sends the quota request
+    where the newest reading is missing, too old or from before a reset; "stale" only where `ccx run` would
+    (quota.maybe_refresh: an existing reading that is too old, with its cool-down). A tool that is missing, logged out
+    or in `exclude` is never asked for its quota."""
     from .commands.common import provider_agents
     names = list(dict.fromkeys(names if names is not None else (*agents.NAMES, *provider_agents(cfg))))
     none = {"ok": 0, "auth": 0, "models": set()}
     ran = _last_runs(p)
-    states = agents.readiness(p, cfg, names)
+    max_age = _max_age(cfg)
+    states = agents.readiness(p, cfg, names, max_age_min=max_age)
     if ask:
         due = [a for a in names if a in agents.NAMES and states[a]["installed"] and _should_ask(p, a, states[a], ran.get(a, none))]
         if due:
@@ -278,12 +286,15 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
                 answers = list(ex.map(lambda a: ask_cli(a, _run), due))
             for a, got in zip(due, answers):       # one after the other: they share one file
                 remember(p, a, got)
-            states = agents.readiness(p, cfg, names)
+            states = agents.readiness(p, cfg, names, max_age_min=max_age)
     refreshed = {}
     if refresh:
         now = time.time()
         can = [a for a in quota.refresh_order() if a in names and a not in exclude and states[a]["installed"]
-               and _login(states[a], ran.get(a, none), now, _max_age(cfg))["state"] != "no"]
+               and _login(states[a], ran.get(a, none), now, max_age)["state"] != "no"]
+        if refresh != "stale":
+            can = [a for a in can if not any(w["used"] is not None and now - w["at"] <= max_age * 60
+                                             for w in _quota(p, a)[1].values())]
         got = (quota.maybe_refresh(p, cfg, can) if refresh == "stale" else quota.refresh(p, can)) if can else {}
         refreshed = {a: str(r.get("error") or r.get("skipped") or "ok")[:160] for a, r in got.items()}
     lang = (cfg.get("ui") or {}).get("lang")
@@ -305,7 +316,8 @@ def rows(p, cfg: dict, names=None, **how) -> list[dict]:
 
 
 def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bool = False) -> dict:
-    """{"agent": name or None, "why": one line}: who can take work now, for the caller that needs someone (a take-over).
+    """{"agent": name or None, "usable": "yes" / "unknown" / "no", "why": one line}: who should take work now, for the
+    caller that needs someone (a take-over). "unknown" = nobody is known to be usable, this one is worth a try.
     Quota left first, then unknown, then tight; then official tools, then the one with most quota left. Never one
     billed per token, nor one in `exclude`. It does not weigh the task: `ccx route` does.
     fresh=True: work is about to be handed out, so a reading that is too old is refreshed first, as `ccx run` does."""
@@ -323,11 +335,11 @@ def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bo
     if not can:
         lang = (cfg.get("ui") or {}).get("lang")
         none = say("avail_pick_none", lang=lang if lang in ("zh", "en") else "en")
-        return {"agent": None, "why": "; ".join([none, *(f"{r['agent']}: {r['why']}" for r in cannot)])[:240]}
+        return {"agent": None, "usable": "no", "why": "; ".join([none, *(f"{r['agent']}: {r['why']}" for r in cannot)])[:240]}
     best = min(can, key=lambda r: (bool(r.get("tight")), r["usable"] != "yes", agents.get(r["agent"]).support != "official",
                                    max((q["used"] for q in r["quota"] if q["used"] is not None), default=1),
                                    agents.NAMES.index(r["agent"])))
-    return {"agent": best["agent"], "why": best["why"]}
+    return {"agent": best["agent"], "usable": best["usable"], "why": best["why"]}
 
 
 def text(got: dict, choice: dict, lang: str = "en") -> str:
@@ -355,5 +367,5 @@ def text(got: dict, choice: dict, lang: str = "en") -> str:
         out.append(w("avail_absent", names=", ".join(absent)))
     if got["refreshed"]:
         out.append(w("avail_refreshed", names=", ".join(f"{a} ({how})" for a, how in got["refreshed"].items())))
-    out.append(w("avail_pick", agent=choice["agent"], why=choice["why"]) if choice["agent"] else choice["why"])
+    out.append(w("avail_pick" if choice["usable"] == "yes" else "avail_pick_try", agent=choice["agent"], why=choice["why"]) if choice["agent"] else choice["why"])
     return "\n".join(out)

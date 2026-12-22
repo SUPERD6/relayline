@@ -156,8 +156,9 @@ def cached_version(p, agent: str, binary: list) -> dict | None:
     return {"version": cli["version"], "at": cli["at"]} if ok else None
 
 
-def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
-    """Installed + local login evidence. Only doctor results use quota.auto_refresh_min caching.
+def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> dict[str, dict]:
+    """Installed + local login evidence. Only doctor results use quota.auto_refresh_min caching (max_age_min instead,
+    when given: with auto_refresh_min = 0 routing uses no kept answer, `ccx agents --now` still has to).
 
     Credential paths are stat'ed on every file-based check, never read. No CLI or network calls.
     A fresh doctor result also covers OS keychains. A newer login file invalidates that result.
@@ -166,7 +167,9 @@ def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
     from ..config import provider_of
     from ..runners import find_bin
     from ..workspace import canonical
-    interval = max(0, float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)) * 60
+    if max_age_min is None:
+        max_age_min = float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)
+    interval = max(0, max_age_min) * 60
     data, out, now = _login_cache(p), {}, time.time()
     for agent in names if names is not None else NAMES:
         pv = provider_of(cfg, agent)

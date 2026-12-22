@@ -1539,15 +1539,17 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
 `pick`), which the code that hands work over uses too.
 
 - `usable` is `no` when it cannot run: not installed, logged out, no model configured, or a quota window used up.
-  It is `unknown` when the login or the quota is not known, or the newest reading is older than
-  `quota.auto_refresh_min`: an unknown quota is never taken as quota left. `tight: true` is routing's own line
+  It is `unknown` when the login or the quota is not known, or a window's reading is older than
+  `quota.auto_refresh_min` (60 minutes when that is off): an unknown quota is never taken as quota left. `tight: true` is routing's own line
   (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
   variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after
   `auto_refresh_min` unknown). When it is logged out, log in with the tool itself; ccx takes no password.
 - It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
   missing, older than `auto_refresh_min`, about another program file, or followed by a login error. `--refresh`
-  also sends the tiny quota request described above to each logged-in subscription whose reading is old.
+  also sends the tiny quota request described above to each logged-in subscription whose reading is missing or old.
+- When nobody is known to be usable, the last line says so and names the one worth a try (`pick.usable: unknown`).
+- `ccx route` and `ccx run` still choose as before: they share the "tight" line and the login answers, not `usable`.
 - Antigravity's and Gemini's login and quota cannot be read yet, so they stay `unknown`. The models come from your
   settings; `verified` says only that all of them have worked on this computer.
 

@@ -387,9 +387,11 @@ def pace(readings: list[dict], now: float | None = None) -> dict:
 def windows(readings: list[dict]) -> dict:
     """pace(), with each window's `at` (when its last reading was taken) and `minutes` (its length) as numbers. For
     `ccx agents --now` and the page alike."""
-    readings = [r for r in readings if _valid_reading(r)]
-    return {win: {**w, "at": max(r["ts"] for r in readings if r["window"] == win),
-                  "minutes": next((r.get("window_minutes") for r in reversed(readings) if r["window"] == win), None)}
+    last = {}
+    for r in readings:                   # in no order: Codex's come file by file, newest file first
+        if _valid_reading(r) and (r["window"] not in last or r["ts"] >= last[r["window"]]["ts"]):
+            last[r["window"]] = r
+    return {win: {**w, "at": last[win]["ts"], "minutes": last[win].get("window_minutes")}
             for win, w in pace(readings).items()}
 
 
