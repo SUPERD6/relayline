@@ -112,20 +112,78 @@ def installed_hub(skills_dir: Path) -> Path | None:
 
 
 def load_state(p: Path | None = None) -> dict:
+    """What was learned so far. A missing file is empty, a damaged one too (save_state keeps it); one that cannot be
+    read raises, so nothing is written over it."""
     p = p or state_path()
-    if p.exists():
+    for i in range(3):                # an older copy of this script writes in place: it may be in the middle of that
+        if i:
+            time.sleep(0.05)
         try:
-            return json.loads(p.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+            s = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(s, dict):
+                return s
+        except FileNotFoundError:
+            break
+        except PermissionError:       # Windows, while another process replaces it
+            if i == 2:
+                raise
+        except (ValueError, RecursionError):
             pass
     return {"offsets": {}, "counts": {}, "last_decay": time.time(), "outcomes": []}
 
 
 def save_state(s: dict, p: Path | None = None) -> None:
+    """Replace the file in one step (under the caller's _Lock); a damaged one is first moved to `<name>.bad-<time>`.
+    OSError when it could not be done; the old file is then as it was. The same as ccx/tailread.py save_json, which
+    this standalone script cannot import."""
     p = p or state_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     s["outcomes"] = s.get("outcomes", [])[-1000:]
-    p.write_text(json.dumps(s, indent=1), encoding="utf-8")
+    for old in p.parent.glob(f"{p.name}.*.tmp"):               # left by a writer that was killed
+        try:
+            if time.time() - old.stat().st_mtime > 3600:
+                old.unlink()
+        except OSError:
+            pass
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    try:
+        for i in range(6):            # Windows does not replace a file while someone reads it: wait up to 0.5 s
+            try:
+                _keep_bad(p)
+                tmp.write_text(json.dumps(s, indent=1), encoding="utf-8")
+                os.replace(tmp, p)
+                return
+            except PermissionError:
+                if i == 5:
+                    raise
+                time.sleep(0.1)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _keep_bad(path: Path) -> None:
+    """Move `path` aside when it is not a JSON object."""
+    for i in range(2):                # looked at twice, as in load_state
+        if i:
+            time.sleep(0.05)
+        try:
+            if isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+                return
+            why = "not a JSON object"
+        except FileNotFoundError:
+            return
+        except (ValueError, RecursionError) as e:
+            why = type(e).__name__
+    name, n = f"{path.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
+    kept = path.with_name(name)
+    while kept.exists():
+        n += 1
+        kept = path.with_name(f"{name}-{n}")
+    os.rename(path, kept)
+    print(f"task-routing: {path.name} was damaged ({why}); kept as {kept.name}, a new one was started", file=sys.stderr)
 
 
 def bench():

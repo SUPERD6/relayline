@@ -12,6 +12,21 @@ import uuid
 from fake_log import locked_append  # noqa: E402  (several fakes may append at once)
 
 argv = sys.argv[1:]
+if argv == ["app-server"]:
+    # Shapes as codex-cli 0.177.3 / 0.179.0 gave them (2026-12-22). FAKE_CODEX_LIMITS: the rateLimits object;
+    # without it the answer is the error of a logged-out CLI. Stays up until its input ends, as the real one does.
+    for line in sys.stdin:
+        m = json.loads(line)
+        if m.get("method") == "initialize":
+            print(json.dumps({"id": m["id"], "result": {"userAgent": "fake", "codexHome": "x"}}), flush=True)
+            print(json.dumps({"method": "remoteControl/status/changed", "params": {"status": "disabled"}}), flush=True)
+        elif m.get("method") == "account/rateLimits/read":
+            limits = os.environ.get("FAKE_CODEX_LIMITS")
+            print(json.dumps({"id": m["id"], "result": {"rateLimits": {"planType": "secret-plan", "accountId": "secret-id",
+                                                                       **json.loads(limits)}}} if limits else
+                             {"id": m["id"], "error": {"code": -32600, "message":
+                              "codex account authentication required to read rate limits"}}), flush=True)
+    sys.exit(0)
 # ccx.runners.execute writes UTF-8 bytes, independent of the Python fake's
 # locale (Windows pipes otherwise default to cp936 on a Chinese installation).
 # runpy wrappers may provide already-decoded io.StringIO instead of a byte pipe.
