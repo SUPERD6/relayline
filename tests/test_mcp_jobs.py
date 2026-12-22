@@ -112,7 +112,9 @@ class TestJobs(AdapterEnv):
         out = []
         for d in Paths(self.hub).runs.glob("*/bg.pid"):
             f = d.parent / "run.json"
-            if ledger.read_record(f).get("state") == "running" if f.exists() else runners.pid_alive(int(d.read_text(encoding="utf-8"))):
+            pid = int(d.read_text(encoding="utf-8"))
+            if (ledger.read_record(f).get("state") == "running" if f.exists() else
+                    runners.pid_alive(pid) and not runners.unreaped(pid)):
                 out.append(d.parent.name)
         return out
 
@@ -356,7 +358,12 @@ class TestJobs(AdapterEnv):
         except OSError:
             self.skipTest("this machine makes no links")
         self.addCleanup(link.unlink)
+        subprocess.run(["git", "worktree", "add", "-q", str(self.top / "side")], cwd=self.repo, check=True, capture_output=True)
         self.assertEqual(self.ccx("projects", "scan", "--root", str(link)).returncode, 0)
+        jobs = self._jobs()
+        jobs.project = self.top / "side"                                   # a worktree of it, connected by itself
+        self.assertEqual(jobs._consent("read", None)["rules"], ["- Ask the owner for approval before any change."])
+        self.assertEqual(jobs._place(), ["--cwd", str(jobs.project)])
         out = self.client().call("run", task="add half.py", to="codex")
         self.assertEqual((out["state"], out.get("rules")),
                          ("needs the person", ["- Ask the owner for approval before any change."]), out)
@@ -367,6 +374,18 @@ class TestJobs(AdapterEnv):
         self.done(c, look["id"])
         out = c.call("run", task="now change it", after=look["id"], mode="write")
         self.assertIn("ccx autonomy set L2", out.get("next", ""), out)
+
+    def test_an_old_name_of_another_project_does_not_send_the_job_there(self):
+        old = self.top / "release-1"
+        old.mkdir()
+        cat = Paths(self.hub).state / "projects.json"
+        cat.parent.mkdir(parents=True, exist_ok=True)
+        cat.write_text(json.dumps({"projects": [                           # that name was a link to release-1 at the scan
+            {"name": "release-1", "path": str(old), "aliases": [], "also_at": [str(self.repo)]},
+            {"name": "bad", "path": "a\0b", "aliases": []}]}), encoding="utf-8")
+        jobs = self._jobs()
+        self.assertEqual(jobs._place(), ["--cwd", str(self.repo)])
+        self.assertEqual(list(jobs._catalog()), [os.path.normcase(old)])
 
     def test_the_list_holds_only_what_can_be_looked_at(self):
         for name in ("app", "other"):

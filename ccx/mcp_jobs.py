@@ -386,19 +386,23 @@ class Jobs:
     def _place(self) -> list[str]:
         """The bound project: by its catalog entry when it has one, so that the job is told about it."""
         e = self._catalog().get(os.path.normcase(self.project))
-        return ["--project", e["path"], "--rules-ok"] if e else ["--cwd", str(self.project)]    # asked in _consent, every job
+        if e and Path(e["path"]).resolve() == self.project:            # not one of its worktrees: that would start in the repository
+            return ["--project", e["path"], "--rules-ok"]              # asked in _consent, for every job
+        return ["--cwd", str(self.project)]
 
     def _catalog(self) -> dict[str, dict]:
-        """The projects of the catalog by the folder they really are: the catalog keeps the path as it was given, which
-        may be a link, and `autonomy._entry` compares the text."""
+        """The projects of the catalog by the folder they really are, a project's worktrees too: the catalog keeps a path
+        as it was given, which may be a link, and `autonomy._entry` compares the text. Its `also_at` is left out: those
+        are other names of the same folder, and one that points elsewhere by now would name the wrong project."""
         from . import projects
-        out = {}
-        for e in (projects.load(self.p) or {}).get("projects") or []:
-            try:
-                for path in (e["path"], *(e.get("also_at") or [])):
-                    out.setdefault(os.path.normcase(Path(path).resolve()), e)
-            except (KeyError, OSError, TypeError, RuntimeError):
-                continue
+        out, listed = {}, (projects.load(self.p) or {}).get("projects") or []
+        for of in (lambda e: [e], lambda e: e.get("worktrees") or []):              # a project's own folder comes first
+            for e in listed:
+                try:
+                    for x in of(e):
+                        out.setdefault(os.path.normcase(Path(x["path"]).resolve()), e)
+                except (KeyError, OSError, TypeError, ValueError, AttributeError, RuntimeError):
+                    continue
         return out
 
     def _ccx(self, *argv: str, rid: str | None = None) -> dict:
