@@ -1,5 +1,6 @@
 """What a handoff file looks like: its first line, its order among the others, which ones an assistant was shown, its list
-items and which headings come first. ccx/project.py writes and shows handoffs, ccx/handoff_items.py compares their items."""
+items, which headings come first, and the line to paste for its reader. ccx/project.py writes and shows handoffs,
+ccx/handoff_items.py compares their items."""
 from __future__ import annotations
 
 import json
