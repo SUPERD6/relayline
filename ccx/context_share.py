@@ -427,9 +427,8 @@ def reader_of(agent: str) -> Reader | None:
 
 def shared() -> list[str]:
     """The tools with a reader, by the name they have between agents (board.vendor_of: dsh is deepseek), sorted."""
-    from .agents import all_adapters
-    from .board import vendor_of
-    return sorted(vendor_of(a.name) for a in all_adapters() if a.context)
+    from .board import peekable
+    return peekable()
 
 
 def not_supported(agent: str) -> str:
@@ -444,15 +443,13 @@ def not_supported(agent: str) -> str:
 def find(agent: str, root: Path, session: str | None = None, exclude: set[str] | None = None,
          since_mtime: float | None = None) -> Path | None:
     """`agent`'s newest main session in this project (or the given one). Not a ccx sub-run, not `exclude`; None also
-    for a tool without a reader. `since_mtime`: Codex sessions last written before it are not looked at (nor their
+    for a tool ccx has no reader for. `since_mtime`: Codex sessions last written before it are not looked at (nor their
     first line read)."""
     from . import sessions
     from .config import lead_name
     r = reader_of(agent)
-    if r is None:
-        return None
     exclude = set(exclude or ())
-    if r.find:
+    if r and r.find:
         return r.find(root, exclude, session)
     s = sessions.of(lead_name(agent))
     if session and s and s.session_file:           # by id: wherever its folder is (a worktree, a subfolder)

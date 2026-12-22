@@ -137,7 +137,8 @@ def __getattr__(name):                 # made when an adapter is asked, so the f
     if name == "SESSIONS":
         from ccx.sessions import Sessions
         return Sessions(find=_find, read=lambda f: {}, events=lambda *a, **k: ([], []),
-                        session_file=lambda sid, home=None: _find(None, set(), sid), live_tokens=_spent)
+                        session_file=lambda sid, home=None: _find(None, set(), sid), live_tokens=_spent,
+                        latest_user=lambda f: next(e["text"] for e in _shown(f) if e["kind"] == "ask"))
     if name == "CONTEXT":
         from ccx.context_share import Reader
         return Reader(events=_shown)
@@ -189,6 +190,26 @@ def test_context_sharing_reads_the_sixth_tool_through_its_adapter(sixth, tmp_pat
     assert "- sixth (" in line and "parse_rows" in line and "parse.py" in line
     assert context_share.turn_delta(paths(), tmp_path, "claude:me") == ""             # told once
     assert context_share.turn_delta(paths(), tmp_path, "sixth:me") == ""              # not its own
+
+
+def test_the_persons_words_do_not_need_a_context_reader(sixth, monkeypatch, tmp_path):
+    from ccx import agents, user_words
+    from ccx.config import paths
+    from ccx.delegate import Request
+    ad = agents.get(SIXTH)
+    real = agents.get
+    monkeypatch.setattr(agents, "get", lambda n: dataclasses.replace(ad, context="") if n == SIXTH else real(n))
+    req = Request(to="codex", brief="x", caller=SIXTH, lead_session="s-1", cwd=tmp_path)
+    text, _ = user_words.capture(req, {"delegate": {"user_words": True}}, paths(), tmp_path, None)
+    assert "please rename parse to parse_rows" in text
+
+
+def test_the_lines_about_peek_name_the_tools_that_can_be_peeked_at(unread):
+    """The sixth tool can lead and has no `context`: it writes on the board, and `ccx peek sixth` has nothing to show."""
+    from ccx import board, sync
+    rules = board.rules()
+    assert "--to claude|codex|deepseek|sixth|all" in rules and "ccx peek claude|codex|deepseek`" in rules
+    assert "ccx peek claude|codex|deepseek`" in sync.shared_line()
 
 
 def test_context_sharing_says_it_cannot_read_a_tool_without_a_reader(unread, tmp_path):
