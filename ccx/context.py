@@ -4,7 +4,6 @@ conversation: big reads go to a sub-agent that hands back a conclusion, and a lo
 one. This module measures it from the tools' own session files (no model calls) and words a hint."""
 from __future__ import annotations
 
-import json
 import os
 import time
 from pathlib import Path
