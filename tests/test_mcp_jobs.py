@@ -527,6 +527,10 @@ class TestJobs(AdapterEnv):
             self.assertTrue("x is wrong" in said and f"{fix}: pass" in said, said)
         with mock.patch.dict(os.environ, self.env, clear=True):            # one job in the list, under the id it began with
             self.assertEqual([x.split()[0] for x in jobs.call("ccx_show", {})["jobs"]], [first])
+            good = (at := jobs.p.runs / first / "run.json").read_text(encoding="utf-8")
+            at.write_text("{", encoding="utf-8")
+            self.assertIn(f"{fix} running", jobs.call("ccx_show", {})["jobs"][0])       # the first record is damaged
+            at.write_text(good, encoding="utf-8")
         rec["takeover"] = {"not_switched": "nobody took over: no quota"}
         rec["quota_fallback"] = {"from": "codex", "to": "claude"}          # it had moved before
         out = jobs._short(first, rec | {"state": "finished", "ok": False, "kind": "error", "agent": "claude", "model": "x"}, False)
@@ -541,6 +545,8 @@ class TestJobs(AdapterEnv):
                 with self.subTest(bad=bad[:30]):
                     self.assertIn(good, str(jobs.call("ccx_show", {})["jobs"]))
                     self.assertIn("upto", jobs.call("ccx_show", {"since": "0.0"}))
+                    self.assertTrue(jobs._live(rid))
+                    self.assertFalse(jobs._nothing_ran(rid))
                     with mock.patch.object(jobs, "_started_here", return_value=True), self.assertRaisesRegex(Rejected, "just now"):
                         jobs.call("ccx_show", {"id": rid})
                 shutil.rmtree(jobs.p.runs / rid)
@@ -739,6 +745,32 @@ class TestJobs(AdapterEnv):
         self.assertEqual((out["id"], out["state"]), (rid, "needs the person"))
         self.assertEqual(c.call("show", id=rid)["state"], "needs the person")
 
+    def test_a_call_turned_down_while_a_second_one_started_the_job_names_that_job(self):
+        self._waits_for_the_person()
+        jobs, real, ask = self._jobs(), mcp_jobs.Jobs._plan, {"task": "add half.py", "to": "codex", "request_id": "r"}
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            rid = jobs.call("ccx_run", ask)["id"]
+
+            def plan(this, *args):
+                self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
+                with mock.patch.object(mcp_jobs.Jobs, "_plan", real):
+                    self.assertEqual(self._jobs().call("ccx_run", ask)["id"], rid)      # the person agreed meanwhile
+                return {"state": "not started", "why": "x"}
+            with mock.patch.object(mcp_jobs.Jobs, "_plan", plan):
+                out = jobs.call("ccx_run", ask)
+        self.assertEqual((out["id"], out.get("repeated")), (rid, True), out)
+
+    def test_a_job_whose_rules_change_as_it_starts_waits_for_the_person(self):
+        self._waits_for_the_person()
+        jobs, ask = self._jobs(), {"task": "add half.py", "to": "codex", "request_id": "r"}
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            rid = jobs.call("ccx_run", ask)["id"]
+            with mock.patch.object(mcp_jobs.Jobs, "_consent", return_value=None):
+                out = jobs.call("ccx_run", ask)
+            self.assertEqual((out["id"], out["state"]), (rid, "needs the person"), out)
+            self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "needs the person")
+        self.assertEqual(self.runs(), [])
+
     def test_a_job_that_waits_for_the_person_can_be_withdrawn(self):
         self._waits_for_the_person()
         c = self.client()
@@ -832,7 +864,10 @@ class TestJobs(AdapterEnv):
         self._waits_for_the_person()
         waits = c.call("run", task="and handle zero", after=first, mode="write")
         self.assertEqual(waits["state"], "needs the person", waits)
-        shutil.rmtree(Paths(self.hub).runs / first)
+        (at := Paths(self.hub).runs / first / "run.json").write_text("{", encoding="utf-8")
+        self.assertIn("just now", c.call("show", True, id=waits["id"])["error"])             # not: it is gone
+        self.assertIn(f"{waits['id']} needs the person", str(c.call("show")["jobs"]))
+        shutil.rmtree(at.parent)
         self.assertEqual(c.call("show", id=waits["id"])["why"], f"the job it was to go on from, {first}, is gone")
         for out in (c.call("show", request_id="r"), c.call("run", task="add half.py", to="codex", request_id="r")):
             self.assertEqual((out["id"], out["state"], out["problem"]), (first, "failed", "its record is gone"))

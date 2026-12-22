@@ -232,8 +232,9 @@ class Jobs:
                 raise
         if not self._detached(rid):
             refused = self._refused(out)
-            self._forget(seq, rid, why=refused)
-            return {"id": rid} | refused
+            asks = refused["state"] == "needs the person"          # its rules changed since they were looked at above
+            self._forget(seq, rid, why=None if asks else refused)
+            return self._put_off(a, mode, refused) if asks else {"id": rid} | refused
         out = self._started(rid, mode, why)
         if cancel.is_set():                                # nobody will read its id
             out = self._ccx("stop", rid, "--wait", "10")
@@ -368,12 +369,8 @@ class Jobs:
         try:
             with db:
                 db.execute("BEGIN IMMEDIATE")
-                other = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND request_id=?",
-                                   (self.room, self.actor, request)).fetchone()
-                if other and not self._nothing_ran(other["run_id"]):       # started by a second call, let through meanwhile
-                    return _again(other)
-                if gone := self._withdrawn(db, request):
-                    return gone
+                if known := self._meanwhile(db, request):
+                    return known
                 job = self._held_id(db, a, digest)
                 if job:
                     db.execute("UPDATE waiting SET created=?, refused=NULL WHERE run_id=?", (time.time(), job))
@@ -390,12 +387,20 @@ class Jobs:
             db.close()
         return {"id": job} | refusal
 
+    def _meanwhile(self, db, request_id: str | None) -> dict | None:
+        """What a second call with the same id did while this one was on its way: started the job, or withdrew it."""
+        other = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND request_id=?",
+                           (self.room, self.actor, request_id)).fetchone()
+        return _again(other) if other and not self._nothing_ran(other["run_id"]) else self._withdrawn(db, request_id)
+
     def _turned_down(self, a: dict, why: dict) -> dict:
         """The person is not asked, or no longer: a job that waited for the person keeps its id and says why."""
         db = self._db()
         try:
             with db:
                 db.execute("BEGIN IMMEDIATE")
+                if known := self._meanwhile(db, a.get("request_id")):
+                    return known
                 if job := self._held_id(db, a, self._digest(a)):
                     self._refuse(db, job, why)
         finally:
@@ -429,6 +434,8 @@ class Jobs:
         if row["after"]:
             try:
                 last = self._record(row["after"])[0]
+            except Unreadable:
+                raise
             except Rejected:
                 pass
             if not (last or {}).get("cwd"):
@@ -490,13 +497,13 @@ class Jobs:
             return False
         try:
             return ledger.load_run(self.p, rid).get("kind") in NOTHING_RAN
-        except (OSError, ValueError):
+        except DAMAGED:
             return bool(self._never_began(rid))
 
     def _live(self, rid: str) -> bool:
         try:
             return self._follow(rid)[1]
-        except nested.UNREADABLE:
+        except DAMAGED:
             return nested.moving(self.p.runs / rid)
 
     def _apart_from(self, seq: int, folder: str, going_on: bool) -> bool:
@@ -520,7 +527,7 @@ class Jobs:
                 if self._live(r["run_id"]):
                     try:
                         rec = self._follow(r["run_id"])[0]
-                    except nested.UNREADABLE:
+                    except DAMAGED:
                         rec = None
                     if not rec or same(rec):
                         busy = r["run_id"]
@@ -634,7 +641,7 @@ class Jobs:
             time.sleep(0.1)
             try:
                 rec = ledger.load_run(self.p, rid)
-            except (OSError, ValueError):
+            except DAMAGED:
                 if gone := self._never_began(rid):
                     return {"state": "not started", "why": gone}
                 continue
@@ -789,7 +796,7 @@ class Jobs:
         while out[0].get("review_round") and out[0].get("resumed_from") and len(out) < 6:
             try:
                 out.insert(0, ledger.load_run(self.p, out[0]["resumed_from"]))
-            except nested.UNREADABLE:
+            except DAMAGED:
                 break
         return out
 
@@ -821,9 +828,10 @@ class Jobs:
             if not self._ours(rid):
                 raise ValueError
             rec, running = self._follow(rid)
-        except DAMAGED:
+        except DAMAGED as exc:
             if (self.p.runs / rid / "run.json").exists() and self._started_here(rid):
-                raise Unreadable(f"the record of {rid} cannot be read just now; ask again in a moment") from None
+                raise Unreadable(f"the record of {rid} cannot be read just now ({type(exc).__name__}); ask again in a moment"
+                                 ) from None
             raise Rejected(f"no job {rid} in this project") from None
         return rec or {"run_id": rid, "state": "running"}, running
 
@@ -1076,17 +1084,25 @@ class Jobs:
             titles = dict(db.execute("SELECT run_id, title FROM states WHERE room=? AND title<>''", (self.room,)).fetchall())
         finally:
             db.close()
-        held = [f"{r['run_id']} {self._still_waiting(r)['state']}: {r['title']}" for r in put_off[:5]]
+        held = []
+        for r in put_off[:5]:
+            try:
+                state = self._still_waiting(r)["state"]
+            except Unreadable:                             # of the job it goes on from
+                state = "needs the person"
+            held.append(f"{r['run_id']} {state}: {r['title']}")
         if len(put_off) > 5:
             held.append(f"and {len(put_off) - 5} more that were put off")
         jobs = {}
         for i in items:
             jobs.setdefault(self._first(i["run_id"]), i)   # a fix round is told under the id of its job
         for rid, i in list(jobs.items())[:10]:
-            try:
-                state = self._state(*self._record(rid))
-            except DAMAGED:                                # one damaged record hides no other job
-                state = "(record cannot be read)"
+            for rid in dict.fromkeys((rid, i["run_id"])):  # one damaged record hides no other, nor its fix round
+                try:
+                    state = self._state(*self._record(rid))
+                    break
+                except DAMAGED:
+                    state = "(record cannot be read)"
             held.append(f"{rid} {state} {i.get('worker') or ''}: {titles.get(rid) or _cut(i['title'], 70)}")
         lines = held
         if len(jobs) > 10:
