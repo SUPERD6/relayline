@@ -1,5 +1,6 @@
 """How a page that stays open reads: every file is parsed again only when it changed, a journal only from where the last
-read stopped. The web page, the workbench, `ccx now` and the desk events each keep one `Reader`. Reads only."""
+read stopped. The web page and its panels, the workbench, `ccx now`, the desk events and the notifier read through a
+`Reader`. Reads only."""
 from __future__ import annotations
 
 import hashlib
@@ -9,8 +10,8 @@ import secrets
 import time
 from pathlib import Path
 
-from . import board, ledger
-from .config import DEFAULT_TIERS, Paths, current_snapshot, load_config
+from . import board, config, ledger
+from .config import Paths, current_snapshot, load_config
 
 
 class DisplayConfig:
@@ -22,13 +23,13 @@ class DisplayConfig:
         """Return both values together. A concurrent GET may repair the settings during collection."""
         documents = {}
         try:
-            cfg = load_config(p, documents=documents)
+            cfg = config.load_config(p, documents=documents)
         except (OSError, ValueError, RecursionError):
             if self.last is not None:
                 return self.last, True
-            if DEFAULT_TIERS not in documents:
+            if config.DEFAULT_TIERS not in documents:
                 raise
-            return documents[DEFAULT_TIERS], True
+            return documents[config.DEFAULT_TIERS], True
         self.last = cfg
         return cfg, False
 
