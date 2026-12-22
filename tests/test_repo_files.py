@@ -184,13 +184,17 @@ def test_the_question_is_about_what_is_there_now_in_the_folder_named(repo, monke
         assert yes(repo, "--kind", "claude") == 2 and holds.holds("claude")      # changed while they were asked
     (repo / ".claude" / "settings.json").unlink()
     # a new worktree brings them, the main folder does not have them (yet)
-    elsewhere = repo.parent / "wt2"
+    elsewhere = repo.parent / ".ccx-worktrees" / repo.name / "wt2"
     git(repo, "worktree", "add", "-q", str(elsewhere))
     write(elsewhere, ".claude/settings.json", CLAUDE)
     assert f'ccx held "{elsewhere.resolve()}"' in delegate.compact(go(monkeypatch, "claude", "write", elsewhere)[0])["for_the_person"]
     asked = io.StringIO()
     assert yes(repo, "--kind", "claude", answer="n\n", err=asked) == 3
-    assert "may have been merged elsewhere" in asked.getvalue() and "is left here" not in asked.getvalue()
+    assert "a folder that is gone" in asked.getvalue() and "is left here" not in asked.getvalue()
+    write(repo, ".mcp.json", '{"mcpServers": {}}')                              # another one there does not stand in for it
+    asked = io.StringIO()
+    assert yes(repo, "--kind", "claude", answer="n\n", err=asked) == 3
+    assert "\n  .claude/settings.json\n" in asked.getvalue() and str(repo / ".mcp.json") in asked.getvalue()
 
 
 def test_settings_the_person_took_out_are_said_to_be_gone(repo, monkeypatch):

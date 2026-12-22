@@ -42,12 +42,12 @@ def _to_look_at(h: dict, a, lang: str) -> list[str]:
     agent = agents.get(at[0]["kind"]).label
     out = [say("look_damaged", lang=lang, file=h["look_at"])] if h["kind"] is None else \
         [say("look_changed", lang=lang, agent=agent)] if h["run_id"] else []
+    if gone := bool(h["cwd"]) and not os.path.isdir(h["cwd"]):           # its files may be somewhere else by now, or not yet
+        out += [say("look_moved", lang=lang, folder=h["cwd"]), *h["names"]]
     found = [(x["cwd"], what) for x in at if (what := holds.there(x, lang))]
     for cwd, what in found:
         out += [f"{cwd}: " + say("look_held", lang=lang, agent=agent), *what]
-    if not found and h["cwd"] and not os.path.isdir(h["cwd"]):       # its files may be somewhere else by now
-        return [*out, say("look_moved", lang=lang, folder=h["cwd"]), *h["names"]]
-    return out if found else [*out, f"{at[0]['cwd']}: " + say("look_gone", lang=lang, agent=agent)]
+    return out if found or gone else [*out, f"{at[0]['cwd']}: " + say("look_gone", lang=lang, agent=agent)]
 
 
 def _content(h: dict, a) -> list[str | None]:
