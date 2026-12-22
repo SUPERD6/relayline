@@ -5,8 +5,10 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
-from ccx import leadview, takeover_run
+from ccx import leadview, plan, takeover_run
+from ccx.config import Paths, load_config
 from ccx.review import _same_quota
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
@@ -67,6 +69,39 @@ class TestANamedModel(Moves):
                     self.not_moved(out, rec, "antigravity: no model is set up for it at T4 or above, where claude:opus:max is: add antigravity = ")
                     self.assertIn("codex: ", rec["quota_no_switch"]["why"])
 
+    def antigravity(self, rows):
+        self.env["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "true").returncode, 0)
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text("".join(
+            f'[tiers.{t}]\nantigravity = {{ model = "gemini-x-high", effort = "default" }}\n' for t in rows), encoding="utf-8")
+
+    def test_one_model_in_every_tier_counts_as_good_enough_for_the_highest(self):
+        """Nobody rated it: neither a resume nor its name may take the job down to the lightest tier it is in."""
+        out = {"FAKE_STATUS_ANTIGRAVITY": "quota"}
+        self.antigravity(("T1", "T2", "T3", "T4"))
+        agy = ("run", "--from", "user", "--to", "antigravity", "--mode", "read", "--new")
+        first = self.go(*agy, "--tier", "T4", "look")[1]["run_id"]
+        for args in ((*agy, "--tier", "T4", "look"), ("resume", first, "go on"), (*agy, "--model", "gemini-x-high", "look")):
+            with self.subTest(args[0:2]):
+                _, rec = self.go(*args, env=out)
+                self.assertEqual(self.rungs(rec)[-1], "codex:gpt-6-astra:xhigh", rec.get("quota_no_switch"))
+
+    def test_a_job_with_a_tier_goes_on_when_its_agent_used_the_accounts_own_model(self):
+        self.antigravity(())
+        for tier, rung in (("T2", "codex:gpt-6.1-sol:medium"), ("T4", "codex:gpt-6-astra:xhigh")):
+            _, rec = self.go("run", "--from", "user", "--to", "antigravity", "--tier", tier, "--mode", "read", "--new", "look",
+                             env={"FAKE_STATUS_ANTIGRAVITY": "quota"})
+            self.assertEqual(self.rungs(rec), ["antigravity:default:default", rung], rec.get("quota_no_switch"))
+
+    def test_a_model_the_account_is_known_to_lack_is_not_said_to_be_missing(self):
+        self.antigravity(("T4",))
+        with mock.patch("ccx.learn.is_unavailable", return_value=True), \
+                mock.patch("ccx.learn.as_able", return_value=None):
+            p = Paths(self.hub)
+            got = plan._no_weaker(p, load_config(p), {"agent": "claude", "model": "opus", "effort": "max"}, "antigravity", None)
+        self.assertEqual(got, ([], "this account lacks its model for the job"))
+
     def test_nobody_able_enough_is_said(self):
         out, rec = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "max", "--mode", "read",
                            "fix the typo", env={"FAKE_STATUS_CODEX": "quota_real"})
@@ -82,6 +117,12 @@ class TestANamedModel(Moves):
                 else:
                     self.not_moved(out, rec, "not in security.allowed_models")
                     self.assertEqual(out["model_allowlist"]["wanted"], "gpt-6-astra")
+
+    def test_a_model_that_was_replaced_takes_nothing_over(self):
+        r = self.ccx("models", "use", "gpt-6.9-nova", "--for", "gpt-6-astra")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.rungs(self.opus()[1]), ["claude:opus:xhigh", "codex:gpt-6.9-nova:xhigh"])
+        self.assertEqual(self.rungs(self.opus(env={**OUT, "FAKE_UNSUPPORTED": "gpt-6.9-nova"})[1])[-1], "codex:gpt-6-astra:xhigh")
 
     def test_a_model_the_account_lacks_is_not_replaced_by_a_weaker_one(self):
         out, rec = self.opus(env={**OUT, "FAKE_UNSUPPORTED": "gpt-6-astra"})
@@ -236,6 +277,24 @@ class TestAResume(Moves):
                 "first_rung": "claude:opus:xhigh", "ts": time.time() + n, **said}), encoding="utf-8")
             out, rec = self.go("task", "resume", task, env=OUT)
             self.assertEqual((out["restarted"], self.rungs(rec)), (d.name, want))
+
+    def test_a_step_handed_to_a_weaker_agent_says_so(self):
+        for model, weaker in (("gpt-6-astra", True), ("gpt-6-luna", False)):
+            task = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", f"job {model}", "--step", "part a"], cwd=self.work,
+                                  env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+            self.go("run", "--from", "user", "--to", "codex", "--model", model, "--effort", "medium", "--mode", "read", "--new", "--task", task,
+                    "--step", "1", "part a", env={"FAKE_STATUS_CODEX": "quota_real", "FAKE_STATUS_CLAUDE": "quota"})
+            out, rec = self.go("task", "resume", task)
+            self.assertIn("(quota)", out["handoff"])
+            self.assertEqual("weaker" in out, weaker, (out, rec["attempts"]))
+        self.assertNotIn("weaker", rec)
+
+    def test_a_step_started_with_no_fallback_stays_with_its_agent(self):
+        task = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "job", "--step", "part a"], cwd=self.work,
+                              env=self.env, check=True, capture_output=True, text=True).stdout.strip()
+        self.opus("--no-fallback", "--new", "--task", task, "--step", "1")
+        out, rec = self.go("task", "resume", task)
+        self.assertEqual((rec["agent"], "handoff" in out), ("claude", False), out)
 
     def test_no_fallback_of_the_first_run_holds_for_every_later_one(self):
         rid = self.go("resume", self.first("--no-fallback"), "go on")[1]["run_id"]

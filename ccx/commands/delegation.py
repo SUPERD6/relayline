@@ -1126,6 +1126,29 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
     return 0 if rec["ok"] else 2
 
 
+def _no_fallback(p, last: dict) -> bool | None:
+    try:
+        return ledger.load_run(p, last["run_id"]).get("no_fallback")
+    except (OSError, ValueError, KeyError):
+        return last.get("no_fallback")
+
+
+def _weaker(p, last: dict, rec: dict, step: int) -> dict:
+    """{"weaker": a sentence} when the agent a person's `ccx task resume` handed the step to is less able than the one
+    that stopped, by the price table; a table that does not rate both says nothing."""
+    try:
+        before = (ledger.load_run(p, last["run_id"]).get("attempts") or [last])[-1]
+    except (OSError, ValueError, KeyError):
+        before = last
+    now = (rec.get("attempts") or [{}])[-1]
+    old, new = (split_rung(r) if r.count(":") >= 2 else () for r in (before.get("rung") or "", now.get("rung") or ""))
+    if not old or not new or not learn.stronger(p, *old, now["rung"]):
+        return {}
+    return {"weaker": f"{now['rung']} did this step and is rated below {before['rung']}, which did it before: look at the "
+                      f"result closely, or give it to a stronger one: ccx run --task {last['task']} --step {step} --to {new[0]} "
+                      "--model ..."}
+
+
 def cmd_task(a) -> int:
     """Long tasks (task-checkpoint): status, or continue an interrupted one with a single command."""
     p = paths()
@@ -1166,7 +1189,8 @@ def cmd_task(a) -> int:
         return 0
     last = runs[-1]
     asked = _review_asked(p, last)
-    quota_out = last.get("kind") == "quota" and not a.same and not last.get("pinned")    # #917: no other agent
+    # #917: no other agent; the same for a step that was started with --no-fallback
+    quota_out = last.get("kind") == "quota" and not a.same and not last.get("pinned") and _no_fallback(p, last) is not True
     if quota_out:
         # the old session's agent is (probably) still out of quota: a fresh session on the other agent,
         # handed the checkpoint brief + the diff, instead of waiting
@@ -1188,7 +1212,7 @@ def cmd_task(a) -> int:
                       cwd=root, task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}",
                       **asked)
         rec = run(req, p)
-        out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"}
+        out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"} | _weaker(p, last, rec, nxt["n"])
     else:
         req = Request(to=last["to"], brief=f"Continue step {nxt['n']} ({nxt['title']}) from where you stopped. "
                       "Do not redo finished work.", resume_run=last["run_id"], caller=_caller(a.caller),

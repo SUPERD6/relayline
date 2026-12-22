@@ -420,7 +420,8 @@ def _ability(rows: list[dict], model: str, effort: str) -> float | None:
     """How able `rows` rate the model at that effort; None for a model they do not have. An effort between two rated ones
     is placed between them; one above or below all of them counts as the nearest."""
     # a full name counts as the family the table rates ("claude-opus-5-5" -> opus), as price_usd reads it
-    names = sorted((m for m in {r["model"] for r in rows} if m in model), key=len)
+    # a replacement's name (`ccx models use`) is no such family
+    names = sorted({r["model"] for r in rows if r["model"] == model or r["model"] in model and not r.get("guess_of")}, key=len)
     if not names:
         return None
     rated = sorted((EFFORT_RANK.get(r["effort"], 0), r["theta"]) for r in rows if r["model"] == names[-1])
@@ -459,8 +460,11 @@ def as_able(p: Paths, agent: str, model: str, effort: str, to: str, allow=None) 
 
     def fresh(r):                                   # #1313: an unmeasured rung with no outcome is a last resort
         return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
-    good = [r for r in rows if r["theta"] >= base and not tr.unavailable(st, to, r["model"])
-            and EFFORT_RANK.get(r["effort"], 9) >= (need or 0) and (allow is None or allow(r["model"]))]
+
+    def there(m):
+        return not tr.unavailable(st, to, m) and (allow is None or allow(m))
+    good = [r for r in rows if r["theta"] >= base and EFFORT_RANK.get(r["effort"], 9) >= (need or 0) and there(r["model"])
+            and not (r.get("replaced_by") and there(r["replaced_by"]))]      # what `ccx models use` put in its place runs
     return [(r["model"], r["effort"]) for r in sorted(good, key=lambda r: not fresh(r))]
 
 

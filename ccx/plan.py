@@ -621,6 +621,8 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     if tier:                    # not the lower one of a cheap first attempt (dispatch.cheap_first)
         tier = max((t for t in (tier, req.tier, route.get("tier")) if t in cfg["tiers"]), key=list(cfg["tiers"]).index)
     named = _model_named(req)
+    if not tier and not named and not req.resume_run and (b is None or route.get("source") == "tier"):
+        tier = next((t for t in (req.tier, route.get("tier")) if t in cfg["tiers"]), None)     # it ran on the account's own model
     if (b is not None and not named and route.get("source") != "tier"
             and not learn.stronger(p, failed["agent"], failed.get("model"), failed.get("effort"), route.get("rung"))):
         try:
@@ -682,7 +684,8 @@ def _tier_rungs(cfg: dict, tier: str | None, to: str) -> list[dict]:
 def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow) -> tuple[list[dict], str]:
     """(rungs of `to` that are not weaker than the model that stopped, what to say when none is taken). task-routing's
     ability values decide when they rate both; else the tiers do: a model the person put in a tier counts as good enough
-    for it. The job's tier is then the lowest whose model of the agent that stopped is no weaker than the one at work."""
+    for it. The job's tier is then the lowest whose model of the agent that stopped is no weaker than the one at work, or
+    the highest that has that same model: it was good enough for all of them."""
     from .agents import model_hint
     agent, model, effort = failed["agent"], failed.get("model") or "", failed.get("effort") or ""
     asked = f"{agent}:{model}:{effort}"
@@ -695,11 +698,14 @@ def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow) -> tuple[list[
     rows = {t: tier_spec(cfg, t, agent) for t in _working_tiers(cfg) if cfg["tiers"][t].get(agent)}
     tier = next((t for t, row in rows.items() if rank(row["effort"], 9) >= rank(effort, 0) and (
         row["model"] == model or learn.stronger(p, agent, row["model"], row["effort"], asked, or_equal=True))), None)
+    tier = next((t for t in reversed(rows) if tier and (rows[t]["model"], rows[t]["effort"]) == (
+        rows[tier]["model"], rows[tier]["effort"])), None)
     if tier is None:
         return [], (f"nothing says how able its models are next to {asked}: that is in no tier of tiers.toml, and above all of them "
                     "or not rated")
-    return ([r for r in _tier_rungs(cfg, tier, to) if not learn.is_unavailable(p, to, r["model"])],
-            f"no model is set up for it at {tier} or above, where {asked} is{model_hint(to, tier)}")
+    if rungs := _tier_rungs(cfg, tier, to):
+        return [r for r in rungs if not learn.is_unavailable(p, to, r["model"])], "this account lacks its model for the job"
+    return ([], f"no model is set up for it at {tier} or above, where {asked} is{model_hint(to, tier)}")
 
 
 def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow) -> dict | None:

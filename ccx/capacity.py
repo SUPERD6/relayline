@@ -37,7 +37,8 @@ def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[di
     """Skip every effort of failed models; keep existing ladder and budget constraints. `why` gets the reason of each
     agent that could work but has no model fit to go on."""
     from . import allowlist
-    from .plan import _fallback_plan, _provider_envs, _usable, _within_budget, not_listed
+    from .plan import _fallback_plan, _model_named, _provider_envs, _usable, _within_budget, not_listed
+    from .takeover_run import MOVED
 
     if sum(a.get("kind") == "capacity" for a in attempts) > MAX_SWITCHES:
         return [], None, fallback_used
@@ -46,8 +47,11 @@ def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[di
     if remaining:
         return remaining, None, fallback_used
     if not req.fallback or fallback_used:
+        if fallback_used and why is not None:
+            why[""] = MOVED
         return [], None, fallback_used
-    if (req.route or {}).get("b") is None and plan[index].get("tier") not in cfg["tiers"]:
+    if ((req.route or {}).get("b") is None and plan[index].get("tier") not in cfg["tiers"]
+            and (req.resume_run or _model_named(req))):
         if why is not None:        # a crowd may be over in a moment, and nothing here waits and asks that model again
             why[""] = "a model named without a difficulty is not moved to another vendor because it is at capacity; try again later"
         return [], None, fallback_used
