@@ -94,7 +94,7 @@ NO_CHECK_NUDGE = ("ccx: tip: this run may edit files and has no --check; add --c
 DEPS_IGNORED_WHY = ("`ccx batch` does not wait for dependencies: these tasks name `deps` / `depends_on`, which were "
                     "ignored, so they were not run after what they depend on. For tasks that must run in order use "
                     "`ccx q add --plan <plan.json>` and `ccx q run`, which wait for them (the queue does not keep a "
-                    "task's `cwd`, `tier`, `model`, `effort`, `review` or `reviewer`: it routes each piece itself and leaves `review` at its default (auto))")
+                    "task's `cwd`, `tier`, `review` or `reviewer`: it routes each piece that names no `model` and leaves `review` at its default (auto))")
 
 
 def _background(argv: list[str], p, procs: list | None = None) -> dict:

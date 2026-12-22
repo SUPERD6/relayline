@@ -279,8 +279,9 @@ ccx archive --restore <run>         # 部分恢复失败后，用同一运行编
                                     # 从未用过桌面端的会话在缺少该文件时仍无需归档。
 ccx batch plan.json                 # 互不依赖的任务并行；多个写任务自动分到不同 worktree（有未提交改动时共用项目目录：先提交）；
                                     # 不认 deps / depends_on（输出里 deps_ignored 会点名）：有先后关系用 ccx q add --plan
-                                    # （队列不保留每个任务的 cwd / tier / model / effort / review，加进去时会警告；队列自己路由，审查按默认的 auto）
+                                    # （队列不保留每个任务的 cwd / tier / review，加进去时会警告；没写 model 的由队列自己路由，审查按默认的 auto）
 ccx q add "标题" --brief "..." [--dep q1] [--check CMD]   # 项目的待办队列；--plan plan.json 一次加整份计划
+                                    # --model M [--effort E]（计划里写 model、effort）：就用这个型号，用不了就停下说明，不换别的
                                     # （{"tasks": ...} 或 task-split 的 {"pieces": ...}，认 depends_on、files）
 ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；多个写任务各开 worktree（仅限没有未提交改动时），依赖它们的块
                                     # 等你合并并 q done --ok 1；--gate（默认关）让所有下游都等你的结论；

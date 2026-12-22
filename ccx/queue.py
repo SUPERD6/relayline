@@ -1045,6 +1045,7 @@ def add_split(root: Path, parent: dict, pieces: list[dict]) -> list[str]:
         deps = [ids[d] for d in p["deps"] if 0 <= d < len(ids)]
         it = add(root, p["title"], p["brief"], deps=deps, parent=parent["id"], check=parent.get("check"),
                  check_from=parent.get("check_from"), kind=parent.get("kind"), mode=parent.get("mode"), to=parent.get("to"),
+                 model=parent.get("model"), effort=parent.get("effort"),
                  budget_usd=share)
         ids.append(it["id"])
     update(root, parent["id"], status="split", summary=f"split into {', '.join(ids)}")
@@ -1065,7 +1066,7 @@ def _piece_brief(t: dict, plan_title: str, titles: dict[str, str], deps: list[st
 
 
 # per-task fields of a `ccx batch` plan that a queue item does not keep (add_plan warns when a plan names one)
-NOT_KEPT_FIELDS = ("cwd", "tier", "model", "effort", "review", "reviewer")
+NOT_KEPT_FIELDS = ("cwd", "tier", "effort", "review", "reviewer")       # `effort` is kept beside a `model` (#1599)
 
 
 def add_plan(root: Path, plan) -> dict:
@@ -1118,11 +1119,12 @@ def add_plan(root: Path, plan) -> dict:
     if thin:
         warnings.append(f"{', '.join(thin)}: no brief, so each one's brief was built from its title, the plan's "
                         "title, its files and what comes before it; give a brief where that is not enough")
-    named = {k: [f for f in NOT_KEPT_FIELDS if t.get(f) not in (None, "")] for k, t in zip(keys, tasks)}
+    named = {k: [f for f in NOT_KEPT_FIELDS if t.get(f) not in (None, "") and not (f == "effort" and t.get("model"))]
+             for k, t in zip(keys, tasks)}
     dropped = [f"{k}: {', '.join(fs)}" for k, fs in named.items() if fs]
     if dropped:                               # #941: `ccx batch` reads these per task, the queue does not
         warnings.append("these plan fields are not kept by the queue and were dropped (" + "; ".join(dropped) + "): "
-                        "`ccx q run` picks each piece's tier, model and effort by routing, runs it in the project "
+                        "`ccx q run` picks a piece's tier, model and effort by routing (name `model`, with or without `effort`, to pin them), runs it in the project "
                         "folder and reviews it by the default (auto), not by the plan's `review` or `reviewer`; only `ccx batch` "
                         "reads them per task")
     ids: dict[str, str] = {}
@@ -1136,6 +1138,7 @@ def add_plan(root: Path, plan) -> dict:
                  deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
                  check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                  mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
+                 model=t.get("model") or None, effort=(t.get("effort") or None) if t.get("model") else None,
                  mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
                  budget_usd=t.get("budget_usd", t.get("budget")))
         ids[k] = it["id"]

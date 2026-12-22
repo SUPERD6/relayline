@@ -164,8 +164,8 @@ asking again; only step 2's one question and what step 7 lists stop you.
    `{"file_contains": {"path": ..., "text": ...}}`, `{"changed_only": ["src/*"]}`) or it does not run
    (`check_not_run`). A piece under ~10 minutes joins a neighbour. One
    piece left: no table, one delegation (agent-delegate) or do it yourself.
-5. Who does each piece, written into its `to`: the queue keeps only the vendor and routes inside it, so the
-   table's vendor holds and its model is routing's estimate (the report says what ran, step 11). No
+5. Who does each piece, written into its `to`: the queue routes inside that vendor unless the piece names a `model`, so
+   the table's vendor holds and a model from routing is an estimate (the report says what ran, step 11). No
    vendor is set for a kind of work; decide in this order, the first that answers wins:
    1. what the person said this time: that vendor, `"by": "person"`;
    2. what they asked you to remember: `ccx roles` (a project's `.ccx/roles.toml` wins over the hub's), one role per
@@ -187,12 +187,10 @@ asking again; only step 2's one question and what step 7 lists stop you.
      it (each row's `source` says where) and `ccx roles unset review` removes it (with `--project` for one recorded
      with it). A habit you only
      notice in past runs: suggest it in a line, never set it yourself;
-   - a model or effort the person pinned: the queue keeps only the vendor (#941), so say the model is routing's. Only
-     a piece that shares no file and that nothing waits on may go outside the queue: keep it in the table, marked
-     outside the queue, but leave it out of the plan you queue (queued too, it would run twice); run it with
-     `ccx run --to <vendor> --model <m> --effort <e> --worktree --bg --check "CMD"`; after checking, commit as its
-     `commit_state.next` says, merge its branch `ccx/<run_id>` and `ccx verify <run_id> --ok 1|0`. An effort
-     without a model cannot be pinned;
+   - a model the person pinned (with or without an effort): write it into the piece as `"model"` (and `"effort"`). The
+     queue runs exactly that and lets no other model or vendor take over (#941, #1599); when it cannot be used the
+     piece stops and says so, and you ask the person. Only a pin goes there, never routing's estimate (that is `rung`).
+     An effort without a model cannot be pinned;
    - "互相审" / "review each other": for each piece that builds, add a read piece (`"mode": "read"`, `depends_on` that
      piece, brief "review the change made for <piece> against <its task>; list must-fix items with file:line"). Who
      reviews follows the same order (a `review` role, else another installed vendor with `can_work`). Only one
