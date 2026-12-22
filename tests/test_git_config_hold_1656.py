@@ -348,12 +348,39 @@ class TestPipelineStops(Base):
         check = f'"{sys.executable}" -c "import os, sys; sys.exit(not os.path.exists(\'b.py\'))"'
         out = self.go("--check", check, "change x to 2", code=1, env={"FAKE_STATUS_CODEX": "quota_after_work"})
         self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
+        for _ in range(2):                                       # before the OK: nothing runs, nothing is agreed to
+            got = self.go_on(out)
+            self.assertFalse(got["ran"])
+            self.assertIn("ccx held", got["why"])
+            self.assertNotIn("to_agree", got)
         self.release(plain)
         got = self.go_on(out, FAKE_WRITE_CODEX=f"{self.work / 'b.py'}=y = 1\n")
         self.assertEqual(got["state"], "done", got)
         (entry,) = got["resumes"]
         self.assertEqual((entry["unclear_changes"], entry.get("accepted_changes")), (["a.py"], None))
         self.assertNotIn("outside_changes_accepted", got)
+
+    def test_a_hold_by_somebody_else_s_run_does_not_hide_the_build_from_the_reviewer(self):
+        config = self.work / ".git" / "config"
+        plain, write = config.read_text(encoding="utf-8"), self.env["FAKE_WRITE_CODEX"]
+        with mock.patch.dict(os.environ, self.env):
+            holds.hold("git", self.work, look_at=config, names=["core.hookspath"], repo=config.parent,
+                       why="run r1 did it")
+        (f,) = self.hub.rglob("held/*.json")
+        text = f.read_text(encoding="utf-8")
+        self.assertNotIn(";", text)
+        f.unlink()
+        self.env["FAKE_WRITE_CODEX"] = f"{write};{f}={text}"              # it comes while the build works
+        out = self.go("change x to 2", code=1)
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
+        self.assertIn("ccx held", out["why"])
+        self.release(plain)
+        got = self.go_on(out, FAKE_WRITE_CODEX=write)
+        self.assertEqual(got["state"], "done", got)
+        brief = [x for x in self.prompts("claude") if "x = 2" in x]
+        self.assertTrue(brief, self.prompts("claude")[-1])
+        self.assertNotIn("not by the builder", brief[-1])
+        self.assertEqual(got["resumes"][0]["unclear_changes"], ["a.py"])
 
     def test_after_the_hold_the_reviewer_still_sees_what_that_stage_did(self):
         config, text = self.plant()

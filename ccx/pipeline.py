@@ -1061,8 +1061,14 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             row["executed"] = "nothing: a read-only review judges from the diff and the files"
         out["stages"].append(row)
         # #1656: git is held, so nothing can be looked at now. The run's own result (not ok) stops it here, and what it
-        # changed is looked at after the run that goes on with it
-        why = inspect(rec, row) if inspect and not rec.get("git_held") else ""
+        # changed is looked at after the run that goes on with it. The same when it was somebody else's run that got
+        # git held while this one worked
+        other = holds.held(cwd, "git") if s.mode == "write" and not left and not rec.get("git_held") else None
+        if other:
+            rs.setdefault("held", {})[name] = str(rid)        # `ccx resume` goes on with it, its files are unclear
+            if rec.get("kind") != "user_stopped":
+                return end("failed", name, holds.said(other))
+        why = inspect(rec, row) if inspect and not other and not rec.get("git_held") else ""
         if why and rec.get("kind") != "user_stopped":    # a stopped run goes on later and is looked at again then
             rs["recheck"].append(name)            # `ccx resume` looks again instead of running it again
             return end("failed", name, why)
@@ -1229,6 +1235,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         def before() -> str:
             tree = full_tree(cwd)
             if not tree:
+                if held := holds.held(cwd, "git"):
+                    return holds.said(held)
                 return ("git could not record the working tree before the docs stage, so what it changes could not be "
                         "checked: it did not start")
             docs["start"] = docs.get("start") or tree      # before the first docs run: kept across `ccx resume`

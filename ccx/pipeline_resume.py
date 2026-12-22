@@ -11,7 +11,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import gitconfig, ledger, oslock
+from . import gitconfig, holds, ledger, oslock
 from .config import Paths
 from .pipeline import (DOC_PATHS, STOP_FILE, _drive, _finish, _kind_of, _record, _save, _seat_doc, _seat_of,
                        _spent, changes, head_of, keep_listing, load, lost, resolve)
@@ -465,6 +465,8 @@ def _held_open(p: Paths, rs: dict, at: str) -> bool:
     runs = (rs.get("spans") or {}).get(at) or []
     if not runs or runs[-1].get("to") or at in rs["done"]:
         return False
+    if (rs.get("held") or {}).get(at) == runs[-1]["run"]:      # by somebody else's run, while this one worked
+        return True
     try:
         return bool(_record(p, runs[-1]["run"]).get("git_held"))
     except (OSError, ValueError):
@@ -584,6 +586,9 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
             return {**base, "state": out.get("state"), "why": f"its {name} run {rid} is still open (its sub-agent "
                     f"may still be running): stop it first with `ccx stop {wid}`, then `ccx resume {wid}`. "
                     "Nothing ran"}
+        if h := holds.held(cwd, "git"):          # #1656: nothing can be compared yet, so nothing is agreed to either
+            return {**base, "state": out.get("state"), "stopped_at": at, "why": holds.said(h),
+                    "next": f"nothing ran, $0: after that, `ccx resume {wid}`"}
         cap = rs.get("max_usd") if max_usd is KEEP else max_usd
         spent = _spent(rs)
         if cap and spent["usd"] >= cap:
