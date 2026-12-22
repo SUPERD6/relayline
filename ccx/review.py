@@ -205,6 +205,8 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
                 return "\\ ccx: its folder is a link, so its text is not given here\n"
             if f.is_symlink():                     # what git would show; never the text of a file outside
                 return f"+{os.readlink(f)}\n"
+            if f.exists() and not f.is_file():     # a pipe in a file's place: opening it would wait for a writer
+                return "\\ ccx: not a regular file now, so its text is not given here\n"
             with open(f, encoding="utf-8", errors="replace") as h:
                 body = h.read(UNTRACKED_READ_CHARS + 1)
                 if len(body) > UNTRACKED_READ_CHARS:

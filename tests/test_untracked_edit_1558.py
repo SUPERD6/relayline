@@ -1,9 +1,11 @@
 """A write run that changes a file git does not track yet has changed something: it is counted, and a review that was
 asked for runs or says why it did not (#1558). Fake CLIs only."""
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -352,3 +354,23 @@ def test_a_new_file_behind_a_link_is_named_without_its_text(repo, tmp_path_facto
     names, diff = review.changes(repo, snap)
     assert "notes/n.py" in names and "SECRET" not in diff and "its folder is a link" in diff
     assert namecheck.scan(repo, snap, names, diff)["hits"] == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_a_pipe_in_the_place_of_a_file_is_not_opened(repo):
+    """Opening it would wait for a writer, for ever."""
+    notes = repo / "pipe.txt"
+    notes.write_text("x\n", encoding="utf-8")
+    snap = workspace.undo_snapshot(repo)
+    notes.unlink()
+    os.mkfifo(notes)
+
+    def writer():
+        with contextlib.suppress(OSError):
+            notes.write_text("piped\n", encoding="utf-8")
+    threading.Thread(target=writer, daemon=True).start()       # without the fix the test then fails, and does not hang
+    try:
+        names, diff = review.changes(repo, snap)
+    finally:
+        os.close(os.open(notes, os.O_RDONLY | os.O_NONBLOCK))       # lets the writer go
+    assert names == ["pipe.txt"] and "not a regular file" in diff and "piped" not in diff
