@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
+from . import modelswaps
+
 if sys.version_info >= (3, 11):
     import tomllib
 else:  # pragma: no cover
@@ -268,6 +270,16 @@ def current_snapshot(p: Paths) -> dict | None:
     return snapshot[1] if snapshot is not None and snapshot[0] == p else None
 
 
+def models_in_use(p) -> dict:
+    """{agent: {model a table names: the one that runs}}; {} for a damaged file (`ccx models` and `ccx doctor` say
+    so): a run goes on with the tables as they are."""
+    try:
+        return modelswaps.read(p).get("use") or {}
+    except (ValueError, OSError) as e:
+        _warn_once(f"{e}. Until then nothing is replaced")
+        return {}
+
+
 def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dict:
     p = p or paths()
     snapshot = current_snapshot(p)
@@ -284,8 +296,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
             if documents is not None:
                 documents[f] = over
             cfg = _deep_merge(cfg, over)
-    from . import modeltable
-    return modeltable.apply(cfg, modeltable.in_use(p))      # `ccx models use`
+    return modelswaps.apply(cfg, models_in_use(p))      # `ccx models use`
 
 
 def notify_settings(cfg: dict) -> dict:
@@ -644,6 +655,7 @@ SETTINGS = {
     "lead.route_map": (_bool, "experimental: inject the trade-off map's split rule (v0: do everything yourself; "
                               "proven cells empty until #544) (default false)"),
     "lead.slim_context": (_bool, "experimental: minimal managed context and on-demand hook details (default false)"),
+    "lead.now_inject": (_bool, "experimental: offline ccx now at start and changes each turn (default false)"),
     "prompt.slim": (_bool, "true | false: a run given --mode write and no --check is not told what to do when the "
                            "task only asks for an answer (that sentence is left out); false = the text as before "
                            "(default true)"),
