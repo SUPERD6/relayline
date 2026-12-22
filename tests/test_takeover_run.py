@@ -369,8 +369,9 @@ def test_a_tool_of_the_reviewers_vendor_is_left_out(tmp_path):
     assert got == ["claude"]
 
 
-def row(agent, usable="yes", tight=False, used=0.2):
-    return {"agent": agent, "installed": {"ok": True}, "usable": usable, "quota": [{"used": used}], "why": f"{agent} {usable}",
+def row(agent, usable="yes", tight=False, used=0.2, old=0):
+    return {"agent": agent, "installed": {"ok": True}, "usable": usable, "models": {"list": []},
+            "quota": [{"used": used, "at": time.time() - old}], "why": f"{agent} {usable}",
             **({"tight": True} if tight else {})}
 
 
@@ -379,6 +380,7 @@ def row(agent, usable="yes", tight=False, used=0.2):
     ([row("claude", tight=True), row("gemini")], 0.3, "claude", "gemini"),      # the cheap one has little quota left
     ([row("claude"), row("gemini")], 0.3, "gemini", "gemini"),                  # both have room: price decides
     ([row("claude", used=0.7), row("gemini", used=0.1)], None, None, "claude"),       # official before the rest
+    ([row("claude", old=86400), row("gemini")], 0.3, "claude", "gemini"),       # quota read lately before the cheap one's old reading
     ([row("antigravity"), row("claude", tight=True)], None, None, "claude"),   # the first has no model at this tier
     ([row("claude", "no"), row("gemini", "no")], None, None, None)])
 def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expected):
