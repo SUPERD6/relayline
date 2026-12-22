@@ -54,8 +54,10 @@ its reach.
 
 - approve anything, use `--force`, switch off a review, or give a command of its own as a check;
 - start a job from inside a job. ccx looks at its own variables and, because some programs do not pass them on, at the
-  process tree; when that cannot be read, no job starts. This stops an AI that uses its tools as offered. It is not a
-  wall against a program that sets out to get around it: a sub-agent that may run commands is held by its sandbox;
+  process tree; when that or the record of a job that may be running cannot be read, no job starts (for the record: until
+  it can be read, or nothing was written in that job's folder for 10 minutes). This stops an AI that uses its tools as
+  offered. It is not a wall against a program that sets out to get around it: a sub-agent that may run commands is held
+  by its sandbox;
 - see or stop jobs of another project, or stop jobs it did not start;
 - run more than four jobs at once. A second job that changes files gets its own copy of the project (a git worktree),
   named in the answer as `own_copy`; nothing is merged by itself. Without git commits, or when it goes on from a job in
