@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from ccx import workspace
-from test_undo_chain_gap_890 import env, run  # noqa: F401 (env is a fixture)
+from ccx.config import Paths
+from test_undo_chain_gap_890 import FIRST, SECOND, env, run  # noqa: F401 (env is a fixture)
 from test_undo_long_paths_1467 import RID, _extended, _units
 from test_undo_staged_896 import commit, git, index
 
@@ -685,6 +686,57 @@ def test_a_deleted_file_with_unstaged_edits_at_the_start_comes_back(env, staged_
     assert path.read_bytes() == WORK and (repo / "helpers.py").read_text(encoding="utf-8") == "orig\n"
     assert (git(repo, "ls-files", "-s"), git(repo, "status", "--porcelain", "-uno")) == before
     assert "not_restored" not in json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))
+
+
+def test_unstaged_edits_come_back_in_a_repository_with_no_commit(tmp_path):
+    repo, p = tmp_path / "repo", Paths(hub=tmp_path / "hub")
+    repo.mkdir()
+    git(repo, "init", "-q")
+    path = repo / "mine.py"
+    path.write_bytes(STAGED)
+    git(repo, "add", "--", path.name)
+    path.write_bytes(WORK)
+    before = git(repo, "ls-files", "-s")
+    snap = run(repo, p, RID, path.unlink)
+    assert snap["base"] == "HEAD" and snap["start_index"]
+    out = workspace.undo(p, RID, apply=True)
+    assert out["applied"] and "not_restored" not in out
+    assert path.read_bytes() == WORK and git(repo, "ls-files", "-s") == before
+
+
+def test_unstaged_edits_come_back_when_a_resumed_run_deleted_the_file(env):
+    repo, p = env
+    path = repo / "mine.py"
+    path.write_bytes(WORK)
+    before = git(repo, "ls-files", "-s")
+    run(repo, p, FIRST, lambda: path.write_bytes(b"from the first run"))
+    snap = run(repo, p, SECOND, path.unlink, prev=FIRST)
+    assert snap["chain_from"] == FIRST
+    out = workspace.undo(p, SECOND, apply=True)
+    assert out["applied"] and "not_restored" not in out
+    assert path.read_bytes() == WORK and git(repo, "ls-files", "-s") == before
+
+
+def test_a_git_that_cannot_put_the_working_file_back_changes_nothing_and_undo_can_be_tried_again(env, monkeypatch):
+    repo, p = env
+    path, other = repo / "mine.py", repo / "helpers.py"
+    path.write_bytes(WORK)
+
+    def work():
+        path.unlink()
+        other.write_bytes(b"from the run")
+
+    run(repo, p, RID, work)
+    act = workspace._git_said
+    with monkeypatch.context() as m:
+        m.setattr(workspace, "_git_said",
+                  lambda *a: (1, "git: 'restore' is not a git command") if "restore" in a else act(*a))
+        with pytest.raises(RuntimeError, match="git restore failed"):
+            workspace.undo(p, RID, apply=True)
+    assert other.read_bytes() == b"from the run" and not path.exists()
+    assert not (p.runs / RID / "undone.json").exists()
+    assert workspace.undo(p, RID, apply=True)["applied"]
+    assert path.read_bytes() == WORK and other.read_text(encoding="utf-8") == "orig\n"
 
 
 def test_edits_staged_by_the_run_on_a_file_that_was_dirty_at_the_start_are_kept(env):

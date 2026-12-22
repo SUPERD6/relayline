@@ -3241,14 +3241,16 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 not_restored.extend(conflicts)
                 todo = [x for x in todo if x not in conflicts]
                 copies = f"; the copies made before it are in {trash}" if backed_up else ""
-            for act, names in ((("checkout", base), [x for x in todo if x not in same_entry]),
-                               (("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry])):
+            # The working files that keep their index entry go first: right after the check that nothing is there, and,
+            # with a git that has no `restore` (before 2.23), before anything is written.
+            for act, names in ((("restore", f"--source={base}", "--worktree"), [x for x in todo if x in same_entry]),
+                               (("checkout", base), [x for x in todo if x not in same_entry])):
                 if not names:
                     continue
                 # a name git does not know (#896) or a locked index stops it before it writes anything
                 rc, msg = _git_said(repo, "--literal-pathspecs", *act, "--", *names)
                 if rc != 0:
-                    done_first = [x for x in todo if x not in names] if act[0] == "restore" else []
+                    done_first = [x for x in todo if x not in names] if act[0] == "checkout" else []
                     raise RuntimeError(f"git {act[0]} failed, no file was moved aside or taken out of the index{copies}"
                                        + (f"; put back already: {_names(done_first)}" if done_first else "") + ": "
                                        + (msg or f"exit {rc}, git said nothing"))
