@@ -1048,7 +1048,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     st = {"git": None, "shared": shared if shared is not None else []}
     started: set[str] = set()           # an item is tried once per `q run` (one routing skipped stays todo)
     later: set[str] = set()             # --once: its pieces that wait for room in the budget
-    turns: set[str] = set()             # #1571: writers the budget held back while another one got its own worktree
+    turns: set[str] = set()             # #1571: writers the budget held back while another one works in its own worktree
     stop: dict | None = None
     first = True
     approved = getattr(a, "approved_batch", None)
@@ -1097,7 +1097,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                     tree = _place(root, [it["id"] for it in new if _writer(it)],
                                   {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st,
                                   waiting=sum(map(_writer, short)) + any(it["id"] in turns for it in new))
-                    if tree:
+                    if tree or any(x[2] for x in live.values()):
                         turns.update(it["id"] for it in short if _writer(it))
                     for it in new:
                         started.add(it["id"])

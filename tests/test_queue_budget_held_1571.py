@@ -32,7 +32,7 @@ class Loops(unittest.TestCase):
         workqueue._one = self.one
         self.said, self.stop_after, self.unpriced = "", None, False
         self.trees: dict[str, bool] = {}
-        self.takes = 0.3
+        self.takes, self.takes_of = 0.3, {}
 
     def one(self, it, root, caller, p, cfg, warm=None, got=None, worktree=False):
         with self.lock:
@@ -42,7 +42,7 @@ class Loops(unittest.TestCase):
             self.started.append(it["id"])
             self.live_at_start.append(self.live)
         wq.update(root, it["id"], status="doing")
-        time.sleep(self.takes)
+        time.sleep(self.takes_of.get(it["id"], self.takes))
         with self.lock:
             self.live -= 1
         wq.update(root, it["id"], status="done", cost_usd=float(it["brief"]))
@@ -200,6 +200,16 @@ class TestSideBySide(Loops):
         wq.set_budget(self.root, 5)
         self.run_queue()
         self.assertEqual((self.peak, [self.trees[i] for i in ids]), (1, [True, True]))
+
+    def test_one_held_back_when_nothing_new_starts_too(self):
+        ids = self.writers(3)                               # the third finds no slot, then no room, then nobody
+        for i in ids:
+            wq.update(self.root, i, budget_usd=4)
+        wq.set_budget(self.root, 10)
+        self.takes_of = {ids[0]: 0.3, ids[1]: 1.5}
+        self.run_queue(width=2)
+        self.assertEqual(self.live_at_start, [1, 2, 1])
+        self.assertEqual([self.trees[i] for i in ids], [True, True, True])
 
     def test_a_writer_that_waited_only_for_a_reader_works_in_the_project_folder(self):
         ids = self.writers(0) + self.add(3) + [wq.add(self.root, "t", "3", mode="write")["id"]]
