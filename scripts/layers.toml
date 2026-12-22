@@ -173,6 +173,7 @@ work = [
     "prompts",
     "queuerules",
     "queueruns",
+    "quotaprobe",
     "recover",
     "relay",
     "relay_usage",

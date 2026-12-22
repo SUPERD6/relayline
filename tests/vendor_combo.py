@@ -122,7 +122,7 @@ def snapshot(tmp_path: Path, monkeypatch, callers=("claude", "codex", "user"),
     """What a person sees, for the agents installed() made present. Nothing here starts a CLI. `callers`: the
     leads routing is asked for; `switches`: (from, to) handoffs, each in its own project, whose switch-lead
     buttons are read."""
-    from ccx import agents, config, quota, sync, ui
+    from ccx import agents, config, quota, quotaprobe, sync, ui
     from ccx import project as proj
     from ccx.cli import parse
     from ccx.commands.common import resolve
@@ -150,8 +150,8 @@ def snapshot(tmp_path: Path, monkeypatch, callers=("claude", "codex", "user"),
     def fake_probe(_p, agent):
         probed.append(agent)
         return {"agent": agent, "probe": "fake"}
-    with mock.patch.object(quota, "_probe_agent", fake_probe):
-        refreshed = quota.refresh(p)
+    with mock.patch.object(quotaprobe, "_probe_agent", fake_probe):
+        refreshed = quotaprobe.refresh(p)
     out["quota_refresh"] = {"probed": probed, "result": refreshed}
     out["quota_summary"] = quota.summary(p)
     rd = ui.Reader(p)

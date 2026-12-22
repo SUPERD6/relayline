@@ -235,8 +235,8 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
 
 def _maybe_probe_claude(p, cfg: dict, agents: list[str], given: dict) -> None:
     """Legacy helper name; both subscriptions share the age gate, keeping the old Claude opt-outs."""
-    from .. import quota
-    quota.maybe_refresh(p, cfg, agents, given)
+    from .. import quotaprobe
+    quotaprobe.maybe_refresh(p, cfg, agents, given)
 
 
 def default_effort(cfg: dict, agent: str, fallback: str) -> str:
