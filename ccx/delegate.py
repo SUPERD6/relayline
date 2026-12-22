@@ -1916,8 +1916,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         own_home = child_env.get("CLAUDE_CONFIG_DIR")
         cap = livecap.for_attempt(
             p, req.max_usd, req.chain_usd + _spent(record), to, cli, spec["model"],
-            lambda text, _s=None if forking else resume_id, _b=seen.get(resume_id): livecap.so_far(   # never the lead's own
-                cli, record.get("session_id") or _s, text, cwd, t0, _b,
+            lambda text, _s=resume_id, _f=forking, _b=seen.get(resume_id): livecap.so_far(
+                cli, livecap.session_now(record, _s, _f), text, cwd, t0, _b,
                 Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0)
         late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60)
         if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way

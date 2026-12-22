@@ -62,7 +62,8 @@ def children(cli: str, session: str, cwd: Path, since: float, home: Path | None 
 def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: float, home: Path | None, kids: dict,
                   price) -> tuple[dict, float]:
     """(the usage read back for an attempt the cap stopped with its own sub-agents' added, their USD): the cap counted
-    them, each at its own model's price, so the receipt and the ledger do. Marks Codex's as counted in `kids`."""
+    them, so the receipt and the ledger do, at the same price: Claude's each at its own model's, Codex's (their files
+    are summed without a model) at the attempt's. Marks Codex's as counted in `kids`."""
     parts = children(cli, session, cwd, since, home, kids) if session else []
     if parts and cli == "codex":
         from .agents.codex import _add_children
@@ -72,6 +73,12 @@ def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: 
         for k, v in u.items():
             out[k] = (out.get(k) or 0) + v
     return out, sum(price(x) or 0.0 for x in parts)
+
+
+def session_now(record: dict, resumed: str | None, forking: bool) -> str | None:
+    """The session whose files to read: the one the CLI named, before that the one being resumed. A fork gets a new
+    one, so until it is named there is none: the lead may be working on in its own."""
+    return record.get("session_id") or (None if forking else resumed)
 
 
 class Cap:

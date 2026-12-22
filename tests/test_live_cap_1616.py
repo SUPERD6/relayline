@@ -1,6 +1,7 @@
 """`--max-usd` stops a sub-agent that is working (#1616): after the request that reaches the cap, its changes and its session
 kept. Fake CLIs that report one request and then go on working for a long time."""
 import json
+import re
 import time
 import unittest
 from pathlib import Path
@@ -61,14 +62,28 @@ class TestStopped(Env):
         a = self.record(out)["attempts"][0]
         self.assertEqual(a["usage"]["output_tokens"], 9900)
         self.assertGreater(a["ae_usd"], 0.05)
-        self.assertAlmostEqual(a["ae_usd"], out["max_usd"]["spent"], places=3)
+        self.assertAlmostEqual(a["ae_usd"], self.seen_while_working(a), places=3)
+
+    def seen_while_working(self, attempt):
+        """What the cap had added up when it stopped it: the receipt's own sum must not be taken for it."""
+        return float(re.search(r"about \$([\d.]+) of", json.dumps(attempt)).group(1))
+
+    def test_codexs_own_sub_agents_are_on_the_receipt_once(self):
+        from ccx.learn import price_usd
+        out = self.go("codex", "5", mode="write", env={"FAKE_BIG_CHILD": "1"})
+        self.assertEqual(out["kind"], "max_usd")
+        a = self.record(out)["attempts"][0]
+        self.assertGreaterEqual(a["usage"]["output_tokens"], 1_000_000)
+        self.assertLess(a["usage"]["output_tokens"], 1_100_000)
+        self.assertAlmostEqual(a["ae_usd"], self.seen_while_working(a), places=2)
+        self.assertAlmostEqual(a["ae_usd"], price_usd(Paths(self.hub), "codex", "gpt-6-luna", a["usage"]), places=2)
 
     def test_a_sub_agent_of_another_model_costs_the_same_while_it_works_and_on_the_receipt(self):
         from ccx.learn import price_usd
         out = self.go("claude", "0.05", mode="write", env={"FAKE_TRANSCRIPT_OUT": "900", "FAKE_CHILD_OUT": "9000",
                                                            "FAKE_CHILD_MODEL": "claude-opus-5-5"})
         a = self.record(out)["attempts"][0]
-        self.assertAlmostEqual(a["ae_usd"], out["max_usd"]["spent"], places=3)
+        self.assertAlmostEqual(a["ae_usd"], self.seen_while_working(a), places=3)
         self.assertGreater(a["ae_usd"], 1.2 * price_usd(Paths(self.hub), "claude", "sonnet", a["usage"]))
 
     def test_it_is_not_learned_as_the_models_failure(self):
@@ -113,6 +128,11 @@ class TestCount(unittest.TestCase):
             self.assertEqual(len(livecap.so_far("codex", "s", "", Path.cwd(), 0.0)), 1)      # it may have none
             u, usd = livecap.with_children("codex", own, "s", Path.cwd(), 0.0, None, kids, lambda part: 0.25)
             self.assertEqual((u["output_tokens"], usd, list(kids)), (51, 0.25, ["kid"]))
+
+    def test_a_fork_never_reads_the_leads_own_session(self):
+        self.assertIsNone(livecap.session_now({}, "lead", True))
+        self.assertEqual(livecap.session_now({"session_id": "new"}, "lead", True), "new")
+        self.assertEqual(livecap.session_now({}, "resumed", False), "resumed")
 
     def test_each_part_has_its_own_model_and_long_prompts_their_price(self):
         seen = []
