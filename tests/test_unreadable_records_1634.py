@@ -63,6 +63,16 @@ def test_a_record_refused_for_a_moment_is_waited_for(hub, archived):
     assert archived == [("archive", "s2")]
 
 
+def test_a_record_read_on_the_second_look_counts_with_its_session(hub, archived, monkeypatch):
+    """No sign of life when it was looked at first (so not "may be at work"), and running all the same."""
+    from ccx import workspace
+    real = workspace._look_for_undo
+    monkeypatch.setattr(workspace, "_look_for_undo",
+                        lambda d, patience: (None, False) if d.name == "new" else real(d, patience))
+    out = archive.archive(hub, None, apply=True)
+    assert archived == [("archive", "s2")] and "unreadable_runs" not in out
+
+
 def test_an_old_record_that_stays_unreadable_does_not_stop_archiving_for_good(hub, archived):
     age(hub, "new", "run.json", "beat")
     with refused(record_of(hub, "new"), FOREVER):
