@@ -214,7 +214,9 @@ class Jobs:
         cfg, places = config.load_config(self.p), [self.project]
         if last:                                           # a job of a project inside this one: that one is asked too
             from .workspace import worktree_repo
-            places.append(Path(worktree_repo(last["cwd"]) or last["cwd"]).resolve())
+            copy = worktree_repo(last["cwd"])
+            if not (copy and self._started_here(last["run_id"])):              # its own copy is of the bound project
+                places.append(Path(copy or last["cwd"]).resolve())
 
         def listed(place):                                 # the project may be a folder inside a listed one
             return next((e for f in (place, *place.parents) if (e := autonomy._entry(self.p, str(f)))), None)
@@ -614,7 +616,9 @@ class Jobs:
         elif part == "diff":
             from .review import changes
             from .workspace import run_snapshot
-            if not Path(rec.get("cwd") or "").is_dir():
+            if not rec.get("cwd"):                         # it never began
+                return "none"
+            if not Path(rec["cwd"]).is_dir():
                 return "the folder of this job is gone"
             text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec))[1]
             text = self._later_edits(rec) + text if text else ""
@@ -665,8 +669,10 @@ class Jobs:
                 return {"id": a["id"], "state": "stopped"}
             if not unsure and out.get("why") == "not running: nothing to stop":
                 return {"id": a["id"], "state": "had already ended", "next": "ccx_show"}
-            return _kept({"id": a["id"], "state": "not known to have stopped" if unsure else "stopping",
-                          "why": _cut(out.get("why") or out.get("hint"), 200), "next": "ccx_show"})
+            soon = str(out.get("why") or "").startswith("not running")          # a fix round may start; nothing was asked to stop
+            return _kept({"id": a["id"], "state": "not known to have stopped" if unsure else
+                          "not stopped yet" if soon else "stopping", "why": _cut(out.get("why") or out.get("hint"), 200),
+                          "next": "stop it again in a moment" if soon and not unsure else "ccx_show"})
         if running:
             raise Rejected(f"{a['id']} is still running")
         if a["decision"] == "reject" and not a.get("note"):

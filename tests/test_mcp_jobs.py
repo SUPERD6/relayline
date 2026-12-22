@@ -345,6 +345,7 @@ class TestJobs(AdapterEnv):
         self.done(slow, second["id"])
         c = self.client()
         third = c.call("run", task="add half.py", after=second["id"])      # one with a file in it, in the same copy
+        self.assertEqual(third["state"], "running", third)
         before = self.done(c, third["id"])
         subprocess.run(["git", "worktree", "remove", "--force", second["own_copy"]], cwd=self.repo, check=True, capture_output=True)
         out = c.call("show", id=third["id"])
@@ -364,7 +365,7 @@ class TestJobs(AdapterEnv):
     def test_what_a_stop_says_is_passed_on_as_it_is(self):
         jobs = self._jobs()
         nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
-        for said, state in (({"why": nothing}, "had already ended"), ({"why": soon}, "stopping"),
+        for said, state in (({"why": nothing}, "had already ended"), ({"why": soon}, "not stopped yet"),
                             ({"why": nothing, "status": "stop_unknown"}, "not known to have stopped"),
                             ({"stopped": True, "status": "stop_unknown"}, "not known to have stopped"),
                             ({"stopped": True}, "stopped")):
@@ -476,6 +477,7 @@ class TestJobs(AdapterEnv):
         ids = [self._dead_start(f"r{i}") for i in range(mcp_jobs.LIVE)]
         out = c.call("show", id=ids[0])
         self.assertEqual((out["state"], out["problem"]), ("failed", "it ended before it began: ccx: error: the disk is full"))
+        self.assertEqual(c.call("show", id=ids[0], part="diff")["diff"], "none")
         self.assertIn("never began", c.call("run", True, task="go on", after=ids[0])["error"])
         again = c.call("run", task="add x", to="codex", request_id="r0")
         self.assertEqual(again["state"], "running", again)
