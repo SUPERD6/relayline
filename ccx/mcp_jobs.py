@@ -629,9 +629,10 @@ class Jobs:
             if rid not in seen or rid != i["run_id"]:      # a fix round may begin after the job was seen to end
                 look[rid] = i["title"]
         look = {rid: title for rid, title in look.items() if rid not in waiting}
-        # what stands in its way depends on how the one that asked is connected, so only that one asks again
+        # What stands in its way depends on how a server is connected. So only the one that asked looks again, and only for
+        # the news that nothing does any more: two that see it differently would otherwise go on correcting each other.
         look |= {rid: r["title"] for rid, r in waiting.items() if r["sender"] == self.actor and r["created"] > recent
-                 and seen.get(rid) not in ENDED}
+                 and seen.get(rid) == "needs the person"}
         news, asked = [], {}
         for rid, title in look.items():
             try:
@@ -758,7 +759,8 @@ class Jobs:
             row = db.execute("SELECT state FROM states WHERE room=? AND run_id=?", (self.room, rid)).fetchone()
         finally:
             db.close()
-        return {"id": rid, "state": row["state"], "why": "nothing ran under this id" if row["state"] == "not started" else "its record is gone"} if row else None
+        return {"id": rid, "state": row["state"], "why": "nothing ran under this id" if row["state"] == "not started" else
+                "its record is gone or cannot be read"} if row else None
 
     def show(self, a: dict, cancel) -> dict:
         if a.get("since"):
@@ -1024,6 +1026,8 @@ class Jobs:
                 with db:                                   # unless it has just started: then it is stopped as any other
                     held = db.execute("UPDATE waiting SET withdrawn=1 WHERE seq=? AND run_id NOT IN (SELECT run_id FROM jobs)",
                                       (row["seq"],)).rowcount
+                    if held:
+                        self._saw(db, a["id"], "stopped")
             finally:
                 db.close()
             if held:

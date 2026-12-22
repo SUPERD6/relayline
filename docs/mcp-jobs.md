@@ -92,7 +92,8 @@ ask again at once with the new `upto`. An answer that was lost can be asked for 
 call your program by itself.
 
 A state is noted when somebody looks, so one that came and went between two looks is not told, only what the job is now.
-A job that waits for the person is listed and followed for three days.
+A job that waits for you is listed and followed for three days. That nothing is in its way any more is noted when the AI
+that asked looks, because it depends on how that one is connected; it is told once.
 
 ## Connect a program of your own
 

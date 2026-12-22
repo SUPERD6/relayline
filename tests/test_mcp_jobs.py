@@ -364,6 +364,22 @@ class TestJobs(AdapterEnv):
             for each in (jobs, other) * 3:
                 self.assertEqual(self._told(each), [(rid, "needs the person")])
         self.assertEqual(jobs._news()["upto"], "1.0")
+        again = self._jobs()                                               # the same name, connected with --rules-ok since
+        with mock.patch.object(jobs, "_consent", return_value={"state": "needs the person"}), \
+                mock.patch.object(again, "_consent", return_value=None):
+            for each in (jobs, again) * 3:
+                self._told(each)
+        self.assertEqual((jobs._news()["upto"], self._told(jobs)), ("2.0", [(rid, "not started")]))
+        self._in_env(jobs.call, "ccx_decide", {"id": rid, "decision": "stop"})
+        self.assertEqual(self._told(other), [(rid, "stopped")])            # told to all, also when the one that asked looks no more
+
+    def test_an_id_that_was_told_stays_known_when_its_record_is_gone(self):
+        jobs, rid = self._jobs(), self._record_of(state="finished", ok=True, kind="ok")       # as `ccx run` leaves it
+        self.assertEqual(self._told(jobs), [(rid, "done")])
+        with mock.patch.object(jobs, "_follow", side_effect=AssertionError("looked at again")):
+            jobs._observe()
+        shutil.rmtree(jobs.p.runs / rid)
+        self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "done")
 
     def test_a_late_fix_round_is_part_of_its_job(self):
         jobs = self._jobs()
@@ -392,8 +408,6 @@ class TestJobs(AdapterEnv):
         db.close()
         with mock.patch.object(jobs, "_items", return_value=[]):           # also when the list no longer shows it
             self.assertEqual(self._told(jobs), [(rid, "done")])
-        shutil.rmtree(jobs.p.runs / rid)
-        self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "failed")       # its record is gone, its id is not
 
     def test_a_start_given_up_for_a_new_one_is_not_told_as_running(self):
         jobs, ask = self._jobs(), {"task": "add half.py", "to": "codex", "request_id": "r"}
