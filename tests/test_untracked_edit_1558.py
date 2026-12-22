@@ -299,3 +299,43 @@ def test_a_link_is_shown_as_a_link(repo, tmp_path_factory):
     (repo / "link").symlink_to(outside)
     names, diff = review.changes(repo, snap)
     assert names == ["link"] and "hunter2" not in diff and f"+{outside}\n" in diff
+
+
+def test_nothing_behind_a_folder_that_became_a_link_is_read(repo, tmp_path_factory):
+    outside = tmp_path_factory.mktemp("outside")
+    write(outside / "n.py", "SECRET = 1\n")
+    (repo / "notes").mkdir()
+    write(repo / "notes" / "n.py", "x = 1\n")
+    snap = workspace.undo_snapshot(repo)
+    (repo / "notes" / "n.py").unlink()
+    (repo / "notes").rmdir()
+    try:
+        (repo / "notes").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this user may not make links")
+    assert workspace.untracked_changed(snap) == {"notes/n.py": "gone"}
+    names, diff = review.changes(repo, snap)
+    assert "notes/n.py" in names and "SECRET" not in diff and "+++ /dev/null" in diff
+    assert workspace._marks_now(repo, snap["untracked_marks"]) == {}
+    # and as it would be when git lists what is behind it, as it does for a junction on Windows
+    assert workspace._untracked_marks(repo, ["notes/n.py", "a.py"])["notes/n.py"] is None
+
+
+def test_a_new_file_behind_a_link_is_named_without_its_text(repo, tmp_path_factory, monkeypatch):
+    outside = tmp_path_factory.mktemp("outside")
+    write(outside / "n.py", "SECRET = 1\n")
+    snap = workspace.undo_snapshot(repo)
+    try:
+        (repo / "notes").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this user may not make links")
+    real = subprocess.run
+
+    def lists_it(argv, *args, **kw):
+        r = real(argv, *args, **kw)
+        if "--others" in argv:
+            r.stdout = b"notes/n.py\0" if isinstance(r.stdout, bytes) else "notes/n.py\0"
+        return r
+    monkeypatch.setattr(subprocess, "run", lists_it)
+    names, diff = review.changes(repo, snap)
+    assert "notes/n.py" in names and "SECRET" not in diff and "its folder is a link" in diff

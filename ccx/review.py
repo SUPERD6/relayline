@@ -178,7 +178,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     # on (git's default) a non-ASCII name came back as "sub/ä..." and matched no file
     # (#979, #980) names are read with -z, so none is trimmed or cut at a U+2028 / U+0085, and compared with the
     # snapshot's list by their real names: an older snapshot holds non-ASCII ones C-quoted
-    from .workspace import _known, untracked_changed, z_names
+    from .workspace import _behind_link, _known, untracked_changed, z_names
 
     def listed(*args: str, failed: list[str] | None) -> list[str]:
         """Names git lists with -z: the same 30 s limit, launcher variables and "no names on any failure" as _git."""
@@ -201,6 +201,8 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     def text_now(n: str) -> str:
         f, note = Path(snap["repo"]) / n, ""
         try:
+            if _behind_link(Path(snap["repo"]), [n]):       # git lists files behind a Windows junction
+                return "\\ ccx: its folder is a link, so its text is not given here\n"
             if f.is_symlink():                     # what git would show; never the text of a file outside
                 return f"+{os.readlink(f)}\n"
             with open(f, encoding="utf-8", errors="replace") as h:

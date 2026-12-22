@@ -1330,14 +1330,24 @@ def _mark(f: Path, hashed: bool) -> str | list[int] | None:
     return [st.st_size, st.st_mtime_ns]
 
 
+def _behind_link(repo: Path, names: list[str]) -> set[str]:
+    """Those of these paths that lie below a folder that is a link (or a file) now: what is there is not the
+    repository's, and is never read."""
+    folders = {n.rstrip("/").rpartition("/")[0] for n in names} - {""}
+    blocked = tuple(b + "/" for b in _blocked_parents(repo, [d + "/." for d in folders]))
+    return {n for n in names if blocked and n.startswith(blocked)}
+
+
 def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list[int] | None]:
     """{name as the record writes it: its _mark, None when nothing can be told about it}; a file that is not in it
     (past MARKS_MAX) is told by its write time alone."""
     out, left = {}, MARK_HASH_TOTAL
-    for n in names[:MARKS_MAX]:
-        if not _readable(n) or _unquote(n).startswith(".ccx/"):
-            continue
+    names = [n for n in names[:MARKS_MAX] if _readable(n) and not _unquote(n).startswith(".ccx/")]
+    outside = _behind_link(repo, [_unquote(n) for n in names])
+    for n in names:
         out[n] = None
+        if _unquote(n) in outside:
+            continue
         try:
             f = repo / _unquote(n)
             size = os.lstat(_undo_path(f)).st_size
@@ -1351,9 +1361,10 @@ def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list[int] 
 def _marks_now(repo: Path, marks: dict) -> dict[str, str | list[int]]:
     """The marks of the same files as they are now, each of the same kind as before; a file that is gone is left out."""
     out = {}
+    outside = _behind_link(repo, [_unquote(n) for n in marks])
     for n, was in marks.items():
         try:
-            if was is not None:
+            if was is not None and _unquote(n) not in outside:
                 out[n] = _mark(repo / _unquote(n), isinstance(was, str))
         except (OSError, ValueError):
             pass
@@ -1376,11 +1387,16 @@ def untracked_changed(snap: dict) -> dict[str, str]:
     if not isinstance(marks, dict) or not isinstance(taken, (int, float)):
         return {}
     repo, out = Path(snap["repo"]), {}
-    for raw in snap.get("untracked") or []:
-        if not _readable(raw) or (n := _unquote(raw)).startswith(".ccx/"):
+    names = {raw: _unquote(raw) for raw in snap.get("untracked") or [] if _readable(raw)}
+    outside = _behind_link(repo, list(names.values()))
+    for raw, n in names.items():
+        if n.startswith(".ccx/"):
             continue
         was = marks.get(raw)
         if was is None and raw in marks:
+            continue
+        if n in outside:                            # its folder is a link now: the file that was there is gone
+            out[n] = "gone"
             continue
         try:
             if was is None:
