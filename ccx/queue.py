@@ -334,18 +334,16 @@ def norm_id(x, items: dict | None = None) -> str:
     return s
 
 
-REQUEST_ID = re.compile(r"[A-Za-z0-9][\w.:/@+-]{0,127}", re.ASCII)
-
-
 def request_digest(content) -> str:
     return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False, default=str).encode(
         "utf-8", "surrogatepass")).hexdigest()
 
 
 def _own_id(request_id: str) -> str:
-    if not REQUEST_ID.fullmatch(request_id):
-        raise ValueError(f"request id {request_id[:60]!r}: use 1 to 128 letters, digits or . _ : / @ + - and start with "
-                         "a letter or digit")
+    from .handoff_store import KEY          # one rule for a caller's own ids, also over MCP
+    if not re.fullmatch(KEY, request_id):
+        raise ValueError(f"request id {request_id[:60]!r}: use 1 to 64 letters, digits or . _ - and start with a letter "
+                         "or digit")
     return request_id
 
 

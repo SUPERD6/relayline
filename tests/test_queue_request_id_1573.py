@@ -43,11 +43,11 @@ def test_without_an_id_nothing_changes(root):
     assert ids(root) == ["q1", "q2"]
 
 
-@pytest.mark.parametrize("bad", ["", "a b", "#x", "issue#12", "-x", "x" * 129, "a\n", "键"])
+@pytest.mark.parametrize("bad", ["", "a b", "#x", "issue#12", "-x", "a/b", "x" * 65, "a\n", "键"])
 def test_an_id_that_cannot_be_used(root, bad):
-    with pytest.raises(ValueError, match="use 1 to 128"):
+    with pytest.raises(ValueError, match="use 1 to 64"):
         wq.add(root, "a", "do a", request_id=bad)
-    with pytest.raises(ValueError, match="1 to 128"):
+    with pytest.raises(ValueError, match="use 1 to 64"):
         wq.add_plan(root, [{"brief": "x"}], request_id=bad)
     assert ids(root) == []
 
