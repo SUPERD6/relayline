@@ -134,11 +134,12 @@ class TestARunThroughCcx(Env):
         [b] = ledger.load_run(Paths(self.hub), out["run_id"])["attempts"]
         assert b["usage"]["output_tokens"] == 300
 
-    def cap(self, *args, **env):
+    def cap(self, timeout=60, **env):
         """A run whose own sub-agent's session cannot be read, watched against `[subagents] max_usd`: (stderr, attempt)."""
         (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
-        (self.hub / "ccx" / "tiers.toml").write_text("[subagents]\nmax_usd = 0.5\nwatch_every_sec = 0.3\n", encoding="utf-8")
-        r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--no-escalate", "--no-fallback", *args, "x",
+        (self.hub / "ccx" / "tiers.toml").write_text(f"[defaults]\ntimeout_sec = {timeout}\n"
+                                                     "[subagents]\nmax_usd = 0.5\nwatch_every_sec = 0.3\n", encoding="utf-8")
+        r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--no-escalate", "--no-fallback", "x",
                      env={"FAKE_BIG_CHILD": "1", "FAKE_CHILD_RENAMED": "1", "FAKE_STATUS": "hang", **env})
         [a] = ledger.load_run(Paths(self.hub), json.loads(r.stdout)["run_id"])["attempts"]
         return r.stderr, a
@@ -152,7 +153,7 @@ class TestARunThroughCcx(Env):
         assert a["usage"]["output_tokens"] == 150 and a["ae_usd"] > 0 and a["usage_partial"] and learn.cost_unknown(a)
 
     def test_a_stopped_run_with_such_a_sub_agent_is_of_unknown_cost_too(self):
-        _, a = self.cap("--timeout", "4", FAKE_HANG_S="30")
+        _, a = self.cap(timeout=4, FAKE_HANG_S="30")
         assert a["kind"] == "timeout" and a["usage"]["output_tokens"] > 0
         assert a["usage_partial"] and a["subagents_unread"]["n"] == 1
 

@@ -171,17 +171,15 @@ def _codex_growth(total: dict, before: dict) -> dict:
     return usage_dict(fresh=max(0, d["input"] - d["cached"]), cached=d["cached"], out=d["output"])
 
 
-def _add_children(usage: dict, session: str, since: float, kids: dict) -> dict:
+def _add_children(usage: dict, session: str, since: float, kids: dict, unread: list | None = None) -> dict:
     """Add what the session's own multi_agent children used since `since`: their tokens are not in its
-    turn.completed. `kids` keeps each child's counted total, so a resumed session counts only the growth."""
+    turn.completed. `kids` keeps each child's counted total, so a resumed session counts only the growth. Children
+    whose usage cannot be read (#1564) go to `unread`: the sum is then only a known lower bound."""
     from ..usage import codex_children
-    unread: list = []
     try:
         found = codex_children(session, since - 5, unread=unread)
     except Exception:  # noqa: BLE001 — accounting must never break a run
         return usage
-    if unread:
-        return {}                    # a child's usage cannot be read (#1564): the sum is unknown, not the smaller one
     out = dict(usage)
     for child, tot in found.items():
         g = _codex_growth(tot, kids.get(child, {}))
