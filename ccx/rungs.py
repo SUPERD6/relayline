@@ -1,4 +1,4 @@
-"""How an `agent:model:effort` text is cut (#1223), and an `agent:model` entry of security.allowed_models (#1059). A model name may hold a colon (some providers name one `x:free`),
+"""How an `agent:model:effort` text is cut (#1223). A model name may hold a colon (some providers name one `x:free`),
 so cutting at the first two colons would hand the CLI `x` and call `free:medium` the effort. Two rules, used by every
 place that reads such a text, so they cannot disagree:
 
@@ -6,7 +6,10 @@ place that reads such a text, so they cannot disagree:
   the model is everything between the agent and it.
 - `split_spec`: a text a person typed (`--lead`, `[roles]`, a review pin) may leave the effort out. The last part is
   the effort only when it is a known effort name; otherwise it belongs to the model. A model whose own last part is
-  an effort name (`x:high`) therefore needs its effort written too (`x:high:medium`)."""
+  an effort name (`x:high`) therefore needs its effort written too (`x:high:medium`).
+
+`parse_entry` / `parse_list` read security.allowed_models (#1059), which is `agent:model` only: an effort at the end is
+refused there, not cut off."""
 from __future__ import annotations
 
 # the effort names ccx knows; roles.EFFORTS is this same set
