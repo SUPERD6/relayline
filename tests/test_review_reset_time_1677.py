@@ -63,6 +63,13 @@ def test_the_real_limit_keeps_its_time(rows):
     assert (out.ok, out.kind, out.retry_after) == (False, "quota", RESET)
 
 
+def test_a_refusal_without_a_time_does_not_borrow_another_window_s():
+    end = answer(ok=False, text="limit")
+    for named, want in ((window("allowed", LATER, "seven_day"), None), (window("allowed_warning"), RESET)):
+        out = parse_claude("\n".join((named, window("rejected", None), end)), "", 1)
+        assert (out.kind, out.retry_after) == ("quota", want)
+
+
 def test_the_captured_refusal_keeps_its_time():
     text = "\n".join(x for x in (DATA / "claude_rate_limit_20261031.jsonl").read_text(encoding="utf-8").splitlines()
                      if not x.startswith("#"))
