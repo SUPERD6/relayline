@@ -843,7 +843,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
         req.route["role_effort_reason"] = effort_receipt(req.route)
     why = rung_why(req, plan, requested, cheap, before_budget)
     minutes = int(cfg["defaults"].get("timeout_sec", 1800)) / 60
-    unpriced = livecap.unpriced(p, req.max_usd, plan, minutes)
+    unpriced = livecap.unpriced(p, req.max_usd, plan, minutes, req.max_tokens)
     late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes, req.max_tokens)
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],

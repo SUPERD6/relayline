@@ -7,6 +7,7 @@ import unittest
 from test_live_cap_1616 import CapEnv
 
 from ccx import livecap, ui
+from ccx.config import Paths
 
 FREE = ("--to", "antigravity", "--model", "gemini-4-hydrogen-medium")            # no price: --max-usd cannot stop it
 
@@ -41,6 +42,22 @@ class TestTokens(CapEnv):
         self.assertEqual((out["max_usd"]["unit"], out["cap_used"]), ("tokens", {"usd": 0.0, "tokens": 9300, "cache_reads": 6000}))
         self.assertNotIn("no price", r.stderr)
 
+    def test_what_has_no_price_is_unknown_not_free(self):
+        """Its usage is read back from its files when it was stopped: the dollars stay unknown, also for the cap in dollars."""
+        out = json.loads(self.ccx("run", "--from", "user", "--to", "codex", "--model", "mystery-model-x", "--effort", "low",
+                                  "--mode", "read", "--force", "--max-tokens", "100", "--max-usd", "5", "look at a.py",
+                                  env={"FAKE_STATUS": "hang", "FAKE_HANG_S": "60"}).stdout)
+        self.assertEqual(out["max_usd"]["unit"], "tokens")
+        self.assertIsNone(self.record(out)["attempts"][0]["ae_usd"])
+        self.assertEqual(out["max_usd_unpriced"]["unknown_attempts"], 1)
+
+    def test_both_caps_and_no_price_names_the_one_that_holds(self):
+        r = self.ccx("run", "--dry-run", "--from", "user", *FREE, "--mode", "read", "--force", "--max-usd", "1", "--max-tokens",
+                     "77", "look at a.py")
+        note = json.loads(r.stdout)["max_usd_unpriced"]["note"]
+        self.assertIn("--max-tokens 77", note)
+        self.assertNotIn("time limit", note)
+
     def test_under_the_cap_it_says_what_was_used(self):
         self.repo()
         for flag, much in (("--max-tokens", "9000000"), ("--max-usd", "50")):
@@ -58,7 +75,18 @@ class TestTokens(CapEnv):
         out = self.go("codex", None, "--max-tokens", "1", "--review", "on", mode="write",
                       env={"FAKE_STATUS": "done", "FAKE_TOUCH": "1"})
         self.assertEqual((out["max_usd"]["unit"], out["max_usd"]["stopped_before"]), ("tokens", "review"))
-        self.assertIn("1 tokens", self.ccx("show", out["run_id"]).stdout + json.dumps(out))
+        self.assertEqual(self.record(out)["review"]["error"], "budget cap reached (--max-tokens)")
+
+    def test_a_fix_round_counts_what_came_before_it(self):
+        self.repo()
+        out = self.go("codex", None, "--max-tokens", "9000000", "--review", "on", mode="write",
+                      env={"FAKE_STATUS": "done", "FAKE_TOUCH": "1", "FAKE_REVIEW": "issues,pass"})
+        self.assertIn("fixed_after_review_of", out)
+        rows = [json.loads(x) for x in Paths(self.hub).ledger.read_text(encoding="utf-8").splitlines()]
+        used = [r["usage"] for r in rows if r.get("run_id") and r.get("usage")]
+        self.assertGreater(len(used), 3)                    # the run, its review, the fix, its review
+        self.assertEqual(out["cap_used"]["tokens"], sum(u["input"] + u["cached"] + u["output"] for u in used))
+        self.assertEqual(out["cap_used"]["cache_reads"], sum(u["cached"] for u in used))
 
     def test_the_default_and_what_is_refused(self):
         self.assertEqual(self.ccx("config", "set", "run.max_tokens", "100").returncode, 0)

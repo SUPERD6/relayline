@@ -183,15 +183,17 @@ def late(cap: float | None, plan: list[dict], clis: dict, minutes: float, tokens
             "note": LATE_NOTE.format(flag=" / ".join(given), who=", ".join(who), minutes=minutes)} if who else None
 
 
-def unpriced(p, cap: float | None, plan: list[dict], minutes: float) -> dict | None:
+def unpriced(p, cap: float | None, plan: list[dict], minutes: float, tokens: int | None = None) -> dict | None:
     """#1060: with --max-usd set, the rungs of the plan that have no price: their cost is unknown, so the cap holds
     for the priced part only (the run is not stopped because of it). None without a cap or without such a rung."""
     bad = [] if cap is None else [f"{x['agent']}:{x.get('model') or '(default)'}" for x in plan
                                   if learn.price_usd(p, x["agent"], x.get("model") or "", {"input_tokens": 1}) is None]
     if not bad:
         return None
+    en, zh = ((f"a long attempt of theirs is ended by its time limit ({minutes:g} min)",
+               f"它们的单次尝试最长由时间上限（{minutes:g} 分钟）结束") if tokens is None else
+              (f"for them --max-tokens {tokens} is the cap that counts", f"管住它们的是 --max-tokens {tokens}"))
     return {"cap": cap, "unpriced": bad,
             "note": (f"--max-usd counts only priced attempts; no price for {', '.join(bad)}, so if a run reaches them "
-                     "their cost may be unknown and the cap may not fully hold; a long attempt of theirs is ended by its "
-                     f"time limit ({minutes:g} min) / 走到这些型号时费用可能未知，上限可能只按已知部分计算；"
-                     f"它们的单次尝试最长由时间上限（{minutes:g} 分钟）结束")}
+                     f"their cost may be unknown and the cap may not fully hold; {en} / "
+                     f"走到这些型号时费用可能未知，上限可能只按已知部分计算；{zh}")}

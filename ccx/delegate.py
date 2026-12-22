@@ -1442,7 +1442,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
     late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60, req.max_tokens)
-    for said in (late_cap, livecap.unpriced(p, req.max_usd, plan, timeout / 60)):      # #1616: before anything is spent, too
+    for said in (late_cap, livecap.unpriced(p, req.max_usd, plan, timeout / 60, req.max_tokens)):      # #1616: before anything is spent, too
         if said:
             print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
     from . import quota
@@ -2044,7 +2044,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if cap and oc.kind == "max_usd" and recovered and recovered[0]:      # the cap counted its own sub-agents too
             oc.usage, extra_usd = livecap.with_children(
                 cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids, cap.price)
-            ae = (ae or 0.0) + extra_usd
+            ae = None if ae is None else ae + extra_usd         # no price: unknown, never $0 (#1060)
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
             **({"receipt": record["receipt"]} if "receipt" in record else {}),

@@ -1306,11 +1306,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
     from .delegate import _capped
     if _capped(req, record, "review"):            # P0-15 --max-usd: a review was due; the lead does it instead
+        from .livecap import flag
+        said = f"budget cap reached ({flag(record['max_usd'])})"
         if review_tests.mode(rc) == "tests":
             record["review_test_mode"] = "tests"
-            record["review"] = review_tests.unknown("budget cap reached (--max-usd)", reason=why)
+            record["review"] = review_tests.unknown(said, reason=why)
             return
-        record["review"] = {"verdict": "not-run", "reason": why, "error": "budget cap reached (--max-usd)"}
+        record["review"] = {"verdict": "not-run", "reason": why, "error": said}
         if edited:
             record["review"]["edited_tests"] = edited
         return

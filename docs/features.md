@@ -720,7 +720,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      `--max-tokens N` (default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
-     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price. `ccx run` and `ccx resume` take `--max-tokens`; `ccx way`, `batch`, `q run` and `task resume` do not. `ccx run` / `ccx resume` read it, and `ccx way --preset`
+     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price. `ccx run` and `ccx resume` take `--max-tokens`; `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, is read by `ccx run` / `ccx resume`, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - How to use a preset, step by step: [pipeline](pipeline.md).
