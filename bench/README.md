@@ -192,10 +192,11 @@ python bench/try_model.py --to codex --model gpt-7-sol --for gpt-6.1-sol        
 python bench/try_model.py --to codex --model gpt-7-sol --for gpt-6.1-sol --budget 4   # really run it: spends quota
 ```
 
-Your own logins and hub are used, not a clean room as above: it answers "does it work here", not "which is better by how
+Your own logins and hub are used, not a clean room as above (an agent that went looking could find the answers in this
+clone's history): it answers "does it work here", not "which is better by how
 much". Five small tasks find a model that fails or cannot be started; one task more or less is chance. It starts no
 further task once `--budget` is spent (the running one may go over it; a model without a known price is not counted), and
-stops when a run says nothing about the model (no quota, no login, a name the tool refuses). Its runs carry the label
+stops when a run did not end normally on that very model (no quota, no login, network down, a name the tool refuses). Its runs carry the label
 `eval-try:...`: they are not in your statistics and no pick learns from them. It changes no setting; it ends with the
 `ccx models use` line to put the new one in use, and `ccx models back` takes that back, also weeks later when
 `ccx report` shows it does worse in real work.

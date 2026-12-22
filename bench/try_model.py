@@ -23,8 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "bench" / "runs"                              # git-ignored
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts" / "eval"), str(ROOT / "bench")]
 import run as bench  # noqa: E402  (bench/run.py)
-from ccx import learn  # noqa: E402
-from ccx.config import paths  # noqa: E402
+from ccx import allowlist, learn, ledger  # noqa: E402
+from ccx.config import load_config, paths  # noqa: E402
 
 # median $ the published rows spent on gpt-6-luna low (bench/results: `direct`, and `ccx_usd` of hc1's ccx2)
 TASKS = {"batch-review-risk": 0.015, "waiting-evals": 0.011, "codex-hook-text": 0.017, "doctor-codex-sandbox": 0.019,
@@ -38,26 +38,44 @@ def estimate(p, agent: str, model: str) -> float | None:
     return None if price is None else sum(TASKS.values()) * price / LUNA_INPUT
 
 
-def attempt(r5, a, model: str, task: dict, work: Path) -> dict:
-    """One model on one task, in a fresh copy of the repository. "ok": the hidden tests' answer, None when the run says
-    nothing about the model (quota, login, a model the tool refuses, ...)."""
-    repo = work / "repo"
-    r5.make_repo(task, repo, work)
+def unfit(p, cfg: dict, a, r5) -> str | None:
+    """Why nothing should start: said before the first run is paid for."""
+    for m in (a.model, a.old):
+        if not (v := allowlist.verdict(cfg, a.to, m))["allowed"]:
+            return f"{a.to}:{m} is not in security.allowed_models: {v['why']}"
+    gone = [n for n in TASKS if subprocess.run(["git", "cat-file", "-e", r5.by_id(n)["commit"] + "^"], cwd=ROOT,
+                                               capture_output=True).returncode]
+    return f"this clone lacks the commits of {', '.join(gone)}: git fetch --unshallow" if gone else None
+
+
+def attempt(p, r5, a, model: str, task: dict, repo: Path) -> dict:
+    """One model on one task, in a fresh copy of the repository. "ok": the hidden tests' answer; None when the run did
+    not end normally on that very model (no quota, network down, ccx took another one, ...), which says nothing
+    about it."""
+    r5.make_repo(task, repo, repo.parent)
     argv = [sys.executable, str(ROOT / "ccx.py"), "run", "--to", a.to, "--model", model, "--effort", a.effort,
             "--mode", "write", "--new", "--no-ab", "--force", "--review", "off", "--context", "off", "--no-escalate",
             "--no-fallback", "--label", f"eval-try:{model}:{task['id']}", task["brief"]]
     t0 = time.monotonic()
-    p = subprocess.run(argv, cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    row = {"tag": "try", "arm": f"{a.to} {model} {a.effort}", "task": task["id"], "ok": None,
+    out = subprocess.run(argv, cwd=repo, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    row = {"tag": "try", "arm": f"{a.to} {model} {a.effort}", "task": task["id"], "model": model, "ok": None,
            "wall_s": round(time.monotonic() - t0, 1)}
     try:
-        got = json.loads(p.stdout)
-    except ValueError:
-        return {**row, "why": (p.stderr or p.stdout).strip()[-300:] or f"ccx run ended with {p.returncode}"}
-    row.update(run_id=got.get("run_id"), usd=got.get("cost_usd"), why=got.get("error") or got.get("kind"))
-    if not got.get("run_id") or got.get("kind") in (*learn.NOT_ABILITY, "env"):
-        return row
-    return {**row, "ok": r5.score(repo, task, work)["ok"]}
+        got = json.loads(out.stdout)
+        rec = ledger.load_run(p, got["run_id"]) if got.get("run_id") else {}
+    except (ValueError, OSError):
+        got, rec = {}, {}
+    tries = ledger.attempts_of(rec)
+    # `ae_usd`: at list price, which Codex runs have too; None without a known price
+    usd = [t["ae_usd"] if t.get("ae_usd") is not None else t.get("cost_usd") for t in tries]
+    row.update(run_id=rec.get("run_id"), usd=sum(u for u in usd if u) if any(u is not None for u in usd) else None)
+    others = {f"{t['model']} {t['effort']}" for t in tries
+              if t["model"] != model or t.get("effort") not in (None, "", "default", a.effort)}
+    bad = [t.get("kind") for t in tries if t.get("kind") != "ok"]
+    if not tries or others or bad:
+        said = got.get("error") or got.get("why") or out.stderr.strip()[-300:] or f"ccx run ended with {out.returncode}"
+        return {**row, "why": f"ran on {', '.join(sorted(others))}" if others else bad[0] if bad else said}
+    return {**row, "ok": r5.score(repo, task, repo.parent)["ok"]}
 
 
 def advice(rows: list[dict], a) -> str:
@@ -82,16 +100,20 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.model == a.old:
         ap.error("--model and --for are the same model")
-    cost = {m: estimate(paths(), a.to, m) for m in (a.model, a.old)}
+    p = paths()
+    cost = {m: estimate(p, a.to, m) for m in (a.model, a.old)}
     print(f"{2 * len(TASKS)} runs, one after the other: " + ", ".join(TASKS))
     for m, usd in cost.items():
-        print(f"  {a.to} {m} {a.effort}: " + (f"roughly ${usd:.2f}" if usd is not None else "no price known") +
-              " at list price" * (usd is not None))
+        print(f"  {a.to} {m} {a.effort}: " + (f"roughly ${usd:.2f} at list price" if usd is not None else
+                                              "no price known, so its runs do not count towards --budget"))
     print("Scaled from runs of gpt-6-luna low; a higher effort costs more. On a subscription it is quota, not money.")
     if a.budget is None:
         print("Nothing ran. Add --budget USD to run it.")
         return 0
     import r5
+    if why := unfit(p, load_config(p), a, r5):
+        print(why, file=sys.stderr)
+        return 1
     rows, out = [], OUT / f"try-{time.strftime('%Y%m%d-%H%M%S')}.jsonl"
     out.parent.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="ccx-try-", ignore_cleanup_errors=True) as tmp:
@@ -101,7 +123,7 @@ def main(argv=None) -> int:
             if spent >= a.budget:
                 print(f"stopped: ${spent:.2f} spent")
                 break
-            r = {**attempt(r5, a, m, r5.by_id(name), Path(tmp)), "model": m}
+            r = attempt(p, r5, a, m, r5.by_id(name), Path(tmp) / str(len(rows)))
             rows.append(r)
             with open(out, "a", encoding="utf-8", newline="") as fh:
                 fh.write(json.dumps(r) + "\n")

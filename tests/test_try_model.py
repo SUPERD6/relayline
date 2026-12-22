@@ -17,7 +17,7 @@ BOTH = ["--to", "codex", "--model", "gpt-7-sol", "--for", "gpt-6-luna"]
 
 @pytest.fixture
 def trial(monkeypatch, tmp_path):
-    """try_model, its results in tmp_path, a repository that is an empty folder and hidden tests that say `right(model)`."""
+    """try_model, its results in tmp_path, a repository that is an empty folder, hidden tests that say `right(m)`."""
     monkeypatch.setattr(sys, "path", list(sys.path))
     spec = importlib.util.spec_from_file_location("bench_try_model", ROOT / "bench" / "try_model.py")
     mod = importlib.util.module_from_spec(spec)
@@ -29,11 +29,15 @@ def trial(monkeypatch, tmp_path):
     mod.right = lambda model: True
     ran = []
 
-    def attempt(r5_, a, model, task, work, real=mod.attempt):
+    def attempt(p, r5_, a, model, task, repo, real=mod.attempt):
         ran.append((task["id"], model))
-        return real(r5_, a, model, task, work)
+        return real(p, r5_, a, model, task, repo)
     monkeypatch.setattr(mod, "attempt", attempt)
-    monkeypatch.setattr(r5, "make_repo", lambda task, dest, work: dest.mkdir(exist_ok=True))
+    monkeypatch.setattr(r5, "make_repo", lambda task, dest, work: dest.mkdir())
+    real_run = mod.subprocess.run                           # CI's clone is shallow: the commits count as there
+    monkeypatch.setattr(mod.subprocess, "run", lambda argv, **kw: mod.commits if argv[:2] == ["git", "cat-file"]
+                        else real_run(argv, **kw))
+    mod.commits = SimpleNamespace(returncode=0)
     monkeypatch.setattr(r5, "score", lambda repo, task, work: {"ok": mod.right(ran[-1][1])})
     monkeypatch.setattr(mod, "OUT", tmp_path / "runs")
     mod.ran = ran
@@ -60,8 +64,9 @@ def test_both_do_every_task_and_the_new_one_is_offered(trial, capsys, tmp_path):
     assert len(runs) == 10 and all(ledger.is_eval(r) for r in runs)                  # not counted as the person's work
     asked = [json.loads(x)["argv"] for x in (tmp_path / "log.jsonl").read_text(encoding="utf-8").splitlines()]
     assert sum("gpt-7-sol" in " ".join(x) for x in asked) == 5                     # really the model that was named
-    tr = learn.module(paths(), "routing")
-    assert not tr.load_state().get("rungs")
+    assert all((r["usd"] or 0) > 0 for r in rows if r["model"] == "gpt-6-luna")      # what they spent is read
+    st = learn.module(paths(), "routing").load_state()
+    assert not st.get("counts") and not st.get("outcomes")                           # no pick learns from it
 
 
 def test_a_worse_one_is_not_offered(trial, capsys):
@@ -71,29 +76,40 @@ def test_a_worse_one_is_not_offered(trial, capsys):
     assert "gpt-7-sol got fewer right: stay with gpt-6-luna" in out and "ccx models use" not in out
 
 
-@pytest.mark.parametrize("status", ["quota", "auth"])
-def test_a_run_that_says_nothing_about_the_model_stops_it(trial, capsys, monkeypatch, status):
-    monkeypatch.setenv("FAKE_STATUS", status)
+@pytest.mark.parametrize("fake,status", [("quota", "quota"), ("auth", "auth"), ("api_error", "error"),
+                                         ("vanish", "error"), ("policy", "policy")])
+def test_a_run_that_says_nothing_about_the_model_stops_it(trial, capsys, monkeypatch, fake, status):
+    monkeypatch.setenv("FAKE_STATUS", fake)
+    trial.right = lambda model: False
     trial.main([*BOTH, "--budget", "1000"])
     out = capsys.readouterr().out
     assert len(trial.ran) == 1 and f"not counted ({status})" in out and "Not every task was done by both" in out
     assert "ccx models use" not in out
 
 
-def test_no_task_starts_once_the_budget_is_spent(trial, capsys, monkeypatch):
-    monkeypatch.setattr(trial, "attempt", lambda *a: {"tag": "try", "arm": "x", "ok": True, "usd": 0.4, "wall_s": 1})
-    trial.main([*BOTH, "--budget", "1"])
-    out = capsys.readouterr().out
-    assert out.count(": right") == 3 and "stopped: $1.20 spent" in out and "ccx models use" not in out
-
-
-def test_a_model_the_person_does_not_allow_is_refused(trial, capsys):
-    p = paths()
-    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
-    p.user_tiers.write_text('[security]\nallowed_models = ["codex:gpt-6-luna"]\n', encoding="utf-8")
+def test_another_model_that_stood_in_does_not_count_for_the_named_one(trial, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_UNSUPPORTED", "gpt-6-luna")               # the account no longer has the old one
     trial.main([*BOTH, "--budget", "1000"])
     out = capsys.readouterr().out
-    assert len(trial.ran) == 1 and "not counted" in out and "allowed_models" in out
+    assert len(trial.ran) == 2 and "gpt-6-luna: not counted (ran on gpt-6.1-sol" in out and "ccx models use" not in out
+
+
+def test_no_task_starts_once_the_budget_is_spent(trial, capsys):
+    trial.main([*BOTH, "--budget", "0.0002"])                          # a fake run on gpt-6-luna is $0.000123
+    out = capsys.readouterr().out
+    assert [m for _, m in trial.ran].count("gpt-6-luna") == 2 and "stopped: $0.00 spent" in out
+    assert "ccx models use" not in out
+
+
+def test_what_cannot_work_is_said_before_anything_is_paid(trial, capsys):
+    trial.commits.returncode = 1
+    assert trial.main([*BOTH, "--budget", "1000"]) == 1
+    assert "git fetch --unshallow" in capsys.readouterr().err
+    p = paths()
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[security]\nallowed_models = ["codex:gpt-7-sol"]\n', encoding="utf-8")
+    assert trial.main([*BOTH, "--budget", "1000"]) == 1
+    assert "codex:gpt-6-luna is not in security.allowed_models" in capsys.readouterr().err and trial.ran == []
 
 
 def test_its_tasks_are_published_ones(trial):
