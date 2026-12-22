@@ -161,6 +161,22 @@ ccx 从你的检出运行，它比 `b473976` 新。
 所以外部仓库的题才是干净的；模型训练截止之前的外部提交可能被记住；只测了 Sonnet medium 主导；价格按 API 标价
 折算；hc1 的 harness 审计没有数据（每个单元的 hub 在读之前就清掉了）；公布的运行只在 Windows 上跑过。r5.py 在 Linux 和 macOS 上的路径（没有 Job Object 的进程清理）写了但没有真跑过：实验性。
 
+## 新型号值不值得换
+
+`ccx models` 会把新型号列为「to try」（待试）。这个脚本让它和它要换掉的旧型号各做同样五道本仓库的小题（从两套题里挑的便宜的），
+每题一次，没有带队的 agent，对错由隐藏测试定：
+
+```bash
+python bench/try_model.py --to codex --model gpt-7-sol --for gpt-6.1-sol              # 只看计划和大概花费
+python bench/try_model.py --to codex --model gpt-7-sol --for gpt-6.1-sol --budget 4   # 真跑，花额度
+```
+
+用的是你自己的登录和设置，不像上面那样隔离：它回答「在这里能不能用」，不回答「谁好多少」。五道小题能找出做不对或起不来的
+型号；差一道是运气。花到 `--budget` 就不再开新题（正在跑的那题可能超出；没有公开价的型号算不进去），遇到说明不了型号好坏的
+情况（没额度、没登录、工具不认这个名字）就停。这些运行的标签是 `eval-try:...`：不进你的统计，自动挑模型也不从里面学。它不改
+任何设置，最后给出换上新型号的 `ccx models use` 命令；`ccx models back` 随时能退，用了几周后在 `ccx report` 里看到实际干活变差
+也一样能退。
+
 ## 拒绝开跑时
 
 r5.py 拒绝开跑时会说明原因，例如：机器上有别的评测、pytest、`claude -p` 或 `codex exec` 在跑；检出里有已跟踪
@@ -181,5 +197,6 @@ humanize / itsdangerous）；评测用的 Codex 目录里有自己的 skills、p
 |---|---|
 | `tasks/holdout/*.md`、`tasks/r5/*.md` | 每题一个文件，由 `make_tasks.py` 从 `scripts/eval/tasks_holdout.py` 和 `tasks_r5.py` 生成（以它们为准；测试会检查两边一致） |
 | `run.py` | `run`（调 r5.py）和 `table` |
+| `try_model.py` | 新型号和它要换掉的旧型号对做五道小题 |
 | `results/*.jsonl`、`results/*-summary.json` | 我们公布的结果行和 r5.py 对它们的汇总，已脱敏 |
 | `runs/` | 你自己的结果行（git 忽略） |

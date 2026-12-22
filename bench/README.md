@@ -182,6 +182,24 @@ are API-equivalent; hc1's harness audit has no data (each unit's hub was cleaned
 published runs were on Windows only. The Linux and macOS paths of r5.py (process cleanup without a Job Object)
 were written but not run for real: experimental.
 
+## Is a new model worth using?
+
+`ccx models` lists a new model as "to try". This has it and the model it would replace do the same five small tasks of
+this repository (from both sets, the cheap ones), one try each, without a lead; the hidden tests decide:
+
+```bash
+python bench/try_model.py --to codex --model gpt-7-sol --for gpt-6.1-sol              # the plan and a rough cost
+python bench/try_model.py --to codex --model gpt-7-sol --for gpt-6.1-sol --budget 4   # really run it: spends quota
+```
+
+Your own logins and hub are used, not a clean room as above: it answers "does it work here", not "which is better by how
+much". Five small tasks find a model that fails or cannot be started; one task more or less is chance. It starts no
+further task once `--budget` is spent (the running one may go over it; a model without a known price is not counted), and
+stops when a run says nothing about the model (no quota, no login, a name the tool refuses). Its runs carry the label
+`eval-try:...`: they are not in your statistics and no pick learns from them. It changes no setting; it ends with the
+`ccx models use` line to put the new one in use, and `ccx models back` takes that back, also weeks later when
+`ccx report` shows it does worse in real work.
+
 ## If it refuses
 
 r5.py refuses to start, and says why, when for example: another evaluation, pytest, `claude -p` or `codex exec` is
@@ -206,5 +224,6 @@ repositories away from its agents; a download from a shell is not blocked, only 
 |---|---|
 | `tasks/holdout/*.md`, `tasks/r5/*.md` | one task per file, written by `make_tasks.py` from `scripts/eval/tasks_holdout.py` and `tasks_r5.py` (the source of truth; the tests check they agree) |
 | `run.py` | `run` (calls r5.py) and `table` |
+| `try_model.py` | a new model against the one it would replace, five small tasks |
 | `results/*.jsonl`, `results/*-summary.json` | our published rows and r5.py's summary of them, scrubbed |
 | `runs/` | your rows (git-ignored) |
