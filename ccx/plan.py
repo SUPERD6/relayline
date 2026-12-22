@@ -530,7 +530,7 @@ def _who_can_now(p: Paths, cfg: dict, ranked: dict, candidates: list[str],
                 continue
         else:
             return before, {}
-    groups = [[r["agent"] for r in g] for g in available.by_preference(rows)]
+    groups = [[r["agent"] for r in g] for g in available.by_preference(rows, cfg)]
     last = [r["agent"] for r in rows if r.get("no_model")]
     return groups + ([last] if last else []), {r["agent"]: r["why"] for r in rows if not r.get("no_model")}
 
