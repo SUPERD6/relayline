@@ -427,13 +427,23 @@ def test_the_kind_backfill_is_not_marked_done_while_a_record_is_locked(tmp_path,
         assert learn.backfill_kinds(p)["added"] == 1 and saved
 
 
-@pytest.mark.parametrize("damaged", [False, True])
+def test_a_kind_backfill_that_is_done_says_so_whatever_record_is_locked(tmp_path):
+    p = Paths(tmp_path / "hub")
+    f = write(p, "r1", {"run_id": "r1"})
+    routing = SimpleNamespace(_Lock=lambda _p: contextlib.nullcontext(), state_path=lambda: p.hub / "s",
+                              load_state=lambda: {"kind_backfill": {"added": 5}}, save_state=None)
+    with mock.patch.object(learn, "module", lambda *_: routing), refused(f, FOREVER) as seen:
+        out = learn.backfill_kinds(p)
+    assert out["already"] and out["added"] == 5 and "unreadable_runs" not in out and seen.opens == 0
+
+
+@pytest.mark.parametrize("damaged", [None, b"{half", b"\xff\xfe{", b"[1]"], ids=["locked", "half", "not UTF-8", "a list"])
 def test_task_resume_does_not_say_never_delegated_of_a_record_it_cannot_read(tmp_path, capsys, damaged):
     p = Paths(tmp_path / "hub")
     f = write(p, "r1", {"run_id": "r1", "task": "x", "step": 1, "session_id": "s", "to": "codex"})
     if damaged:
-        f.write_text("{half", encoding="utf-8")
-    with refused(f, FOREVER):
+        f.write_bytes(damaged)
+    with contextlib.nullcontext() if damaged else refused(f, FOREVER):
         _task_resume(p, tmp_path)
     out = json.loads(capsys.readouterr().out)
     assert out["delegated_before"] is None and out["unreadable_runs"] == ["r1"] and "not known" in out["why"]
@@ -499,6 +509,14 @@ def test_a_finished_command_with_an_unreadable_record_is_not_called_one_without_
     out = ui.chat_result(ui.Reader(p), "x")
     assert "the record of run one cannot be read" in out["error"] and "without a run record" not in out["error"]
     assert out["href"] == "/runs/one"
+    real = type(f).exists
+
+    def exists(self, *a, **k):                  # a run folder closed to this user
+        if self == record_of(p, "one"):
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self, *a, **k)
+    with mock.patch.object(type(f), "exists", exists):
+        assert "cannot be read" in ui.chat_result(ui.Reader(p), "x")["error"]
 
 
 # ---- where tokens go -----------------------------------------------------------------------------------------------

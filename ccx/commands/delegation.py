@@ -977,11 +977,10 @@ def _run_records(p, unread: list):
     """Every run record that can be read; `unread` gets the names of the others (#1566)."""
     patience = ledger.Patience()
     for f in p.runs.glob("*/run.json") if p.runs.exists() else []:
-        try:
-            yield ledger.read_record(f, patience=patience)
-        except FileNotFoundError:
-            continue
-        except (OSError, json.JSONDecodeError):
+        rec, why = ledger.look_record(f, patience=patience)
+        if rec is not None:
+            yield rec
+        elif why != ledger.MISSING:
             unread.append(f.parent.name)
 
 
