@@ -104,12 +104,25 @@ def has_model(name: str, cfg: dict, tier: str | None = None) -> bool:
     return bool(wanted) and all(((tiers.get(t) or {}).get(name) or {}).get("model") for t in wanted)
 
 
+def has_any_model(name: str, cfg: dict) -> bool:
+    """Like has_model, for one pick made in a pinch (a takeover): one filled tier is enough."""
+    return (name in NAMES and not get(name).needs_tier_model) or any(
+        has_model(name, cfg, t) for t, row in (cfg.get("tiers") or {}).items() if row.get("delegate") is not False)
+
+
 def model_hint(name: str) -> str:
     """What to add to a "no model configured" message for an adapter that ships none; "" for the others."""
     if name not in NAMES or not get(name).needs_tier_model:
         return ""
     return (f': add {name} = {{ model = "<model>", effort = "default" }} under [tiers.T1] .. [tiers.T4] in '
             "tiers.toml (the ccx folder of your hub), or give --model")
+
+
+def own_model(name: str) -> dict | None:
+    """The tier row of an agent the person named without a model, when its CLI can use the account's own (the adapter's
+    `account_model`); None: a model has to be given. The word `default` is the model everywhere a name is shown or
+    checked: security.allowed_models lets it through only as "<agent>:default". Never used to pick an agent."""
+    return {"model": "default", "effort": "default"} if name in NAMES and get(name).account_model else None
 
 
 def require_ready(cfg: dict | None = None) -> bool:
@@ -240,16 +253,17 @@ def ready(agent: str, cfg: dict | None = None, *, p=None) -> bool:
 
 
 def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_installed: bool = True,
-           tier: str | None = None) -> list[str]:
+           tier: str | None = None, model=None) -> list[str]:
     """Agents of a different vendor that can do `need`, official ones first (I3/I4). Routing then picks among
     them by total cost; this list never decides on its own which one is cheapest. Pay-per-token agents (dsh) are
-    left out, like the providers: real money is spent only when the person or routing's cash rule asks for it."""
+    left out, like the providers: real money is spent only when the person or routing's cash rule asks for it.
+    `model`: (name, cfg) -> bool instead of has_model."""
     from ..runners import find_bin
     if cfg is None:
         from ..config import load_config, paths
         cfg = load_config(paths())
     out = [a for a in all_adapters() if getattr(a, need) and not same_vendor(a.name, agent, cfg)
-           and not a.pay_per_token and has_model(a.name, cfg, tier) and (not only_installed or find_bin(a.name))]
+           and not a.pay_per_token and (model(a.name, cfg) if model else has_model(a.name, cfg, tier)) and (not only_installed or find_bin(a.name))]
     out.sort(key=lambda a: (a.support != "official", NAMES.index(a.name)))
     if require_ready(cfg):
         from ..config import paths
