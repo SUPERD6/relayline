@@ -488,10 +488,10 @@ def _writable(p) -> bool:
         return False
 
 
-def start_line(me: str | None, cwd: Path, p, skip: bool = False) -> str:
+def start_line(me: str | None, cwd: Path, p, skip: bool = False, hook: dict | None = None) -> str:
     """`notice` for the session-start hook in folder `cwd`: '' when switched off, for a sub-agent, outside a
-    workspace (`scope`), or on any failure (noted, never raised). `skip`: a handoff or relay notice already covers it;
-    nothing is shown or marked (it comes at a later start)."""
+    workspace (`scope`), or on any failure (noted, never raised). `skip`: a handoff to me or a relay notice already
+    covers it; nothing is shown or marked (it comes at a later start). `hook`: the hook's input if already read."""
     global _pending
     _pending = None
     try:
@@ -502,7 +502,7 @@ def start_line(me: str | None, cwd: Path, p, skip: bool = False) -> str:
         here = scope(cwd)
         if not here or not _writable(p):
             return ""
-        return notice(me, here, p)
+        return notice(me, here, p, hook=hook)
     except hookbudget.Exhausted:
         raise
     except _Late:

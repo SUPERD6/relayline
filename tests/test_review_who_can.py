@@ -95,7 +95,7 @@ def test_a_reviewer_short_of_quota_goes_behind_the_others(monkeypatch):
     codex_quota(90)                                            # over quota.avoid_above
     got, why = review.with_room_first(p, settings(), [CODEX, GEMINI])
     assert got == [GEMINI, CODEX]
-    assert len(why) == 1 and why[0].startswith(f"codex:{LUNA}: weekly quota 90% used")
+    assert len(why) == 1 and why[0].startswith(f"codex:{LUNA}: weekly quota 10% left")
     assert review.with_room_first(p, settings(), [GEMINI, CODEX]) == ([GEMINI, CODEX], [])        # nothing moved
     pro, sol = ("gemini", "pro", "default"), ("codex", "gpt-6.1-sol", "medium")
     got, _ = review.with_room_first(p, settings(), [CODEX, GEMINI, sol, pro])
@@ -133,7 +133,7 @@ def test_one_logged_out_goes_last(monkeypatch):
 def test_the_reason_is_the_quota_also_when_the_login_is_unknown(monkeypatch):
     installed(monkeypatch, ["codex", "gemini"])
     codex_quota(90)
-    assert "weekly quota 90% used" in review.with_room_first(paths(), settings(), [CODEX, GEMINI])[1][0]
+    assert "weekly quota 10% left" in review.with_room_first(paths(), settings(), [CODEX, GEMINI])[1][0]
 
 
 def test_the_reason_is_the_window_that_runs_out(monkeypatch):
@@ -143,7 +143,7 @@ def test_the_reason_is_the_window_that_runs_out(monkeypatch):
     for used, age in ((0.2, 600), (0.5, 1)):
         claude_quota(used, age_min=age, resets_in_h=100, window="seven_day", minutes=10080)
     why = review.with_room_first(paths(), settings(), [CLAUDE, GEMINI])[1]
-    assert len(why) == 1 and why[0].startswith("claude:haiku: weekly quota 50% used, too fast to last until")
+    assert len(why) == 1 and why[0].startswith("claude:haiku: weekly quota 50% left, too fast to last until")
 
 
 def test_two_tools_of_one_vendor_do_not_take_both_tries(monkeypatch):
