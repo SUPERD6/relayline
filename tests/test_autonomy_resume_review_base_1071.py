@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _own_procs import noted  # noqa: E402
 from test_autonomy import (L2, _git_identity, git, record_of, repo_behind_upstream, repo_with_run,  # noqa: E402,F401
                            resume_of, run_ccx, run_env, work_repo, worktree_run)
 
@@ -77,8 +78,8 @@ def interrupted_run(tmp_path):
     finally:
         proc.kill()
         proc.wait(timeout=20)
-        if pid_file.exists() and pid_file.read_text():
-            kill(int(pid_file.read_text()))
+        for pid in noted(pid_file):
+            kill(pid)
     assert rec, "the run never got going"
     wt = Path(rec["cwd"])
     add(wt, "one.py", commit=True)

@@ -175,7 +175,7 @@ def _run_entry(rd, root, rid, rec, item, event, now, conflict=False):
         conflict = True
     # A run rejected by verify stays done in the queue, held by judged() until corrected.
     if item and decisions:
-        run_verdict = rid and item.get("verified_run") == rid and item.get("status") == "done"
+        run_verdict = rid and item.get("status") == "done" and (item.get("verified_run") == rid or item.get("verdict_run"))
         expected = "done" if decisions[0]["ok"] or run_verdict else "failed"
         if item.get("verdict") is None or item.get("status") != expected:
             conflict = True
@@ -232,8 +232,7 @@ def thread_messages(es) -> list[dict]:
             and e.get("kind") != "run" and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
 
 
-def _threads(rd, root, since, cfg):
-    es = thread_messages(ui.board_entries(rd, root))
+def _threads(rd, root, es, since, cfg):
     counts = Counter(e["id"] for e in es)
     waits = {w["id"]: w["kind"] for w in viewdata._waits(rd, root, es, cfg)}
     threads = defaultdict(list)
@@ -366,7 +365,17 @@ def _bound_run(item):
     return item.get("live") if item.get("status") == "doing" else item.get("run")
 
 
-def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *, load_queue=None, scratch=None):
+def _writable(rd, root, q):
+    """Whether queue commands read this queue as the page did. Only one with unreadable lines is read again:
+    `queue.load` skips a half-written line and refuses others; then a verdict would reach the run and not its queue
+    item, so none is offered. No wait, unless the reader has one: a page or `ccx now` asks again soon."""
+    try:
+        return queue.journal(root) not in [f for f, n in rd.skipped.items() if n] or queue.load(root, rd.patience * 0.05) == q
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *, scratch=None):
     """Return a small public index plus private lookup entries. No writes, polling agents or CLI calls."""
     now = time.time() if now is None else now
     since = now - days * 86400 if days is not None else float("-inf")
@@ -386,7 +395,8 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
     roots = {scope} if scope else {r for r in catalog if demo or not viewdata.is_scratch(r, scratch)}
     if scope and days is None:
         roots.add(group(scope))  # the main checkout can have a board or queue even without runs
-    events = rd.lines(rd.p.ledger, ui._verdict_rows, {})
+    rd.skipped.clear()                               # counted again below, for the files this page shows
+    events = ledger.last_verdicts(rd.records(rd.p.ledger, ledger.read_row))
     runs, observed, locations = defaultdict(dict), {}, {}
     incomplete = 0
     try:
@@ -420,14 +430,14 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
     entries, shown, visible = {}, {}, {}
     for root in sorted(roots):
         rows = []
-        qfile = queue.qdir(root) / "queue.jsonl"
         try:
-            load = load_queue or queue.load
-            items = queue.view(load(root), queue.failure_limit(cfg))["items"] if qfile.is_file() else {}
+            q = queue.from_events(root, rd.records(queue.journal(root), queue.read_event))
+            held = not _writable(rd, root, q)
+            items = queue.view(q, queue.failure_limit(cfg))["items"] if q["items"] else {}
             linked = Counter(_bound_run(it) for it in items.values() if _bound_run(it))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1
-            items, linked = {}, {}
+            items, linked, held = {}, {}, False
         for item in items.values():
             rid = _bound_run(item)
             try:
@@ -439,6 +449,8 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
                         rec = found[1]
                 rows.append(_run_entry(rd, root, rid, rec or {}, item, events.get(rid, {}), now,
                                        conflict=bool(rid and (not rec or linked[rid] != 1))))
+                if held:
+                    rows[-1].row["actions"] = []
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 incomplete += 1           # e.g. a deeply nested end.json or undo.json: this entry only
         for rid, rec in runs[root].items():
@@ -457,7 +469,10 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
         work = [e for e in rows if e.row["status"] != "history" and (e.item or {}).get("status") != "split"]
         progress = {"total": len(work), "accepted": sum(e.row["status"] == "accepted" for e in work)}
         try:
-            rows.extend(_threads(rd, root, since, cfg))
+            es = ui.board_entries(rd, root)
+            said = thread_messages(es)
+            incomplete += sum(e.get("kind") != "run" for e in es) - len(said)      # a message with no thread or writer
+            rows.extend(_threads(rd, root, said, since, cfg))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1
         # Linked worktrees of one repository show as that repository; row keys and writes keep their own folder.
@@ -478,7 +493,8 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
     projects.sort(key=lambda p: (-p["last"], p["name"].casefold()))
     tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
     return {"version": 1, "generated": now, "demo": demo, "lang": viewdata.ui_lang(cfg), "days": days,
-            "attention": ATTENTION, "incomplete": incomplete, "projects": projects, "tasks": tasks}, entries
+            "attention": ATTENTION, "incomplete": incomplete + sum(rd.skipped.values()), "projects": projects,
+            "tasks": tasks}, entries
 
 
 class Desk:

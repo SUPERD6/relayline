@@ -124,6 +124,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "routing.require_ready": on_off("routing.require_ready"),
     "routing.small_self_run": on_off("routing.small_self_run"),
     "routing.strict_escalate": on_off("routing.strict_escalate"),
+    "routing.find_models": on_off("routing.find_models"),
     "routing.cold_start": on_off("routing.cold_start"),
     "routing.small_self": on_off("routing.small_self"),
     "routing.small_self_files": whole("routing.small_self_files"),
@@ -189,6 +190,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
          **{v: no_int("memory.suggest_expire_days", v) for v in ("", "abc", "1.5")}}),
     "hooks.timeout_s": number("hooks.timeout_s"),
     "hooks.takeover": on_off("hooks.takeover"),
+    "hooks.antigravity_start": on_off("hooks.antigravity_start"),
     "ui.lang": choice("ui.lang", "zh or en", "zh", "en"),
     "ui.agent_friendly": on_off("ui.agent_friendly"),
 }
