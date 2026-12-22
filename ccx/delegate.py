@@ -691,6 +691,37 @@ def repo_settings_state(cfg: dict, perm: list[str]) -> str:
     return "ignored"
 
 
+class _EventLog:
+    """events.<n>.log of the attempt in flight, written line by line so that the workbench can show it while the
+    sub-agent works. Whatever goes wrong here, finish() leaves the whole output in the file."""
+
+    def __init__(self, path: Path):
+        self.path, self.file, self.whole = path, None, True
+
+    def add(self, line: str) -> None:
+        if not self.whole:
+            return
+        try:
+            if self.file is None:
+                self.file = self.path.open("w", encoding="utf-8")
+            self.file.write(line)
+            self.file.flush()
+        except (OSError, ValueError):
+            self.whole = False
+
+    def close(self) -> None:
+        if self.file is not None:
+            try:
+                self.file.close()
+            except OSError:
+                self.whole = False
+
+    def finish(self, text: str) -> None:
+        self.close()
+        if self.file is None or not self.whole:       # else it is complete: a reader's place in it stays valid
+            self.path.write_text(text, encoding="utf-8")
+
+
 class _Heartbeat:
     """While a sub-agent works on a task-checkpoint step, keep the task's heartbeat fresh, so a long run is
     not mistaken for an interrupted one (the checkpoint treats >10 min of silence as interrupted)."""
@@ -1890,13 +1921,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["takeover"], moving = moving, None
             _write_record(run_dir, record)
         hb = _Heartbeat(p, cwd, req.task if req.step else None, cli)
+        events = _EventLog(run_dir / f"events.{len(record['attempts'])}.log")
         try:
             oc, so, se = execute(cli, inv, timeout, child_env,
                                  on_session=on_session, watch=_spend_watch(p, cfg, cli, spec, record, t0,
                                                                            req.budget_usd, cwd)
                                  if req.allow_subagents else None,
                                  watch_every=float((cfg.get("subagents") or {}).get("watch_every_sec", 20)),
-                                 on_start=on_start, stop_file=stop_file, stall_sec=stall_sec)
+                                 on_start=on_start, stop_file=stop_file, stall_sec=stall_sec, on_line=events.add)
         except BaseException:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
@@ -1909,6 +1941,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             raise
         finally:
             hb.close()
+            events.close()
         if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
             return _closed_by_another(p, run_id, run_dir)
         ended = (record.get("pid"), record.get("pid_start"))        # for what it may have left running (takeover_run)
@@ -1953,7 +1986,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc.usage = recover.stream_floor(cli, so)
                 partial = bool(oc.usage)
         n = len(record["attempts"])
-        (run_dir / f"events.{n}.log").write_text(so, encoding="utf-8")
+        events.finish(so)
         timeout_detail = None
         if oc.kind == "timeout":
             from .timeouts import timeout_context
