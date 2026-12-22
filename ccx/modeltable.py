@@ -9,83 +9,21 @@ change back.
 
 `use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. `seen` keeps every model ever put in use, with
 the name in ccx's tables it ran for: `back` leaves it, so that what its runs cost can still be worked out. The tables that start a model follow it: [tiers],
-[review] by and also, and the providers' models (`apply`, called by config.load_config after the person's own files),
+[review] by and also, and the providers' models (modelswaps.apply, called by config.load_config after the person's own files),
 and the routing rungs (task_routing.load_priors, which reads this file itself because that script runs without ccx). A model
 named by a person (`--model`, a role) is run as named. Without the file nothing changes. This module is the only
-writer."""
+writer; modelswaps.py reads it."""
 from __future__ import annotations
 
 import json
 import time
-from pathlib import Path
+
+from .config import models_in_use as in_use
+from .modelswaps import path, read
 
 CHANGES_KEEP = 50
 NOT_FOLLOWED = ("it is older than `ccx models` (`ccx skills install --replace --apply`), or TASK_ROUTING_HOME points "
                 "elsewhere")
-
-
-def path(p) -> Path:
-    return p.state / "models.json"
-
-
-def read(p) -> dict:
-    """The file, {} when there is none; ValueError when it is there and any of it cannot be used (task_routing's
-    `replacements` has the same rule, so both tables follow it or neither does)."""
-    try:
-        text = path(p).read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return {}
-    try:
-        got = json.loads(text)
-        maps = [*got["use"].values(), *got["seen"].values(), *(c["before"] for c in got["changes"])]
-        if not all(isinstance(m, str) and m for m in [*(c["agent"] for c in got["changes"]),
-                                                      *(m for olds in maps for m in olds.values())]):
-            raise ValueError("a replacement without a model name")
-    except (ValueError, RecursionError, AttributeError, TypeError, KeyError) as e:
-        raise ValueError(f"{path(p)} is damaged ({type(e).__name__}: {e}); fix it, or delete it to go back to the "
-                         "models ccx ships") from None
-    return got
-
-
-def in_use(p) -> dict:
-    """{agent: {model a table names: the one that runs}}; {} for a damaged file (`ccx models` and `ccx doctor` say
-    so): a run goes on with the tables as they are."""
-    try:
-        return read(p).get("use") or {}
-    except (ValueError, OSError) as e:
-        from .config import _warn_once
-        _warn_once(f"{e}. Until then nothing is replaced")
-        return {}
-
-
-def apply(cfg: dict, use: dict) -> dict:
-    """`cfg` with every replaced model in [tiers], [review] by and also, and [providers.*] models written as the
-    one that runs. A new dict."""
-    if not use:
-        return cfg
-
-    def runs(agent, model):
-        return use.get(agent, {}).get(model, model) if isinstance(model, str) else model
-
-    def rung(text):
-        agent, _, rest = str(text).partition(":")
-        model, sep, effort = rest.rpartition(":")
-        return f"{agent}:{runs(agent, model)}:{effort}" if sep else text
-
-    def tier(rows):
-        return {a: {**r, "model": runs(a, r["model"])} if isinstance(r, dict) and "model" in r else r
-                for a, r in rows.items()} if isinstance(rows, dict) else rows
-    out = {**cfg, "tiers": {name: tier(rows) for name, rows in (cfg.get("tiers") or {}).items()}}
-    review = out["review"] = dict(cfg.get("review") or {})
-    if isinstance(review.get("also"), list):
-        review["also"] = [rung(r) for r in review["also"]]
-    if isinstance(review.get("by"), dict):
-        review["by"] = {writer: rung(r) for writer, r in review["by"].items()}
-    if cfg.get("providers"):
-        out["providers"] = {a: {**v, "models": [runs(a, m) for m in v["models"]]}
-                            if isinstance(v, dict) and isinstance(v.get("models"), list) else v
-                            for a, v in cfg["providers"].items()}
-    return out
 
 
 def _named(p, cfg: dict) -> dict[str, set]:

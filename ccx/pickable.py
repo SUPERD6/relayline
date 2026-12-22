@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 from . import tiermodels
-from .config import DELEGATE_AGENTS, paths
+from .config import DELEGATE_AGENTS, models_in_use, paths
 from .runners import find_bin
 
 
@@ -86,9 +86,8 @@ def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
     named = tiermodels.agent_of(cfg or {}, model)
     if named:
         return named
-    from . import modeltable                        # a name `ccx models use` replaced is still its tool's; as in
-    was = [a for a, olds in modeltable.in_use(paths()).items()                # agent_of, never a tool paid per token
-           if model in olds and a in tiermodels.named()]
+    was = [a for a, olds in models_in_use(paths()).items()         # a name `ccx models use` replaced is still its tool's;
+           if model in olds and a in tiermodels.named()]          # as in agent_of, never a tool paid per token
     if len(was) == 1:
         return was[0]
     m = model.lower()
