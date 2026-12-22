@@ -154,6 +154,7 @@ records = [
     "quota",
     "relay_lock",
     "relay_state",
+    "repofiles",
     "resources",
 ]
 # plan, run, check, review, judge, land, undo, hand over

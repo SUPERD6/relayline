@@ -26,6 +26,8 @@ SHOWN = 10
 # kind -> what identifies the content there now (called with the folder the hold was made for). Only for a kind whose
 # yes is remembered; its own module puts it here
 fingerprints: dict[str, Callable[[Path], str]] = {}
+# kind -> what is there now, a line for each file, shown when a person is asked (else the names the hold was made with)
+now_there: dict[str, Callable[[Path], list[str]]] = {}
 
 
 class Held(FileNotFoundError):
@@ -63,6 +65,14 @@ def _git_takes(common: Path, own: Path) -> bool:
               re.match(r"ref:\s*refs/|[0-9a-f]{40}", head.read_text(encoding="utf-8", errors="replace")))
         return bool(ok) and (common / "objects").is_dir() and (common / "refs").is_dir()
     except (OSError, ValueError):
+        return False
+
+
+def is_repo(git: Path) -> bool:
+    """Would git take this `.git` folder or file?"""
+    try:
+        return _git_takes(*_follow(git))
+    except (OSError, ValueError, RuntimeError):
         return False
 
 
@@ -238,6 +248,13 @@ def content(h: dict) -> str | None:
         return fingerprints[h["kind"]](Path(h["cwd"])) if h["kind"] in fingerprints else None
     except (OSError, ValueError, RuntimeError):
         return None
+
+
+def there(h: dict) -> list[str]:
+    try:
+        return now_there[h["kind"]](Path(h["cwd"])) if h["kind"] in now_there else h["names"]
+    except (OSError, ValueError, RuntimeError):
+        return h["names"]
 
 
 def let_go(h: dict, shown: str | None = None) -> bool:
