@@ -186,7 +186,11 @@ Run `ccx now` inside a project for a short, read-only card. It puts questions fo
 running and queued work, then deliveries awaiting acceptance. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
-one per tool whose session list could not be read in full.
+one per tool whose session list could not be read in full. A checkpoint task whose last progress entry
+(`progress.jsonl`, else the plan's save time) is more than ten minutes older than runs or PRs updated since says
+"N runs or PRs updated since its last entry: may be out of date" (JSON: `later`). They need not be about the same
+task. Sessions do not count, since the one asking is always newer, and neither does a running checkpoint.
+Nothing is rewritten.
 
 **Sessions in this folder** covers local main sessions in this directory or its project root whose files
 were written in the last 24 hours. Cloud threads are not visible from this machine.
