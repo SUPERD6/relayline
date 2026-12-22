@@ -1,0 +1,158 @@
+"""#1588: the same task started twice runs once while the first is still going. Fake CLIs only; the tests wait for a
+state, with a deadline."""
+import json
+import subprocess
+import sys
+import threading
+import time
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_ccx import FAKES, Env  # noqa: E402
+
+RUN = ["run", "--from", "claude", "--to", "codex", "--tier", "T1", "--review", "off", "--mode", "read"]
+BUSY = '''import os, runpy, sys, time
+if "exec" in sys.argv:
+    open({seen!r} + "-" + str(os.getpid()), "w").close()
+    end = time.monotonic() + 100
+    while not os.path.exists({go!r}) and time.monotonic() < end:
+        time.sleep(0.05)
+sys.path.insert(0, os.path.dirname({fake!r}))
+runpy.run_path({fake!r}, run_name="__main__")
+'''
+
+
+class TestSameTask(Env):
+    def setUp(self):
+        super().setUp()
+        self.top = Path(self.tmp.name)
+        self.go_file, seen = self.top / "go", self.top / "seen"
+        fake = self.top / "busy_codex.py"
+        fake.write_text(BUSY.format(seen=str(seen), go=str(self.go_file), fake=str(FAKES / "fake_codex.py")), encoding="utf-8")
+        self.env |= {"CCX_CODEX_BIN": str(fake), "CCX_NO_AUTO_ARCHIVE": "1"}
+        self.started = []
+
+    def tearDown(self):
+        self.go_file.touch()                                     # before the folder goes
+        for p in self.started:
+            p.communicate(timeout=120)
+        super().tearDown()
+
+    def start(self, *args):
+        p = subprocess.Popen([sys.executable, str(self.ccx_entrypoint), *RUN, *args], cwd=self.work, text=True,
+                             env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8")
+        self.started.append(p)
+        return p
+
+    def until(self, what, deadline=40):
+        end = time.monotonic() + deadline
+        while time.monotonic() < end:
+            if got := what():
+                return got
+            time.sleep(0.05)
+        self.fail("it did not happen in time")
+
+    def working(self, n=1):
+        self.until(lambda: len(list(self.top.glob("seen-*"))) >= n)
+
+    def said(self, *args):
+        r = self.ccx(*RUN, *args)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def runs(self):
+        return sorted(d.name for d in (self.hub / "ccx" / "runs").iterdir())
+
+    def test_the_second_one_is_told_which_run_does_it(self):
+        first = self.start("look at a.py")
+        self.working()
+        for how in ((), ("--bg",), ("--max-usd", "3")):
+            out = self.said(*how, "look at a.py")
+            self.assertEqual((out["delegated"], out["same_task"]), (False, self.runs()[0]), out)
+            self.assertIn("--again", out["next"])
+        self.assertEqual(len(self.runs()), 1)                    # nothing started, no empty folder left
+        self.go_file.touch()
+        self.assertEqual(json.loads(first.communicate(timeout=120)[0])["run_id"], self.runs()[0])
+        self.assertTrue(self.said("look at a.py")["run_id"])     # it has ended: given again as before
+
+    def test_again_and_another_task_run(self):
+        self.start("look at a.py")
+        self.working()
+        others = [("--again", "look at a.py"), ("look at b.py",), ("--label", "two", "look at a.py"),
+                  ("--cwd", str(self.top), "look at a.py")]
+        for o in others:
+            self.start(*o)
+        self.working(1 + len(others))
+
+    def test_a_background_run_holds_it_and_a_late_one_ends_with_a_record(self):
+        rid = self.said("--bg", "look at a.py")["run_id"]
+        self.working()
+        self.assertEqual(self.said("look at a.py")["same_task"], rid)
+        late = self.hub / "ccx" / "runs" / "20260101-000000-late"      # its caller looked before the first one held it
+        late.mkdir()
+        (late / "bg.log").touch()
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), *RUN, "look at a.py"], cwd=self.work, text=True,
+                           env={**self.env, "CCX_RUN_ID": late.name}, capture_output=True, encoding="utf-8")
+        rec = json.loads((late / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual((rec["state"], rec["kind"]), ("finished", "refused"), r.stderr)
+        self.assertIn(rid, rec["error"])
+
+    def test_a_run_that_was_killed_does_not_keep_the_next_one_out(self):
+        first = self.start("look at a.py")
+        self.working()
+        first.kill()
+        first.wait(timeout=60)
+        self.go_file.touch()
+        self.assertTrue(self.said("look at a.py").get("run_id"))
+
+    def test_a_dry_run_is_shown_all_the_same(self):
+        self.start("look at a.py")
+        self.working()
+        self.assertTrue(self.said("--dry-run", "look at a.py").get("dry_run"))
+
+
+class TestHold(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from types import SimpleNamespace
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.p = SimpleNamespace(state=Path(t.name))
+
+    def test_of_many_at_once_one_gets_it(self):
+        from ccx import same_task
+        got, turned, gate = [], [], threading.Barrier(6)
+
+        def one():
+            gate.wait()
+            try:
+                with same_task.hold(self.p, "k", "r1"):
+                    got.append(1)
+                    while len(turned) < 5:
+                        time.sleep(0.01)
+            except same_task.Going as e:
+                turned.append(e.run_id)
+        ts = [threading.Thread(target=one) for _ in range(6)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(60)
+        self.assertEqual((len(got), turned), (1, ["r1"] * 5))
+
+    def test_where_nothing_can_be_locked_the_run_goes_on(self):
+        from ccx import same_task
+        (self.p.state / "task-locks").write_text("a file in its place", encoding="utf-8")
+        with same_task.hold(self.p, "k") as note:
+            note("r1")
+
+    def test_an_error_inside_lets_go_and_is_passed_on(self):
+        from ccx import same_task
+        with self.assertRaises(KeyError), same_task.hold(self.p, "k"):
+            raise KeyError
+        with same_task.hold(self.p, "k"):
+            pass
+
+
+if __name__ == "__main__":
+    unittest.main()

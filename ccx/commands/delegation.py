@@ -536,6 +536,34 @@ def _user_task(a, default=None):
 
 
 def _cmd_run(a, admission=None) -> int:
+    from contextlib import ExitStack
+    with ExitStack() as held:                    # what this run holds until it has ended (ccx/same_task.py)
+        return _run_task(a, admission, held)
+
+
+def _still_going(p, a, held):
+    """Hold the task of this run (#1588) -> the function that notes its run id, or None after telling the lead that
+    another run is doing this same task."""
+    from .. import same_task
+    rid = os.environ.get("CCX_RUN_ID")
+    try:
+        name = same_task.key(a, _brief(a))
+        if a.bg:                                 # a look only: the detached child holds it
+            with same_task.hold(p, name):
+                return lambda run_id: None
+        return held.enter_context(same_task.hold(p, name, rid))
+    except same_task.Going as e:
+        first = e.run_id
+        why = f"{e}; a second one would do the work twice"
+        look = f"`ccx show {first} --wait` gives its result" if first else "`ccx now` lists it once it has started"
+        nxt = f"{look}; to run it a second time all the same, add --again"
+        _bg_refused(p, a, _caller(a.caller), why, next_step=nxt)
+        _out({"delegated": False, "why": why, **({"same_task": first} if first else {}), "next": nxt})
+        human_tail([f"Not delegated: {why}", "Cost: $0 (nothing ran)", f"Next: {nxt}"])
+        return None
+
+
+def _run_task(a, admission, held) -> int:
     p = paths()
     cfg = load_config(p)
     role = getattr(a, "role", None)
@@ -578,6 +606,11 @@ def _cmd_run(a, admission=None) -> int:
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
+    note_run = None
+    if not dry_run and not getattr(a, "again", False):
+        note_run = _still_going(p, a, held)
+        if note_run is None:
+            return 0
     if getattr(a, "base", None) and not os.environ.get("CCX_RUN_ID") and not (a.worktree and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write"):
         print("ccx: note: --base only applies to a write run with --worktree; ignored", file=sys.stderr, flush=True)
     pre = getattr(a, "preflight_files", None)
@@ -774,6 +807,11 @@ def _cmd_run(a, admission=None) -> int:
             _bg_refused(p, a, caller, err)
             raise ValueError(err)
         proposals.answer(p, a.proposal, True, source="tier")
+    from .. import same_task
+    if note_run and not os.environ.get("CCX_RUN_ID"):      # the detached child of --bg has its id already
+        req.run_id = ledger.new_run_id(p)
+        held.callback(same_task.drop_empty, p.runs / req.run_id)     # a run refused before its record
+        note_run(req.run_id)
     try:
         rec = run(req, p)
     except DispatchStopped as e:
@@ -2025,6 +2063,8 @@ def register(sub) -> None:
     adv.add_argument("--mcp", action="store_true", help="Claude sub-agent: also load MCP tools (bigger start-up)")
     adv.add_argument("--new", action="store_true", help="always a fresh sub-session (default: continue the last "
                    "one from this conversation, same folder and agent, if under 1 h old)")
+    adv.add_argument("--again", action="store_true", help="run it although a run of this same task is still going "
+                   "(default: nothing starts and that run is named)")
     adv.add_argument("--fork", action="store_true", help="Claude lead -> Claude sub only: start from a copy of "
                    "your whole conversation (full context, costs more per turn)")
     r.add_argument("--worktree", action="store_true", help="isolate write task in a git worktree")
