@@ -188,7 +188,7 @@ On your own machine:
 | A2 | Claude → Codex | `ccx selftest --agents codex`, then delegate one real small task from Claude Code |
 | A3 | Codex → Claude | `ccx selftest --agents claude`, then delegate one real small task from Codex |
 | A4 | memory increments only | `ccx mem add` on one side; a new session on the other side sees just that line |
-| A5 | project layer shared | `ccx inbox "…" --file mail.eml`; the other side's next session shows one line |
+| A5 | project layer shared | `ccx inbox "…" --file mail.eml` (not recommended: give the session the file's path); the other side's next session shows one line |
 | A6 | skills on both sides | both tools list the same skill |
 | A7 | MCP on both sides | both tools list the same MCP server |
 | A8 | dashboard | `ccx report` shows lead/sub and Claude/Codex tokens and AE$ |

@@ -118,6 +118,15 @@ def test_unused_commands_say_not_recommended_and_what_to_use(argv, instead, caps
     assert "not recommended" in out and instead in out, out
 
 
+@pytest.mark.parametrize("argv", [["ctx", "-h"], ["ability", "-h"], ["dev"]])
+def test_not_recommended_shows_in_the_help_one_level_up(argv, capsys):
+    try:
+        cli.main(argv)
+    except SystemExit as e:
+        assert e.code == 0
+    assert "not recommended" in " ".join(capsys.readouterr().out.split())
+
+
 def test_run_help_puts_rubric_and_coordinator_flags_under_advanced():
     import contextlib
     import io
