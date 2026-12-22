@@ -8,6 +8,7 @@ import json
 import time
 
 WAITING_TTL_S = 600     # the session-start line may be this old: counting reads every recent run record
+START_SHARE_S = 0.6     # of the start hook's 2 s, what counting on the spot may take before the last count is shown
 FILE = "waiting-count.json"
 
 
@@ -26,16 +27,17 @@ def book(p: Paths) -> list | None:
         return None
 
 
-def cached(p: Paths, ttl: float) -> tuple[int, float] | None:
+def cached(p: Paths, ttl: float | None) -> tuple[int, float] | None:
     """(n, when it was counted) from the cache while it is younger than `ttl` and nothing it depends on changed;
-    else None. Never raises on a broken cache."""
+    else None. `ttl=None`: the last count whatever its age and the ledger (#1746), still not one dated ahead of the
+    clock. Never raises on a broken cache."""
     try:
         c = json.loads((p.state / FILE).read_text(encoding="utf-8"))
         n = c.get("n") if isinstance(c, dict) else None
-        if (type(n) is int and n >= 0 and c.get("ledger") == book(p)
-                and 0 <= time.time() - float(c.get("at", 0)) < ttl):
+        age = time.time() - float(c.get("at", 0))
+        if type(n) is int and n >= 0 and 0 <= age and (ttl is None or (c.get("ledger") == book(p) and age < ttl)):
             return n, float(c["at"])
-    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError, AttributeError):
         pass
     return None
 
@@ -53,12 +55,25 @@ def recount(p: Paths, write=None) -> tuple[int, float]:
     return n, at
 
 
-def waiting_count(p: Paths, ttl: float = WAITING_TTL_S) -> tuple[int, float]:
+def waiting_count(p: Paths, ttl: float = WAITING_TTL_S, share: float | None = None) -> tuple[int, float]:
     """(n, when it was counted): `waiting(p)` for the session-start line, from a small cache in the hub when it is
     younger than `ttl`. Counting reads every run record of the last 7 days; several sessions starting at once on a
     cold disk ran past the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the
     ledger changed (a run ended, a verdict or a dismissal was recorded). Changes that touch run records but not the
     ledger show up at most `ttl` late: a run folder deleted or edited by hand, a project root removed, a run passing
     7 days, a resume just started (its run.json is written at once, the ledger line only when it ends). The start
-    summary's process (#1689) counts again after every start, so the cache is usually a few seconds old."""
-    return cached(p, ttl) or recount(p)
+    summary's process (#1689) counts again after every start, so the cache is usually a few seconds old.
+    `share` (in a hook): counting on the spot may take this long; past it, the last count and its time, whatever its
+    age, and the start summary's process writes a new one (#1746). With no count at all yet it counts in full."""
+    hit = cached(p, ttl)
+    if hit is not None:
+        return hit
+    last = cached(p, None) if share is not None else None
+    if last is None:
+        return recount(p)
+    from .hookbudget import Late, within
+    try:
+        with within(share):
+            return recount(p)
+    except Late:
+        return last

@@ -4405,11 +4405,14 @@ def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
 def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     """How many recent runs wait for the person (for the session-start line), evaluation runs left out, and runs a
     later, judged run of the same work replaced. Reads run records and the ledger; only where a waiting run is linked
-    to a judged one does it also find their project roots and read `.git` files. Starts no git process."""
+    to a judged one does it also find their project roots and read `.git` files. Starts no git process. In a hook,
+    the loops check the hook's deadline and a share given with `hookbudget.within` (#1746)."""
+    from .hookbudget import check
     now = time.time()
     once, rd = rd is None, rd or Reader(p)
     files, stamps = [], []
     for f in p.runs.glob("*/run.json"):
+        check()
         try:
             st = f.stat()
         except OSError:
@@ -4425,10 +4428,12 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     key = (days, book, tuple(sorted(stamps)))
     if rd._waiting and rd._waiting[0] == key:
         return rd._waiting[1]
+    check()
     verdicts = ledger.read_verdicts(p) if once else ledger.last_verdicts(rd.records(p.ledger, ledger.read_row))
     scratch = scratch_roots(p)
     recs, open_ = {}, []
     for f in files:
+        check()
         rec = rd.json_file(f)
         if not isinstance(rec, dict) or rec.get("ephemeral") or str(rec.get("label") or "").startswith(INTERNAL):
             continue
@@ -4439,6 +4444,7 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
             continue
         if _act(rec, verdicts.get(rec["run_id"]), now, None):
             open_.append(f.parent.name)
+    check()
     gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
     n = sum(rid not in gone for rid in open_)
     if p.ledger not in rd.shut:                      # opened again, it may have the same size and times

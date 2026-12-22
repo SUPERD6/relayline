@@ -483,13 +483,15 @@ def cmd_mem(a) -> int:
         busy = not a.peek and not ss.disabled() and ss.busy(p)      # the process is still counting: leave it be
         late = ss.late(p, summary) if not a.peek and not busy else None   # an earlier one left without writing
         stale = bool(summary) and not ss.fresh(summary)
+        counting = busy                       # #1746: a process counts again after this start
         if a.peek:
             here = True                       # upkeep in this hook, as before #1689 (`maintain` skips it on peek)
         elif busy:
             here = False
         else:                                 # late or stale: the upkeep here, the process only counts
             here = late is not None or stale
-            here = not ss.schedule(p, counts_only=here) or here
+            counting = ss.schedule(p, counts_only=here)
+            here = not counting or here
         from ..lead_slim import minimal_context_on
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
@@ -577,9 +579,11 @@ def cmd_mem(a) -> int:
         try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
             hints(parts, a.as_)
             from ..lang import say
-            from ..waitcount import waiting_count
+            from ..waitcount import START_SHARE_S, waiting_count
             t0 = time.time()
-            n, at = waiting_count(p)          # the cache while the ledger did not change and it is young, else now
+            # the cache while the ledger did not change and it is young, else now; with a process counting after
+            # this start, counting now gets its share of the 2 s, past which the last count is shown (#1746)
+            n, at = waiting_count(p, share=START_SHARE_S if counting else None)
             if at >= t0:
                 counted_here.append("hint_summary_waiting")
             if n:
