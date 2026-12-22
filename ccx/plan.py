@@ -535,7 +535,8 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     if b is not None:
         try:
             pk = learn.pick(p, float(b), candidates,
-                            (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
+                            (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow,
+                            careful=req.risk == "critical")
             return _rung_spec(pk["rung"]) | {"why": ranked.get("why", "")}
         except Exception:  # noqa: BLE001
             pass

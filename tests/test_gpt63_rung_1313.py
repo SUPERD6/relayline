@@ -148,6 +148,44 @@ class TestGpt63Rung(unittest.TestCase):
         res = tr.route(2, only, self.state, ["codex"], tradeoff="save")
         self.assertEqual(res["pick"]["escalates_to"], [f"codex:{MODEL}:{e}" for e in ("medium", "high")])
 
+    def test_reviews_and_critical_work_stay_at_xhigh(self):
+        import sys
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from ccx import learn, plan, review
+        from ccx.config import Paths, load_config
+        from ccx.delegate import Request
+        only = lambda agent, model: agent != "codex" or model == MODEL      # noqa: E731
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"TASK_ROUTING_HOME": d}):
+            p = Paths(Path(d))
+            t = learn.module(p, "routing")
+            st = t.load_state()
+            st["counts"] = {f"codex:{MODEL}:low": 30}                       # outcomes on a guess change nothing here
+            t.save_state(st)
+            picked = lambda b, **kw: learn.pick(p, b, ["codex"], "save", allow=only, **kw)      # noqa: E731
+            self.assertEqual([picked(3)["effort"], picked(3, risk="visible")["effort"]], ["low", "low"])
+            for b in (1, 3, 6):
+                got = picked(b, risk="critical")
+                self.assertEqual(got["effort"], "xhigh")
+                self.assertEqual(got["ladder"], [f"codex:{MODEL}:max"])
+            cfg = {**load_config(p), "security": {"allowed_models": [f"codex:{MODEL}"]}}
+            for risk, effort in (("low", "low"), ("critical", "xhigh")):
+                req = Request(to="claude", brief="x", mode="write", risk=risk, route={"b": 3.0, "tradeoff": "save"})
+                with mock.patch.object(plan, "_switch_candidates", return_value=({"candidates": []}, ["codex"], [])):
+                    got = plan._fallback_target(req, p, cfg, {"agent": "claude", "tier": "T2"}, ())
+                self.assertEqual((got["model"], got["effort"]), (MODEL, effort))
+            for model in {r["model"] for r in self.pri["rungs"] if r["agent"] == "codex"} - {MODEL}:
+                t.mark_unavailable(st, "codex", model)                      # the only one this account has
+            t.save_state(st)
+            got = review.reviewers(load_config(p), "claude", lambda a: a == "codex", p)
+            self.assertEqual([r for r in got if r[1] == MODEL], [("codex", MODEL, "xhigh")])
+            seen = {}
+            for risk in ("low", "critical"):
+                with mock.patch.object(t, "three_way", side_effect=lambda b, pri, *a, **kw: seen.update(
+                        {risk: {r["effort"] for r in pri["rungs"] if r["model"] == MODEL}}) or {"rung": "a:b:c"}):
+                    learn.three_way(p, 3, "claude:opus:high", ["codex"], 200000, 30, risk=risk, allow=only)
+            self.assertEqual(seen, {"low": {"low", "medium", "high", "xhigh", "max"}, "critical": {"xhigh", "max"}})
+
     def test_default_tiers_do_not_name_it(self):
         text = (ROOT / "config" / "tiers.toml").read_text(encoding="utf-8")
         tiers = tomllib.loads(text)["tiers"]

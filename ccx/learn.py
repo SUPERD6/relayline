@@ -94,11 +94,15 @@ def tier_plan(p: Paths, tradeoff, brief: str = "", minutes: float | None = None,
     return tr.tier_plan(tradeoff, brief, minutes, files, lead_ctx, policy)
 
 
-def _listed(pri: dict, allow, keep: str | None = None) -> dict:
+def _listed(pri: dict, allow, keep: str | None = None, careful: bool = False) -> dict:
     """The price rows routing may choose from. `allow` (security.allowed_models, #1059): a function (agent, model) ->
     bool; only the rungs it accepts stay, so a pick and its ladder never name a model the list does not allow (not a
     pick that is then refused). `keep`: a rung that stays whatever the list says (the lead's own, which ccx does not
-    start). None = no list: `pri` itself."""
+    start). `careful`: without the rungs marked `routine` (guessed low efforts). None = no
+    list: `pri` itself, but for that."""
+    if careful:
+        pri = {**pri, "rungs": [r for r in pri["rungs"] if not r.get("routine")
+                                or f"{r['agent']}:{r['model']}:{r['effort']}" == keep]}
     if allow is None:
         return pri
     return {**pri, "rungs": [r for r in pri["rungs"]
@@ -107,11 +111,12 @@ def _listed(pri: dict, allow, keep: str | None = None) -> dict:
 
 def pick(p: Paths, b: float, agents: list[str], tradeoff: str, verifiable: bool = True,
          max_escalations: int = 1, mode: str | None = None, kind: str | None = None, quota: dict | None = None,
-         risk: str | None = None, allow=None) -> dict:
+         risk: str | None = None, allow=None, careful: bool | None = None) -> dict:
     """-> {rung, agent, model, effort, ladder:[rung...], p, advice, b}. With `allow`, raises ValueError when no
-    allowed rung is left for `agents`."""
+    allowed rung is left for `agents`. `careful` (a review; by default work at risk critical): no `routine` rung."""
     tr = module(p, "routing")
-    pri, st = _listed(tr.load_priors(), allow), tr.load_state()
+    careful = risk == "critical" if careful is None else careful
+    pri, st = _listed(tr.load_priors(), allow, careful=careful), tr.load_state()
     kw = dict(tradeoff=model_tradeoff(tradeoff), verifiable=verifiable, max_escalations=max_escalations)
     try:
         res = tr.route(b, pri, st, agents, mode=mode, kind=kind or task_kind(mode), quota=known_quota(quota, p),
@@ -172,7 +177,7 @@ def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tok
         return None                                      # an older installed skill copy
     q = known_quota(quota, p)
     tradeoff = model_tradeoff(tradeoff)
-    pri, st = _listed(tr.load_priors(), allow, lead), tr.load_state()
+    pri, st = _listed(tr.load_priors(), allow, lead, risk == "critical"), tr.load_state()
     try:
         out = tr.three_way(b, pri, st, lead, delegate_agents, ctx_tokens, remaining_turns, tradeoff=tradeoff,
                            needs=tuple(needs), quota=q, kind=kind, risk=risk, lead_ctx=lead_ctx)
@@ -266,8 +271,8 @@ def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     keys = [tr.rung_key(r) for r in rows]
     if rung not in keys:
         return []
-    if rows[keys.index(rung)].get("unmeasured"):      # a guess says nothing about which other model is stronger: the
-        rows = [r for r in rows if r["model"] == start_model]      # model that was named keeps the work, at more effort
+    if rows[keys.index(rung)].get("unmeasured"):      # a guess, a few outcomes or not: no word on which other model is
+        rows = [r for r in rows if r["model"] == start_model]      # stronger; the named one keeps the work, at more effort
         keys = [tr.rung_key(r) for r in rows]
     i = keys.index(rung)
     out, top = [], th(rows[i])
