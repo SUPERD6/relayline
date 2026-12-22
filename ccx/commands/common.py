@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import learn, ledger, quota, router, tiermodels
 from ..agents import auto_routed, reads_lead
-from ..config import DELEGATE_AGENTS
+from ..config import DELEGATE_AGENTS, tier_spec_safe
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..runners import find_bin, same_process
@@ -364,7 +364,6 @@ def default_effort(cfg: dict, agent: str, fallback: str) -> str:
     """The effort to give `agent` when none was asked for. A tool that takes no effort setting says so in the tier
     table with effort "default" in every tier (Gemini CLI today); it gets "default" (nothing passed), any other
     gets `fallback` (#1199 step 4: read from the table, not from the tool's name). The one place that decides it."""
-    from .install import tier_spec_safe
     specs = [tier_spec_safe(cfg, t, agent) for t in ("T1", "T2", "T3", "T4")]
     specs = [s for s in specs if s]
     return "default" if specs and all(s.get("effort") == "default" for s in specs) else fallback

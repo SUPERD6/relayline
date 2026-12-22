@@ -9,17 +9,17 @@ from unittest import mock
 
 from test_ccx import Env
 
-from ccx import __version__, setup
+from ccx import __version__, plugintag, setup
 
 TAG = f"v{__version__}"
-REAL_IN_CHECKOUT = setup._in_source_checkout        # setUp patches the module attribute
+REAL_IN_CHECKOUT = plugintag._in_source_checkout        # setUp patches the module attribute
 
 
 class SetupPlugin(Env):
     def setUp(self):
         super().setUp()
         os.environ["FAKE_LOG"] = str(self.log)          # setup runs the fakes in-process: they log through os.environ
-        p = mock.patch.object(setup, "_in_source_checkout", lambda: False)   # the tests run from a git checkout
+        p = mock.patch.object(plugintag, "_in_source_checkout", lambda: False)   # the tests run from a git checkout
         p.start()
         self.addCleanup(p.stop)
 
@@ -230,7 +230,7 @@ class SetupPlugin(Env):
             with mock.patch("ccx.__version__", v):
                 self.assertIsNone(setup.release_tag(), v)
                 self.assertIn("not a plain release number", setup.unpinned_reason())
-        with mock.patch.object(setup, "_in_source_checkout", lambda: True):
+        with mock.patch.object(plugintag, "_in_source_checkout", lambda: True):
             self.assertIsNone(setup.release_tag())
             self.assertIn("source checkout", setup.unpinned_reason())
             self.assertEqual(setup.plugin_commands("claude"), setup.PLUGIN_COMMANDS["claude"])
@@ -248,7 +248,7 @@ class SetupPlugin(Env):
         self.assertIn(f"    codex plugin marketplace add SUPERD6/relayline@{TAG}", out)
         self.assertIn("    codex plugin add relayline@relayline", out)
         self.assertNotIn(["plugin", "add", "relayline@relayline"], self.plugin_calls())      # setup only prints
-        with mock.patch.object(setup, "_in_source_checkout", lambda: True):                   # no tag: the plain form
+        with mock.patch.object(plugintag, "_in_source_checkout", lambda: True):                   # no tag: the plain form
             note = setup.plugin_pin_note("codex", {"codex": {"ref": None, "version": None, "missing": True}})
         self.assertIn("    codex plugin marketplace add SUPERD6/relayline\n", note + "\n")
 

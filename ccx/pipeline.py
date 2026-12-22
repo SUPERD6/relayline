@@ -21,6 +21,7 @@ from statistics import median
 
 from . import agents, allowlist, ledger, roles
 from .config import Paths, provider_env, provider_of
+from .pipeline_lock import _Lock
 from .rungs import split_rung
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
@@ -646,7 +647,6 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
           "tree": full_tree(lineup.cwd), "head": head_of(lineup.cwd), "docs": {"start": None, "runs": []},
           "running": None, "max_usd": max_usd, "max_usd_from": max_usd_from if max_usd else ""}
     keep_listing(folder, lineup.cwd, rs["tree"])
-    from .pipeline_resume import _Lock          # stop and resume live there
     with _Lock(folder, wid) as lock:
         if lock.not_held:
             out["lock_note"] = lock.not_held

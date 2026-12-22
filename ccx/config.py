@@ -838,6 +838,13 @@ def tier_spec(cfg: dict, tier: str, agent: str) -> dict:
     return spec
 
 
+def tier_spec_safe(cfg: dict, tier: str, agent: str) -> dict | None:
+    try:
+        return tier_spec(cfg, tier, agent)
+    except ValueError:
+        return None
+
+
 def next_tier(tier: str) -> str | None:
     i = TIER_ORDER.index(tier)
     return TIER_ORDER[i + 1] if i + 1 < len(TIER_ORDER) else None

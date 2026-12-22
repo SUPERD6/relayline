@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 
 from .. import __version__, memory
-from ..config import DELEGATE_AGENTS, Paths, data_dir, load_config, paths
+from ..config import DELEGATE_AGENTS, Paths, data_dir, load_config, paths, tier_spec_safe
 from ..delegate import Request, compact, exit_ok, run
 from ..runners import find_bin
 from .common import _caller, _out, auto_agents, installed_agents
@@ -54,14 +54,6 @@ def cmd_selftest(a) -> int:
     _out({"selftest": results, "all_ok": all(r["ok"] for r in results)})
     # the exit code keeps its old rule (a blocked answer still exits 0); "ok" above is the same as `ccx run`'s
     return 0 if all(r.get("exit_ok", r["ok"]) for r in results) else 2
-
-
-def tier_spec_safe(cfg: dict, tier: str, agent: str) -> dict | None:
-    try:
-        from ..config import tier_spec
-        return tier_spec(cfg, tier, agent)
-    except ValueError:
-        return None
 
 
 def cmd_sync(a) -> int:
