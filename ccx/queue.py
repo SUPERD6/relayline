@@ -433,8 +433,10 @@ def verdict_fields(it: dict, ok: bool) -> dict:
 
 
 def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
-    """Persist an explicit verify on the exact unverified piece, including later changes of verdict. The answer is
-    None, or what to do when a merge was left out because another one is running."""
+    """Persist an explicit verify on the piece of that run: one still unverified, or a later change of the verdict it
+    was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
+    accept said about its merge stays). The answer is None, or what to do when a merge was left out because another
+    one is running."""
     from .workspace import worktree_repo
 
     label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
@@ -452,14 +454,16 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
                     and before.get("worktree") and not before.get("merged") else None)
         with _lock(root):
             it = load(root)["items"].get(item_id, {})
-            if it.get("run") != rid:
+            if it.get("run") != rid and it.get("verdict_run") != rid:
                 continue
-            if it["status"] != "unverified" and not (it["status"] == "done" and it.get("verified_run") == rid
-                                                     and it.get("verdict_run", rid) == rid):
+            done = it["status"] == "done"
+            verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verified_run") == rid
+                                                 and it.get("verdict_run", rid) == rid)
+            if not verified and not (done and it.get("verdict_run") == rid):
                 return None
-            event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
-                     "verdict_run": rid, "verdict": record["verdict"]["ok"]}
-            if event["verdict"] and it.get("worktree") and not it.get("merged"):
+            event = {"ev": "update", "id": item_id, "status": "done", "verdict_run": rid, "verdict": record["verdict"]["ok"],
+                     **({"verified_run": rid} if verified else {})}
+            if verified and event["verdict"] and it.get("worktree") and not it.get("merged"):
                 if not granted:
                     head = landed_head(root, it)
                 if head and (not granted or it == before):
@@ -467,7 +471,7 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
             _append(root, event)
         close_parents(root)
         propagate(root)
-        if event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
+        if verified and event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
             from .accept import merge_running
             say = merge_running(root, [item_id])
             return {"ids": [item_id], "next": say} if say else None
@@ -482,7 +486,8 @@ def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
     them when every part does: its parts' work may sit in worktrees too."""
     if it.get("status") != "done" or it.get("rejected") or awaiting_merge(it):
         return False
-    if it.get("verified_run") and it["verified_run"] == it.get("run") and it.get("verdict") is False and not it.get("latest_run"):
+    if (it.get("run") and it["run"] in (it.get("verified_run"), it.get("verdict_run")) and it.get("verdict") is False
+            and not it.get("latest_run")):
         return False
     kids = children(q, it["id"]) if q else []
     if kids:
