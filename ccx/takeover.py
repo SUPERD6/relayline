@@ -43,7 +43,8 @@ CHUNK = 1 << 20
 WINDOW = 64 * 1024          # bytes parsed around a mark found further back
 MAX_AGE_S = 72 * 3600       # a stop older than this is not mentioned (a weekend in between still counts)
 OWN_QUIET_S = 120                   # #1693: the same tool's own unfinished turn counts once quiet this long
-STEP_S = 0.5                # this step's own share of the session-start time limit
+STEP_S = 1.0                # this step's own share of the session-start time limit (#1737: 0.03 s idle on a Windows
+                            # desktop, up to 0.32 s with every core busy, so 0.5 s left too little margin)
 SEEN_DAYS = 14
 SEEN_MAX = 200
 NOT_NEW = ("resume", "compact")     # hook sources that continue a conversation: no notice, nothing marked
@@ -79,7 +80,7 @@ class Reader:
 
 
 class _Late(Exception):
-    """This step ran past STEP_S: give up quietly."""
+    """This step ran past STEP_S: stop reading and say so in one line (`late_line`, #1737)."""
 
 
 Late = _Late                        # the name readers see
@@ -523,6 +524,36 @@ def _writable(p) -> bool:
         return False
 
 
+def late_line(me: str, p) -> str:
+    """#1737: the one line said when the check did not finish (the step's limit, or the hook's when it is cut off
+    during the step): not silence, which reads as nothing to take over. Names the read-only command to look."""
+    from .lang import say
+    names = [name for name, _ in readers(me, own=True)]
+    if not names:
+        return ""
+    return say("hint_takeover_late", p, tools="|".join(names), me=me)
+
+
+def _applies(me: str | None, cwd: Path, p, skip: bool) -> list[Path]:
+    """The folders to search when the notice applies to `me` here, else []."""
+    if not receives(me) or os.environ.get("CCX_ROLE") == "subagent" or skip or not on(p):
+        return []
+    here = scope(cwd)
+    return here if here and _writable(p) else []
+
+
+def pending_line(me: str | None, cwd: Path, p, skip: bool = False) -> str:
+    """What a hook cut off at its own limit during this step prints in its place (saved before the step runs, #1737):
+    `late_line` when the notice applies here, else ''. Never raises."""
+    try:
+        return late_line(me, p) if _applies(me, cwd, p, skip) else ""
+    except hookbudget.Exhausted:
+        raise
+    except Exception as e:  # noqa: BLE001 — never break session start
+        hooktimeout.note(e, "takeover late line")
+        return ""
+
+
 def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict | None = None) -> str:
     """`notice` for the session-start hook in folder `cwd`: '' when switched off, for a sub-agent, outside a
     workspace (`scope`), or on any failure (noted, never raised). `skip`: a handoff to me or a relay notice already
@@ -541,7 +572,13 @@ def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict |
     except hookbudget.Exhausted:
         raise
     except _Late:
-        return ""
+        _pending = None
+        hooktimeout.note("Late", "takeover notice")      # counted in `ccx doctor`, as a step that ran out of time
+        try:
+            return late_line(me, p)
+        except Exception as e:  # noqa: BLE001
+            hooktimeout.note(e, "takeover late line")
+            return ""
     except Exception as e:  # noqa: BLE001 — never break session start
         _pending = None
         hooktimeout.note(e, "takeover notice")

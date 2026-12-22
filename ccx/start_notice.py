@@ -98,6 +98,8 @@ def text(p, me: str, data: dict, peek: bool = False) -> str:
         for_me = True
     elif root and (others := project.unread_for_others(root, me)):
         parts.append(project._others_line(root, others))  # one line; the addressee still gets it whole
+    late = takeover.pending_line(me, cwd, p, skip=for_me)    # #1737: printed if the hook is cut off in the step
+    hookbudget.checkpoint(render(me, "\n\n".join(x for x in [*parts, late] if x).strip()))
     parts.append(takeover.start_line(me, cwd, p, skip=for_me, hook=hook))
     out = "\n\n".join(x for x in parts if x).strip()
 
