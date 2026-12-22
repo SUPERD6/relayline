@@ -40,8 +40,15 @@ class Adapter:
     command: str = ""                  # the program's name when it is not `name` (PATH lookup, messages)
     needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
                                       # gives it one (agents.has_model); naming it still tries it
+    over_acp: bool = False            # may be named in [acp] agents (ccx/agents/acp.py)
+    used_model: Callable | None = None  # (stdout) -> the model it says it ran on, or None (ccx/actual_model.py)
+    account_model: bool = False       # named without a model, it runs on the one the person's account uses
+                                      # (agents.own_model): the adapter leaves the model out for ACCOUNT_MODEL
     # #1199: what the core used to spell out per tool name. Every one has a default, so an adapter that leaves them
     # out still loads; an empty one means ccx skips that item for this tool (said next to each).
+    repo_files: tuple = ()            # files and folders of a repository, from its top folder, that this tool loads by
+                                      # itself and that can start programs (ccx/repofiles.py); () = none known
+    repo_files_off: bool = False      # ccx starts its read runs without them; False = there ccx asks a person first
     label: str = ""                   # the name people read ("" = name); its first word where a short one fits
     login_files: tuple = ()           # files under home() whose presence means logged in (stat only, never read);
                                       # () = the login state is Unknown unless login_env or doctor says otherwise

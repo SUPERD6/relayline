@@ -18,7 +18,8 @@ from pathlib import Path
 
 from . import oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
-from .memory import loads_line, log_lines, open_append, read_log_text, write_log_text
+from .gitpaths import canonical, worktree_repo
+from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
 from .rungs import model_of
 
 
@@ -534,7 +535,6 @@ def check_key(cmd: str, cwd: str | None) -> tuple[str, str, str]:
     are one place) and a ccx worktree counted as its repository."""
     import hashlib
     import re
-    from .workspace import canonical, worktree_repo
     norm = " ".join((cmd or "").split())
     repo = worktree_repo(cwd, root_only=True)
     place_path = str(repo) if repo is not None else (str(canonical(cwd)) if cwd else "")
@@ -960,17 +960,3 @@ def write_record(run_dir: Path, record: dict) -> None:
     tmp = run_dir / "run.json.tmp"
     tmp.write_text(_dumps(record, indent=2), encoding="utf-8")      # a part too deep to write is a note: the run keeps its final record (#1037)
     replace(tmp, run_dir / "run.json")      # ccx's own file: atomic replace is fine here
-
-
-def replace(tmp: Path, dst: Path) -> None:
-    """os.replace that waits up to 3 s for a reader. Windows refuses to replace a file another process has open for
-    reading (`ccx stop` / `ccx show` / the ui polling it) for that moment. Lost there, a run's final state stayed
-    `running` (CI, PR #37) and a background discussion's state write failed (CI, PR #67)."""
-    for i in range(60):
-        try:
-            os.replace(tmp, dst)
-            return
-        except PermissionError:
-            if i == 59:
-                raise
-            time.sleep(0.05)

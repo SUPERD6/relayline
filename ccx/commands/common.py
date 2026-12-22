@@ -14,6 +14,8 @@ from pathlib import Path
 from .. import learn, ledger, quota, router, tiermodels
 from ..agents import auto_routed, reads_lead
 from ..config import DELEGATE_AGENTS
+from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
+from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..runners import find_bin, same_process
 
 
@@ -42,73 +44,6 @@ def human_tail(lines: list[str], stream=None) -> None:
         tty = False
     if tty and lines:
         print("\n" + "\n".join(lines), file=stream)
-
-
-def hook_text(text: str, as_: str | None) -> str:
-    """What a session hook prints. Codex (0.164) reads hook output that starts with '[' or '{' as JSON, and when it
-    isn't, the hook counts as failed and nothing reaches the conversation (H7: every ccx line starts with '[ccx').
-    A plain first line keeps it text."""
-    if as_ == "codex" and text.lstrip()[:1] in ("[", "{"):
-        return "From ccx (shared memory and delegated work):\n" + text
-    return text
-
-
-def _provider_lead(cli: str, env, cfg: dict | None = None) -> str | None:
-    """The [providers] entry this Claude Code / Codex lead is pointed at, so a DeepSeek model behind Claude Code
-    counts as DeepSeek. Claude Code: its ANTHROPIC_BASE_URL equals the provider's ("$NAME" read from `env`). Codex:
-    config.toml's top-level model_provider is one a provider selects (`-c model_provider=...` given on Codex's own
-    command line is not visible to the commands it runs; set CCX_LEAD then)."""
-    from ..config import codex_home, load_config, provider_has_url
-    want = ""
-    if cli == "claude":
-        want = (env.get("ANTHROPIC_BASE_URL") or "").rstrip("/")
-        if not want or "api.anthropic.com" in want:
-            return None
-    elif cli == "codex":
-        import tomllib
-        try:
-            want = str(tomllib.loads((codex_home() / "config.toml").read_text(encoding="utf-8"))
-                       .get("model_provider") or "")
-        except (OSError, ValueError):
-            return None
-        if not want or want == "openai":
-            return None
-    try:
-        provs = (cfg or load_config()).get("providers") or {}
-    except Exception:  # noqa: BLE001
-        return None
-    for name, pv in provs.items():
-        if (pv.get("agent") or "claude") != cli:
-            continue
-        if cli == "claude" and provider_has_url(pv, want, env):
-            return name
-        if cli == "codex" and f'model_provider="{want}"' in [str(x) for x in pv.get("args") or []]:
-            return name
-    return None
-
-
-# What Codex sets for the commands it runs: its adapter's lead_env (kept under this name for its takeover reader)
-from ..agents.codex import RUN_VARS as CODEX_RUN_VARS  # noqa: E402
-
-
-def _leads_innermost_first() -> list:
-    """The adapters that say which variables they set for the commands they run (lead_env), the last added first:
-    a tool started from another tool's terminal is the innermost one (dsh before Claude Code before Codex, #1199)."""
-    from ..agents import all_adapters
-    return [ad for ad in reversed(all_adapters()) if ad.lead_env]
-
-
-def lead_identity(env=None, cfg: dict | None = None) -> str:
-    """Who is running this command, from the environment: a lead tool (claude, codex, dsh: any adapter with
-    lead_env), the provider behind one (deepseek through Claude Code, deepseek-codex through Codex), or "user" at a
-    plain terminal. CCX_LEAD names it outright."""
-    env = os.environ if env is None else env
-    if env.get("CCX_LEAD"):
-        return env["CCX_LEAD"]
-    for ad in _leads_innermost_first():
-        if any(env.get(k) for k in ad.lead_env):
-            return _provider_lead(ad.name, env, cfg) or ad.name
-    return "user"
 
 
 def detach(args: list[str], log: Path, env: dict):
@@ -216,19 +151,6 @@ def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
         return "claude"
     if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
         return "gemini"
-    return None
-
-
-def lead_session_id(caller: str | None = None) -> str | None:
-    """The conversation the lead is in right now (its adapter's session_env, set by Claude Code / Codex / dsh for
-    the commands they run). The caller's own variable wins: a Codex started from inside Claude Code also inherits
-    Claude's. Then the others, the innermost first, as lead_identity checks them."""
-    from ..agents import NAMES, all_adapters, get
-    own = get(caller).session_env if caller in NAMES else ()
-    rest = tuple(k for ad in reversed(all_adapters()) for k in ad.session_env if k not in own)
-    for k in ("CCX_LEAD_SESSION", *own, *rest):
-        if os.environ.get(k):
-            return os.environ[k]
     return None
 
 
@@ -660,9 +582,10 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
     carries). The tier is the one the [cold_start] bands map `b` to; when tiers.toml gives the agent no model there
     (or security.allowed_models does not list it) the nearest tier that has a listed one, a higher one first. None
     (the tier then comes from the words of the task, as without --b) when there is no [cold_start] table or the agent
-    has no model in any tier: the run then says what to add (the hint of `plan.first_plan`). When every model it has
+    has no model in any tier: the run then uses the account's own model, or says what to add when the agent cannot
+    (the hint of `plan.first_plan`). When every model it has
     is left out by security.allowed_models: ModelNotAllowed, as for the agents task-routing ranks (#1059)."""
-    from ..agents import model_hint
+    from ..agents import model_hint, own_model
     from ..allowlist import ModelNotAllowed, predicate
     from ..plan import COLD_START_TIERS, tier_for_difficulty
     base = (f"task-routing has no price rows for {agent}: --to {agent} runs on the tier its difficulty b={b:g} maps "
@@ -673,6 +596,9 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
                       f"difficulty b={b:g} to a tier: --to {agent} picks a tier by the words of the task")
     configured = {t: (cfg.get("tiers", {}).get(t) or {}).get(agent) for t in COLD_START_TIERS}
     configured = {t: s["model"] for t, s in configured.items() if isinstance(s, dict) and s.get("model")}
+    if not configured and own_model(agent):
+        return None, (f"task-routing has no price rows for {agent}, and tiers.toml gives it no model in any tier: it "
+                      "runs on the account's own model")
     if not configured:
         return None, (f"task-routing has no price rows for {agent}, and tiers.toml gives it no model in any tier, so there "
                       f"is no tier to run it on{model_hint(agent)}")

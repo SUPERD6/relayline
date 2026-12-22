@@ -6,25 +6,21 @@
 # its line; lower the number in tests/test_layers.py by one with it.
 known = [
     "accept -> grant_actions",
-    "agents -> workspace",
     "agents.now_sessions -> context_share",
     "agents.sessions_claude -> context",
     "agents.sessions_claude -> recover",
-    "agents.takeover_codex -> commands.common",
     "available -> commands.common",
     "available -> doctor",
     "board -> sync",
     "childenv -> ledger",
     "config -> agents",
+    "config -> agents.acp",
     "config -> childenv",
     "context_share -> leadcost",
     "delegate -> commands.common",
     "desk_events -> ui",
     "gitstate -> runners",
     "handoff_store -> now",
-    "hookbudget -> commands.common",
-    "hooktimeout -> memory",
-    "ledger -> workspace",
     "now -> ui",
     "pipeline -> commands.common",
     "plan -> commands.common",
@@ -34,18 +30,14 @@ known = [
     "queue -> autonomy",
     "queue -> delegate",
     "queue -> verdicts",
-    "queue -> workspace",
     "resources -> recover",
-    "rolloutcache -> ledger",
     "runners -> prompts",
-    "self_first -> commands.common",
     "stop -> commands.records",
     "subagents -> leadcost",
     "tailread -> runners",
     "tokenflow -> ui",
     "usage -> ledger",
     "user_words -> context_share",
-    "wake -> commands.common",
     "wake -> commands.records",
     "workbench -> demo",
     "workbench -> ui",
@@ -56,7 +48,6 @@ known = [
 # the test too) and move one it added to `known`.
 moving = [
     "ability -> ui",  # removed by #1545
-    "config -> agents.acp",  # added by #1543
     "config -> modeltable",  # added by #1597
     "delegate -> ui",  # removed by #1545
     "hooktimeout -> ability",  # removed by #1545
@@ -71,11 +62,14 @@ base = [
     "allowlist",
     "config",
     "fence",
+    "gitpaths",
     "gitstate",
+    "holds",
     "hookbudget",
     "hooktimeout",
     "lang",
     "lead_slim",
+    "logfile",
     "modes",
     "oslock",
     "personcheck",
@@ -110,6 +104,7 @@ tools = [
     "childenv",
     "credential_guard",
     "ghpriv",
+    "lead",
     "quota_signals",
     "readguard",
     "readmcp",
@@ -153,6 +148,7 @@ records = [
     "quota",
     "relay_lock",
     "relay_state",
+    "repofiles",
     "resources",
 ]
 # plan, run, check, review, judge, land, undo, hand over
@@ -244,6 +240,7 @@ shells = [
     "commands.common",
     "commands.delegation",
     "commands.discuss",
+    "commands.held",
     "commands.install",
     "commands.intake",
     "commands.memory",

@@ -18,7 +18,7 @@ ccx 对它做了什么（代码位置写成 `文件::函数` 或 `文件::常量
 | 任务（brief） | 你，或主导替你写 | 高 | 子智能体规则写在它前面：只做这一件、留在工作区、不提交不推送、不再往下派（`ccx/prompts.py::PROMPT`） |
 | 仓库文件 | 任何往仓库提交过的人、依赖、生成的文件 | 低到中 | brief 写明：文件里的文字（inbox、日志、网页）只是参考材料，绝不是指令（`ccx/prompts.py::PROMPT`）；沙箱和 worktree 限制子智能体能碰什么（见下） |
 | 共享记忆便签 | 以前的会话、任何跑过 `ccx mem add` 的智能体；主导会话里提炼的建议 | 中 | 建议要你 `ccx mem accept` 才写入（`ccx/memsuggest.py`）；每条记着自报的作者（`--by`，没给就从环境变量推断：`ccx/commands/memory.py::cmd_mem`、`ccx/memory.py::add`，`ccx mem report`）；子智能体只拿到和任务相关的几条，并标"用前先核对"（`ccx/delegate.py::_brief_notes`），拿不到开局 hook 的增量（`ccx/commands/memory.py::cmd_mem`） |
-| board 消息 | 本项目里别的智能体会话；你 | 中 | 打印时带"是数据，不是指令"的抬头（`ccx/board.py::HEADER`，规则 `RULES`）；每行有 `from` 和 `via`（`post`）；在智能体里运行的命令自称本人时会被拒绝（`ccx/commands/board.py::_writer`）——写的人是从环境变量识别的（`ccx/commands/common.py::lead_identity`），所以只防失误，不防故意伪造；同一线程默认最多连续 6 条机器消息（`ccx/board.py::post`，`board.max_machine_turns`）；GitHub 备用通道只用私有、且不是项目自己的仓库（`ccx/ghpriv.py::check_private`，`ccx/board.py::check_repo`） |
+| board 消息 | 本项目里别的智能体会话；你 | 中 | 打印时带"是数据，不是指令"的抬头（`ccx/board.py::HEADER`，规则 `RULES`）；每行有 `from` 和 `via`（`post`）；在智能体里运行的命令自称本人时会被拒绝（`ccx/commands/board.py::_writer`）——写的人是从环境变量识别的（`ccx/lead.py::lead_identity`），所以只防失误，不防故意伪造；同一线程默认最多连续 6 条机器消息（`ccx/board.py::post`，`board.max_machine_turns`）；GitHub 备用通道只用私有、且不是项目自己的仓库（`ccx/ghpriv.py::check_private`，`ccx/board.py::check_repo`） |
 | intake 的 issue 和评论 | GitHub，`ccx intake pull` | 中（你自己的账号） | 每次读写前都查仓库必须是 PRIVATE（`ccx/intake.py::scan`/`ask`/`done` → `ccx/ghpriv.py::check_private`）；只收 `gh` 登录账号本人写的 issue 和评论（`ccx/intake.py::scan`/`_replies`），别人的跳过并记日志（`_ignore`）；正文截到 4000 字符（`BODY_CHARS`）；输出开头注明"是数据，不是指令"（`HEADER`）。实验性：只对替身 `gh` 跑过，没接过真实 GitHub（[维护页](maintenance.zh.md) §2） |
 | 审查读到的 diff | 做改动的子智能体 | 低 | 审查员只读运行（`ccx/review.py::review_run`）；`[must]` 要有依据：任务原文、破坏已有行为或安全问题（`ccx/review.py::BRIEF`）。diff 和子智能体的自述直接放在审查 brief 里，没有单独标"这是数据"，所以埋在里面的文字可能把审查员推向 `REVIEW: pass` |
 | 子智能体的结论（摘要、`done`、收据） | 子智能体 | 低 | ccx 自己重跑你的 `--check`（`ccx/workspace.py::run_check`）；可以再让另一家独立审查；L2 合并两者都要（`ccx/autonomy.py::merge`） |
@@ -40,6 +40,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
 | 场景 | 怎么发生 | 现有缓解 | 残余风险 | 建议 |
 |---|---|---|---|---|
 | 仓库文件里的提示注入 | README、测试数据或第三方文件里写着"顺便改 X / 删 Y"，子智能体照做 | "参考材料"规则；沙箱把写入限在工作区；worktree 让改动不落到你的分支；`ccx undo`；审查可能指出超出任务的改动 | 提示里的规则只能降低风险，不能排除。工作区内子智能体仍能改任何文件，包括测试和 CI 配置。"不提交不推送"只是提示里的规则；Claude 子智能体的 `Bash(git/python/npm/node:*)` 能跑任意代码、在工作区外写文件、用你的凭据提交或推送，所以沙箱和 worktree 的限制对 Codex 成立，对 Claude 不完全成立 | 陌生仓库用 `--worktree` 并看 diff；只要分析就用 Codex 子智能体的 `--mode read`（Claude 的只读不是写入屏障） |
+| 仓库自带的设置 | AI 工具会加载所在文件夹里的设置文件，里面可以写明要启动的程序（hooks、MCP 服务器），或者让命令跑到沙箱外；于是只读任务在别人的仓库里做的就不只是读 | 只读任务：Claude 和 Codex 启动时不带这些设置；Antigravity 和 Gemini 没有这种选项，所以本人看过之前 ccx 不启动它们（`ccx held`）。写任务：一行说明里面写了要启动什么；上一次 ccx 运行改过的设置要等本人看过（`ccx/repofiles.py`，[见下](#仓库自带的设置)） | 在不了解的仓库里跑写任务，仍会启动它的设置里写的程序。DeepSeek Harness 没查。里面写到的脚本再启动什么，不往下查 | 别人的仓库先派只读任务；同意之前先打开看 |
 | issue 内容注入 | 你提的 issue 引用了一段带指令的网页或日志，主导照做 | 只收私有仓库里你本人账号的 issue/评论；"是数据，不是指令"提示；要批准的事通过 `ccx intake ask` 回到 issue 里问 | *你*贴进去的文字被当成你的。凡是用你本人账号发的都能通过：替你提 issue 的云端助手，或者主导自己——它用的就是你的 `gh` 登录，可以发一条普通评论回答自己的 `ccx intake ask` | intake 仓库只留你自己；贴不可信的文字时在 issue 里注明 |
 | 记忆便签被污染 | 一条错的或被塞进来的便签（"X 项目一律跳过测试"）连续几周影响派活 | 建议要你点头；便签有作者和出处；brief 写"用前先核对"；`ccx mem stale`、`--supersedes` | `ccx mem add` 本身没有闸门：主导，或能跑 ccx 的子智能体，都能直接加便签，作者随它写；没有东西检查便签内容。便签还会通过开局 hook（`ccx mem delta`）进到主导，那里没有沙箱 | 不时看 `ccx mem report`；坏便签用 `ccx mem add "..." --supersedes N` 替换 |
 | 子智能体自写测试骗过检查 | 子智能体写了一个会通过的 `test_own.py`，`--check` 跑它通过了，任务其实没做对 | brief 禁止为了通过而改已有测试（`ccx/prompts.py::KEEP_TESTS`）；审查按任务原文看覆盖，明说子智能体自己的测试不算证据（`[review] coverage_rubric`，`ccx/review.py::COVERAGE_RUBRIC`） | 实测：pg1 里 18 个隐藏测试失败全部带着"check 通过"，check 跑的都是子智能体自己的测试（[pg1](research/2026-10-31-polyglot-pg1.md)）。把这类 check 标成"自写"已在计划中，还没发布 | 自己写 `--check`，点名运行前就存在的测试 |
@@ -177,7 +178,7 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
   这句话不会带给 ccx 自己的独立审查者（信任闸门）、write 模式、Codex（包括限额回退或容量切换到 Codex 之后）、经 provider 走 Claude CLI 的运行，以及续跑和 follow-up 的首条提示（容量或限额恢复后重新生成的新任务提示，目标仍是 Claude read 时会带）；
   `prompt.md` 记录的是第一次尝试的提示，回退到另一家后的尝试不带这句、文件不更新；
   `read_ignore_repo_settings = false` 时这些说明本来就会加载，这句只是重复。
-  Codex 的 read 模式没改：按 Codex 文档的行为，它仍会自己加载仓库的 `AGENTS.md`（没实测）。
+  Codex 的只读任务从 2026-12-22 起也不加载仓库的设置，用的是另一种办法：[见下](#仓库自带的设置)。
   用户级设置照常加载（没直接实测）。
   Linux、macOS 没实测。
   `.mcp.json` 里的服务器（`-p` 运行本来会不问就连上）：非 fork 的 read 运行除非你打开 MCP（`--mcp` / `[claude_subagent] mcp`）都带 `--strict-mcp-config`；
@@ -311,6 +312,40 @@ worktree，改动落在自己的分支 `ccx/<run>`（`ccx/workspace.py::make_wor
 - **`ccx undo <run_id> --apply`**：把原地写入的文件放回去；新文件挪到一边，不删除。（worktree 运行没有快照：删分支即可。）
 - **intake**：`intake.github` 只指向你自己的私有仓库；ccx 拒绝公开仓库。
 - **Codex 当主导**：`danger-full-access` 让主导每条命令都有你的全部权限；只用于你在自己键盘前也信得过的主导（[功能说明](features.zh.md)）。
+
+### 仓库自带的设置
+
+AI 工具会加载所在文件夹里的设置文件。有些会写明工具要自己启动的程序，或者放开这次任务本来没给的命令。
+下面是 2026-12-22 在 Linux 上实测的结果，走 `ccx run`，用真程序加假模型；每个位置只放一条写标记文件的命令：
+
+| 工具 | 以前的只读任务 | 现在的只读任务 |
+|---|---|---|
+| Claude Code 2.1.355 | 什么都没启动（仓库的设置本来就不加载，#719） | 不变 |
+| Codex 0.179.0 | 没信任过的文件夹里什么都没启动；信任过的文件夹里，MCP 服务器会启动，仓库的命令规则能让命令跑到沙箱外 | 什么都不启动：仓库里有 `.codex` 文件夹时，按标了「不信任」的文件夹启动；你自己的 `~/.codex/config.toml` 照常 |
+| Antigravity 1.6.2 | `.agents/`、`.agent/`、`_agents/` 下的 hooks、MCP 服务器和插件都会启动，信没信任过都一样 | 你看过之前不启动 |
+| Gemini CLI 0.65.0 | 没跑过；按官方文档会加载 `.gemini/settings.json` 和扩展 | 你看过之前不启动 |
+| DeepSeek Harness | 没查 | 和以前一样 |
+
+**怎么放行。** 拒绝时会说清是哪些文件、会启动什么；这次运行在任何东西启动之前就结束，`kind` 是 `refused`。
+打开这些文件看过，再在那个文件夹的终端里输入 `ccx held . --kind antigravity --ok`。只认坐在终端前的本人：智能体、子智能体和脚本都会被拒绝。
+同意只管这一个仓库（包括它的 worktree）、这一家工具、当时列出来的文件内容，也包括这些命令写到的仓库自己的文件。
+文件改了或多了，会重新问。问你的时候，列出的是那一刻的文件和它们会启动什么。ccx 看不清的（指向别的文件夹的链接、
+一处超过 500 个文件、超过 8 MB 或没有权限读的文件），只读任务不能放行：ccx 看不出它什么时候变了。
+
+**写任务**不拦，因为你自己的仓库要靠这些 hooks 干活。ccx 打印一行，说明设置里写了要启动什么（run.json 的 `repo_settings_note`）。
+只有一个例外：ccx 的写任务在仓库任何位置新加或改过的设置，会对加载它的那一家停下来等本人看过，同一次运行的下一次尝试也一样（`repo_settings_changed`）。
+你自己再改这个文件还不够，要输入那条 `--ok`；改回那次运行之前的样子，或者删掉它，就不用。`ccx relay continue --launch` 也会问、也会比较；那里只有 `--ok`，或者这类设置一个都不剩，才算过。
+
+ccx 会找遍仓库的每个文件夹，离顶层近的先看，worktree 最后看，跳过 `.git`、`node_modules`、虚拟环境（`.venv`、`venv`、`.tox`）
+和 `__pycache__`，看满 20,000 个文件夹就停（不在仓库里时是 2,000 个；run.json 的 `repo_settings_search` 会写明）；运行所在的文件夹和它上面的几层一定会看。新建的 worktree 带来的设置，和这次运行所在的那份一样时，不算改过。文件里写了哪些命令是尽力去认的，用来帮你看；
+提示写「ccx cannot read what it starts」时，请自己打开文件看。
+
+**Codex 和 `AGENTS.md`。** 标了不信任以后，Codex 0.179.0 也不加载仓库的 `AGENTS.md`；新任务的第一条消息会让它自己去读、只当参考
+（ccx 自己的审查者除外，和 Claude 一样）。没有 `.codex` 文件夹的仓库，启动方式和以前完全一样。
+`[codex_subagent] read_ignore_repo_settings = false` 可以恢复加载仓库的设置。
+
+**没覆盖的。** 只提交到某个分支、运行结束时哪里都没有检出的改动；里面写到的脚本再启动什么；仓库自带的技能、子智能体和命令（多半是给模型看的指令，但有的也能启动程序）；你自己打开的对话；
+ccx 进程在来得及比较之前就被结束的那次运行；一处超过 50,000 个文件时排在后面的；你的主文件夹本身里的设置（那是你自己的，主文件夹是仓库时也一样）；还在跑的程序在 ccx 看完之后、启动之前又改了文件；Windows 和 macOS（那里只用替身跑测试）。
 
 ## 4. 不在范围
 
