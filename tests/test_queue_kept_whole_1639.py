@@ -95,6 +95,17 @@ def test_a_plan_whose_write_is_refused_leaves_nothing_behind(root, after):
     assert [it["title"] for it in items(root).values()] == ["One", "x", "y", "z"]
 
 
+def test_a_named_plan_whose_write_is_refused_is_added_whole_the_next_time(root):
+    with refused("queue.jsonl", read=False), pytest.raises(PermissionError):
+        wq.add_plan(root, PLAN, request_id="plan-1")
+    assert list(items(root)) == ["q1"]
+    first = wq.add_plan(root, PLAN, request_id="plan-1")
+    assert first["added"] == ["q2", "q3", "q4"] and "already_queued" not in first
+    with mock.patch.object(wq, "_append_many") as write:
+        assert wq.add_plan(root, PLAN, request_id="plan-1")["already_queued"] == first["added"]
+    assert not write.called and list(items(root)) == ["q1", *first["added"]]
+
+
 def test_a_plan_is_one_write_and_keeps_its_ids_and_dependencies(root):
     with mock.patch.object(wq, "_append_many", wraps=wq._append_many) as write:
         out = wq.add_plan(root, {"tasks": [{"id": "b", "brief": "y", "deps": ["a", "q1"]}, {"id": "a", "brief": "x"}]})
@@ -204,6 +215,13 @@ def test_a_finished_run_is_not_a_failure_when_the_queue_is_out_of_reach(root, mo
     assert [r["run_id"] for r in workqueue.item_runs(paths(), root, it)] == [row["run"]]
 
 
+def test_a_limit_the_run_hit_is_named_too(root, monkeypatch):
+    got = {}
+    monkeypatch.setattr(workqueue, "_pressure", lambda rec: "quota")
+    _one(root, monkeypatch, {"status": "done", "summary": "ok"}, FOR_GOOD["write"], got)
+    assert "ccx q resume" in got["stop"]["ask"] and "a run hit a quota/auth limit" in got["stop"]["ask"]
+
+
 def test_a_result_for_another_task_keeps_its_run_and_cost_through_a_refusal(root, monkeypatch):
     p, blocks = paths(), []
     monkeypatch.setattr(workqueue, "resolve", lambda *a: ({"to": "codex"}, {}))
@@ -259,6 +277,7 @@ def test_resume_leaves_a_piece_whose_run_it_cannot_read(root, monkeypatch, capsy
         assert cli.main(["q", "resume"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["results"][0]["id"] == "q1" and row["run"] in out["results"][0]["skipped"]
+    assert "merge its branch" in out["results"][0]["skipped"]
     assert items(root)["q1"]["status"] == "doing" and items(root)["q1"]["live"] == row["run"]
 
 

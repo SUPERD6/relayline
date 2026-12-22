@@ -17,10 +17,12 @@ says done (#1224): see judged(), which marks such items on what was just loaded 
 them starts or lands until the verdict is changed or a newer run of the piece passes."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import random
+import re
 import threading
 import time
 import uuid
@@ -350,22 +352,65 @@ def norm_id(x, items: dict | None = None) -> str:
     return s
 
 
-def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, **extra) -> dict:
+def request_digest(content) -> str:
+    return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False, default=str).encode(
+        "utf-8", "surrogatepass")).hexdigest()
+
+
+def _own_id(request_id: str) -> str:
+    from .handoff_store import KEY          # one rule for a caller's own ids, also over MCP
+    if not re.fullmatch(KEY, request_id):
+        raise ValueError(f"request id {request_id[:60]!r}: use 1 to 64 letters, digits or . _ - and start with a letter "
+                         "or digit")
+    return request_id
+
+
+def _asked_before(q: dict, request_id: str, digest: str) -> dict | None:
+    """The piece an earlier add with this id made (#1573), or None. ValueError when that one asked for something else."""
+    def key(o) -> str:                      # a plan's pieces share the id: "KEY#<plan id>"
+        return str(o or "").partition("#")[0]
+
+    same = [o for o in q["items"].values() if o.get("request_id") and key(o["request_id"]) == key(request_id)]
+    if other := next((o for o in same if o.get("request_digest") != digest), None):
+        raise ValueError(f"request id {key(request_id)!r} was used for other work ({other['id']}, "
+                         f"{str(other.get('title'))[:60]!r}); nothing was added: use a new id for new work")
+    return next((o for o in same if o["request_id"] == request_id), None)
+
+
+def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
+        **extra) -> dict:
+    """`request_id`: the caller's own name for this request. Asked again with the same content, the piece already
+    there is returned with `already_queued` (#1573)."""
+    if request_id is not None:
+        _own_id(request_id)
     with _lock(root):
-        it = _new_item(load(root), title, brief, deps, parent, **extra)
+        it = _new_item(load(root), title, brief, deps, parent, request_id, **extra)
+        if it.get("already_queued"):
+            return it
         _append(root, {"ev": "add", **it})
         return {**it, "status": "todo"}
 
 
-def _new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, **extra) -> dict:
+def _new_item(q: dict, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
+              piece_of: tuple[str, str, str] | None = None, **extra) -> dict:
     """The next piece of the queue `q`, put into `q` and returned as the fields of its "add" row, not yet written: the
-    caller holds the lock from before it loaded `q` until it has written all its new pieces at once (#1639)."""
+    caller holds the lock from before it loaded `q` until it has written all its new pieces at once (#1639). For a
+    request asked before (see add()), the piece already there, with `already_queued`: nothing to write.
+    `piece_of`: (the plan's request id and digest, this piece's id in the plan), given by add_plan."""
     deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
     n = 1 + max((int(i[1:]) for i in q["items"] if i[1:].isdigit()), default=0)
     depth = (q["items"][parent]["depth"] + 1) if parent in q["items"] else 0
     unknown = [d for d in deps if d not in q["items"]]
     if unknown:
         raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
+    if request_id is not None or piece_of:
+        if piece_of:
+            request_id, digest = f"{piece_of[0]}#{piece_of[2]}", piece_of[1]
+        else:
+            digest = request_digest([title, brief, deps, parent, {k: v for k, v in extra.items() if v is not None}])
+        if old := _asked_before(q, request_id, digest):
+            return {**old, "already_queued": True}
+        extra = {**extra, "request_id": request_id, "request_digest": digest}
     it = {"id": f"q{n}", "title": title, "brief": brief, "deps": list(deps), "parent": parent, "depth": depth,
           **{k: v for k, v in extra.items() if v is not None}}
     q["items"][it["id"]] = {"status": "todo", **it}
@@ -1099,7 +1144,7 @@ def _piece_brief(t: dict, plan_title: str, titles: dict[str, str], deps: list[st
 NOT_KEPT_FIELDS = ("cwd", "tier", "model", "effort", "review")
 
 
-def add_plan(root: Path, plan) -> dict:
+def add_plan(root: Path, plan, request_id: str | None = None) -> dict:
     """Queue a whole plan: `{"tasks": [...]}` (same task shape as `ccx batch`, plus ids + deps, which only the queue
     waits for: `ccx batch` ignores them and says so), task-split's `{"pieces": [...]}`
     (ids + depends_on + files; a piece without a brief gets one from its title, the plan's title, its files and
@@ -1108,19 +1153,27 @@ def add_plan(root: Path, plan) -> dict:
     of the same name); they are resolved once every id is known, and an unknown id or a cycle is an error before
     anything is added (it used to be dropped silently, so a piece ran before what it needed). All pieces are written
     in one step: after an error none is in (#1639).
-    -> {"added": [queue ids in plan order], "ids": {plan id: queue id}, "warnings": [...] when there are any}"""
+    With a `request_id` (#1573) the same plan asked again adds only the pieces that are not there yet.
+    -> {"added": [queue ids in plan order], "ids": {plan id: queue id}, "already_queued": [queue ids] and
+    "warnings": [...] when there are any}"""
     tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
     plan_title = "" if isinstance(plan, list) else str(plan.get("title") or "")
     if not tasks:
         raise ValueError('the plan has no tasks: give {"tasks": [...]} or task-split\'s {"pieces": [...]}')
+    digest = None
+    if request_id is not None:
+        _own_id(request_id)
+        digest = request_digest(plan)
     with _lock(root):
-        return _add_plan(root, tasks, plan_title)
+        return _add_plan(root, tasks, plan_title, request_id, digest)
 
 
-def _add_plan(root: Path, tasks: list[dict], plan_title: str) -> dict:
+def _add_plan(root: Path, tasks: list[dict], plan_title: str, request_id: str | None, digest: str | None) -> dict:
     """add_plan, under the queue lock."""
     q = load(root)
-    existing = set(q["items"])
+    existing = dict(q["items"])
+    if digest:
+        _asked_before(q, request_id, digest)               # refused before anything is added
     keys: list[str] = []
     for n, t in enumerate(tasks):
         if not (t.get("brief") or t.get("title")):
@@ -1144,7 +1197,8 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str) -> dict:
     if unknown:
         raise ValueError(f"unknown dependencies in the plan: {', '.join(unknown)} (plan ids: {', '.join(keys)})")
     warnings = [f"plan id {k!r} is also a queue item: inside this plan it means the plan's piece"
-                for k in keys if k in existing and any(k in deps[o] for o in keys)]
+                for k in keys if k in existing and any(k in deps[o] for o in keys)
+                and not (digest and existing[k].get("request_digest") == digest)]          # its own, asked again
     order, placed = [], set()
     while len(order) < len(keys):              # earlier pieces first, each after what it waits for
         nxt = next((k for k in keys if k not in placed and all(d in placed or d not in keys for d in deps[k])), None)
@@ -1166,6 +1220,7 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str) -> dict:
                         "reads them per task")
     ids: dict[str, str] = {}
     rows = []
+    there: set[str] = set()
     for k in order:
         t = tasks[keys.index(k)]
         own = str(t.get("brief") or t["title"])
@@ -1177,11 +1232,18 @@ def _add_plan(root: Path, tasks: list[dict], plan_title: str) -> dict:
                        check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                        mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                        mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
-                       budget_usd=t.get("budget_usd", t.get("budget")))
-        rows.append({"ev": "add", **it})
+                       budget_usd=t.get("budget_usd", t.get("budget")),
+                       piece_of=(request_id, digest, k) if digest else None)
         ids[k] = it["id"]
-    _append_many(root, rows)
-    out = {"added": [ids[k] for k in keys], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
+        if it.get("already_queued"):
+            there.add(k)
+        else:
+            rows.append({"ev": "add", **it})
+    if rows:
+        _append_many(root, rows)
+    out = {"added": [ids[k] for k in keys if k not in there], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
+    if there:
+        out["already_queued"] = [ids[k] for k in keys if k in there]
     if warnings:
         out["warnings"] = warnings
     return out

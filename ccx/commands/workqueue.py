@@ -42,7 +42,7 @@ def cmd_q(a) -> int:
     if a.q_cmd == "add":
         if a.plan:
             plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
-            out = wq.add_plan(root, plan)
+            out = wq.add_plan(root, plan, request_id=a.request_id)
             tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
             told = plan_check.warnings(tasks, load_config(paths()), lambda n, t: f"plan task {t.get('id') or n}")
             if told:                         # a check from a plan runs only listed commands (ccx/plan_check.py)
@@ -53,7 +53,8 @@ def cmd_q(a) -> int:
         # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed)
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
-                    minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget)
+                    minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
+                    request_id=a.request_id)
         if a.check:
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
@@ -790,7 +791,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 more = ("the run ended and its record is kept, but the queue could not be updated. Once nothing holds "
                         f"the queue file open, {LEFT_DOING}")
                 if got is not None:      # start nothing new: what this run cost is missing in the budget
-                    got.update(rec=rec, stop={"stopped": "queue out of reach", "ask": f"{it['id']}: {more}"})
+                    limit = _pressure(rec)
+                    ask = f"{it['id']}: {more}" + (f". Also: {_backpressure(limit, rec)['ask']}" if limit else "")
+                    got.update(rec=rec, stop={"stopped": "queue out of reach", "ask": ask})
                 return {"id": it["id"], "status": "doing", "run": rec.get("run_id") or live, "not_recorded": why,
                         "next": more}
             if not published:                               # no attempt was made
@@ -1424,7 +1427,8 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     unread if runs and runs[-1].get("kind") == "review_issues" else [])
                 if lost:
                     done.append({"id": it["id"], "skipped": f"the record of run {', '.join(lost)} cannot be read now, so "
-                                 "how this piece ended is not known: try `ccx q resume` again, or look at its work and "
+                                 "how this piece ended is not known: try `ccx q resume` again, or look at its work, merge "
+                                 "its branch if it ran in a worktree of its own (the queue does not know that yet), and "
                                  f"settle it with `ccx q done {it['id']} --ok 1` (or `--ok 0`)"})
                     continue
                 spent = _runs_cost(runs)                     # never reached the item: run() didn't return
@@ -1471,7 +1475,7 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
             stop = _refill(a, root, caller, p, cfg, width, done, shared, report)
         return _finish(root, done, stop, gate, shared, report, batch)
     except OUT_OF_REACH as e:                      # the rows of this run are lost with it: say how its pieces go on
-        raise type(e)(f"stopped, the queue is out of reach. If a piece is left as `doing`: {LEFT_DOING}. {e}") from e
+        raise type(e)(f"stopped, the queue or another file it needs is out of reach. If a piece is left as `doing`: {LEFT_DOING}. {e}") from e
     finally:
         resources.drop_waiting(p)                  # the places held in the line end with this run
 
@@ -1494,6 +1498,8 @@ def register(sub) -> None:
     ad.add_argument("--kind", choices=["code", "read", "research", "write"])
     ad.add_argument("--to")
     ad.add_argument("--budget", type=float, help="this item's budget (API-equivalent USD); split parts share it")
+    ad.add_argument("--request-id", metavar="KEY", help="your own name for this request: asked again with the same "
+                    "content, the piece (or plan) already queued is returned and nothing is added twice")
     ad.add_argument("--plan", help="plan JSON: {\"tasks\": [{id, title?, brief, deps?, check?, minutes?, mode?, kind?, "
                     "to?, files?}]} or task-split's {\"pieces\": [{id, title, depends_on?, files?}]}; a dependency may "
                     "name a later piece; an unknown id is an error")
