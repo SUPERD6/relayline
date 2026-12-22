@@ -383,7 +383,7 @@ class TestTheKey(Direct):
         for key in ("sk-abc123def456ghi789", "sk-proj-" + "a1" * 20, "AIza" + "x" * 35, "ghp_" + "a1" * 12, "sk_live_0123456789ab"):
             self.assertEqual(acp_client.hidden({"a": [f'x="{key}"']}), {"a": ['x="[key]"']})
         self.assertEqual(acp_client.hidden("Authorization: Bearer abcdefghijklmnop1234"), "Authorization: Bearer [key]")
-        for text in ("task-list-of-many-words-1234567890", "sk-learn-style-estimator-base", "Bearer of bad news",
+        for text in ("task-list-of-many-words-1234567890", "sk-" "learn-style-estimator-base", "Bearer of bad news",
                      "0123456789abcdef0123456789abcdef01234567", 12345678, None):
             self.assertEqual(acp_client.hidden(text), text)
 
