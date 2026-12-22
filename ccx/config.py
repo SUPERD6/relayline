@@ -650,6 +650,8 @@ SETTINGS = {
     "board.max_machine_turns": (int, "machine messages in a row in one board thread before a person must speak"),
     "projects.roots": (path_list, "folders `ccx projects scan` looks for your projects in, separated by ';' "
                                   "(the catalog stays in the hub, on this machine)"),
+    "projects.exclude": (path_list, "folders `ccx projects scan` leaves out, with everything under them, separated "
+                                    "by ';' (`~` expands; temp folders are skipped without being listed)"),
     "autonomy.level": Setting(str, "L0 | L1 | L2: how much the project manager does without asking (default L1; "
                                    "per project: `ccx autonomy set`)", choices=("L0", "L1", "L2")),
     "memory.by_kind": (_bool, "true | false: kinds decide what a session start and a brief carry (preferences and "

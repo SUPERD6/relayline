@@ -1,13 +1,15 @@
 """The person's project catalog: every project under the roots they name, found by code (no model, no network).
 
     [projects] roots = [...]    in <hub>/ccx/tiers.toml or `ccx config set projects.roots "DIR;DIR"` (default empty)
+    [projects] exclude = [...]  folders to leave out, with everything under them (`~` expands; default empty)
     <hub>/ccx/projects.json     the catalog; this machine only, never in a repository, never uploaded
 
 A project is a folder with `.git`, or with AGENTS.md / CLAUDE.md / a build file (pyproject.toml, package.json, ...),
 or with a README right under a root. A folder marked only by rule files that holds projects of its own is a group
 (its rules are inherited by the projects inside, so they are listed as "read first" too). Git repositories are not
 entered; dependency, build, worktree, topics and archive folders are skipped. A link or junction to a folder
-already seen is recorded once, under `also_at`.
+already seen is recorded once, under `also_at`. Temporary folders are skipped too: anything under the system temp
+folder (unless the root itself is inside it) and folders with a temp name (TEMP_NAME).
 
 Each entry: name, path, a one-line summary (README / AGENTS first paragraph), aliases (folder, titles, git remote,
 package name, Chinese names in titles), rule files, state files (STATUS, handoff, .ccx/context.md, topics/),
@@ -19,6 +21,7 @@ import json
 import os
 import re
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 from .runners import exe_path
@@ -30,6 +33,9 @@ README_NAMES = ("README.md", "README.zh.md", "README_zh.md", "README.rst", "READ
 SKIP_DIRS = {"node_modules", "venv", "env", "__pycache__", "site-packages", "dist", "build", "target", "worktrees",
              "archives", "archive", "topics", "docs", "tests", "test", "src", "lib", "outputs", "data", "scripts",
              "assets", "vendor", "backups", "backup", "third_party", "bin", "obj", "out", "logs", "tmp", "temp", "cache"}
+# temp folder names: pytest-of-<user>; "tmp" + 3 or more letters/digits; "tmp" + the 8 characters Python's mkdtemp
+# makes (they may hold "_", not first here). So tmp-tools, tmp_utils, tmp_scripts and tmpl are ordinary folders.
+TEMP_NAME = re.compile(r"pytest-of-.*|tmp(?:[a-z0-9]{3,}|(?!_)[a-z0-9_]{8})", re.I)
 STATE_FILES = ("docs/STATUS.md", "STATUS.md", ".ccx/handoff.md", ".ccx/context.md", "HANDOFF.md", "TODO.md")
 MAX_DEPTH = 5
 CJK = re.compile(r"[㐀-鿿豈-﫿]{2,}")
@@ -40,7 +46,11 @@ def store(p) -> Path:
 
 
 def configured_roots(cfg: dict) -> list[str]:
-    v = (cfg.get("projects") or {}).get("roots") or []
+    return _configured(cfg, "roots")
+
+
+def _configured(cfg: dict, key: str) -> list[str]:
+    v = (cfg.get("projects") or {}).get(key) or []
     if isinstance(v, str):
         v = [x for x in re.split(r"[;\n]", v)]
     return [str(x).strip() for x in v if str(x).strip()]
@@ -349,15 +359,34 @@ def _same(a: str, b: str) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
-def scan(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
+def _inside(path: str, base: str) -> bool:
+    """path is base or under it; both as `_real` spells them."""
+    return path == base or path.startswith(os.path.join(base, ""))
+
+
+def _left_out(roots: list[str], exclude: list[str]):
+    """A test on a folder: under an excluded one, or under the system temp folder. A root that is itself inside the
+    temp folder was named on purpose, so the temp rule does not apply below it."""
+    temp = _real(tempfile.gettempdir())             # real path: Windows may give the 8.3 short form
+    banned = [_real(os.path.expanduser(x)) for x in exclude]
+    named = [r for r in (_real(os.path.expanduser(x)) for x in roots) if _inside(r, temp)]
+
+    def left_out(path: str) -> bool:
+        k = _real(path)
+        return any(_inside(k, b) for b in banned) or (_inside(k, temp) and not any(_inside(k, n) for n in named))
+    return left_out
+
+
+def scan(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] | None = None) -> dict:
     """The catalog of every project under the roots; a linked Git worktree is listed under its repository."""
-    cat = dict(fold(_scan_raw(roots, max_depth)))
+    cat = dict(fold(_scan_raw(roots, max_depth, exclude)))
     cat.pop("_folded", None)                    # the marks are for this process only, never saved
     cat.pop("_raw", None)
     return cat
 
 
-def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
+def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] | None = None) -> dict:
+    left_out = _left_out(roots, exclude or [])
     found: dict[str, dict] = {}         # normcase(real path) -> entry
     links: list[tuple[Path, int, list[str]]] = []
     missing: list[str] = []
@@ -369,10 +398,12 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
         real_d = os.path.realpath(d)
         _, dirs = _names(d)
         for name in dirs:
-            if name.startswith(".") or name.casefold() in SKIP_DIRS:
+            if name.startswith(".") or name.casefold() in SKIP_DIRS or TEMP_NAME.fullmatch(name):
                 continue
             c = d / name
             real = os.path.realpath(c)
+            if left_out(real) or left_out(os.path.join(real_d, name)):
+                continue
             if not _same(real, os.path.join(real_d, name)):
                 links.append((c, depth + 1, inherited))
                 continue
@@ -401,6 +432,8 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
         root = Path(r).expanduser()
         if not root.is_dir():
             missing.append(str(root))
+            continue
+        if left_out(str(root)):
             continue
         walked.append(os.path.realpath(root))
         files, _ = _names(root)
@@ -445,7 +478,7 @@ def refresh(p, cfg: dict, roots: list[str] | None = None) -> dict:
         raise ValueError('no project roots: `ccx config set projects.roots "DIR;DIR"`, or '
                          "`ccx projects scan --root DIR`")
     depth = int((cfg.get("projects") or {}).get("max_depth") or MAX_DEPTH)
-    cat = scan(roots, depth)
+    cat = scan(roots, depth, _configured(cfg, "exclude"))
     save(p, cat)
     return cat
 
