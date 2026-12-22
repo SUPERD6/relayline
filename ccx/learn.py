@@ -477,7 +477,8 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     rs, named = [r for r in pri["rungs"] if r["agent"] == agent], pri.get("model_prices") or {}
     r = next((r for r in rs if r["model"] == model and not r.get("price_assumed")), None)
     if not r and (model or "") not in named:
-        r = next((r for r in rs if r["model"] in (model or "")), None)     # "claude-opus-5-5" -> opus
+        r = next((r for r in rs if r["model"] in (model or "")            # "claude-opus-5-5" -> opus
+                  and not r.get("price_assumed")), None)
     key = r["price"] if r else named.get(model or "")
     if key and key in pri["prices"]:
         pr = pri["prices"][key]

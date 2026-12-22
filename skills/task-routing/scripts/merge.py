@@ -104,7 +104,7 @@ def merged_thetas(scores: list[dict], rungs: list[dict], aliases: dict, kind: st
         # anchors: the exact model version; a different effort is moved onto the row's effort with the shift table
         anchors = [(row["score"], keyed[k]["theta"] + shift.get(re_, 0) - shift.get(keyed[k]["effort"], 0))
                    for k, row, w, re_, vw in pts if vw >= 1.0 and keyed[k]["agent"] in anchor_agents
-                   and not keyed[k].get("guess_of")]           # a guess copied from the model it replaces measures nothing
+                   and not (keyed[k].get("guess_of") or keyed[k].get("unmeasured"))]      # a copied guess is no anchor
         if len(anchors) < c["min_anchors"]:
             continue
         fit = _fit([x for x, _ in anchors], [y for _, y in anchors])

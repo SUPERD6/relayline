@@ -59,7 +59,7 @@ def test_nothing_changes_without_the_file(p):
 
 
 def test_both_tables_and_the_pick_follow_a_replacement_and_go_back(p):
-    before = load_config(p), priors(p), picked(p, 5)
+    before = load_config(p), priors(p)["rungs"], picked(p, 5)
     assert any(f":{SOL}:" in r for r in before[2])
     use(p, NEW, SOL)
     cfg = load_config(p)
@@ -69,7 +69,7 @@ def test_both_tables_and_the_pick_follow_a_replacement_and_go_back(p):
     assert picked(p, 5) == [r.replace(SOL, NEW) for r in before[2]]
     assert learn.ladder_after(p, f"codex:{NEW}:medium", 1) == [f"codex:{NEW}:high"]
     back(p)
-    assert (load_config(p), priors(p), picked(p, 5)) == before
+    assert (load_config(p), priors(p)["rungs"], picked(p, 5)) == before
 
 
 def test_what_was_learned_of_the_old_model_is_not_the_new_ones(p):
@@ -125,14 +125,25 @@ def test_a_price_nobody_knows_stays_unknown_until_it_is_published(p, new):
     assert learn.price_usd(p, "codex", new, USAGE) == 3.0           # nothing to run again
     use(p, "gpt-8-sol", new)
     assert learn.price_usd(p, "codex", new, USAGE) == 3.0           # replaced itself: what it cost stays known
+    assert learn.price_usd(p, "codex", new + "-fast", USAGE) == (2.0 if SOL in new else None)     # as without the file
     back(p), back(p)
     assert learn.price_usd(p, "codex", SOL, USAGE) == 2.0
+    assert learn.price_usd(p, "codex", new, USAGE) == 3.0           # taken back: the runs it had keep their price
+
+
+def test_an_estimated_price_is_no_other_models_price(p):
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+    assert learn.price_usd(p, "deepseek", "deepseek-v5-pro", USAGE) is None
+    use(p, NEW, SOL), use(p, NEW + "-fast", NEW), back(p)
+    assert learn.price_usd(p, "codex", NEW + "-fast", USAGE) is None
 
 
 def test_a_full_claude_name_is_still_priced_by_its_alias_and_says_so(p):
     was = learn.price_usd(p, "claude", "claude-opus-5-5", USAGE)
     assert use(p, "claude-opus-5-5", "opus")["notes"] == ["no price of its own published yet: priced as opus"]
-    assert was and learn.price_usd(p, "claude", "claude-opus-5-5", USAGE) == was
+    use(p, "claude-opus-6", "claude-opus-5-5")
+    for name in ("claude-opus-5-5", "claude-opus-6"):
+        assert was and learn.price_usd(p, "claude", name, USAGE) == was
 
 
 def test_a_tool_paid_per_token_without_rungs_of_its_own(p):
@@ -167,12 +178,13 @@ def test_the_old_model_goes_on_while_the_new_one_cannot_be_used(p, monkeypatch):
     assert learn.substitute(p, "codex", NEW, "medium") == (SOL, "medium")
 
 
-def test_a_copied_ability_moves_no_other_model(p):
+@pytest.mark.parametrize("new,old", [(NEW, SOL), ("gpt-6.3-astra", "gpt-6-astra")])    # its own are copies
+def test_a_copied_ability_moves_no_other_model(p, new, old):
     tr = learn.module(p, "routing")
     names = {SOL: 60, "gpt-6-luna": 40, "gpt-6-astra": 75}
     rows = [{"benchmark": "frontiercode", "model": m, "effort": e, "score": s} for m, s in names.items()
             for e in ("low", "medium", "high", "xhigh")] + [
-        {"benchmark": "frontiercode", "model": NEW, "effort": "medium", "score": 99}]
+        {"benchmark": "frontiercode", "model": new, "effort": e, "score": 99} for e in ("medium", "xhigh")]
     publish(p)
     tr.bench_path().write_text(json.dumps({"prices": {}, "scores": rows}), encoding="utf-8")
 
@@ -180,9 +192,10 @@ def test_a_copied_ability_moves_no_other_model(p):
         return {tr.rung_key(r): r["theta"] for r in tr.with_benchmarks(tr.load_priors())["rungs"]}
     was = thetas()
     assert was[f"codex:{SOL}:medium"] != rungs(p, SOL)["medium"]["theta"]                 # the benchmark is in use
-    use(p, NEW, SOL)
+    use(p, new, old)
     now = thetas()
-    assert {k: now[k] for k in was} == was and now[f"codex:{NEW}:medium"] > was[f"codex:{SOL}:medium"]
+    assert {k: v for k, v in now.items() if new not in k} == {k: v for k, v in was.items() if new not in k}
+    assert now[f"codex:{new}:xhigh"] > was[f"codex:{old}:xhigh"]
 
 
 def test_the_persons_list_of_models_comes_first(p):
@@ -222,13 +235,14 @@ def test_a_routing_table_that_does_not_follow_is_said(p, monkeypatch, tmp_path):
     assert "does not follow" in use(p, "deepseek-flash-2", "deepseek-flash", "dsh")["notes"][0]
 
 
-GOOD = '"use": {"codex": {"gpt-6.1-sol": "gpt-7-sol"}}'
+GOOD = '"use": {"codex": {"gpt-6.1-sol": "gpt-7-sol"}}, "seen": {}'
 
 
 @pytest.mark.parametrize("text", [
-    "{", "[]", "{}", '{"use": [], "changes": []}', "{%s}" % GOOD, '{%s, "changes": "x"}' % GOOD,
+    "{", "[]", "{}", '{"use": [], "seen": {}, "changes": []}', "{%s}" % GOOD, '{%s, "changes": "x"}' % GOOD,
     '{%s, "changes": [{"agent": "codex"}]}' % GOOD, '{%s, "changes": [{"agent": "codex", "before": {"a": 7}}]}' % GOOD,
-    '{"use": {"codex": {"gpt-6.1-sol": "gpt-7-sol", "gpt-6-luna": ""}}, "changes": []}'])      # one bad: none applies
+    '{%s, "changes": [{"agent": 7, "before": {}}]}' % GOOD,
+    '{"use": {"codex": {"gpt-6.1-sol": "gpt-7-sol", "gpt-6-luna": ""}}, "seen": {}, "changes": []}'])   # one bad: none applies
 def test_a_damaged_file_is_said_and_not_written_over(p, text):
     shipped = load_config(p), priors(p)
     modeltable.path(p).parent.mkdir(parents=True, exist_ok=True)

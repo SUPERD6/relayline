@@ -200,7 +200,7 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     first = out[0]
     cheap = (cfg.get("tiers", {}).get("T1", {}).get(first["agent"]) or {})
     if not ((first["model"], first["effort"]) == (cheap.get("model"), cheap.get("effort"))
-            or (first["model"] == modeltable.in_use(p).get(first["agent"], {}).get("gpt-6-luna", "gpt-6-luna")
+            or (first["model"] in ("gpt-6-luna", modeltable.in_use(p).get(first["agent"], {}).get("gpt-6-luna"))
                 and first["effort"] == "low")):
         return out
     stronger = out[1:]

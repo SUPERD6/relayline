@@ -4,9 +4,11 @@ change back.
 
   {"v": 1,
    "use": {"codex": {"gpt-6.1-sol": "gpt-6.5-sol"}},
+   "seen": {"codex": {"gpt-6.5-sol": "gpt-6.1-sol"}},
    "changes": [{"at": 1766400000, "agent": "codex", "before": {}}]}
 
-`use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. The tables that start a model follow it: [tiers],
+`use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. `seen` keeps every model ever put in use, with
+the name in ccx's tables it ran for: `back` leaves it, so that what its runs cost can still be worked out. The tables that start a model follow it: [tiers],
 [review] also and the providers' models (`apply`, called by config.load_config after the person's own files), and the
 routing rungs (task_routing.load_priors, which reads this file itself because that script runs without ccx). A model
 named by a person (`--model`, a role) is run as named. Without the file nothing changes. This module is the only
@@ -33,8 +35,9 @@ def read(p) -> dict:
         return {}
     try:
         got = json.loads(text)
-        maps = [*got["use"].values(), *(c["before"] for c in got["changes"] if isinstance(c["agent"], str))]
-        if not all(isinstance(m, str) and m for olds in maps for m in olds.values()):
+        maps = [*got["use"].values(), *got["seen"].values(), *(c["before"] for c in got["changes"])]
+        if not all(isinstance(m, str) and m for m in [*(c["agent"] for c in got["changes"]),
+                                                      *(m for olds in maps for m in olds.values())]):
             raise ValueError("a replacement without a model name")
     except (ValueError, RecursionError, AttributeError, TypeError, KeyError) as e:
         raise ValueError(f"{path(p)} is damaged ({type(e).__name__}: {e}); fix it, or delete it to go back to the "
@@ -177,6 +180,7 @@ def use(p, cfg: dict, new: str, old: str, agent: str | None = None, now: float |
         roots = [k for k, v in olds.items() if v == old and k != new] + [old]
         olds.update(dict.fromkeys(roots, new))
         again = olds.pop(new, None)
+        table.setdefault("seen", {}).setdefault(agent, {})[new] = roots[0]
         return {"agent": agent, "model": new, "for": roots,
                 **({"no_longer_replaced": {new: again}} if again and again != old else {})}
     return {**_change(p, edit), "notes": _notes(p, cfg, agent, new)}

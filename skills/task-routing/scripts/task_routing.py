@@ -192,12 +192,13 @@ def load_priors(path: Path = PRIORS) -> dict:
 
 def replacements() -> dict:
     """The table `ccx models use` keeps next to the learned state: {"use": {agent: {model the priors name: the one that
-    runs}}, "changes": [...]} (ccx/modeltable.py has the format). {} without it, or when any of it cannot be used, as
+    runs}}, "seen": ..., "changes": [...]} (ccx/modeltable.py has the format). {} without it, or when any of it cannot be used, as
     there."""
     try:
         got = json.loads(state_path().with_name("models.json").read_text(encoding="utf-8"))
-        maps = [*got["use"].values(), *(c["before"] for c in got["changes"] if isinstance(c["agent"], str))]
-        return got if all(isinstance(m, str) and m for olds in maps for m in olds.values()) else {}
+        maps = [*got["use"].values(), *got["seen"].values(), *(c["before"] for c in got["changes"])]
+        return got if all(isinstance(m, str) and m for m in [*(c["agent"] for c in got["changes"]),
+                                                             *(m for olds in maps for m in olds.values())]) else {}
     except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
         return {}
 
@@ -226,12 +227,10 @@ def with_replacements(pri: dict, table: dict) -> dict:
     rungs, prices, aliases = [dict(r) for r in pri["rungs"]], dict(pri["prices"]), dict(pri.get("aliases") or {})
     model_prices = dict(pri.get("model_prices") or {})
     rated = {(r["agent"], r["model"]): r["price"] for r in rungs}
-    ever = {(a, new): old for a, olds in [*((c["agent"], c["before"]) for c in table["changes"]), *table["use"].items()]
-            for old, new in olds.items()}
-    published = published_prices()
-    for (agent, model), old in ever.items():
-        if (agent, model) in rated or model in (pri.get("model_prices") or {}):
-            continue
+    unpriced = [(a, model, old) for a, olds in table["seen"].items() for model, old in olds.items()
+                if (a, model) not in rated and model not in model_prices]
+    published = published_prices() if unpriced else {}
+    for agent, model, old in unpriced:
         like = rated.get((agent, old), model_prices.get(old))
         if model in published:                           # what a maker charges for cache writes: as for the old one
             prices[model] = {k: v for k, v in prices.get(like, {}).items() if k.startswith("cache_write")} | published[model]
@@ -245,7 +244,8 @@ def with_replacements(pri: dict, table: dict) -> dict:
             for r in [r for r in rungs if r["agent"] == agent and r["model"] == old]:
                 r["replaced_by"] = new
                 if r["effort"] in own:                   # the priors rate the new one themselves
-                    own[r["effort"]].pop("unmeasured", None)
+                    if own[r["effort"]].pop("unmeasured", None):
+                        own[r["effort"]]["guess_of"] = old
                     continue
                 rungs.append({k: v for k, v in r.items() if k not in ("replaced_by", "unmeasured")}
                              | {"model": new, "guess_of": old} | ({"price": known} if known else {"price_assumed": True}))
