@@ -329,7 +329,7 @@ class TestTheLog(Hooks):
 
     def test_the_hooks_own_control_flow_is_not_swallowed(self):
         for stop in (hookbudget.Exhausted, KeyboardInterrupt):
-            with self.subTest(stop=stop.__name__), mock.patch("ccx.ability._lock", side_effect=stop):
+            with self.subTest(stop=stop.__name__), mock.patch("ccx.oslock.wait_lock", side_effect=stop):
                 with self.assertRaises(stop):
                     self.inside(lambda: hooktimeout.note("KeyError", "a step"), timeout=0)
 
@@ -339,9 +339,9 @@ class TestTheLog(Hooks):
         # longer than the 0.2 s note() allows, and a line dropped for that reason is not what this test is about
         code = ("import sys, time\n"
                 f"sys.path.insert(0, {str(ROOT)!r})\n"
-                "from ccx import ability, hooktimeout\n"
-                "real = ability._lock\n"
-                "ability._lock = lambda p, *, name, timeout: real(p, name=name, timeout=30)\n"
+                "from ccx import hooktimeout, oslock\n"
+                "real = oslock.wait_lock\n"
+                "oslock.wait_lock = lambda p, *, name, timeout: real(p, name=name, timeout=30)\n"
                 "from ccx.config import paths\n"
                 "p = paths()\n"
                 "while time.time() < float(sys.argv[1]):\n"

@@ -50,7 +50,7 @@ class TestLedgerAppend(Env):
 
     def test_lock_timeout(self):
         self.p.ledger.write_bytes(OLD)
-        with patch("ccx.ability._lock") as lock, patch("sys.stderr", new_callable=io.StringIO) as err:
+        with patch("ccx.oslock.wait_lock") as lock, patch("sys.stderr", new_callable=io.StringIO) as err:
             lock.return_value.__enter__.side_effect = TimeoutError
             ledger.append_event(self.p, EVENT)
         lock.assert_called_once_with(self.p, name="ledger.lock")

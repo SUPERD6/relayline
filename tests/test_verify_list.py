@@ -125,7 +125,7 @@ class TestVerifyList(Env):
         with mock.patch("ccx.verify_list.Path.resolve", side_effect=ValueError("bad path")):
             self.assertFalse(matches({"cwd": str(self.work)}, "work", None))
         for error in (OSError("bad path"), RuntimeError("symlink loop")):
-            with mock.patch("ccx.ui.project_root", side_effect=error):
+            with mock.patch("ccx.runroot.project_root", side_effect=error):
                 self.assertFalse(matches({"cwd": str(self.work)}, "work", None))
         self.record("good")
         self.record("bad", cwd="invalid\x00path")

@@ -37,7 +37,7 @@ class TestAppendFallback(Env):
         self.assertTrue(data.endswith(b"\n"))
 
     def test_lock_file_cannot_be_opened(self):
-        with patch("ccx.ability._lock", side_effect=PermissionError("denied")), \
+        with patch("ccx.oslock.wait_lock", side_effect=PermissionError("denied")), \
                 patch("sys.stderr", new_callable=io.StringIO) as err:
             ledger.append_event(self.p, self.EVENT)
         self.check_row_written()
@@ -51,7 +51,7 @@ class TestAppendFallback(Env):
             opened.return_value.__enter__.return_value.write.assert_called_once()
 
     def test_no_stderr_prints_nothing_to_stdout(self):
-        with patch("ccx.ability._lock") as lock, patch("sys.stderr", None), \
+        with patch("ccx.oslock.wait_lock") as lock, patch("sys.stderr", None), \
                 patch("sys.stdout", new_callable=io.StringIO) as out:
             lock.return_value.__enter__.side_effect = TimeoutError
             ledger.append_event(self.p, self.EVENT)
@@ -65,7 +65,7 @@ class TestAppendFallback(Env):
             for exc in (TimeoutError, PermissionError):
                 with self.subTest(stderr=name, lock=exc.__name__):
                     self.p.ledger.write_bytes(b'{"run_id": "old"}')
-                    with patch("ccx.ability._lock") as lock, patch("sys.stderr", err):
+                    with patch("ccx.oslock.wait_lock") as lock, patch("sys.stderr", err):
                         lock.return_value.__enter__.side_effect = exc
                         ledger.append_event(self.p, self.EVENT)
                     self.check_row_written()
@@ -130,7 +130,7 @@ class TestRepairLock(Env):
 
     def test_lock_file_cannot_be_opened(self):
         before, runs = self.p.ledger.read_bytes(), self.run_jsons()
-        with patch("ccx.ability._lock", side_effect=PermissionError("denied")):
+        with patch("ccx.oslock.wait_lock", side_effect=PermissionError("denied")):
             result = ledger.repair(self.p, apply=True)
         self.assertTrue(result["locked"])
         self.assertFalse(result["applied"])
