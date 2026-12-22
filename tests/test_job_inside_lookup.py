@@ -108,6 +108,17 @@ def test_windows_a_record_that_does_not_tell_its_clock_proves_nothing(hub, windo
     assert UNCLEAR in asked(hub)
 
 
+def test_windows_a_job_this_process_started_is_not_one_it_is_in(hub, windows):  # noqa: F811
+    windows({ME: OLD}, {ME: 420})
+    mine = {"pid": ME, "start": f"nt:{420 * SEC}", "host": socket.gethostname()}
+    job(hub, CODEX, 421, by=mine)
+    assert not asked(hub)
+    job(hub, CODEX, 421, ccx=ME, ccx_start=420, by=begun())
+    assert not asked(hub)
+    job(hub, CODEX, 400, by={**mine, "start": f"nt:{390 * SEC}"})
+    assert UNCLEAR in asked(hub)                    # another one had this number then
+
+
 def test_windows_the_list_of_starts_is_asked_first(hub, windows, monkeypatch):  # noqa: F811
     windows({ME: AGENT, AGENT: SHELL, SHELL: 4}, {ME: 420, AGENT: None, SHELL: None})
     job(hub, CODEX, 400, by=begun())
@@ -120,7 +131,7 @@ def test_windows_the_list_of_starts_is_asked_first(hub, windows, monkeypatch):  
 def test_the_list_of_starts_agrees_with_the_process_itself():
     starts, table = runners.win_starts(), runners._win_table()
     assert starts[ME] == runners.proc_start(ME) and starts[os.getppid()] == runners.proc_start(os.getppid())
-    assert len(set(table) & set(starts)) > len(table) * .8 
+    assert len(set(table) & set(starts)) > len(table) * .8
 
 
 @pytest.mark.skipif(os.name == "nt", reason="not Windows")

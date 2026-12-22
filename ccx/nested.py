@@ -149,10 +149,14 @@ def _line(table: dict[int, int], pid) -> list[int]:
 
 def _unclear(rec: dict) -> bool:
     """A job that may still be at work and is not above this process: does it stay open whether this process belongs to
-    it? Not when this one, or a process that surely started it, was there before the job or is in a session that was."""
+    it? Not when this one started the job itself, nor when it, or a process that surely started it, was there before the
+    job or is in a session that was."""
     by = rec.get("started_by") if isinstance(rec.get("started_by"), dict) else {}
     began = rec.get("ccx_start") or by.get("start") or rec.get("pid_start")
     me, table, then = os.getpid(), _parents(), by.get("clock")
+    own = runners.proc_start(me)
+    if own and (me, own) in ((by.get("pid"), by.get("start")), (rec.get("ccx_pid"), rec.get("ccx_start"))):
+        return False
     if table is None or me not in table or LINUX and not _own_proc():
         return True
     back = float("inf")                                     # how far the clock may have been set back since: not known
