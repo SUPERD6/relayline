@@ -28,7 +28,7 @@ import time
 from itertools import groupby
 from pathlib import Path
 
-from . import agents, quota
+from . import agents, quota, quotaprobe
 from .lang import say
 
 LAST_RUN_DAYS = 7          # how long "a run worked" says the login is good, when nothing newer says otherwise
@@ -198,7 +198,7 @@ def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age:
 
 
 def _current(p, agent: str, max_age: float) -> bool:
-    """Every window on record is known and was read within `max_age` minutes (quota.refresh's own line)."""
+    """Every window on record is known and was read within `max_age` minutes (quotaprobe.refresh's own line)."""
     wins = _quota(p, agent)[1].values()
     return bool(wins) and all(w["used"] is not None and time.time() - w["at"] <= max_age * 60 for w in wins)
 
@@ -492,7 +492,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
     `names`: default every tool ccx knows, plus the pay-per-token providers whose key is set. ask: see the top of the
     file. refresh=True asks every tool that can say its quota itself; one that cannot (or failed) gets the quota request
     where there is no reading, or a window's is too old or from before its reset. "stale" asks only where the reading is
-    missing or too old, and sends a request only where `ccx run` would (quota.maybe_refresh: an existing reading that is
+    missing or too old, and sends a request only where `ccx run` would (quotaprobe.maybe_refresh: an existing reading that is
     too old, with its cool-down; nothing when that is switched off). A tool that is missing, logged out or in `exclude`
     is never asked for its quota."""
     from .pickable import provider_agents
@@ -526,7 +526,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
             can_say = say_it(lambda ad: ad.ask_quota or ad.ask_models)
             refreshed, answered = _refresh_official(p, cfg, can_say, refresh == "stale", max_age)
         can = [a for a in can if a not in answered and not _current(p, a, max_age)]
-        got = (quota.maybe_refresh(p, cfg, can) if refresh == "stale" else quota.refresh(p, can)) if can else {}
+        got = (quotaprobe.maybe_refresh(p, cfg, can) if refresh == "stale" else quotaprobe.refresh(p, can)) if can else {}
         requests = [a for a, r in got.items() if r.get("source") == "probe" and not r.get("skipped")]
         refreshed.update({a: str(r.get("error") or r.get("skipped") or "ok")[:160] for a, r in got.items()})
     lang = (cfg.get("ui") or {}).get("lang")

@@ -225,7 +225,7 @@ def quota_result(srv):
 
 
 def test_daily_quota_endpoint_fresh_stale_unknown_reset_and_probe_errors_are_read_only(server, monkeypatch):
-    from ccx import quota
+    from ccx import quota, quotaprobe
     srv, p, _ = server
     now = time.time()
     samples = [
@@ -243,7 +243,7 @@ def test_daily_quota_endpoint_fresh_stale_unknown_reset_and_probe_errors_are_rea
     monkeypatch.setattr(ui, "_ui_providers", lambda rd: ("remote-provider",))
     monkeypatch.setattr(quota, "claude_readings", lambda p: [])
     probe = mock.Mock(side_effect=AssertionError("GET must not probe"))
-    monkeypatch.setattr(quota, "refresh", probe)
+    monkeypatch.setattr(quotaprobe, "refresh", probe)
     before = {str(f): f.read_bytes() for f in p.hub.rglob("*") if f.is_file()}
     assert request(srv, "/api/quota", token=False)[0] == 403
     out = quota_result(srv)

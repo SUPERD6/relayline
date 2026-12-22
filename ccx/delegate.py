@@ -1422,8 +1422,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         (run_dir / "brief.md").write_text(restart_brief or req.brief, encoding="utf-8")
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
-    from . import quota
-    quota.maybe_refresh(p, cfg, [req.to], (req.route or {}).get("quota"))
+    from . import quota, quotaprobe
+    quotaprobe.maybe_refresh(p, cfg, [req.to], (req.route or {}).get("quota"))
     if req.route and req.route.get("role_effort_auto"):
         from .roles import effort_receipt
         req.route["role_effort_reason"] = effort_receipt(req.route)
