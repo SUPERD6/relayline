@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import accept, autonomy, cli, grant_actions, grantcheck, grants, landing, ledger, workspace
+from ccx import accept, autonomy, cli, grant_actions, grantcheck, grants, landing, ledger, ui_grants, workspace
 from ccx import queue as wq
 from ccx.config import Paths
 from test_queue_accept import AcceptEnv, git
@@ -60,7 +60,7 @@ class GrantEnv(AcceptEnv):
 
     def issue(self, argv, strength="verified"):
         g = grant_actions.guard(self.p)
-        op = grant_actions.op_for(self.p, ["ccx", *argv])
+        op = ui_grants.op_for(self.p, ["ccx", *argv])
         gid = g.draft(**op, strength=strength)["id"]
         if strength == "verified":
             g.approve(gid, Verifier())
@@ -107,7 +107,7 @@ class TestEveryCommand(GrantEnv):
         for name, kind in ENTRY.items():
             with self.subTest(name):
                 argv = ["ccx", *self.argv(name)]
-                self.assertEqual(grant_actions.op_for(self.p, argv)["kind"], kind)
+                self.assertEqual(ui_grants.op_for(self.p, argv)["kind"], kind)
                 if name != "budget":                                # the page's budget button only ever lowers
                     self.assertEqual(ui.person_kind(argv), kind)
                 self.assertEqual(grants.NEEDS[kind], "verified")
@@ -695,7 +695,7 @@ def test_reading_a_command_never_swaps_the_output_of_other_threads(capsys):
     with mock.patch.object(cli, "parse", parse):
         for argv in (["nonsense"], ["q", "budget", "x"], ["verify", "--help"], ["--help", "--all"]):
             with pytest.raises(ValueError):
-                grant_actions.op_for(paths(), ["ccx", *argv])
+                ui_grants.op_for(paths(), ["ccx", *argv])
     assert not seen or set(seen) == {streams}
     assert capsys.readouterr() == ("", "")
 
@@ -704,4 +704,4 @@ def test_reading_a_command_never_swaps_the_output_of_other_threads(capsys):
 def test_no_op_for_other_commands(argv):
     from ccx.config import paths
     with pytest.raises(ValueError):
-        grant_actions.op_for(paths(), ["ccx", *argv])
+        ui_grants.op_for(paths(), ["ccx", *argv])

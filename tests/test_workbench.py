@@ -681,7 +681,7 @@ def test_a_message_added_inside_the_board_lock_window_is_caught(tmp_path, desk, 
 
 
 def test_a_running_queue_refuses_a_verdict(tmp_path, desk, clerk):
-    from ccx.commands.workqueue import RUNNER
+    from ccx.queueruns import RUNNER
     root = tmp_path / "work"
     _run(desk.p, root, check={"passed": True})
     queue.add(root, "piece", "brief")

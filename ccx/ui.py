@@ -97,9 +97,9 @@ from .runroot import project_root  # noqa: F401  (moved out so non-UI callers sk
 from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
 from .viewdata import (
     CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, STALE_MIN, UNDO_LIST_MAX, _activity_ts,
-    _board_ts, _brief_of, _catalog, check_view, cli_of, _clip, _field, handoff_history, is_scratch, _max_machine,
-    _pid, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file, _short, shown_project,
-    shown_root, ui_lang, _undo_state, _waits,
+    _board_ts, _brief_of, _catalog, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
+    _max_machine, month_start, _pid, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
+    _short, shown_project, shown_root, ui_lang, _undo_state, _waits,
 )
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
@@ -436,7 +436,7 @@ def _work_folders(p, argv: list[str]) -> list[str]:
     else:
         found = [argv[argv.index("--cwd") + 1] if "--cwd" in argv else "."]
     if argv[1] == "q":
-        from .commands.workqueue import item_runs
+        from .queueruns import item_runs
         root = Path(found[0])
         for it in wq.load(root)["items"].values():
             doing = it["status"] == "doing"
@@ -503,19 +503,11 @@ _START: dict | None = None
 
 
 def start_hint() -> dict:
-    """The empty overview's two lines: the same first delegation README and `ccx setup` suggest, and `ccx demo`
-    (only once that command exists in this ccx)."""
+    """The empty overview's two lines: the same first delegation README and `ccx setup` suggest, and `ccx demo`."""
     global _START
     if _START is None:
         from .setup import first_command
-        try:
-            from .cli import build_parser
-            import argparse
-            sub = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
-            demo = "ccx demo" if "demo" in sub.choices else None
-        except Exception:  # noqa: BLE001 — the hint is a nicety
-            demo = None
-        _START = {"first": first_command("codex"), "demo": demo}
+        _START = {"first": first_command("codex"), "demo": "ccx demo"}
     return _START
 
 
@@ -1189,11 +1181,6 @@ def _inbox(rd: Reader) -> int | None:
     return rd.every("inbox", 30, look)
 
 
-def month_start(now: float) -> float:
-    t = time.localtime(now)
-    return time.mktime((t.tm_year, t.tm_mon, 1, 0, 0, 0, 0, 0, -1))
-
-
 def month_view(rd: Reader, wait: bool = True) -> dict | None:
     """This calendar month's sub-agent spend and the saving `ccx report` computes (the same rule: measured by
     `ccx trial` when it has enough tasks, else a model estimate against the lead's own price). Read from the
@@ -1253,7 +1240,6 @@ def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
     # one button per other lead that is installed here (#1199: never one for a tool this machine does not have)
     # A `ccx demo` hub keeps its buttons for the usual leads whatever this machine has: its leads are demo data and
     # a handoff there only writes a demo file (as before #1199; dsh still only where installed)
-    from .demo import is_demo
     shown = set(agents.auto_routed()) if is_demo(rd.p) else set()
     targets = [a for a in names if a != current
                and (a in shown or rd.every(f"{a}-bin", 60, lambda a=a: _lead_ready(a)))]
@@ -1843,7 +1829,6 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         n_sugs = len(ranked)
     except Exception:  # noqa: BLE001 — the page still shows the rest
         sugs, n_sugs = [], 0
-    from .demo import is_demo
     return {
         "v": 1, "generated": now, "lang": ui_lang(cfg), "poll_s": POLL_S, "beat_s": BEAT_S, "demo": is_demo(p),
         "billing": {"mode": billing["mode"]},
@@ -2456,7 +2441,7 @@ def handoff_result(argv: list[str], out: str) -> dict | None:
         got = json.loads(out[out.index("{"):]) if "{" in out else None
     except ValueError:
         got = None
-    from .commands.memory import SHOWN_AT_START, paste_line
+    from .handoff_files import SHOWN_AT_START, paste_line
     if isinstance(got, dict) and got.get("handoff"):
         # `note` is set when no text went in: a blank template the person must fill in before giving the line
         return {"file": str(got["handoff"]), "paste": str(got.get("paste") or ""), "to": to,
@@ -2866,7 +2851,6 @@ class UI:
         from .tokenflow import Flow
         self.flow = Flow(p)                       # B1: caches of the tokens page (children, parsed lead sessions)
         self.flow_lock = threading.Lock()
-        from .demo import is_demo
         self.demo = is_demo(p)                    # U6: a `ccx demo` hub: commands that start an agent are not run
         if self.demo:
             seed_run_visibility(p)

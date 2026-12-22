@@ -4,7 +4,7 @@ seconds plus 4 random digits: a first run and its fix round begun in the same se
 import json
 import time
 
-from ccx.commands.workqueue import item_runs
+from ccx.queueruns import item_runs
 from ccx.config import Paths
 from test_queue_cost_chain_1061 import ChainEnv
 

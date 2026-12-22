@@ -127,7 +127,7 @@ def _archives(p, rec: dict) -> bool:
 
 
 def _queue_busy(root: Path) -> bool:
-    from .commands.workqueue import runner
+    from .queueruns import runner
     return runner(root) is not None
 
 

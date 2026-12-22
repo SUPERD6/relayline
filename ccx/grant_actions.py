@@ -1,7 +1,6 @@
 """One-use verified grants. Only the command holding the business lock installs an executor."""
 from __future__ import annotations
 
-import argparse
 import json
 import math
 from contextlib import ExitStack
@@ -16,26 +15,6 @@ from .grantcheck import _items, _metadata, _record, _source, _tree
 from .workspace import canonical
 
 KINDS = {"verify": "verify", "undo": "undo", "q done": "accept", "q accept": "merge", "q budget": "budget_up"}
-
-
-class _SilentParser(argparse.ArgumentParser):
-    """Subparsers inherit this class. Help, version and errors stay local to this request."""
-    def _print_message(self, message, file=None):
-        raise ValueError("invalid ccx command")
-
-    def exit(self, status=0, message=None):
-        raise ValueError("invalid ccx command")
-
-
-def op_for(p, argv) -> dict:
-    """Parse a dashboard command just as the acting process will. Never print argparse help/errors here."""
-    from . import cli
-    if not argv or argv[0] != "ccx" or not all(isinstance(word, str) for word in argv):
-        raise ValueError("expected a ccx command")
-    a = cli.parse(argv[1:], parser_class=_SilentParser)
-    if _command(a) in grant_dispatch.COMMANDS:
-        return grant_dispatch.operation(p, a)
-    return _operation(p, a)
 
 
 def _command(a):

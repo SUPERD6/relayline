@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
-import subprocess
 import sys
 import time
 import uuid
@@ -20,11 +18,11 @@ from ..delegate import Request, compact, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import _no_price, cost_unknown
 from ..modes import resolve_mode
+from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..stop import DispatchStopped, queue_runner
 from ..verdicts import receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve
-from ..runners import exe_path
 
 
 def _root(a) -> Path:
@@ -481,21 +479,6 @@ def _runs_cost(runs: list[dict]) -> float:
     return sum(_item_cost(rec) for rec in runs if rec.get("run_id") not in inside)
 
 
-def _current_receipt(p, it: dict, rec: dict) -> bool:
-    """Bind the worker's result to its attempt and the run (including fix rounds) to this queue dispatch."""
-    if rec.get("kind") == "stale_receipt":
-        return False  # already logged by delegate
-    if "dispatch_id" not in rec:
-        return True  # pre-#1338
-    rid = rec["run_id"]
-    if it.get("live"):
-        expected = {"task_id": it["id"], "dispatch_id": it["live"]}
-        received = {"task_id": rec.get("task_id"), "dispatch_id": rec.get("queue_dispatch_id", rid)}
-        if not receipt_matches(p, expected, received, rid):
-            return False
-    return rec.get("result") is None or receipt_matches(p, rec, rec["result"], rid)
-
-
 def _still_live(p, item: dict, live: str) -> bool:
     """Check before worktree side effects, and again under the queue lock at write-back."""
     expected = {"task_id": item["id"], "dispatch_id": item.get("live") if item["status"] == "doing" else None}
@@ -533,77 +516,6 @@ def _until_in_reach(step):
             if time.monotonic() > end:
                 raise
         time.sleep(2)
-
-
-def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[dict]:
-    """The ccx runs this item started since it last went 'doing' (label q:<id>, this project), oldest first: the
-    first run and a review's fix round. Found from the runs folder because the item hears of them only when
-    run() returns, which a killed `q run` never reaches. `unread` takes the ids of the runs whose record is there and
-    could not be opened: whose they are is not known (#1632)."""
-    from .. import ledger
-    import time as _t
-    if not p.runs.exists():
-        return []
-    since = _t.strftime("%Y%m%d-%H%M%S", _t.localtime(float(it.get("updated") or it.get("added") or 0) - 5))
-    if it.get("live"):       # named before the row was written, which may have waited long for the queue (#1632)
-        since = min(since, str(it["live"]))
-    out = []
-    for d in sorted(p.runs.iterdir()):
-        if d.name < since or not (d / "run.json").exists():
-            continue
-        try:
-            rec = ledger.read_record(d / "run.json")
-            if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root):
-                if _current_receipt(p, it, rec):
-                    out.append(rec)
-        except PermissionError:
-            if unread is not None:
-                unread.append(d.name)
-        except (OSError, ValueError):
-            continue
-    return _by_start(out)
-
-
-def _by_start(recs: list[dict]) -> list[dict]:
-    """Oldest first by the record's own start time (`ts`, with fractions). The run folder's name only has whole
-    seconds plus 4 random digits, so a first run and its fix round begun in the same second came out in either order.
-    Same or missing time: the run another one points to (review_of, resumed_from) goes first, then the folder name."""
-    by_id = {r.get("run_id"): r for r in recs}
-
-    def depth(r: dict) -> int:
-        n, seen = 0, set()
-        while True:
-            up = by_id.get(r.get("review_of") or r.get("resumed_from"))
-            if up is None or id(up) in seen:
-                return n
-            seen.add(id(r))
-            n, r = n + 1, up
-
-    def key(r: dict):
-        ts = r.get("ts")
-        return (float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0.0, depth(r),
-                str(r.get("run_id") or ""))
-    return sorted(recs, key=key)
-
-
-@functools.lru_cache(maxsize=64)
-def _top(root: str) -> str | None:
-    r = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
-
-
-def _here(cwd: Path, root: Path) -> bool:
-    """A run in this project: in its folder, or in a ccx worktree of it (workspace.make_worktree's layout, named
-    after the repository's top folder, which is not the project folder when the queue lives in a subfolder)."""
-    cwd, root = canonical(cwd), canonical(root)
-    if cwd == root:
-        return True
-    tops = {root}
-    top = _top(str(root))
-    if top:
-        tops.add(canonical(top))
-    return worktree_repo(cwd) in tops
 
 
 def _mode(it: dict) -> dict:
@@ -1188,33 +1100,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
             wq.close_parents(root)
 
 
-RUNNER = "run.lock"                     # the live `q run` / `q resume` of this queue: {"pid", "started"}
 LAST = "last-run.json"                  # how the last one ended (read by `ccx q ls`, for a --bg run's lead)
-
-
-LOCK_WAIT_S = 1.0                       # a scanner lets go, and a new owner has written who it is, well within this
-
-
-def runner(root: Path) -> dict | None:
-    """The `q run` working on this queue now, or None (no lock, or the process it names is gone). A lock that is there
-    and stays refused (Windows, another program has it open) is held by someone not known: {"pid": None, "unknown":
-    why} (#1633). One that is still empty was made this moment, or its owner was killed right then: asked again too."""
-    from ..runners import pid_alive
-    f = wq.qdir(root) / RUNNER
-    for left in reversed(range(round(LOCK_WAIT_S / 0.05))):
-        try:
-            info = json.loads(f.read_text(encoding="utf-8"))
-        except (FileNotFoundError, NotADirectoryError):
-            return None
-        except OSError as e:
-            if not left:
-                return {"pid": None, "unknown": f"{f} cannot be read ({e.strerror or e})"}
-        except ValueError:
-            if not left:
-                return None
-        else:
-            return info if isinstance(info, dict) and pid_alive(info.get("pid")) else None
-        time.sleep(0.05)
 
 
 def _claim(root: Path, run_id: str | None = None) -> dict | None:

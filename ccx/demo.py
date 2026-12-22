@@ -34,7 +34,7 @@ from pathlib import Path
 
 from .config import Paths, load_config, set_setting, worktree_location
 from .runners import exe_path
-from .viewdata import DEMO_MARK, is_demo
+from .viewdata import DEMO_MARK, is_demo, month_start
 
 DEMO_DIRS = ("hub", "projects", "homes")          # all build() writes under its folder
 SEED = 7
@@ -304,7 +304,6 @@ def _ledger_month(p: Paths, now: float, roots: list[Path]) -> None:
     """A month of sub-agent runs in the ledger only (no run folders): the overview's spend. One label, so the token
     page groups them as one task: early in a month they are the newest runs and would push the others off its list."""
     from . import ledger
-    from .ui import month_start
     rnd = random.Random(SEED)
     start = month_start(now)
     span = max(3600.0, now - start - 6 * 3600)

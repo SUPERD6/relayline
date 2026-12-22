@@ -1198,7 +1198,7 @@ def test_short_single_line_description(page):
     queue.set_budget(root, 60)
     for i in range(60):
         queue.add(root, f"title{i}\n\u202e \u0007", "task", mode="read", to="codex")
-    op = grant_actions.op_for(srv.p, ["ccx", "q", "resume", "--cwd", str(root)])
+    op = ui_grants.op_for(srv.p, ["ccx", "q", "resume", "--cwd", str(root)])
     guard = grant_actions.guard(srv.p)
     target = guard.kinds["spend"].read_target(op)
     guard.kinds["spend"].read_target = lambda _: target
@@ -1739,7 +1739,7 @@ def test_chat_role_change_in_the_prompt_requires_another_preview(page, change, m
     path = daily_role(root, '[roles.defaults.build]\nmode="read"\n')
     r = post(srv, "/api/chat/prepare", {"role": "build", "task": "Read parser"})[1]
     gid, = rows(srv)
-    original = grant_actions.op_for(srv.p, r["argv"])
+    original = ui_grants.op_for(srv.p, r["argv"])
 
     def change_role():
         if change == "template":
@@ -1782,7 +1782,7 @@ def test_chat_confirmation_binds_one_of_two_commands(page):
     assert execute.call_args.args[1] == ["ccx", "run", "--grant", gid, *first["argv"][2:]]
     assert rows(srv)[other_gid]["state"] == "drafted"
     with pytest.raises(grants.Refused, match="mismatch"):
-        grant_actions.guard(srv.p).peek(gid, expect=grant_actions.op_for(srv.p, other["argv"]))
+        grant_actions.guard(srv.p).peek(gid, expect=ui_grants.op_for(srv.p, other["argv"]))
 
 
 def test_role_recheck_precedes_approval_and_runs_outside_the_ledger_lock(page, monkeypatch):
@@ -1799,7 +1799,7 @@ def test_role_recheck_precedes_approval_and_runs_outside_the_ledger_lock(page, m
 
     def fake_child(p, argv, folder):
         guard = grant_actions.guard(p)
-        op = grant_actions.op_for(p, argv)
+        op = ui_grants.op_for(p, argv)
         guard.kinds[op["kind"]].execute = lambda payload: {"exit": 0}
         guard.consume(gid, expect=op)
         return {"ok": True, "exit": 0}

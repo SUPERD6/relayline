@@ -138,7 +138,7 @@ def test_subdirectory_weak_checks_keep_their_main_key_in_soft_verdicts(tmp_path)
 def test_windows_worktree_consumers_recognize_uppercase_layouts(tmp_path, layout):
     import time
     from ccx import handoff
-    from ccx.commands.workqueue import _here
+    from ccx.queueruns import _here
     from ccx.config import Paths
 
     tmp_path = canonical(tmp_path)
@@ -192,7 +192,7 @@ def path_alias(tmp_path, request):
 @pytest.mark.parametrize("location", ["sibling", "inside"])
 def test_worktree_aliases_share_paths_and_project_keys(tmp_path, path_alias, location, monkeypatch):
     import time
-    from ccx import handoff, lanes, workspace
+    from ccx import handoff, lanes, queueruns, workspace
     from ccx.commands import workqueue
     from ccx.config import Paths
 
@@ -206,9 +206,9 @@ def test_worktree_aliases_share_paths_and_project_keys(tmp_path, path_alias, loc
     assert worktree_repo(alias_wt) == root
     assert worktree_repo(alias_wt / "src") == root
     assert ui.project_root(str(alias_wt)) == root
-    monkeypatch.setattr(workqueue, "_top", lambda root: None)
-    assert workqueue._here(alias_wt, root)
-    assert workqueue._here(wt, alias_root)
+    monkeypatch.setattr(queueruns, "_top", lambda root: None)
+    assert queueruns._here(alias_wt, root)
+    assert queueruns._here(wt, alias_root)
     assert ledger.check_key("check", str(alias_root)) == ledger.check_key("check", str(root))
     assert ledger.check_key("check", str(alias_wt)) == ledger.check_key("check", str(root))
     assert ledger.check_key("check", str(alias_wt / "src")) == ledger.check_key("check", str(wt / "src"))

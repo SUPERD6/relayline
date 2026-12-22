@@ -337,3 +337,8 @@ def _reply_address(parent: dict) -> str:
     """Whom a reply to `parent` goes to: its writer, or everyone when the person wrote it (as `ccx reply`)."""
     frm = str(parent.get("from") or "")
     return frm if board.vendor_of(frm) != "user" else "all"
+
+
+def month_start(now: float) -> float:
+    t = time.localtime(now)
+    return time.mktime((t.tm_year, t.tm_mon, 1, 0, 0, 0, 0, 0, -1))
