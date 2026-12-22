@@ -774,7 +774,10 @@ def _returning_reviewer(result: dict) -> dict | None:
         # a failure in the final attempt is inconsistent with a successful answer.
         if last.get("ok", True) is not True or last.get("kind", "ok") != "ok":
             return None
-        if (any(last.get(k) for k in ("error", "auth_problem", "stalled", "retry_after", "recovered"))
+        # #1677: a reset time next to a stated success is when the usage window ends, not a refusal
+        signs = ("error", "auth_problem", "stalled", "recovered") + (
+            () if last.get("ok") is True and last.get("kind") == "ok" else ("retry_after",))
+        if (any(last.get(k) for k in signs)
                 or last.get("timeout_context") is not None or _failed_launch(last)):
             return None
     actual = result.get("agent") or last.get("agent")
