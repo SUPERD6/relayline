@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -105,7 +106,12 @@ def capture(req, cfg: dict, p, run_dir: Path, previous: dict | None) -> tuple[st
             source = req.caller
         else:
             return "", empty
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError) as e:
+        if req.user_words_file:             # the person named it: the run goes on without it, but says so (#1670)
+            name = " ".join(req.user_words_file.split())
+            print(f"ccx: --user-words-file {name if len(name) <= 200 else name[:200] + '...'} could not be read "
+                  f"({getattr(e, 'strerror', None) or type(e).__name__}): the run goes on without the person's own words. "
+                  "It takes the path of a file, not the text itself", file=sys.stderr, flush=True)
         return "", empty
     text = sanitize(raw)
     if not text.strip():

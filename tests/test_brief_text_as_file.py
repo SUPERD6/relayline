@@ -14,6 +14,8 @@ LONG = "fix the parser and run the tests. " * 60
 def hub(tmp_path, monkeypatch):
     monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
     monkeypatch.chdir(tmp_path)
+    (tmp_path / ".ccx").mkdir()
+    (tmp_path / ".ccx" / "context.md").write_text("", encoding="utf-8")
     run = tmp_path / "hub" / "ccx" / "runs" / "r1"
     run.mkdir(parents=True)
     (run / "run.json").write_text(json.dumps({"run_id": "r1", "to": "codex", "cwd": str(tmp_path), "ok": True}), encoding="utf-8")
@@ -30,7 +32,8 @@ WITHOUT = "write it in quotes without "
     (["run", "--to", "codex", "the task", "--user-task-file"], "--user-task-file", False),
     (["run", "--to", "codex", "--bg", "the task", "--user-task-file"], "--user-task-file", False),
     (["resume", "r1", "--bg", "more", "--user-task-file"], "--user-task-file", False),
-    (["q", "add", "--plan"], "--plan", False), (["batch"], "ccx batch", False)], ids=lambda v: " ".join(v) if isinstance(v, list) else "")
+    (["q", "add", "--plan"], "--plan", False), (["batch"], "ccx batch", False),
+    (["inbox", "a note", "--file"], "--file", False)], ids=lambda v: " ".join(v) if isinstance(v, list) else "")
 @pytest.mark.parametrize("text", ["fix the parser", LONG, "first line\nsecond line?"], ids=["short", "long", "two lines"])
 def test_text_where_a_file_belongs_is_said_in_one_sentence(capsys, argv, option, has_text, text):
     assert cli.main([*argv, text]) == 3
@@ -38,6 +41,17 @@ def test_text_where_a_file_belongs_is_said_in_one_sentence(capsys, argv, option,
     assert "cannot read a file named" in out and f"{option} takes the path of a file" in out
     assert (WITHOUT + option in out) is has_text
     assert "\n" not in out and len(out) < 300 and "fix the parser and run the tests. " * 3 not in out
+
+
+@pytest.mark.parametrize("text", ["make it blue", LONG])
+def test_the_persons_words_given_as_text_are_missed_aloud(tmp_path, capsys, text):
+    """The run goes on without them, as documented; it said nothing."""
+    from ccx import user_words
+    from ccx.delegate import Request
+    req = Request(to="codex", brief="x", user_words_file=str(tmp_path / text))
+    assert user_words.capture(req, {}, None, tmp_path, None)[0] == ""
+    err = capsys.readouterr().err
+    assert "goes on without the person's own words" in err and len(err) < 500
 
 
 def test_a_grant_that_binds_the_file_says_the_same():

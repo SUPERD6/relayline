@@ -10,7 +10,7 @@ from pathlib import Path
 from .. import hooktimeout, leadmodel, learn, memory
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads
-from .common import _caller, _out, hook_text, read_user_text
+from .common import _caller, _out, hook_text, read_user_text, user_file
 
 import re
 
@@ -669,8 +669,10 @@ def cmd_inbox(a) -> int:
     if not root:
         raise ValueError("no project here: run `ccx project init` first")
     src = Path(a.file) if a.file else None
-    if src is not None and not src.exists():
-        raise FileNotFoundError(f"{src} not found")
+    if src is not None:
+        with user_file(a.file, "--file"):
+            if src.stat() and src.is_dir():
+                raise IsADirectoryError(a.file)
     text = None if src else (sys.stdin.read() if not sys.stdin.isatty() else "")
     _out(project.inbox_add(root, src, " ".join(a.note), by=a.by or _caller(None), text=text, name=a.name))
     return 0
