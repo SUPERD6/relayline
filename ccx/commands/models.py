@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 import time
 
-from .. import modeltable, newmodels
+from .. import modeltable
 from ..config import load_config, paths
 from .common import _out
 
@@ -22,6 +22,7 @@ def cmd_models(a) -> int:
         elif a.models_cmd == "back":
             _out(modeltable.back(p, cfg, a.agent))
         else:
+            from .. import newmodels
             modeltable.read(p)                 # a damaged file is said, not shown as "nothing replaced"
             asked = {}
             if a.check:
@@ -48,7 +49,7 @@ def cmd_models(a) -> int:
                            if allowed is None or allowed(r["agent"], m) else
                            "It is not in security.allowed_models: only the person adds one to that list")
                     print(f"  to try: {m}, in its own list since {time.strftime('%Y-%m-%d', time.localtime(at))}. "
-                          f"Nothing runs on it. {how}")
+                          f"No tier, routing table or reviewer names it. {how}")
                 if other := left.get("other"):
                     print(f"  also in its own list: {', '.join(other[:SHOWN])}"
                           + (f" and {len(other) - SHOWN} more (--json)" if len(other) > SHOWN else ""))

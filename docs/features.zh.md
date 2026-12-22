@@ -201,6 +201,16 @@ JSON 顶层的 `github` 字段用 `live` 表示刚查询成功，`cached` 表示
 短卡约 1200 字符，`ccx now --all` 列出全部事项，`ccx now --json` 输出全部事项（已合并 PR 受上面的条数限制）、分组和证据（留言没有运行证据）。
 不调用模型、不标记已读。用虚构项目和模拟的 `gh` 做过离线测试；两条 `gh pr list` 查询也用 gh 2.106.1 对真实仓库只读跑过（2026-12-19）。
 
+用 `ccx config set lead.now_inject true` 开启实验性提示（默认关闭，尚未在真实桌面应用中验证）。
+会话启动时，`ccx mem delta` 附上最多 1200 字符的现状卡，开启 `lead.slim_context` 时只列各组数量。
+每轮 `ccx turn` 只提示本会话上次看到卡片以来的变化，最多 300 字符。没有会话 ID 或没有变化时不加提示。
+两项上限都计入实际输出的换行符。只有会话短编号的显示长度变化时，不会触发提示。
+钩子拿得到会话号时，两个钩子都排除当前会话；GitHub 数据只读缓存。启动时先做维护，再用钩子剩余时间计算卡片（总时限默认 2 秒）。
+每轮卡里第一条变化太长时会截短；用 `ccx now --all` 查看省略的事项。同一会话的另一个钩子在 100 毫秒后仍未释放锁时，本次跳过卡片，待提示的变化留到下一轮。
+活跃会话即使没有变化，也会在记录满一天后刷新。定期启动维护会清理共享数据目录 `ccx/now-readers/` 下超过 7 天的会话记录和超过 1 小时的临时文件。
+没有启动钩子的工具可用 `ccx sync --only memory --apply` 更新托管规则，提醒它在会话开始时运行 `ccx now`。
+运行 `ccx config set lead.now_inject false` 关闭后，下次应用记忆同步时会移除这行提醒。
+
 共享数据目录里的一条坏记录可能让所有项目的卡片都显示不完整，另设 `CHECKPOINT_ROOT` 或在子目录里建了
 `.ccx/queue` 则可能让部分断点任务消失，且没有提示。
 只有通过 `ccx.py` 或 `bin/` 下的启动脚本运行 `now` 时，才会禁止写入 `__pycache__`。
@@ -736,10 +746,10 @@ Gemini 用的是 CLI 的别名，新型号出来不用改配置；Gemini CLI 没
 tiers.toml 也算）、按难度选模型用的那张表、`[review] by` 和 `also`、各 provider 的模型。`ccx models back` 退回上一次改动，再执行
 一次就再退一步；`--agent codex` 只管这一个工具。这个选择单独存在 `<hub>/ccx/models.json`，和程序分开；没有这个文件时一切照旧。
 - 新模型先按被它换掉的那个的能力估计起步，没有任何学到的结果。旧模型学到的东西留着，退回后继续算数。
-- 价格先看 ccx 自己的表；没有就看你自己写的 `[providers.<名字>] prices`（只对 `deepseek` 这类 provider 有用，
-  不要给 `codex`、`claude`、`dsh` 写），再看 task-routing 本来就存着的公开价目
-  （models.dev，每次刷新都会重新查）。都没有之前，它的花费显示为未知，只有选模型时先按旧模型的价估；按 token 付费的工具
-  会拒绝运行它，按难度选时仍用旧的。Claude 的全名（`claude-opus-5-5`）在那之前按它的别名计价，和以前一样。
+- 价格先看 ccx 自己的表；没有就看你自己写的价格（`deepseek` 这类 provider 写在 `[providers.<名字>] prices`，`dsh` 写在
+  `[pay_per_token.dsh] prices`，别的工具没有），再看 task-routing 本来就存着的公开价目（models.dev，每次刷新都会重新查）。
+  都没有之前，它的花费显示为未知，只有两处先按旧模型的价估：选模型，和子 agent 自己再派 agent 时的花费上限。按 token
+  付费的工具会拒绝运行它，按难度选时仍用旧的。Claude 的全名（`claude-opus-5-5`）在那之前按它的别名计价，和以前一样。
 - 新模型用不了时（Codex 自己的清单里没有，或账号被拒绝过），按难度选和换模型都会退回旧的那个（`dsh` 没有自己的能力档，
   不会退回，看到的是它自己的报错）。
 - 换上后有没有变差，从你判过对错的运行里看：换上以来「没有一次做对」的件数，和旧模型在换之前 90 天的比，同类的活、同样的强度
@@ -762,6 +772,8 @@ model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后
   出厂是关的。
 - 第一次问到的那张表是起点，里面的不算新。不能确定已登录的工具不问。Claude Code 和 Gemini CLI 没有这种表；`opus`、`sonnet`、
   `haiku` 和 `pro`、`flash` 自己就跟着最新的走。
+- `ccx agents --now --refresh` 也会问型号表，一天一次。问到的表最多算 8 天：配置的型号一个都不在表里、也没在这里跑成功过的工具，
+  在 `ccx agents --now` 里是 `unknown`，接手时排得靠后。
 - 问到的表存在 `<hub>/ccx/agents-asked.jsonl`。Codex 的回答格式是照它公开的源码写的，用假程序测过，还没在真账号上跑过。
 
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。

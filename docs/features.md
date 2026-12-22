@@ -240,6 +240,20 @@ when no snapshot can be shown. A cached snapshot must be a JSON object with a `p
 with their group and evidence (board messages have no run evidence). No model or read receipts.
 Tested offline with synthetic projects and a fake `gh`; the two `gh pr list` queries were also run read-only against a real repository with gh 2.106.1 (2026-12-19).
 
+`ccx config set lead.now_inject true` enables experimental hook summaries (off by default, untested in a real desktop app).
+`ccx mem delta` adds up to 1,200 characters at session start, or just group counts with `lead.slim_context`.
+`ccx turn` adds up to 300 characters of changes since that session's last card. It adds nothing when the session ID
+is missing or nothing changed. Both limits include the printed line endings. A change to a short session ID
+alone triggers no alert. Both hooks omit the reader's own session when the hook knows its id, and use only cached GitHub data.
+The card runs after startup maintenance within the hook's time limit (2 seconds by default). A turn's first
+change too long for its card is cut to fit; use `ccx now --all` for omitted items.
+If another hook for the same reader is still busy after 100 ms, the new hook skips the card
+and leaves pending changes for the next turn. Active readers refresh their saved state after a day even without
+changes. Periodic startup maintenance removes reader files in the hub's `ccx/now-readers/` older than 7 days
+and temporary writes older than one hour.
+For tools without a start hook, `ccx sync --only memory --apply` updates the managed block to suggest running `ccx now` at startup.
+After `ccx config set lead.now_inject false`, the next applied memory sync removes that line.
+
 A damaged record in the shared hub can mark every project's card incomplete, while a custom `CHECKPOINT_ROOT`
 or a subfolder's `.ccx/queue` can hide checkpoint tasks without warning.
 Only the `ccx.py` and `bin/` launchers suppress `__pycache__` writes for `now`.
@@ -1296,12 +1310,12 @@ and the models of a provider. `ccx models back` takes the last change back, and 
 codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the program; without that file nothing changes.
 - The new model starts from the ability guess of the one it replaces, with nothing learned yet. What was learned about
   the old one is kept and counts again after `back`.
-- Its price comes from ccx's table; if that does not have it, from your own `[providers.<name>] prices` (a provider
-  such as `deepseek`; not `codex`, `claude` or `dsh`), then from the published list task-routing already keeps
-  (models.dev), looked up again each time that list is refreshed. Until one of them has it, the cost of its runs shows
-  as unknown and only the pick estimates with the old model's price; a tool paid per token refuses to run it, and a
-  pick by difficulty stays on its old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then,
-  as before.
+- Its price comes from ccx's table; if that does not have it, from your own prices (`[providers.<name>] prices` for a
+  provider such as `deepseek`, `[pay_per_token.dsh] prices` for `dsh`; the others have none), then from the published
+  list task-routing already keeps (models.dev), looked up again each time that list is refreshed. Until one of them
+  has it, the cost of its runs shows as unknown, and only two places estimate with the old model's price: the pick, and
+  the cap on what a sub-agent's own sub-agents spend. A tool paid per token refuses to run it, and a pick by difficulty
+  stays on its old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then, as before.
 - While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
   difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error).
 - Whether it does worse than the old one is read from your judged runs: the pieces not right the first time since the
@@ -1332,6 +1346,8 @@ tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-mode
 - The first list is the starting point: what is in it is not called new. A tool you are not known to be logged in to is
   not asked. Claude Code and Gemini CLI have no such list; `opus`, `sonnet`, `haiku` and `pro`, `flash` follow the
   newest by themselves.
+- `ccx agents --now --refresh` reads the lists too, once a day. A list counts for up to 8 days: a tool with none of its
+  configured models in it, and none that has worked here, is `unknown` in `ccx agents --now` and a later choice to take over.
 - The lists are kept in `<hub>/ccx/agents-asked.jsonl`. Codex's answer was built from its published source and tested
   with a fake, not on a real account yet.
 
