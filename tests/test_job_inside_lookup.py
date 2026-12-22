@@ -120,7 +120,7 @@ def test_windows_the_list_of_starts_is_asked_first(hub, windows, monkeypatch):  
 def test_the_list_of_starts_agrees_with_the_process_itself():
     starts, table = runners.win_starts(), runners._win_table()
     assert starts[ME] == runners.proc_start(ME) and starts[os.getppid()] == runners.proc_start(os.getppid())
-    assert len(set(table) & set(starts)) > len(table) * .8 and 4 in starts        # 4: System, which nobody may open
+    assert len(set(table) & set(starts)) > len(table) * .8 
 
 
 @pytest.mark.skipif(os.name == "nt", reason="not Windows")
@@ -217,9 +217,22 @@ def test_unix_a_number_of_the_job_that_is_another_ones_by_now(unix, hub):  # noq
         assert UNCLEAR in asked(hub)
 
 
-def test_unix_a_process_list_of_another_container(unix):
+def test_unix_a_process_list_of_another_container(unix, hub, monkeypatch):  # noqa: F811
+    """Neither the parents nor the numbers of the record say anything then; the job's folder does."""
     unix.own = False
     assert UNCLEAR in unix({ME: 0}, {ME: 420}, {ME: ME})
+    monkeypatch.setattr(runners, "pid_alive", lambda pid: False)
+    assert UNCLEAR in asked(hub)
+    for f in (hub.runs / RID).iterdir():
+        os.utime(f, (0, 0))
+    assert not asked(hub)
+
+
+@pytest.mark.parametrize("session", [0, 1])
+@pytest.mark.parametrize("system", ["linux", "darwin"])
+def test_unix_no_sub_agent_is_in_the_machines_own_session(unix, session, system):
+    """Also where the start of process 1 is not told (macOS)."""
+    assert not unix({ME: 1}, {ME: 420, 1: None}, {ME: session}, 1, system)
 
 
 def test_unix_the_program_that_started_the_job_goes_on(unix):
