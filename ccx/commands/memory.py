@@ -511,6 +511,16 @@ def cmd_mem(a) -> int:
                 parts.append(say("hint_presets", p, names=names))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "presets")
+        try:                           # routing.find_models: a model that turned up in a tool's own list, said once
+            hints(parts, a.as_)
+            from .. import modeltable
+            from ..config import load_config
+            from ..lang import say
+            new = modeltable.to_tell(p, load_config(p), mark=not a.peek)
+            if new:
+                parts.append(say("hint_new_models", p, models=new))
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "new models")
         hints(parts, a.as_)
         out = "\n\n".join(x for x in parts if x)
         hints(parts, a.as_)

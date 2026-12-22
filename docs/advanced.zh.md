@@ -90,7 +90,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `uninstall` | 移除 ccx 的钩子、标记块和链接；不带 `--apply` 只演练 | 普通功能 |
 | `repair` | 重算修正计数方式之前写下的账本行；不带 `--apply` 只演练 | 普通功能 |
 | `agents` | 每个智能体 CLI：厂商、能做什么、测过的版本 | 普通功能 |
-| `models` | 每个工具现在用哪个模型；`use 新模型 --for 旧模型`（`--agent`）、`back`（`--agent`）、`--json`：见[功能详解](features.zh.md) | 实验性（只做过工程检查） |
+| `models` | 每个工具现在用哪个模型；`use 新模型 --for 旧模型`（`--agent`）、`back`（`--agent`）、`--check`（去问各工具有没有新型号）、`--json`：见[功能详解](features.zh.md) | 实验性（只做过工程检查） |
 | `ability` | （`set` 不推荐：不影响路由，选模型用 `run --to` / `--model`）按任务看模型证据和你的偏好：`show`、`rebuild`、`set 厂商.模型 任务 prefer\|avoid\|clear`、`--json`；只作参考 | 普通功能（偏好暂时不影响路由） |
 | `roles` | 可选的角色分配：`show`、`set`、`unset`、`--cwd`、`--project`、`--ability` | 实验性（只有假 CLI）；默认为空 |
 | `relay` | 额度接力：`capture` 和 `continue`（`capture`：`--hook`、`--source`、`--session-id`、`--goal`、`--progress`、`--next-step`、`--check`；`continue`：`--to`、`--budget-seconds`、`--old-stopped`、`--launch`、`--force-unconfirmed`、`--check`、`--use-packet-check`、`--check-timeout-seconds`；两者都有：`--cwd`、`--git-timeout-seconds`） | 实验性（需主动开启，不做透明接管；见 [relay](relay.zh.md)） |
@@ -174,6 +174,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `routing.small_self_overhead_usd`（0.035）、`routing.small_self_quota`（0.9） | `cost` 的门槛，和用到多少额度后小活照旧委派 | 实验性（0.035 是 pg1 账本中位数） |
 | `routing.small_self_run`（`false`） | 对主导拒绝小活的 `ccx run`；`--force` 可绕过 | 实验性 |
 | `routing.strict_escalate`（`false`） | 没验收的写入或严格接口跳过最便宜的一档 | 实验性 |
+| `routing.find_models`（`false`） | 每天开会话时问一次官方工具有没有新型号；只说一声，不会自己用上 | 实验性（只用假程序测过） |
 | `routing.cold_start`（`false`） | 候选都没有学到的结果时，首档从 `[cold_start]` 查 | 实验性（阈值是暂定值） |
 | `defaults.ab_self_rate`（0.1），环境变量 `CCX_AB_RATE` | 可派任务里让主导自己做、用来量节省的比例；0 = 关 | 普通功能 |
 | `defaults.max_escalations`（1） | 验证失败后最多再升几档 | 普通功能 |

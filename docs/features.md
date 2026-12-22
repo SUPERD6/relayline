@@ -1280,6 +1280,18 @@ it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the prog
 - `opus`, `sonnet` and `haiku` always mean Claude Code's newest. `ccx models use claude-opus-5-5 --for opus` stays on
   one version.
 
+**Finding new models (experimental).** `ccx models --check` asks the tools' own programs which models your account has:
+Codex (`codex app-server`, model/list) and Antigravity 1.6.1 or newer (`agy models`). No model is asked. `ccx models` then
+shows under each tool a model that was not in an earlier list as "to try" for 30 days, and the other ones ccx does not
+use. Nothing found is ever used by itself: you try it with `--model` and put it in use with `ccx models use`.
+- `ccx config set routing.find_models on` does the check once a day at session start, in the background (the session does
+  not wait), and the next session start says once that there is a new one. Off as shipped.
+- The first list is the starting point: what is in it is not called new. A tool you are not known to be logged in to is
+  not asked. Claude Code and Gemini CLI have no such list; `opus`, `sonnet`, `haiku` and `pro`, `flash` follow the
+  newest by themselves.
+- The lists are kept in `<hub>/ccx/agents-asked.jsonl`. Codex's answer was built from its published source and tested
+  with a fake, not on a real account yet.
+
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
@@ -1588,7 +1600,7 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   Antigravity leaves no quota on this computer, so its own quota command is started too when its last answer is that old
   (and its list of models, once a day); not when `auto_refresh_min` is 0.
 - `--refresh` reads the quota now. Codex (`codex app-server`) and Antigravity (`agy usage`, 1.6.1 or newer) say it
-  themselves, without a model, in 2 to 5 seconds; so does Antigravity its list of models (`agy models`, once a day).
+  themselves, without a model, in 2 to 5 seconds; and, once a day, their list of models.
   Only where that is not possible (Claude), or failed for Codex, and the reading is missing or old, is the tiny quota
   request described above sent; the output says to whom (`requests`). The answers are kept in `<hub>/ccx/agents-asked.jsonl`,
   without account, plan or address.

@@ -2,10 +2,14 @@
 from __future__ import annotations
 
 import sys
+import time
 
 from .. import modeltable
 from ..config import load_config, paths
 from .common import _out
+
+
+SHOWN = 6
 
 
 def cmd_models(a) -> int:
@@ -19,14 +23,29 @@ def cmd_models(a) -> int:
             _out(modeltable.back(p, cfg, a.agent))
         else:
             modeltable.read(p)                 # a damaged file is said, not shown as "nothing replaced"
+            asked = {}
+            if a.check:
+                from .. import available
+                asked = available.ask_models(p, cfg)
             rows = modeltable.rows(p, cfg)
             if a.json:
-                _out({"models": rows})
+                _out({"models": rows, **({"asked": asked} if a.check else {})})
                 return 0
+            for agent, said in asked.items():
+                if said != "ok":
+                    print(f"{agent} was not asked for its models: {said}" if said.startswith("not ")
+                          else f"{agent} did not say its models: {said}")
             for r in rows:
                 print(f"{r['agent']}: " + (" · ".join(f"{t} {m}" for t, m in r["tiers"].items()) or "no tiers"))
                 for old, new in r["replaced"].items():
                     print(f"  {new} runs in place of {old} (ccx models back --agent {r['agent']})")
+                left = r["not_used"] or {}
+                for m, at in (left.get("new") or {}).items():
+                    print(f"  to try: {m}, in its own list since {time.strftime('%Y-%m-%d', time.localtime(at))}. Nothing "
+                          f"runs on it. Try it: ccx run --to {r['agent']} --model {m}; put it in use: ccx models use {m} --for OLD")
+                if other := left.get("other"):
+                    print(f"  also in its own list: {', '.join(other[:SHOWN])}"
+                          + (f" and {len(other) - SHOWN} more (--json)" if len(other) > SHOWN else ""))
     except (ValueError, OSError) as e:
         print(f"ccx models: {e}", file=sys.stderr)
         return 1
@@ -36,6 +55,8 @@ def cmd_models(a) -> int:
 def register(sub) -> None:
     ap = sub.add_parser("models", help="which model each tool runs; use a newer one, or go back, without updating ccx")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--check", action="store_true",
+                    help="first ask each tool's own program which models the account has (no model is asked)")
     ap.set_defaults(fn=cmd_models, models_cmd="show")
     commands = ap.add_subparsers(dest="models_cmd")
     use = commands.add_parser("use", help="run MODEL wherever ccx's tables name OLD")

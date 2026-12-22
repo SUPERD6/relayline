@@ -557,6 +557,9 @@ SETTINGS = {
     "routing.require_ready": (_bool, "true | false: prefer installed CLIs with local login evidence (default true)"),
     "routing.small_self_run": (_bool, "true | false: experimental small-task run refusal for leads; --force bypasses (default false)"),
     "routing.strict_escalate": (_bool, "true | false: experimental cheapest-rung guard for unchecked writes or strict interfaces (default false)"),
+    "routing.find_models": (_bool, "true | false: experimental: once a day, at session start, ask each tool's own program "
+                                   "which models the account has (no model is asked); a new one is said once and shown "
+                                   "by `ccx models`, never used by itself (default false)"),
     "routing.cold_start": (_bool, "true | false: experimental: with no learned outcome yet for the candidate "
                                   "vendors, task-routing's first rung takes its tier from the [cold_start] table "
                                   "(kind, difficulty b); a person's --to/--model/--tier/--provider (--effort with "

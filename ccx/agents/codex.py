@@ -243,10 +243,9 @@ MODEL_ARGS = finder(long=("--model",), short=("-m",), config=("-c", "--config"),
 RUN_VARS = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_CI", "CODEX_SANDBOX",
             "CODEX_SANDBOX_NETWORK_DISABLED")
 
-def ask_quota(argv: list[str], env: dict) -> list[dict]:
-    """`codex app-server`, the program's own JSON interface (one object a line, no "jsonrpc" field): account/rateLimits/read
-    asks the service for the quota without a model. Seen with codex-cli 0.177.3 (logged in, about 4 s) and 0.179.0
-    (logged out: an error). The answer's plan and account id are not kept."""
+def _app_server(argv: list[str], env: dict, method: str, params: dict | None = None) -> dict:
+    """The "result" of one question to `codex app-server`, the program's own JSON interface (one object a line, no
+    "jsonrpc" field). No model is asked. ValueError with what it says when it refuses."""
     def answer(line: str) -> dict | None:
         try:
             got = loads_deep_safe(line)
@@ -255,13 +254,20 @@ def ask_quota(argv: list[str], env: dict) -> list[dict]:
         return got if isinstance(got, dict) and got.get("id") == 2 else None
     lines = converse([*argv, "app-server"], [
         {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "ccx", "title": "ccx", "version": "1"}}},
-        {"method": "initialized"}, {"id": 2, "method": "account/rateLimits/read"}], answer, env=env, timeout=ASK_TIMEOUT)
+        {"method": "initialized"}, {"id": 2, "method": method, **({"params": params} if params is not None else {})}],
+        answer, env=env, timeout=ASK_TIMEOUT)
     got = (answer(lines[-1]) if lines else None) or {}
-    result = got.get("result")
-    limits = result.get("rateLimits") if isinstance(result, dict) else None
+    if isinstance(got.get("error"), dict):
+        raise ValueError(str(got["error"].get("message") or "error"))
+    return got["result"] if isinstance(got.get("result"), dict) else {}
+
+
+def ask_quota(argv: list[str], env: dict) -> list[dict]:
+    """account/rateLimits/read asks the service for the quota. Seen with codex-cli 0.177.3 (logged in, about 4 s) and
+    0.179.0 (logged out: an error). The answer's plan and account id are not kept."""
+    limits = _app_server(argv, env, "account/rateLimits/read").get("rateLimits")
     if not isinstance(limits, dict):
-        error = got.get("error")
-        raise ValueError(str(error.get("message") or "error") if isinstance(error, dict) else "no quota in its answer")
+        raise ValueError("no quota in its answer")
     out = []
     for name in ("primary", "secondary"):
         w = limits.get(name)
@@ -271,6 +277,17 @@ def ask_quota(argv: list[str], env: dict) -> list[dict]:
             raise ValueError("a quota window it does not give the use of")
         out.append({"window": name, "used": w["usedPercent"] / 100, "resets_at": w.get("resetsAt"),
                     "window_minutes": w.get("windowDurationMins")})
+    return out
+
+
+def ask_models(argv: list[str], env: dict) -> list[str]:
+    """model/list: what its model picker shows. Shape from openai/codex, app-server-protocol (ModelListResponse, read
+    2026-12-22); not run against a real account yet."""
+    got = _app_server(argv, env, "model/list", {"limit": 200}).get("data")
+    out = [m["model"] for m in got if isinstance(m, dict) and isinstance(m.get("model"), str) and not m.get("hidden")] \
+        if isinstance(got, list) else []
+    if not out:
+        raise ValueError("no models in its answer")
     return out
 
 
@@ -285,7 +302,7 @@ ADAPTER = Adapter(
     context_file="AGENTS.md", start_hook="config.toml [hooks] SessionStart (trust once in /hooks)",
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
-    ask_quota=ask_quota,
+    ask_quota=ask_quota, ask_models=ask_models,
     live_cost=True, turn_hook=False, model_args=MODEL_ARGS,
     label="Codex", login_files=("auth.json",), login_how=("codex login",),
     lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),

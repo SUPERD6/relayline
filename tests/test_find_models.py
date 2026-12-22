@@ -1,0 +1,151 @@
+"""Finding new models (`ccx models --check`, routing.find_models): the tools' own programs are asked, nothing new is used
+by itself. Fakes only."""
+import json
+import os
+import subprocess
+import time
+
+import pytest
+
+from ccx import agents, available, modeltable, startup_maintenance
+from ccx.commands.models import cmd_models
+from ccx.config import load_config, paths
+from ccx.plan import tier_spec
+from test_available import _doctor_run, agy, logged_in
+from vendor_combo import installed
+
+SOL = "gpt-6.1-sol"
+
+
+class Args:
+    json, check, models_cmd = False, False, "show"
+
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+@pytest.fixture
+def codex(monkeypatch):
+    installed(monkeypatch, ("codex",))
+    logged_in("codex")
+    monkeypatch.setattr(available, "_run", _doctor_run)
+    monkeypatch.setattr("ccx.quota._probe_agent", lambda p, agent: pytest.fail(f"a model request to {agent}"))
+
+    def lists(*names):
+        monkeypatch.setenv("FAKE_CODEX_MODELS", " ".join(names))
+        return available.ask_models(paths(), load_config(paths()))
+    return lists
+
+
+def left(agent="codex", **kw):
+    return modeltable.not_used(paths(), load_config(paths()), agent, **kw)
+
+
+def wrote(p, agent, *lists):
+    p.state.mkdir(parents=True, exist_ok=True)
+    with open(available._asked_file(p), "a", encoding="utf-8") as fh:
+        fh.writelines(json.dumps({"ts": ts, "agent": agent, "models": m, "version": "1"}) + "\n" for ts, m in lists)
+
+
+def test_a_model_that_turns_up_later_is_one_to_try_and_runs_nothing(codex, capsys):
+    p = paths()
+    assert left() is None                                             # never asked
+    assert codex(SOL, "gpt-5-old", "-gpt-secret")["codex"] == "ok"
+    assert left() == {"new": {}, "other": ["gpt-5-old"]}              # there from the first look: not news; hidden: left out
+    codex(SOL, "gpt-5-old", "gpt-7-sol")
+    got = left()
+    assert list(got["new"]) == ["gpt-7-sol"] and abs(got["new"]["gpt-7-sol"] - time.time()) < 60
+    cfg = load_config(p)
+    assert "gpt-7-sol" not in {tier_spec(cfg, t, "codex")["model"] for t in ("T1", "T2", "T3", "T4")}
+    assert not modeltable.path(p).exists()
+    assert cmd_models(Args()) == 0
+    out = capsys.readouterr().out
+    assert "to try: gpt-7-sol" in out and "ccx models use gpt-7-sol --for OLD" in out and "also in its own list: gpt-5-old" in out
+    assert left(now=time.time() + 31 * 86400) == {"new": {}, "other": ["gpt-5-old", "gpt-7-sol"]}
+
+
+def test_a_model_put_in_use_or_no_longer_listed_is_not_shown(codex):
+    p = paths()
+    codex(SOL)
+    codex(SOL, "gpt-7-sol", "gpt-7-luna")
+    modeltable.use(p, load_config(p), "gpt-7-sol", SOL)
+    assert list(left()["new"]) == ["gpt-7-luna"]
+    modeltable.back(p, load_config(p))
+    assert list(left()["new"]) == ["gpt-7-luna"]                      # it was tried: no news any more
+    codex(SOL)
+    assert left() == {"new": {}, "other": []}
+
+
+def test_a_failed_question_keeps_the_last_list_and_says_so(codex, capsys):
+    codex(SOL)
+    assert codex()["codex"] == "no models in its answer"
+    assert left() == {"new": {}, "other": []}
+    assert cmd_models(Args(check=True)) == 0
+    out = capsys.readouterr().out
+    assert "codex did not say its models: no models in its answer" in out and "antigravity was not asked" in out
+
+
+def test_a_tool_not_known_to_be_logged_in_is_not_asked(monkeypatch):
+    installed(monkeypatch, ("codex",))
+    monkeypatch.setattr(available, "_run", _doctor_run)
+    monkeypatch.setenv("FAKE_CODEX_LOGIN", "Not logged in")
+    monkeypatch.setattr(available, "_ask_official", lambda *a: pytest.fail("asked"))
+    assert available.ask_models(paths(), load_config(paths()))["codex"] == "not known to be logged in"
+
+
+def test_antigravity_is_asked_the_same_way(monkeypatch, tmp_path):
+    monkeypatch.setattr(available, "_run", _doctor_run)
+    agy(monkeypatch, tmp_path)
+    assert available.ask_models(paths(), load_config(paths()))["antigravity"] == "ok"
+    assert left("antigravity")["new"] == {} and left("antigravity")["other"]
+
+
+def test_before_a_run_codex_is_asked_for_its_quota_only(codex, monkeypatch):
+    p, cfg, seen = paths(), load_config(paths()), []
+    agents.cache_version(p, "codex", "0.179.0", available._binary("codex"))
+    monkeypatch.setattr(available, "_ask_official", lambda p_, c, a, want: seen.append(set(want)) or {})
+    available._refresh_official(p, cfg, ["codex"], True, 60)
+    available._refresh_official(p, cfg, ["codex"], False, 60)
+    assert seen == [{"quota"}, {"quota", "models"}]
+
+
+def on(p, value=True):
+    cfg = load_config(p)
+    return {**cfg, "routing": {**cfg["routing"], "find_models": value}}
+
+
+def test_the_daily_check_is_off_and_starts_once_a_day(monkeypatch):
+    p, started = paths(), []
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: started.append(argv[-2:]))
+    assert modeltable.check_later(p, load_config(p)) is False and not (p.state / "models-check.stamp").exists()
+    assert modeltable.check_later(p, on(p)) is True and modeltable.check_later(p, on(p)) is False
+    assert started == [["models", "--check"]]
+    f = p.state / "models-check.stamp"
+    os.utime(f, (time.time() - 90000,) * 2)
+    assert modeltable.check_later(p, on(p)) is True
+    monkeypatch.setattr(modeltable, "check_later", lambda p_, cfg: started.append("start"))
+    startup_maintenance.maintain(p)
+    assert "start" in started
+
+
+def test_a_session_is_told_once(monkeypatch):
+    p, now = paths(), time.time()
+    wrote(p, "codex", (now - 9000, [SOL]), (now - 60, [SOL, "gpt-7-sol"]))
+    assert modeltable.to_tell(p, load_config(p)) == ""                # off
+    assert modeltable.to_tell(p, on(p), mark=False) == "codex gpt-7-sol" == modeltable.to_tell(p, on(p))
+    assert modeltable.to_tell(p, on(p)) == ""
+    wrote(p, "codex", (time.time() + 5, [SOL, "gpt-7-sol", "gpt-7-luna"]))
+    assert modeltable.to_tell(p, on(p)) == "codex gpt-7-luna"
+
+
+def test_the_session_start_says_it(monkeypatch, capsys):
+    from ccx import cli
+    p, now = paths(), time.time()
+    wrote(p, "codex", (now - 9000, [SOL]), (now - 60, [SOL, "gpt-7-sol"]))
+    assert cli.main(["config", "set", "routing.find_models", "on"]) == 0
+    monkeypatch.setattr(startup_maintenance, "maintain", lambda p_: None)
+    capsys.readouterr()
+    cli.main(["mem", "delta", "--as", "claude"])
+    first = capsys.readouterr().out
+    cli.main(["mem", "delta", "--as", "claude"])
+    assert "codex gpt-7-sol" in first and "gpt-7-sol" not in capsys.readouterr().out
