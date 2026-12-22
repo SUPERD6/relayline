@@ -146,7 +146,7 @@ class TestReviewerRun(AdapterEnv):
             '[roles]\nbuilder = "codex:gpt-6-luna:low"\n[roles.defaults.builder]\nreview = "off"\n', encoding="utf-8")
         unnamed = json.loads(self.write("--role", "builder").stdout)
         self.assertEqual(self.rec(unnamed["run_id"])["review_mode"], "off")
-        r = self.write("--role", "builder", "--reviewer", "claude:opus:high", FAKE_WRITE="half.py=x = 2")
+        r = self.write("--role", "builder", "--reviewer", "claude:opus:high", FAKE_WRITE="other.py=x = 2")
         self.assertEqual(self.rec(json.loads(r.stdout)["run_id"])["review"]["by"], "claude:opus:high", r.stdout + r.stderr)
         r = self.write("--role", "builder", "--reviewer", "claude", "--review", "off")
         self.assertIn("contradict", r.stdout + r.stderr)
