@@ -31,7 +31,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `--jobs write` | 还能开改文件的活 |
 | `--check 名字=命令` | 派活时可以点名的验收命令，可写多次。AI 只能选名字 |
 | `--max-usd 2` | 一件活最多花多少 |
-| `--wait-limit 50` | 一次 `ccx_show` 最多等几秒。客户端自己也有工具超时（多为 60 秒），要加长就两边一起加 |
+| `--wait-limit 50` | 一次 `ccx_show` 最多等几秒。客户端自己也有工具超时。Claude Code 是 30 分钟没有回应才断（[官方文档](https://code.claude.com/docs/en/mcp)，2026-12-22 查），可以写 600，少问几次；别家没查到，50 是保守的猜测 |
 | `--rules-ok` | 只有你能加，意思见下面 |
 
 ### 加上 `--rules-ok` 代表什么

@@ -32,7 +32,7 @@ AI that connects, by its name in ccx.
 | `--jobs write` | also start jobs that change files |
 | `--check NAME=COMMAND` | an acceptance check a job may name. Repeatable. The AI can only pick a name |
 | `--max-usd 2` | spending cap of one job |
-| `--wait-limit 50` | most seconds one `ccx_show` waits. Clients end a slow tool call after their own limit (often 60 s); raise both together |
+| `--wait-limit 50` | most seconds one `ccx_show` waits. Clients end a slow tool call after a limit of their own. Claude Code's is 30 minutes without an answer ([its docs](https://code.claude.com/docs/en/mcp), read 2026-12-22), so 600 is fine there and saves calls; for others 50 is a cautious guess |
 | `--rules-ok` | only you can add it. See below |
 
 ### What `--rules-ok` means
