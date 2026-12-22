@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -9,8 +10,9 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
-from ccx import budget_hold, queue as wq
+from ccx import budget_hold, queue as wq, resources
 from ccx.commands import workqueue
 from ccx.config import Paths
 from test_queue_pipeline import QEnv
@@ -29,15 +31,18 @@ class Loops(unittest.TestCase):
         self.addCleanup(setattr, workqueue, "_one", orig)
         workqueue._one = self.one
         self.said, self.stop_after, self.unpriced = "", None, False
+        self.trees: dict[str, bool] = {}
+        self.takes = 0.3
 
-    def one(self, it, root, caller, p, cfg, warm=None, got=None):
+    def one(self, it, root, caller, p, cfg, warm=None, got=None, worktree=False):
         with self.lock:
+            self.trees[it["id"]] = worktree
             self.live += 1
             self.peak = max(self.peak, self.live)
             self.started.append(it["id"])
             self.live_at_start.append(self.live)
         wq.update(root, it["id"], status="doing")
-        time.sleep(0.3)
+        time.sleep(self.takes)
         with self.lock:
             self.live -= 1
         wq.update(root, it["id"], status="done", cost_usd=float(it["brief"]))
@@ -170,6 +175,56 @@ class TestSideBySide(Loops):
         self.stop_after = 1
         stop, _ = self.run_queue(how)
         self.assertEqual((stop["stopped"], len(self.started)), ("ccx stop", 1))
+
+    def writers(self, n, clean=True):
+        run = lambda *a: subprocess.run(["git", *a], cwd=self.root, check=True, capture_output=True)   # noqa: E731
+        run("init", "-q")
+        (self.root / ".gitignore").write_text(".ccx/\n", encoding="utf-8")
+        run("add", ".gitignore")
+        run("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x")
+        if not clean:
+            (self.root / "mine.txt").write_text("x", encoding="utf-8")
+        return [wq.add(self.root, "t", "3", mode="write")["id"] for _ in range(n)]
+
+    def test_writers_the_budget_holds_back_still_get_their_own_worktree(self):
+        # the first goes alone, as its cost is not known; left in the project folder, its changes would keep the
+        # two after it, which start together, from having worktrees
+        ids = self.writers(3)
+        wq.set_budget(self.root, 20)
+        self.run_queue()
+        self.assertEqual(self.live_at_start, [1, 1, 2])
+        self.assertEqual([self.trees[i] for i in ids], [True, True, True])
+
+    def test_a_writer_with_nobody_after_it_works_in_the_project_folder(self):
+        ids = self.writers(1)
+        wq.set_budget(self.root, 20)
+        self.run_queue()
+        self.assertEqual(self.trees, {ids[0]: False})
+
+    def test_writers_one_after_another_in_a_folder_with_changes_do_not_share_it(self):
+        self.writers(2, clean=False)
+        wq.set_budget(self.root, 20)
+        shared: list = []
+        orig = workqueue._refill
+        with mock.patch.object(workqueue, "_refill", lambda *a: orig(*a, shared=shared)):
+            self.run_queue()
+        self.assertEqual((self.peak, shared), (1, []))
+
+    @both
+    def test_a_raised_budget_is_seen_while_a_piece_still_runs(self, how):
+        self.add(3, 2, budget_usd=3)
+        wq.set_budget(self.root, 4)
+        orig = workqueue._one
+
+        def one(it, *a, **kw):
+            if not self.started:                        # raised only after the second was held back
+                threading.Timer(0.1, wq.set_budget, (self.root, 20)).start()
+                self.takes = 1.5
+            return orig(it, *a, **kw)
+        workqueue._one = one
+        with mock.patch.object(resources, "POLL", 0.1):
+            self.run_queue(how)
+        self.assertEqual(self.peak, 2)
 
     def test_a_budget_set_while_a_piece_runs_counts_that_piece(self):
         holds = workqueue._holds(None, None)

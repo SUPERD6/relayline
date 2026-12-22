@@ -856,20 +856,23 @@ def _writer(it: dict) -> bool:
     return _mode(it)["mode"] == "write"
 
 
-def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict) -> dict[str, bool]:
+def _place(root: Path, new: list[str], alongside: dict[str, bool], st: dict, waiting: int = 0) -> dict[str, bool]:
     """{writer id: True} for the writers about to start that get their own git worktree. Writers that run at the
     same time (these and `alongside`, {writer still running: in a worktree}) must not trample each other: with more
     than one, each new one gets a worktree, as in `ccx batch`. Outside git there is no worktree, and with uncommitted
     changes a worktree (made from the last commit) would miss them: then they share the folder, as before (listed
-    in st["shared"]); task-split's `files` keep them apart. st["git"] caches whether the project is in git."""
-    if not new or len(new) + len(alongside) < 2:
+    in st["shared"]); task-split's `files` keep them apart. st["git"] caches whether the project is in git.
+    `waiting`: writers with a free slot that wait for room in the budget only (#1571). They may start beside these, or
+    after them in a folder these left with changes, so they count as if they started now."""
+    if not new or len(new) + len(alongside) + waiting < 2:
         return {}
     if st.get("git") is None:
         st["git"] = _in_git(root)
     if not st["git"]:
         return {}
     if not _clean(root):
-        st["shared"] += [i for i, tree in alongside.items() if not tree] + new
+        if len(new) + len(alongside) > 1:              # else it is alone in the folder: nobody to share it with
+            st["shared"] += [i for i, tree in alongside.items() if not tree] + new
         return {}
     return {i: True for i in new}
 
@@ -1054,6 +1057,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
         live: dict = {}                 # future -> (item, got, in a worktree)
         while True:
             held: dict = {}             # #1259: item id -> the other folders' runs it waits for this round
+            short: list[dict] = []      # #1571: the ones with a free slot that wait for room in the budget
             claims: dict[str, str | None] = {}
             if stop is None and (first or later or not a.once):
                 wq.propagate(root, wq.failure_limit(cfg))
@@ -1074,6 +1078,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         if any(wq.clash(it, o, root) for o in running + new):
                             continue
                         if not holds.take(q, it):
+                            short.append(it)
                             if a.once:
                                 later.add(it["id"])
                             continue
@@ -1089,7 +1094,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                             resources.withdraw(p, root, it["id"])
                     _peers(report, running + new)
                     tree = _place(root, [it["id"] for it in new if _writer(it)],
-                                  {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st)
+                                  {x[0]["id"]: x[2] for x in live.values() if _writer(x[0])}, st,
+                                  waiting=sum(map(_writer, short)))
                     for it in new:
                         started.add(it["id"])
                         got: dict = {"claim": claims.get(it["id"]), "queue_run": getattr(a, "queue_run", None),
@@ -1106,9 +1112,10 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         continue
                     report.give_up(held)
                 return stop
-            # a piece held by another folder is asked about again every POLL seconds, not only when one of ours ends
+            # a piece held by another folder, or by a budget the person may raise, is asked about again every POLL
+            # seconds, not only when one of ours ends
             t0 = time.monotonic()
-            fin, _ = wait(list(live), timeout=resources.POLL if held and stop is None and not a.once else None,
+            fin, _ = wait(list(live), timeout=resources.POLL if (held or short) and stop is None and not a.once else None,
                           return_when=FIRST_COMPLETED)
             if held and not fin and not a.once and not report.tick(time.monotonic() - t0):
                 report.give_up(held)                  # the line is given up: no one is asked for these again
