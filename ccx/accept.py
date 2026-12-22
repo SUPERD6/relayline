@@ -405,10 +405,11 @@ def merge_running(root: Path, ids: list[str]) -> str | None:
     """What to do after a verdict whose merge could not be recorded, because another accept or merge is running."""
     if not autonomy.landing_busy(paths(), _top(root)):
         return None
+    # `ccx verify` takes a run id, so it may have been typed in another project's folder.
+    named = " ".join(ids) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd "{root}"')
     return ("another merge into this project is running and may still be taken back, so no merge was recorded "
             "(另一个合并还在进行，可能被撤回，所以没有记成已合并). Once it has finished, land what is still not merged "
-            f"with `ccx q accept {' '.join(ids)}`; for a branch you merged by hand, run "
-            f"`ccx q done {' '.join(ids)} --ok 1` again")
+            f"with `ccx q accept {named}`; for a branch you merged by hand, run `ccx q done {named} --ok 1` again")
 
 
 def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "HEAD") -> bool:

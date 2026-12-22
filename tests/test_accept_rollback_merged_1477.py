@@ -3,8 +3,9 @@ already in the branch, so a verdict given then (`ccx q done --ok 1`, `ccx verify
 import json
 from unittest import mock
 
-from ccx import accept, autonomy, queue as wq
+from ccx import accept, autonomy, grant_actions, queue as wq
 from ccx.config import Paths, load_config
+from test_grants_actions_1358 import Verifier
 from test_queue_accept import git
 from test_queue_rejected_1224 import RejectEnv
 
@@ -94,6 +95,25 @@ class TestVerdictDuringTheJointCheck(RejectEnv):
         self.assertNotIn("not_merged", self.done()[0])
         self.assertEqual(self.item()["merged"], git(self.work, "rev-parse", "HEAD"))
         self.assertEqual(self.ready(), [self.next])
+
+    def test_verify_with_a_grant_and_from_another_folder_says_it_too(self):
+        run = self.item()["run"]
+        argv = ["verify", run, "--ok", "1", "--note", "read the diff"]
+        g = grant_actions.guard(self.p)
+        gid = g.draft(**grant_actions.op_for(self.p, ["ccx", *argv]), strength="verified")["id"]
+        g.approve(gid, Verifier())
+        git(self.work, "merge", "-q", "--no-ff", "-m", "by hand", self.item()["branch"])
+        self.work, project = self.hub, self.work                    # where `ccx` is typed
+        try:
+            with autonomy.landing(self.p, accept._top(project), "accept q9"):
+                r = self.ccx(*argv, "--grant", gid)
+        finally:
+            self.work = project
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertRegex(json.loads(r.stdout)["not_merged"]["next"],
+                         rf'`ccx q done {self.one} --cwd ".*{project.name}" --ok 1` again')
+        self.assertIs(self.item()["verdict"], True)
+        self.assertFalse(self.item().get("merged"))
 
     def test_a_merge_that_came_and_went_while_looking_is_not_recorded(self):
         """The whole accept fits between two git calls: HEAD reads the same before and after."""
