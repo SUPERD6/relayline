@@ -449,7 +449,11 @@ git 状态；什么都不写，也不起模型；那个会话第一句只说了�
 真的显示了才记成已提示（这次已有写给这一家（或写给 any）的交接或接力包提示时不显示，留到下次开场）；ccx 派的子智能体看不到（在会话里手动起的 CLI 不算子智能体）。这会把一家会话里用户的话交给另一家的模型；用
 `ccx config set hooks.takeover false` 关掉（`[relay]` 那套另算，不变）。关掉的只是自动提示：用户说「继续」时，task-checkpoint
 技能仍会让模型跑读进度的命令。Claude Code 靠插件自带的钩子或 `ccx sync`；Codex 靠
-`ccx sync`（Codex 插件里的钩子要用户手动信任才会跑，所以插件不带 Codex 钩子）；没有钩子时，task-checkpoint 技能让模型在
+`ccx sync`（Codex 插件里的钩子要用户手动信任才会跑，所以插件不带 Codex 钩子）；Antigravity 不能当主导，靠它自己的
+SessionStart 钩子，要用户打开才装（`ccx config set hooks.antigravity_start true`，再 `ccx sync --apply`：ccx 只往
+`~/.gemini/config/hooks.json` 里加自己的 `ccx-takeover` 一组，设回 `false` 再同步就拿掉；实验性，#610，还没在真的 Antigravity
+上跑过）。这个钩子只给接手提示和写给 Antigravity 或 any 的交接，用 `injectSteps` 输出，没有可接的活时什么都不输出；它的输入里
+没有 `source`，所以见过的对话 id 算续接。没有钩子时，task-checkpoint 技能让模型在
 用户说「继续」时跑同一条命令。分两层：上面这些规则在 `ccx/takeover.py` 里只写一份；每一家只说明自己在这个文件夹的会话记录在哪、
 最后一轮停在哪（适配器里的 `takeover` 指向它的读取器，见 `ccx/agents/_template.py`）。现在 Claude Code、Codex 和 Antigravity 有读取器；
 没有读取器的一家直接跳过，接新的一家只加它的读取器（有测试注册一个编出来的第三家来验证）。读进度的命令能读适配器里填了

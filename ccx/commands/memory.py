@@ -9,7 +9,7 @@ from pathlib import Path
 
 from .. import hooktimeout, leadmodel, learn, memory
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
-from ..agents import leads
+from ..agents import leads, start_notices
 from .common import _caller, _out, hook_text, read_user_text
 
 import re
@@ -465,6 +465,17 @@ def cmd_mem(a) -> int:
         check()
         if os.environ.get("CCX_ROLE") == "subagent":
             return 0          # sub-agents get the notes their task is about in the brief (I6), not memory deltas
+        if a.as_ in start_notices():              # #610: a tool that cannot lead shows only what continues the work
+            from .. import start_notice, takeover
+            try:                                  # stdin read as for the other hooks: a tool may keep it open
+                data = start_notice.hook_input(takeover._hook_input())
+                out = start_notice.render(a.as_, start_notice.text(p, a.as_, data, a.peek))
+            except Exception as e:  # noqa: BLE001 — never break session start; its hook is fail-open anyway
+                hooktimeout.note(e, "start notice")
+                out = ""
+            if out:
+                print(out)
+            return 0
         from .. import now_hook
         from ..lead_slim import minimal_context_on
         if not getattr(a, "full", False) and minimal_context_on(p):
@@ -843,7 +854,7 @@ def register(sub) -> None:
     ms.add_argument("--limit", type=int, default=10, help="at most N hits (0 = all; default 10)")
     msub.add_parser("stale", help="notes not written or checked for 30 days")
     md = msub.add_parser("delta")
-    md.add_argument("--as", dest="as_", choices=leads(), required=True)
+    md.add_argument("--as", dest="as_", choices=[*leads(), *start_notices()], required=True)
     md.add_argument("--peek", action="store_true", help="do not move the cursor")
     md.add_argument("--full", action="store_true", help="load details on demand even with lead.slim_context enabled")
     msub.add_parser("show")

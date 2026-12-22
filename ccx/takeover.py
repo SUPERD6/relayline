@@ -131,7 +131,7 @@ def receives(me) -> bool:
     """Can `me` get the notice: a lead with a session-start hook (`--as` of a tool without one is a person's
     manual run; nothing is shown or marked)."""
     from . import agents
-    return bool(me) and me in agents.leads() and bool(agents.get(me).start_hook)
+    return bool(me) and (me in agents.leads() and bool(agents.get(me).start_hook) or me in agents.start_notices())
 
 
 # ------------------------------------------------------------------ helpers for readers

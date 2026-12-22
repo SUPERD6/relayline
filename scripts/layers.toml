@@ -271,6 +271,7 @@ shells = [
     "notify_desktop",
     "now_hook",
     "setup",
+    "start_notice",
     "sync",
     "ui",
     "ui_grants",

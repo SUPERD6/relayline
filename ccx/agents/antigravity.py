@@ -236,6 +236,7 @@ ADAPTER = Adapter(
     home=antigravity_home,
     session_files="brain/<id>/.system_generated/logs/transcript.jsonl: read for takeover and handoff only (#1220); usage not read (#612)",
     takeover="ccx.agents.agy_transcript:READER", handoff="ccx.agents.agy_transcript:HANDOFF",
+    start_notice="injectSteps",             # its SessionStart hook (#610): installed only on request, `ccx sync --antigravity-hook`
     context_file="AGENTS.md", start_hook=None,
     permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity]); over ACP every "
                 "request the mode leaves open is refused",

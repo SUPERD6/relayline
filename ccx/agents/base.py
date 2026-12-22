@@ -40,6 +40,8 @@ class Adapter:
     handoff: str | None = None        # "module:NAME" of an object with find(root, exclude, session) and read(path) for
                                       # `ccx handoff --from-transcript` alone (#1220), for a tool whose `sessions` (usage
                                       # included) are not read; None = `sessions` does it, or the tool is not read
+    start_notice: str | None = None   # a session-start hook that shows only the takeover notice and handoffs (#610):
+                                      # "injectSteps" = Antigravity's JSON; None = none (a lead uses `start_hook`)
     command: str = ""                  # the program's name when it is not `name` (PATH lookup, messages)
     needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
                                       # gives it one (agents.has_model); naming it still tries it

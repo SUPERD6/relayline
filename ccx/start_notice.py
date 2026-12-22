@@ -1,0 +1,95 @@
+"""The session-start hook of a tool that cannot lead (#610): Antigravity's SessionStart, experimental.
+
+It shows only what lets the work go on: the takeover notice (another tool's, or this tool's own earlier conversation,
+stopped mid-task here) and a handoff written to this tool or to `any`. With nothing to take over it prints nothing at
+all, so a start costs no tokens. Antigravity's hook input (https://antigravity.google/docs/hooks, read 2026-12-22)
+gives `conversationId`, `cwd` and `workspacePaths` but no `source`, so a new conversation is told from a resumed one by
+the ids this hook has seen: a conversation seen before counts as resumed and is told nothing. Its output is
+`{"injectSteps": [{"systemMessage": {"systemMessage": TEXT}}]}`; the injected text stays in the conversation, so it is
+given once. Any failure prints nothing and exits 0: Antigravity carries on either way (fail-open).
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+
+SEEN_MAX = 2000                     # conversation ids kept
+SEEN_DAYS = 60
+
+
+def _seen_file(p) -> Path:
+    return p.state / "start-notice-seen.json"
+
+
+def _seen(p) -> dict:
+    try:
+        d = json.loads(_seen_file(p).read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _remember(p, me: str, cid: str) -> None:
+    now = time.time()
+    d = {k: v for k, v in _seen(p).items() if isinstance(v, (int, float)) and now - v < SEEN_DAYS * 86400}
+    d[f"{me}:{cid}"] = now
+    d = dict(sorted(d.items(), key=lambda kv: kv[1])[-SEEN_MAX:])
+    f = _seen_file(p)
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(d), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError:
+        pass
+
+
+def hook_input(d: dict) -> dict:
+    """The tool's hook JSON (read by `takeover._hook_input`) in the shape the shared flow reads."""
+    d = d if isinstance(d, dict) else {}
+    cwd = d.get("cwd") or next((x for x in d.get("workspacePaths") or [] if isinstance(x, str)), "")
+    return {"session_id": str(d.get("conversationId") or ""), "cwd": str(cwd or ""),
+            "hook_event_name": str(d.get("hookEventName") or "SessionStart")}
+
+
+def text(p, me: str, data: dict, peek: bool = False) -> str:
+    """What the hook shows, or ''. Marks the conversation seen (unless `peek`)."""
+    from . import project, takeover
+    from .relay_hint import pending_line
+    cid = data.get("session_id") or ""
+    if not cid:
+        return ""                                       # no id: a manual run, or not this tool's hook
+    seen = f"{me}:{cid}" in _seen(p)
+    hook = {"source": "resume" if seen else "startup", "session_id": cid}
+    if seen:
+        return ""                                       # a resumed conversation already has what it was told
+    cwd = Path(data.get("cwd") or os.getcwd())
+    parts = []
+    root = project.find_root(cwd)
+    for_me = False
+    if root:
+        parts.append(project.pending_handoff(root, me, advance=not peek, defer=True, own=lambda: True))
+        for_me = project.handoff_for_me
+    relay = pending_line(cwd, me, p)
+    parts.append(relay)
+    parts.append(takeover.start_line(me, cwd, p, skip=bool(for_me or relay), hook=hook))
+    out = "\n\n".join(x for x in parts if x).strip()
+    if not peek:
+        if out:
+            takeover.commit(p)
+            if root:
+                project.commit_handoff()
+        _remember(p, me, cid)
+    return out
+
+
+def render(me: str, body: str) -> str:
+    """The hook's stdout for `me`'s `start_notice` format: '' with nothing to say."""
+    from . import agents
+    if not body:
+        return ""
+    if agents.get(me).start_notice == "injectSteps":
+        return json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": body}}]}, ensure_ascii=False)
+    return body

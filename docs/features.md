@@ -938,7 +938,12 @@ sub-agent ccx started never sees it (a CLI started by hand inside a session is n
 off with `ccx config set hooks.takeover false` (`[relay]` is separate and unchanged). That switches off the automatic
 notice only: when the person says "continue", the task-checkpoint skill still has the model run the read command. Claude Code gets it from the
 plugin's hook or `ccx sync`; Codex from `ccx sync` (Codex can carry plugin hooks only after the person trusts them, so
-the plugin leaves Codex's hooks to `ccx sync`); without a hook, the task-checkpoint skill tells the model to run the
+the plugin leaves Codex's hooks to `ccx sync`); Antigravity, which cannot lead, from its own SessionStart hook once
+the person turns it on (`ccx config set hooks.antigravity_start true`, then `ccx sync --apply`: ccx adds only its own
+`ccx-takeover` group to `~/.gemini/config/hooks.json`, and `false` takes it out again; experimental, #610, not yet
+run by a real Antigravity). That hook shows only the notice and a handoff to Antigravity or `any`, as `injectSteps`,
+and prints nothing at all when there is nothing to take over; its input has no `source`, so a conversation id it has
+seen before counts as resumed. Without a hook, the task-checkpoint skill tells the model to run the
 same command when the person says "continue". Two layers: the rules above live once in `ccx/takeover.py`; each tool
 only says where its sessions for a folder are and where the last turn stands (a reader named by `takeover` in its
 adapter, see `ccx/agents/_template.py`). Claude Code, Codex and Antigravity have readers; a tool without one is skipped, and a

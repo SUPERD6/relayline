@@ -94,6 +94,7 @@ ADAPTER = Adapter(
                                           # ccx/agents/takeover_codex.py); the shared flow then covers it unchanged
     handoff=None,                         # "ccx.agents.<module>:NAME" with find / read for `ccx handoff
                                           # --from-transcript` alone, when `sessions` (usage too) is not there yet
+    start_notice=None,                    # "injectSteps": a start hook that shows only the takeover notice (Antigravity)
     command="",                           # the program's name when it is not NAME ("" = NAME)
     needs_tier_model=False,               # True: no model shipped; picked on its own only with a tiers.toml row
     # #1199: what the core reads instead of spelling out tool names; empty = ccx skips that item for this tool

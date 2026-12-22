@@ -105,6 +105,15 @@ def codex_hook_command(*args: str, windows: bool | None = None) -> str:
     return ("& " if windows else "") + ccx_command(*args)
 
 
+def agy_hook_command(*args: str, windows: bool | None = None) -> str:
+    """The command for Antigravity's hook. On Windows it runs through cmd.exe (its docs), which drops the first and the
+    last quote of a line that starts with one and has more: one more pair around the whole line keeps it as written.
+    Not yet run by a real Antigravity (#613)."""
+    windows = os.name == "nt" if windows is None else windows
+    cmd = ccx_command(*args)
+    return f'"{cmd}"' if windows and cmd.startswith('"') else cmd
+
+
 def codex_hook_needs_call_operator(config_text: str) -> bool:
     """A ccx hook block written before the fix: on Windows its commands start with a quoted path and fail."""
     m = re.search(re.escape(TOML_BEGIN) + r"(.*?)" + re.escape(TOML_END), config_text, re.S)
@@ -407,6 +416,47 @@ def drop_claude_hooks(data: dict, *, include_relay: bool = True) -> list[str]:
     if changed and not data["hooks"]:
         del data["hooks"]
     return changed
+
+
+AGY_GROUP = "ccx-takeover"          # ccx's own group in Antigravity's hooks.json; other groups are never touched
+
+
+def sync_antigravity_hook(p: Paths, plan: Plan) -> None:
+    """#610, experimental: Antigravity's SessionStart runs `ccx mem delta --as antigravity` (the takeover notice and a
+    handoff to it, nothing otherwise). Only with `hooks.antigravity_start = true` (default false: the person decides);
+    false takes ccx's group out again. The file is `~/.gemini/config/hooks.json` (https://antigravity.google/docs/hooks,
+    read 2026-12-22); ccx writes only its own top-level group and keeps every other one as it is."""
+    from .agents.now_sessions import _agy_home
+    from .config import load_config
+    want = (load_config(p).get("hooks") or {}).get("antigravity_start", False) is True
+    f = _agy_home() / "config" / "hooks.json"
+    if not want and not f.exists():
+        return
+    try:
+        data = json.loads(f.read_text(encoding="utf-8") or "{}") if f.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        plan.warnings.append(f"{f} is not valid JSON; skipped the Antigravity start hook")
+        return
+    if not isinstance(data, dict):
+        plan.warnings.append(f"{f} is not a JSON object; skipped the Antigravity start hook")
+        return
+    if not want:
+        if AGY_GROUP in data:
+            data.pop(AGY_GROUP)
+            text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+            plan.do(f"remove ccx's {AGY_GROUP} group from {f} (hooks.antigravity_start is false)",
+                    lambda: _write(f, text))
+        return
+    group = {"enabled": True,
+             "SessionStart": [{"type": "command", "command": agy_hook_command("mem", "delta", "--as", "antigravity"),
+                               "timeout": 10}]}
+    if data.get(AGY_GROUP) == group:
+        return
+    verb = "update" if AGY_GROUP in data else "add"
+    data[AGY_GROUP] = group
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    plan.do(f"{verb} ccx's {AGY_GROUP} SessionStart group in {f} (experimental: Antigravity is told where another "
+            "tool stopped)", lambda: _write(f, text))
 
 
 def sync_hooks(p: Paths, plan: Plan) -> None:
@@ -734,6 +784,7 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
         sync_memory(p, plan)
     if "hooks" in parts:
         sync_hooks(p, plan)
+        sync_antigravity_hook(p, plan)
     if "mcp" in parts:
         import_codex_mcp(p, plan, quiet_missing="hooks" in parts)
         if apply:
