@@ -1,0 +1,99 @@
+"""#1502 follow-up: a session start cut off at its time limit must not mark a handoff as seen without showing it.
+
+The receipt store's lock is held by another process; the session-start hook (`ccx mem delta`) runs with its real
+2 s limit. Whatever happens in between, the handoff is shown at least once: in that start, or in the next one."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_autonomy import work_repo  # noqa: E402
+
+from ccx import project  # noqa: E402
+
+REPO = Path(__file__).resolve().parent.parent
+TEXT = "Verify the PR checks before merging"
+
+
+def _ccx(*args, cwd, env=None, timeout=60):
+    return subprocess.run([sys.executable, "-B", "-X", "utf8", str(REPO / "ccx.py"), *args], cwd=str(cwd),
+                          capture_output=True, text=True, encoding="utf-8", env={**os.environ, **(env or {})},
+                          timeout=timeout)
+
+
+def _hold_lock(lock: Path, seconds: float) -> subprocess.Popen:
+    code = ("import sys, time; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from ccx import oslock; "
+            "f = oslock.take(Path(sys.argv[2]), 5, lambda: RuntimeError('busy')); print('held', flush=True); "
+            "time.sleep(float(sys.argv[3])); oslock.let_go(f)")
+    proc = subprocess.Popen([sys.executable, "-B", "-c", code, str(REPO), str(lock), str(seconds)],
+                            stdout=subprocess.PIPE, text=True)
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def _seen(repo: Path) -> list:
+    f = repo / ".ccx" / "handoff.seen.json"
+    return json.loads(f.read_text(encoding="utf-8")).get("claude", []) if f.exists() else []
+
+
+def test_busy_receipt_lock_never_hides_a_handoff(tmp_path):
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    r = _ccx("handoff", "--cwd", str(repo), "--by", "codex", "--to", "claude", "--handoff-id", "baton-1502",
+             f"## Next\n- {TEXT}\n", cwd=repo)
+    assert r.returncode == 0, r.stderr
+    lock = repo / ".ccx" / "handoff.receipts.lock"
+    holder = _hold_lock(lock, 6)
+    try:
+        t0 = time.monotonic()
+        first = _ccx("mem", "delta", "--as", "claude", cwd=repo, env={"CCX_HOOK_TIMEOUT_S": "2"})
+        took = time.monotonic() - t0
+    finally:
+        holder.wait(timeout=30)
+    assert first.returncode == 0, first.stderr
+    (name,) = [f.name for f in (repo / ".ccx" / "handoffs").glob("*.md")]
+    # the invariant: shown in this start, or still unseen so the next start shows it
+    assert TEXT in first.stdout or name not in _seen(repo), (took, first.stdout[-500:])
+    second = _ccx("mem", "delta", "--as", "claude", cwd=repo, env={"CCX_HOOK_TIMEOUT_S": "0"})
+    assert second.returncode == 0, second.stderr
+    assert TEXT in first.stdout + second.stdout
+    assert name in _seen(repo)
+    third = _ccx("mem", "delta", "--as", "claude", cwd=repo, env={"CCX_HOOK_TIMEOUT_S": "0"})
+    assert TEXT not in third.stdout               # once shown, once only
+
+
+def test_deferred_handoff_is_marked_only_on_commit(tmp_path):
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    r = _ccx("handoff", "--cwd", str(repo), "--by", "codex", "--to", "claude", f"## Next\n- {TEXT}\n", cwd=repo)
+    assert r.returncode == 0, r.stderr
+    assert TEXT in project.pending_handoff(repo, "claude", defer=True)
+    assert _seen(repo) == []                      # a hook cut off here leaves it for the next start
+    assert TEXT in project.pending_handoff(repo, "claude", defer=True)
+    project.commit_handoff()
+    assert len(_seen(repo)) == 1
+    assert project.pending_handoff(repo, "claude", defer=True) == ""
+    project.commit_handoff()                      # nothing pending: a no-op
+    project.commit_handoff()
+    assert len(_seen(repo)) == 1
+
+
+def test_busy_lock_leaves_the_receipt_delivered_not_read(tmp_path):
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    r = _ccx("handoff", "--cwd", str(repo), "--by", "codex", "--to", "claude", "--handoff-id", "baton-busy",
+             f"## Next\n- {TEXT}\n", cwd=repo)
+    assert r.returncode == 0, r.stderr
+    holder = _hold_lock(repo / ".ccx" / "handoff.receipts.lock", 3)
+    try:
+        t0 = time.monotonic()
+        assert TEXT in project.pending_handoff(repo, "claude")
+        assert time.monotonic() - t0 < 1.5        # the short hook wait, not the 3 s one
+    finally:
+        holder.wait(timeout=30)
+    st = _ccx("handoff", "--cwd", str(repo), "--receipt-status", "--handoff-id", "baton-busy", cwd=repo)
+    assert st.returncode == 0, st.stderr
+    assert json.loads(st.stdout)["item"]["state"] == "delivered"     # not claimed as read when it could not be

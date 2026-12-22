@@ -38,6 +38,7 @@ STORE_NAME = "handoff.receipts.json"
 LOCK_NAME = "handoff.receipts.lock"
 KEEP_ITEMS = 500
 _LOCK_WAIT_SEC = 3.0
+HOOK_LOCK_WAIT_SEC = 0.2    # session start: skip marking `read` sooner than run past the hook limit (#1502)
 
 
 def auto_wake_enabled(cfg: dict | None) -> bool:
@@ -96,13 +97,13 @@ def _safe_existing_file(root: Path, rel: str) -> tuple[str, bool]:
 
 
 @contextlib.contextmanager
-def _locked(root: Path):
+def _locked(root: Path, wait: float = _LOCK_WAIT_SEC):
     _, lock_file = _ensure_safe_paths(root)
     fh = None
     try:
         fh = oslock.take(
             lock_file,
-            _LOCK_WAIT_SEC,
+            wait,
             lambda: ValueError("handoff receipt store is busy; retry"),
         )
     except oslock.Unlockable:
@@ -373,7 +374,7 @@ def deliver(
         }
 
 
-def mark_read_by_filenames(root: Path, reader: str, filenames: list[str]) -> None:
+def mark_read_by_filenames(root: Path, reader: str, filenames: list[str], *, wait: float = _LOCK_WAIT_SEC) -> None:
     """Best-effort hook from `pending_handoff(..., advance=True)`: moves `delivered` -> `read`, never `accepted`."""
     if not filenames or not reader:
         return
@@ -382,7 +383,7 @@ def mark_read_by_filenames(root: Path, reader: str, filenames: list[str]) -> Non
         if not _store_path(root).exists():
             return
         wanted = set(filenames)
-        with _locked(root):
+        with _locked(root, wait):
             store = _load_store(root, strict=False)
             items = store["items"]
             changed = False
