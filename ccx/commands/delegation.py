@@ -13,7 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, router, usage
+from .. import allowlist, grants, holds, lanes, learn, ledger, merge, plan_check, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
@@ -1459,7 +1459,7 @@ def cmd_batch(a) -> int:
                 rec = run(r, p)
             except Exception as e:  # noqa: BLE001 — one piece's error must not stop its lane
                 bad.append(True)
-                return {"label": r.label, "ok": False, "error": f"{type(e).__name__}: {e}"[:300]}, None
+                return {"label": r.label, "ok": False, "error": _why(e)}, None
             bad.append(not exit_ok(rec))
             if rec.get("kind") == "env":
                 env_hit.append(rec["run_id"])
@@ -1467,18 +1467,29 @@ def cmd_batch(a) -> int:
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
         _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **extra})
         return 0 if not any(bad) else 2
+
+    def one(r) -> dict:
+        try:
+            return run(r, p)
+        except holds.Held as e:          # #1656: an earlier piece's doing; the others' receipts are still given
+            return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources
-        recs, clash = resources.run_gated(p, req_tasks, reqs, lambda r: run(r, p), threads)
+        recs, clash = resources.run_gated(p, req_tasks, reqs, one, threads)
         extra = {**extra, **({"resource_clash": clash} if clash else {})}
     else:
         with ThreadPoolExecutor(max_workers=threads) as ex:
-            recs = list(ex.map(lambda r: run(r, p), reqs))
+            recs = list(ex.map(one, reqs))
     unrun = [r for r in recs if "run_id" not in r and r.get("skipped")]   # #1259: waited too long for a held resource
     results = [rec if rec in unrun else compact(rec, cfg) for rec in recs]       # the plan's order
     recs = [r for r in recs if r not in unrun]
     _out({"results": results, "do_yourself": skipped, **extra})
     return 0 if all(exit_ok(rec) for rec in recs) and not unrun else 2
+
+
+def _why(e: Exception) -> str:
+    """For a receipt; what a person has to do about held git settings (#1656) is not cut off."""
+    return str(e) if isinstance(e, holds.Held) else f"{type(e).__name__}: {e}"[:300]
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int) -> int:
@@ -1497,7 +1508,7 @@ def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, ex
             jobs_merged.append(got["merged"])
             return [(i, r, bool(r.get("ok"))) for i, r in zip(idx, got["results"])]
         except Exception as e:  # noqa: BLE001 — one group's error must not hide the others' results
-            why = f"{type(e).__name__}: {e}"[:300]
+            why = _why(e)
             return [(i, {"label": reqs[i].label, "ok": False, "error": why}, False) for i in idx]
 
     jobs_merged: list[dict] = []

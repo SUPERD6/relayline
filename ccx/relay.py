@@ -276,6 +276,8 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     out.update(state="starting", old_writer_stopped=True, started_at=state.utc_now(), **env_report)
     state.atomic_json(run_path, out)
     child = None
+    from . import gitconfig
+    git_config = gitconfig.state(cwd)       # #1656: never into the record, there are values in it
     try:
         with run_path.with_suffix(".stdout.log").open("wb") as stdout, run_path.with_suffix(".stderr.log").open("wb") as stderr:
             child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
@@ -303,6 +305,10 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
         if child is None:
             claim.unlink(missing_ok=True)
         raise
+    if gitconfig.settle(git_config, cwd, None, out, by="a relayed session"):
+        out.update(state="git_held", message=gitconfig.said_held(out["git_held"]), ended_at=state.utc_now())
+        state.atomic_json(run_path, out)
+        return _printable({**out, "record": str(run_path)})
     try:
         out["quota_signal"] = quota_signals.identify(run_path.with_suffix(".stdout.log").read_text(encoding="utf-8", errors="replace"))
         if out["quota_signal"]["kind"] in ("quota", "rate_limit_unconfirmed"):
@@ -371,7 +377,8 @@ def _run_check(cwd: Path, out: dict) -> None:
         timed_out = r["exit"] == -1 and str(r.get("tail", "")).startswith("timed out after")
         verdict = "broken" if r.get("status") == "check_broken" else "pass" if r["passed"] else "fail"
         result = {"exit": r["exit"], "seconds": r["seconds"], "tail": r["tail"], "timed_out": timed_out,
-                  **{k: r[k] for k in ("broken", "shell_warning", "tree_job") if k in r}}
+                  **{k: r[k] for k in ("broken", "shell_warning", "tree_job", "git_config_changed", "git_held")
+                     if k in r}}
     except Exception as exc:  # noqa: BLE001 — the child already ended; record that the check could not run
         verdict = "broken"
         result = {"exit": None, "seconds": 0, "tail": "", "timed_out": False,

@@ -291,6 +291,9 @@ class Checks:
             kwargs["stop_file"] = self.stop_file
         check = self.runner(cmd, self.cwd, self.timeout, log_dir=self.run_dir,
                             log_name=f"check.{len(checks) + 1}", **kwargs)
+        for k in ("git_config_changed", "git_held"):
+            if check.get(k):                 # from run_check itself, where no run compares
+                self.record[k] = sorted({*check[k], *(self.record.get(k) or [])})
         if self.record.get("git_held"):      # #1656: the check changed git's settings: no git here from now on
             checks.append(check)
             return check

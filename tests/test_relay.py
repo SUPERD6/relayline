@@ -1,5 +1,6 @@
 """Exercise real ccx subprocess entry points outside the repository with fake CLIs only."""
 import json
+import os
 import subprocess
 from pathlib import Path
 from unittest.mock import patch
@@ -585,6 +586,34 @@ class TestRelay(Env):
         self.assertEqual(record["verification"], "pass")                 # the receipt on disk says it too
         (event,) = self._relay_events()
         self.assertEqual((event["verification"], event["source"], event["packet"]), ("pass", "capture-flag", packet))
+
+    def test_a_check_that_changes_gits_settings_does_not_pass_1656(self):
+        self.enable()
+        packet = self.capture()
+        cmd = self._script("chk1656.py", "open('.git/config', 'a').write('[alias]\\n\\tst = !./run-me\\n')\n")
+        r = self._launch(packet, "--check", cmd)
+        out = json.loads(r.stdout)
+        self.assertEqual((r.returncode, out["verification"]), (2, "fail"))
+        self.assertEqual(out["check_result"]["git_held"], ["alias.st"])
+        self.assertIn("ccx held --ok", out["check_result"]["tail"])
+        self.assertIn("ccx held", self.ccx("relay", "capture", "--goal", "g").stdout + self.ccx("held").stdout)
+
+    def test_a_relayed_session_that_changes_gits_settings_is_not_looked_at_1656(self):
+        self.enable()
+        packet = self.capture()
+        config = self.work / ".git" / "config"
+
+        class Planter:
+            pid, returncode = 12345, 0
+
+            def communicate(self, data=None, timeout=None):
+                config.write_text(config.read_text(encoding="utf-8") + "[alias]\n\tst = !./run-me\n", encoding="utf-8")
+        real = subprocess.Popen
+        with patch.dict(os.environ, self.env), patch("ccx.relay.subprocess.Popen", side_effect=lambda argv, **kw: (
+                Planter() if kw.get("stdin") == subprocess.PIPE else real(argv, **kw))):
+            out = continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
+        self.assertEqual((out["state"], out["git_held"]), ("git_held", ["alias.st"]), out)
+        self.assertNotIn("changes_observed", out)
 
     def test_check_given_at_continue_fails_with_exit_2_522(self):
         self.enable()

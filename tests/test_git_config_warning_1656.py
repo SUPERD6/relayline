@@ -176,6 +176,16 @@ class TestRun(Env):
         self.assertEqual((record["state"], record["git_config_changed"]), ("interrupted", ["core.fsmonitor"]))
 
 
+    def test_a_config_that_could_not_be_read_is_said(self):
+        req = delegate.Request(to="codex", model="gpt-6-luna", effort="low", brief="change it", mode="write",
+                               caller="claude", cwd=self.work, review="off")
+        with mock.patch.dict(os.environ, self.env), \
+                mock.patch.object(gitconfig, "_read", side_effect=subprocess.TimeoutExpired("git", 20)):
+            rec_ = delegate.run(req, Paths(self.hub))
+            self.assertIn("not known", delegate.compact(rec_)["git_config_not_compared"])
+            self.assertNotIn("git_held", rec_)
+
+
 class TestPipeline(Base):
     def test_a_stage_says_it(self):
         config = self.work / ".git" / "config"

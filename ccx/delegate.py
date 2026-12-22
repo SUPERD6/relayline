@@ -1571,6 +1571,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if req.mode == "write":
         # #1656; there are values in it: never into the record
         git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before
+        if git_config is None:
+            record["git_config_not_compared"] = True
         # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
         # from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
         # chain puts back what the chain changed. Before, a fix run had none: resuming it gave a review no diff.
@@ -1597,7 +1599,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         return gitconfig.settle(git_config, cwd, run_id, record)
 
     def check_and_look(*args, **kwargs) -> dict:
-        out = run_check(*args, **kwargs)
+        out = run_check(*args, **kwargs, watch_git=False)
         look_at_git_config()
         return out
 
@@ -3227,6 +3229,9 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
     gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
+    if record.get("git_config_not_compared"):
+        out["git_config_not_compared"] = ("git could not be run or took too long: what this run changed in the "
+                                          "repository's git config is not known")
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):

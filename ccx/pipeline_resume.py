@@ -670,6 +670,9 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
                            "going on (no result): nothing went on")
                 return _finish(p, out, rs, folder, cap)
             if said != "passed":
+                if chk.get("git_held"):          # #1656
+                    out.update(state="failed", stopped_at=at, why=gitconfig.said_held(chk["git_held"]))
+                    return _finish(p, out, rs, folder, cap)
                 out.update(state="failed", stopped_at=at, why=(
                     f"the check could not test anything (check_broken, exit {chk.get('exit')})" if said == "broken"
                     else f"the check failed on the working tree with the changes made outside the pipeline (exit "

@@ -17,10 +17,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import cli, gitconfig, holds, ledger, runners, ui  # noqa: E402
+from ccx import cli, gitconfig, holds, ledger, runners, ui, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
-from test_git_config_warning_1656 import git, repo  # noqa: E402
+from test_git_config_warning_1656 import Base, git, repo  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -228,6 +228,85 @@ class TestTheRunEndsThere(Held):
         words = json.loads((ROOT / "ccx" / "ui_static" / "strings.json").read_text(encoding="utf-8"))
         for lang in words.values():
             self.assertLessEqual({"a_git_held", "w_git_held", "b_git_ok"}, set(lang))
+
+
+class TestSeveralPieces(Held):
+    def batch(self, *flags, check=None, planted=True, brief="[p0] done: x [p1] done: x [p2] done: x"):
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text("[defaults]\nmax_parallel = 1\n"
+                                                     f"[check]\nplan_commands = [{json.dumps(check or 'x')}]\n",
+                                                     encoding="utf-8")
+        plan = self.top / "plan.json"
+        plan.write_text(json.dumps({"tasks": [
+            {"id": f"p{i}", "to": "codex", "tier": "T1", "mode": "write", "review": "off", "minutes": 2,
+             "brief": f"write piece {i}", "cwd": str(self.work), **({"check": check} if check else {})}
+            for i in range(3)]}), encoding="utf-8")
+        r = self.ccx("batch", str(plan), "--from", "claude", *flags,
+                     env={"FAKE_TOUCH": "1", "FAKE_SUMMARY": brief.replace(" [", "\n["),
+                          **(self.plant if planted else {})})
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertNotEqual(r.returncode, 0)
+        return json.loads(r.stdout)["results"]
+
+    def test_the_pieces_that_ran_keep_their_receipts(self):
+        for flags in ((), ("--lanes", "1")):
+            with self.subTest(flags):
+                self.config.write_text(self.plain, encoding="utf-8")
+                self.mark.unlink(missing_ok=True)
+                for h in self.hub.rglob("held/*.json"):
+                    h.unlink()
+                first, *rest = self.batch(*flags)
+                self.assertEqual(first["git_held"], ["core.fsmonitor"])
+                self.assertTrue(first["run_id"])
+                self.assertEqual(len(rest), 2)
+                for r in rest:
+                    self.assertNotIn("run_id", r)
+                    self.assertRegex(json.dumps(r), "ccx held .*--ok|environment problem")
+                self.no_git()
+
+    def test_a_merged_run_gives_every_piece_its_receipt_and_starts_no_check(self):
+        checked = self.top / "checked"
+        got = self.batch("--merge", check=f'python -c "open(r\'{checked}\', \'w\')"')
+        self.assertFalse(checked.exists())
+        for r in got:
+            self.assertEqual((r["ok"], r["git_held"]), (False, ["core.fsmonitor"]), r)
+            self.assertIn("ccx held --ok", r["needs_lead"])
+            self.assertTrue(r["merged_run"])
+        self.no_git()
+
+    def test_a_check_of_a_merged_run_that_changes_it_accepts_no_piece(self):
+        plant = self.top / "plant.py"
+        plant.write_text(f"open({str(self.config)!r}, 'w', encoding='utf-8').write({self.planted!r})\n",
+                         encoding="utf-8")
+        got = self.batch("--merge", check=f'python "{plant}"', planted=False)
+        for r in got:
+            self.assertEqual((r["ok"], r["git_held"]), (False, ["core.fsmonitor"]), r)
+        self.no_git()
+
+    def test_a_check_outside_a_run_is_compared_too(self):
+        plant = self.top / "plant.py"
+        for key, passed in (("core.hooksPath", False), ("user.email", True)):
+            plant.write_text(f"import subprocess\nsubprocess.run(['git', 'config', {key!r}, 'x'])\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, self.env):
+                got = workspace.run_check(f'python "{plant}"', self.work)
+                self.assertEqual((got["passed"], got["exit"], got["git_config_changed"]), (passed, 0, [key.lower()]))
+                self.assertEqual(bool(holds.held(self.work)), not passed)
+            for h in self.hub.rglob("held/*.json"):
+                h.unlink()
+
+
+class TestPipelineStops(Base):
+    def plant(self):
+        config = self.work / ".git" / "config"
+        return config, config.read_text(encoding="utf-8") + "[core]\n\thooksPath = made\n"
+
+    def test_a_stage_that_changed_it_is_on_the_receipt(self):
+        config, text = self.plant()
+        self.env["FAKE_WRITE_CODEX"] += f";{config}={text}"
+        out = self.go("change x to 2", code=1)
+        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
+        self.assertEqual(out["stages"][-1]["git_held"], ["core.hookspath"])
+        self.assertIn("ccx held --ok", out["stages"][-1]["needs_lead"])
 
 
 class TestWhatCounts(Held):

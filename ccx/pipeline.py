@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 
-from . import agents, allowlist, gitconfig, ledger, roles
+from . import agents, allowlist, gitconfig, holds, ledger, roles
 from .config import Paths, provider_env, provider_of
 from .rungs import split_rung
 
@@ -657,6 +657,8 @@ def head_of(cwd: Path) -> dict | None:
     """Which commit and branch the working folder is on (None: not a repository, or no commit yet). `ccx resume`
     compares it, as it compares the files (#1256)."""
     from .workspace import _git
+    if holds.held(cwd, "git"):                           # #1656: said by the run's own receipt
+        return None
     rc, sha = _git(cwd, "rev-parse", "-q", "--verify", "HEAD")
     if rc != 0 or not sha:
         return None
@@ -670,6 +672,8 @@ LISTINGS = "trees"      # <pipeline folder>/trees/<tree>.json: which files a tre
 def _ls_tree(cwd: Path, tree: str) -> dict | None:
     """{path from the repository root: "mode hash"} of a tree git still has; None when it has not."""
     from .workspace import _git_z
+    if holds.held(cwd, "git"):                           # #1656
+        return None
     rc, rows = _git_z(cwd, "ls-tree", "-r", "-z", "--full-tree", tree)
     if rc != 0:
         return None
@@ -1307,6 +1311,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         _save_record(p, rec)
         row = row_of("docs")
         row["check"] = said
+        gitconfig.note(row, chk.get("git_config_changed"), chk.get("git_held"))
         if said in ("broken", "failed"):
             row["headline"], row["ok"] = receipt_headline(compact(rec, cfg)), False
         elif nothing_changed(rec):
@@ -1322,6 +1327,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             end("failed", "docs", f"the check after the docs stage could not test anything (check_broken, exit "
                                   f"{chk.get('exit')}): this says nothing about the docs; fix the check command. "
                                   f"{undo}")
+        elif chk.get("git_held"):
+            end("failed", "docs", gitconfig.said_held(chk["git_held"]))
         elif said == "failed":
             end("failed", "docs", f"the check failed after the docs stage (exit {chk.get('exit')}). {undo}")
         else:

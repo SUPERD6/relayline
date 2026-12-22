@@ -286,12 +286,13 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     pieces: list[dict] = []
     for r, t, pid in zip(reqs, tasks, ids):
         x = {"id": pid, "paths": sorted(_files(t)) or None, "check_cmd": r.check}
-        if r.check:
+        if r.check and not rec.get("git_held"):
             x["check"] = checks(r.check)
         _judge(x, said)
         pieces.append(x)
     # how the group ends when no piece can be judged done on its own: the run's own verdict holds for every piece
-    held = kind if kind in HELD else None                # the review or ccx said no to the whole diff
+    git_held = bool(rec.get("git_held"))                 # #1656: no git and no run there now, and no piece is done
+    held = "env" if git_held else kind if kind in HELD else None      # the review or ccx said no to the whole diff
     stop_kind = kind if kind in STOPPED else None        # stopped: another run would meet the same wall
     stop_run = rec["run_id"]
     if rec.get("result") is None and not stop_kind and not held:
@@ -317,17 +318,20 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         fix_id = fix["run_id"]
         if names := fix.get("git_config_changed"):       # #1656: `base` was made before the follow-up ran
             gitconfig.note(base, sorted({*names, *(base.get("git_config_changed") or [])}), fix.get("git_held"))
+        git_held = bool(fix.get("git_held"))
         fix_runs = list(dict.fromkeys([fix.get("review_of") or fix_id, fix_id]))
         fkind = fix.get("kind")
         if fkind in STOPPED or fix.get("result") is None:
             stop_kind, stop_run = fkind or "error", fix_id
         elif fkind in HELD:
             held = fkind
+        held = "env" if git_held else held
         fsaid = _summary_lines(p, fix)
         for x in todo:
             x["fixed_in"] = fix_id
             if x.get("check_cmd"):
-                x["check"] = checks(x["check_cmd"])
+                if not (git_held or rec.get("git_held")):
+                    x["check"] = checks(x["check_cmd"])
                 _judge(x, {})
             else:
                 # its line in the follow-up, else what it said before (a failed / partial stays that)
@@ -335,19 +339,25 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                     x["id"])) else {})
     spun: dict[int, dict] = {}
     for n, (x, r) in enumerate(zip(pieces, reqs)):
-        if x["ok"] or stop_kind or held or x["state"] in ("unconfirmed", BASELINE_FAILED):
+        if (x["ok"] or stop_kind or held or git_held or rec.get("git_held")
+                or x["state"] in ("unconfirmed", BASELINE_FAILED)):
             continue                       # unconfirmed: no sign it failed; redoing it could undo good work
         # a run of its own, in the folder the merged run worked in (a worktree stays that worktree), with the
         # piece's own settings and ladder; the follow-up above was its one shared chance
         own = run(dataclasses.replace(r, cwd=cwd, worktree=False, resume_run=None, merge_of=first), p)
         x["spun_off"] = own["run_id"]
         spun[n] = own
+        git_held = bool(own.get("git_held"))
     if fix_id or spun:
         # later runs changed the same folder: a check that passed before is run again, the last result counts
         for n, x in enumerate(pieces):
-            if n not in spun and x.get("check_cmd") and x["ok"]:
+            if n not in spun and x.get("check_cmd") and x["ok"] and not (git_held or rec.get("git_held")):
                 x["check"] = checks(x["check_cmd"])
                 _judge(x, {})
+    if rec.get("git_held") and not base.get("git_held"):                # a check did it
+        gitconfig.note(base, rec.get("git_config_changed"), rec["git_held"])
+    if git_held or rec.get("git_held"):
+        held = "env"
     for x in pieces:
         if held:
             x["ok"], x["state"] = False, held
