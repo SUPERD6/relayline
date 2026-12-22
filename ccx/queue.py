@@ -432,13 +432,14 @@ def verdict_fields(it: dict, ok: bool) -> dict:
     return fields
 
 
-def record_run_verdict(record: dict, *, granted: bool = False) -> None:
-    """Persist an explicit verify on the exact unverified piece, including later changes of verdict."""
+def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
+    """Persist an explicit verify on the exact unverified piece, including later changes of verdict. The answer is
+    None, or what to do when a merge was left out because another one is running."""
     from .workspace import worktree_repo
 
     label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
     if not isinstance(label, str) or not label.startswith("q:") or not cwd or not rid:
-        return
+        return None
     item_id = label[2:]
     repo = worktree_repo(cwd)
     for root in dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None)):
@@ -455,7 +456,7 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> None:
                 continue
             if it["status"] != "unverified" and not (it["status"] == "done" and it.get("verified_run") == rid
                                                      and it.get("verdict_run", rid) == rid):
-                return
+                return None
             event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
                      "verdict_run": rid, "verdict": record["verdict"]["ok"]}
             if event["verdict"] and it.get("worktree") and not it.get("merged"):
@@ -466,7 +467,12 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> None:
             _append(root, event)
         close_parents(root)
         propagate(root)
-        return
+        if event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
+            from .accept import merge_running
+            say = merge_running(root, [item_id])
+            return {"ids": [item_id], "next": say} if say else None
+        return None
+    return None
 
 
 def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:

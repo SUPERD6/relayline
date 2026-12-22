@@ -10,7 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from ccx import workspace
-from test_undo_chain_gap_890 import env, run  # noqa: F401 (env is a fixture)
+from ccx.config import Paths
+from test_undo_chain_gap_890 import FIRST, SECOND, env, run  # noqa: F401 (env is a fixture)
 from test_undo_long_paths_1467 import RID, _extended, _units
 from test_undo_staged_896 import commit, git, index
 
@@ -662,6 +663,96 @@ def test_missing_tracked_file_with_distinct_staged_data_is_preserved(env):
     assert not (repo / "helpers.py").exists()
     assert git(repo, "show", ":0:helpers.py").encode() == STAGED
     assert (repo / "mine.py").read_text() == "orig\n"
+
+
+@pytest.mark.parametrize("staged_too", [False, True], ids=["unstaged", "staged-and-unstaged"])
+def test_a_deleted_file_with_unstaged_edits_at_the_start_comes_back(env, staged_too):
+    repo, p = env
+    path = repo / "mine.py"
+    if staged_too:
+        path.write_bytes(STAGED)
+        git(repo, "add", "--", path.name)
+    path.write_bytes(WORK)
+    before = git(repo, "ls-files", "-s"), git(repo, "status", "--porcelain", "-uno")
+
+    def work():
+        path.unlink()
+        (repo / "helpers.py").write_bytes(b"from the run")
+
+    run(repo, p, RID, work)
+    assert sorted(workspace.undo(p, RID)["restore"]) == ["helpers.py", "mine.py"]
+    out = workspace.undo(p, RID, apply=True)
+    assert out["applied"] and "not_restored" not in out and "NOT put back" not in out["warning"]
+    assert path.read_bytes() == WORK and (repo / "helpers.py").read_text(encoding="utf-8") == "orig\n"
+    assert (git(repo, "ls-files", "-s"), git(repo, "status", "--porcelain", "-uno")) == before
+    assert "not_restored" not in json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))
+
+
+def test_unstaged_edits_come_back_in_a_repository_with_no_commit(tmp_path):
+    repo, p = tmp_path / "repo", Paths(hub=tmp_path / "hub")
+    repo.mkdir()
+    git(repo, "init", "-q")
+    path = repo / "mine.py"
+    path.write_bytes(STAGED)
+    git(repo, "add", "--", path.name)
+    path.write_bytes(WORK)
+    before = git(repo, "ls-files", "-s")
+    snap = run(repo, p, RID, path.unlink)
+    assert snap["base"] == "HEAD" and snap["start_index"]
+    out = workspace.undo(p, RID, apply=True)
+    assert out["applied"] and "not_restored" not in out
+    assert path.read_bytes() == WORK and git(repo, "ls-files", "-s") == before
+
+
+def test_unstaged_edits_come_back_when_a_resumed_run_deleted_the_file(env):
+    repo, p = env
+    path = repo / "mine.py"
+    path.write_bytes(WORK)
+    before = git(repo, "ls-files", "-s")
+    run(repo, p, FIRST, lambda: path.write_bytes(b"from the first run"))
+    snap = run(repo, p, SECOND, path.unlink, prev=FIRST)
+    assert snap["chain_from"] == FIRST
+    out = workspace.undo(p, SECOND, apply=True)
+    assert out["applied"] and "not_restored" not in out
+    assert path.read_bytes() == WORK and git(repo, "ls-files", "-s") == before
+
+
+def test_a_git_that_cannot_put_the_working_file_back_changes_nothing_and_undo_can_be_tried_again(env, monkeypatch):
+    repo, p = env
+    path, other = repo / "mine.py", repo / "helpers.py"
+    path.write_bytes(WORK)
+
+    def work():
+        path.unlink()
+        other.write_bytes(b"from the run")
+
+    run(repo, p, RID, work)
+    act = workspace._git_said
+    with monkeypatch.context() as m:
+        m.setattr(workspace, "_git_said",
+                  lambda *a: (1, "git: 'restore' is not a git command") if "restore" in a else act(*a))
+        with pytest.raises(RuntimeError, match="git restore failed"):
+            workspace.undo(p, RID, apply=True)
+    assert other.read_bytes() == b"from the run" and not path.exists()
+    assert not (p.runs / RID / "undone.json").exists()
+    assert workspace.undo(p, RID, apply=True)["applied"]
+    assert path.read_bytes() == WORK and other.read_text(encoding="utf-8") == "orig\n"
+
+
+def test_edits_staged_by_the_run_on_a_file_that_was_dirty_at_the_start_are_kept(env):
+    repo, p = env
+    path = repo / "mine.py"
+    path.write_bytes(WORK)
+
+    def work():
+        path.write_bytes(STAGED)
+        git(repo, "add", "--", path.name)
+        path.unlink()
+
+    run(repo, p, RID, work)
+    out = workspace.undo(p, RID, apply=True)
+    assert out["not_restored"] == [path.name] and "staged edits have no working copy" in out["warning"]
+    assert git(repo, "show", f":0:{path.name}").encode() == STAGED
 
 
 def test_an_in_place_change_to_a_staged_file_during_checkout_preserves_both_versions(env, monkeypatch):
