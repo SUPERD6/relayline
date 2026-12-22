@@ -1,0 +1,1 @@
+- Session start: a handoff written for one tool that it has not read yet is also shown to whichever tool starts first (whole when nothing is addressed to that tool, else as one line under its own), until the tool named has seen it or has written a handoff of its own since. (#1519)

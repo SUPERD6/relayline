@@ -320,6 +320,10 @@ installed). The button runs `ccx handoff --to <other> --by <current> --cwd <proj
 adding `--from-transcript <current> --no-model` when the current lead's conversation file for that folder exists (by
 code, never a model); the answer is the handoff file and the one line to give the other tool when you open it there
 (Claude Code and Codex also show the handoff once at session start; for DeepSeek the line tells it to read the file).
+A handoff written for one tool is shown to whichever tool starts first if the one named has not read it: as the
+handoff itself, marked "not read by <tool> yet: if you are taking this work over, it is for you", when nothing is
+addressed to the starting tool, else as one line under its own. It stops once the tool named has seen it or has
+written a handoff of its own since (it was at work after it). Each tool is shown it once; the one named still gets it.
 Without that conversation file the handoff is a blank template, and the page says so before and after: fill it in
 first. The task timeline marks who was leading when the task was asked and every switch since. This is the only new
 write path on the page.
