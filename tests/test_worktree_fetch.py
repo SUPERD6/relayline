@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_ccx import ROOT
+from _own_procs import noted
 from test_stop import StopEnv, wait_for
 
 from ccx import workspace
@@ -289,9 +290,8 @@ class TestWorktreeFetch(UpstreamRepo):
                                 name + " survived the fetch timeout")
         finally:
             for name in ("ssh.pid", "child.pid"):
-                f = self.launch / name
-                if f.is_file() and pid_alive(int(f.read_text(encoding="utf-8"))):
-                    kill_tree(int(f.read_text(encoding="utf-8")))
+                for pid in noted(self.launch / name):
+                    kill_tree(pid)
             if proc.poll() is None:
                 kill_tree(proc.pid)
             proc.communicate(timeout=5)
