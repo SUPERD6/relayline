@@ -619,6 +619,8 @@ def test_the_lines_that_set_a_model_work(monkeypatch):
     how = set_up(p, load_config(p), "openrouter")                          # a provider's models are in its own table
     assert "[tiers." not in how and "--provider openrouter" in how
     got = available.survey(p, load_config(p), ["openrouter"])
+    assert got["agents"][0]["set_model"]["some"] is False
+    assert " · no model set: " in available.text(got, {"agent": None, "usable": "no", "why": ""})
     zh = available.text(got, {"agent": None, "usable": "no", "why": ""}, "zh")
     assert '的 [providers.openrouter] 下面写 models = ["<model>"]' in zh and "{" not in zh.replace("{ input", "")
     models, price = (how.split(a)[1].split(b)[0].replace("<model>", "m").replace("..", "1") for a, b in (

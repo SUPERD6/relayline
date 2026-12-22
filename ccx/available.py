@@ -423,7 +423,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     def set_model() -> dict:
         tiers = None if pv is not None else [t for t, spec in (cfg.get("tiers") or {}).items() if spec.get("delegate")
                                            is not False and not (spec.get(agent) or {}).get("model")]
-        return {"file": str(p.user_tiers), "tiers": tiers, "some": bool(ad and agents.has_any_model(agent, cfg)),
+        return {"file": str(p.user_tiers), "tiers": tiers, "some": pv is None and agents.has_any_model(agent, cfg),
                 "limited": allowed is not None and not allowed(agent, "<model>"), "example": next(iter(row["models"]["list"]), None)}
 
     def used_up(usable: str) -> dict:
