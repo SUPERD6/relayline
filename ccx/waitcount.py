@@ -33,11 +33,12 @@ def cached(p: Paths, ttl: float | None) -> tuple[int, float] | None:
     clock. Never raises on a broken cache."""
     try:
         c = json.loads((p.state / FILE).read_text(encoding="utf-8"))
-        n = c.get("n") if isinstance(c, dict) else None
-        age = time.time() - float(c.get("at", 0))
-        if type(n) is int and n >= 0 and 0 <= age and (ttl is None or (c.get("ledger") == book(p) and age < ttl)):
-            return n, float(c["at"])
-    except (OSError, ValueError, TypeError, OverflowError, RecursionError, AttributeError):
+        n, at = (c.get("n"), float(c.get("at", 0))) if isinstance(c, dict) else (None, 0.0)
+        age = time.time() - at
+        if (type(n) is int and n >= 0 and at > 0 and 0 <= age
+                and (ttl is None or (c.get("ledger") == book(p) and age < ttl))):
+            return n, at
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         pass
     return None
 

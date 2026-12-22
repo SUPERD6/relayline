@@ -1,6 +1,7 @@
 """#1746: at session start the waiting count counted on the spot gets its own share of the hook's time; past it the
 start shows the last count with its time, and the start summary's process writes the next one."""
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -90,6 +91,11 @@ class TestWaitingShare(Env):
         (self.p.state / waitcount.FILE).write_text(json.dumps({"n": 3, "at": time.time() + 3600}), encoding="utf-8")
         self.assertIsNone(waitcount.cached(self.p, None))
 
+    def test_a_count_without_a_real_time_is_not_shown_as_the_last_one(self):
+        for bad in ({"n": 3}, {"n": 3, "at": 0}, {"n": 3, "at": "soon"}, [3]):
+            (self.p.state / waitcount.FILE).write_text(json.dumps(bad), encoding="utf-8")
+            self.assertIsNone(waitcount.cached(self.p, None))
+
     def test_ui_waiting_checks_the_share(self):
         runs = self.p.runs
         for i in range(5):
@@ -123,3 +129,63 @@ class TestWaitingShare(Env):
                  mock.patch.object(start_summary, "busy", return_value=False):
                 self.assertEqual(cmd_mem(SimpleNamespace(mem_cmd="delta", as_="claude", peek=False, full=False)), 0)
         self.assertEqual(seen, [waitcount.START_SHARE_S, None])
+
+
+from test_start_summary_1689 import Base  # noqa: E402
+from ccx import hooktimeout, start_summary as ss  # noqa: E402
+
+
+class TestTheStartGivesTheShare(Base):
+    def shares(self, **patches):
+        seen = []
+
+        def count(p, ttl=waitcount.WAITING_TTL_S, share=None):
+            seen.append(share)
+            return 2, time.time()
+        with mock.patch.object(waitcount, "waiting_count", side_effect=count), \
+             mock.patch.object(ss, "schedule", return_value=patches.get("started", True)), \
+             mock.patch.object(ss, "busy", return_value=patches.get("busy", False)), \
+             mock.patch.object(ss, "late", return_value=patches.get("late")):
+            self.start(peek=patches.get("peek", False))
+        return seen
+
+    def test_only_when_a_process_counts_after_this_start(self):
+        self.assertEqual(self.shares(), [waitcount.START_SHARE_S])
+        self.assertEqual(self.shares(busy=True), [waitcount.START_SHARE_S])         # the running one counts
+        self.assertEqual(self.shares(started=False), [None])                         # none could be started
+        self.assertEqual(self.shares(late=time.time() - 300), [None])                # the last one left unwritten
+        self.assertEqual(self.shares(peek=True), [None])
+        self.summary(at=time.time() - 5)                                             # seconds old: none started
+        self.assertEqual(self.shares(), [None])
+        os.environ["CCX_NO_START_SUMMARY"] = "1"
+        try:
+            self.assertEqual(self.shares(started=ss.schedule(self.p)), [None])
+        finally:
+            os.environ.pop("CCX_NO_START_SUMMARY", None)
+
+    def test_a_slow_count_in_the_real_hook_shows_the_last_one_and_the_start_goes_on(self):
+        import io
+        from contextlib import redirect_stdout
+        from ccx.commands.memory import cmd_mem
+        old = time.time() - 3 * 3600
+        self.cache(5, old)
+        with open(self.p.ledger, "a", encoding="utf-8") as f:                       # a run ended since: count again
+            f.write(json.dumps({"kind": "verdict"}) + "\n")
+
+        def slow(p, *a, **k):
+            for _ in range(200):                                                     # 10 s unless it is stopped
+                hookbudget.check()
+                time.sleep(0.05)
+            return 9
+        buf = io.StringIO()
+        t0 = time.monotonic()
+        with mock.patch.object(ss, "schedule", return_value=True), \
+             mock.patch.object(ui, "waiting", side_effect=slow), redirect_stdout(buf):
+            rc = hooktimeout.run("mem delta", lambda: cmd_mem(SimpleNamespace(
+                mem_cmd="delta", as_="codex", peek=False, full=False)), self.p, timeout=2.0)
+        self.assertEqual(rc, 0)
+        self.assertLess(time.monotonic() - t0, 1.8)
+        out = buf.getvalue()
+        self.assertIn("5 delegated piece(s) wait for you", out)
+        self.assertIn("counted " + ss.clock(old), out)
+        self.assertFalse(hooktimeout.log_file(self.p).exists())                    # not cut

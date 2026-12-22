@@ -490,8 +490,10 @@ def cmd_mem(a) -> int:
             here = False
         else:                                 # late or stale: the upkeep here, the process only counts
             here = late is not None or stale
-            counting = ss.schedule(p, counts_only=here)
-            here = not counting or here
+            started = ss.schedule(p, counts_only=here)
+            here = not started or here
+            # no process for a summary seconds old, and one an earlier start began left without writing (#1746)
+            counting = started and late is None and not ss.recent(summary)
         from ..lead_slim import minimal_context_on
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
