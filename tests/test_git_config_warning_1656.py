@@ -1,17 +1,22 @@
 """#1656: a write run that leaves a change in the repository's git config says so, by the name of the key only.
 Fake CLIs only; the git commands are real ones in temporary repositories."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import gitconfig  # noqa: E402
-from ccx.desk_events import _needs_lead  # noqa: E402
+from ccx import delegate, merge  # noqa: E402
+from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
+from test_merge import CFG, _Fake, rec, req  # noqa: E402
+from test_pipeline_run_917 import Base  # noqa: E402
 
 ID = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "protocol.file.allow=always"]
 SECRET = "s3cret-value"
@@ -46,6 +51,8 @@ class TestState(unittest.TestCase):
         git(self.repo, "push", "-qu", "origin", "HEAD")
         git(self.repo, "checkout", "-q", "--track", "-b", "other", "origin/feature/a.b")
         git(self.repo, "branch", "-m", "other", "renamed")
+        git(self.repo, "config", "branch.renamed.pushRemote", "origin")
+        git(self.repo, "config", "submodule.lib.update", "rebase")
         git(self.repo, "submodule", "add", "-q", str(lib), "lib")
         git(self.repo, "commit", "-qm", "lib")
         self.assertIn(b"[submodule", (self.repo / ".git" / "config").read_bytes())
@@ -58,9 +65,26 @@ class TestState(unittest.TestCase):
         git(self.repo, "config", "core.fsmonitor", "./run-me")
         git(self.repo, "config", "--unset", "alias.gone")
         git(self.repo, "config", "filter.lfs.clean", "./run-me")
-        git(self.repo, "config", "branch.main.description", "text")
+        git(self.repo, "config", "branch.main.mergeOptions", "--no-verify")
         self.assertEqual(gitconfig.changed(before),
-                         ["alias.gone", "branch.main.description", "core.fsmonitor", "filter.lfs.clean"])
+                         ["alias.gone", "branch.main.mergeoptions", "core.fsmonitor", "filter.lfs.clean"])
+
+    def test_an_address_as_the_remote_and_a_command_as_the_update_are_named(self):
+        git(self.repo, "config", "branch.main.remote", ".")
+        before = gitconfig.state(self.repo)
+        git(self.repo, "config", "branch.main.remote", "https://example.com/other.git")
+        git(self.repo, "config", "branch.main.pushRemote", "elsewhere")
+        git(self.repo, "config", "submodule.lib.update", "!./run-me")
+        self.assertEqual(gitconfig.changed(before),
+                         ["branch.main.pushremote", "branch.main.remote", "submodule.lib.update"])
+
+    def test_a_key_without_a_value_is_not_an_empty_one(self):
+        with (self.repo / ".git" / "config").open("a", encoding="utf-8") as f:
+            f.write("[core]\n\tfsmonitor =\n")                  # off
+        before = gitconfig.state(self.repo)
+        f = self.repo / ".git" / "config"
+        f.write_text(f.read_text(encoding="utf-8").replace("fsmonitor =", "fsmonitor"), encoding="utf-8")      # on
+        self.assertEqual(gitconfig.changed(before), ["core.fsmonitor"])
 
     def test_the_middle_of_a_key_that_may_hold_a_token_is_not_shown(self):
         before = gitconfig.state(self.repo)
@@ -76,7 +100,8 @@ class TestState(unittest.TestCase):
         before = gitconfig.state(wt)
         git(wt, "config", "core.hooksPath", "hooks")
         git(wt, "config", "--worktree", "core.fsmonitor", "./run-me")
-        self.assertEqual(gitconfig.changed(before), ["core.fsmonitor", "core.hookspath"])
+        git(self.repo, "config", "--worktree", "alias.x", "!./run-me")           # the main working tree's own file
+        self.assertEqual(gitconfig.changed(before), ["alias.x", "core.fsmonitor", "core.hookspath"])
 
     def test_a_file_git_cannot_read_any_more_is_said(self):
         before = gitconfig.state(self.repo)
@@ -119,7 +144,6 @@ class TestRun(Env):
         self.assertIn("http.extraheader", kept)
         self.assertNotIn(SECRET, kept)
         record = json.loads((run / "run.json").read_text(encoding="utf-8"))
-        self.assertTrue(_needs_lead(record, {}))
         self.assertEqual(record["git_config_changed"], ["http.extraheader"])
 
     def test_a_run_that_leaves_it_alone_says_nothing(self):
@@ -132,6 +156,43 @@ class TestRun(Env):
                          FAKE_WRITE=self.write("[core]\n\tfsmonitor = ./run-me\n"))
         self.assertIn("fixed_after_review_of", out)
         self.assertEqual(out["git_config_changed"], ["core.fsmonitor"])
+
+    def test_a_queue_piece_says_it(self):
+        self.ccx("q", "add", "piece", "--brief", "change it", "--minutes", "5")
+        r = self.ccx("q", "run", env={"FAKE_TOUCH": "1", "FAKE_WRITE": self.write("[core]\n\tfsmonitor = ./run-me\n")})
+        self.assertEqual(json.loads(r.stdout)["results"][0]["git_config_changed"], ["core.fsmonitor"], r.stdout)
+
+    def test_a_run_cut_off_with_ctrl_c_keeps_it_in_its_record(self):
+        def cut_off(*_, **__):
+            self.config.write_text(self.plain + "[core]\n\tfsmonitor = ./run-me\n", encoding="utf-8")
+            raise KeyboardInterrupt
+        req = delegate.Request(to="codex", model="gpt-6-luna", effort="low", brief="change it", mode="write",
+                               caller="claude", cwd=self.work, review="off")
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(delegate, "execute", cut_off):
+            with self.assertRaises(KeyboardInterrupt):
+                delegate.run(req, Paths(self.hub))
+        (f,) = self.hub.rglob("run.json")
+        record = json.loads(f.read_text(encoding="utf-8"))
+        self.assertEqual((record["state"], record["git_config_changed"]), ("interrupted", ["core.fsmonitor"]))
+
+
+class TestPipeline(Base):
+    def test_a_stage_says_it(self):
+        config = self.work / ".git" / "config"
+        text = config.read_text(encoding="utf-8") + "[core]\n\tfsmonitor = ./run-me\n"
+        self.env["FAKE_WRITE_CODEX"] += f";{config}={text}"
+        out = self.go("change x to 2")
+        said = {s["stage"]: s.get("git_config_changed") for s in out["stages"]}
+        self.assertIn(["core.fsmonitor"], said.values(), out)
+
+
+def test_a_merged_run_says_what_its_follow_up_changed(monkeypatch):
+    fake = _Fake(monkeypatch, [True, False, True, True, True], [(None, "")])
+    ran = fake._run
+    monkeypatch.setattr(delegate, "run", lambda r, p: {**ran(r, p), "git_config_changed": ["core.fsmonitor"]})
+    out = merge.finish({**rec("M", None, "[a] done: x"), "git_config_changed": ["alias.x"]},
+                       [req("a", check="c"), req("b", check="c")], [{}, {}], Path("."), CFG)
+    assert [r["git_config_changed"] for r in out["results"]] == [["alias.x", "core.fsmonitor"]] * 2
 
 
 if __name__ == "__main__":

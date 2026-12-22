@@ -1624,9 +1624,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     default session-log upload to DeepSeek and its telemetry for these runs.
   - `.git/config` can still be written: `git push -u`, `git checkout --track` and `git branch -m` need it, so ccx does
     not block it (Codex's `workspace-write` sandbox keeps `.git` read-only by itself). A write run compares it before and
-    after instead, and names every other key that changed in the receipt (`git_config_changed`, with `needs_lead`): it
-    is in no diff, and `ccx undo` does not put it back. Names only, never values (#1656). Someone else's change in the
-    same minutes is named too. Hooks in `.git/hooks`, files the config includes and your global git config are not compared.
+    after instead, and names the keys that changed in the receipt (`git_config_changed`, with `needs_lead`), without the
+    ones these commands, `git submodule` and editors write: it is in no diff, and `ccx undo` does not put it back. Names
+    only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
+    same minutes is named too. Not compared: `.git/hooks`, a submodule's own config, files the config includes, your
+    global git config, and a run whose ccx was killed or closed with `--abandon`.
   - `--mode read` makes any of them analysis-only by request; Codex's is its read-only sandbox, Claude's is an allow-list with a pre-run command check (#706) and partial deny rules (#672), still not a write barrier (#650, #682); Gemini's plan mode and DeepSeek's read-only mode have not been tested as write barriers. Parallel writers go to separate git worktrees.
 - Worktree placement: `[worktree] location = "sibling"` keeps the existing default,
   `<repo parent>/.ccx-worktrees/<repo name>/<run_id>`. Set `ccx config set worktree.location inside` to put new

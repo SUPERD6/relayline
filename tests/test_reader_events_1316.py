@@ -216,6 +216,8 @@ def test_only_ccx_evidence_controls_state_and_spoken_result(tmp_path, hub, capsy
         "weak": ("said_done", {"check": {"passed": True, "weak": True}}),
         "same": ("said_done", {"review": {"verdict": "pass", "independent": False}}),
         "tested": ("checked", {"check": {"passed": True}}),
+        "config": ("needs_you", {"check": {"passed": True}, "git_config_changed": ["core.hookspath"]}),      # #1656
+        "config-failed": ("stuck", {"check": {"passed": False}, "ok": False, "git_config_changed": ["core.hookspath"]}),
         "reviewed": ("checked", {"review": {"verdict": "pass", "independent": True}}),
         "lead": ("needs_you", {"needs_lead": "check /dir/x #42"}),
         "issues": ("needs_you", {"kind": "review_failed", "ok": False, "check": {"passed": True}}),

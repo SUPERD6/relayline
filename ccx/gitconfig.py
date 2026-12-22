@@ -14,11 +14,15 @@ from pathlib import Path
 
 from .runners import exe_path, real_objects
 
-# what `git push -u`, `git checkout --track`, `git branch -m` and `git submodule add` / `init` write
-ORDINARY = re.compile(r"branch\..+\.(?:remote|merge|rebase)|submodule\..+\.(?:url|active)", re.I | re.S)
+# what `git push -u`, `git checkout --track`, `git branch -m`, `git submodule add` / `init` and editors write
+ORDINARY = re.compile(r"branch\..+\.(?:merge|rebase|description|vscode-merge-base)|submodule\..+\.(?:url|active)",
+                      re.I | re.S)
+REMOTE = re.compile(r"branch\..+\.(?:push)?remote", re.I | re.S)    # ordinary with the name of a remote, not an address
+UPDATE = re.compile(r"submodule\..+\.update", re.I | re.S)          # ordinary with one of git's words, not a command
+UPDATES = {"checkout", "rebase", "merge", "none"}
 PLAIN = re.compile(r"[\w./+-]{1,60}")     # a middle part shown as it is; anything else becomes "…"
 UNREADABLE = "(git cannot read this file)"
-SHOWN = 10
+SHOWN, KEPT = 10, 50
 
 State = dict[Path, "dict[str, list[str]] | None"]     # None: git cannot read the file
 
@@ -35,8 +39,8 @@ def _read(path: Path) -> dict[str, list[str]] | None:
     out: dict[str, list[str]] = {}
     for item in r.stdout.split("\0"):
         if item:
-            key, _, value = item.partition("\n")
-            out.setdefault(key, []).append(value)
+            key = item.partition("\n")[0]
+            out.setdefault(key, []).append(item[len(key):])       # "\n…"; "" for a key without `=`, which means true
     return out
 
 
@@ -51,7 +55,8 @@ def state(cwd: Path) -> State | None:
         if r.returncode != 0 or len(dirs) != 2:
             return None
         common, own = ((Path(cwd) / d).resolve() for d in dirs)
-        return {f: _read(f) for f in (common / "config", own / "config.worktree")}
+        # the main working tree's own file too: a run in a linked one can write it
+        return {f: _read(f) for f in (common / "config", common / "config.worktree", own / "config.worktree")}
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -60,6 +65,14 @@ def _shown(key: str) -> str:
     section, _, rest = key.partition(".")
     middle, dot, name = rest.rpartition(".")
     return f"{section}.{middle if PLAIN.fullmatch(middle) else '…'}.{name}" if dot else key
+
+
+def _ordinary(key: str, values: list[str], remotes: set[str]) -> bool:
+    if REMOTE.fullmatch(key):
+        return {v.strip() for v in values} <= remotes
+    if UPDATE.fullmatch(key):
+        return {v.strip() for v in values} <= UPDATES
+    return bool(ORDINARY.fullmatch(key))
 
 
 def changed(before: State | None) -> list[str]:
@@ -74,8 +87,17 @@ def changed(before: State | None) -> list[str]:
             if (old is None) != (new is None):
                 names.add(UNREADABLE)
             continue
-        names |= {_shown(k) for k in {*old, *new} if old.get(k) != new.get(k) and not ORDINARY.fullmatch(k)}
-    return sorted(names)
+        remotes = {".", *(k.split(".", 1)[1].rpartition(".")[0] for k in {*old, *new} if k.startswith("remote."))}
+        names |= {_shown(k) for k in {*old, *new}
+                  if old.get(k) != new.get(k) and not _ordinary(k, new.get(k, []), remotes)}
+    return sorted(names)[:KEPT]
+
+
+def note(out: dict, names: list[str] | None) -> None:
+    """Put them on a receipt: a warning, which changes no result and no gate."""
+    if names:
+        out["git_config_changed"] = names
+        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said(names)
 
 
 def said(names: list[str]) -> str:

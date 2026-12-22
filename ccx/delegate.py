@@ -1577,6 +1577,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if req.task and req.step:
         learn.checkpoint(p, cwd, "start", req.task, str(req.step), "--agent", plan[0]["agent"])
 
+    def note_git_config() -> None:
+        if names := gitconfig.changed(git_config):
+            record["git_config_changed"] = names
+
     def on_session(sid: str) -> None:
         record["session_id"] = sid
         _write_record(run_dir, record)       # crash from here on -> `ccx resume <run_id>` still works
@@ -1923,6 +1927,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
             try:
+                note_git_config()           # a resume starts from the config as it is then: said now or never
+                _write_record(run_dir, record)
                 recover.close_dead(p, run_id, "killed", "interrupted",
                                    f"ccx itself was interrupted; continue with `ccx resume {run_id}`", "run")
                 board_run(ledger.load_run(p, run_id), "finished")
@@ -2492,8 +2498,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             cs = None
         if cs and (cs["uncommitted"] or cs["committed"]):
             record["commit_state"] = cs
-        if names := gitconfig.changed(git_config):
-            record["git_config_changed"] = names
+        note_git_config()
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
@@ -3186,10 +3191,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
-    if record.get("git_config_changed"):          # #1656: a warning; changes no ok or gate
-        out["git_config_changed"] = record["git_config_changed"]
-        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + gitconfig.said(
-            record["git_config_changed"])
+    gitconfig.note(out, record.get("git_config_changed"))       # #1656
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):

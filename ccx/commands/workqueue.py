@@ -12,7 +12,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
+from .. import decisions, gitconfig, grants, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
 from ..assessment import assess
 from ..config import load_config, paths
 from ..delegate import Request, compact, run
@@ -729,6 +729,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(fields, cfg)}
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
+        gitconfig.note(out, rec.get("git_config_changed"))
         if unknown or it.get("cost_unknown"):
             out["cost_unknown"] = True
         if why:

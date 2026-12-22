@@ -33,7 +33,7 @@ import os
 import re
 from pathlib import Path
 
-from . import plan_check
+from . import gitconfig, plan_check
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
 
 DEFAULTS = {"default": False, "max_pieces": 5, "piece_minutes": 5.0, "total_minutes": 15.0}
@@ -315,6 +315,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                           review=_review_of(reqs), risk=_risk_of(reqs), fallback=False, label=rec.get("label") or "",
                           progress=reqs[0].progress, merge_of=first, finish_note=FINISH), p)
         fix_id = fix["run_id"]
+        if names := fix.get("git_config_changed"):       # #1656: `base` was made before the follow-up ran
+            gitconfig.note(base, sorted({*names, *(base.get("git_config_changed") or [])}))
         fix_runs = list(dict.fromkeys([fix.get("review_of") or fix_id, fix_id]))
         fkind = fix.get("kind")
         if fkind in STOPPED or fix.get("result") is None:

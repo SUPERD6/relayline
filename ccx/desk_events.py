@@ -48,7 +48,7 @@ def _stuck(reason, basis, since, now):
 def _needs_lead(rec, facts):
     # delegate.compact derives needs_lead at print time. Read its stored signals, never run compact or parse its prose.
     review, check = rec.get("review"), rec.get("check")
-    return (rec.get("needs_lead") or rec.get("max_usd") or rec.get("git_config_changed")
+    return (rec.get("needs_lead") or rec.get("max_usd")
             or rec.get("kind") in ("needs_lead", "needs_write", "check_baseline_failed", "check_broken",
                                    "no_answer", "no_changes", "env", "review_failed")
             or facts.get("review") == "issues"
@@ -94,6 +94,8 @@ def _state(p, entry, now):
         except OSError:
             return _unknown()
         return _stuck("检查未通过" if facts["check"] == "failed" else "任务执行失败", "failure", at, now)
+    if status != "accepted" and rec.get("git_config_changed"):              # #1656
+        return _decision(entry, "这次运行期间仓库的 git 配置变了，等你看一眼")
     if (status not in ("unverified", "review", "accepted") or facts["delivery"] != "done" or rec.get("ok") is not True
             or rec.get("kind") not in (None, "ok", "ok_self_checked")
             or facts["check"] not in ("passed", "self_checked", "weak", "missing")
