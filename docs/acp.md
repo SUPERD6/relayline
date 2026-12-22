@@ -28,7 +28,7 @@ kept because it does better on the comparison below, not because it is a public 
 |---|---|---|
 | A request agy asks permission for | refused by agy itself, which then ends the turn with status `SUCCESS` and an empty answer | refused by ccx, which then tells the agent what was refused and asks it to finish without it (twice at most) |
 | What was refused | only named at the end (`denied_actions`) | named as it happens |
-| The model | `--model`, checked by agy | set for the session and read back; a name it does not offer stops before anything is sent, and so does a model that changes during the run |
+| The model | `--model`, checked by agy | set for the session and read back; a name it does not offer stops before anything is sent, and so does a named model that changes during the run (without `--model` a change is not noticed) |
 | The mode (`plan`, `accept-edits`, `auto`) | `auto` falls back to the default mode with a warning | `auto`, or `accept-edits` where the account is not offered `auto`; with neither, nothing is started |
 | Result format | `--json-schema` | asked for in the task's text |
 
@@ -80,7 +80,7 @@ whichever way it is started. The difference is that a refused request no longer 
   seconds without a word; on its own flags it gave up after about 22 seconds. This is why ACP is off as shipped. ccx makes
   up for it: after a minute of silence with no tool running it asks `agy usage` (no model, no tokens), and when that says
   the model's quota is used up, twice, a minute apart, the run ends as `quota`, so another agent can go on: about two
-  minutes instead of 22 seconds. Silence alone, quota that is left or an answer it cannot read never ends a run. Checked
+  minutes instead of 22 seconds. Silence alone, quota that is left or an answer it cannot read never ends a run; an answer still being thought out for two silent minutes on the last of the quota does get lost. Checked
   with fakes only; `agy usage` does not work with an API key, and there the time limit is what ends the run
   (`defaults.timeout_sec`, 30 minutes as shipped; `run.stall_minutes` is off unless you set it; at 2 or less it ends such a run first, as `timeout`).
 - agy writes to the system's temporary folder without asking in every mode, `plan` included. `plan` is not a read-only

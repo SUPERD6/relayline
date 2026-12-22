@@ -295,6 +295,7 @@ class TestNamedStillRuns(Env):
         calls = [c for c in self.calls() if c["agent"] == "antigravity"]
         self.assertEqual(len(calls), 1)
         self.assertNotIn("--model", calls[0]["argv"])
+        self.assertNotIn("--effort", calls[0]["argv"])
 
     def test_to_without_a_model(self):
         self.runs("run", "--from", "codex", "--to", "antigravity", "--tier", "T2", "--review", "off", "--mode", "read", "look")
