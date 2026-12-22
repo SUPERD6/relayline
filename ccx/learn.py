@@ -266,6 +266,9 @@ def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     keys = [tr.rung_key(r) for r in rows]
     if rung not in keys:
         return []
+    if rows[keys.index(rung)].get("unmeasured"):      # a guess says nothing about which other model is stronger: the
+        rows = [r for r in rows if r["model"] == start_model]      # model that was named keeps the work, at more effort
+        keys = [tr.rung_key(r) for r in rows]
     i = keys.index(rung)
     out, top = [], th(rows[i])
     # strictly stronger steps only; on equal strength the start's own model comes first
