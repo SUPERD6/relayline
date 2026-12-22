@@ -15,6 +15,7 @@ from unittest import mock
 
 import pytest
 
+from _own_procs import noted
 from ccx import ledger, mcp_handoff, mcp_jobs, nested, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
@@ -113,8 +114,7 @@ class TestJobs(AdapterEnv):
         out = []
         for d in Paths(self.hub).runs.glob("*/bg.pid"):
             f = d.parent / "run.json"
-            pid = int(d.read_text(encoding="utf-8"))
-            if (runners.pid_alive(pid) and not runners.unreaped(pid)
+            if (any(not runners.unreaped(pid) for pid in noted(d))       # not a process that took the number over since
                     or f.exists() and ledger.read_record(f).get("state") == "running"):
                 out.append(d.parent.name)
         return out
@@ -154,6 +154,15 @@ class TestJobs(AdapterEnv):
         self.assertEqual(self.done(c, got["id"])["views"], ["claude: accept looks right"])
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
+
+    def test_who_went_on_after_a_quota_stop_or_why_nobody_did(self):
+        long = "Compare how the three parsers treat broken input and list each difference"
+        c = self.client("read", FAKE_STATUS_CLAUDE="quota", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="claude")["id"])
+        self.assertEqual((out["state"], out["moved"], "not_moved" in out), ("done", "claude -> codex", False), out)
+        c = self.client("read", FAKE_STATUS="quota", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="claude")["id"])
+        self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
 
     def test_the_one_who_asked_is_told_of_the_cost_cap(self):
         for name in ("gemini", "antigravity"):
@@ -657,17 +666,66 @@ class TestJobs(AdapterEnv):
         gone = c.begin("run", task="add half.py", to="codex", request_id="r")
         time.sleep(0.3)
         c.send(method="notifications/cancelled", params={"requestId": gone})
-        until = time.time() + 30
-        while time.time() < until:
-            again = c.end(c.begin("show"))
-            db = sqlite3.connect(self.state / "receipts.sqlite3")
-            rows = db.execute("SELECT * FROM jobs").fetchall()
-            db.close()
-            if not rows:
-                break
+        until, again = time.time() + 90, {}
+        while time.time() < until and not again.get("id"):
             time.sleep(0.3)
-        self.assertEqual(rows, [], again)
-        self.assertEqual([r for r in nested.look(Paths(self.hub))[0]], [])
+            reply = c.answer(c.begin("run", task="add half.py", to="codex", request_id="r"))["result"]
+            again = json.loads(reply["content"][0]["text"])
+            if reply["isError"]:
+                self.assertIn("being stopped", again["error"])
+        self.assertEqual(again["state"], "running", again)
+        while time.time() < until and not (at := [r["run_id"] for r in nested.look(Paths(self.hub))[0]]):
+            time.sleep(0.3)                                                # it may answer before it has a record
+        self.assertEqual(at, [again["id"]])                                # the new one alone
+        c.call("decide", id=again["id"], decision="stop")
+
+    def test_the_request_id_of_a_cancelled_start_is_free_once_its_job_has_stopped(self):
+        """`ccx stop` may answer before the run has ended (still preparing, or a slow machine), or not at all."""
+        jobs, real, a = self._jobs(), mcp_jobs.Jobs._ccx, {"task": "add half.py", "to": "codex"}
+        for ends in ("hang", "done"):
+            gone, a["request_id"], asked = threading.Event(), ends, []
+
+            def ccx(this, *argv, rid=None):
+                if argv[0] == "stop":
+                    asked.append(argv)
+                    raise subprocess.TimeoutExpired("ccx", 90)
+                out = real(this, *argv, rid=rid)
+                gone.set()                                                 # cancelled while it starts
+                return out
+            with mock.patch.dict(os.environ, self.env | {"FAKE_STATUS_CODEX": ends, "FAKE_HANG_S": "60"}, clear=True):
+                with mock.patch.object(mcp_jobs.Jobs, "_ccx", ccx), self.assertRaises(subprocess.TimeoutExpired):
+                    jobs.run(a, gone)
+                rid = asked[0][1]
+                if ends == "hang":
+                    with self.assertRaisesRegex(Rejected, "being stopped"):
+                        jobs.run(a, threading.Event())
+                    real(jobs, *asked[0])
+                until = time.time() + 60
+                while jobs._live(rid) and time.time() < until:
+                    time.sleep(0.2)
+                again = jobs.run(a, threading.Event())
+                if ends == "hang":
+                    self.assertEqual(again["state"], "running", again)
+                    self.assertNotEqual(again["id"], rid)
+                    real(jobs, "stop", again["id"], "--wait", "10")
+                else:                                                      # its work is there: not done a second time
+                    self.assertEqual((again["id"], again["state"]), (rid, "already started"))
+
+    def test_a_row_is_not_forgotten_for_another_job(self):
+        jobs, a = self._jobs(), {"task": "x", "request_id": "r"}
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            seq, first, _ = jobs._reserve(a, "f", False)
+            jobs._forget(seq, first)
+            seq, second, _ = jobs._reserve(a, "f", False)                  # sqlite gives the number again
+            jobs._forget(seq, first)
+            self.assertTrue(jobs._started_here(second))
+
+    def test_a_stopped_job_is_listed_as_stopped(self):
+        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="60")
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        c.call("decide", id=rid, decision="stop")
+        self.assertEqual(self.done(c, rid)["state"], "stopped")
+        self.assertIn(f"{rid} stopped", c.call("show")["jobs"][0])
 
     def test_a_client_that_leaves_does_not_lose_the_job_it_asked_for(self):
         c = self.client()
