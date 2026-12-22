@@ -531,7 +531,7 @@ def check_run_verdict(record: dict) -> None:
 
 def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
     """(folder, item id) of each queue that may hold the piece this run was started for."""
-    from .workspace import worktree_repo
+    from .gitpaths import worktree_repo
 
     label, cwd = record.get("label") or "", record.get("cwd")
     if not isinstance(label, str) or not label.startswith("q:") or not cwd or not record.get("run_id"):
