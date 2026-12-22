@@ -5,7 +5,7 @@ everything below its folder included. Whoever finds a reason writes it with `hol
 or `held` first. Where a kind can say what the content is now (`fingerprints`), letting a hold go is a yes to that
 content only (`looked`), and other content has to be shown again.
 
-In doubt it holds: a record or a folder that cannot be read, a `.git` that leads nowhere, letters in another case.
+In doubt it holds: a record or a folder that cannot be read, letters in another case.
 Nothing here starts git: git reads the repository's settings before it answers anything, and those may be the reason.
 """
 from __future__ import annotations
@@ -16,6 +16,7 @@ import os
 import re
 import time
 import unicodedata
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -31,13 +32,20 @@ class Held(FileNotFoundError):
     """Not here for now. A FileNotFoundError, as when the program is not installed: who can do without goes on."""
 
 
+def _path_in(f: Path) -> str:
+    text = os.fsdecode(f.read_bytes())
+    if "\0" in text:
+        raise ValueError(f"no path in {f}")
+    return text
+
+
 def _follow(own: Path) -> tuple[Path, Path]:
     """(the git folder its worktrees share, this working tree's own one) for a `.git` folder or file, valid or not."""
     if own.is_file():
-        own = own.parent / own.read_text(encoding="utf-8", errors="replace").partition("gitdir:")[2].strip()
+        own = own.parent / _path_in(own).partition("gitdir:")[2].strip()
     own = own.resolve()
     link = own / "commondir"
-    return (own / link.read_text(encoding="utf-8", errors="replace").strip()).resolve() if link.is_file() else own, own
+    return (own / _path_in(link).strip()).resolve() if link.is_file() else own, own
 
 
 def _git_dirs(top: Path) -> tuple[Path, Path] | None:
@@ -51,10 +59,10 @@ def _git_takes(common: Path, own: Path) -> bool:
     """Git's own test of a git folder; one that fails it is passed over, and git goes on upwards."""
     try:
         head = own / "HEAD"
-        text = os.readlink(head) if head.is_symlink() else head.read_text(encoding="utf-8", errors="replace")
-        return (bool(re.match(r"refs/|ref:\s*refs/|[0-9a-f]{40}", text)) and (common / "objects").is_dir()
-                and (common / "refs").is_dir())
-    except OSError:
+        ok = (os.readlink(head).startswith("refs/") if head.is_symlink() else
+              re.match(r"ref:\s*refs/|[0-9a-f]{40}", head.read_text(encoding="utf-8", errors="replace")))
+        return bool(ok) and (common / "objects").is_dir() and (common / "refs").is_dir()
+    except (OSError, ValueError):
         return False
 
 
@@ -110,7 +118,7 @@ def _write(f: Path, data: dict) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(f".{os.getpid()}.{time.monotonic_ns()}.tmp")
     # as ASCII: a folder name on Linux can hold bytes that are no text
-    tmp.write_text(json.dumps({**data, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "ns": time.time_ns()}),
+    tmp.write_text(json.dumps({**data, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "nr": uuid.uuid4().hex}),
                    encoding="utf-8")
     try:
         os.replace(tmp, f)
@@ -140,8 +148,10 @@ def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], w
         places += _from_env(at)
     except (OSError, ValueError, RuntimeError):
         pass
-    data = {"kind": kind, "cwd": str(at), "places": list(dict.fromkeys(map(str, places or [at]))),
-            "ids": sorted({i for x in places if (x / "refs").is_dir() and (i := _id(x))}),
+    # the git folders, and for a submodule the one its own is kept in
+    git = {y for x in places for y in (x, *x.parents) if os.path.isdir(y / "refs") and os.path.isdir(y / "objects")}
+    data = {"kind": kind, "cwd": str(at), "places": list(dict.fromkeys(map(str, [*places, at]))),
+            "ids": sorted({i for x in git if (i := _id(x))}),
             "look_at": str(look_at), "names": sorted(set(names)), "why": why, "run_id": run_id}
     _write(_record("held", json.dumps(data, sort_keys=True)), data)
 

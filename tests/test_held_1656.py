@@ -79,8 +79,9 @@ def test_a_worktree_led_elsewhere_is_held_with_the_repository_it_was_in(repo):
 
 def test_a_git_folder_that_is_no_repository_does_not_hide_the_held_one_around_it(repo):
     holds.hold("git", repo, **MORE)
-    (repo / "deep" / ".git").mkdir()                          # git passes over it, also with a HEAD
-    (repo / "deep" / ".git" / "HEAD").touch()
+                            # git passes over it, also with a HEAD
+    git_folder(repo / "deep" / ".git")
+    (repo / "deep" / ".git" / "HEAD").write_text("refs/heads/main\n", encoding="utf-8")
     (repo / "deep" / "er" / ".git").write_bytes(b"\xff\xfe")
     assert holds.held(repo / "deep" / "er")
     holds.holds()[0]["file"].unlink()
@@ -145,6 +146,43 @@ def test_a_folder_name_that_is_no_text(repo):
     assert holds.held(odd)
     assert json.loads(typed(str(odd))[1])["held"]
     assert typed("--ok")[0] == 0 and not holds.holds()
+
+
+@pytest.mark.parametrize("closed", [".", ".git"])
+def test_a_folder_that_cannot_be_searched(repo, monkeypatch, closed):
+    """As Python 3.11 to 3.13 do it: is_dir and is_file raise there."""
+    inside = str((repo / closed).resolve())
+    for name in ("is_dir", "is_file"):
+        real = getattr(Path, name)
+
+        def refuse(self, *a, real=real, **k):
+            if str(self).startswith(inside + os.sep):
+                raise PermissionError(13, "no", str(self))
+            return real(self, *a, **k)
+        monkeypatch.setattr(Path, name, refuse)
+    holds.hold("git", repo, repo=repo / ".git", **MORE)
+    assert len(holds.holds()) == 1 and holds.held(repo)
+    monkeypatch.undo()
+
+
+def test_the_command_in_the_message_finds_the_hold(repo):
+    wt = repo.parent / "wt"
+    (wt / ".git").unlink()                                   # the sub-agent took it away
+    holds.hold("git", wt, repo=repo / ".git", **MORE)
+    with pytest.raises(holds.Held) as e:
+        holds.free(repo)
+    where = str(e.value).split('`ccx held "')[1].split('"')[0]
+    assert typed(where, "--ok")[0] == 0 and not holds.held(repo)
+
+
+def test_a_renamed_repository_with_a_held_submodule(repo):
+    sub = repo / ".git" / "modules" / "lib"
+    git_folder(sub)
+    (repo / "lib").mkdir()
+    (repo / "lib" / ".git").write_text("gitdir: ../.git/modules/lib\n", encoding="utf-8")
+    holds.hold("git", repo / "lib", **MORE)
+    repo.rename(repo.parent / "work-old")
+    assert holds.held(repo.parent / "work-old")
 
 
 def test_a_second_one_replaces_nothing_of_the_first(repo):
