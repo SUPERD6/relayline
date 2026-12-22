@@ -1548,6 +1548,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"parallel_fork_turns": fork_turns} if fork_turns else {}),
         **({"base_note": stale_base} if stale_base else {}),
         **base_info,
+        # whose run this is, from the first write on, for ccx.nested alone: `ccx_pid` / `pid` come with the sub-agent, and
+        # that one write can be refused (Windows). The sweep, `ccx stop` and the others go by those two, as before
+        "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname()},
     }
     if req.review_round and prev:
         first = (prev.get("attempts") or [{}])[0]
@@ -1845,13 +1848,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
                 # outranks allow at any level, so the file-writing tools stay refused however `tools_read` or an allow
                 # rule is set. One flag with one value (a repeated flag is unverified, #650)
-                named = named_write_tools(perm)
+                named_tools = named_write_tools(perm)
                 add_disallowed(perm, READ_DENIED_TOOLS)
-                record["read_deny_write_tools"] = ("on" if not named else
-                                                   f"on: denied although you named {', '.join(named)} (tools_read or the permissions)")
-                if named and record.get("read_deny_write_tools_warned") != named:
-                    record["read_deny_write_tools_warned"] = named
-                    print(f"ccx: warning: read mode refuses {', '.join(named)}, which your tools_read or permissions name; "
+                record["read_deny_write_tools"] = ("on" if not named_tools else
+                                                   f"on: denied although you named {', '.join(named_tools)} (tools_read or the permissions)")
+                if named_tools and record.get("read_deny_write_tools_warned") != named_tools:
+                    record["read_deny_write_tools_warned"] = named_tools
+                    print(f"ccx: warning: read mode refuses {', '.join(named_tools)}, which your tools_read or permissions name; "
                           "set [claude_subagent] read_deny_write_tools = false to let a read run use them "
                           "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             else:
@@ -2302,6 +2305,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if oc.kind == "model" and swaps < 2:
             # this account can't use the model: remember it, move to the cheapest usable model at least as able.
             # Fresh session (the failed one holds nothing), and drop later rungs on the same model.
+            over = None
             try:
                 learn.mark_unavailable(p, to, spec["model"])
                 listed = allowlist.predicate(cfg)
@@ -2318,6 +2322,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                             "agent": to, "wanted": unlimited[0], "action": "stop",
                             "why": f"would be swapped in as {to}:{unlimited[0]}, which is not in "
                                    f"security.allowed_models ({to} allows: {', '.join(v['allowed_models'])}); not started"})
+                if sub:                # an agent paid per token: today's cap, and a price to count it with
+                    try:
+                        _within_budget(p, cfg, [{"agent": to, "model": sub[0]}])
+                    except ValueError as e:
+                        over = (f"{to}:{spec['model']} is not available on this account, and ccx did not swap in "
+                                f"{sub[0]}: {e}. CLI said: {(oc.error or '')[:400]}")
+                        sub = None
             except Exception:  # noqa: BLE001
                 sub = None
             if sub:
@@ -2329,7 +2340,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 prompt, session = first_prompt, None
                 i += 1
                 continue
-            why = learn.unrated_refusal(p, to, spec["model"], oc.error, pinned=req.pinned, ask=req.label == "ask")
+            why = over or learn.unrated_refusal(p, to, spec["model"], oc.error, pinned=req.pinned, ask=req.label == "ask")
             if why:                    # #841: no swap for a model ccx knows nothing about; say so, the CLI's words kept
                 oc = Outcome(**{**oc.__dict__, "error": why})
                 record["attempts"][-1]["error"] = record["model_refusal"] = oc.error
@@ -3222,7 +3233,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["review"].update({k: rv[k] for k in ("review_mode", "tests_written", "tests_run", "tests_failed",
                                                    "unknown_reasons", "independent", "evidence") if k in rv})
             if rv.get("verdict") == "unknown":
-                out["needs_lead"] = "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240]
+                out["needs_lead"] = (((out["needs_lead"] + "; ") if out.get("needs_lead") else "")
+                                     + "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240])
         if rv.get("edited_tests"):                    # a builder that changed existing tests: the lead looks first
             out["edited_tests"] = rv["edited_tests"]
     if record.get("cost_chain_error"):
