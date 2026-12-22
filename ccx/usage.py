@@ -30,7 +30,7 @@ def _ts(s: str | None) -> float | None:
         return None
     try:
         return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    except ValueError:
+    except (ValueError, AttributeError):         # not a time, or not even text
         return None
 
 
@@ -314,7 +314,11 @@ def codex_parent(meta: dict) -> str | None:
 
 def codex_children(parent: str, since: float, home: Path | None = None) -> dict[str, dict]:
     """Running usage totals of the sessions `parent` spawned with its own multi_agent tool:
-    {child_id: {"input", "cached", "output"}}. Their tokens are not in the parent's reported usage."""
+    {child_id: {"input", "cached", "output"}}. Their tokens are not in the parent's reported usage. One started with the
+    parent's history has the parent's earlier lines copied into its file, older than its own start: they are only the
+    baseline its own usage grows from, as in RolloutFolder (#1644). Unlike there, a counter below that baseline
+    began at zero again and is counted in full."""
+    keys = {"input": "input_tokens", "cached": "cached_input_tokens", "output": "output_tokens"}
     out = {}
     for f in _recent(codex_rollouts(home or codex_home()), since):
         try:
@@ -322,21 +326,30 @@ def codex_children(parent: str, since: float, home: Path | None = None) -> dict[
                 first = loads_deep_safe(fh.readline() or "{}")
                 if codex_parent(first.get("payload") or {}) != parent:
                     continue
-                child, tot = (first.get("payload") or {}).get("id") or f.stem, None
+                meta = first.get("payload") or {}
+                child, start, tot, base = meta.get("id") or f.stem, _ts(meta.get("timestamp")), None, {}
+                start = _ts(first.get("timestamp")) if start is None else start
                 for line in fh:
                     if '"token_count"' not in line:
                         continue
                     try:
-                        info = ((loads_deep_safe(line).get("payload") or {}).get("info") or {})
-                    except ValueError:      # one damaged or too deeply nested line: the file's other lines still count (#1156)
+                        row = loads_deep_safe(line)
+                        new = ((row.get("payload") or {}).get("info") or {}).get("total_token_usage")
+                        if not new:
+                            continue
+                        new, at = {k: int(new.get(x, 0) or 0) for k, x in keys.items()}, _ts(row.get("timestamp"))
+                    except (ValueError, TypeError, AttributeError, OverflowError):
+                        continue            # one damaged or too deeply nested line: the file's other lines still count (#1156)
+                    if start is not None and at is not None and at < start:
+                        base = new                          # the parent's
                         continue
-                    tot = info.get("total_token_usage") or tot
+                    if any(new[k] < base.get(k, 0) for k in new):
+                        base = {}                           # it counts from zero again: all of it is its own
+                    tot = {k: n - base.get(k, 0) for k, n in new.items()}
         except (OSError, ValueError):
             continue
         if tot:
-            out[child] = {"input": int(tot.get("input_tokens", 0) or 0),
-                          "cached": int(tot.get("cached_input_tokens", 0) or 0),
-                          "output": int(tot.get("output_tokens", 0) or 0)}
+            out[child] = tot
     return out
 
 
