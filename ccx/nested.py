@@ -18,6 +18,7 @@ from .recover import STALE_SEC
 
 DAYS = 3                    # a job still running after this long is not looked for
 QUIET = STALE_SEC           # seconds without a file written in its folder: that job ended (a live one writes `beat`)
+LATER = 2                   # seconds: see _began_after
 UNREADABLE = (OSError, ValueError, RecursionError)          # what reading a record raises: refused, or damaged
 
 
@@ -44,18 +45,43 @@ def _parents() -> dict[int, int] | None:
         return None
 
 
-def ancestors(pid: int | None = None) -> list[int] | None:
-    """This process's parent, its parent and so on; None when the tree cannot be read."""
+def _began_after(start, child) -> bool:
+    """Windows: did the process with this start (runners.proc_start) begin after `child`, so that it cannot have started
+    it? Only when both are known and lie more than LATER apart: a clock set back a little is no proof."""
+    a, b = (s[3:] if isinstance(s, str) and s.startswith("nt:") else "" for s in (start, child))   # units of 100 ns
+    return a.isdecimal() and b.isdecimal() and int(a) - int(b) > LATER * 10 ** 7
+
+
+def _start(pid: int) -> str | None:
+    """When a process began, where a parent's number can be another's by now: on Windows."""
+    return runners.proc_start(pid) if os.name == "nt" else None
+
+
+def ancestors(pid: int | None = None) -> dict[int, str | None] | None:
+    """{the number of this process's parent, of its parent and so on: the start of the process it started (Windows; None:
+    not known)}; None when the tree cannot be read. Windows goes on naming a parent that has ended, and gives its number
+    to a new process: one that began after its "child" is not the parent, and the line ends there. Elsewhere an orphan
+    gets a new parent."""
     pid = pid or os.getpid()
     table = _parents()
     if table is None or pid not in table:
         return None
-    out: list[int] = []
+    out: dict[int, str | None] = {}
+    start = _start(pid)
     up = table[pid]
     while up > 0 and up not in out:
-        out.append(up)
-        up = table.get(up, 0)
+        above = _start(up) if up in table else None
+        if _began_after(above, start):
+            break
+        out[up] = start
+        up, start = table.get(up, 0), above
     return out
+
+
+def _above(ups: dict, pid, start) -> bool:
+    """Is the process a record names by number and start above this one? Also when its start cannot be read or was not
+    kept; not when it began after the process that number is said to have started (the number was another's then)."""
+    return pid in ups and runners.same_process(pid, start) and not _began_after(start, ups[pid])
 
 
 def look(p) -> tuple[list[dict], list[str]]:
@@ -109,7 +135,7 @@ def _elsewhere(mine: str | None, start) -> bool:
     return len(a) == len(b) == 5 and a[0] == b[0] == "linux" and a[1] == b[1] and a[2] != b[2]
 
 
-def _starter(by: dict, ups: set, mine: str | None, here: str) -> str | None:
+def _starter(by: dict, ups: dict, mine: str | None, here: str) -> str | None:
     """The ccx process that started a job whose record does not name its sub-agent (yet), seen from here: "above" this
     process, "gone", "in another container", or None: this process is not below it."""
     pid, start = by.get("pid"), by.get("start")
@@ -119,7 +145,7 @@ def _starter(by: dict, ups: set, mine: str | None, here: str) -> str | None:
         return None
     if type(pid) is not int or not 0 < pid < 2 ** 31:
         return "gone"
-    if pid in ups and runners.same_process(pid, start):
+    if _above(ups, pid, start):
         return "above"
     return None if runners.ccx_alive({"ccx_pid": pid, "ccx_start": start, "host": here}) else "gone"
 
@@ -136,7 +162,7 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
     ups = ancestors()
     if ups is None:
         return "ccx cannot tell here whether this AI is itself doing a ccx job (the process list is not readable)"
-    ups, mine, here = set(ups), runners.proc_start(os.getpid()), socket.gethostname()
+    mine, here = runners.proc_start(os.getpid()), socket.gethostname()
     jobs, unread = look(p)
     for rec in jobs:
         by = rec.get("started_by")
@@ -153,7 +179,7 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
         if rec.get("host") not in (None, here):
             continue
         for key, start in (("pid", "pid_start"), ("ccx_pid", "ccx_start")):
-            if type(rec.get(key)) is int and rec[key] in ups and runners.same_process(rec[key], rec.get(start)):
+            if type(rec.get(key)) is int and _above(ups, rec[key], rec.get(start)):
                 return f"this AI is doing the ccx job {rec.get('run_id')}"
     if unread and not lasting:
         return (f"ccx cannot tell here whether this AI is itself doing a ccx job ({unread[0]} cannot be read just now; "
