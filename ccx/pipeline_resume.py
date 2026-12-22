@@ -678,6 +678,6 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         rs["head"] = head or rs.get("head")
         rs["seats"].update(seats)
         for k in ("state", "stopped_at", "why", "headline", "summary", "next", "resume", "undo", "resets_at",
-                  "unverified", "max_usd_reached"):
+                  "undo_unclear", "unverified", "max_usd_reached"):
             out.pop(k, None)
         return _drive(p, cfg, out, rs, folder, cap, runner)

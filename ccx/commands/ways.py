@@ -135,7 +135,9 @@ def cmd_way(a) -> int:
         raise ValueError("--max-usd goes only with --preset: it caps a whole pipeline, and a plain `ccx way` has none "
                          "(for one run the cap is `ccx run --max-usd`)")
     if a.stats:
-        _out({"by_kind": ways.track(p, a.days, include_evals=a.include_evals), "min_judged": ways.MIN_JUDGED,
+        unread = []                                # their records are there but cannot be read: not in the rates
+        _out({"by_kind": ways.track(p, a.days, include_evals=a.include_evals, unread=unread),
+              **({"unreadable": unread} if unread else {}), "min_judged": ways.MIN_JUDGED,
               "evals": "included" if a.include_evals else "left out (--include-evals to count them)",
               "note": "rates over judged pieces only; below min_judged a rate does not steer anything"})
         return 0

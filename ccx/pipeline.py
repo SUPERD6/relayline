@@ -1356,14 +1356,20 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
     return _finish(p, out, rs, folder, max_usd)
 
 
-def _undo_order(p: Paths, out: dict) -> list[str]:
+def _undo_order(p: Paths, out: dict) -> tuple[list[str], list[str]]:
     """The `ccx undo` commands that put the pipeline's changes back, newest first (the docs runs, then the build
     chain). A run that continued another one on the same tree (a fix round, a resume: its undo.json has chain_from)
     undoes that one with it, so only the last of such a chain is listed; one whose chain broke (an edit in between)
-    is listed with the one before it."""
-    def doc(f: Path) -> dict:                     # {}: missing or unreadable; the run before it is then listed too,
-        return ledger.look_record(f)[0] or {}     # one command more rather than one that nobody is told about
-    cmds, covered = [], set()
+    is listed with the one before it. Second: the runs of which that could not be read; the run before such a one is
+    listed too: one command more rather than one that nobody is told about."""
+    cmds, covered, unread, patience = [], set(), [], ledger.Patience()
+
+    def doc(rid: str, name: str) -> dict:
+        got, why = ledger.look_record(p.runs / rid / name, patience=patience)
+        if why in (ledger.REFUSED, ledger.DAMAGED):
+            unread.append(rid)
+        return got or {}
+
     for s in reversed(out["stages"]):
         rid = s.get("run_id")
         if not isinstance(rid, str) or _kind_of(s["stage"]) not in ("build", "docs") or rid in covered:
@@ -1372,15 +1378,17 @@ def _undo_order(p: Paths, out: dict) -> list[str]:
         covered.add(rid)
         cur = rid
         for _ in range(50):
-            snap = doc(p.runs / cur / "undo.json")
-            prev = doc(p.runs / cur / "run.json").get("resumed_from")
-            if not snap.get("chain_from") or snap.get("chain_broken") or not isinstance(prev, str):
+            snap = doc(cur, "undo.json")
+            if not snap.get("chain_from") or snap.get("chain_broken"):
+                break
+            prev = doc(cur, "run.json").get("resumed_from")
+            if not isinstance(prev, str):
                 break
             covered.add(prev)
             if prev == snap["chain_from"]:
                 break
             cur = prev
-    return cmds
+    return cmds, unread
 
 
 def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, extra_unknown: int = 0) -> dict:
@@ -1414,11 +1422,15 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
     changed = [s for s in out["stages"] if s.get("files_changed")]
     out["changes"] = ({"where": out["cwd"], "by_runs": {s["run_id"]: s["files_changed"] for s in changed}}
                       if changed else {"where": out["cwd"], "by_runs": {}, "note": "no stage changed a file"})
-    undo = _undo_order(p, out)
+    undo, unread = _undo_order(p, out)
     out.pop("undo", None)
+    out.pop("undo_unclear", None)
     out.pop("resume", None)
     if undo:
         out["undo"] = undo
+        if unread:
+            out["undo_unclear"] = (f"undo.json or run.json of run {', '.join(unread)} cannot be read, so this undo list "
+                                   "may name a run that a command before it already put back")
     if out["state"] != "done":
         wid, parts = out["pipeline"], [f"stopped at {out['stopped_at']}: {out['why']}."]
         if rs.get("final"):
@@ -1440,7 +1452,8 @@ def _finish(p: Paths, out: dict, rs: dict, folder: Path, max_usd: float | None, 
                 parts.append(f"The usage limit resets at {out['resets_at']}: resume after that (ccx does not wait, and "
                              "does not hand the stage to another agent).")
         if undo:
-            parts.append("To put the changes back instead: " + ", then ".join(f"`{c}`" for c in undo) + ".")
+            parts.append("To put the changes back instead: " + ", then ".join(f"`{c}`" for c in undo) + "."
+                         + (f" ({out['undo_unclear']}.)" if unread else ""))
         out["next"] = " ".join(parts)
     if out["state"] == "done" or rs.get("final"):     # over: nothing will compare with its listings again
         _drop_listings(folder)
@@ -1483,7 +1496,8 @@ def receipt_lines(out: dict) -> list[str]:
     if out.get("resume"):
         tail.append(f"go on: {out['resume']}")
     if out.get("undo") and out["state"] != "done":
-        tail.append("undo, in this order: " + "; ".join(out["undo"]))
+        tail.append("undo, in this order: " + "; ".join(out["undo"])
+                    + (f" ({out['undo_unclear']})" if out.get("undo_unclear") else ""))
     # the total and what it could not hold back stay last
     tail += [f"total {out['cost']} · {out['headline']}"] + ([out["cost_note"]] if out.get("cost_note") else [])
     return [head, *rows, *tail]

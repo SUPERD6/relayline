@@ -264,11 +264,12 @@ def _write(path: Path, text: str) -> None:
         Path(tmp).unlink(missing_ok=True)
 
 
-def refresh(p: Paths, *, rebuild: bool = False, persist: bool = True) -> dict:
+def refresh(p: Paths, *, rebuild: bool = False, persist: bool = True, unread: list[str] | None = None) -> dict:
     """Scan the ledger; re-read changed runs only and recompute affected cells. Rebuild also repairs old caches.
 
     The ledger remains authoritative (including corrected verdicts, dismissals and ledger repair). API writers
     outside the command layer are picked up on the next query. Read-only consumers never write the cache.
+    `unread` is given the ids of the runs that could not be read now: the last good entry stands for them, or none.
     """
     with _lock(p) if persist else nullcontext():
         path = p.state / "ability.json"
@@ -300,6 +301,8 @@ def refresh(p: Paths, *, rebuild: bool = False, persist: bool = True) -> dict:
             except PermissionError:
                 # A transient Windows replacement is not missing metadata. Retain only the last good entry,
                 # never this unread fingerprint, so the next query retries even if mtime/size stay unchanged.
+                if unread is not None:
+                    unread.append(rid)
                 if before:
                     entries[rid] = before
                 continue
@@ -406,7 +409,8 @@ def table(p: Paths, *, vendor: str | None = None, task: str | None = None,
           candidates: list[dict] | None = None, persist: bool = True) -> dict:
     if task is not None and task not in TASKS:
         raise ValueError(f"unknown ability task {task!r}")
-    state = refresh(p, persist=persist)
+    unread = []
+    state = refresh(p, persist=persist, unread=unread)
     manual = overrides(p)
     seed_doc = _seed()
     seeds = seed_doc["measurements"]
@@ -435,7 +439,8 @@ def table(p: Paths, *, vendor: str | None = None, task: str | None = None,
         out.append(cell)
     return {"version": VERSION, "min_n": MIN_N, "rows": out, "seed_note": seed_doc["note"],
             "seed": [s for s in seeds if (not vendor or s.get("vendor") == _vendor(vendor))
-                     and (not task or s.get("task") == task)], "advisory_only": True}
+                     and (not task or s.get("task") == task)], "advisory_only": True,
+            **({"unreadable": unread} if unread else {})}
 
 
 def route_summary(p: Paths, out: dict, brief: str, *, to: str = "auto", task_type: str | None = None) -> dict:
