@@ -1,0 +1,233 @@
+"""#1567: ledger.jsonl, board.jsonl and queue.jsonl are each understood by one module. The page reads them a few new
+lines at a time, but gets the same rows as the owner, and a line nobody could read is counted where people look."""
+import ast
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from ccx import board, ledger, queue, ui, workbench
+from ccx.config import Paths
+from test_ui import pieces, put_run
+
+CCX = Path(ui.__file__).resolve().parent
+STATIC = CCX / "ui_static"
+
+
+def j(**row) -> bytes:
+    return json.dumps(row).encode()
+
+
+# What no reader may take for a record, each on a line of its own.
+BAD = {"half a line": b'{"run_id": "r9", "to', "not an object": b'["verify"]', "a number": b"3", "null": b"null",
+       "a byte that is not UTF-8": b'{"id": 9, "run_id": "r9", "text": "a\xffb"}',
+       "nested too deep": b'{"id": 9, "a": ' + b"[" * 100_000 + b"]" * 100_000 + b"}",
+       "a number too long": b'{"id": 9, "a": ' + b"9" * 5000 + b"}"}
+
+RUN1, RUN2 = (j(run_id=r, to="codex", start_tier="T1", usage={"input": 5}, sessions=["s-" + r]) for r in ("r1", "r2"))
+DISMISS = j(type="dismiss", run_id="r1")
+LEDGERS = {
+    "plain": [RUN1, RUN2, j(type="verify", run_id="r1", ok=True)],
+    "dismissed": [RUN1, RUN2, DISMISS],
+    "dismissed, then judged": [RUN1, DISMISS, j(type="verify", run_id="r1", ok=False)],
+    "dismissed, then a probable verdict": [RUN1, DISMISS, j(type="verify", run_id="r1", ok=True, soft=True)],
+    "a verdict changed": [RUN1, j(type="verify", run_id="r1", ok=True), j(type="verify", run_id="r1", ok=False)],
+    **{name: [RUN1, bad, RUN2] for name, bad in BAD.items()},
+}
+MESSAGES = [j(id=n, **{"from": "codex", "to": "all", "thread": "t", "text": str(n)}) for n in (1, 2)]
+BOARDS = {"plain": MESSAGES, "no id": [MESSAGES[0], j(id="2", text="x"), j(id=True), MESSAGES[1]],
+          **{name: [MESSAGES[0], bad, MESSAGES[1]] for name, bad in BAD.items()}}
+ENDINGS = {"newline": b"\n", "no newline yet": b"", "half of the next line": b'\n{"id": 3, "run_id'}
+
+
+@pytest.fixture
+def digits():
+    old = sys.get_int_max_str_digits()
+    sys.set_int_max_str_digits(4300)
+    yield
+    sys.set_int_max_str_digits(old)
+
+
+@pytest.fixture
+def p(tmp_path, digits):
+    p = Paths(tmp_path / "hub")
+    p.state.mkdir(parents=True)
+    return p
+
+
+@pytest.fixture
+def work(tmp_path):
+    work = tmp_path / "work"
+    (work / ".git").mkdir(parents=True)
+    (work / ".ccx" / "queue").mkdir(parents=True)
+    return work
+
+
+# ---- the same file gives the owner and the page the same rows
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("case", LEDGERS)
+def test_ledger_rows_are_the_owners(p, case, ending):
+    server = ui.UI(p)
+    lines = LEDGERS[case]
+    p.ledger.write_bytes(lines[0] + b"\n")
+    assert server._ledger_rows() == ledger.rows(p)
+    p.ledger.write_bytes(b"\n".join(lines) + ENDINGS[ending])             # grown since: only the new lines are read
+    assert server._ledger_rows() == ledger.rows(p) != []
+    assert server._ledger_rows() == ledger.rows(p)                        # asking again changes nothing
+
+
+@pytest.mark.parametrize("ending", ENDINGS)
+@pytest.mark.parametrize("case", BOARDS)
+def test_board_entries_are_the_owners(p, work, case, ending):
+    rd, f = ui.Reader(p), work / ".ccx" / "board.jsonl"
+    f.write_bytes(BOARDS[case][0] + b"\n")
+    assert ui.board_entries(rd, work) == board.entries(work)
+    f.write_bytes(b"\n".join(BOARDS[case]) + ENDINGS[ending])
+    assert [e["id"] for e in ui.board_entries(rd, work)] == [1, 2]
+    assert ui.board_entries(rd, work) == board.entries(work)
+
+
+def test_a_line_is_read_once_when_its_end_arrives_later(p, work):
+    rd, f = ui.Reader(p), work / ".ccx" / "board.jsonl"
+    for text, ids in ((MESSAGES[0], [1]), (MESSAGES[0] + b"\n", [1]), (MESSAGES[0] + b"\n" + MESSAGES[1][:20], [1]),
+                      (MESSAGES[0] + b"\n" + MESSAGES[1], [1, 2]), (MESSAGES[0] + b"\n" + MESSAGES[1] + b"\n", [1, 2])):
+        f.write_bytes(text)
+        assert [e["id"] for e in ui.board_entries(rd, work)] == ids == [e["id"] for e in board.entries(work)]
+
+
+def _queue_pieces(p, work):
+    """(id, title, status) of the queue as the page and the workbench list it."""
+    page = [(x["id"], x["title"]) for x in pieces(ui.collect(p, work))]
+    desk = [(r["queue_id"], r["title"]) for r in workbench.collect(ui.Reader(p), work, 7)[0]["tasks"]]
+    return sorted(page), sorted(desk)
+
+
+def test_queue_items_are_the_owners(p, work):
+    f = work / ".ccx" / "queue" / "queue.jsonl"
+    queue.add(work, "One", "a")
+    queue.add(work, "Two", "b")
+    f.write_bytes(f.read_bytes() + b'{"ev": "upd\n' + j(ev="update", id="q1", title="First", ts=5.0))
+    want = [(i, it["title"]) for i, it in sorted(queue.load(work)["items"].items())]
+    assert want == [("q1", "First"), ("q2", "Two")]
+    page, desk = _queue_pieces(p, work)
+    assert page == desk == want
+
+
+# ---- what could not be read is counted, and the count is shown
+@pytest.mark.parametrize("source", ["ledger", "board", "queue"])
+@pytest.mark.parametrize("case", BAD)
+def test_unreadable_lines_are_counted_and_the_rest_stays(p, work, source, case):
+    put_run(p.hub, "r1", work)
+    queue.add(work, "One", "a")
+    board.post(work, "codex", "all", "@person which?", "topic")
+    p.ledger.write_bytes(RUN1 + b"\n")
+    data = ui.collect(p, work)
+    assert data["unreadable_lines"] == 0
+    assert workbench.collect(ui.Reader(p), work, 7)[0]["incomplete"] == 0
+    f = {"ledger": p.ledger, "board": work / ".ccx" / "board.jsonl",
+         "queue": work / ".ccx" / "queue" / "queue.jsonl"}[source]
+    good = f.read_bytes()
+    f.write_bytes(good + BAD[case] + b"\n" + BAD[case] + b"\n")
+    rd, desk = ui.Reader(p), ui.Reader(p)
+    for _ in range(2):                                                     # not counted again on the next refresh
+        now = ui.collect(p, work, rd=rd)
+        assert now["unreadable_lines"] == 2
+        assert len(pieces(now)) == len(pieces(data)) == 2 and len(now["conversations"]) == 1
+        index = workbench.collect(desk, work, 7)[0]
+        assert index["incomplete"] == 2
+        assert sorted(r["source"] for r in index["tasks"]) == ["message", "queue", "run"]
+    if source == "ledger":
+        assert ledger.unreadable_lines(p) == 2                             # `ccx doctor` says the same number
+    f.write_bytes(good)                                                    # repaired: the notice goes away
+    assert ui.collect(p, work, rd=rd)["unreadable_lines"] == 0
+
+
+@pytest.mark.parametrize("event", ["verify", "dismiss"])
+@pytest.mark.parametrize("rid", [None, 3, ["r1"], {}])
+def test_a_verdict_that_names_no_run_is_unreadable(p, work, event, rid):
+    put_run(p.hub, "r1", work)
+    p.ledger.write_bytes(RUN1 + b"\n" + j(type=event, run_id=rid, ok=True) + b"\n")
+    assert [r["run_id"] for r in ledger.rows(p)] == ["r1"] and ledger.unreadable_lines(p) == 1
+    assert ui.collect(p, work)["unreadable_lines"] == 1
+    assert workbench.collect(ui.Reader(p), work, 7)[0]["incomplete"] == 1
+
+
+def test_a_queue_event_of_an_unknown_kind_is_noticed(p, work):
+    queue.add(work, "One", "a")
+    with (work / ".ccx" / "queue" / "queue.jsonl").open("ab") as f:
+        f.write(j(ev="rename", id="q1", to="Two", ts=5.0) + b"\n")
+    assert list(queue.load(work)["items"]) == ["q1"]
+    assert ui.collect(p, work)["unreadable_lines"] == 1
+
+
+def test_the_pages_say_the_number():
+    app = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "D.unreadable_lines" in app and 't("unreadable_lines"' in app
+    strings = json.loads((STATIC / "strings.json").read_text(encoding="utf-8"))
+    assert all("{n}" in strings[lang]["unreadable_lines"] for lang in ("en", "zh"))
+    assert "data.incomplete +" in (STATIC / "workbench.js").read_text(encoding="utf-8")
+
+
+# ---- guard: nobody else opens or parses these three files
+OWNERS = {"ledger.py": "ledger.jsonl", "board.py": "board.jsonl", "queue.py": "queue.jsonl"}
+READERS = {"read_row", "read_entry", "read_event"}          # the owner's reader of one line
+LOOKS = {"exists", "is_file", "stat", "resolve"}            # asking about the file, not reading it
+NAMED_ELSEWHERE = {
+    ("config.py", "ledger.jsonl"): "Paths.ledger: where the hub keeps it",
+    ("commands/board.py", "board.jsonl"): "asks only whether the project has a board, on every prompt",
+}
+
+
+def _parsed_elsewhere(name: str, source: str) -> list[str]:
+    """`line: what` for each place in a module that names, opens or parses another module's journal."""
+    tree = ast.parse(source)
+    up = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    docs = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+    files = {f for owner, f in OWNERS.items() if owner != name}
+    out = [f"{n.lineno}: {n.value}" for n in ast.walk(tree) if isinstance(n, ast.Constant) and id(n) not in docs
+           and isinstance(n.value, str) and n.value.endswith(tuple(files)) and (name, n.value) not in NAMED_ELSEWHERE]
+
+    def is_path(n):
+        return (isinstance(n, ast.Attribute) and n.attr == "ledger"
+                or isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in ("journal", "_file"))
+    kept = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and is_path(n.value)
+            for t in n.targets if isinstance(t, ast.Name)}
+    for n in ast.walk(tree):
+        if not (is_path(n) or isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id in kept):
+            continue
+        by = up[n]
+        reads = (isinstance(by, ast.Call) and isinstance(by.func, ast.Attribute) and by.func.attr == "records"
+                 and len(by.args) == 2 and isinstance(by.args[1], ast.Attribute) and by.args[1].attr in READERS)
+        if not (reads or isinstance(by, (ast.Assign, ast.Compare))
+                or isinstance(by, ast.Attribute) and by.attr in LOOKS):
+            out.append(f"{n.lineno}: {ast.unparse(by)[:100]}")
+    return out
+
+
+def test_only_the_owner_parses_a_journal():
+    found = {}
+    for f in sorted(CCX.rglob("*.py")):
+        name = f.relative_to(CCX).as_posix()
+        if name != "ledger.py" and (hits := _parsed_elsewhere(name, f.read_text(encoding="utf-8"))):
+            found[name] = hits
+    assert not found, ("read these through their owner (Reader.records with ledger.read_row, board.read_entry or "
+                       f"queue.read_event; ledger.rows, board.entries, queue.load): {found}")
+
+
+@pytest.mark.parametrize("code", [
+    "for x in p.ledger.read_text().splitlines(): json.loads(x)",
+    "rd.lines(rd.p.ledger, _fold_rows, [])",
+    "with open(self.p.ledger) as f: pass",
+    "rd.records(p.ledger, json.loads)",
+    "f = board.journal(root)\nf.read_bytes()",
+    "log_lines(read_log_text(wq.journal(root)))",
+    "x = root / '.ccx' / 'board.jsonl'",
+    "x = f'{root}/.ccx/queue/queue.jsonl'"])
+def test_the_guard_sees_another_reader(code):
+    assert _parsed_elsewhere("other.py", code)
+
+
+def test_the_guard_lets_the_owners_reader_pass():
+    assert not _parsed_elsewhere("other.py", '"""Reads board.jsonl."""\nf = board.journal(r)\nif f.exists():\n'
+                                             "    rd.records(f, board.read_entry)\nrd.records(p.ledger, ledger.read_row)")
