@@ -446,8 +446,7 @@ def _undo(p, gid, op):
             raise grants.Refused("lock")
         rid = op["payload"]["run_id"]
         if busy := workspace.undo_blocked_by(p, rid):
-            return {"run_id": rid, "applied": False, "running": busy[0],
-                    "refused": "not applied, nothing was changed: " + workspace._undo_running_text(rid, *busy)}
+            return workspace.undo_refused(rid, busy)
 
         prepared = _prepare(p, op)
 

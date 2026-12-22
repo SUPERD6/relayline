@@ -25,10 +25,12 @@ honoured headless 1.1.12+, an unknown `--conversation` id fails instead of silen
 (1.5.31 is what this file assumes).
 
 Not verified (the pages do not say; #613): that --json-schema, --mode and --conversation behave the same with
-stream-json input; the text of the permission notice on stderr and of a quota error; whether a resumed
-conversation's usage counts earlier processes too. Token buckets are read from the pages' examples: input_tokens
-excludes cache_read_tokens (a later turn has 278 input, 30214 cache read) and output_tokens includes
-thinking_tokens (total = input + output).
+stream-json input; the text of the permission notice on stderr and of a quota error. Token buckets are read from the
+pages' examples: input_tokens excludes cache_read_tokens (a later turn has 278 input, 30214 cache read) and
+output_tokens includes thinking_tokens (total = input + output).
+
+Seen (1.6.2, Windows, #1691): the `result` of a resumed conversation counts it from its start, earlier processes
+included; the `step_update` counts are this process's own, and in a first process they add up to its `result`.
 
 Permissions (config [permissions.antigravity]): `--mode` is always passed, because without it the CLI follows the
 person's settings.json (since 1.5.7 that means auto). A tool call that needs approval is soft-denied headless:
@@ -56,7 +58,7 @@ from ..config import RESULT_SCHEMA, loads_deep_safe
 from ..runners import (ASK_TIMEOUT, Invocation, Outcome, _json_from_text, bin_argv, classify, converse, usage_dict,
                        which)
 from . import acp
-from .base import Adapter
+from .base import Adapter, ends_with
 from .modelargs import finder
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -139,8 +141,11 @@ def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = No
     result = result or {}
     out.session_id = result.get("conversation_id") or out.session_id
     usage = result.get("usage")
-    fresh, cached, made = _usage(usage) if isinstance(usage, dict) else steps   # killed: what the steps reported
+    total = _usage(usage) if isinstance(usage, dict) else ()
+    fresh, cached, made = total if any(total) else steps    # killed, or an error that gives no total: the steps' sum
     out.usage = usage_dict(fresh=fresh, cached=cached, out=made)
+    # the result's counts are the conversation's: delegate takes these when it resumed
+    out.own_usage = usage_dict(fresh=steps[0], cached=steps[1], out=steps[2])
     response = result.get("response")
     out.raw_text = response if isinstance(response, str) and response else "".join(text)
     structured = result.get("structured_output")
@@ -240,7 +245,8 @@ ADAPTER = Adapter(
                 "request the mode leaves open is refused",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
     ask_quota=ask_quota, quota_group=quota_group, ask_models=ask_models,     # for `ccx agents --now`; --to auto reads no quota here
-    live_cost=False, turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
+    live_cost=False, usage_live="stream", ended=ends_with("result", "acp.result"),
+    turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
     command="agy", needs_tier_model=True, account_model=True, over_acp=True,
     used_model=acp.model_of,                # its own flags report none
     model_aliases=(("default", ""),),       # the account's own model: nothing to compare with

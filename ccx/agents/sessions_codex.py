@@ -72,5 +72,12 @@ def _skill_loads(home, since):
     return codex_loads(home, since)
 
 
+def _children(session, cwd, since, home=None, kids=None):
+    from .codex import _add_children
+    usage = _add_children({}, session, since, {} if kids is None else kids)
+    return [(None, usage, None)] if any(usage.values()) else []
+
+
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id, has_session=_has_session,
-                    turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads)
+                    turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads,
+                    children=_children)
