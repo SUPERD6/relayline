@@ -644,6 +644,10 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if kw is None:
             wq.update(root, it["id"], summary=route.get("advice"))
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": route.get("advice")}
+        if warm and ledger.load_run(p, warm).get("to") != kw["to"]:
+            warm = None                                    # #1612: routed to another agent than the lane's session
+            if got is not None:
+                got["fresh"] = True
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
@@ -1005,7 +1009,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             kind = _pressure(got.get("rec"))
             if kind:
                 hit.setdefault("stop", _backpressure(kind, got.get("rec")))
-            return res, got.get("rec")
+            return {**res, **({"warm": False} if got.get("fresh") else {})}, got.get("rec")
         done += lanes.run_lanes(lanes.split(batch, n, lambda it: (it.get("to"), it.get("mode"))), step,
                                 lanes.limits(cfg), width)
         wq.close_parents(root)
