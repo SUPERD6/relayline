@@ -2299,7 +2299,7 @@ def _activity_lines(state: dict, line: str) -> dict:
 def run_activity(rd: Reader, d: Path, rec: dict, after: int = 0, source: str = "") -> dict:
     files = sorted({*d.glob("events.*.log"), *d.glob("stream*.jsonl"), *d.glob("stderr.*.log")})
     files = [f for f in files if f.resolve().parent == d.resolve()]
-    # ccx buffers exec stdout until an attempt ends. The tool's own session is the live source meanwhile.
+    # While it runs, the tool's own session is the source: unlike exec stdout it dates every event.
     session_source = False
     if rec.get("state") == "running" and rec.get("session_id"):
         cli = cli_of(rec.get("to"), rd.cfg())
