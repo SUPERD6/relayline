@@ -57,8 +57,8 @@ def test_a_clearly_worse_model_is_said_once_and_stays_in_use(swapped, capsys):
     assert compared()["worse"] is None and "9 judged pieces of work" in shown(capsys)
     last = did(NEW, 1, 0, 1, judged=False)
     note = judge(last, "0", capsys)
-    assert note == (f"{NEW} looks worse than {OLD}. Not right the first time: 5 of 10 pieces; if it were as good "
-                    f"as {OLD}, about 1.8 (from 40 of its pieces). Go back: ccx models back --agent codex")
+    assert note == (f"{NEW} looks worse than {OLD}. Not right the first time: 5 of 10 pieces, {OLD} before it 4 of "
+                    "40; of two equally good models it would be about 1.8 of those 10. Go back: ccx models back --agent codex")
     assert note.removeprefix(f"{NEW} ") in shown(capsys)
     assert modeltable.in_use(paths()) == {"codex": {OLD: NEW}}
     assert judge(did(NEW, 1, 0, 1, judged=False), "0", capsys) is None                # the same look: not again
@@ -74,7 +74,7 @@ def test_as_good_as_the_old_one_or_only_a_little_worse_is_not_a_warning(swapped,
     did(NEW, 7, 3, 5)
     assert compared()["worse"] is False
     out = shown(capsys)
-    assert f"not right the first time: 3 of 10 pieces; if it were as good as {OLD}, about 2.2 (from 22" in out
+    assert f"not right the first time: 3 of 10 pieces, {OLD} before it 4 of 22; of two equally" in out
     assert "looks worse" not in out
 
 
