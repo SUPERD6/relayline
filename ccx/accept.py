@@ -1362,7 +1362,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     ledger.append_event(p, rowl)
     if run_id:
         try:
-            (Path(p.runs) / run_id / "merge.json").write_text(json.dumps(rowl), encoding="utf-8")
+            autonomy.keep_merge(p, run_id, rowl)
         except OSError:
             pass
     return {**row, "merged": True, "head": head, "check": brief}

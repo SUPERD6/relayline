@@ -1271,6 +1271,11 @@ def tree_state(cwd: Path) -> dict | None:
     return {"head": snap.get("head"), "tree": tree if rc == 0 else None, "untracked": sorted(snap["untracked"])}
 
 
+def keep_snapshot(run_dir: Path, snap: dict) -> None:
+    """Write the run's undo.json: the snapshot `ccx undo` goes by. Written only here."""
+    (run_dir / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
+
+
 def mark_run_end(run_dir: Path, cwd: Path) -> None:
     """Add to a write run's undo.json how it left the tree, so a resume can tell whether anything changed since, and
     whether it left a merge open (`merging`, beside `after`: a resume compares `after` as a whole)."""
@@ -1283,7 +1288,7 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
             # tell a staged-then-deleted entry of the run from one made after it ended
             snap["end_index"] = _index_tree(Path(str(snap.get("repo") or cwd)))
             snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
-            f.write_text(json.dumps(snap), encoding="utf-8")
+            keep_snapshot(run_dir, snap)
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
         pass
 

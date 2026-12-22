@@ -353,6 +353,12 @@ def _merged_before(p: Paths, chain: list[str], repo: Path) -> set[str]:
     return {sha for rc, sha in got if rc == 0 and sha}
 
 
+def keep_merge(p: Paths, run_id: str, row: dict) -> None:
+    """Write the run's merge.json: where its work was merged (the row that also went into the ledger). Written only
+    here; `ccx q accept` and `ccx autonomy merge` both call it."""
+    (p.runs / run_id / "merge.json").write_text(json.dumps(row), encoding="utf-8")
+
+
 def _counts_from(p: Paths, run_id: str, sha: str) -> bool:
     """Whether run `run_id`'s review looked at everything since the commit `sha`: its own undo.json, the start the
     review is measured from, is that commit with nothing uncommitted and no untracked file beside it. With several

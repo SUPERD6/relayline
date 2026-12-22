@@ -11,7 +11,6 @@ unknown and nothing is retried.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import secrets
@@ -19,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import ability, archive, board, ledger, queue, ui, verdicts, workbench, workspace
+from . import ability, archive, board, ledger, queue, ui, uiactions, verdicts, workbench, workspace
 
 ACTIONS = ("reply", "accept", "reject")
 PENDING_MAX = 20
@@ -255,10 +254,7 @@ class Clerk:
         """One line in ui-actions.jsonl, after the records themselves are written and read back. Best effort: a log
         that cannot be written never turns a confirmed write into an unknown one (False, and the receipt says so)."""
         try:
-            log = self.p.state / "ui-actions.jsonl"
-            log.parent.mkdir(parents=True, exist_ok=True)
-            with open(log, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"ts": time.time(), "workbench": what, "via": "ui"}, ensure_ascii=False) + "\n")
+            uiactions.note(self.p, {"ts": time.time(), "workbench": what, "via": "ui"})
             return True
         except OSError:
             return False

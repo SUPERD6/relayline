@@ -2,7 +2,6 @@
 condition holds. What it asks of git, and the rules it goes by, are in ccx/autonomy.py."""
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 
@@ -277,7 +276,7 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     if where["warning"]:
         row.update(confirmed_into=target, off_target=True)
     ledger.append_event(p, row)
-    (p.runs / run_id / "merge.json").write_text(json.dumps(row), encoding="utf-8")
+    autonomy.keep_merge(p, run_id, row)
     note = {"note": "merged locally only: pushing and any PR into main still follow the project's rules"}
     if not where["warning"]:     # into target on top of head0: `from` is head0, the merge's own first parent
         return {**out, "merged": True, "head": where["head"],

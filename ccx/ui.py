@@ -88,7 +88,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, console, grants, leadview, ledger, personcheck, printed, sessions, ui_grants
+from . import agents, board, console, grants, leadview, ledger, personcheck, printed, sessions, ui_grants, uiactions
 from . import queue as wq
 from .config import Paths, claude_home, codex_home, current_snapshot, display_snapshot, load_config
 from .ledger import is_eval
@@ -2816,8 +2816,7 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
     if _op(argv) is None:                            # the last guard: only RUNS commands, whatever called this
         raise ValueError("not a command the page may run")
     real = [*ccx_argv(), *argv[1:]]
-    log = p.state / "ui-actions.jsonl"
-    log.parent.mkdir(parents=True, exist_ok=True)
+    p.state.mkdir(parents=True, exist_ok=True)
     row = {"ts": time.time(), "argv": argv[1:], "background": background}
     if background:
         out_f = p.state / "ui-actions" / f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(3)}.log"
@@ -2834,8 +2833,7 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
             out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": (r.stderr or "")[-600:]}
         except subprocess.TimeoutExpired:
             out = {"exit": None, "out": "", "err": "still running after 90 s"}
-    with open(log, "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({**row, **{k: out.get(k) for k in ("exit", "started", "pid")}}) + "\n")
+    uiactions.note(p, {**row, **{k: out.get(k) for k in ("exit", "started", "pid")}})
     out["ok"] = bool(out.get("started")) or out.get("exit") == 0
     return out
 
@@ -4167,12 +4165,9 @@ class UI:
             raise LookupError("this confirmation has expired or was used: press reply again")
         e = board.post(job["root"], "user", job["to"], job["text"], thread=job["thread"], reply_to=job["reply_to"],
                        via="ui", max_machine=_max_machine(self.reader.cfg()))
-        log = self.p.state / "ui-actions.jsonl"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with open(log, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"ts": time.time(), "say": {"thread": e["thread"], "id": e["id"], "to": e["to"],
-                                                            "reply_to": e["reply_to"], "chars": len(e["text"])},
-                                 "via": "ui"}, ensure_ascii=False) + "\n")
+        uiactions.note(self.p, {"ts": time.time(), "say": {"thread": e["thread"], "id": e["id"], "to": e["to"],
+                                                           "reply_to": e["reply_to"], "chars": len(e["text"])},
+                                "via": "ui"})
         return {"ok": True, "posted": {k: e[k] for k in ("id", "thread", "to", "reply_to", "via")}}
 
     def _ledger_rows(self) -> list[dict]:
