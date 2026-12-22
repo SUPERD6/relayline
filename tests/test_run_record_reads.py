@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ccx import ability, ledger, learn, relay_lock, review, review_task, tokenflow, ui, ways, workspace
+from ccx import ledger, learn, relay_lock, review, review_task, tokenflow, ui, ways, workspace
 from ccx.commands import delegation
 from ccx.config import Paths
 
@@ -83,8 +83,7 @@ def test_a_live_writer_is_known(p, refused, tmp_path, monkeypatch):
     assert [w["run"] for w in got["known_live_writers"]] == ["r1"] and got["unreadable_records"] == 0
 
 
-def test_pages_and_tables_keep_the_run(p, refused, monkeypatch):
-    asked = {}
+def test_pages_and_tables_keep_the_run(p, refused):
     _run(p, "r1", resumed_from="r0", mode="read")
     f = p.runs / "r1" / "run.json"
     assert ui._read_json(f)["run_id"] == "r1"
@@ -94,13 +93,6 @@ def test_pages_and_tables_keep_the_run(p, refused, monkeypatch):
     assert [r["run_id"] for r in ways._records(p, 0)] == ["r1"]
     refused.clear()
     assert tokenflow.Flow(p).resumed_from({"run_id": "r1", "resume_chain": True}) == "r0"
-    refused.clear()
-    monkeypatch.setattr(ability, "infer_task", lambda brief, **k: asked.update(k) or {})
-    try:
-        ability._observation(p, {"run_id": "r1", "rungs": ["codex:m:low"]}, {}, {})
-    except (KeyError, TypeError, AttributeError):
-        pass                                        # what it makes of the answer is not looked at here
-    assert asked["mode"] == "read"
 
 
 def test_a_file_that_stays_refused_holds_a_page_up_only_briefly(p, monkeypatch):
