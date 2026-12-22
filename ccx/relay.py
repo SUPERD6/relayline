@@ -250,6 +250,12 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     if writer_check["known_live_writers"]:
         raise ValueError("known ccx writer still running in this workspace; stop it before relay")
     out["writer_check"] = writer_check
+    from . import repofiles
+    if held := repofiles.why_not(target, cwd, "write"):     # as `ccx run` asks before a write run
+        raise ValueError(held)
+    if line := repofiles.notice(target, cwd):
+        out["repo_settings_note"] = [line]
+    repo_before = repofiles.before(cwd)
     env, env_report = _child_env(target, argv, cfg)     # before the claim: a failure here must not use the packet up
     # A durable exclusive claim prevents duplicate launch; a crash leaves it for manual reconciliation.
     claim = path.with_suffix(".launch-lock")
@@ -291,6 +297,7 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
                 child.communicate(timeout=5)
                 out.update(state="interrupted", reason="wall_time_budget", exit_code=child.returncode,
                            child_tree_killed=killed)
+        _look_at_repo_settings(repo_before, cwd, packet_id, out)
     except BaseException:
         if child is not None:
             kill_tree(child.pid)
@@ -298,6 +305,7 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
                 child.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 out["child_stop"] = "Unknown"
+            _look_at_repo_settings(repo_before, cwd, packet_id, out)
         out.update(state="interrupted", reason="supervisor_interrupted", ended_at=state.utc_now())
         state.atomic_json(run_path, out)
         if child is None:
@@ -339,6 +347,7 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
         try:
             _run_check(cwd, out)
             out["state"] = before
+            _look_at_repo_settings(repo_before, cwd, packet_id, out)        # the check may have written there
         except BaseException as exc:        # e.g. Ctrl-C during the check: never leave the record at "running"
             out.update(state="check_interrupted", error=f"{type(exc).__name__}: {exc}"[:300], ended_at=state.utc_now())
             try:
@@ -350,6 +359,18 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     state.atomic_json(run_path, out)
     out["record"] = str(run_path)
     return _printable(out)
+
+
+def _look_at_repo_settings(before, cwd: Path, packet_id: str, out: dict) -> None:
+    """Settings of the repository that the new lead added or changed wait for a person, as after a `ccx run`."""
+    from . import repofiles
+    record = {"run_id": f"relay-{packet_id}"}           # no record under runs/: why_not then takes all files as changed
+    try:
+        repofiles.hold_changed(before, cwd, record)
+    except (OSError, ValueError, RuntimeError) as e:
+        out["repo_settings_not_compared"] = f"{type(e).__name__}: {e}"[:300]
+    if record.get("repo_settings_changed"):
+        out["repo_settings_changed"] = record["repo_settings_changed"]
 
 
 def _printable(out: dict) -> dict:
