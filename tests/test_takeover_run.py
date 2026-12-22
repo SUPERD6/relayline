@@ -454,7 +454,7 @@ def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expecte
     cfg = load_config(p)
     cfg["tiers"]["T2"].setdefault("gemini", cfg["tiers"]["T2"]["claude"])
     cfg["tiers"]["T2"].pop("antigravity", None)
-    req = SimpleNamespace(route={"b": b}, tier="T2", mode="write", allowlist_note=None, given=None, model_named=False)
+    req = SimpleNamespace(route={"b": b}, tier="T2", mode="write", allowlist_note=None, given=None, model_named=False, resume_run=None)
 
     def cheap(p, b, candidates, *a, **kw):
         return {"rung": f"{cheapest if cheapest in candidates else candidates[0]}:m:high"}
@@ -485,7 +485,7 @@ def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), stopped=("sonnet"
     for table, key, value in settings:
         cfg[table][key] = value
     req = SimpleNamespace(route={"b": b} if b is not None else None, tier="rung", mode="write", allowlist_note=None, given=None,
-                          model_named=False)
+                          model_named=False, resume_run=None)
     failed, unfit = {"agent": "claude", "model": stopped[0], "effort": stopped[1], "tier": None}, {}
     states = {a: {"installed": True, "logged_in": logged_in, "ready": logged_in, "why": "", "source": "doctor", "ts": time.time()}
               for a in ("claude", tool)}
