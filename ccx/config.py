@@ -350,6 +350,14 @@ def worktree_base(cfg: dict) -> str:
     return base
 
 
+def worktree_link(cfg: dict) -> list[str]:
+    """Dependency folders a new worktree gets as links to the main checkout's (worktree_files.py); none by default."""
+    link = (cfg.get("worktree") or {}).get("link", [])
+    if not isinstance(link, list) or not all(isinstance(x, str) and x.strip() for x in link):
+        raise ValueError('worktree.link must be a list of folder names, e.g. ["node_modules"]')
+    return link
+
+
 def worktree_fetch_timeout(cfg: dict) -> int:
     """Bound the optional network request without changing the local worktree base."""
     timeout = (cfg.get("worktree") or {}).get("fetch_timeout", 15)
@@ -599,6 +607,8 @@ SETTINGS = {
                               "warn only, never pull or change the local base)"),
     "worktree.fetch_timeout": Setting(int, "positive seconds to wait for the upstream fetch (default 15)",
                                       after=_fetch_timeout),
+    "worktree.link": (path_list, "folders separated by ';', e.g. node_modules;.venv: a new worktree gets them as links "
+                                 "to this checkout's (default none)"),
     "worktree.base": Setting(str, "head | upstream: a new worktree starts from the local HEAD (default) or from the "
                                   "current branch's upstream (falls back to HEAD with a note when there is none; ccx "
                                   "run --base)", choices=WORKTREE_BASES),

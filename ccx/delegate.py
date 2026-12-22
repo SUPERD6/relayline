@@ -1318,6 +1318,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if stale_base and base_info.get("worktree_base") == "upstream":
             # an upstream base lacks them too, and committing does not bring them in (local_ahead says so)
             stale_base = f"base: {base_info.get('base_ref', 'upstream')}, uncommitted changes not included"
+    elif prev and prev.get("worktree_files") and prev.get("cwd") == str(cwd):
+        base_info["worktree_files"] = prev["worktree_files"]      # still there: check_baseline.py asks
 
     from . import git_pending
     # #766: in a read run ccx's own status checks get the read-mode git guard too (same switch as the sub-agent's)

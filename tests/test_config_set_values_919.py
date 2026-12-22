@@ -140,6 +140,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {"15": 15, "1": 1, " 7 ": 7},
         {**{v: "worktree.fetch_timeout must be a positive integer (seconds)" for v in ("0", "-1")},
          **{v: no_int("worktree.fetch_timeout", v) for v in ("", "abc", "1.5")}}),
+    "worktree.link": folders(),
     "worktree.base": choice("worktree.base", "head or upstream", "head", "upstream"),
     "defaults.timeout_sec": whole("defaults.timeout_sec"),
     "defaults.timeout_reminder": on_off("defaults.timeout_reminder"),

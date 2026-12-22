@@ -1656,6 +1656,20 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   those commits in too, an implicit pull. A resumed run uses the base of the run it continued; when that resume
   chain breaks (a record missing or unreadable, a loop, over 20 resumes), the merge is refused with `cannot tell
   where this run started` rather than measured from the merge-base.
+  A new worktree holds only what git tracks. Two ways to give it more, both skipped with one line on stderr (and
+  `worktree_files` in the run record) when something cannot be done, never stopping the run:
+  small ignored files named in a `.worktreeinclude` file in the repository's top folder (.gitignore syntax, the file
+  Claude Code reads for its own worktrees) are copied, up to 500 files, 5 MB each and 50 MB in all; files that may hold keys (`.env`,
+  `*.pem`, names with "secret" or "token", or text inside that looks like one: a best effort) are left behind and named,
+  because the sub-agent may be another vendor's. Dependency folders listed in `ccx config set worktree.link "node_modules;.venv"` (default
+  none) are linked, not copied: the worktree gets a real folder whose entries are symbolic links to this checkout's, so an
+  install or upgrade run there can change this checkout's too, and so can a command that installs on its own (`uv run`,
+  `prisma generate`). A folder git does not ignore, or one that leads back into
+  this checkout (npm / pnpm workspaces, an editable Python install, Composer's `vendor`: tests would then run this checkout's code, not
+  the change), is not linked. On Windows this needs Developer Mode; ccx never makes a junction, because
+  `git worktree remove` is reported to delete what a junction points to. While files or links were
+  brought along, `[check] baseline` and `sensitivity` say Unknown: their clean clone has none of them. Experimental:
+  tested with fake agent CLIs and real Git only.
   Both merges (for `--base head` and upstream runs alike) take the branch the run's worktree has checked out, and
   only when it is `ccx/<id>` of the run or of a run up its resume chain; a worktree on a detached HEAD or moved to
   another branch is refused (`the worktree is not on a branch` / `the worktree is on X, not ...`) rather than merged
