@@ -150,6 +150,8 @@ def receipt_headline(res: dict) -> str:
     fields, and DONE needs both to say the check (or the review) passed: the stricter of the two. A review kind
     without a review verdict stays FAILED (its ok is false), as #848 has it. A receipt without an assessment is
     read from its own fields, as before."""
+    if (res.get("repo_settings_stop") or res).get("for_the_person"):
+        return "WAITING_FOR_YOU"
     check = res.get("check") or {}
     review = res.get("review") or {}
     a = res.get("assessment") if isinstance(res.get("assessment"), dict) else None

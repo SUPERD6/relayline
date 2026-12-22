@@ -311,7 +311,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
    `review not run (<原因>)`，这些摘要使用 `stopped` / `partial` 和 `ok?`，保留原有 `ok_self_checked` 措辞及命令退出码。
    序列化的一行 JSON 默认新增首字段 `headline`，例如 `{"headline":"DONE",...}`。
    `CHECK_FAILED` / `CHECK_BROKEN` 优先于完成状态；其他提示包括 `REVIEW_ISSUES`、`PARTIAL`、
-   `STOPPED`、`SELF_CHECKED`、`UNVERIFIED`。标签只概括已有证据，不新增判定；原生 line 模式仍把需关注的结果展开为完整 JSON。
+   `STOPPED`、`SELF_CHECKED`、`UNVERIFIED`、`WAITING_FOR_YOU`（等你看过才开工，`ccx held`）。标签只概括已有证据，不新增判定；原生 line 模式仍把需关注的结果展开为完整 JSON。
    完整运行结果、`ccx show`（含 `--full`、`--wait`、`--any`）和 `ccx ui` 也显示 `headline`，
    与执行状态分开。执行结束但没有独立检查通过、也没有审查通过时显示 `UNVERIFIED`，不显示 `DONE`。
    自写测试仍标 `SELF_CHECKED`；仅有弱检查、覆盖未知或依据已改动的检查也不足以显示 `DONE`。

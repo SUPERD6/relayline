@@ -28,6 +28,8 @@ from pathlib import Path
 
 from . import agents, holds
 from .config import Paths, hub_dir
+from .gitpaths import worktree_repo
+from .lang import say
 from .transcript import redact
 
 MAX_FILES = 500                 # in one folder of settings: more is not something a person looks through
@@ -443,6 +445,26 @@ def why_not(kind: str, cwd: Path, mode: str, loads: bool = True) -> str | None:
     if not asked:                           # else a person may be looking at that very record now
         holds.hold(kind, cwd, look_at=its[0].path, names=[shown(i.name, 200) for i in its], why=why)
     return f"{wait}. {why}: {_says(its)}. {how}"
+
+
+def for_the_person(kind: str, cwd: Path, why: str, lang: str) -> str | None:
+    """`why` (from why_not) as a few lines for the person, with the line to copy; None where typing it would not help."""
+    if f"`ccx held . --kind {kind} --ok`" not in why:
+        return None
+    label, its, folder = agents.get(kind).label, items(kind, cwd), str(worktree_repo(cwd) or Path(cwd).resolve())
+    tell = partial(say, lang=lang)
+    out = [tell("look_title", agent=label), tell("look_repo" if f"{label} starts what settings" in why else "look_changed", agent=label)]
+    for i in its[:SHOWN]:
+        runs = commands(i.path) if not i.unclear else None
+        out.append("  " + shown(str(i.path), 300) + (tell("look_unread") if runs is None else
+                                                     tell("look_starts", command=shown(runs[0], 120)) if runs else ""))
+    if len(its) > SHOWN:
+        out.append(tell("look_more", n=len(its) - SHOWN))
+    # one spelling that cmd, PowerShell and a POSIX shell take alike; a folder with other characters is gone to first
+    plain = re.fullmatch(r"[\w :\\/.,()+@~-]+", folder) and not folder.endswith("\\") and (os.name == "nt" or "\\" not in folder)
+    out.append(tell("look_do") if plain else tell("look_do_in", folder=shown(folder, 300)))
+    out.append(f'  ccx held "{folder}" --kind {kind} --ok' if plain else f"  ccx held . --kind {kind} --ok")
+    return "\n".join([*out, tell("look_else")])
 
 
 def notice(kind: str, cwd: Path) -> str | None:

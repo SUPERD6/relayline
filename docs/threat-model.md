@@ -346,7 +346,9 @@ programs and a stand-in model; each place held a command that only writes a mark
 | DeepSeek Harness | not checked | as before |
 
 **Allowing it.** The refusal names the files and what they start, and ends the run before anything starts, with
-`kind: refused`. Open the files, then type `ccx held . --kind antigravity --ok` in a terminal in that folder. It is
+`kind: refused`. A few lines are meant for you (`for_the_person` in the result, the last thing in a terminal; in the
+language of `ui.lang`, else Chinese for a task written in Chinese): which files, what they start, and one line to copy
+that works from any folder. Open the files, then type that line or `ccx held . --kind antigravity --ok` in a terminal in that folder. It is
 meant for a person at a terminal. A script without a terminal, a sub-agent of ccx, and Claude Code, Codex and DeepSeek Harness
 (known by what they set in the environment) are refused; from any other AI tool that leads ccx, such as Antigravity or
 Gemini, only the missing terminal gives it away. This stops a mistake, not a tool that means to get around it. The yes is for that repository (its worktrees

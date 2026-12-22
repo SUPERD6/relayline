@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, plan_check, quota, recover
-from . import repofiles, subagents
+from . import lang, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
@@ -1742,6 +1742,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             f"repository ({record['repo_settings_not_compared']})" if record.get("repo_settings_not_compared") else None)
         if held:
             record["repo_settings_stop"] = {"agent": to, "kind": cli, "why": held}
+            if words := repofiles.for_the_person(cli, cwd, held, lang.of_task(cfg, req.brief)):
+                record["repo_settings_stop"]["for_the_person"] = words
             if oc is None:
                 oc = Outcome(ok=False, kind="refused", error=held)
             _write_record(run_dir, record)
@@ -3272,6 +3274,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                  if record.get("repo_settings_not_compared") else None):
         if said:
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said
+    if words := (record.get("repo_settings_stop") or {}).get("for_the_person"):
+        out["for_the_person"] = words          # to pass on as it is
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):
@@ -3394,6 +3398,8 @@ def human_summary(record: dict, res: dict) -> list[str]:
     script): what came of it, what it cost, what to run next."""
     from .coverage import reviewed_ok
     from .leadview import receipt_notes, receipt_outcome, receipt_status
+    if res.get("for_the_person"):             # nothing failed: what to look at and the line to copy, and no more
+        return res["for_the_person"].splitlines()
     rid, status = record["run_id"], receipt_status(res)
     notes, outcome = receipt_notes(res), receipt_outcome(res)
     said = " ".join(str(res.get("summary") or "").split())

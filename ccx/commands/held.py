@@ -5,6 +5,7 @@ import os
 import sys
 
 from .. import holds
+from ..lang import say
 from .common import _out, lead_identity
 
 
@@ -34,7 +35,7 @@ def cmd_held(a) -> int:
     for h in found:
         what = holds.there(h)
         print(holds.plain(f"{h['look_at']}: {h['why']}{': ' + ', '.join(what) if what else ''}"), file=sys.stderr)
-    print("You have looked, and all of it may stay as it is now? [y/N] ", end="", file=sys.stderr, flush=True)
+    print(say("look_confirm"), end="", file=sys.stderr, flush=True)
     if sys.stdin.readline().strip().lower() not in ("y", "yes"):
         raise ValueError("nothing changed: still held")
     kept = [s for h, s, c in zip(found, shown, now) if not holds.let_go(h, c)]

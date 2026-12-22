@@ -331,8 +331,8 @@ class TestJobs(AdapterEnv):
         if out["state"] == "running":                                       # it had only just begun
             out = self.done(c, out["id"])
         self.assertEqual(out["state"], "needs the person", out)
-        self.assertIn("ccx held . --kind antigravity --ok", out["next"])
-        self.assertIn(self.repo.name, out["next"])
+        self.assertIn(f'ccx held "{self.repo.resolve()}" --kind antigravity --ok', out["for_the_person"])
+        self.assertIn("for them to type", out["next"])
         again = c.call("run", task="Compare how the three parsers treat broken input and list each difference", to="codex",
                        mode="read", request_id="one")
         self.assertEqual(again["state"], "running", again)
@@ -348,19 +348,19 @@ class TestJobs(AdapterEnv):
             jobs._forget(1, rid)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], left)
 
-    def test_both_answers_say_what_the_person_has_to_type(self):
-        """The one given at once and the one of ccx_show; a provider runs on another tool, which is the one that is held."""
-        line = "ccx held . --kind claude --ok"
-        rec = {"run_id": "r1", "to": "deepseek", "tier": "T1", "mode": "write", "cwd": "/w/a  b", "ok": False, "state": "finished",
+    def test_both_answers_show_the_person_the_same_words(self):
+        """The one given at once and the one of ccx_show."""
+        words = "Waiting for you\n  ccx held \"/w/a\" --kind claude --ok"
+        rec = {"run_id": "r1", "to": "deepseek", "tier": "T1", "mode": "write", "cwd": "/w/a", "ok": False, "state": "finished",
                "kind": "refused", "first_rung": "x", "attempts": [], "error": "not started, a person has to look first",
-               "repo_settings_stop": {"agent": "deepseek", "kind": "claude", "why": f"To allow them: `{line}`"}}
+               "repo_settings_stop": {"agent": "deepseek", "kind": "claude", "why": "x", "for_the_person": words}}
         jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
         jobs.p = Paths(self.hub)
         with mock.patch.object(ledger, "load_run", return_value=rec):
             answers = jobs._started("r1", "write", "asked"), jobs._short("r1", rec, False)
         for out in answers:
-            self.assertEqual(out["state"], "needs the person", out)
-            self.assertIn(f"/w/a  b: {line} ", out["next"])
+            self.assertEqual((out["state"], out["for_the_person"]), ("needs the person", words), out)
+            self.assertNotIn("not started, a person", str(out))               # said once
 
     def test_what_a_job_changed_in_such_settings_is_said(self):
         first = {"repo_settings_changed": [".agents/hooks.json"]}

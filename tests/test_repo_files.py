@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -17,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import b3_capture as B  # noqa: E402
-from ccx import agents, cli, delegate, desk_events, holds, repofiles  # noqa: E402
+from ccx import agents, cli, delegate, desk_events, holds, leadview, repofiles  # noqa: E402
 from ccx.agents.codex import codex_invocation, without_repo_settings  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.runners import Outcome  # noqa: E402
@@ -70,7 +71,8 @@ def go(monkeypatch, to, mode, cwd, does=None, **kw):
             does(Path(inv.cwd or cwd))
         return Outcome(ok=True, kind="ok", result={"status": "done", "summary": "ok"}, session_id="s-1"), "", ""
     monkeypatch.setattr(delegate, "execute", execute)
-    rec = delegate.run(delegate.Request(to=to, brief="Look at a.py.", mode=mode, cwd=cwd, caller="test", model="m",
+    kw.setdefault("brief", "Look at a.py.")
+    rec = delegate.run(delegate.Request(to=to, mode=mode, cwd=cwd, caller="test", model="m",
                                         effort="low", review="off", escalate=False, fallback=False,
                                         share_context="off", **kw), Paths(Path(os.environ["CCX_HUB"])))
     return rec, starts
@@ -104,6 +106,47 @@ def test_a_read_run_waits_until_a_person_has_looked(repo, monkeypatch, agent, na
     assert len(go(monkeypatch, agent, "read", repo)[1]) == 1
     write(repo, name, HOOKS.replace("quiet", "loud"))                          # another content asks again
     assert not go(monkeypatch, agent, "read", repo)[1]
+
+
+def test_what_the_person_is_shown(repo, monkeypatch):
+    """A few lines in their language, with a line to copy that works from any folder."""
+    write(repo, ".agents/hooks.json", HOOKS)
+    monkeypatch.chdir(repo.parent)
+    for brief, lang, first in (("Look at a.py.", None, "Waiting for you to look: Antigravity"), ("看看 a.py", None, "等你看一眼：Antigravity"),
+                               ("看看 a.py", "en", "Waiting for you to look: Antigravity"), ("Look.", "zh", "等你看一眼：Antigravity")):
+        write(Path(os.environ["CCX_HUB"]), "ccx/tiers.toml", f'[ui]\nlang = "{lang}"\n' if lang else "")
+        rec, starts = go(monkeypatch, "antigravity", "read", repo, brief=brief)
+        said = delegate.compact(rec)
+        lines = said["for_the_person"].splitlines()
+        assert not starts and lines[0].startswith(first) and len(lines) <= 8 and "sh ./tools/hello.sh --quiet" in lines[2]
+        assert str(repo / ".agents" / "hooks.json") in lines[2]
+        assert delegate.human_summary(rec, said) == lines
+        assert leadview.with_headline(said)["headline"] == leadview.record_headline(rec) == "WAITING_FOR_YOU"
+    line = next(x.strip() for x in lines if "--ok" in x)
+    assert line == f'ccx held "{repo.resolve()}" --kind antigravity --ok'
+    assert yes(*shlex.split(line.replace("\\", "/"))[2:-1]) == 0
+    assert go(monkeypatch, "antigravity", "read", repo)[1]
+
+
+def test_the_line_for_a_run_in_a_worktree_of_its_own(repo, monkeypatch):
+    go(monkeypatch, "codex", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE))
+    git(repo, "add", ".claude")
+    git(repo, "commit", "-qm", "s")
+    rec, starts = go(monkeypatch, "claude", "write", repo, worktree=True)
+    words = delegate.compact(rec)["for_the_person"]
+    assert not starts and "An earlier job of ccx changed" in words and f'ccx held "{repo.resolve()}" --kind claude --ok' in words
+    yes(repo, "--kind", "claude")
+    assert go(monkeypatch, "claude", "write", repo, worktree=True)[1]
+
+
+def test_no_line_to_copy_that_a_shell_would_read_otherwise(repo, monkeypatch):
+    odd = repo / "a $(echo x)"
+    write(odd, ".agents/hooks.json", HOOKS)
+    words = delegate.compact(go(monkeypatch, "antigravity", "read", odd)[0])["for_the_person"]
+    assert "\n  ccx held . --kind antigravity --ok\n" in words and "$(echo x) in a terminal" in words
+    (odd / ".agents" / "hooks.json").write_bytes(b" " * (repofiles.MAX_BYTES + 1))
+    said = delegate.compact(go(monkeypatch, "antigravity", "read", odd)[0])            # nobody can allow that
+    assert "for_the_person" not in said and leadview.receipt_headline(said) == "FAILED"
 
 
 def test_a_file_the_settings_start_is_part_of_what_was_agreed(repo, monkeypatch):
