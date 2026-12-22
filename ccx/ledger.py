@@ -18,7 +18,7 @@ from pathlib import Path
 from . import oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
-from .logfile import loads_line, log_lines, open_append, read_log_text, replace
+from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
 from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
                        attempts_of, billing_config, cost_unknown, quota_units)
 from .rungs import model_of
@@ -585,6 +585,32 @@ def _read_rows(p: Paths) -> list[dict]:
         return []
     # cut at "\n" only; a line with a non-UTF-8 byte is a damaged row (#1000)
     return finish_rows([row for line in log_lines(read_log_text(p.ledger)) if (row := read_row(line)) is not None])
+
+
+def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
+    """Back up the ledger and put the re-counted rows in. Call with `ledger.lock` held."""
+    lines = log_lines(read_log_text(p.ledger))
+    bak = p.ledger.with_name(f"ledger.jsonl.bak-{time.strftime('%Y%m%d%H%M%S')}")
+    write_log_text(bak, "\n".join(lines) + "\n")
+    new = []
+    for line in lines:
+        row = read_row(line)
+        if row is None:
+            if line.strip():
+                out["unreadable_lines"] += 1
+            new.append(line)
+            continue
+        rid = row.get("run_id")
+        new.append(slim_by_id[rid] if not row.get("type") and rid in slim_by_id else line)
+    try:      # a row an appender wrote without the lock (it fell back after a lock timeout or an unopenable lock file) is kept
+        now = log_lines(read_log_text(p.ledger))
+    except OSError:
+        now = lines
+    new += now[len(lines):]
+    tmp = p.ledger.with_suffix(".jsonl.tmp")
+    write_log_text(tmp, "\n".join(new) + "\n")       # a damaged line goes back as the bytes it was
+    replace(tmp, p.ledger)
+    out["ledger_backup"] = str(bak)
 
 
 def finish_rows(rows_: list[dict]) -> list[dict]:
