@@ -170,15 +170,18 @@ def test_what_a_review_found_is_not_hidden(repo, monkeypatch):
 
 def test_the_question_is_about_what_is_there_now_in_the_folder_named(repo, monkeypatch):
     """The worktree a job changed settings in is gone, its files are in the main folder by now."""
-    rec, _ = go(monkeypatch, "codex", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE), worktree=True)
+    rec, _ = go(monkeypatch, "codex", "write", repo, worktree=True,
+                does=lambda d: (write(d, ".claude/settings.json", CLAUDE), write(d, ".claude/settings.local.json", CLAUDE)))
     write(repo, ".claude/settings.json", CLAUDE)
     git(repo, "worktree", "remove", "--force", rec["cwd"])
     asked = io.StringIO()
     assert yes(repo, "--kind", "claude", answer="n\n", err=asked) == 3
     assert "An earlier job of ccx changed" in asked.getvalue() and str(repo / ".claude" / "settings.json") in asked.getvalue()
     assert "is left here" not in asked.getvalue()
-    asked = io.StringIO()
-    assert yes("--kind", "claude", answer="n\n", err=asked) == 3 and "settings.json: " in asked.getvalue()      # no folder named
+    for named in ((), (rec["cwd"],)):                                           # no folder, and the one that is gone
+        asked = io.StringIO()
+        assert yes(*named, "--kind", "claude", answer="n\n", err=asked) == 3
+        assert "\n  .claude/settings.json\n  .claude/settings.local.json\n" in asked.getvalue(), asked.getvalue()
     with monkeypatch.context() as m:
         m.setattr(held, "say", lambda key, **k: (key == "look_confirm" and write(repo, ".claude/settings.json", CLAUDE + " "), key)[1])
         assert yes(repo, "--kind", "claude") == 2 and holds.holds("claude")      # changed while they were asked
@@ -194,7 +197,7 @@ def test_the_question_is_about_what_is_there_now_in_the_folder_named(repo, monke
     write(repo, ".mcp.json", '{"mcpServers": {}}')                              # another one there does not stand in for it
     asked = io.StringIO()
     assert yes(repo, "--kind", "claude", answer="n\n", err=asked) == 3
-    assert "\n  .claude/settings.json\n" in asked.getvalue() and str(repo / ".mcp.json") in asked.getvalue()
+    assert "\n  .claude/settings.local.json\n" in asked.getvalue() and str(repo / ".mcp.json") in asked.getvalue()
 
 
 def test_settings_the_person_took_out_are_said_to_be_gone(repo, monkeypatch):

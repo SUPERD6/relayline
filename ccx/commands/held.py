@@ -37,7 +37,7 @@ def _places(h: dict, a) -> list[dict]:
 def _to_look_at(h: dict, a, lang: str) -> list[str]:
     """What a person is asked about: why, and what is there now."""
     at = _places(h, a)
-    if at == [h] and (h["kind"] not in holds.now_there or not os.path.isdir(h["cwd"])):
+    if at == [h] and h["kind"] not in holds.now_there:
         return [f"{h['look_at']}: {h['why']}", *holds.there(h, lang)]
     agent = agents.get(at[0]["kind"]).label
     out = [say("look_damaged", lang=lang, file=h["look_at"])] if h["kind"] is None else \
