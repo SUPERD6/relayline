@@ -312,6 +312,7 @@ class TestJobs(AdapterEnv):
         rid = self._record_of(state="finished", ok=True, kind="ok", session_id="s", cwd=str(inner))
         out = self.client("write", "--rules-ok").call("run", task="go on", after=rid, mode="read")
         self.assertEqual((out["state"], out["rules"]), ("needs the person", ["- Ask the owner for approval first."]))
+        self.assertIn("another project (foo)", out["next"])
 
     def test_the_list_holds_only_what_can_be_looked_at(self):
         for name in ("app", "other"):
@@ -333,8 +334,44 @@ class TestJobs(AdapterEnv):
         self.assertEqual(self.done(c, rid)["files"], ["half.py"])          # from git, not the a.py the fake claims
         self.assertNotIn("edited after", c.call("show", id=rid, part="diff")["diff"])
         (self.repo / "mine.py").write_text("y = 2\n", encoding="utf-8")
-        self.assertNotIn("mine.py", c.call("show", id=rid)["files"])
+        out = c.call("show", id=rid)
+        self.assertEqual((out["files"], out.get("files_from")), (["half.py"], None))
         self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
+
+    def test_a_job_whose_copy_was_removed_can_still_be_looked_at(self):
+        slow = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
+        first, second = [slow.call("run", task=f"add part {i}", to="codex") for i in range(2)]
+        slow.call("decide", id=first["id"], decision="stop")
+        self.done(slow, second["id"])
+        c = self.client()
+        third = c.call("run", task="add half.py", after=second["id"])      # one with a file in it, in the same copy
+        before = self.done(c, third["id"])
+        subprocess.run(["git", "worktree", "remove", "--force", second["own_copy"]], cwd=self.repo, check=True, capture_output=True)
+        out = c.call("show", id=third["id"])
+        self.assertEqual((out["state"], out["files"]), (before["state"], before["files"]), out)
+        self.assertEqual(c.call("show", id=third["id"], part="diff")["diff"], "the folder of this job is gone")
+
+    def test_consent_to_the_rules_covers_the_whole_project(self):
+        (self.repo / "sub").mkdir()
+        (self.repo / "AGENTS.md").write_text("# Rules\n- Ask the owner for approval first.\n", encoding="utf-8")
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
+        rid = self._record_of(state="finished", ok=True, kind="ok", cwd=str(self.repo / "sub"))
+        ask = dict(task="Compare how the three parsers treat broken input and list each difference", after=rid,
+                   mode="read", to="claude")
+        self.assertEqual(self.client().call("run", **ask)["state"], "needs the person")
+        self.assertEqual(self.client("write", "--rules-ok").call("run", **ask)["state"], "running")
+
+    def test_what_a_stop_says_is_passed_on_as_it_is(self):
+        jobs = self._jobs()
+        nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
+        for said, state in (({"why": nothing}, "had already ended"), ({"why": soon}, "stopping"),
+                            ({"why": nothing, "status": "stop_unknown"}, "not known to have stopped"),
+                            ({"stopped": True, "status": "stop_unknown"}, "not known to have stopped"),
+                            ({"stopped": True}, "stopped")):
+            with mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", return_value=said), \
+                    mock.patch.object(jobs, "_record", return_value=({"run_id": "r"}, True)), \
+                    mock.patch.object(jobs, "_started_here", return_value=True):
+                self.assertEqual(jobs.decide({"id": "r", "decision": "stop"}, None)["state"], state, said)
 
     def _jobs(self):
         with mock.patch.dict(os.environ, self.env, clear=True):

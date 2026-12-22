@@ -215,14 +215,17 @@ class Jobs:
         if last:                                           # a job of a project inside this one: that one is asked too
             from .workspace import worktree_repo
             places.append(Path(worktree_repo(last["cwd"]) or last["cwd"]).resolve())
+
+        def listed(place):                                 # the project may be a folder inside a listed one
+            return next((e for f in (place, *place.parents) if (e := autonomy._entry(self.p, str(f)))), None)
         for place in dict.fromkeys(places):
-            entry = None
-            for folder in (place, *place.parents):         # the project may be a folder inside a listed one
-                if entry := autonomy._entry(self.p, str(folder)):
-                    break
+            entry, bound = listed(place), listed(self.project)
             rules = projects.approval_rules(entry) if entry else []
-            if rules and not (self.rules_ok and place == self.project):
-                return self._refused({"approval_rules": rules})
+            inner = bool(entry) and entry["path"] != (bound or {}).get("path")          # --rules-ok was not about this one
+            if rules and (inner or not self.rules_ok):
+                return self._refused({"approval_rules": rules}) | (
+                    {"next": f"ask the person; that job belongs to another project ({entry['name']}), work on it from a "
+                             "connection of its own"} if inner else {})
             infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
             for info in (*infos, plain_l0(self.p, cfg, place)):
                 if info and (stop := autonomy.gate(info, mode, False, {})):
@@ -535,7 +538,7 @@ class Jobs:
             return {"id": rid, "state": "failed", "problem": rec["error"]}
         res = compact(rec)
         review, check = res.get("review") or {}, res.get("check") or {}
-        files = self._files(rec) or [str(x) for x in res.get("files_changed") or []]
+        files, source = self._files(rec)
         moved = res.get("takeover") or res.get("quota_fallback") or {}
         state = "done" if res["ok"] else {"done": "failed", "error": "failed"}.get(res["status"], res["status"])
         state = {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
@@ -543,7 +546,8 @@ class Jobs:
         return _kept({
             "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400), "problem": _cut(rec.get("error"), 200) if not res["ok"] else None,
-            "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "diff": res.get("diffstat"),
+            "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "files_from": source,
+            "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),
             "check": {True: "passed", False: "failed"}.get(check.get("passed"), "none" if not check else "unclear"),
             "review": review.get("verdict") or "none", "reviewed_by": review.get("by"),
@@ -554,19 +558,39 @@ class Jobs:
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved.get("to") else None,
             "usd": round(self._usd(rec), 4), "views": self._views(rec)})
 
-    def _files(self, rec: dict) -> list[str]:
-        """From git, as the job left them; [] when it cannot say (then the job's own list is shown)."""
+    def _files(self, rec: dict) -> tuple[list[str], str | None]:
+        """(the files the job changed, a word on where the list is from unless git recorded it when the job ended)."""
         from .relaypack import changed
-        if not rec.get("cwd") or self._edited_since(rec):
-            return []
-        names, source = changed(self.p, rec, Path(rec["cwd"]))
-        return names if source == "job" else []
+        from .workspace import _git_z, _names_of, git_base, run_snapshot, worktree_repo
+        said = [str(x) for x in (rec.get("result") or {}).get("files_changed") or []]
+        cwd = Path(rec.get("cwd") or self.project)
+        try:
+            snap = run_snapshot(self.p, rec) or {}
+            if after := snap.get("after"):                 # between the two trees: right also after later edits
+                repo = cwd if cwd.is_dir() else worktree_repo(cwd) or cwd
+                rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", git_base(snap), str(after["tree"]))
+                now, before = _names_of(after["untracked"]), _names_of(snap.get("untracked") or [])
+                if rc == 0 and now is not None and before is not None:
+                    return sorted(n for n in {*names, *(now - before)} if not n.startswith(".ccx/")), None
+            elif snap:
+                names, source = changed(self.p, rec, cwd)
+                if source == "job":
+                    return names, "git now, later edits included" if names else None
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+            pass
+        return said, "the job's own list, not checked" if said else None
 
-    def _edited_since(self, rec: dict) -> bool:
-        """Is the folder no longer as the job left it? Then what git lists is not only this job's work."""
+    def _later_edits(self, rec: dict) -> str:
+        """What to say above a diff made now: is the folder still as the job left it?"""
         from .workspace import run_snapshot, tree_state
-        after = (run_snapshot(self.p, rec) or {}).get("after")
-        return not after or tree_state(Path(rec["cwd"])) != after
+        try:
+            after = (run_snapshot(self.p, rec) or {}).get("after")
+            if after and tree_state(Path(rec["cwd"])) == after:
+                return ""
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+            after = None
+        return ("(the folder was edited after this job: later changes are in here too)\n" if after else
+                "(it is not known how the job left the folder: later changes may be in here too)\n")
 
     @staticmethod
     def _apart(rec: dict) -> str | None:
@@ -590,9 +614,10 @@ class Jobs:
         elif part == "diff":
             from .review import changes
             from .workspace import run_snapshot
-            text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec))[1] if rec.get("cwd") else ""
-            if text and self._edited_since(rec):
-                text = "(the folder was edited after this job: later changes are in here too)\n" + text
+            if not Path(rec.get("cwd") or "").is_dir():
+                return "the folder of this job is gone"
+            text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec))[1]
+            text = self._later_edits(rec) + text if text else ""
         elif part == "check":
             check = rec.get("check") or {}
             text = f"passed: {check.get('passed')}\n{check.get('tail') or ''}" if check else ""
@@ -638,7 +663,7 @@ class Jobs:
             unsure = out.get("status") == "stop_unknown"            # also when only a job it had started is unclear
             if out.get("stopped") and not unsure:
                 return {"id": a["id"], "state": "stopped"}
-            if str(out.get("why") or "").startswith("not running"):
+            if not unsure and out.get("why") == "not running: nothing to stop":
                 return {"id": a["id"], "state": "had already ended", "next": "ccx_show"}
             return _kept({"id": a["id"], "state": "not known to have stopped" if unsure else "stopping",
                           "why": _cut(out.get("why") or out.get("hint"), 200), "next": "ccx_show"})
