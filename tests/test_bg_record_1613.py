@@ -42,7 +42,7 @@ class TestBgRecord(AdapterEnv):
         self.assertIn("the background ccx process ended before the run started", out["error"])
         self.assertIn("DEEPSEEK_API_KEY", out["error"])
         self.assertIn("DEEPSEEK_API_KEY", out["log_tail"])
-        self.assertNotEqual(out["exit"], 0)
+        self.assertEqual(out["exit"], 3)
         self.assertTrue(out["log"].endswith("bg.log"))
 
     def test_a_resume_too(self):
@@ -51,10 +51,31 @@ class TestBgRecord(AdapterEnv):
         self.assertGreater(n, 0)
         rid = json.loads(self.ccx("resume", first, "--from", "claude", "--bg", "go on", env=NO_KEY).stdout)["run_id"]
         self.refused(self.show(rid), "DEEPSEEK_API_KEY", calls=n)
+        rec = self.rec(rid)
+        self.assertEqual((rec["to"], rec["cwd"]), ("deepseek", str(self.work.resolve())))      # as the run it goes on from
 
-    def folder(self):
+    def test_the_notice_to_the_lead_gives_the_reason(self):
+        from ccx.wake import final_line
+        rid = json.loads(self.ccx(*RUN, "look at a.py", env=NO_KEY).stdout)["run_id"]
+        self.show(rid)
+        self.assertIn("DEEPSEEK_API_KEY", final_line(Paths(self.hub), rid))
+
+    def test_a_stop_that_is_no_error_gives_its_own_reason(self):
+        # what `ccx ui` starts has no parent that looked first: it is told in the detached half
+        for flags, why, then in ((("--autonomy", "L0", "--mode", "write", "add a.py"), "L0: the manager only proposes", "--approved"),
+                                 (("--mode", "read", "--preflight-files", "read `src/none.py`"), "src/none.py", "--no-preflight-files"),
+                                 (("--mode", "read", "--strict-brief", "read `src/none.py`"), "src/none.py", "--strict-brief")):
+            p, d, _a = self.folder(flags[2])
+            self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1", *flags, env={"CCX_RUN_ID": d.name})
+            rec = json.loads((d / "run.json").read_text(encoding="utf-8"))
+            self.assertEqual(rec["kind"], "refused", rec)
+            self.assertIn(why, rec["error"])
+            self.assertIn(then, rec["result"]["next_step"])
+            self.assertEqual(self.calls(), [])
+
+    def folder(self, name="bg"):
         p = Paths(self.hub)
-        d = p.runs / "20260101-000000-bg"
+        d = p.runs / f"20260101-000000-{name.strip('-')}"
         d.mkdir(parents=True)
         (d / "bg.log").write_text("", encoding="utf-8")
         return p, d, SimpleNamespace(caller="claude", to="codex", tier="T1", cwd=str(self.work), label="")

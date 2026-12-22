@@ -525,15 +525,19 @@ def _with_grant(a, command) -> int:
         raise
 
 
+def _resumed(p, a) -> dict:
+    """The record of the run that `ccx resume` goes on with, {} for another command or when it is gone."""
+    rid = getattr(a, "run_id", None) if getattr(a, "cmd", None) == "resume" else None
+    if rid and Path(rid).name == rid and rid != "..":
+        with suppress(ValueError, OSError):      # a refusal is still left if the previous record disappeared
+            return ledger.load_run(p, rid)
+    return {}
+
+
 def _bg_grant_refused(p, a, error):
     if not os.environ.get("CCX_RUN_ID"):
         return
-    prev = {}
-    if a.cmd == "resume" and Path(a.run_id).name == a.run_id and a.run_id != "..":
-        try:
-            prev = ledger.load_run(p, a.run_id)
-        except (ValueError, OSError):
-            pass  # still leave a refusal if the previous record disappeared
+    prev = _resumed(p, a)
     _bg_refused(p, a, _caller(a.caller), error, cwd=prev.get("cwd"), to=prev.get("to"),
                 next_step="check the grant and command before retrying")
 
@@ -562,11 +566,14 @@ def _nothing_came(p, a, rid: str, error=None) -> None:
         pass
     except OSError:
         if not (folder / "run.json").exists():
-            with suppress(OSError):              # what ended the run is said by the run itself
+            with suppress(Exception):            # what ended the run is said by the run itself
                 log = folder / "bg.log"
-                known = isinstance(error, (ValueError, OSError)) or error is None      # written for the reader
+                known = error is None or isinstance(error, (ValueError, OSError, RuntimeError))   # written for the reader
                 why = str(error or "") if known else f"{type(error).__name__}: {error}"
+                why = why.encode("utf-8", "replace").decode("utf-8")       # half a character would leave no record
+                prev = _resumed(p, a)
                 _write_refused(p, a, rid, _caller(a.caller), why or "it ended before a sub-agent was started",
+                               cwd=prev.get("cwd"), to=prev.get("to"),
                                next_step="run the task again, after putting right what stopped it"
                                + (f" (all it printed: {log})" if log.exists() else ""),
                                **({"log": str(log)} if log.exists() else {}))
@@ -679,11 +686,15 @@ def _run_task(a, admission, held) -> int:
         briefcheck.emit(brief_warnings)
     missing = [w for w in brief_warnings if w["code"] in ("missing_input", "missing_named_file")]
     if missing and pre and not getattr(a, "strict_brief", False):
-        _out({"delegated": False, "error": "named input file missing: " + "; ".join(
-            f"{w['path']} (named in {'--check' if w.get('source') == '--check' else 'the brief'})" for w in missing),
-            "brief_warnings": brief_warnings, "hint": "create or fix the path, or pass --no-preflight-files"})
+        error = "named input file missing: " + "; ".join(
+            f"{w['path']} (named in {'--check' if w.get('source') == '--check' else 'the brief'})" for w in missing)
+        hint = "create or fix the path, or pass --no-preflight-files"
+        _bg_refused(p, a, _caller(a.caller), error, next_step=hint)
+        _out({"delegated": False, "error": error, "brief_warnings": brief_warnings, "hint": hint})
         return 2
     if brief_warnings and getattr(a, "strict_brief", False):
+        _bg_refused(p, a, _caller(a.caller), "strict brief check failed: " + "; ".join(
+            str(w.get("message") or w["code"]) for w in brief_warnings), next_step="put the brief right, or drop --strict-brief")
         _out({"delegated": False, "error": "strict brief check failed", "brief_warnings": brief_warnings})
         return 2
     from ..small_tasks import enabled, run_advice
@@ -808,6 +819,7 @@ def _run_task(a, admission, held) -> int:
                 **({"project": proj["name"]} if proj else {})}
         stop = autonomy.gate(auto, mode["mode"], approved, plan)
         if stop:
+            _bg_refused(p, a, caller, stop["why"], cwd=str(Path(a.cwd or os.getcwd())), to=kw["to"], next_step=stop["next"])
             _out(stop)
             return 0
     if a.bg:
