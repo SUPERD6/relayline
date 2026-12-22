@@ -104,7 +104,7 @@ class TestJobs(AdapterEnv):
         while (left := self._going()) and time.time() < until:
             said = [self.ccx("stop", rid, "--wait", "5").stdout for rid in left]
             time.sleep(0.02)
-        if left := self._going():                          # with what it takes to tell a stop that failed from a slow end
+        if left:                                           # with what it takes to tell a stop that failed from a slow end
             left = [(rid, (d := Paths(self.hub).runs / rid / "run.json").exists() and
                      {k: v for k, v in ledger.read_record(d).items() if k in ("state", "kind", "pid", "ccx_pid", "ts", "seconds")},
                      (d.parent / "bg.pid").read_text(encoding="ascii"), said) for rid in left]
