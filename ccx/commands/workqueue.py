@@ -1430,7 +1430,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
 
 
 def _run(a, root: Path) -> int:
-    if a.q_cmd == "resume":
+    if getattr(a, "q_cmd", None) == "resume":
         holds.free(root, "git")             # #1656: before a piece is touched: its finished work is committed with git
     if getattr(a, "bg", False):
         if getattr(a, "retry", None) is not None:
