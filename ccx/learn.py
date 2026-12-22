@@ -239,7 +239,8 @@ def self_vs_delegate(p: Paths, b: float, lead: str, best_rung: str, ctx_tokens: 
     best = next((x for x in res["rows"] if x["rung"] == best_rung), res["pick"])
     out, left_out = _call(tr.self_vs_delegate, b, pri, st, lead, best, ctx_tokens, remaining_turns,
                           lead_ctx=lead_ctx)
-    return {**out, **_not_considered(tr.self_vs_delegate, no_route + left_out)}
+    more = _not_considered(tr.self_vs_delegate, no_route + left_out)
+    return {**out, **more} if more else out
 
 
 def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tokens: int, remaining_turns: int,
