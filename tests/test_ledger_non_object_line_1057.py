@@ -167,5 +167,7 @@ class TestLedgerLines(Env):
     def test_ui_verdict_filter(self):
         self.write_rows('["verify"]', '"verify"')
         reader = ui.Reader(self.p)
-        self.assertEqual(reader.lines(self.p.ledger, ui._verdict_rows, {}), {"r1": self.event})
-        self.assertEqual(reader.lines(self.p.ledger, ui._fold_rows, []), [self.run, self.event])
+        rows = reader.records(self.p.ledger, ledger.read_row)
+        self.assertEqual(ledger.last_verdicts(rows), {"r1": self.event})
+        self.assertEqual(rows, [self.run, self.event])
+        self.assertEqual(reader.skipped, {self.p.ledger: 2})
