@@ -1897,8 +1897,13 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         except OSError:
             continue
         hit = rd._json.get(qf)
-        q = hit[1] if hit and hit[0] == key else wq.load(root)
-        rd._json[qf] = (key, q)
+        try:
+            q = hit[1] if hit and hit[0] == key else wq.load(root, wait=0)
+            rd._json[qf] = (key, q)
+        except wq.QueueUnreadable:                   # asked again at the next poll; the other projects still show
+            if not hit:
+                continue
+            q = hit[1]
         if not q["items"]:
             continue
         last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
@@ -2171,7 +2176,10 @@ class RunUnreadable(FileNotFoundError):
 def _no_record(f: Path) -> FileNotFoundError:
     rid = f.parent.name
     try:
-        there = f.exists()
+        f.stat()                         # not `exists`: since Python 3.14 that says no for a closed folder too
+        there = True
+    except (FileNotFoundError, NotADirectoryError):
+        there = False
     except OSError:                      # a folder closed to this user: nothing says that it is not there
         there = True
     return RunUnreadable(ledger.cannot_read(rid)) if there else FileNotFoundError(f"no ccx run {rid!r}")

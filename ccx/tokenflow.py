@@ -366,8 +366,10 @@ class Flow:
         f = self.p.runs / rid / "run.json"
         try:
             st = f.stat()
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             return []
+        except OSError:                       # a folder closed to this user
+            return None
         rec, unread = self.record(rid)
         if not rec:
             return None if unread else []

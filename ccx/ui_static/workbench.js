@@ -546,6 +546,15 @@
     running:["运行记录或心跳最近有更新。心跳只表示进程有响应。","Recent run record or heartbeat. A heartbeat indicates liveness only."],
     history:["这是较早的记录。请在最新一轮核对进度和验收。","Earlier record. Check the latest attempt before deciding."]
   };
+  // A finished queue piece not merged yet, as far as the queue knows (the server says which): what is missing, and how.
+  function guide(r) {
+    if (!r.to_land) return t(...guidance[r.status]);
+    return r.facts.decision==="accepted" ?
+      t("你已经验收，但队列里没有合并记录，改动可能还只在它自己的分支上。要合并，请在命令行运行：",
+        "You accepted this piece, but the queue has no record of a merge: its changes may still be only on its own branch. To merge it, run in a terminal: ")+r.to_land :
+      t("这一块做完了，但队列里没有合并记录，改动可能还只在它自己的分支上，所以不能在这里验收。核对后要收下，请在命令行运行：",
+        "This piece is finished, but the queue has no record of a merge: its changes may still be only on its own branch, so it cannot be accepted here. To keep it after checking, run in a terminal: ")+r.to_land;
+  }
   // The last answer about an item (a refusal, an unknown result, a receipt), shown until the next preview.
   function noteBox(key) {
     const n = notes.get(key), p = dom("p","note"+(n ? " "+n.kind : ""), n?.text() || "");
@@ -562,7 +571,7 @@
     else if (msg) box.append(dom("h2","",t("回复 ","Reply to ")+name(r.to)+" · #"+r.message_id),
       dom("p","small",t("没有在等你：这是助手发出的消息，不需要你答复。想补一句可以在这里写。",
                         "Not waiting for you: an agent's message that needs no answer. You can still add a reply here.")));
-    else box.append(dom("h2","",t("等你决定","Waiting for your decision")),dom("p","small",t(...guidance[r.status])));
+    else box.append(dom("h2","",t("等你决定","Waiting for your decision")),dom("p","small",guide(r)));
     const field = dom("label","field",msg ? t("你的回复","Your reply") : t("说明","Note")), input = dom("textarea");
     input.id = "draft"; field.htmlFor = "draft"; input.rows = 3; input.maxLength = 4000; input.value = draft.text;
     const hint = dom("p","small hint",msg ?
@@ -821,7 +830,7 @@
       r.overlap?.length ? t("相关任务仍可能写入，先核对下方运行号。","A related run may still be writing. Check its id below.") :
       r.status==="conflict" && r.checkpoint && !["matched","missing"].includes(r.checkpoint) ?
         t("任务步骤已由其他会话接手，或进度无法核对。请先查看当前任务的记录。","Another session owns this step or its checkpoint is unavailable. Check the current task.") :
-        t(...guidance[r.status])));
+        guide(r)));
     if (!r.actions.length) leftover(r,target);
     if (r.heartbeat) target.append(line(t("最近心跳","Last heartbeat"),date(r.heartbeat,true)));
     if (r.overlap?.length) target.append(line(t("请先核对仍在运行的记录","Check these unfinished runs"),r.overlap.join(", "),true));

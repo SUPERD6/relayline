@@ -38,7 +38,7 @@ work to Claude); ccx tells it from the environment and records the lead's vendor
 model is recognised from its config or `CCX_LEAD=deepseek-codex`, not tested as a lead. Gemini CLI and the configured providers cannot lead. **Sub-agents:** Claude Code and Codex in both directions; DeepSeek through Claude Code
 (calibrated on real tasks), through Codex (one small read-only task) and as `dsh` (read, write and resume run for real;
 ccx also finds the `dsh` that ships in the DeepSeek Harness desktop app on Windows). Gemini CLI is adapted
-(community) but **experimental, untested**, and so is Antigravity CLI (`agy`, [features](features.md)); Kimi, GLM, Qwen and OpenRouter are configured, untested. One adapter per CLI (`ccx/agents/`);
+(community) but **experimental, untested**; Antigravity CLI (`agy`, [features](features.md)) is experimental, with an account only read-only runs so far; Kimi, GLM, Qwen and OpenRouter are configured, untested. One adapter per CLI (`ccx/agents/`);
 `ccx agents` lists what each can do (`unavailable`: what a tool cannot do in ccx, such as leading or having its quota
 read). With only a tool that cannot lead installed (Gemini CLI or Antigravity CLI alone), `ccx setup` still finishes,
 says what does not work with it, and you delegate from a terminal with `--to`. Adding one is described in

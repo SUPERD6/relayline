@@ -116,9 +116,8 @@ def _tier(r: dict) -> str:
 
 # a failed head run says nothing about the agent when it ended for one of these reasons: the same ones ccx/delegate.py
 # leaves out of learning (its `not in (...)` lists) plus learn.NOT_ABILITY; tests/test_first_right_strict_1101.py locks
-# it. "refused" (#1130) is in neither of those: it is added here because the settings (security.allowed_models) stopped
-# the run before any attempt, so there is no attempt for learning to skip, and the head run still must not count as the
-# agent's failure
+# it. "refused" (#1130): the settings (security.allowed_models, [permissions]) stopped the run, before any attempt or
+# before the task was sent, and that must not count as the agent's failure either
 NOT_THE_AGENTS = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
                   "user_stopped", "killed", "interrupted", "max_usd", "review_issues", "review_failed", "env",
                   "check_broken", "check_baseline_failed", "no_changes", "no_answer",

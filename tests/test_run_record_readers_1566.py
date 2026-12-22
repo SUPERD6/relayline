@@ -402,12 +402,15 @@ def test_repair_writes_nothing_while_a_run_of_the_session_is_locked(tmp_path):
              "usage": usage_dict(fresh=total)}]}
         write(p, f"r{n}", rec)
         ledger.append(p, rec)
+    with p.ledger.open("a", encoding="utf-8") as f:
+        f.write("null\n")
     files = [p.ledger, *(record_of(p, f"r{n}") for n in (1, 2, 3))]
     before = [f.read_bytes() for f in files]
     with refused(record_of(p, "r2"), FOREVER):
         assert ledger.repair(p)["unreadable_runs"] == ["r2"]
         out = ledger.repair(p, apply=True)
     assert out["applied"] is False and out["unreadable_runs"] == ["r2"] and "locked" in out["note"]
+    assert out["unreadable_lines"] == 1
     assert [f.read_bytes() for f in files] == before
     out = ledger.repair(p, apply=True)
     assert out["applied"] and "unreadable_runs" not in out
@@ -509,14 +512,22 @@ def test_a_finished_command_with_an_unreadable_record_is_not_called_one_without_
     out = ui.chat_result(ui.Reader(p), "x")
     assert "the record of run one cannot be read" in out["error"] and "without a run record" not in out["error"]
     assert out["href"] == "/runs/one"
-    real = type(f).exists
-
-    def exists(self, *a, **k):                  # a run folder closed to this user
-        if self == record_of(p, "one"):
-            raise PermissionError(13, "Permission denied", str(self))
-        return real(self, *a, **k)
-    with mock.patch.object(type(f), "exists", exists):
+    with closed(record_of(p, "one")):
         assert "cannot be read" in ui.chat_result(ui.Reader(p), "x")["error"]
+
+
+@contextlib.contextmanager
+def closed(f: Path):
+    """`f` as it is in a run folder closed to this user, where `exists` says no since Python 3.14."""
+    stat, exists = Path.stat, Path.exists
+
+    def refuse(self, *a, **k):
+        if self == f:
+            raise PermissionError(13, "Permission denied", str(self))
+        return stat(self, *a, **k)
+    with mock.patch.object(Path, "stat", refuse), \
+            mock.patch.object(Path, "exists", lambda self, *a, **k: self != f and exists(self, *a, **k)):
+        yield
 
 
 # ---- where tokens go -----------------------------------------------------------------------------------------------
@@ -550,6 +561,11 @@ def test_child_tokens_that_cannot_be_read_are_unknown_not_a_wrong_number(two_run
     assert runs["b"]["children_unknown"] is True and runs["b"]["children_tokens"]["total"] == 0       # not 1100
     js = (ui.STATIC / "app.js").read_text(encoding="utf-8")
     assert "r.children_unknown" in js and 't("tok_kids_unknown")' in js
+
+
+def test_child_tokens_of_a_run_in_a_closed_folder_are_unknown(two_runs):
+    with closed(record_of(two_runs, "a")):
+        assert kids_of(two_runs)["a"]["children_unknown"] is True
 
 
 # ---- one reader: nothing slower, and nobody goes around it ---------------------------------------------------------

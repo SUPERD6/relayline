@@ -49,6 +49,8 @@ def _needs_lead(rec, facts):
     # delegate.compact derives needs_lead at print time. Read its stored signals, never run compact or parse its prose.
     review, check = rec.get("review"), rec.get("check")
     return (rec.get("needs_lead") or rec.get("max_usd")
+            or rec.get("repo_settings_stop") or rec.get("repo_settings_changed")
+            or rec.get("repo_settings_not_compared")
             or rec.get("kind") in ("needs_lead", "needs_write", "check_baseline_failed", "check_broken",
                                    "no_answer", "no_changes", "env", "review_failed")
             or facts.get("review") == "issues"
