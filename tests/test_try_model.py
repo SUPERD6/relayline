@@ -197,6 +197,12 @@ def test_the_advice_names_what_ccx_really_runs(trial):
     for r in rows:
         r["ok"] = True
     assert "did no worse" in trial.advice(rows, a, None) and "ccx models" not in trial.advice(rows, a, None)
+    assert "ccx models" not in trial.advice(rows, a, a.model)                 # ccx runs the new one already
+    for r in rows:
+        r["ok"] = r["model"] == a.old
+    assert "ccx models back --agent claude" in trial.advice(rows, a, a.model)
+    short = SimpleNamespace(model="opus", old="claude-opus-5-5", to="claude")
+    assert "ccx models use claude-opus-5-5 --for opus" in trial.advice(rows, short, "opus")
     assert trial.newest("opus[1m]") and not trial.newest("claude-opus-6")
 
 
@@ -208,7 +214,12 @@ def test_what_the_plan_says_about_the_names(trial, capsys):
     use, notes = trial.names(p, cfg, SimpleNamespace(to="claude", model="claude-opus-6", old="opus"))
     assert use == "opus" and "both may be one model" in notes[0]
     use, notes = trial.names(p, cfg, SimpleNamespace(to="claude", model="opus", old="claude-opus-5-5"))
-    assert use is None and "already name opus" in notes[0]
+    assert use == "opus" and "already name opus" in notes[0] and "both may be one model" in notes[1]
+    both = SimpleNamespace(to="codex", model="gpt-7-sol", old="gpt-6.1-sol")
+    trial.modeltable.use(p, cfg, both.model, both.old, agent="codex")
+    use, notes = trial.names(p, trial.load_config(p), both)
+    assert use == both.model and "already runs gpt-7-sol in place of gpt-6.1-sol" in notes[0] and len(notes) == 1
+    trial.modeltable.back(p, cfg, agent="codex")
     assert trial.main(["--to", "codex", "--model", "gpt-7-sol", "--for", "gpt-6-lunna", "--budget", "1"]) == 1
     trial.main(["--to", "codex", "--model", "gpt-6-luna", "--for", "gpt-6-lunna"])
     assert "note: no table of ccx names gpt-6-lunna for codex" in capsys.readouterr().out and trial.ran == []

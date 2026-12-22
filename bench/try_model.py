@@ -77,9 +77,12 @@ def names(p, cfg: dict, a) -> tuple[str | None, list[str]]:
     tr, out = learn.module(p, "routing"), []
     has = modeltable._named(p, cfg).get(a.to, ())
     use = next((m for m in (a.old, tr.family(tr.load_priors(), a.to, a.old)) if m in has), None)
-    if use == a.model:                                # `--model opus --for claude-opus-5-5`: ccx runs the new one as is
-        return None, [f"ccx's tables already name {use} for this work"]
-    if not use:
+    runs = modeltable.in_use(p).get(a.to, {})
+    if on := next((m for m in (a.old, use) if m and runs.get(m) == a.model), None):
+        return a.model, [f"ccx already runs {a.model} in place of {on}; to undo that: ccx models back --agent {a.to}"]
+    if use == a.model:                                # `--model opus --for claude-opus-5-5`
+        out.append(f"ccx's tables already name {use} for this work")
+    elif not use:
         out.append(f"no table of ccx names {a.old} for {a.to}: check the name; `ccx models use` would not replace it")
     for m in (a.model, a.old):
         if newest(m):
@@ -165,15 +168,17 @@ def advice(rows: list[dict], a, use: str | None) -> str:
     if sum(r["ok"] is not None for r in rows) < 2 * len(TASKS):
         return "Not every task was done by both, so this says nothing about which is better."
     stay = (f" ccx runs {use}, which the tool may already point at the new one; to stay: ccx models use {a.old} --for "
-            f"{use} --agent {a.to}" if use and use != a.old and newest(use) and not newest(a.old) else "")
+            f"{use} --agent {a.to}" if use and use != a.old and newest(use) and not newest(a.old) else
+            f" ccx already runs {use}; if you put it in use: ccx models back --agent {a.to}" if use == a.model else "")
     if right[a.model] <= len(TASKS) / 2:
         return f"{a.model} got {right[a.model]} of {len(TASKS)} right: nothing speaks for using it.{stay}"
     if right[a.model] < right[a.old]:
         return (f"{a.model} got fewer right: stay with {a.old}" +
                 (", or run this again: one task can be chance." if right[a.model] + 1 == right[a.old] else ".") + stay)
+    put = "" if use in (None, a.model) else (f" Put it in use: ccx models use {a.model} --for {use} --agent {a.to}; undo: "
+                                             f"ccx models back --agent {a.to}")
     return (f"{a.model} did no worse on these five (they are few and small: this finds a model that does not work, not "
-            "which of two good ones is better)." + (f" Put it in use: ccx models use {a.model} --for {use} --agent "
-                                                    f"{a.to}; undo: ccx models back --agent {a.to}" if use else ""))
+            f"which of two good ones is better).{put}")
 
 
 def main(argv=None) -> int:
