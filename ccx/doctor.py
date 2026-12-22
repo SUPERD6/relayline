@@ -60,7 +60,8 @@ def auto_takers(p: Paths) -> tuple[list[str], dict[str, str]]:
             unpicked[ad.name] = (f"{ad.display()} is billed per token, so --to auto never picks it by itself: name it "
                                  f"(ccx run --to {ad.name} ...), or install a subscription tool")
         elif not has_model(ad.name, cfg):
-            unpicked[ad.name] = f"{ad.display()} has no model yet{model_hint(ad.name)}"
+            unpicked[ad.name] = (f"{ad.display()} has no model yet{model_hint(ad.name)}"
+                                 + (f"; named (--to {ad.name}) it runs on the account's own" if ad.account_model else ""))
     return [get(a).display() for a in picked], unpicked
 
 
@@ -384,6 +385,18 @@ def routing_prior(p: Paths) -> tuple[str, str]:
     except Exception as e:  # noqa: BLE001
         return "WARN", f"task-routing not readable: {e}"[:120]
     head = f"priors.toml {pri.get('as_of', '?')}"
+    from . import modeltable
+    try:
+        uses = modeltable.read(p).get("use") or {}
+    except (OSError, ValueError) as e:
+        return "WARN", f"replaced models are not applied: {e}"
+    if stale := modeltable.not_followed(p, uses):
+        return "WARN", (f"a pick by difficulty still names a replaced model ({', '.join(stale)}): the hub's task-routing "
+                        "predates `ccx models` (update the checkout it links to, or `ccx skills install`), or "
+                        "TASK_ROUTING_HOME points elsewhere")
+    if uses:
+        head += "; `ccx models use`: " + ", ".join(f"{a} {old} -> {new}" for a, olds in uses.items()
+                                                   for old, new in olds.items())
     if not hasattr(tr, "observed_offsets"):
         return "ok", head + (" (the hub's task-routing predates the built-in A/B head start: update the checkout "
                              "it links to, or `ccx skills install`)")

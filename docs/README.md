@@ -23,6 +23,7 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 
 | Page | What it is |
 |---|---|
+| [acp](acp.md) | `[acp] agents` (experimental): driving an agent over ACP, how it differs from its own flags, and how to compare the two |
 | [brief-check](brief-check.md) | The cheap static check that warns about contradictions in a task brief before an agent starts |
 | [capacity](capacity.md) | How a "model is at capacity" failure is told apart from quota, auth and transport errors |
 | [check-baseline](check-baseline.md) | `check.baseline` / `check.sensitivity`: rerun a failed `--check` on the clean tree to see if it was already failing |

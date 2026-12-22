@@ -31,12 +31,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, plan_check, quota, recover, subagents
+from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, plan_check, quota, recover
+from . import repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
-                     subagent_switches)
+                     codex_repo_settings_off, subagent_switches)
 from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_now, without_launcher_vars
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
@@ -467,7 +468,7 @@ def board_run(record: dict, phase: str) -> None:
         return
     try:
         from . import board
-        from .ui import project_root
+        from .runroot import project_root
         root = project_root(record.get("cwd"))
         if not root or not root.is_dir():
             return
@@ -689,6 +690,16 @@ def repo_settings_state(cfg: dict, perm: list[str]) -> str:
         repo = "loads the repo's settings" if layers & set(REPO_SETTING_SOURCES) else "leaves the repo's settings out"
         return f"not managed: the permissions pass their own --setting-sources ({repo})"
     return "ignored"
+
+
+def _loads_repo_settings(cfg: dict, cli: str, mode: str, perm: list[str]) -> bool:
+    """Whether this start reads the settings the repository brings itself (ccx/repofiles.py)."""
+    if mode != "read":
+        return True
+    if cli == "claude":
+        state = repo_settings_state(cfg, perm)
+        return not (state == "ignored" or "leaves the repo's" in state)
+    return not (cli == "codex" and codex_repo_settings_off(cfg))
 
 
 class _EventLog:
@@ -1147,6 +1158,9 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
     as a queue's resume brief does). Raises NothingToResume, before anything is prepared, when another run already
     started it anew (that one is named: continue it) or when the task text cannot be read."""
     rid = prev.get("run_id")
+    if prev.get("kind") == "refused" and not prev.get("mode"):     # refused by the command: no settings to start with
+        raise NothingToResume(f"run {rid} was refused before it started ({prev.get('error')}): there is nothing to "
+                              "resume. Put that right, then send the task again with `ccx run`")
     again = _restarted_as(p, str(rid))
     if again:
         raise NothingToResume(
@@ -1522,15 +1536,18 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"parallel_fork_turns": fork_turns} if fork_turns else {}),
         **({"base_note": stale_base} if stale_base else {}),
         **base_info,
+        # whose run this is, from the first write on, for ccx.nested alone: `ccx_pid` / `pid` come with the sub-agent, and
+        # that one write can be refused (Windows). The sweep, `ccx stop` and the others go by those two, as before
+        "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname()},
     }
     if req.review_round and prev:
         first = (prev.get("attempts") or [{}])[0]
         record["requested_agent"] = prev.get("requested_agent") or first.get("agent") or requested["agent"]
         record["requested_model"] = prev.get("requested_model") or first.get("model") or requested["model"]
         if prev.get("quota_fallback"):
-            record["quota_fallback"] = dict(prev["quota_fallback"])
+            record["quota_fallback"] = {k: v for k, v in prev["quota_fallback"].items() if k != "prompt"}
         if (prev.get("takeover") or {}).get("to"):
-            record["takeover"] = dict(prev["takeover"])
+            record["takeover"] = {k: v for k, v in prev["takeover"].items() if k != "prompt"}     # that file is the earlier run's
     from .sessionguard import start
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -1565,6 +1582,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 return
     threading.Thread(target=_beat, name=f"ccx-beat-{run_id}", daemon=True).start()
     board_run({**record, "label": req.label or req.brief}, "started")      # as the UI shows it: what was asked
+    repo_before = repofiles.before(cwd) if req.mode == "write" else None
+
+    def look_at_repo_settings() -> None:
+        record.pop("repo_settings_not_compared", None)
+        try:
+            repofiles.hold_changed(repo_before, cwd, record)
+        except (OSError, ValueError, RuntimeError) as e:
+            # e.g. the hub cannot be written: never the end of a finished run, but no next attempt starts
+            record["repo_settings_not_compared"] = f"{type(e).__name__}: {e}"[:300]
     if req.mode == "write":
         # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
         # from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
@@ -1614,6 +1640,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         fell_back = True                 # one switch a job, its fix round included; the setting off: none in a fix round
     reviewed_by = takeover.reviewers(prev) if fix_round else ()
     named = (req.reviewer.split(":", 1)[0],) if req.reviewer and not fix_round else ()     # stays free to review if it can
+    handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
     def takeover_prompt(oc: Outcome) -> str | None:
@@ -1663,6 +1690,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     if req.progress and _progress_wanted():
         threading.Thread(target=_progress, args=(record, beat), daemon=True).start()
+    repo_lines: list[str] = []                    # which programs the repository's own settings name, once per line
     mcp_warned = False                            # #778: the MCP warning once per run, not per attempt
     while i < len(plan):
         # #1050, #1340: closed while preparing or between attempts. Start no further sub-agent.
@@ -1677,7 +1705,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = Outcome(ok=False, kind="max_usd", error=("budget cap reached before the next attempt"
                                                               + (f"; the last one: {last}" if last else ""))[:400])
             break
-        spec = plan[i] = careful(req, p, cfg, [plan[i]])[0]      # a model swapped in or a fallback on the way, too
+        plan[i:] = careful(req, p, cfg, plan[i:])                # a model swapped in or a fallback on the way, too
+        spec = plan[i]
         # #1059: the last look before a model starts, whichever step put this rung in the plan (first_plan has already
         # left out the ones ccx adds, so this does not fire in practice; it holds for a step added later). Not kind
         # "model" (that asks for a replacement): the last attempt's kind stays, and with none it is "refused"
@@ -1708,6 +1737,23 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = Outcome(ok=False, kind="refused", error=f"{step} {hand['why']}")
             _write_record(run_dir, record)
             break
+        # what the repository's own settings would start, asked where this attempt runs; the first attempt of a run and
+        # one ccx added itself alike, and after an attempt that changed them too
+        if record["attempts"]:
+            look_at_repo_settings()            # what the check of the attempt before may have written
+        held = repofiles.why_not(cli, cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, perm)) or (
+            "not started: ccx could not record whether this run changed settings that AI tools load from this "
+            f"repository ({record['repo_settings_not_compared']})" if record.get("repo_settings_not_compared") else None)
+        if held:
+            record["repo_settings_stop"] = {"agent": to, "why": held}
+            if oc is None:
+                oc = Outcome(ok=False, kind="refused", error=held)
+            _write_record(run_dir, record)
+            break
+        if req.mode == "write" and (line := repofiles.notice(cli, cwd)) and line not in repo_lines:
+            repo_lines.append(line)
+            record["repo_settings_note"] = repo_lines
+            print(f"ccx: note: {line}", file=sys.stderr, flush=True)
         run_env = agents.get(cli).run_env
         if cli == "claude" and req.check and "--allowed-tools" in perm:
             # the acceptance command itself must be runnable, whatever its spelling (a full python.exe path is not
@@ -1776,19 +1822,28 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             kw["memories"] = False             # [subagent] codex_memories = false: every Codex rung
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)
+        if cli == "codex" and req.mode == "read":
+            from .agents.codex import has_repo_settings
+            if not has_repo_settings(cwd):
+                record["read_repo_settings"] = "none"        # started as before
+            elif codex_repo_settings_off(cfg):
+                kw["repo_settings"] = False    # the repo's .codex/ (MCP servers, hooks, command rules) stays out
+                record["read_repo_settings"] = "ignored"
+            else:
+                record["read_repo_settings"] = "loaded: [codex_subagent] read_ignore_repo_settings = false"
         git_env_on = False
         if cli == "claude" and req.mode == "read":
             if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
                 # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
                 # outranks allow at any level, so the file-writing tools stay refused however `tools_read` or an allow
                 # rule is set. One flag with one value (a repeated flag is unverified, #650)
-                named = named_write_tools(perm)
+                named_tools = named_write_tools(perm)
                 add_disallowed(perm, READ_DENIED_TOOLS)
-                record["read_deny_write_tools"] = ("on" if not named else
-                                                   f"on: denied although you named {', '.join(named)} (tools_read or the permissions)")
-                if named and record.get("read_deny_write_tools_warned") != named:
-                    record["read_deny_write_tools_warned"] = named
-                    print(f"ccx: warning: read mode refuses {', '.join(named)}, which your tools_read or permissions name; "
+                record["read_deny_write_tools"] = ("on" if not named_tools else
+                                                   f"on: denied although you named {', '.join(named_tools)} (tools_read or the permissions)")
+                if named_tools and record.get("read_deny_write_tools_warned") != named_tools:
+                    record["read_deny_write_tools_warned"] = named_tools
+                    print(f"ccx: warning: read mode refuses {', '.join(named_tools)}, which your tools_read or permissions name; "
                           "set [claude_subagent] read_deny_write_tools = false to let a read run use them "
                           "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             else:
@@ -1836,12 +1891,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # not ccx's reviewer, switch on. A fallback or capacity switch to Codex gets the fresh prompt without it.
         if cli == "claude" and not extra and req.mode == "read" and not reviewer and read_project_notes(cfg):
             sent = with_project_notes(prompt, slim)
+        elif cli == "codex" and kw.get("repo_settings") is False and not reviewer:
+            sent = with_project_notes(prompt, slim)          # Codex leaves AGENTS.md out with the settings
         elif cli == "antigravity" and req.mode == "read":     # per attempt too: whichever way a run changes agent
             sent = for_antigravity_read(prompt)
         if sent != prompt and prompt is first_prompt and not record["attempts"]:
             (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
+        text = deadline_prompt(user_words.attach(sent, words), cfg, timeout)
+        if handed is not None:            # kept to be read later: prompt.md is what the first agent was sent
+            handed["prompt"], handed = takeover.keep_prompt(run_dir, text), None
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
-                           prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
+                           prompt=text,
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         if cli == "claude" and req.mode == "read":
             from . import readmcp          # #778: judged on the final argv (lean runs add --strict-mcp-config late)
@@ -1934,6 +1994,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
             try:
+                look_at_repo_settings()
+                _write_record(run_dir, record)
                 recover.close_dead(p, run_id, "killed", "interrupted",
                                    f"ccx itself was interrupted; continue with `ccx resume {run_id}`", "run")
                 board_run(ledger.load_run(p, run_id), "finished")
@@ -1943,6 +2005,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         finally:
             hb.close()
             events.close()
+        look_at_repo_settings()           # before anything else starts here
         if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
             return _closed_by_another(p, run_id, run_dir)
         ended = (record.get("pid"), record.get("pid_start"))        # for what it may have left running (takeover_run)
@@ -2019,6 +2082,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             grown = claude_growth(oc.usage, oc.cost_usd, prior_total, oc.cumulative_from)
             if grown:                  # #817: this attempt's own part of the session's running totals
                 oc.usage, oc.cost_usd = grown
+        if resume_id and oc.own_usage and oc.session_id == resume_id and not recovered:
+            # #1691: Antigravity's result counts the conversation from its start. A total with no step that says what
+            # this process used: unknown, not the total
+            partial = partial or any(oc.usage.values()) and not any(oc.own_usage.values())
+            oc.usage = oc.own_usage
         req_usages = None
         if cli == "claude" and not extra and oc.usage:
             try:                       # a request over the model's long-prompt threshold is priced higher (#759)
@@ -2167,6 +2235,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["quota_fallback"] = {"from": to, "to": fb["agent"], "resets_at": reset,
                     "message": (f"因 {to} 限额改派 {fb['agent']}，重置时间 {quota.reset_text(reset)}"
                                 f"（{to} -> {fb['agent']}）")}
+                handed = record["quota_fallback"]
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
                 # fresh session on the other agent, told how far it got; also what a later fresh start is sent
@@ -2187,6 +2256,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if oc.kind == "model" and swaps < 2:
             # this account can't use the model: remember it, move to the cheapest usable model at least as able.
             # Fresh session (the failed one holds nothing), and drop later rungs on the same model.
+            over = None
             try:
                 learn.mark_unavailable(p, to, spec["model"])
                 listed = allowlist.predicate(cfg)
@@ -2203,6 +2273,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                             "agent": to, "wanted": unlimited[0], "action": "stop",
                             "why": f"would be swapped in as {to}:{unlimited[0]}, which is not in "
                                    f"security.allowed_models ({to} allows: {', '.join(v['allowed_models'])}); not started"})
+                if sub:                # an agent paid per token: today's cap, and a price to count it with
+                    try:
+                        _within_budget(p, cfg, [{"agent": to, "model": sub[0]}])
+                    except ValueError as e:
+                        over = (f"{to}:{spec['model']} is not available on this account, and ccx did not swap in "
+                                f"{sub[0]}: {e}. CLI said: {(oc.error or '')[:400]}")
+                        sub = None
             except Exception:  # noqa: BLE001
                 sub = None
             if sub:
@@ -2214,7 +2291,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 prompt, session = first_prompt, None
                 i += 1
                 continue
-            why = learn.unrated_refusal(p, to, spec["model"], oc.error, pinned=req.pinned, ask=req.label == "ask")
+            why = over or learn.unrated_refusal(p, to, spec["model"], oc.error, pinned=req.pinned, ask=req.label == "ask")
             if why:                    # #841: no swap for a model ccx knows nothing about; say so, the CLI's words kept
                 oc = Outcome(**{**oc.__dict__, "error": why})
                 record["attempts"][-1]["error"] = record["model_refusal"] = oc.error
@@ -2345,7 +2422,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             listed = (req.allowlist_note or {}).pop("stopped", None)      # #1059: the one to go on is not in the list
             next_prompt = takeover_prompt(oc) if fb else None
             if next_prompt:
-                fell_back, moving = True, {**note, "to": fb["agent"]}
+                fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
+                handed = moving
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
                 prompt = first_prompt = fresh_prompt = next_prompt
@@ -2437,6 +2515,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # review starts; stop_requested (set below) keeps auto-merge away
             record["review_skip"] = {"stopped": "not run: `ccx stop` was requested before it began"}  # no verdict: status stays
         else:
+            look_at_repo_settings()          # the check ran since
             _timed_review(req, p, cfg, record, cwd, run_dir)
     if (stop_file.exists() and oc.kind != "user_stopped" and (record.get("check") or
                                                               (record.get("review") or {}).get("verdict") not in
@@ -2507,6 +2586,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             cs = None
         if cs and (cs["uncommitted"] or cs["committed"]):
             record["commit_state"] = cs
+        look_at_repo_settings()              # once more: the check and what it started may have written there
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
@@ -2569,6 +2649,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             and _capped(req, record, "fix round")):
         _write_record(run_dir, record)     # --max-usd: the issues go to the lead instead of a fix round
         return record
+    if record.get("repo_settings_not_compared"):
+        return record                      # a fix round would take what this run changed as given
     if record.get("kind") == "review_issues" and record.get("session_id"):
         # hand the problems back to the same sub-session once; its fix is reviewed again, against the same task
         # the reviewer's own text, up to review.ISSUE_FULL_CHARS an item: its fix and test notes reach the fixer
@@ -3198,6 +3280,16 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
+    for said in ("repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
+                 else None,
+                 "repo_settings: this run changed " + ", ".join(record["repo_settings_changed"]) + ", which an AI tool "
+                 "loads by itself and which can start programs; the next run of that tool here waits until a person has "
+                 "looked (`ccx held`)" if record.get("repo_settings_changed") else None,
+                 "repo_settings: ccx could not record whether this run changed settings that AI tools load from this "
+                 f"repository: {record['repo_settings_not_compared']}; look at them before the next run"
+                 if record.get("repo_settings_not_compared") else None):
+        if said:
+            out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):

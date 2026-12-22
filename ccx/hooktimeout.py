@@ -89,11 +89,11 @@ def note(error: BaseException | str, step: str = "", n: int = 1, *, prefix: str 
         return
     cmd, p = _hook
     try:
-        from .ability import _lock                      # an OS lock: unlocked appends lose lines on Windows
+        from . import oslock                            # an OS lock: unlocked appends lose lines on Windows
         kind = error if isinstance(error, str) else type(error).__name__
         line = json.dumps({"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cmd": cmd,
                            "step": step or prefix + _where(error), "type": kind, "n": n}) + "\n"
-        with _lock(p, name="hook-errors.lock", timeout=0.2):
+        with oslock.wait_lock(p, name="hook-errors.lock", timeout=0.2):
             f = error_log(p)
             try:
                 st = f.stat()
@@ -171,7 +171,7 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
 
 
 def recent(p, days: int = LOG_DAYS) -> list[dict]:
-    from .memory import loads_line, log_lines, read_log_text      # here, not on top: memory imports this module
+    from .logfile import loads_line, log_lines, read_log_text      # here, not on top: logfile imports this module
     try:
         lines = log_lines(read_log_text(log_file(p)))
     except OSError:

@@ -11,6 +11,7 @@ import sys
 import time
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, router, usage
@@ -159,8 +160,8 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: li
     """`--bg`: detach and print the run id. `--bg --wait N` (one call instead of `--bg` then `ccx show --wait`):
     the id goes to stderr at once (flushed: a lead whose tool call is cut off still has it), then this process waits
     up to N s. Finished: the final compact result on stdout (exit 0 / 2 as a foreground run). Not finished:
-    exactly what plain --bg prints. A child that exits without writing its record (a crash before the run
-    started) ends the wait at once with the end of its log; refusals write a finished record (_bg_refused /
+    exactly what plain --bg prints. A child that ends before its run started (an error, a crash) ends the wait at
+    once with the end of its log; refusals write a finished record (_bg_refused /
     _bg_not_delegated) and end it the same way."""
     procs: list = []
     bg = _background(argv, p, procs)
@@ -189,7 +190,11 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
     swept = time.time()
     while True:
         rec = waiter.poll()
-        if rec is not None:
+        early = rec.get("log") if rec is not None else None       # it ended before its run started (_background_ended)
+        if early and proc is not None:
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=30)            # what it still prints is in the tail
+        elif rec is not None:
             res = _result(rec, rid, waiter.rid, False)
             extra = _child_extras(proc, p.runs / rid / "bg.log", deadline)
             if extra:                            # what the foreground run adds after run(): route, L2 merge, ...
@@ -202,14 +207,15 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
         if time.time() - swept >= 20:            # a run whose ccx process died: interrupted, not running forever
             recover.sweep(p)
             swept = time.time()
-        if proc is not None and proc.poll() is not None and not (p.runs / rid / "run.json").exists():
+        if proc is not None and (early or proc.poll() is not None and not (p.runs / rid / "run.json").exists()):
             tail = ""
             try:
                 tail = (p.runs / rid / "bg.log").read_text(encoding="utf-8", errors="replace")[-2000:]
             except OSError:
                 pass
             _out({"run_id": rid, "state": "failed", "ok": False, "exit": proc.returncode,
-                  "error": "the background ccx process ended before the run started", "log": bg["log"],
+                  "error": "the background ccx process ended before the run started"
+                           + (f": {rec['error']}" if early else ""), "log": bg["log"],
                   "log_tail": tail.strip()})
             return 2
         if time.time() >= deadline:
@@ -309,8 +315,12 @@ def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str |
     is working in: write a finished record so `ccx show <id> --wait` ends at once instead of waiting out its
     timeout. Only for that detached process; a foreground refusal stays an error."""
     rid = os.environ.get("CCX_RUN_ID")
-    if not rid or not (p.runs / rid / "bg.log").exists() or (p.runs / rid / "run.json").exists():
-        return
+    if rid and (p.runs / rid / "bg.log").exists() and not (p.runs / rid / "run.json").exists():
+        _write_refused(p, a, rid, caller, error, cwd, to, next_step)
+
+
+def _write_refused(p, a, rid: str, caller: str, error: str, cwd: str | None = None, to: str | None = None,
+                   next_step: str | None = None, **more) -> None:
     rec = {"run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "refused",
            "to": to or getattr(a, "to", None) or "-", "tier": getattr(a, "tier", None) or "-", "mode": None,
            "caller": caller, "route": {"proposal": getattr(a, "proposal", None)},
@@ -319,7 +329,8 @@ def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str |
            "attempts": [], "error": error, "proposal": getattr(a, "proposal", None),
            "ephemeral": True,                       # no session, no spend: not a piece of work in stats or the ui
            "result": {"status": "refused", "summary": error,
-                      "next_step": next_step or "run `ccx propose` again for this task, then run it with the new id"}}
+                      "next_step": next_step or "run `ccx propose` again for this task, then run it with the new id"},
+           **more}
     ledger.write_record(p.runs / rid, rec)
 
 
@@ -367,7 +378,7 @@ def cmd_run(a) -> int:
     rid = os.environ.get("CCX_RUN_ID")          # the detached child of --bg (run() takes the variable away)
     if rid:                                      # nobody reads its stdout: tell the lead, however it ends (wake.py)
         from ..wake import after_bg
-        with after_bg(paths(), rid):
+        with after_bg(paths(), rid), _background_ended(paths(), a, rid):
             return _with_grant(a, _cmd_run)
     if getattr(a, "dry_run", False):
         # no quota probe (it may run a CLI and write quota readings): the pick uses the readings already saved
@@ -522,15 +533,19 @@ def _with_grant(a, command) -> int:
         raise
 
 
+def _resumed(p, a) -> dict:
+    """The record of the run that `ccx resume` goes on with, {} for another command or when it is gone."""
+    rid = getattr(a, "run_id", None) if getattr(a, "cmd", None) == "resume" else None
+    if rid and Path(rid).name == rid and rid != "..":
+        with suppress(ValueError, OSError):      # a refusal is still left if the previous record disappeared
+            return ledger.load_run(p, rid)
+    return {}
+
+
 def _bg_grant_refused(p, a, error):
     if not os.environ.get("CCX_RUN_ID"):
         return
-    prev = {}
-    if a.cmd == "resume" and Path(a.run_id).name == a.run_id and a.run_id != "..":
-        try:
-            prev = ledger.load_run(p, a.run_id)
-        except (ValueError, OSError):
-            pass  # still leave a refusal if the previous record disappeared
+    prev = _resumed(p, a)
     _bg_refused(p, a, _caller(a.caller), error, cwd=prev.get("cwd"), to=prev.get("to"),
                 next_step="check the grant and command before retrying")
 
@@ -544,6 +559,87 @@ def _user_task(a, default=None):
 
 
 def _cmd_run(a, admission=None) -> int:
+    with ExitStack() as held:                    # what this run holds until it has ended (ccx/same_task.py)
+        return _run_task(a, admission, held)
+
+
+def _nothing_came(p, a, rid: str, error=None) -> None:
+    """A run id was drawn: when no run came of it, its folder goes if it is empty. Else (its first files are there, or
+    the mark of somebody who was told of it and waits, wake.waiting) a finished record says so: without one,
+    `ccx show ID --wait` waits out its whole time."""
+    folder = p.runs / rid
+    try:
+        folder.rmdir()                           # takes an empty one only
+    except FileNotFoundError:
+        pass
+    except OSError:
+        if not (folder / "run.json").exists():
+            with suppress(Exception):            # what ended the run is said by the run itself
+                log = folder / "bg.log"
+                known = error is None or isinstance(error, (ValueError, OSError, RuntimeError))   # written for the reader
+                why = str(error or "") if known else f"{type(error).__name__}: {error}"
+                why = why.encode("utf-8", "replace").decode("utf-8")       # half a character would leave no record
+                prev = _resumed(p, a)
+                _write_refused(p, a, rid, _caller(a.caller), why or "it ended before a sub-agent was started",
+                               cwd=prev.get("cwd"), to=prev.get("to"),
+                               next_step="run the task again, after putting right what stopped it"
+                               + (f" (all it printed: {log})" if log.exists() else ""),
+                               **({"log": str(log)} if log.exists() else {}))
+
+
+@contextmanager
+def _background_ended(p, a, rid: str):
+    """Around the detached half of `--bg`: it never ends without a record (#1613), or `ccx show ID --wait` in another
+    call waits out its whole time while the reason stands only in bg.log."""
+    error = None
+    try:
+        yield
+    except BaseException as e:
+        error = e
+        raise
+    finally:
+        _nothing_came(p, a, rid, error)
+
+
+def _still_going(p, a, held) -> tuple[bool, str | None]:
+    """Hold the task of this run until it has ended (#1588) -> (False, the run id drawn for it, when one was); (True,
+    None) after telling the lead that another run is doing this same task."""
+    from .. import same_task
+    from ..stop import _ancestors
+    child = os.environ.get("CCX_RUN_ID")         # the detached half of --bg has its id already
+    name = same_task.key(a, _brief(a))
+    try:
+        if a.bg:                                 # a look only: the detached child holds it
+            if not a.again:
+                with same_task.hold(p, name):
+                    pass
+            return False, None
+        note = held.enter_context(same_task.hold(p, name))
+        rid = child or ledger.new_run_id(p)      # drawn now, so that the next one is told whom to wait for
+        if not child:
+            held.push(lambda _type, error, _tb: _nothing_came(p, a, rid, error))
+        note(rid)
+        return False, None if child else rid
+    except same_task.Going as e:
+        first = e.run_id
+        if a.again or first and first in _ancestors(p, os.environ.get("CCX_PARENT_RUN")):
+            return False, None                   # a sub-agent of that run: waiting for it would never end; depth_guard's
+        why = f"{e}; it was not given out a second time"
+        nxt = f"ccx show {first} --wait" if first else "ccx now"       # it is listed there once it has started
+        again = "to run it a second time all the same, add --again"
+        if getattr(a, "grant", None) is not None:
+            again += " (a grant is for one exact command: ask for a new one that has it)"
+        _bg_refused(p, a, _caller(a.caller), why, next_step=f"`{nxt}`; {again}")
+        # as `--bg` answers for a run it started, so that whoever asked goes on with that one
+        _out({**({"run_id": first, "state": "running", "same_task": first} if first else {}), "delegated": False,
+              "why": why, "again": again,
+              "note": "no message comes to you when it ends (that goes to whoever started it): wait with `next`",
+              "next": nxt})
+        human_tail([f"Already being done: {why}", "Cost: $0 (nothing new ran)", f"Next: {nxt} ({again})"])
+        return True, None
+
+
+def _run_task(a, admission, held) -> int:
     p = paths()
     cfg = load_config(p)
     role = getattr(a, "role", None)
@@ -586,6 +682,11 @@ def _cmd_run(a, admission=None) -> int:
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
+    own_id = None
+    if not dry_run:
+        going, own_id = _still_going(p, a, held)
+        if going:
+            return 0
     if getattr(a, "base", None) and not os.environ.get("CCX_RUN_ID") and not (a.worktree and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write"):
         print("ccx: note: --base only applies to a write run with --worktree; ignored", file=sys.stderr, flush=True)
     pre = getattr(a, "preflight_files", None)
@@ -598,11 +699,15 @@ def _cmd_run(a, admission=None) -> int:
         briefcheck.emit(brief_warnings)
     missing = [w for w in brief_warnings if w["code"] in ("missing_input", "missing_named_file")]
     if missing and pre and not getattr(a, "strict_brief", False):
-        _out({"delegated": False, "error": "named input file missing: " + "; ".join(
-            f"{w['path']} (named in {'--check' if w.get('source') == '--check' else 'the brief'})" for w in missing),
-            "brief_warnings": brief_warnings, "hint": "create or fix the path, or pass --no-preflight-files"})
+        error = "named input file missing: " + "; ".join(
+            f"{w['path']} (named in {'--check' if w.get('source') == '--check' else 'the brief'})" for w in missing)
+        hint = "create or fix the path, or pass --no-preflight-files"
+        _bg_refused(p, a, _caller(a.caller), error, next_step=hint)
+        _out({"delegated": False, "error": error, "brief_warnings": brief_warnings, "hint": hint})
         return 2
     if brief_warnings and getattr(a, "strict_brief", False):
+        _bg_refused(p, a, _caller(a.caller), "strict brief check failed: " + "; ".join(
+            str(w.get("message") or w["code"]) for w in brief_warnings), next_step="put the brief right, or drop --strict-brief")
         _out({"delegated": False, "error": "strict brief check failed", "brief_warnings": brief_warnings})
         return 2
     from ..small_tasks import enabled, run_advice
@@ -732,6 +837,7 @@ def _cmd_run(a, admission=None) -> int:
                 **({"project": proj["name"]} if proj else {})}
         stop = autonomy.gate(auto, mode["mode"], approved, plan)
         if stop:
+            _bg_refused(p, a, caller, stop["why"], cwd=str(Path(a.cwd or os.getcwd())), to=kw["to"], next_step=stop["next"])
             _out(stop)
             return 0
     if a.bg:
@@ -787,6 +893,7 @@ def _cmd_run(a, admission=None) -> int:
             _bg_refused(p, a, caller, err)
             raise ValueError(err)
         proposals.answer(p, a.proposal, True, source="tier")
+    req.run_id = own_id
     try:
         rec = run(req, p)
     except DispatchStopped as e:
@@ -944,12 +1051,14 @@ def cmd_ask(a) -> int:
     else:
         if a.effort:
             print(EFFORT_ALONE_NOTE, file=sys.stderr, flush=True)
-        spec = tier_spec_safe(cfg, "T2", to)
+        from ..agents import model_hint, own_model
+        row = tier_spec_safe(cfg, "T2", to)
+        spec = row or own_model(to)
         if not spec:
-            from ..agents import model_hint
             raise ValueError(f"no T2 model configured for {to}{model_hint(to)}")
         model = spec["model"]
-        effort = default_effort(cfg, to, "low")      # takes no effort setting: said by its tier table (#1199)
+        # takes no effort setting: said by its tier table (#1199); the account's own model keeps the account's effort
+        effort = default_effort(cfg, to, "low") if row else spec["effort"]
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=model, effort=effort, ephemeral=True,
                   # #1329: pinned = one rung as named, no model swap, no other vendor (the same switch `way` stages use)
@@ -982,12 +1091,14 @@ def _run_records(p):
 
 
 def _review_asked(p, row: dict) -> dict:
-    """The review a run was started with, for the run that goes on for it. From its record: a ledger row lacks both."""
+    """The review and the risk a run was started with, for the run that goes on for it. From its record: a ledger row
+    lacks them."""
     try:
         row = ledger.load_run(p, row["run_id"])
     except (OSError, ValueError, KeyError):
         pass
-    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer"), "reviewer_kept": True}
+    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer"), "reviewer_kept": True,
+            "risk": row.get("risk")}
 
 
 def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
@@ -1003,7 +1114,8 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, provider=last.get("provider"),
                   pinned=bool(last.get("pinned")),
-                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True)
+                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True,
+                  risk=last.get("risk"))
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     rec = run(req, p)
@@ -1277,7 +1389,7 @@ def cmd_resume(a) -> int:
     rid = os.environ.get("CCX_RUN_ID")          # the detached child of --bg resume, as cmd_run's
     if rid:
         from ..wake import after_bg
-        with after_bg(paths(), rid):
+        with after_bg(paths(), rid), _background_ended(paths(), a, rid):
             return _with_grant(a, _cmd_resume)
     return _with_grant(a, _cmd_resume)
 
@@ -2075,6 +2187,8 @@ def register(sub) -> None:
     adv.add_argument("--mcp", action="store_true", help="Claude sub-agent: also load MCP tools (bigger start-up)")
     adv.add_argument("--new", action="store_true", help="always a fresh sub-session (default: continue the last "
                    "one from this conversation, same folder and agent, if under 1 h old)")
+    adv.add_argument("--again", action="store_true", help="run it although a run of this same task is still going "
+                   "(default: nothing starts and that run is named)")
     adv.add_argument("--fork", action="store_true", help="Claude lead -> Claude sub only: start from a copy of "
                    "your whole conversation (full context, costs more per turn)")
     r.add_argument("--worktree", action="store_true", help="isolate write task in a git worktree")

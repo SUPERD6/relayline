@@ -11,7 +11,7 @@ from test_available import claude_quota, codex_quota, logged_in  # noqa: E402
 from test_third_vendor import _path_with_only_python_and_git  # noqa: E402
 from vendor_combo import installed  # noqa: E402
 
-from ccx import agents, review  # noqa: E402
+from ccx import agents, modeltable, review  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 
 ASTRA, LUNA = "gpt-6.3-astra", "gpt-6-luna"
@@ -24,12 +24,16 @@ def settings(*listed, **rv):
     return cfg
 
 
+def full(cfg, cands):
+    return review.at_full_effort(paths(), cfg, cands)
+
+
 def test_a_vendor_whose_t1_model_is_not_listed_reviews_with_one_that_is():
     for weak in (True, False):                 # the small daily review too, which asks only for each vendor's cheapest
         left: list = []
-        got = review.reviewers(settings(f"codex:{ASTRA}"), "claude", lambda a: a in ("codex", "claude"), paths(),
-                               cheapest=weak, unlisted=left)
-        assert got == [("codex", ASTRA, "xhigh")]
+        cfg = settings(f"codex:{ASTRA}")
+        got = review.reviewers(cfg, "claude", lambda a: a in ("codex", "claude"), paths(), cheapest=weak, unlisted=left)
+        assert full(cfg, got) == [("codex", ASTRA, "xhigh")]
     got = review.reviewers(settings(f"codex:{ASTRA}", "codex:gpt-6.1-sol"), "claude", lambda a: a == "codex", paths())
     assert [m for _, m, _ in got] == ["gpt-6.1-sol"]                       # the cheaper of two listed ones
     pinned = settings(f"codex:{ASTRA}", by={"claude": f"codex:{ASTRA}:max"})
@@ -54,16 +58,18 @@ def test_a_listed_t1_model_at_a_guessed_effort_is_asked_once():
     for effort in ("low", "xhigh"):
         cfg = settings(f"codex:{ASTRA}")
         cfg["tiers"] = {**cfg["tiers"], "T1": {**cfg["tiers"]["T1"], "codex": {"model": ASTRA, "effort": effort}}}
-        assert review.reviewers(cfg, "claude", lambda a: a == "codex", paths()) == [("codex", ASTRA, "xhigh")]
+        got = review.reviewers(cfg, "claude", lambda a: a == "codex", paths())
+        assert full(cfg, got) == [("codex", ASTRA, "xhigh")]
     cfg["tiers"]["T1"]["codex"]["effort"] = "low"
     cfg["review"]["by"] = {"claude": f"codex:{ASTRA}:low"}                    # written in the settings: kept
-    assert review.reviewers(cfg, "claude", lambda a: a == "codex", paths(), cheapest=True) == [("codex", ASTRA, "low")]
+    got = review.reviewers(cfg, "claude", lambda a: a == "codex", paths(), cheapest=True)
+    assert full(cfg, got) == [("codex", ASTRA, "low")]
 
 
 def test_the_same_vendor_fallback_uses_a_listed_model_too():
     only = lambda a: a == "codex"  # noqa: E731
     cfg = settings(f"codex:{ASTRA}")
-    assert review.same_vendor_reviewers(cfg, "codex", only, p=paths()) == [("codex", ASTRA, "xhigh")]
+    assert full(cfg, review.same_vendor_reviewers(cfg, "codex", only, p=paths())) == [("codex", ASTRA, "xhigh")]
     assert review.same_vendor_reviewers(settings(), "codex", only, p=paths()) == [CODEX]
     left: list = []
     assert review.same_vendor_reviewers(settings("codex:an-unpriced-model"), "codex", only, left, p=paths()) == []
@@ -103,6 +109,17 @@ def test_a_reviewer_short_of_quota_goes_behind_the_others(monkeypatch):
     claude_quota(0.95)
     got, why = review.with_room_first(p, named, [CODEX, CLAUDE, GEMINI])
     assert got == [GEMINI, CLAUDE, CODEX] and [w.split(":")[0] for w in why] == ["codex"]      # claude stays second
+
+
+def test_one_the_person_named_keeps_its_place_at_the_effort_it_is_raised_to(monkeypatch):
+    installed(monkeypatch, ["codex", "gemini"])
+    logged_in("codex")
+    codex_quota(90)
+    modeltable.use(paths(), load_config(paths()), ASTRA, LUNA, "codex")
+    cfg = {**settings(), "review": {**load_config(paths())["review"], "by": {"claude": f"codex:{ASTRA}:low"}}}
+    cands = full(cfg, [("codex", ASTRA, "low"), GEMINI])                    # `low` was written for the old model
+    assert cands[0] == ("codex", ASTRA, "xhigh")
+    assert review.with_room_first(paths(), cfg, cands) == (cands, [])
 
 
 def test_one_logged_out_goes_last(monkeypatch):
@@ -186,6 +203,16 @@ class TestTheReceipt(Base):
         self.assertEqual((rv["verdict"], rv["by"]), ("pass", f"codex:{ASTRA}:xhigh"))
         self.assertNotIn("passed_over", rv)
         self.assertEqual(self.reviews(), ["codex"])
+
+    def test_a_confirming_review_is_not_the_same_reviewer_at_the_effort_it_is_raised_to(self):
+        self.allow(f"codex:{ASTRA}")
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8") as f:
+            f.write('\n[review]\nmust_needs_repro = "confirm"\n')
+        self.j("models", "use", ASTRA, "--for", LUNA, "--agent", "codex")      # [review] also has LUNA at high
+        py = sys.executable.replace("\\", "/")
+        rv = self.reviewed(40, "--to", "claude", "--tier", "T2", "--check", f'"{py}" -c "import a; assert a.x == 2"',
+                           FAKE_REVIEW="issues,pass", FAKE_REVIEW_MUST="[must] a.py:1 - x - wrong")["review"]
+        self.assertEqual((rv["by"], self.reviews()), (f"codex:{ASTRA}:xhigh", ["codex"]))
 
     def test_another_vendor_reviews_while_codex_is_out_of_quota_and_the_receipt_says_why(self):
         rv = self.reviewed(100)["review"]

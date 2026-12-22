@@ -774,7 +774,10 @@ def _returning_reviewer(result: dict) -> dict | None:
         # a failure in the final attempt is inconsistent with a successful answer.
         if last.get("ok", True) is not True or last.get("kind", "ok") != "ok":
             return None
-        if (any(last.get(k) for k in ("error", "auth_problem", "stalled", "retry_after", "recovered"))
+        # #1677: a reset time next to a stated success is when the usage window ends, not a refusal
+        signs = ("error", "auth_problem", "stalled", "recovered") + (
+            () if last.get("ok") is True and last.get("kind") == "ok" else ("retry_after",))
+        if (any(last.get(k) for k in signs)
                 or last.get("timeout_context") is not None or _failed_launch(last)):
             return None
     actual = result.get("agent") or last.get("agent")
@@ -840,7 +843,7 @@ def _routed(p: Paths, agent: str, allow) -> list[str]:
         x = learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read", allow=allow)
     except Exception:  # noqa: BLE001 — the pinned ones still apply
         return []
-    return [f"{agent}:{x['model']}:{learn.not_routine(p, agent, x['model'], x['effort'])}"]
+    return [x["rung"]]
 
 
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,
@@ -869,10 +872,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
         if isinstance(t1, dict) and t1.get("model"):
             if p is not None and allow is not None and not allow(agent, t1["model"]):
                 rungs += _routed(p, agent, allow)
-            rung = f"{agent}:{t1['model']}:{t1.get('effort', 'low')}"
-            if p is not None and rung not in [*by.values(), *(rc.get("also") or [])]:    # as it will run (plan.careful)
-                rung = f"{agent}:{t1['model']}:{learn.not_routine(p, agent, t1['model'], t1.get('effort', 'low'))}"
-            rungs.append(rung)
+            rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
     if p is not None and not cheapest:
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
             rungs += _routed(p, agent, allow)
@@ -899,7 +899,9 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
     from . import available
     from .agents import vendor
     from .plan import quota_routing
-    named = set(filter(None, ((cfg.get("review") or {}).get("by") or {}).values()))
+    from .rungs import split_rung
+    by = filter(None, ((cfg.get("review") or {}).get("by") or {}).values())
+    named = {":".join(c) for c in at_full_effort(p, cfg, [split_rung(x) for x in by])}
     seen: dict = {}
 
     def rank(agent: str, model: str, effort: str) -> tuple[int, str]:
@@ -941,7 +943,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
     known = [split_rung(x) for x in (rc.get("by") or {}).values() if x and x.startswith(f"{agent}:")]
     if isinstance(t1, dict) and t1.get("model"):
-        known.append((agent, t1["model"], learn.not_routine(paths(), agent, t1["model"], t1.get("effort") or "low")))
+        known.append((agent, t1["model"], t1.get("effort") or "low"))
     known += [split_rung(x) for x in (rc.get("also") or []) if x and x.startswith(f"{agent}:")]
     # a mistyped effort ends up in the model (`claude:opus:hihg`): seen when the rest is a model of the settings
     parts, tiers = (model or "").split(":"), [t.get(agent) for t in (cfg.get("tiers") or {}).values() if isinstance(t, dict)]
@@ -963,8 +965,17 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
             raise ValueError(f"{say}none of the models ccx would pick for {agent} is in security.allowed_models; "
                              f"name one that is: {agent}:MODEL")
         model = known[0][1]
-    effort = effort or next((k[2] for k in known if k[1] == model), "")
-    return agent, model, effort or learn.not_routine(paths(), agent, model, known[0][2] if known else "default")
+    default = next((k[2] for k in known if k[1] == model), known[0][2] if known else "default")
+    return at_full_effort(paths(), cfg, [(agent, model, default)])[0] if effort is None else (agent, model, effort)
+
+
+def at_full_effort(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """Reviewers ccx chose itself, none on a low effort whose ability is only guessed (`learn.not_routine`) unless
+    [review] writes that effort; two that become the same are one."""
+    from . import modeltable
+    return list(dict.fromkeys(
+        (a, m, e if modeltable.in_review(p, cfg, f"{a}:{m}:{e}") else learn.not_routine(p, a, m, e))
+        for a, m, e in cands))
 
 
 def check_reviewer(cfg: dict, req) -> str:
@@ -1444,6 +1455,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         cfg = {**cfg, "review": {**rc, "tests_model": "", "tests_effort": ""}}
     else:
         cands = rv.reviewers(cfg, worker, find_bin, p, cheapest=weak, unlisted=unlisted, coauthors=writers[1:])
+        cands = at_full_effort(p, cfg, cands)
         if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):     # a named test reviewer stays that one
             cands, passed_over = with_room_first(p, cfg, cands)
             passed_over += _left_out(unlisted, cands)
@@ -1463,7 +1475,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             used = next((a["model"] for a in reversed(attempts_of(record))
                          if a.get("model") and a.get("agent", worker.agent) == writer.agent
                          and a.get("vendor", writer.vendor) == writer.vendor), req.model)
-            cands = same_vendor_reviewers(cfg, writer, find_bin, own, worker_model=used, p=p)
+            cands = at_full_effort(p, cfg, same_vendor_reviewers(cfg, writer, find_bin, own, worker_model=used, p=p))
             if cands:
                 break
         else:
@@ -1527,8 +1539,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             # a stronger reviewer: one of [review] also (the costlier fall-backs), never one already asked
             also = {str(x) for x in (rc.get("also") or [])}
             others = [] if req.reviewer else rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
-            more = [c for c in with_room_first(p, cfg, others)[0]
-                    if f"{c[0]}:{c[1]}:{c[2]}" not in tried and f"{c[0]}:{c[1]}:{c[2]}" in also]
+            others = [c for c in with_room_first(p, cfg, others)[0] if ":".join(c) in also]
+            more = [c for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried]
             if more and not (cancel is not None and cancel.is_set()):
                 agent, model, effort = more[0]
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
