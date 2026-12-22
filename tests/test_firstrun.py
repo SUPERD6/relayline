@@ -59,7 +59,8 @@ class TestFirstDelegation(FirstEnv):
         self.ccx("config", "set", "projects.roots", str(root))
         self.j("projects", "scan")
         small = ("run", "--from", "user", "--to", "codex", "--mode", "read", "Summarise README.md in three lines")
-        for more in (("--project", "alpha"), ("--autonomy", "L1"), ("--project", "alpha", "--b", "1")):
+        for more in (("--project", "alpha"), ("--autonomy", "L1"), ("--project", "alpha", "--b", "1"),
+                     ("--project", "alpha", "--tier", "T0")):
             out = self.j(*small, *more)                       # by its words, or by a difficulty that was given
             self.assertIn("too small" if "--b" in more else "costs more than the task", out["advice"])
             self.assertFalse(out["delegated"], more)
