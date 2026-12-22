@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from . import agents, available, learn, modeltable
+from . import agents, modeltable                  # `available` and `learn` only where used: every hook loads this
 from .small_tasks import enabled
 
 NEW_DAYS = 30          # how long a model that turned up in a tool's own list is shown as one to try
@@ -15,12 +15,15 @@ CHECK_EVERY_S = 86400
 def not_used(p, cfg: dict, agent: str, now: float | None = None) -> dict | None:
     """What the tool's own list has and no table of ccx names (nor was ever put in use): {"new": {model: when it turned
     up}, "other": [the ones that were there from the first look, or came more than NEW_DAYS ago]}. None: never asked."""
+    from . import available, learn
+    from .rungs import split_rung
     offered = available.offered(p, agent)
     if offered is None:
         return None
-    table, now = modeltable.read(p), now or time.time()
+    table, now, review = modeltable.read(p), now or time.time(), cfg.get("review") or {}
+    named = [split_rung(r) for r in [*(review.get("by") or {}).values(), *(review.get("also") or [])] if r]
     known = {*modeltable._named(p, cfg).get(agent, ()), *table.get("seen", {}).get(agent, ()),
-             *modeltable.in_use(p).get(agent, ()),
+             *modeltable.in_use(p).get(agent, ()), *(r[1] for r in named if r[0] == agent),
              *(r["model"] for r in learn.module(p, "routing").load_priors()["rungs"] if r["agent"] == agent)}
     left = {m: at for m, at in offered.items() if m not in known}
     new = {m: at for m, at in left.items() if at and now - at < NEW_DAYS * 86400}
@@ -37,7 +40,7 @@ def check_later(p, cfg: dict) -> bool:
     from .config import ccx_argv
     from .winproc import BACKGROUND as flags
     stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text("", encoding="utf-8")          # before it runs: one that fails is not started again at every session
+    _touch(stamp)                                   # before it runs: one that fails is not started again at every session
     subprocess.Popen([*ccx_argv(), "models", "--check"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, close_fds=True, cwd=str(p.state), **flags)
     return True
@@ -55,7 +58,11 @@ def to_tell(p, cfg: dict) -> list[str]:
 
 
 def told(p) -> None:
-    (p.state / "models-told.stamp").write_text("", encoding="utf-8")
+    _touch(p.state / "models-told.stamp")
+
+
+def _touch(stamp: Path) -> None:
+    stamp.write_text(str(int(time.time())), encoding="utf-8")
 
 
 def _touched(stamp: Path) -> float:

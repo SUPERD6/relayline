@@ -1337,6 +1337,8 @@ other ones ccx does not use. Nothing found is ever used by itself: you try it wi
 - The first list is the starting point: what is in it is not called new. A tool you are not known to be logged in to is
   not asked. Claude Code and Gemini CLI have no such list; `opus`, `sonnet`, `haiku` and `pro`, `flash` follow the
   newest by themselves.
+- `ccx agents --now --refresh` reads the lists too, once a day. A list counts for up to 8 days: a tool with none of its
+  configured models in it, and none that has worked here, is `unknown` in `ccx agents --now` and a later choice to take over.
 - The lists are kept in `<hub>/ccx/agents-asked.jsonl`. Codex's answer was built from its published source and tested
   with a fake, not on a real account yet.
 

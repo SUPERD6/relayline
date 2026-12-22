@@ -59,6 +59,12 @@ def login_line(out: str) -> str:
     return lines[0] if lines else ""
 
 
+def _refusal(e: Exception) -> str:
+    """What a tool said instead of an answer, as one short line without its account or control characters."""
+    said = "".join(c for c in " ".join(str(e).split()) if c.isprintable())
+    return no_account(said)[:120] or type(e).__name__
+
+
 def no_account(text: str) -> str:
     """Some tools name the account they are logged in with: its address is never shown and never kept."""
     return re.sub(r"[^\s<>()\"]+@[^\s<>()\"]+", "<account>", text)
@@ -162,7 +168,7 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
             if not got["models"]:
                 raise ValueError("no models in its answer")
         except (OSError, ValueError) as e:     # the list kept before stays
-            got["no_models"] = no_account(" ".join(str(e).split()))[:120] or type(e).__name__
+            got["no_models"] = _refusal(e)
     if "quota" in want:
         try:
             rows_ = ad.ask_quota(bin_argv(agent), env)
@@ -170,7 +176,7 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
                 raise ValueError("no quota ccx can read in its answer")
             got["quota"] = rows_
         except (OSError, ValueError) as e:
-            got.update(quota=[], error=no_account(" ".join(str(e).split()))[:120] or type(e).__name__)
+            got.update(quota=[], error=_refusal(e))
     return got
 
 

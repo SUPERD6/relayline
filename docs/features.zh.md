@@ -766,6 +766,8 @@ model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后
   出厂是关的。
 - 第一次问到的那张表是起点，里面的不算新。不能确定已登录的工具不问。Claude Code 和 Gemini CLI 没有这种表；`opus`、`sonnet`、
   `haiku` 和 `pro`、`flash` 自己就跟着最新的走。
+- `ccx agents --now --refresh` 也会问型号表，一天一次。问到的表最多算 8 天：配置的型号一个都不在表里、也没在这里跑成功过的工具，
+  在 `ccx agents --now` 里是 `unknown`，接手时排得靠后。
 - 问到的表存在 `<hub>/ccx/agents-asked.jsonl`。Codex 的回答格式是照它公开的源码写的，用假程序测过，还没在真账号上跑过。
 
 DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / max，T4 用 deepseek-v4-pro · max。
