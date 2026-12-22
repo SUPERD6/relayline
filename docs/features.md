@@ -1567,7 +1567,8 @@ other agent with its own reason. The rules:
   gets the best one left).
 - A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
   difficulty is picked by it again, unless it had climbed above that. `security.allowed_models` holds in every case. The
-  switch when a model is at capacity follows the same rules, but not in a resume (`why` in `capacity_recovery` says so).
+  switch when a model is at capacity follows the same rules, but neither a resume nor a model named without a difficulty
+  moves to another vendor for that, as before (`why` in `capacity_recovery` says so).
 - **A `ccx resume` goes on elsewhere too**, with the task as first given, what was asked since and what the last run
   reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
   record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.

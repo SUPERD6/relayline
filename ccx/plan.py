@@ -617,7 +617,7 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     if tier and tier not in work:
         tier = work[0] if work else None            # T0, "do it yourself": the lightest that delegates
     named = named or tier is None                   # a resumed run has the model it had got to, no tier of its own
-    left_out = None
+    left_out, refused = None, set()
     for to in candidates:
         if named:
             rungs, why[to] = _no_weaker(p, cfg, failed, to, allow)
@@ -634,6 +634,9 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
                         why[to] = "this account lacks its model for the job, and no other of it is known to be as able"
                         continue
                 return spec, None
+            if to not in refused:             # the list, not its ability, is what left it out: the first model it refused
+                refused.add(to)
+                why[to] = f"{spec['model']} is not in security.allowed_models"
             left_out = left_out or {"agent": to, "model": spec["model"]}
     return None, left_out
 

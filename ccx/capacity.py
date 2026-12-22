@@ -47,6 +47,10 @@ def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[di
         return remaining, None, fallback_used
     if not req.fallback or fallback_used:
         return [], None, fallback_used
+    if (req.route or {}).get("b") is None and plan[index].get("tier") not in cfg["tiers"]:
+        if why is not None:        # a crowd may be over in a moment, and nothing here waits and asks that model again
+            why[""] = "a model named without a difficulty is not moved to another vendor because it is at capacity; try again later"
+        return [], None, fallback_used
     fb = _fallback_plan(req, p, cfg, plan[index], why=why)
     if not fb:
         return [], None, fallback_used
