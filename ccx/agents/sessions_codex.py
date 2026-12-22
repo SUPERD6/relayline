@@ -23,6 +23,11 @@ def _events(since, exclude, home=None, skipped=None, unread=None, compressed=Fal
     return codex_events(since, exclude, home, skipped=skipped, unread=unread, compressed=compressed, memo=memo)
 
 
+def _lost(start, end, exclude, session=None, compressed=False, memo=None):
+    from ..usage import codex_lost
+    return codex_lost(start, end, exclude, session, compressed, memo)
+
+
 def _session_id(f):
     if f.name.endswith(".zst"):               # compressed (#904): its id is the end of its name
         return f.name.partition(".jsonl")[0][-36:]
@@ -73,4 +78,5 @@ def _skill_loads(home, since):
 
 
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id, has_session=_has_session,
-                    turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads)
+                    turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads,
+                    lost=_lost)

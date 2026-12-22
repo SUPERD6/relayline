@@ -358,8 +358,9 @@ class RolloutFolder:
     repeats these lines (e.g. rate-limit refreshes), and resumed/forked sessions copy earlier history into the new
     file — those copied lines are older than the file's own session_meta and only set the baseline.
 
-    `missing`: the time of the latest usage that is there but could not be read (#1564; inf without a time), None when
-    there is none: `events` are then lower than what was used. A running total read later makes up for it."""
+    `gaps`: usage that is there but could not be read (#1564), as [time of the first such line, of the last, of the
+    running total that made up for it or None]; from -inf to inf for a line without a time. `events` are lower than what
+    was used in a window such a gap falls in, unless it was made up for before the window ends (`in_gap`)."""
 
     def __init__(self, sid: str, quota_since: float | None = None):
         self.sid, self.model, self.quota_since = sid, "?", quota_since
@@ -367,12 +368,9 @@ class RolloutFolder:
         self.seen_meta = False
         self.events: list[tuple] = []
         self.quota: list[tuple] = []
-        self.gap = self.lost = None       # usage not read: since the last running total; for good
+        self.gaps: list[list] = []
+        self.gap: list | None = None      # the one since the last running total
         self.lost_base = False            # ... in the inherited history: where this session's own usage starts is unknown
-
-    @property
-    def missing(self) -> float | None:
-        return max((t for t in (self.gap, self.lost) if t is not None), default=None)
 
     def feed(self, line: str) -> None:
         try:
@@ -402,13 +400,19 @@ class RolloutFolder:
                         self.quota.append((t, win, minutes, used, resets))
             inherited = self.start is not None and t is not None and t < self.start
             if cur == {} or (cur is None and last == {}):
-                self.gap = max(self.gap or 0, float("inf") if t is None else t)
+                if self.gap is None:
+                    self.gap = [float("inf"), float("-inf"), None]
+                    self.gaps.append(self.gap)
+                self.gap[:2] = [float("-inf"), float("inf")] if t is None else [min(self.gap[0], t), max(self.gap[1], t)]
                 self.lost_base |= inherited
                 return
             if cur is not None:
-                self.gap = None
+                if self.gap is not None:
+                    self.gap[2] = float("-inf") if t is None else t
+                    self.gap = None
                 if self.lost_base and not inherited:       # the growth since the last total is not all this session's
-                    self.lost, base = float("inf") if t is None else t, cur
+                    self.gaps.append([float("-inf"), float("inf"), None] if t is None else [t, t, None])
+                    base = cur
                 else:
                     base = self.prev
                 self.lost_base = False
@@ -425,6 +429,11 @@ class RolloutFolder:
                 return                        # repeat line, or counter reset: nothing new
             self.events.append((t, self.sid, self.parent, self.model, max(0, d["input"] - d["cached"]), d["cached"],
                                 d["output"]))
+
+
+def in_gap(gaps: list, start: float, end: float = float("inf")) -> bool:
+    """Whether usage between the two times is there but could not be read (RolloutFolder.gaps)."""
+    return any(first <= end and last >= start and (made_up is None or made_up > end) for first, last, made_up in gaps)
 
 
 def _add_folded(out: list, quota: list, events: list, samples: list, since: float, exclude: set[str]) -> None:
@@ -450,6 +459,40 @@ def _codex_fold(f: Path, quota_since: float) -> RolloutFolder:
     return folder
 
 
+def _plain_folds(home: Path, since: float, skipped: list | None, found: list | None, memo: dict | None):
+    """(file, what it says) for each plain session file changed since `since`; `found` and `memo` as in codex_events."""
+    for f in _recent(codex_rollouts(home, "rollout-*.jsonl", skipped, found), since, skipped):
+        try:
+            if memo is None:
+                folder = _codex_fold(f, since)
+            else:
+                if ("codex", f) not in memo:
+                    memo["codex", f] = _codex_fold(f, float("inf"))      # no sample is that late: usage only
+                folder = memo["codex", f]
+        except OSError:
+            continue
+        yield f, folder
+
+
+def codex_lost(start: float, end: float, exclude: set[str], session: str | None = None, compressed: bool = False,
+               memo: dict | None = None) -> list[str]:
+    """The session files with usage between the two times that is there but cannot be read (#1564); with `session`, only
+    that conversation's and its own sub-agents'. A sum over that window is then too small. `memo`: see codex_events."""
+    home = codex_home()
+    if compressed:
+        from . import rolloutcache
+        compressed = rolloutcache.available()
+    found: list | None = [] if compressed else None
+    seen = [(f, folder.sid, folder.parent, folder.gaps) for f, folder in _plain_folds(home, start, None, found, memo)]
+    if compressed:
+        from .config import paths
+        files = [p for _, p in _in_window(found, start, exclude)]
+        seen += [(f, *rec["gaps"]) for f, rec in rolloutcache.read(home / "sessions", files, paths().state / "codex-zst-usage")
+                 if "gaps" in rec]
+    return [f.name for f, sid, parent, gaps in seen if in_gap(gaps, start, end) and exclude.isdisjoint((sid, parent))
+            and (not session or session in (sid, parent))]
+
+
 def codex_events(since: float, exclude: set[str], home: Path | None = None,
                  skipped: list | None = None, unread: list | None = None,
                  compressed: bool = False, memo: dict | None = None) -> tuple[list[dict], list[dict]]:
@@ -472,22 +515,17 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
         from . import rolloutcache
         compressed = rolloutcache.available()
     found = [] if compressed or unread is not None else None
-    for f in _recent(codex_rollouts(home, "rollout-*.jsonl", skipped, found), since, skipped):
-        try:
-            if memo is None:
-                folder = _codex_fold(f, since)
-            else:
-                if ("codex", f) not in memo:
-                    memo["codex", f] = _codex_fold(f, float("inf"))      # no sample is that late: usage only
-                folder = memo["codex", f]
-        except OSError:
-            continue
-        _add_folded(out, quota, folder.events, folder.quota, since, exclude)
-        if folder.missing is not None and folder.missing >= since and exclude.isdisjoint((folder.sid, folder.parent)):
+
+    def note(f: Path, sid: str, parent: str | None, gaps: list) -> None:
+        if in_gap(gaps, since) and exclude.isdisjoint((sid, parent)):
             if unread is not None:
                 unread.append(f.name)
             if skipped is not None:
                 skipped.append((f, codex_log.UNKNOWN_FORM))
+
+    for f, folder in _plain_folds(home, since, skipped, found, memo):
+        _add_folded(out, quota, folder.events, folder.quota, since, exclude)
+        note(f, folder.sid, folder.parent, folder.gaps)
     if not compressed:
         if unread is not None:
             unread += _unread(found, since, exclude)
@@ -496,6 +534,8 @@ def codex_events(since: float, exclude: set[str], home: Path | None = None,
     files = [p for _, p in _in_window(found, since, exclude)]
     for f, rec in rolloutcache.read(root, files, paths().state / "codex-zst-usage"):
         _add_folded(out, quota, rec["events"], rec["quota"], since, exclude)
+        if rec["status"] == "ok" and "gaps" in rec:
+            note(f, *rec["gaps"])
         if rec["status"] != "ok":
             if unread is not None:
                 unread.append(f.name)
@@ -627,8 +667,8 @@ def window_usage(agent: str, start: float, end: float | None, exclude: set[str],
     form ccx does not know (#1564)."""
     end = end or time.time()
     from . import sessions
-    unread: list = []
-    evs = sessions.events(agent, start, exclude, unread=unread)[0]      # a tool whose sessions are not read: none (#1199 step 4)
+    memo: dict = {}
+    evs = sessions.events(agent, start, exclude, memo=memo)[0]      # a tool whose sessions are not read: none (#1199 step 4)
     tot = usage_dict()
     from .ledger import billing_config, quota_units
     cfg = load_config()
@@ -641,7 +681,7 @@ def window_usage(agent: str, start: float, end: float | None, exclude: set[str],
                 tot[k] += v
             models[e["model"]] = models.get(e["model"], 0) + 1
             units += quota_units(cfg, agent, e["model"], e["usage"])
-    lost = unread_fields([n for n in unread if not session or session in n]).get("codex_format_unread")
+    lost = len(sessions.lost(agent, start, end, exclude, session, memo=memo))
     return {"usage": {} if lost else tot, "model": max(models, key=models.get) if models else None,
             "messages": sum(models.values()), "quota_units": round(units, 6), "billing": {"mode": billing["mode"]},
             **({"unread": lost} if lost else {})}
