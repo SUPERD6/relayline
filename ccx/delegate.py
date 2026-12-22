@@ -1833,13 +1833,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 # #734: permissions.allow from every settings layer merges (your ~/.claude/settings.json too); deny
                 # outranks allow at any level, so the file-writing tools stay refused however `tools_read` or an allow
                 # rule is set. One flag with one value (a repeated flag is unverified, #650)
-                named = named_write_tools(perm)
+                named_tools = named_write_tools(perm)
                 add_disallowed(perm, READ_DENIED_TOOLS)
-                record["read_deny_write_tools"] = ("on" if not named else
-                                                   f"on: denied although you named {', '.join(named)} (tools_read or the permissions)")
-                if named and record.get("read_deny_write_tools_warned") != named:
-                    record["read_deny_write_tools_warned"] = named
-                    print(f"ccx: warning: read mode refuses {', '.join(named)}, which your tools_read or permissions name; "
+                record["read_deny_write_tools"] = ("on" if not named_tools else
+                                                   f"on: denied although you named {', '.join(named_tools)} (tools_read or the permissions)")
+                if named_tools and record.get("read_deny_write_tools_warned") != named_tools:
+                    record["read_deny_write_tools_warned"] = named_tools
+                    print(f"ccx: warning: read mode refuses {', '.join(named_tools)}, which your tools_read or permissions name; "
                           "set [claude_subagent] read_deny_write_tools = false to let a read run use them "
                           "(see docs/threat-model.md)", file=sys.stderr, flush=True)
             else:
