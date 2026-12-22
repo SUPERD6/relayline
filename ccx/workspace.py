@@ -21,6 +21,7 @@ from pathlib import Path
 from . import ledger, printed
 from .config import Paths, check_no_cwd_exe, load_config, worktree_location
 from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonical, worktree_repo, z_names
+from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
 from .runners import exe_path, real_objects
 from .untracked import (_blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
@@ -2637,38 +2638,6 @@ def _json_or_none(f: Path):
         return json.loads(f.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return None
-
-
-def _changed_lately(f: Path) -> bool:
-    """Did `f` change within recover.STALE_SEC? When its date cannot be asked, its folder's stands for it: that one is
-    kept in the folder above, and changes whenever ccx replaces the record. Neither: nothing says that a run is at
-    work. A date further ahead than that says nothing either (the clock was put back)."""
-    from .recover import STALE_SEC
-    for x in (f, f.parent):
-        try:
-            return abs(time.time() - x.stat().st_mtime) <= STALE_SEC
-        except FileNotFoundError:
-            return False
-        except OSError:
-            continue
-    return False
-
-
-def _look_for_undo(run_dir: Path, patience: ledger.Patience) -> tuple[dict | None, bool]:
-    """(the run's record or None, whether it could not be read and the run may be at work). #1566: "cannot be read" is
-    not "not running", but one record that stays unreadable must not block every undo for good either. So it blocks only
-    while there is a sign that its run is at work, by the rule that takes a silent run for gone (recover.STALE_SEC):
-    a heartbeat younger than that. ccx beats from the moment the record exists until its row is written. A record that
-    could not be opened also counts by its own age: it may be being replaced now, by a ccx that writes no heartbeat. A
-    damaged one does not: ccx replaces the file whole, so its date says when it was damaged, not that a run works."""
-    f = run_dir / "run.json"
-    rec, why = ledger.look_record(f, ledger.SHOW_WAIT, patience)
-    if why in (None, ledger.MISSING):
-        return rec, False
-    if _changed_lately(run_dir / "beat") or why == ledger.REFUSED and _changed_lately(f):
-        rec, why = ledger.look_record(f, patience=patience)      # worth the long wait: a run may be writing it
-        return rec, why not in (None, ledger.MISSING)
-    return None, False
 
 
 def chain_running(p: Paths, run_id: str, patience: ledger.Patience | None = None) -> tuple[str, str | None] | None:
