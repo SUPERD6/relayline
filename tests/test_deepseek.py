@@ -40,6 +40,9 @@ class TestDsh(DeepSeekEnv):
             "provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "high"}})
         self.assertIn({"id": "session-log-deepseek", "disabled": True}, c["patch"])   # no session-log upload
         self.assertEqual((c["permission"], c["telemetry"]), ("read-only", "DISABLED"))
+        [own] = [row["config"] for row in c["patch"] if row["id"] == "permission"]
+        self.assertNotIn("defaultPreset", own)         # the person's saved one would win over the variable: a row's config is replaced whole
+        self.assertEqual(own["presets"]["read-only"], {"sandbox": "read-only", "approval": "ask"})
         self.assertEqual(c["deepseek_key"], "sk-test")                     # its own key, from the environment
         self.assertIn("JSON schema", c["prompt"])
         rec = self.rec(out["run_id"])
@@ -81,6 +84,8 @@ class TestDsh(DeepSeekEnv):
         self.assertEqual((oc.session_id, oc.kind, oc.auth_problem), ("s1", "auth", True))
         self.assertIn("401", oc.error)
         self.assertEqual(oc.usage["input_tokens"], 10)
+        lines[2]["reason"] = {"kind": "aborted", "reason": "user"}
+        self.assertEqual(parse_dsh("\n".join(json.dumps(x) for x in lines), "", 1).error, "turn ended: aborted")
 
     def test_agents_lists_it_as_deepseek(self):
         rows = {r["agent"]: r for r in self.j("agents")["agents"]}

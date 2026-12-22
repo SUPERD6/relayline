@@ -6,7 +6,10 @@ cordis.patch.yml; read 2026-10-24), not yet a real run:
   cacheWriteTokens}} / status{phase: turn_end, reason} / text / thinking / tool_call / tool_result / final{text} /
   error{message}. Token counts are disjoint (inputTokens is the uncached part). Exit 0 = the turn completed.
   No model or permission flag in rc.3: the model goes in a patch overlay (agent-default-model row), the sandbox
-  mode in DSH_PERMISSION_MODE (read-only | workspace-write). Pay per token with DEEPSEEK_API_KEY."""
+  mode in DSH_PERMISSION_MODE (read-only | workspace-write). Pay per token with DEEPSEEK_API_KEY.
+Source of 0.3.0-rc.4 read 2026-12-22, not run: all of the above still holds. New since 0.2.2: --permission-mode,
+  --approval-policy and --add-dir (not used: 0.2.1 refuses them). `reason` is an object, {kind: completed | aborted |
+  error | ...}, in both. It needs Node 24.22.3 or later."""
 from __future__ import annotations
 
 import json
@@ -18,13 +21,21 @@ from .base import Adapter
 from .modelargs import finder
 
 
+PRESETS = {"read-only": {"sandbox": "read-only", "approval": "ask"},              # as in dsh-base/cordis.patch.yml, both versions
+           "workspace-write": {"sandbox": "workspace-write", "approval": "ask"},
+           "danger-full-access": {"sandbox": "danger-full-access", "approval": "never"}}
+
+
 def _patch(model: str, effort: str) -> str:
-    """The run's overlay: which model, and no session-log upload (base dsh sends the session log along with
-    DeepSeek requests by default; a sub-agent's run is the user's code, so ccx turns that off)."""
+    """The run's overlay: which model; no session-log upload (base dsh sends the session log along with DeepSeek requests
+    by default; a sub-agent's run is the user's code, so ccx turns that off); and the permission presets without a
+    default: one the person saved ("Full access") would win over DSH_PERMISSION_MODE in a new session, in a read-only
+    run too (dsh-permission-presets, pinInitialPermission; without one it goes by the variable)."""
     sel = {"provider": "deepseek-official", "model": model}
     if effort and effort != "default":
         sel["reasoningEffort"] = effort
-    rows = [{"id": "agent-default-model", "config": sel}, {"id": "session-log-deepseek", "disabled": True}]
+    rows = [{"id": "agent-default-model", "config": sel}, {"id": "session-log-deepseek", "disabled": True},
+            {"id": "permission", "config": {"presets": PRESETS}}]
     return json.dumps(rows, indent=1) + "\n"     # JSON is YAML: no YAML writer needed
 
 
@@ -70,6 +81,7 @@ def parse_dsh(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> O
             output += int(u.get("outputTokens", 0) or 0)
         elif t == "status" and ev.get("phase") == "turn_end":
             reason = ev.get("reason")
+            reason = str(reason.get("kind")) if isinstance(reason, dict) else reason
         elif t == "text":
             texts.append(str(ev.get("text", "")))
         elif t == "final":
