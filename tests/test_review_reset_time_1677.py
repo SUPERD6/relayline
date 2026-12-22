@@ -68,6 +68,8 @@ def test_a_refusal_without_a_time_does_not_borrow_another_window_s():
     for named, want in ((window("allowed", LATER, "seven_day"), None), (window("allowed_warning"), RESET)):
         out = parse_claude("\n".join((named, window("rejected", None), end)), "", 1)
         assert (out.kind, out.retry_after) == ("quota", want)
+    out = parse_claude("\n".join((window("allowed", LATER, "seven_day"), window("rejected", None, ""), end)), "", 1)
+    assert (out.kind, out.retry_after) == ("quota", None)
 
 
 def test_the_captured_refusal_keeps_its_time():

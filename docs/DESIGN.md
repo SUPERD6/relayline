@@ -34,8 +34,8 @@ mechanism; the content stays on their own machine.
      - with `[defaults] crash_fallback` on (off by default until it has been tried with the real CLIs): the program ended
        with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
        agent goes on once from the files as they are (`takeover` in the result). Not while something it started still
-       runs, never a tool of the vendor that reviewed the job, and once a job, its fix round included (where it also
-       covers a quota stop).
+       runs, never a tool of the vendor that reviewed the job (nobody at all when the review does not
+       say who did it), and once a job, its fix round included (where it also covers a quota stop).
        Whoever goes on is sent the task plus the relay packet (`ccx/relaypack.py`: files changed per git, last check,
        last words; 4000 characters at most), also after a quota stop with the setting off;
      - `blocked` or `failed`: one rung up, in the same session.

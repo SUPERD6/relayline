@@ -247,7 +247,7 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
     if out.ok:
         out.kind = "ok"
     if out.kind == "quota":     # #1677: an answer names its window's end too, and nobody has to wait for that one
-        out.retry_after = (refused_until or ends.get(refused)) if refused else until
+        out.retry_after = (refused_until or ends.get(refused)) if refused is not None else until
     return out
 
 

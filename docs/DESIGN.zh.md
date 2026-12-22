@@ -23,7 +23,7 @@
 
    子智能体必须按 JSON schema 交回结果，主导只读这一段压缩结果，完整日志留在硬盘上。
    - 会话 ID 一出现就写盘，崩溃或超时后可以 `ccx resume`。
-   - 失败分为 ok / quota / auth / timeout / error 五类：额度用完时换另一个智能体重试一次；打开 `[defaults] crash_fallback` 后（真 CLI 试过之前默认关），程序带错误退出、没给结果（不管它说的是什么原因），自己又没有可升的档时，换另一家接着现有文件做一次（结果里的 `takeover`）：它启动的程序还在跑时不换，审过这件活的那一家不接，一件活连返修在内只换一次（返修时额度用完也算）。接手的一家会收到原任务和接力包（`ccx/relaypack.py`：git 查到的改动、上次检查、它最后说的话，最多 4000 字符；开关关着时，额度换家也带）；`blocked` 或 `failed` 时在同一会话里升一档。
+   - 失败分为 ok / quota / auth / timeout / error 五类：额度用完时换另一个智能体重试一次；打开 `[defaults] crash_fallback` 后（真 CLI 试过之前默认关），程序带错误退出、没给结果（不管它说的是什么原因），自己又没有可升的档时，换另一家接着现有文件做一次（结果里的 `takeover`）：它启动的程序还在跑时不换，审过这件活的那一家不接（审查记录认不出是谁审的，就谁也不接），一件活连返修在内只换一次（返修时额度用完也算）。接手的一家会收到原任务和接力包（`ccx/relaypack.py`：git 查到的改动、上次检查、它最后说的话，最多 4000 字符；开关关着时，额度换家也带）；`blocked` 或 `failed` 时在同一会话里升一档。
    - “模型来源”（provider）＝同一个工具换一个 API，比如 DeepSeek 通过 Claude Code，或通过 Codex（用 `-c model_providers.<id>` 覆盖），密钥只从环境变量读取。
    - DeepSeek 自成一家，不管走哪条路：`dsh`（DeepSeek Harness：`dsh --profile headless --patch <run>/dsh.patch.yml --json -`，模型写在 patch 里，沙箱用 `DSH_PERMISSION_MODE`）、`deepseek`、`deepseek-codex` 的厂商都是 deepseek，所以审查和换边把它们当成 Claude、Codex 之外的“另一家”，`ccx report` 把它们算成一条 DeepSeek 线。
    - 按 token 付费的智能体（provider 和 `dsh`）有 `daily_usd` 上限；没有价格的模型拒绝运行；除非你在配置里指定，它们不会被选为额度用完时的接班者或审查者。
