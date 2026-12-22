@@ -12,10 +12,11 @@ its full history. Experimental: only run with fake CLIs so far."""
 from __future__ import annotations
 
 import argparse
-import importlib.util
+import io
 import json
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from pathlib import Path
@@ -34,16 +35,26 @@ TASKS = {"batch-review-risk": 0.015, "waiting-evals": 0.011, "codex-hook-text": 
 LUNA_INPUT = 0.1           # its $ per million input tokens: another model's estimate is scaled by its own price
 
 
-def cost(p, a, model: str, usage: dict) -> tuple[float | None, str]:
-    """($ at list price, which price that is when it is not the one ccx has). A model that is only being tried has none
-    in ccx yet: then the one models.dev publishes, or else the old model's, so that --budget counts it too."""
-    if (usd := learn.price_usd(p, a.to, model, usage)) is not None:
+def own_cost(p, a, model: str, usage: dict) -> tuple[float | None, str]:
+    """($ at list price, which price that is when it is not the one ccx has for this very model)."""
+    usd, tr = learn.price_usd(p, a.to, model, usage), learn.module(p, "routing")
+    family = tr.family(tr.load_priors(), a.to, model)          # "opus" for claude-opus-6: ccx takes its family's price
+    if usd is not None and family in (None, model):
         return usd, ""
-    if pub := getattr(learn.module(p, "routing"), "published_prices", dict)().get(model):
+    if pub := tr.published_prices().get(model):
         n = {k: usage.get(f"{k}_tokens") or 0 for k in ("input", "cache_write", "cached_input", "output")}
         return ((n["input"] + 1.25 * n["cache_write"]) * pub["input"] + n["cached_input"] * pub["cached"]
                 + n["output"] * pub["output"]) / 1e6, "at the price models.dev publishes"
-    return learn.price_usd(p, a.to, a.old, usage), f"no price known: counted at {a.old}'s, it may really cost more"
+    return usd, f"no price of its own known: counted at {family}'s, it may really cost more"
+
+
+def cost(p, a, model: str, usage: dict) -> tuple[float | None, str]:
+    """As `own_cost`; a model without any price counts at the other one's, so that --budget counts it too."""
+    usd, why = own_cost(p, a, model, usage)
+    if usd is None:
+        other = a.old if model != a.old else a.model
+        usd, why = own_cost(p, a, other, usage)[0], f"no price known: counted at {other}'s, it may really cost more"
+    return usd, why
 
 
 def estimate(p, a, model: str, tasks=tuple(TASKS)) -> float | None:
@@ -61,12 +72,33 @@ def barred(p, cfg: dict, a) -> str | None:
 
 
 def unfit(r5) -> str | None:
-    """Why no run should start here: said before the first one is paid for."""
-    if not importlib.util.find_spec("pytest"):
-        return f"the tests that decide need pytest: {sys.executable} -m pip install pytest"
+    """Why no run should start here: said before the first one is paid for. A task's tests must find its known answer
+    right on this machine, else every model would be called wrong."""
     gone = [n for n in TASKS if subprocess.run(["git", "cat-file", "-e", r5.by_id(n)["commit"] + "^"], cwd=ROOT,
                                                capture_output=True).returncode]
-    return f"this clone lacks the commits of {', '.join(gone)}: git fetch --unshallow" if gone else None
+    if gone:
+        return f"this clone lacks the commits of {', '.join(gone)}: git fetch --unshallow"
+    with tempfile.TemporaryDirectory(prefix="ccx-try-", ignore_cleanup_errors=True) as tmp:
+        for i, name in enumerate(TASKS):
+            task, repo = r5.by_id(name), Path(tmp) / str(i)
+            r5.make_repo(task, repo, repo.parent)
+            answer = subprocess.run(["git", "archive", task["commit"]], cwd=ROOT, capture_output=True, check=True)
+            tarfile.open(fileobj=io.BytesIO(answer.stdout)).extractall(repo)
+            if not (sc := r5.score(repo, task, repo.parent))["ok"]:
+                return (f"the tests of {name} do not pass here even with the right answer, so they cannot judge a "
+                        f"model: {(sc.get('output') or sc.get('pytest') or '').strip()[-400:]}")
+    return None
+
+
+def spent(p, a, model: str, task: str, t: dict) -> float:
+    """$ of one try. `ae_usd` is ccx's own figure, at its price for the model; where that is not the model's own, by the
+    tokens; as estimated when the try told none."""
+    usage = t.get("usage") or {}
+    known = next((u for u in (t.get("ae_usd"), t.get("cost_usd")) if u is not None), None)
+    if any(usage.values()):
+        usd, why = cost(p, a, t["model"], usage)
+        return known if known is not None and not why else usd or 0
+    return known if known is not None else estimate(p, a, model, (task,)) or 0
 
 
 def attempt(p, r5, a, model: str, task: dict, repo: Path, left: float) -> dict:
@@ -87,18 +119,15 @@ def attempt(p, r5, a, model: str, task: dict, repo: Path, left: float) -> dict:
     except (ValueError, OSError):
         got, rec = {}, {}
     tries = ledger.attempts_of(rec)
-    # `ae_usd`: at list price, which Codex runs have too. Without one: by its tokens, or as estimated if it told none
-    usd = [next((u for u in (t.get("ae_usd"), t.get("cost_usd")) if u is not None), None) for t in tries]
-    usd = [u if u is not None else cost(p, a, t["model"], t["usage"])[0] if any((t.get("usage") or {}).values())
-           else estimate(p, a, model, (task["id"],)) for u, t in zip(usd, tries)]
-    row.update(run_id=rec.get("run_id"), usd=sum(u or 0 for u in usd) if usd else None)
+    row.update(run_id=rec.get("run_id"), usd=sum(spent(p, a, model, task["id"], t) for t in tries) if tries else None)
     others = {f"{t['model']} {t['effort']}" for t in tries
               if t["model"] != model or t.get("effort") not in (None, "", "default", a.effort)}
     bad = [t.get("kind") for t in tries[-1:] if t.get("kind") != "ok"]       # ccx itself may have tried once more
     if not tries or others or bad:
         said = got.get("error") or got.get("why") or out.stderr.strip()[-300:] or f"ccx run ended with {out.returncode}"
         return {**row, "why": f"ran on {', '.join(sorted(others))}" if others else bad[0] if bad else said}
-    return {**row, "ok": r5.score(repo, task, repo.parent)["ok"]}
+    sc = r5.score(repo, task, repo.parent)
+    return {**row, "ok": sc["ok"], "pytest": sc.get("pytest")}
 
 
 def advice(rows: list[dict], a) -> str:
@@ -122,7 +151,7 @@ def main(argv=None) -> int:
     ap.add_argument("--for", dest="old", required=True, metavar="OLD", help="the one it would replace")
     ap.add_argument("--effort", default="low")
     ap.add_argument("--budget", type=float, metavar="USD",
-                    help="really run it, up to about this much (a run ccx cannot price while it works may go over). "
+                    help="really run it, up to about this much (one run may go over: see bench/README.md). "
                          "Without it: only the plan")
     a = ap.parse_args(argv)
     if a.budget is not None and not 0 < a.budget < float("inf"):        # nan too
@@ -138,6 +167,8 @@ def main(argv=None) -> int:
     for m, why in basis.items():
         print(f"  {a.to} {m} {a.effort}: roughly ${estimate(p, a, m):.2f} ({why or 'at list price'})")
     print("Scaled from runs of gpt-6-luna low; a higher effort costs more. On a subscription it is quota, not money.")
+    if a.budget is not None and a.budget < sum(estimate(p, a, m) for m in basis):
+        print("That is more than --budget: it may stop before both have done every task.")
     if a.budget is None:
         print("Nothing ran. Add --budget USD to run it.")
         return 0
@@ -150,11 +181,11 @@ def main(argv=None) -> int:
     with tempfile.TemporaryDirectory(prefix="ccx-try-", ignore_cleanup_errors=True) as tmp:
         # neither one always goes first
         for name, m in [(n, m) for i, n in enumerate(TASKS) for m in ((a.old, a.model) if i % 2 else (a.model, a.old))]:
-            spent = sum(r.get("usd") or 0 for r in rows)
-            if spent >= a.budget:
-                print(f"stopped: ${spent:.4g} spent")
+            so_far = sum(r.get("usd") or 0 for r in rows)
+            if so_far >= a.budget:
+                print(f"stopped: ${so_far:.4g} spent")
                 break
-            r = attempt(p, r5, a, m, r5.by_id(name), Path(tmp) / str(len(rows)), a.budget - spent)
+            r = attempt(p, r5, a, m, r5.by_id(name), Path(tmp) / str(len(rows)), a.budget - so_far)
             if not r5.PF.rmtree(Path(tmp) / str(len(rows))):        # the next one must not find this answer
                 print("  (its folder could not be deleted: the next run could read this answer)")
             rows.append(r)
@@ -163,7 +194,9 @@ def main(argv=None) -> int:
             print(f"  {name}, {m}: " + {True: "right", False: "wrong", None: f"not counted ({r.get('why')})"}[r["ok"]],
                   flush=True)
             if r["ok"] is None:             # no quota, no login, a name the tool refuses: the next would end the same
-                print("stopped: the run above did not get to show what the model can do; the reason is in its line")
+                print("stopped: the budget ran out during that run" if r.get("why") == "max_usd" else
+                      "stopped: that run did not end normally, so it counts for neither. Out of time or without an "
+                      f"answer can be the model's own doing: ccx show {r.get('run_id') or 'RUN'}")
                 break
     told = [r for r in rows if r["ok"] is not None]
     print(f"\n{bench.table(told)}\n" + "".join(f"\n{m}: {why}" for m, why in basis.items() if why)

@@ -267,6 +267,13 @@ token view with **all projects** selected, quota details and the waiting-work ov
 projects by the run's local start date, including its review; they exclude lead conversations, tests and
 evaluations and do not split a run across midnight.
 
+When lines of the ledger, a board or a queue cannot be read (damaged, not UTF-8, or without the fields every line has), the home
+page and the overview say how many are left out (`unreadable_lines` in `/api/data`), and the workbench counts them in
+its notice. `ccx now` counts them in `incomplete`. A board message with an id but no thread, sender or addressee is
+shown on the home page, so it is not counted there; the workbench and `ccx now` cannot list it and count it.
+When queue commands refuse a queue because of such a line, the workbench still lists its items but offers no accept or
+return for them, and `ccx verify` on a run of that queue stops before it writes anything.
+
 Run lists and details show a `max_usd` budget stop and the review that did not run, `review.error`, and quota
 substitutions from the recorded `quota_fallback` or quota attempt. The requested agent comes from the first
 attempt and the actual agent from the final `to`, including saved old records. `substituted_for` by itself does
@@ -918,8 +925,9 @@ check with `python scripts/benchmark_hook_report.py`; see [the results](research
 a task in a folder (usage limit, an error, a crash, a closed window) and the person opens Claude Code in the same
 folder, or the other way round, the session-start hook says so once, without the person naming ccx. It reads only the
 end of the other tool's newest main session file for this workspace (Codex `sessions/` from the last 30 days by start
-date; Claude Code `projects/<folder>/`; never a ccx-run or other delegated session; not when this tool was started by
-the other one). This workspace is the folder itself and, inside a repository, the top of this working tree: never the
+date; Claude Code `projects/<folder>/`; Antigravity's `brain/<conversation>/.system_generated/logs/transcript.jsonl`,
+found through its summary index, which says which folder a conversation belongs to (#1220, written from record shapes,
+not yet seen on a real stop); never a ccx-run or other delegated session; not when this tool was started by the other one). This workspace is the folder itself and, inside a repository, the top of this working tree: never the
 main checkout of a worktree, another worktree, a repository further up, or the home folder; a session counts only
 when it began in exactly one of those folders (its recorded `cwd`). The deciding part at
 most 0.5 s and 16 MB, no model, no network. It speaks only when that session's last turn changed files or ran
@@ -931,19 +939,34 @@ stopped). A finished turn, a turn the person stopped (Esc / Ctrl+C), one waiting
 person's answer, one that only read files, and a stop older than 72 hours say nothing. The notice quotes the person's
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
-git state; writes nothing, never starts a model). Shown once per stopped turn, only when a conversation starts
+git state; writes nothing, never starts a model; when that session's first message only said "continue", the goal is taken from the
+session it continued, #1694). The same tool's own earlier conversation counts too when a new one starts: the one starting is left out by the
+id in the hook's input, so a run without one (by hand) looks only at other tools; its own unfinished turn counts
+only once its file was not written for 2 minutes (it may be another window still working), and the notice says it may
+be another window (#1693). So a conversation reopened within 2 minutes of a crash is not told, and since each tool's
+newest conversation is the one looked at, the crashed one is not offered later either; a stop on a usage limit or an
+error is offered at once. Shown once per stopped turn, only when a conversation starts
 (not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
 `any`, or a relay notice, covers it leaves it for the next start); a
-sub-agent never sees it. This passes the person's words from one vendor's session to the other's model; switch it
+sub-agent ccx started never sees it (a CLI started by hand inside a session is not one). This passes the person's words from one vendor's session to the other's model; switch it
 off with `ccx config set hooks.takeover false` (`[relay]` is separate and unchanged). That switches off the automatic
 notice only: when the person says "continue", the task-checkpoint skill still has the model run the read command. Claude Code gets it from the
 plugin's hook or `ccx sync`; Codex from `ccx sync` (Codex can carry plugin hooks only after the person trusts them, so
-the plugin leaves Codex's hooks to `ccx sync`); without a hook, the task-checkpoint skill tells the model to run the
+the plugin leaves Codex's hooks to `ccx sync`); Antigravity, which cannot lead, from its own SessionStart hook once
+the person turns it on (`ccx config set hooks.antigravity_start true`, then `ccx sync --apply`: ccx adds only its own
+`ccx-takeover` group to `~/.gemini/config/hooks.json`; set back to `false` and synced again, or `ccx uninstall`, takes
+it out; experimental, #610, not yet run by a real Antigravity). That hook shows only the notice, a handoff to
+Antigravity or `any`, and one line when a handoff to another tool is unread, as `injectSteps`, and prints nothing at
+all when there is nothing to take over; its input has no `source`, so a conversation id it has
+seen before counts as resumed. Without a hook, the task-checkpoint skill tells the model to run the
 same command when the person says "continue". Two layers: the rules above live once in `ccx/takeover.py`; each tool
 only says where its sessions for a folder are and where the last turn stands (a reader named by `takeover` in its
-adapter, see `ccx/agents/_template.py`). Claude Code and Codex have readers; a tool without one is skipped, and a new
-tool needs only its reader (a test registers a made-up third tool that way). `ccx handoff --from-transcript` still
-reads only Claude Code and Codex, so for a new tool the notice comes but its read command does not work until #1220. The stop marks follow real files: on 2026-12-16 the local
+adapter, see `ccx/agents/_template.py`). Claude Code, Codex and Antigravity have readers; a tool without one is skipped, and a
+new tool needs only its reader (a test registers a made-up third tool that way). The read command reads a tool whose
+adapter names `sessions`, or `handoff` alone (Antigravity: its usage is not read). Antigravity's reader cannot yet
+tell a turn waiting on the person's approval, or one the person cancelled, from an unfinished one, and no stop record
+has been seen, so it only ever gives the read-only "may still be running, ask first" notice; on one machine's 51
+logs (2026-12-22, numbers only) nothing the person started was offered. The stop marks follow real files: on 2026-12-16 the local
 sessions of one machine were read without changing them (numbers only): Codex Desktop ends a usage-limit stop with
 `task_complete` carrying `error.codex_error_info = "usage_limit_exceeded"` (7 such stops in 26 sessions), and Claude
 Code's API-error record carries `error: "rate_limit"`. Run over that machine's main sessions of the last 14 days:
@@ -1631,6 +1654,35 @@ keeps its original candidates; `quota.routing = "off"` restores the original sel
 
 A quota-classified stop records `quota_stop` evidence and tries one eligible other vendor, at most once,
 unless `--no-fallback` was set. `quota_fallback` in both full and compact receipts names both vendors and the known reset time.
+When nobody goes on, `quota_no_switch` (in the record, the receipt and `not_moved` of the MCP job tools) says why, each
+other agent with its own reason. The rules:
+
+- **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
+  at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
+  An agent those values do not rate (Antigravity) takes over what you set a model for in tiers.toml: the model you put in a
+  tier counts as good enough for that tier. The named one belongs to the lowest tier whose model of its own agent is no
+  weaker (one model in several tiers: to the highest of them); filled in at T4, Antigravity can take over whatever T4 covers. With no model there, the reason names the line to add.
+  Nobody able enough, or a model whose ability nothing says: no switch. What counts is the model that was at work when the
+  quota ran out, also when it had climbed or stood in for one the account lacks. When the account turns out not to have
+  the next agent's model either, another one of it that is as able is used, or the run stops (a job picked by its difficulty
+  gets the best one left).
+- A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
+  difficulty is picked by it again, unless it had climbed above that. `security.allowed_models` holds in every case. The
+  switch when a model is at capacity follows the same rules, but neither a resume nor a model named without a difficulty
+  moves to another vendor for that, as before (`why` in `capacity_recovery` says so).
+- **A `ccx resume` goes on elsewhere too**, with the task as first given, what was asked since and what the last run
+  reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
+  record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.
+  `ccx task resume` after a quota stop is a command to hand the step over: the other tool does it at T2, and `weaker` in
+  the answer says when that is less able than who had it. Being your command, it does so for a step started with
+  `--no-fallback` too; `--same` keeps the agent.
+- With `defaults.crash_fallback` on, a resume goes on elsewhere after a sudden stop as well, and a quota stop asks every
+  agent that can take work now, as a sudden stop does; off,
+  only Claude and Codex.
+- **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
+  vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
+  Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
+
 Auth errors, timeouts and other errors do not trigger this fallback. Every run stores a `quota_at_start`
 snapshot only in `run.json`. Taking the snapshot adds no ledger row, edits no existing run and never writes the
 Codex reading cache. Route/run share readings for one call, dropping them at its end; a probe replaces the
@@ -1682,9 +1734,9 @@ when, and at the end who can take work, with a reason. A share is always what is
   and one that is unknown or tight only when none with quota left can go on (a reviewer you named with `--reviewer`
   is asked last, whatever its quota). With `quota.routing` or `routing.require_ready` off it chooses as before. The
   result says what was known about the one chosen (`takeover.chosen`), or about each when nobody could.
-- Whoever takes over gets its own model, also when you had named one for the first agent: by the job's difficulty,
-  else by the words of the task, from the nearest tier that has a model for it (one filled tier is enough, but
-  such a tool comes after those with a model in every tier).
+- Whoever takes over gets its own model by the rules under a quota stop, above: never a weaker one than you named; by the
+  job's difficulty; or from its tier or the nearest stronger one that has a model for that agent (one filled tier is
+  enough, but such a tool comes after those with a model in every tier).
 - What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
   models in your settings count; when one of two is used up, it stays usable and `tight`, and when one could not be

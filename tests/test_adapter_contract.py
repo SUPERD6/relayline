@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
 
+from _own_procs import noted
 from test_ccx import FAKES
 
 from ccx import runners
@@ -56,7 +57,7 @@ class Contract:
 
     def end_leftovers(self):
         """The fake's own child after a run that crashed: started by this test, so ended by it, by pid."""
-        for pid in map(int, self.pids.read_text(encoding="utf-8").split() if self.pids.exists() else ()):
+        for pid in noted(self.pids):
             if not gone(pid):
                 os.kill(pid, signal.SIGTERM)
 

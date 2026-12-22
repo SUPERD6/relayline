@@ -15,6 +15,7 @@ from unittest import mock
 
 import pytest
 
+from _own_procs import noted
 from ccx import ledger, mcp_handoff, mcp_jobs, nested, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
@@ -113,8 +114,7 @@ class TestJobs(AdapterEnv):
         out = []
         for d in Paths(self.hub).runs.glob("*/bg.pid"):
             f = d.parent / "run.json"
-            pid = int(d.read_text(encoding="utf-8"))
-            if (runners.pid_alive(pid) and not runners.unreaped(pid)
+            if (any(not runners.unreaped(pid) for pid in noted(d))       # not a process that took the number over since
                     or f.exists() and ledger.read_record(f).get("state") == "running"):
                 out.append(d.parent.name)
         return out
@@ -154,6 +154,15 @@ class TestJobs(AdapterEnv):
         self.assertEqual(self.done(c, got["id"])["views"], ["claude: accept looks right"])
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
+
+    def test_who_went_on_after_a_quota_stop_or_why_nobody_did(self):
+        long = "Compare how the three parsers treat broken input and list each difference"
+        c = self.client("read", FAKE_STATUS_CLAUDE="quota", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="claude")["id"])
+        self.assertEqual((out["state"], out["moved"], "not_moved" in out), ("done", "claude -> codex", False), out)
+        c = self.client("read", FAKE_STATUS="quota", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="claude")["id"])
+        self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
 
     def test_the_one_who_asked_is_told_of_the_cost_cap(self):
         for name in ("gemini", "antigravity"):

@@ -58,6 +58,19 @@ def in_use(p) -> dict:
         return {}
 
 
+def whose(p, cfg: dict, model: str) -> str | None:
+    """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
+    from . import tiermodels
+    named = tiermodels.agent_of(cfg, model)
+    if named:
+        return named
+    was = [a for a, olds in in_use(p).items()                 # a name `ccx models use` replaced is still its tool's; as
+           if model in olds and a in tiermodels.named()]      # in agent_of, never a tool paid per token
+    if len(was) == 1:
+        return was[0]
+    return tiermodels.by_name(model)
+
+
 def apply(cfg: dict, use: dict) -> dict:
     """`cfg` with every replaced model in [tiers], [review] by and also, and [providers.*] models written as the
     one that runs. A new dict."""

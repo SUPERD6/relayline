@@ -1,7 +1,9 @@
 """bench/try_model.py: a new model next to the one it would replace. Fake CLIs; no task repository is built here."""
 import importlib.util
+import io
 import json
 import sys
+import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -35,10 +37,15 @@ def trial(monkeypatch, tmp_path):
     monkeypatch.setattr(mod, "attempt", attempt)
     monkeypatch.setattr(r5, "make_repo", lambda task, dest, work: dest.mkdir())
     real_run = mod.subprocess.run                           # CI's clone is shallow: the commits count as there
+    tar = io.BytesIO()
+    with tarfile.open(fileobj=tar, mode="w") as t:
+        t.addfile(tarfile.TarInfo("KNOWN_ANSWER"))
     monkeypatch.setattr(mod.subprocess, "run", lambda argv, **kw: mod.commits if argv[:2] == ["git", "cat-file"]
+                        else SimpleNamespace(stdout=tar.getvalue()) if argv[:2] == ["git", "archive"]
                         else real_run(argv, **kw))
-    mod.commits = SimpleNamespace(returncode=0)
+    mod.commits, mod.judged = SimpleNamespace(returncode=0), lambda task: True
     monkeypatch.setattr(r5, "score", lambda repo, task, work: {
+        "ok": mod.judged(task["id"]), "output": "No module named pytest"} if (repo / "KNOWN_ANSWER").exists() else {
         "ok": mod.right(ran[-1][1]) and [x.name for x in work.iterdir()] == [repo.name]})       # no earlier answer near
     monkeypatch.setattr(mod, "OUT", tmp_path / "runs")
     mod.ran = ran
@@ -99,7 +106,8 @@ def test_a_run_that_says_nothing_about_the_model_stops_it(trial, capsys, monkeyp
     trial.main([*BOTH, "--budget", "1000"])
     out = capsys.readouterr().out
     assert len(trial.ran) == 1 and f"not counted ({status})" in out and "Not every task was done by both" in out
-    assert "ccx models use" not in out
+    row = json.loads(next(trial.OUT.glob("*.jsonl")).read_text(encoding="utf-8"))
+    assert "ccx models use" not in out and f"ccx show {row['run_id']}" in out
 
 
 def test_another_model_that_stood_in_does_not_count_for_the_named_one(trial, capsys, monkeypatch):
@@ -120,7 +128,7 @@ def test_a_new_model_counts_at_its_published_price(trial, capsys, monkeypatch):
     tr = learn.module(paths(), "routing")
     monkeypatch.setattr(tr, "published_prices", lambda: {"gpt-7-sol": {"input": 10.0, "cached": 1.0, "output": 60.0}})
     monkeypatch.setattr(learn, "module", lambda p, name, real=learn.module: tr if name == "routing" else real(p, name))
-    a = SimpleNamespace(to="codex", old="gpt-6-luna")
+    a = SimpleNamespace(to="codex", model="gpt-7-sol", old="gpt-6-luna")
     usage = {"input_tokens": 1_000_000, "cache_write_tokens": 100_000, "cached_input_tokens": 1_000_000,
              "output_tokens": 100_000}
     usd, why = trial.cost(paths(), a, "gpt-7-sol", usage)
@@ -129,6 +137,49 @@ def test_a_new_model_counts_at_its_published_price(trial, capsys, monkeypatch):
     assert "codex gpt-7-sol low: roughly $8.20 (at the price models.dev publishes)" in capsys.readouterr().out
     trial.main([*BOTH, "--budget", "0.0002"])                          # one run of it is over that
     assert trial.ran == [("batch-review-risk", "gpt-7-sol")]
+
+
+def test_a_new_model_of_a_family_is_not_silently_priced_as_that(trial, capsys, monkeypatch):
+    new, p = SimpleNamespace(to="claude", model="claude-opus-6", old="opus"), paths()
+    million = {"input_tokens": 1_000_000}
+    opus = trial.cost(p, new, "opus", million)[0]
+    assert trial.cost(p, new, "claude-opus-6", million) == (
+        opus, "no price of its own known: counted at opus's, it may really cost more")
+    tr = learn.module(p, "routing")
+    monkeypatch.setattr(tr, "published_prices", lambda: {"claude-opus-6": {"input": 99.0, "cached": 1, "output": 1}})
+    monkeypatch.setattr(learn, "module", lambda p, name, real=learn.module: tr if name == "routing" else real(p, name))
+    assert trial.cost(p, new, "claude-opus-6", million)[0] == 99
+    one = {"model": "claude-opus-6", "ae_usd": opus, "usage": million}       # ccx's own figure is the family's
+    assert trial.spent(p, new, "claude-opus-6", "waiting-evals", one) == 99
+    assert trial.spent(p, new, "opus", "waiting-evals", {"model": "opus", "ae_usd": 7, "usage": million}) == 7
+
+
+def test_a_try_that_told_no_tokens_counts_as_estimated(trial):
+    a, p = SimpleNamespace(to="codex", model="gpt-7-sol", old="gpt-6-luna"), paths()
+    for m in (a.model, a.old):
+        assert trial.spent(p, a, m, "waiting-evals", {"model": m, "usage": {}}) == pytest.approx(0.011)
+
+
+def test_the_plan_says_when_the_budget_will_not_do(trial, capsys):
+    trial.main([*BOTH, "--budget", "0.1"])
+    assert "That is more than --budget" in capsys.readouterr().out
+    trial.main([*BOTH, "--budget", "1"])
+    assert "That is more than --budget" not in capsys.readouterr().out
+
+
+def test_the_budget_that_ends_a_run_is_named(trial, capsys, monkeypatch):
+    monkeypatch.setattr(trial, "attempt", lambda p, r5, a, m, *_: {
+        "model": m, "task": "x", "arm": m, "ok": None, "why": "max_usd", "usd": 1, "wall_s": 1})
+    trial.main([*BOTH, "--budget", "1"])
+    assert "stopped: the budget ran out during that run" in capsys.readouterr().out
+
+
+def test_tests_that_cannot_judge_stop_it_before_anything_is_paid(trial, capsys):
+    trial.judged = lambda task: task != "undo-not-verdict"
+    assert trial.main([*BOTH, "--budget", "1000"]) == 1
+    err = capsys.readouterr().err
+    assert "undo-not-verdict do not pass here even with the right answer" in err and "No module named pytest" in err
+    assert trial.ran == []
 
 
 def test_each_run_may_spend_only_what_is_left(trial, monkeypatch):
@@ -152,6 +203,11 @@ def test_a_budget_that_would_stop_nothing_is_refused(trial, budget):
     with pytest.raises(SystemExit):
         trial.main([*BOTH, "--budget", budget])
     assert trial.ran == []
+
+
+def test_the_new_one_s_price_does_for_an_old_one_without(trial, capsys):
+    assert trial.main(["--to", "codex", "--model", "gpt-6-luna", "--for", "gpt-7-sol"]) == 0
+    assert "counted at gpt-6-luna's" in capsys.readouterr().out
 
 
 def test_without_any_price_it_does_not_start(trial, capsys):
