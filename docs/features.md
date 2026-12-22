@@ -940,9 +940,10 @@ notice only: when the person says "continue", the task-checkpoint skill still ha
 plugin's hook or `ccx sync`; Codex from `ccx sync` (Codex can carry plugin hooks only after the person trusts them, so
 the plugin leaves Codex's hooks to `ccx sync`); Antigravity, which cannot lead, from its own SessionStart hook once
 the person turns it on (`ccx config set hooks.antigravity_start true`, then `ccx sync --apply`: ccx adds only its own
-`ccx-takeover` group to `~/.gemini/config/hooks.json`, and `false` takes it out again; experimental, #610, not yet
-run by a real Antigravity). That hook shows only the notice and a handoff to Antigravity or `any`, as `injectSteps`,
-and prints nothing at all when there is nothing to take over; its input has no `source`, so a conversation id it has
+`ccx-takeover` group to `~/.gemini/config/hooks.json`; set back to `false` and synced again, or `ccx uninstall`, takes
+it out; experimental, #610, not yet run by a real Antigravity). That hook shows only the notice, a handoff to
+Antigravity or `any`, and one line when a handoff to another tool is unread, as `injectSteps`, and prints nothing at
+all when there is nothing to take over; its input has no `source`, so a conversation id it has
 seen before counts as resumed. Without a hook, the task-checkpoint skill tells the model to run the
 same command when the person says "continue". Two layers: the rules above live once in `ccx/takeover.py`; each tool
 only says where its sessions for a folder are and where the last turn stands (a reader named by `takeover` in its

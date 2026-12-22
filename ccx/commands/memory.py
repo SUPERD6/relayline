@@ -469,7 +469,7 @@ def cmd_mem(a) -> int:
             from .. import start_notice, takeover
             try:                                  # stdin read as for the other hooks: a tool may keep it open
                 data = start_notice.hook_input(takeover._hook_input())
-                out = start_notice.render(a.as_, start_notice.text(p, a.as_, data, a.peek))
+                out = start_notice.render(a.as_, start_notice.text(p, a.as_, data, a.peek))  # saved, then marked
             except Exception as e:  # noqa: BLE001 — never break session start; its hook is fail-open anyway
                 hooktimeout.note(e, "start notice")
                 out = ""

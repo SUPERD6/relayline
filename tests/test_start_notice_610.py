@@ -46,7 +46,44 @@ class TestStartHook(Base):
         text = self.told(self.start("conv-0002"))
         self.assertIn("an earlier antigravity conversation in this folder", text)
         self.assertIn(agy.ASK, text)
-        self.assertEqual(self.start(agy.CID), "")                          # that conversation itself: nothing
+
+    def test_that_conversation_itself_is_not_told_of_its_own_stop(self):
+        self.conversation(agy.user(agy.ASK), agy.step(agy.EDIT), agy.result(), age=20 * 60)
+        self.assertEqual(self.start(agy.CID), "")                          # first start of that id, nothing else
+
+    def test_a_handoff_to_antigravity_or_any_is_shown_whole_once(self):
+        self.assertEqual(self.ccx("project", "init").returncode, 0)
+        for to, note in (("antigravity", "parser half done; run the tests next"), ("any", "docs left to write")):
+            r = self.ccx("handoff", "--by", "claude", "--to", to, note)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn(note, self.told(self.start(f"conv-{to}")))
+            self.assertEqual(self.start(f"conv-{to}-2"), "")                # shown: not again
+
+    def test_a_handoff_to_another_tool_is_one_line_and_stays_unread_for_it(self):
+        self.assertEqual(self.ccx("project", "init").returncode, 0)
+        body = "parser half done; run the tests next\n\n" + "a long plan line\n" * 40
+        self.assertEqual(self.ccx("handoff", "--by", "claude", "--to", "codex", body).returncode, 0)
+        text = self.told(self.start())
+        self.assertEqual(text.count("\n"), 0, text)
+        self.assertIn("handoff(s) to codex not shown to them", text)
+        self.assertNotIn("a long plan line", text)
+        out = self.ccx("mem", "delta", "--as", "codex").stdout
+        self.assertIn("parser half done", out)                             # codex still gets it whole
+
+    def test_peek_marks_nothing(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        hook = {"conversationId": "conv-0001", "cwd": self.cwd}
+        r = self.ccx("mem", "delta", "--as", "antigravity", "--peek", stdin=json.dumps(hook))
+        self.assertIn(STOPPED_CLAUDE, self.told(r.stdout))
+        self.assertIn(STOPPED_CLAUDE, self.told(self.start("conv-0001")))  # neither the stop nor the id was kept
+
+    def test_a_file_uri_folder_is_read_as_a_path(self):
+        from pathlib import Path
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        uri = Path(self.cwd).resolve().as_uri()
+        hook = {"conversationId": "conv-0001", "workspacePaths": [uri]}
+        r = self.ccx("mem", "delta", "--as", "antigravity", stdin=json.dumps(hook))
+        self.assertIn(STOPPED_CLAUDE, self.told(r.stdout))
 
     def test_no_conversation_id_or_bad_input_prints_nothing(self):
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
@@ -96,6 +133,22 @@ class TestInstall(Base):
         self.sync()
         self.assertEqual(json.loads(self.hooks().read_text(encoding="utf-8")), theirs)
 
+    def test_uninstall_takes_its_group_out(self):
+        self.hooks().parent.mkdir(parents=True, exist_ok=True)
+        theirs = {"personal": {"enabled": True, "PreToolUse": [{"type": "command", "command": "x"}]}}
+        self.hooks().write_text(json.dumps(theirs), encoding="utf-8")
+        self.ccx("config", "set", "hooks.antigravity_start", "true")
+        self.sync()
+        r = self.ccx("uninstall", "--apply")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(json.loads(self.hooks().read_text(encoding="utf-8")), theirs)
+
+    def test_off_and_a_damaged_file_says_nothing(self):
+        self.hooks().parent.mkdir(parents=True, exist_ok=True)
+        self.hooks().write_text("{ not json", encoding="utf-8")
+        self.assertNotIn("Antigravity start hook", self.sync())
+        self.assertEqual(self.hooks().read_text(encoding="utf-8"), "{ not json")
+
     def test_a_damaged_file_is_left_alone(self):
         self.hooks().parent.mkdir(parents=True, exist_ok=True)
         self.hooks().write_text("{ not json", encoding="utf-8")
@@ -104,9 +157,12 @@ class TestInstall(Base):
         self.assertEqual(self.hooks().read_text(encoding="utf-8"), "{ not json")
 
 
-def test_the_windows_command_keeps_its_quotes_through_cmd():
+def test_the_windows_command_does_not_start_with_a_quote():
+    """cmd.exe strips the first and last quote of a line that starts with one (`/c` and `/s /c` alike); `call `
+    in front keeps every quote of the command as written."""
     from ccx import sync
     cmd = sync.agy_hook_command("mem", "delta", "--as", "antigravity", windows=True)
-    inner = sync.ccx_command("mem", "delta", "--as", "antigravity")
-    assert cmd == (f'"{inner}"' if inner.startswith('"') else inner)
+    assert cmd.startswith("call ") and not cmd.startswith('call ""')
+    assert cmd.removeprefix("call ") == sync.ccx_command("mem", "delta", "--as", "antigravity")
+    assert cmd.endswith(" mem delta --as antigravity")
     assert sync.agy_hook_command("x", windows=False) == sync.ccx_command("x")

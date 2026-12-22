@@ -1,8 +1,9 @@
 """The session-start hook of a tool that cannot lead (#610): Antigravity's SessionStart, experimental.
 
 It shows only what lets the work go on: the takeover notice (another tool's, or this tool's own earlier conversation,
-stopped mid-task here) and a handoff written to this tool or to `any`. With nothing to take over it prints nothing at
-all, so a start costs no tokens. Antigravity's hook input (https://antigravity.google/docs/hooks, read 2026-12-22)
+stopped mid-task here), a handoff written to this tool or to `any`, and one line (not the handoff itself) when a handoff
+to another tool is still unread (#1519). With nothing to take over it prints nothing at all, so a start costs no
+tokens. Antigravity's hook input (https://antigravity.google/docs/hooks, read 2026-12-22)
 gives `conversationId`, `cwd` and `workspacePaths` but no `source`, so a new conversation is told from a resumed one by
 the ids this hook has seen: a conversation seen before counts as resumed and is told nothing. Its output is
 `{"injectSteps": [{"systemMessage": {"systemMessage": TEXT}}]}`; the injected text stays in the conversation, so it is
@@ -32,6 +33,15 @@ def _seen(p) -> dict:
 
 
 def _remember(p, me: str, cid: str) -> None:
+    from .takeover import _locked
+    try:
+        with _locked(p):                                # two windows opening at once keep both ids
+            _write_seen(p, me, cid)
+    except OSError:
+        pass
+
+
+def _write_seen(p, me: str, cid: str) -> None:
     now = time.time()
     d = {k: v for k, v in _seen(p).items() if isinstance(v, (int, float)) and now - v < SEEN_DAYS * 86400}
     d[f"{me}:{cid}"] = now
@@ -46,17 +56,29 @@ def _remember(p, me: str, cid: str) -> None:
         pass
 
 
+def _path(x) -> str:
+    """A folder from the hook input: a plain path, or a `file:` URI (the form Antigravity's own index keeps)."""
+    x = x if isinstance(x, str) else ""
+    if x.startswith("file:"):
+        from urllib.parse import unquote, urlparse
+        x = unquote(urlparse(x).path)
+        if os.name == "nt" and len(x) > 2 and x[0] == "/" and x[2] == ":":
+            x = x[1:]                                   # /C:/work -> C:/work
+    return x
+
+
 def hook_input(d: dict) -> dict:
     """The tool's hook JSON (read by `takeover._hook_input`) in the shape the shared flow reads."""
     d = d if isinstance(d, dict) else {}
-    cwd = d.get("cwd") or next((x for x in d.get("workspacePaths") or [] if isinstance(x, str)), "")
+    cwd = _path(d.get("cwd")) or next((_path(x) for x in d.get("workspacePaths") or [] if _path(x)), "")
     return {"session_id": str(d.get("conversationId") or ""), "cwd": str(cwd or ""),
             "hook_event_name": str(d.get("hookEventName") or "SessionStart")}
 
 
 def text(p, me: str, data: dict, peek: bool = False) -> str:
-    """What the hook shows, or ''. Marks the conversation seen (unless `peek`)."""
-    from . import project, takeover
+    """What the hook shows, or ''. Unless `peek`, marks it shown and the conversation seen, only once the output is
+    saved for a hook cut off at its time limit (as on the lead's path, #1509)."""
+    from . import hookbudget, project, takeover
     from .relay_hint import pending_line
     cid = data.get("session_id") or ""
     if not cid:
@@ -69,19 +91,23 @@ def text(p, me: str, data: dict, peek: bool = False) -> str:
     parts = []
     root = project.find_root(cwd)
     for_me = False
-    if root:
+    if root and project.pending_handoffs(root, me):
         parts.append(project.pending_handoff(root, me, advance=not peek, defer=True, own=lambda: True))
-        for_me = project.handoff_for_me
+        for_me = True
+    elif root and (others := project.unread_for_others(root, me)):
+        parts.append(project._others_line(root, others))  # one line, not marked: the addressee still gets it whole
     relay = pending_line(cwd, me, p)
     parts.append(relay)
     parts.append(takeover.start_line(me, cwd, p, skip=bool(for_me or relay), hook=hook))
     out = "\n\n".join(x for x in parts if x).strip()
-    if not peek:
+
+    def shown():
         if out:
             takeover.commit(p)
-            if root:
+            if for_me:
                 project.commit_handoff()
         _remember(p, me, cid)
+    hookbudget.checkpoint(render(me, out), None if peek else shown)
     return out
 
 

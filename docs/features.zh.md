@@ -451,8 +451,8 @@ git 状态；什么都不写，也不起模型；那个会话第一句只说了�
 技能仍会让模型跑读进度的命令。Claude Code 靠插件自带的钩子或 `ccx sync`；Codex 靠
 `ccx sync`（Codex 插件里的钩子要用户手动信任才会跑，所以插件不带 Codex 钩子）；Antigravity 不能当主导，靠它自己的
 SessionStart 钩子，要用户打开才装（`ccx config set hooks.antigravity_start true`，再 `ccx sync --apply`：ccx 只往
-`~/.gemini/config/hooks.json` 里加自己的 `ccx-takeover` 一组，设回 `false` 再同步就拿掉；实验性，#610，还没在真的 Antigravity
-上跑过）。这个钩子只给接手提示和写给 Antigravity 或 any 的交接，用 `injectSteps` 输出，没有可接的活时什么都不输出；它的输入里
+`~/.gemini/config/hooks.json` 里加自己的 `ccx-takeover` 一组，设回 `false` 再同步或 `ccx uninstall` 就拿掉；实验性，#610，还没在真的 Antigravity
+上跑过）。这个钩子只给接手提示、写给 Antigravity 或 any 的交接，以及写给别家还没看的交接一行提示，用 `injectSteps` 输出，没有可接的活时什么都不输出；它的输入里
 没有 `source`，所以见过的对话 id 算续接。没有钩子时，task-checkpoint 技能让模型在
 用户说「继续」时跑同一条命令。分两层：上面这些规则在 `ccx/takeover.py` 里只写一份；每一家只说明自己在这个文件夹的会话记录在哪、
 最后一轮停在哪（适配器里的 `takeover` 指向它的读取器，见 `ccx/agents/_template.py`）。现在 Claude Code、Codex 和 Antigravity 有读取器；
