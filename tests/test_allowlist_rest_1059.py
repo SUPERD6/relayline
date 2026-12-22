@@ -372,7 +372,7 @@ class TestFallbackAmongTheListed(Base):
         self.allow("claude:an-unpriced-model", "gemini:an-unpriced-model")      # the list would leave none either
         fb, why, stopped = self._fallback(ready=[])
         self.assertEqual((fb, stopped), (None, None))                           # nothing for the list to have stopped
-        self.assertEqual(why, "claude, gemini not logged in")                   # one reason: quota_no_switch's
+        self.assertEqual(why, "claude: not logged in; gemini: not logged in")   # one reason: quota_no_switch's
 
     def test_when_only_the_list_leaves_none_that_is_the_reason_and_the_login_one_is_not_written(self):
         self.allow("claude:an-unpriced-model", "gemini:an-unpriced-model")

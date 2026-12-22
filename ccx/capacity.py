@@ -33,8 +33,9 @@ def transition(failed: dict, target: dict | None, cfg: dict | None = None) -> di
 
 
 def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[dict],
-              fallback_used: bool) -> tuple[list[dict], dict | None, bool]:
-    """Skip every effort of failed models; keep existing ladder and budget constraints."""
+              fallback_used: bool, why: dict[str, str] | None = None) -> tuple[list[dict], dict | None, bool]:
+    """Skip every effort of failed models; keep existing ladder and budget constraints. `why` gets the reason of each
+    agent that could work but has no model fit to go on."""
     from . import allowlist
     from .plan import _fallback_plan, _provider_envs, _usable, _within_budget, not_listed
 
@@ -46,7 +47,7 @@ def next_plan(req, p, cfg: dict, plan: list[dict], index: int, attempts: list[di
         return remaining, None, fallback_used
     if not req.fallback or fallback_used:
         return [], None, fallback_used
-    fb = _fallback_plan(req, p, cfg, plan[index])
+    fb = _fallback_plan(req, p, cfg, plan[index], why=why)
     if not fb:
         return [], None, fallback_used
     allow = allowlist.predicate(cfg)          # #1059: None = no list, and the call below is as it was

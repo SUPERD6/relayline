@@ -1111,10 +1111,12 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, provider=last.get("provider"),
-                  pinned=bool(last.get("pinned")),
+                  pinned=bool(last.get("pinned")), model_named=bool(model),
                   review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True)
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
+    from ..takeover_run import inherit
+    inherit(req, last)
     rec = run(req, p)
     _out(compact(rec) | {"restarted": last["run_id"], "why": "the earlier run was cut off before its session "
                          "started, so there was nothing to resume"})
@@ -1346,7 +1348,7 @@ def _pipeline_resume(a, p) -> int:
     given = [flag for flag, on in (
         ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
-        ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--model", a.model),
+        ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--no-fallback", a.no_fallback), ("--model", a.model),
         ("--effort", a.effort), ("--budget", a.budget is not None),
         ("--review", a.review), ("--reviewer", a.reviewer), ("--check", a.check), ("--namecheck", a.namecheck)) if on]
     if given:
@@ -1421,6 +1423,7 @@ def _cmd_resume(a, admission=None) -> int:
                   user_task=_user_task(a), before_start=admission.start if admission else None,
                   restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
+                  fallback=not getattr(a, "no_fallback", False),
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, reviewer=a.reviewer, check=a.check,
                   max_usd=max_usd(a, load_config(p)),
@@ -1567,7 +1570,7 @@ def cmd_batch(a) -> int:
                     check=check, check_not_run=not_run, check_origin=plan_check.PLAN, check_spec=t.get("check"),
                     review=t.get("review", "auto"), reviewer=t.get("reviewer"), risk=t.get("risk"),
                     cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
-                    task=t.get("task"), step=t.get("step"), **kw)
+                    task=t.get("task"), step=t.get("step"), model_named=bool(t.get("model")), **kw)
         try:       # #1059: a task the model list refuses is left out, said, and the others still run (not one
             check_listed(r, p, cfg)      # exception that ends the batch with no results)
         except ModelNotAllowed as e:
@@ -2332,6 +2335,8 @@ def register(sub) -> None:
     radv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     radv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
     radv.add_argument("--no-escalate", action="store_true")
+    radv.add_argument("--no-fallback", action="store_true", help="stay with this agent when its quota runs out (also "
+                      "so when the resumed run was started with --no-fallback)")
     rs.add_argument("--model")
     rs.add_argument("--effort")
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "

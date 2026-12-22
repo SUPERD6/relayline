@@ -75,7 +75,8 @@ does not start by itself, and `ccx now` and the web page do not show it yet: the
 
 `request_id` is an id of the caller's own. The same call with the same `request_id` gives the same job (`repeated`), also
 after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran,
-or whose start you cancelled, is started anew.
+or whose start you cancelled, is started anew. The same task sent under another id, or by another AI, while it is being
+done gives the job that is doing it.
 
 ## Follow the work
 

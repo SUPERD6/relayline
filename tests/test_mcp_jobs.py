@@ -154,6 +154,15 @@ class TestJobs(AdapterEnv):
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
 
+    def test_who_went_on_after_a_quota_stop_or_why_nobody_did(self):
+        long = "Compare how the three parsers treat broken input and list each difference"
+        c = self.client("read", FAKE_STATUS_CLAUDE="quota", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="claude")["id"])
+        self.assertEqual((out["state"], out["moved"], "not_moved" in out), ("done", "claude -> codex", False), out)
+        c = self.client("read", FAKE_STATUS="quota", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="claude")["id"])
+        self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
+
     def test_what_the_tools_cost_the_one_who_reads_them(self):
         c = self.client("write", "--check", "small=true")
         self.assertEqual(sorted(c.tools), ["ccx_decide", "ccx_note", "ccx_run", "ccx_show"])
@@ -212,6 +221,23 @@ class TestJobs(AdapterEnv):
         self.assertIn("not both", c2.call("show", True, request_id="r1", id=again["id"])["error"])
         self.assertIn("another call", c.call("run", True, task="other", to="codex", request_id="r1")["error"])
         self.assertEqual(len(self.runs()), 1)
+
+    def test_a_task_that_is_being_done_is_not_started_again_under_another_id(self):
+        long = "Compare how the three parsers treat broken input and list each difference"
+        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6", FAKE_WRITE="")
+        for args in ({"task": "add half.py"}, {"task": long, "mode": "read"}):
+            first = c.call("run", to="codex", request_id="a" + args["task"][:1], **args)
+            again = c.call("run", to="codex", request_id="b" + args["task"][:1], **args)
+            self.assertEqual((again["id"], again["state"]), (first["id"], "running"), again)
+            self.assertIn("same task", again["why"])
+        self.env |= {"FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "8"}
+        byhand = json.loads(self.ccx("run", "--from", "claude", "--to", "codex", "--mode", "read", "--cwd", str(self.repo), "--bg",
+                                     "Read all of it and say what each of the modules is for").stdout)
+        locks, until = Paths(self.hub).state / "task-locks", time.time() + 20
+        while not any(byhand["run_id"] in f.read_text(encoding="utf-8") for f in locks.glob("*.run")) and time.time() < until:
+            time.sleep(0.05)                                                   # its detached half holds the task from then on
+        got = c.call("run", to="codex", mode="read", task="Read all of it and say what each of the modules is for")
+        self.assertEqual((got["id"], got["state"]), (byhand["run_id"], "running"), got)
 
     def test_a_start_that_failed_can_be_sent_again_under_the_same_id(self):
         c = self.client()

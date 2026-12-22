@@ -89,6 +89,11 @@ def _again(job) -> dict:
     return {"id": job["run_id"], "state": "running", "repeated": True, "next": "ccx_show"}
 
 
+def _same_task(rid: str) -> dict:
+    return {"id": rid, "state": "running", "why": "this job is doing this same task already; it was not started a second time",
+            "next": "ccx_show"}
+
+
 def _moved(rec: dict) -> dict:
     """{"from", "to"} of the last change to another AI, when somebody did take over."""
     return next((m for k in ("takeover", "quota_fallback") if (m := rec.get(k) or {}).get("to")), {})
@@ -236,6 +241,8 @@ class Jobs:
             refused = self._refused(out)
             asks = refused["state"] == "needs the person"          # its rules changed since they were looked at above
             self._forget(seq, rid, why=None if asks else refused)
+            if (same := out.get("same_task")) and self._ours(same):       # started outside this connection: wait for that one
+                return _same_task(same)
             return self._put_off(a, mode, refused) if asks else {"id": rid} | refused
         out = self._started(rid, mode, why)
         if cancel.is_set():                                # nobody will read its id
@@ -303,6 +310,8 @@ class Jobs:
                 if gone := self._withdrawn(db, rid):       # while this call was on its way
                     return 0, "", gone
                 live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
+                if same := next((r for r in live if r["digest"] == digest), None):     # asked for under another id, or by another
+                    return 0, "", _same_task(same["run_id"])
                 if len(live) >= LIVE:
                     raise Rejected(f"{LIVE} jobs are running already; wait for one of them: "
                                    + ", ".join(r["run_id"] for r in live))
@@ -969,6 +978,8 @@ class Jobs:
         review, check = res.get("review") or {}, res.get("check") or {}
         files, source = self._files(rec)
         moved = _moved(res)
+        took = rec.get("takeover") or {}
+        stayed = took.get("then") or took
         return _kept({
             "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400), "problem": _cut(rec.get("error"), 200) if not res["ok"] else None,
@@ -982,7 +993,7 @@ class Jobs:
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
-            "not_moved": _cut((rec.get("takeover") or {}).get("not_switched") or (rec.get("quota_no_switch") or {}).get("why"), 300),
+            "not_moved": _cut(stayed.get("not_switched") or (rec.get("quota_no_switch") or {}).get("why"), 300),
             "usd": round(self._usd(rec), 4), "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
             "cap_reached": f"the {rec['max_usd'].get('stopped_before')} did not run" if rec.get("max_usd") else None, "views": self._views(rec)})
 

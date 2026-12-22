@@ -70,6 +70,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 
 `request_id` 是派活方自己取的编号。同样的请求带同一个 `request_id` 再发，得到的还是原来那件（回答里有 `repeated`），超时或重启以后也一样；
 只想问这个编号后来怎样了，用 `ccx_show` 带 `request_id`，不用再发一遍任务。只有什么都没跑成的活，或者刚开工就被你取消的，再发才会重新开工。
+同一件任务还在做时，换个编号或由另一家 AI 再派一次，得到的是正在做的那一件。
 
 ## 跟进度
 
