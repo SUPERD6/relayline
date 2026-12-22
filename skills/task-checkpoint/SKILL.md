@@ -1,6 +1,6 @@
 ---
 name: task-checkpoint
-description: Save/resume 20+ min tasks after a quota cut or crash ("unfinished task", "从断点继续", "继续" in another tool); "我不在时怎么样了" = `ccx ui --changes`
+description: Make 20+ min tasks resumable before a quota cut or crash, and resume them ("unfinished task", "从断点继续", "继续" in another tool); "我不在时怎么样了" = `ccx ui --changes`
 ---
 
 # Task checkpoint: never redo finished work

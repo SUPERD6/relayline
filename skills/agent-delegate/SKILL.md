@@ -1,6 +1,6 @@
 ---
 name: agent-delegate
-description: Delegate approved work to another agent via ccx and verify it, or offer one before big checkable work ("派给 Codex/Claude"). "分工做" → project-manager if installed, else your own dispatch; token saving alone does not start a delegation.
+description: Delegate approved work to another agent via ccx ("派给 Codex/Claude") and verify it, or offer that in one line before big checkable work (the person decides). "分工做" → project-manager if installed, else your own way of dispatching work; token saving alone does not start a delegation.
 ---
 
 # Delegate to the other agent with ccx
@@ -76,7 +76,7 @@ routing; do not score it again. Use task-routing only for a real unresolved mode
 and task-split only if the job needs decomposition. When the requested target/model must
 stay fixed, use `--no-escalate --no-fallback`. Delegate self-contained, checkable pieces;
 parallel execution requires authorization as well as independent work ("分工做" / "split it up and get it done" is
-that authorization: follow project-manager section 7 if installed, else your own dispatch).
+that authorization: follow project-manager section 7 if installed, else your own way of dispatching work).
 Choosing between doing it yourself, your own built-in sub-agent and ccx, and when DeepSeek fits:
 `references/three-way.md`. Picking a tier yourself (`--tier T0..T4`): `references/rubric.md`.
 **Claude Code lead with OpenAI's codex-plugin-cc** (its `codex:` agent or skills are there, or `ccx doctor` has a
@@ -170,7 +170,7 @@ sub-agent. The extra requests came from the habits below.
   accepting.
 - **A project named, no path given** ("the desk pet"): `ccx where "<their words>"` (code only, free); one `pick` →
   `ccx run --project <name>`, several → ask which. If its rules speak of approval, ccx stops and quotes them
-  (`approval_rules`): decide from them or ask the person; only then run again with `--rules-ok`. More: project-manager.
+  (`approval_rules`): decide from them or ask the person; only then run again with `--rules-ok`. More: project-manager, if installed.
 
 ## 3. Run
 

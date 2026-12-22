@@ -1,6 +1,6 @@
 ---
 name: task-routing
-description: Pick model/effort or self vs. delegation when asked or before an approved delegation; token saving alone triggers neither.
+description: Pick model/effort or self vs. delegation when asked or before an approved delegation; token saving alone triggers no cost estimate or delegation.
 ---
 
 # Task routing
