@@ -44,7 +44,7 @@
    - 两边的 SessionStart hook 只输出对方新增、自己没见过的条目，还会提示未完成的任务；没有新内容就什么都不输出。
    - 子智能体（不论哪个工具）不收增量；它的任务说明里附上最多 4 条和任务有共同词的记忆（`memory.for_brief`，最多约 300 token），没有共同词就不附。
    - 每次用到（开局显示、搜索命中、放进任务说明）都记下谁看到、在哪个项目；`ccx mem report --days 14` 输出“谁写的记忆被谁用到”。
-   - 项目层（`.ccx/`）同理；用户交给一边的文件或邮件，经 `ccx inbox` 存档，另一边只多读一行。
+   - 项目层（`.ccx/`）同理；用户交给一边的文件或邮件，经 `ccx inbox` 存档（现已不推荐：直接把文件路径给会话），另一边只多读一行。
 6. **同步**（`ccx/sync.py`）：
    - 技能只保留一份原件，另一边用目录链接（Windows 用 junction，其他系统用 symlink）；MCP 通过各自官方 CLI 注册。
    - 所有改动默认先预演，并自动备份；`ccx uninstall` 只删 ccx 自己加的东西。
@@ -141,7 +141,7 @@ ccx run（按打分选模型）→ 子智能体执行 → 结果写进账本
 | A2 | Claude → Codex 委派 | `ccx selftest --agents codex`，再在 Claude Code 里真派一个小任务 |
 | A3 | Codex → Claude 委派 | `ccx selftest --agents claude`，再在 Codex 里真派一个小任务 |
 | A4 | 增量记忆只推新增 | 一边 `ccx mem add`，另一边新开会话只看到这一条 |
-| A5 | 项目层两边可见 | `ccx inbox "…" --file 邮件.eml`，另一边新会话看到一行 |
+| A5 | 项目层两边可见 | `ccx inbox "…" --file 邮件.eml`（不推荐：直接把文件路径给会话），另一边新会话看到一行 |
 | A6 | 技能两边可用 | 两边都能列出同一个技能 |
 | A7 | MCP 两边可用 | 两边都能列出同一个 MCP 服务器 |
 | A8 | 看板 | `ccx report` 打开后能看到主/子、Claude/Codex 的 token 和 AE$ |
