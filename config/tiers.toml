@@ -605,12 +605,19 @@ also = ["claude:sonnet:medium", "codex:gpt-6-luna:high"]
 read  = ["--approval-mode", "plan"]
 write = ["--approval-mode", "auto_edit"]
 
+[acp]
+# Agents driven over ACP (Agent Client Protocol, docs/acp.md) instead of their own headless flags. Experimental. Only
+# antigravity can be named today. [] = the old way. Over ACP every permission request is refused, never approved.
+# 用 ACP（公开的 agent 接口，见 docs/acp.zh.md）来接的几家，不走它们自己的命令行参数。实验性，现在只有 antigravity 能写在
+# 这里；写成 [] 就回到旧接法。走 ACP 时，对方提出的每个权限请求都会被拒绝，从不自动点同意。
+agents = ["antigravity"]
+
 [permissions.antigravity]
-# Experimental (never run with a real agy, #613). --mode is always passed: without it agy follows your settings.json.
+# Experimental (#613: with an account only read runs so far). --mode is always passed: without it agy follows your settings.json.
 # read = plan + terminal sandbox; plan is not a read-only guarantee. write = auto: edits and safe commands run without
 # asking, risky ones are soft-denied while the run still exits 0. auto also edits other git repositories outside the
 # task's folder; ["--mode", "accept-edits"] keeps edits inside it but denies every command.
-# 实验性（从未用真的 agy 跑过，#613）。总是显式传 --mode，否则 agy 按你自己的 settings.json 走。read = plan 加终端沙箱，
+# 实验性（#613：用真账号只跑过只读任务）。总是显式传 --mode，否则 agy 按你自己的 settings.json 走。read = plan 加终端沙箱，
 # plan 不保证只读。write = auto：改文件和安全命令不问就做，有风险的被软拒绝、运行仍以 0 退出。auto 还会改任务目录之外的
 # 其他 git 仓库；["--mode", "accept-edits"] 只改任务目录，但任何命令都不让跑。
 read  = ["--mode", "plan", "--sandbox"]

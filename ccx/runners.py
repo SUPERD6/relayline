@@ -310,7 +310,7 @@ def _first_session_id(agent: str, line: str) -> str | None:
     if agent == "codex" and ev.get("type") == "thread.started":
         return ev.get("thread_id")
     if agent != "codex":
-        return ev.get("session_id")
+        return ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
     return None
 
 

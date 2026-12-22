@@ -415,6 +415,14 @@ def _allowed_models(raw: str) -> list[str]:
 _allowed_models.__name__ = "list of agent:model"
 
 
+def _acp_agents(raw: str) -> list[str]:
+    from .agents import acp
+    return acp.checked(path_list(raw))
+
+
+_acp_agents.__name__ = "list of agent names"
+
+
 ROLE_DEFAULTS = {"mode": ("read", "write"), "review": ("auto", "on", "off"),
                  "worktree": bool, "check": str}  # roles.defaults.<name>; no implicit defaults
 # mode = worker read/write; worktree = isolate writes; review = auto/on/off;
@@ -497,6 +505,8 @@ SETTINGS = {
                                                  "model arguments written by hand in [permissions] and "
                                                  "[providers].args: an unlisted one means the attempt is not "
                                                  "started (#1081)"),
+    "acp.agents": (_acp_agents, "agents driven over ACP instead of their own headless flags, separated by ';' (only "
+                                "antigravity can be; experimental); empty = none (docs/acp.md)"),
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
                               choices=("off", "on_fail")),

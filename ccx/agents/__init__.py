@@ -103,6 +103,13 @@ def model_hint(name: str) -> str:
             "tiers.toml (the ccx folder of your hub), or give --model")
 
 
+def own_model(name: str) -> dict | None:
+    """The tier row of an agent the person named without a model, when its CLI can use the account's own (the adapter's
+    `account_model`); None: a model has to be given. The word `default` is the model everywhere a name is shown or
+    checked: security.allowed_models lets it through only as "<agent>:default". Never used to pick an agent."""
+    return {"model": "default", "effort": "default"} if name in NAMES and get(name).account_model else None
+
+
 def require_ready(cfg: dict | None = None) -> bool:
     return str(((cfg or {}).get("routing") or {}).get("require_ready", True)).lower() not in (
         "false", "off", "0")

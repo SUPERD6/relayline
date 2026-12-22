@@ -1,4 +1,5 @@
-"""#609: the Antigravity CLI (`agy`) adapter, experimental, against tests/fakes/fake_antigravity.py only."""
+"""#609: the Antigravity CLI (`agy`) adapter, experimental, against tests/fakes/fake_antigravity.py only. The headless
+way here, `[acp] agents = []`; over ACP: test_acp.py; what both must do: test_adapter_contract.py."""
 import json
 import os
 import subprocess
@@ -10,7 +11,7 @@ from unittest import mock
 from test_ccx import FAKES, Env
 
 from ccx import discuss, review
-from ccx.agents import antigravity, get, installed, others
+from ccx.agents import acp, antigravity, get, installed, others
 from ccx.commands.common import auto_agents, installed_agents
 from ccx.commands.ways import _candidates
 from ccx.config import load_config, paths
@@ -101,7 +102,7 @@ class TestParse(unittest.TestCase):
 class TestBuild(unittest.TestCase):
     def build(self, model=SLUG, effort="medium", resume=None):
         with mock.patch.dict(os.environ, {"CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")}), \
-                tempfile.TemporaryDirectory() as d:
+                mock.patch.object(acp, "enabled", return_value=False), tempfile.TemporaryDirectory() as d:
             return antigravity.ADAPTER.build(model=model, effort=effort, perm=["--mode", "plan"], cwd=Path(d),
                                              prompt="第一行\nline two", run_dir=Path(d), resume_id=resume)
 
@@ -280,31 +281,32 @@ class TestNothingInstalled(OnPath):
 
 
 class TestNamedStillRuns(Env):
-    """Naming it is the person's choice: it is tried, and the refusal says what to configure."""
+    """Naming it is the person's choice: without a model it runs on the account's own, never picked that way."""
 
     def setUp(self):
         super().setUp()
         self.env["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")
 
-    def refused(self, *args):
+    def runs(self, *args):
         r = self.ccx(*args)
-        self.assertNotEqual(r.returncode, 0, r.stdout)
-        said = r.stdout + r.stderr
-        for words in ("antigravity", "[tiers.T1] .. [tiers.T4]", "tiers.toml", "--model"):
-            self.assertIn(words, said)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("default", r.stdout)
+        calls = [c for c in self.calls() if c["agent"] == "antigravity"]
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("--model", calls[0]["argv"])
 
     def test_to_without_a_model(self):
-        self.refused("run", "--from", "codex", "--to", "antigravity", "--tier", "T2", "--review", "off", "look")
+        self.runs("run", "--from", "codex", "--to", "antigravity", "--tier", "T2", "--review", "off", "--mode", "read", "look")
 
     def test_ask_without_a_model(self):
-        self.refused("ask", "--from", "codex", "--to", "antigravity", "look")
+        self.runs("ask", "--from", "codex", "--to", "antigravity", "look")
 
     def test_a_role_that_names_it(self):
         self.assertEqual(self.ccx("roles", "set", "build", "antigravity:auto").returncode, 0)
-        self.refused("run", "--from", "codex", "--role", "build", "--tier", "T2", "--review", "off", "look")
+        self.runs("run", "--from", "codex", "--role", "build", "--tier", "T2", "--review", "off", "--mode", "read", "look")
 
     def test_selftest_that_names_it(self):
-        self.refused("selftest", "--agents", "antigravity")
+        self.runs("selftest", "--agents", "antigravity")
 
 
 class AgyEnv(Env):
@@ -339,6 +341,10 @@ class AgyEnv(Env):
 
 
 class TestCodexLead(AgyEnv):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.ccx("config", "set", "acp.agents", "").returncode, 0)
+
     def test_write_task_checked_and_accepted(self):
         out, rec = self.delegate("--check", "python check.py")
         self.assertEqual((out["agent"], out["status"], out["ok"]), ("antigravity", "done", True))
@@ -412,11 +418,10 @@ class TestCodexLead(AgyEnv):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(rec["session_id"], self.agy_calls()[-1]["argv"])
 
-    def test_without_a_model_it_says_what_is_missing(self):
-        r = self.ccx("run", "--from", "codex", "--to", "antigravity", "--tier", "T2", "x")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("no antigravity model configured", r.stdout + r.stderr)
-        self.assertEqual(self.agy_calls(), [])
+    def test_without_a_model_it_uses_the_accounts_own(self):
+        r = self.ccx("run", "--from", "codex", "--to", "antigravity", "--tier", "T2", "--mode", "read", "--review", "off", "x")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("--model", self.agy_calls()[-1]["argv"])
 
 
 if __name__ == "__main__":
