@@ -954,7 +954,7 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         "headline": leadview.record_headline(rec),
         "model": model, "effort": last.get("effort"), "mode": rec.get("mode"), "status": status, "step": step,
         "skip": skip, "secs": secs, "usd": _usd(rec), "quota_units": _quota_units(rec, rd.cfg()),
-        "tokens": lv["tokens"] if running and lv["tokens"] else _tokens(rec),
+        "tokens": lv["tokens"] if running else _tokens(rec),       # running: None = unknown, not the attempts before
         "live": running, "beat": lv["beat"], "ts": rec.get("ts"),
         "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
         "summary": res.get("summary") or rec.get("error") or "", "files": res.get("files_changed") or [],

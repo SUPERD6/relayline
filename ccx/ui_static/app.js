@@ -896,7 +896,7 @@
     if (c.err) return `<p class="cost"><span class="warn">${t("tok_err", {e: c.err})}</span></p>`;
     const j = c.ok;
     if (!j.found) return `<p class="cost">${t("tok_lead_gone")}</p>`;
-    let h = `<p class="stat">${t("tok_lead_first", {t: tok(j.first_turn_tokens || 0), m: j.model || "?"})}</p>`;
+    let h = `<p class="stat">${t("tok_lead_first", {t: j.first_turn_tokens == null ? t("unknown") : tok(j.first_turn_tokens), m: j.model || "?"})}</p>`;
     h += `<div class="twrap"><table class="ttab"><thead><tr><th>${t("tok_col_part")}</th><th>${t("tok_col_tokens")}</th><th>${t("tok_col_share")}</th><th>${t("tok_col_per100")}</th></tr></thead><tbody>`
       + (j.parts || []).map(x => `<tr><td>${esc(x.part)}</td><td>${tok(x.tokens)}</td><td>${pct(x.share)}</td><td>${money(x.usd_per_100_turns)}</td></tr>`).join("") + `</tbody></table></div>`;
     if (j.parts_cut) h += `<p class="cost">${t("tok_parts_cut", {n: j.parts_cut})}</p>`;
