@@ -267,6 +267,13 @@ token view with **all projects** selected, quota details and the waiting-work ov
 projects by the run's local start date, including its review; they exclude lead conversations, tests and
 evaluations and do not split a run across midnight.
 
+When lines of the ledger, a board or a queue cannot be read (damaged, not UTF-8, or without the fields every line has), the home
+page and the overview say how many are left out (`unreadable_lines` in `/api/data`), and the workbench counts them in
+its notice. `ccx now` counts them in `incomplete`. A board message with an id but no thread, sender or addressee is
+shown on the home page, so it is not counted there; the workbench and `ccx now` cannot list it and count it.
+When queue commands refuse a queue because of such a line, the workbench still lists its items but offers no accept or
+return for them, and `ccx verify` on a run of that queue stops before it writes anything.
+
 Run lists and details show a `max_usd` budget stop and the review that did not run, `review.error`, and quota
 substitutions from the recorded `quota_fallback` or quota attempt. The requested agent comes from the first
 attempt and the actual agent from the final `to`, including saved old records. `substituted_for` by itself does
