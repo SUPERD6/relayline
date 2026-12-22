@@ -3,6 +3,7 @@ by itself. Fakes only."""
 import json
 import os
 import subprocess
+import sys
 import time
 
 import pytest
@@ -163,12 +164,29 @@ def test_the_daily_check_is_off_and_starts_once_a_day(monkeypatch):
     assert started == [["models", "--check"]]
     f = p.state / "models-check.stamp"
     os.utime(f, (time.time() - 90000,) * 2)
-    assert newmodels.check_later(p, on(p)) is True
+    assert newmodels.check_later(p, on(p)) is True and newmodels.check_later(p, on(p)) is False
     os.utime(f, (time.time() + 90000,) * 2)                           # the clock was set back since
     assert newmodels.check_later(p, on(p)) is True
     monkeypatch.setattr(newmodels, "check_later", lambda p_, cfg: started.append("start"))
     startup_maintenance.maintain(p)
     assert "start" in started
+
+
+def test_a_model_that_reviews_is_not_called_unused():
+    p, now = paths(), time.time()
+    wrote(p, "codex", (now - 9000, [SOL]), (now - 60, [SOL, "gpt-7-sol", "gpt-7-luna", "gpt-7-mini"]))
+    cfg = load_config(p)
+    cfg["review"] = {**cfg["review"], "by": {"claude": "codex:gpt-7-sol:high"}, "also": ["codex:gpt-7-luna:low", "x"]}
+    assert list(newmodels.not_used(p, cfg, "codex")["new"]) == ["gpt-7-mini"]
+
+
+def test_what_a_tool_says_in_refusal_is_one_clean_line():
+    assert available._refusal(ValueError("no\x1b[31m list\nfor me@example.com")) == "no[31m list for <account>"
+
+
+def test_a_hook_does_not_load_the_tools_lists():
+    code = "import sys, ccx.cli; print('ccx.available' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True).stdout.strip() == "False"
 
 
 def test_a_session_is_told_once(monkeypatch):

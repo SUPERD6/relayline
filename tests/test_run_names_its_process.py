@@ -29,7 +29,7 @@ class TestFirstWrite(Beat1050):
         def held(run_dir, record):
             if record.get("state") == "running" and record.get("pid") and not on_disk:
                 on_disk.append(ledger.read_record(run_dir / "run.json"))       # what others read from now on
-                with mock.patch.object(nested, "ancestors", lambda: [os.getpid()]), mock.patch.dict(os.environ):
+                with mock.patch.object(nested, "ancestors", lambda: {os.getpid(): (None, False)}), mock.patch.dict(os.environ):
                     os.environ.pop("CCX_DEPTH", None)
                     asked.append(nested.inside_job(Paths(self.hub)))           # as the sub-agent's MCP server asks
                 raise PermissionError(13, "held by another program")
@@ -37,9 +37,24 @@ class TestFirstWrite(Beat1050):
         with self.patched(), mock.patch.object(ledger, "write_record", held):
             rec = delegate.run(self.request(), Paths(self.hub))
         self.assertEqual(self.record(rec["run_id"])["state"], "finished")
-        self.assertEqual(on_disk[0]["started_by"], by(os.getpid()))
+        named = on_disk[0]["started_by"]
+        self.assertAlmostEqual(named.pop("clock"), runners.clock_base(), delta=1)
+        self.assertEqual(named, by(os.getpid()))
         self.assertNotIn("ccx_pid", on_disk[0])
         self.assertIn(rec["run_id"], asked[0] or "")
+
+
+    def test_a_clock_set_back_since_ccx_started_shows_in_its_first_write(self):
+        """A `ccx batch` starts its later jobs long after itself, and its own start is what they are compared with."""
+        with self.patched(), mock.patch.object(delegate, "CLOCK_BASE_AT_START", runners.clock_base() + 60):
+            rec = delegate.run(self.request(), Paths(self.hub))
+        self.assertGreater(self.record(rec["run_id"])["started_by"]["clock"], runners.clock_base() + 50)
+
+
+def test_the_clock_base_is_the_same_in_another_process():
+    out = subprocess.run([sys.executable, "-c", "from ccx import runners; print(runners.clock_base())"], check=True,
+                         capture_output=True, text=True, cwd=os.path.dirname(os.path.dirname(nested.__file__))).stdout
+    assert abs(float(out) - runners.clock_base()) < 0.5
 
 
 @pytest.fixture
@@ -70,7 +85,7 @@ def top(monkeypatch):
     """This process, with only its parent above it."""
     for k in ("CCX_DEPTH", "CCX_ROLE"):
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr(nested, "ancestors", lambda: [os.getppid()])
+    monkeypatch.setattr(nested, "ancestors", lambda: {os.getppid(): (None, False)})
 
 
 def test_a_sub_agent_whose_number_was_not_written_is_known_by_its_ccx(hub, top):

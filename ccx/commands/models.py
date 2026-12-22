@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 import time
 
-from .. import modeltable, newmodels
+from .. import modeltable
 from ..config import load_config, paths
 from .common import _out
 
@@ -22,6 +22,7 @@ def cmd_models(a) -> int:
         elif a.models_cmd == "back":
             _out(modeltable.back(p, cfg, a.agent))
         else:
+            from .. import newmodels
             modeltable.read(p)                 # a damaged file is said, not shown as "nothing replaced"
             asked = {}
             if a.check:
