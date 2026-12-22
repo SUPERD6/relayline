@@ -4,3 +4,4 @@
   of the three before an outcome of a run with a difficulty is recorded on it. `ccx run --model gpt-6.3-astra` that
   fails its check now tries again with more effort on the same model (`--no-escalate` still stops that), and when the
   account cannot use the model, what runs instead goes by the effort that was asked, no longer always by `xhigh`.
+  A lead on one of the three efforts now gets the do-it-yourself comparison too.
