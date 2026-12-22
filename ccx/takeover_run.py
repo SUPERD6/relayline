@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import time
 
+PROMPT = "prompt-takeover.md"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
 
 
@@ -31,6 +32,16 @@ def still_running(pid: int | None, pid_start: str | None, wait: float = WAIT_S) 
         if not left or time.monotonic() >= end:
             return [f"{name or 'process'} ({number})" for number, name, _ in left[:3]]
         time.sleep(0.25)
+
+
+def keep_prompt(run_dir, text: str) -> str | None:
+    """Keep what the agent that goes on was sent, with secrets masked; the file's name, None when it could not be written."""
+    from .transcript import redact
+    try:
+        (run_dir / PROMPT).write_text(redact(text), encoding="utf-8", errors="replace")
+        return PROMPT
+    except OSError:
+        return None
 
 
 def switched_before(prev: dict) -> bool:
@@ -63,6 +74,8 @@ def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: 
     if no_task:
         return "the task as first given could not be read"
     from .plan import no_switch_reason
-    return no_switch_reason(p, cfg, agent, tried + reviewed, True) or (
+    if why := no_switch_reason(p, cfg, agent, tried + reviewed, True):
+        return why + (f"; {', '.join(reviewed)} reviewed this job" if reviewed else "")
+    return (
         f"no other tool is set up and allowed, besides {', '.join(reviewed)} which reviewed this job" if reviewed
         else "no other tool is set up and allowed")
