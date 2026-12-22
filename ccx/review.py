@@ -12,14 +12,13 @@ vendor on its cheapest rung reviews instead and is marked independent: false (#1
 reviewed again; still failing -> kind review_failed, for the lead to decide."""
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from . import allowlist, fence, learn
-from .changed import (UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note, diff_base,  # noqa: F401
-                      edited_tests, is_test_file)                      # (moved there, #1589)
+from . import allowlist, fence, learn, ledger
+from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
+                      diff_base, edited_tests, is_test_file)                      # (moved there, #1589)
 
 if TYPE_CHECKING:
     from .config import Paths
@@ -147,8 +146,6 @@ _TEST_CMD = re.compile(
     r"|bats|go\s+test|cargo\s+(test|nextest)|dotnet\s+test|deno\s+test|swift\s+test|mix\s+test"
     r"|(npm|pnpm|yarn|bun)\s+(run\s+)?test|make\s+(test|check)|(mvn|gradlew?)\b.*\btest"
     r"|test_\w+\.py|\w+_test\.\w+)\b", re.I)
-CODE_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".rb", ".php",
-                 ".cs", ".c", ".cc", ".cpp", ".h", ".hpp", ".swift", ".scala")
 _DEF = re.compile(r"^(\s*)(?:export\s+)?(?:pub(?:\(\w+\))?\s+)?(?:async\s+)?"
                   r"(?:def|class|function|func|fn)\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)")
 
@@ -409,7 +406,6 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     strong and not reviewed. Edited pre-existing tests (`edited`) make any check weak, and are reviewed even past the
     daily cap. Each such review is logged, which is how the cap is counted."""
     import time
-    from . import ledger
     if not rc.get("weak", True):
         return None
     check = record.get("check") or {}
@@ -1155,6 +1151,12 @@ def verdict(result: dict | None) -> dict:
     return out
 
 
+NO_CHANGE_SEEN = ("ccx saw no change to review (it does not see files that .gitignore leaves out, untracked ones "
+                  "outside the run's folder, or anything outside the repository or in one nested in it): if the task "
+                  "changed something, check it yourself")
+NO_GIT = "ccx cannot see what changed here (no git repository, or no snapshot of the start): check the change yourself"
+
+
 def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None) -> None:
     """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
@@ -1177,6 +1179,16 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     actual, diff = rv.changes(cwd, snap, failed := [])
     if failed and mode != "off" and review_tests.mode(rc) != "tests":       # "tests" is not given the diff
         record["review"] = {"verdict": "not-run", "reason": "the change could not be read", "error": failed[0]}
+        return
+    if not actual and (mode == "on" or mode != "off" and req.risk in ("visible", "critical")):
+        # #1558: a review that was asked for never drops out without a word
+        asked = "asked" if mode == "on" else f"risk {req.risk}"
+        cause = failed[0] if failed else NO_CHANGE_SEEN if snap else NO_GIT
+        if review_tests.mode(rc) == "tests":
+            record["review_test_mode"] = "tests"
+            record["review"] = review_tests.unknown(cause, reason=asked)
+        else:
+            record["review"] = {"verdict": "not-run", "reason": asked, "error": cause}
         return
     res = record.get("result") or {}
     edited = rv.edited_tests(diff)
@@ -1288,7 +1300,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # or a check on the agent's own tests only (P0-8)
     repro_mode = (rv.must_needs_repro(rc) if chk.get("passed") and not chk.get("weak") and not edited and not selfc
                   else "off")
-    text = rv.brief(record["run_id"], task_for_review(p, req), res.get("summary", ""), diff,
+    task, task_unread = find_task(p, req)
+    if task_unread:
+        task = f"[ccx: {task_unread}]\n\n{task}"
+    text = rv.brief(record["run_id"], task, res.get("summary", ""), diff,
                     int(rc.get("max_diff_chars", 12000)), record.get("check"), edited, nck.brief_note(nc),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
@@ -1358,6 +1373,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if unknown_review or record.get("writer_history_incomplete"):
         prefix = record["review"]["note"] + ". " if same else ""
         record["review"].update(independent=False, note=prefix + UNKNOWN_WRITERS_NOTE)
+    if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
+        record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:
@@ -1400,7 +1417,8 @@ def changed_lines(diff: str) -> int:
 
 def name_status(cwd: Path, snap: dict | None, actual: list[str]) -> list[tuple[str, str]] | None:
     """[(status letter, path)] of every file changed since the snapshot, renames split into a delete of the old name
-    and an add of the new one (--no-renames), new untracked files as "A". None when git cannot say."""
+    and an add of the new one (--no-renames), new untracked files as "A", files that were untracked before the run
+    as "?". None when git cannot say."""
     if not snap or not snap.get("base"):
         return None
     base = diff_base(cwd, snap)
@@ -1414,7 +1432,9 @@ def name_status(cwd: Path, snap: dict | None, actual: list[str]) -> list[tuple[s
     tracked = set(_git(cwd, "-c", "core.quotepath=off", "diff", "--name-only", base).splitlines())
     if tracked - seen:                # the two git answers disagree: not shown clean
         return None
-    rows += [("A", n) for n in actual if n not in seen]
+    from .gitpaths import _known
+    before = _known(snap.get("untracked"))
+    rows += [("?" if n in before else "A", n) for n in actual if n not in seen]
     return rows
 
 
@@ -1428,7 +1448,9 @@ def off_whitelist(status: list[tuple[str, str]]) -> list[str]:
         n = _norm(path)
         parts = n.split("/")
         name = parts[-1]
-        if code not in ("M", "A"):
+        if code == "?":
+            out.append(f"{path} (not tracked before the run: what changed in it is not known)")
+        elif code not in ("M", "A"):
             out.append(f"{path} (deleted or renamed)")
         elif any(d in NOT_SOURCE_DIRS for d in parts[:-1]):
             out.append(f"{path} (test data or snapshot)")
@@ -1442,9 +1464,13 @@ def off_whitelist(status: list[tuple[str, str]]) -> list[str]:
 def unreadable(repo, actual: list[str], diff: str) -> list[str]:
     """Changed files whose lines the diff does not count in full: binary ones, and new untracked ones longer than
     the part changes() puts into the diff."""
-    out = []
+    from .untracked import _behind_link
+    outside = _behind_link(Path(repo), actual) if repo else set()
+    out = [n for n in actual if n in outside]
     tracked = {ln.rsplit(" b/", 1)[-1] for ln in diff.splitlines() if ln.startswith("diff --git ")}
     for n in actual:
+        if n in outside:
+            continue
         try:
             data = (Path(repo) / n).read_bytes() if repo else b""
         except OSError:
@@ -1526,9 +1552,19 @@ def fix_rounds(rc: dict) -> int:
         return 1
 
 
+TASK_UNREAD = ("{}, so the first run's task is not known: this is the fix round's own brief, a list of review issues. "
+               "Take it for what was found, not for everything that was asked")
+
+
 def task_for_review(p: Paths, req: Request) -> str:
     """The task a review judges against. A fix round's own brief is the list of review issues; judging the fix
     against that list would make every issue a requirement, so its review gets the first run's task instead."""
+    return find_task(p, req)[0]
+
+
+def find_task(p: Paths, req: Request) -> tuple[str, str | None]:
+    """(task_for_review, None), or (this round's own brief, why it is not the first run's task) when a run on the way
+    back cannot be read (#1566)."""
     rid = req.resume_run if (req.review_round and not req.continued) else None
     for _ in range(5):                       # the reviewed run may itself be a resume: walk back to the run with a task
         if not rid:
@@ -1536,12 +1572,11 @@ def task_for_review(p: Paths, req: Request) -> str:
         try:
             first = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
             if first.strip():
-                return first
+                return first, None
         except OSError:
             pass
-        try:
-            prev = json.loads((p.runs / rid / "run.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            break
+        prev, why = ledger.look_record(p.runs / rid / "run.json")
+        if prev is None:
+            return req.brief, None if why == ledger.MISSING else TASK_UNREAD.format(ledger.cannot_read(rid))
         rid = None if prev.get("continued") else prev.get("resumed_from")
-    return req.brief
+    return req.brief, None

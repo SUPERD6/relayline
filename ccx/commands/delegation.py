@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, quotaprobe, router, usage
+from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, tier_spec_safe
 from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
@@ -953,12 +953,14 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     if req.reviewer:
         from ..review import check_reviewer
         reviewer = check_reviewer(cfg, req)
-    plan, requested, cheap, _, before_budget = first_plan(req, p, cfg, max_escalations(req, cfg))
+    plan, requested, cheap, pv_env, before_budget = first_plan(req, p, cfg, max_escalations(req, cfg))
     if req.route and req.route.get("role_effort_auto"):        # as run() does before its reasons
         from ..roles import effort_receipt
         req.route["role_effort_reason"] = effort_receipt(req.route)
     why = rung_why(req, plan, requested, cheap, before_budget)
-    unpriced = _unpriced_rungs(p, req, plan)
+    minutes = int(cfg["defaults"].get("timeout_sec", 1800)) / 60
+    unpriced = livecap.unpriced(p, req.max_usd, plan, minutes)
+    late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes)
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
@@ -967,28 +969,13 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
           **({"model_allowlist": req.allowlist_note} if req.allowlist_note is not None else {}),
           # #1060: only with a cap and a rung that has no price (without: no such key, the output as before)
           **({"max_usd_unpriced": unpriced} if unpriced else {}),
+          **({"max_usd_late": late} if late else {}),          # #1616: with a cap and a CLI that reports only at its end
           "route": _shown_route(route),
           "hint": "nothing ran; run the same command without --dry-run to delegate it"})
     human_tail([f"Rung: {reasons_text(why)}", "Cost: $0 (dry run, nothing ran)",
-                *([f"Cap: {unpriced['note']}"] if unpriced else []),
+                *([f"Cap: {x['note']}" for x in (unpriced, late) if x]),
                 "Next: run the same command without --dry-run"])
     return 0
-
-
-def _unpriced_rungs(p, req: Request, plan: list[dict]) -> dict | None:
-    """#1060: with --max-usd set, the rungs of the plan that have no price: their cost is unknown, so the cap holds
-    for the priced part only (the run is not stopped because of it). None without a cap or without such a rung."""
-    if req.max_usd is None:
-        return None
-    from .. import learn
-    bad = [f"{x['agent']}:{x.get('model') or '(default)'}" for x in plan
-           if learn.price_usd(p, x["agent"], x.get("model") or "", {"input_tokens": 1}) is None]
-    if not bad:
-        return None
-    return {"cap": req.max_usd, "unpriced": bad,
-            "note": (f"--max-usd counts only priced attempts; no price for {', '.join(bad)}, so if a run reaches them "
-                     "their cost may be unknown and the cap may not fully hold / "
-                     "走到这些型号时费用可能未知，上限可能只按已知部分计算")}
 
 
 def cmd_send(a) -> int:
@@ -1082,12 +1069,15 @@ def cmd_ask(a) -> int:
     return 0 if c["ok"] else 2
 
 
-def _run_records(p):
+def _run_records(p, unread: list):
+    """Every run record that can be read; `unread` gets the names of the others (#1566)."""
+    patience = ledger.Patience()
     for f in p.runs.glob("*/run.json") if p.runs.exists() else []:
-        try:
-            yield json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
+        rec, why = ledger.look_record(f, patience=patience)
+        if rec is not None:
+            yield rec
+        elif why != ledger.MISSING:
+            unread.append(f.parent.name)
 
 
 def _review_asked(p, row: dict) -> dict:
@@ -1138,20 +1128,24 @@ def cmd_task(a) -> int:
         _out({"task": a.task, "state": "all steps done", "next": "verify, then checkpoint finish"})
         return 0
     runs = [r for r in ledger.rows(p) if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]
+    unread: list[str] = []
     if not runs:
         # a run killed mid-way (closed window, crash) never reached the ledger; its record and session id are on disk
-        runs = sorted((r for r in _run_records(p) if r.get("task") == a.task and r.get("step") == nxt["n"]
-                       and r.get("session_id")), key=lambda r: r.get("ts") or 0)
-    brief = (t.dir / "checkpoint.md").read_text(encoding="utf-8")
-    if not runs:
-        started = sorted((r for r in _run_records(p) if r.get("task") == a.task and r.get("step") == nxt["n"]),
+        started = sorted((r for r in _run_records(p, unread) if r.get("task") == a.task and r.get("step") == nxt["n"]),
                          key=lambda r: r.get("ts") or 0)
-        if started:
-            # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
-            # resume, so start the step again from the person's brief instead of only printing advice
-            return _restart_step(p, a, root, nxt, started[-1], brief)
+        runs = [r for r in started if r.get("session_id")]
+        if unread and started:
+            print(f"ccx: going on from run {(runs or started)[-1]['run_id']}, but a later one may exist: the record of "
+                  f"{', '.join(unread)} cannot be read", file=sys.stderr, flush=True)
+    brief = (t.dir / "checkpoint.md").read_text(encoding="utf-8")
+    if not runs and started:
+        # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
+        # resume, so start the step again from the person's brief instead of only printing advice
+        return _restart_step(p, a, root, nxt, started[-1], brief)
     if not runs:
-        _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": False,
+        _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": None if unread else False,
+              **({"unreadable_runs": unread, "why": "whether this step was delegated before is not known: the records "
+                  "of these runs cannot be read; look at `git diff` and at runs/<id>/ first"} if unread else {}),
               "next": f"do step {nxt['n']} yourself, or: ccx run --task {a.task} --step {nxt['n']} \"...\"",
               "brief": brief})
         return 0
@@ -2213,8 +2207,10 @@ def register(sub) -> None:
                    "this piece (default [subagents] max_usd, $2); over it the run stops and can go on with "
                    "ccx resume --budget")
     adv.add_argument("--max-usd", type=float, metavar="USD", help="stop this whole delegation (rungs, review, fix "
-                     "round) once it has spent USD, API-equivalent; checked between steps, so a running attempt "
-                     "finishes (default [run] max_usd, 0 = no limit); an attempt with no price that used "
+                     "round) once it has spent USD, API-equivalent; a running attempt is stopped after the "
+                     "request that reaches it (its changes stay), except with a CLI that reports its usage only at the "
+                     "end, which is said before it starts; a running review finishes (default [run] max_usd, 0 = "
+                     "no limit); an attempt with no price that used "
                      "tokens, or ran and reported no usage, counts as unknown, not stopped: the cap then holds for "
                      "the known part only, and the preview and receipt say so")
     adv.add_argument("--parallel", action="store_true", help="tell it explicitly to use sub-agents for independent "
