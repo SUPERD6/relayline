@@ -856,6 +856,7 @@
     const tag = r.review ? ` <span class="cost">${t("tok_review")}</span>` : "";
     let h = `<tr><td><span class="mono">${esc(r.run_id)}</span>${tag}<br>${who(r.agent, r.model)} <span class="cost">${esc(r.status)}${r.ts ? " · " + clock(r.ts) : ""}${r.requests ? " · " + t("tok_req", {n: r.requests}) + (r.first_input ? " · " + t("tok_req_first", {f: tok(r.first_input)}) : "") + (r.prefix_tokens ? " · " + t("tok_req_each", {k: tok(r.prefix_tokens)}) : "") : ""}</span>`
       + (r.children_share != null ? `<br><span class="cost">${t("tok_kids", {n: (r.children || []).length + (r.children_more || 0), s: pct(r.children_share)})}</span>` : "")
+      + (r.children_unknown ? `<br><span class="warn">${t("tok_kids_unknown")}</span>` : "")
       + (r.children_share > 1 ? `<br><span class="warn">${t("tok_kids_over")}</span>` : "")
       + `</td>${tokCells(r.tokens)}<td>${money(r.usd)}</td></tr>`;
     for (const c of r.children || []) h += `<tr class="kid"><td>↳ <span class="mono">${esc(c.id)}</span> · ${esc(agentName(c.vendor))}</td>${tokCells(c.tokens)}<td>${money(c.usd)}</td></tr>`;
@@ -1318,6 +1319,7 @@
       + `<label>${t("runs_status")}<select data-runfilter="status"><option value="">${t("runs_all")}</option>${statuses.map(s => `<option${RUNFILTER.status === s ? " selected" : ""}>${esc(s)}</option>`).join("")}</select></label>`
       + ["date", "until"].map(k => `<label>${t(k === "date" ? "runs_from" : "runs_until")}<input type="date" data-runfilter="${k}" value="${esc(RUNFILTER[k])}"></label>`).join("") + `</div>`
       + (RUNERR ? `<p role="alert">${esc(RUNERR)}</p>` : "")
+      + (RUNLIST && RUNLIST.unreadable ? `<p class="warn">${t("runs_unreadable", {n: RUNLIST.unreadable})}</p>` : "")
       + `<div class="run-table"><table><thead><tr>${["runs_time", "runs_who", "runs_task", "runs_status", "runs_cost", "runs_wall", "runs_receipt"].map(k => `<th>${t(k)}</th>`).join("")}</tr></thead><tbody>`
       + ((RUNLIST && RUNLIST.runs) || []).map(r => `<tr><td>${clock(r.ts)}</td><td>${esc(r.from)} → ${esc(r.rung || r.to)}</td><td><a href="${runHref(r.run_id)}">${esc(r.task || r.run_id)}</a><small>${esc(r.project_name)}</small></td><td>${runStatus(r)}</td><td>${usd(r.usd)}</td><td>${dur(r.seconds)}</td><td>${esc(r.summary)}</td></tr>`).join("") + `</tbody></table></div>`
       + (RUNLIST ? `<nav class="acts" aria-label="${esc(t("runs_pages"))}"><button class="btn" data-run-page="${RUNLIST.page - 1}"${RUNLIST.has_previous ? "" : " disabled"}>${t("runs_previous")}</button><span>${t("runs_page", {n: RUNLIST.page + 1, total: RUNLIST.total})}</span><button class="btn" data-run-page="${RUNLIST.page + 1}"${RUNLIST.has_next ? "" : " disabled"}>${t("runs_next")}</button></nav>` : "");

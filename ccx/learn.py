@@ -645,21 +645,35 @@ def backfill_kinds(p: Paths) -> dict:
     kind_counts), so nothing counts twice. Never more per rung than the skill counted. Done once (`kind_backfill` marks it).
     Run records are read before the state lock is taken (a lock held over 10 s is taken for stale by other writers);
     inside it only load, count and save."""
+    from .ledger import Patience, read_record       # a function import: ledger imports this module
     tr = module(p, "routing")
-    records = []
-    for f in sorted(p.runs.glob("*/run.json")):
-        try:
-            rec = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(rec, dict) and isinstance(rec.get("route"), dict) and isinstance(rec.get("attempts"), list):
-            records.append(rec)
-    with tr._Lock(tr.state_path()):
-        st = tr.load_state()                 # the defaults when the file is damaged
+
+    def settled(st):
+        """The answer that needs no run record: the state is damaged, or it was done before."""
         if tailread.damage(tr.state_path()):
             return {"done": False, "already": False, "added": 0, "skipped": 0, "runs": 0, "bad_state": True}
         if st.get("kind_backfill"):
             return {"done": False, "already": True, **st["kind_backfill"]}
+        return None
+    if said := settled(tr.load_state()):       # first: a locked record does not matter to one that is done
+        return said
+    records, patience, unread = [], Patience(), []
+    for f in sorted(p.runs.glob("*/run.json")):
+        try:
+            rec = read_record(f, patience=patience)
+        except (FileNotFoundError, ValueError):       # ValueError: damaged, it will not be readable later either
+            continue
+        except OSError:
+            unread.append(f.parent.name)
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("route"), dict) and isinstance(rec.get("attempts"), list):
+            records.append(rec)
+    if unread:                            # it is done once: these runs would be left out for good (#1566)
+        return {"done": False, "already": False, "added": 0, "skipped": 0, "runs": 0, "unreadable_runs": unread}
+    with tr._Lock(tr.state_path()):
+        st = tr.load_state()                 # the defaults when the file is damaged
+        if said := settled(st):
+            return said
         counts = st.get("counts") if isinstance(st.get("counts"), dict) else {}
         counted = {k: _num(v) for k, v in counts.items()}
         have: dict[str, int] = {}
