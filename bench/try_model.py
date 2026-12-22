@@ -7,8 +7,8 @@ each, and each task's own hidden tests decide.
 
 It uses the ccx of this checkout with your own hub and logins: a model your security.allowed_models lacks is refused.
 Its runs carry the label eval-try:..., so a pick by difficulty learns nothing from how they went. Nothing is put in
-use: the last line says which command would. The tasks (tasks/) are old commits of this repository, so the clone needs
-its full history. Experimental: only run with fake CLIs so far."""
+use: when the new one did no worse, the last line says which command would. The tasks (tasks/) are old commits of this
+repository, so the clone needs its full history. Experimental: only run with fake CLIs so far."""
 from __future__ import annotations
 
 import argparse
@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "bench" / "runs"                              # git-ignored
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts" / "eval"), str(ROOT / "bench")]
 import run as bench  # noqa: E402  (bench/run.py)
-from ccx import allowlist, learn, ledger  # noqa: E402
+from ccx import allowlist, learn, ledger, modeltable  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 
 # median $ the published rows spent on gpt-6-luna low (bench/results: `direct`, and `ccx_usd` of hc1's ccx2; some of
@@ -38,14 +38,17 @@ LUNA_INPUT = 0.1           # its $ per million input tokens: another model's est
 def own_cost(p, a, model: str, usage: dict) -> tuple[float | None, str]:
     """($ at list price, which price that is when it is not the one ccx has for this very model)."""
     usd, tr = learn.price_usd(p, a.to, model, usage), learn.module(p, "routing")
-    family = tr.family(tr.load_priors(), a.to, model)          # "opus" for claude-opus-6: ccx takes its family's price
-    if usd is not None and family in (None, model):
+    pri = learn._priors(p, tr)                  # ccx prices a name it does not know as one it knows that is part of it
+    exact = {r["model"] for r in pri["rungs"] if r["agent"] == a.to} | {*(pri.get("model_prices") or {})} | {
+        *((pri.get("agent_prices") or {}).get(a.to) or {})}
+    if usd is not None and (model in exact or learn._own_prices(p)(a.to, model)):
         return usd, ""
     if pub := tr.published_prices().get(model):
         n = {k: usage.get(f"{k}_tokens") or 0 for k in ("input", "cache_write", "cached_input", "output")}
-        return ((n["input"] + 1.25 * n["cache_write"]) * pub["input"] + n["cached_input"] * pub["cached"]
-                + n["output"] * pub["output"]) / 1e6, "at the price models.dev publishes"
-    return usd, f"no price of its own known: counted at {family}'s, it may really cost more"
+        n["input"] += 1.25 * n["cache_write"] + 0.75 * (usage.get("cache_write_1h_tokens") or 0)     # 1.25x, 1 hour 2x
+        return sum(n[k] * pub[at] for k, at in (("input", "input"), ("cached_input", "cached"),
+                                                ("output", "output"))) / 1e6, "at the price models.dev publishes"
+    return usd, "no price of its own known: counted at a similar name's, it may really cost more"
 
 
 def cost(p, a, model: str, usage: dict) -> tuple[float | None, str]:
@@ -63,7 +66,28 @@ def estimate(p, a, model: str, tasks=tuple(TASKS)) -> float | None:
     return None if price is None else sum(TASKS[t] for t in tasks) * price / LUNA_INPUT
 
 
+def newest(name: str) -> bool:
+    """A name without a version, which its tool points at its newest model: opus, opus[1m], flash."""
+    return not any(c.isdigit() for c in name.partition("[")[0])
+
+
+def names(p, cfg: dict, a) -> tuple[str | None, list[str]]:
+    """(the name `ccx models use` takes for the old model, or None; what to know about the two names)."""
+    tr, out = learn.module(p, "routing"), []
+    has = modeltable._named(p, cfg).get(a.to, ())
+    use = next((m for m in (a.old, tr.family(tr.load_priors(), a.to, a.old)) if m in has), None)
+    if not use:
+        out.append(f"no table of ccx names {a.old} for {a.to}: check the name; `ccx models use` would not replace it")
+    for m in (a.model, a.old):
+        if newest(m):
+            out.append(f"{m} is a name the tool points at its newest model, so both may be one model: name the exact "
+                       "version to compare")
+    return use, out
+
+
 def barred(p, cfg: dict, a) -> str | None:
+    if not hasattr(learn.module(p, "routing"), "family"):
+        return "the hub's task-routing is older than `ccx models`: ccx skills install --replace --apply"
     for m in (a.model, a.old):
         if not (v := allowlist.verdict(cfg, a.to, m))["allowed"]:
             return f"{a.to}:{m} is not in security.allowed_models: {v['why']}"
@@ -84,7 +108,10 @@ def unfit(r5) -> str | None:
             r5.make_repo(task, repo, repo.parent)
             answer = subprocess.run(["git", "archive", task["commit"]], cwd=ROOT, capture_output=True, check=True)
             tarfile.open(fileobj=io.BytesIO(answer.stdout)).extractall(repo)
-            if not (sc := r5.score(repo, task, repo.parent))["ok"]:
+            sc = r5.score(repo, task, repo.parent)
+            if not r5.PF.rmtree(repo):
+                return f"the known answer could not be deleted, and a model could read it: delete {repo}"
+            if not sc["ok"]:
                 return (f"the tests of {name} do not pass here even with the right answer, so they cannot judge a "
                         f"model: {(sc.get('output') or sc.get('pytest') or '').strip()[-400:]}")
     return None
@@ -130,7 +157,7 @@ def attempt(p, r5, a, model: str, task: dict, repo: Path, left: float) -> dict:
     return {**row, "ok": sc["ok"], "pytest": sc.get("pytest")}
 
 
-def advice(rows: list[dict], a) -> str:
+def advice(rows: list[dict], a, use: str | None) -> str:
     right = {m: sum(r["ok"] is True for r in rows if r["model"] == m) for m in (a.model, a.old)}
     if sum(r["ok"] is not None for r in rows) < 2 * len(TASKS):
         return "Not every task was done by both, so this says nothing about which is better."
@@ -138,10 +165,12 @@ def advice(rows: list[dict], a) -> str:
         return f"{a.model} got {right[a.model]} of {len(TASKS)} right: nothing speaks for using it."
     if right[a.model] < right[a.old]:
         return (f"{a.model} got fewer right: stay with {a.old}" +
-                (", or run this again: one task can be chance." if right[a.model] + 1 == right[a.old] else "."))
+                (", or run this again: one task can be chance." if right[a.model] + 1 == right[a.old] else ".") +
+                (f" ccx runs {use}, which the tool may already point at the new one; to stay: ccx models use {a.old} "
+                 f"--for {use} --agent {a.to}" if use and use != a.old and newest(use) else ""))
     return (f"{a.model} did no worse on these five (they are few and small: this finds a model that does not work, not "
-            f"which of two good ones is better). Put it in use: ccx models use {a.model} --for {a.old} --agent {a.to}; "
-            f"undo: ccx models back --agent {a.to}")
+            "which of two good ones is better)." + (f" Put it in use: ccx models use {a.model} --for {use} --agent "
+                                                    f"{a.to}; undo: ccx models back --agent {a.to}" if use else ""))
 
 
 def main(argv=None) -> int:
@@ -159,13 +188,16 @@ def main(argv=None) -> int:
     if a.model == a.old:
         ap.error("--model and --for are the same model")
     p = paths()
-    if why := barred(p, load_config(p), a):
+    cfg = load_config(p)
+    if why := barred(p, cfg, a):
         print(why, file=sys.stderr)
         return 1
     print(f"{2 * len(TASKS)} runs, one after the other: " + ", ".join(TASKS))
     basis = {m: cost(p, a, m, {"input_tokens": 1})[1] for m in (a.model, a.old)}
     for m, why in basis.items():
         print(f"  {a.to} {m} {a.effort}: roughly ${estimate(p, a, m):.2f} ({why or 'at list price'})")
+    use, notes = names(p, cfg, a)
+    print(*(f"  note: {n}" for n in notes), sep="\n", end="\n" if notes else "")
     print("Scaled from runs of gpt-6-luna low; a higher effort costs more. On a subscription it is quota, not money.")
     if a.budget is not None and a.budget < sum(estimate(p, a, m) for m in basis):
         print("That is more than --budget: it may stop before both have done every task.")
@@ -200,7 +232,7 @@ def main(argv=None) -> int:
                 break
     told = [r for r in rows if r["ok"] is not None]
     print(f"\n{bench.table(told)}\n" + "".join(f"\n{m}: {why}" for m, why in basis.items() if why)
-          + f"\nrows: {out}\n{advice(rows, a)}")
+          + f"\nrows: {out}\n{advice(rows, a, use)}")
     return 0 if len(told) == 2 * len(TASKS) else 1
 
 

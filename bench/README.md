@@ -197,19 +197,22 @@ clone's history): it answers "does it work here", not "which is better by how
 much". Five small tasks find a model that fails at simple work; one task more or less is chance.
 
 - `--budget` is what all of it may spend: each run gets what is left as its `--max-usd`, and nothing starts once it is
-  gone. A model ccx has no price of its own for counts at the price models.dev publishes, or else at its family's
-  (`claude-opus-6` at `opus`) or the other model's; the plan says which, and the real cost may then be higher. One run
-  may go over: when its price is such a stand-in, or when its tool tells the tokens only at the end. With no price for
-  either model nothing starts.
+  gone. A model ccx has no price of its own for counts at the price models.dev publishes, or else at that of a
+  similar name (`claude-opus-6` at `opus`) or of the other model; the plan says which, and the real cost may then be higher. A run of a
+  model ccx has no price of its own for, or of a tool that tells its tokens only at the end, may not be stopped in time: it is
+  counted when it ends, and may go over. With no price for either model nothing starts.
+- `opus`, `sonnet`, `haiku`, `pro` and `flash` always mean the tool's newest model, so `--for opus` may compare a model
+  with itself: name the exact old version. The plan says so.
 - Before anything is paid for it checks that each task's hidden tests find the known answer right on your machine
   (a minute or two).
 - It stops when a run did not end normally on that very model: no quota, no login, network down, a name the tool
   refuses, out of time, no answer. It counts for neither model; the last two can be the model's own doing, so look at
-  that run (`ccx show`). ccx remembers a name your account refused, as after any run.
+  that run (`ccx show`). ccx remembers a name your account refused, as after any run, and may first do that task on
+  another model of the tool: that counts for neither, but it is spent.
 - Its runs carry the label `eval-try:...`. A pick by difficulty learns nothing from how they went, and the accuracy
   figures, the run lists of `ccx ui` and the daily page leave them out; `ccx stats` and the spend in `ccx report` and
   `ccx ui` do count them.
-- It changes no setting; it ends with the `ccx models use` line to put the new one in use, and `ccx models back` takes
+- It changes no setting; when the new model did no worse it ends with the `ccx models use` line, and `ccx models back` takes
   that back, also weeks later when it turns out to do worse in real work.
 
 ## If it refuses
