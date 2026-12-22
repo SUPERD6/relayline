@@ -92,7 +92,7 @@ ask again at once with the new `upto`. An answer that was lost can be asked for 
 call your program by itself.
 
 A state is noted when somebody looks, so one that came and went between two looks is not told, only what the job is now.
-A job that waits for the person is listed and followed for three days. `since` can go back about 2,000 changes.
+A job that waits for the person is listed and followed for three days.
 
 ## Connect a program of your own
 

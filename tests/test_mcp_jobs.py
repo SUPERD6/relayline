@@ -338,21 +338,49 @@ class TestJobs(AdapterEnv):
         with mock.patch.dict(os.environ, {**self.env, **more}, clear=True):
             return fn(*args)
 
-    def test_old_changes_are_cleared_away_and_the_count_goes_on(self):
-        jobs = self._jobs()
-        db = jobs._db()
+    def test_an_ended_job_is_told_once_however_much_happens_after_it(self):
+        jobs, rid = self._jobs(), self._record_of(state="finished", ok=True, kind="ok")
+        self.assertEqual(self._told(jobs), [(rid, "done")])
+        upto, db = jobs._news()["upto"], jobs._db()
         with db:
-            for i in range(9):
-                jobs._saw(db, f"20200101-000000-{i:04x}", "running" if i < 2 else "done")
-        upto = jobs._news()["upto"]
-        rid = self._record_of(state="finished", ok=True, kind="ok")
-        self._job_row(jobs, rid)
-        with mock.patch.object(mcp_jobs, "KEPT", 3), mock.patch.object(jobs, "_follow", lambda r: (
-                {} if r != rid else ledger.load_run(jobs.p, r), r != rid)):
-            self.assertEqual(self._told(jobs, upto), [(rid, "done")])
-            self.assertEqual(self._told(jobs, upto), [(rid, "done")])      # and it is one change, however often it is looked at
-        self.assertEqual([r[0] for r in db.execute("SELECT changed FROM states ORDER BY changed")], [1, 2, 8, 9, 10])
+            for i in range(2500):
+                jobs._saw(db, f"20991222-000000-{i:04x}", "done")
         db.close()
+        new = self._record_of(state="finished", ok=True, kind="ok")
+        got = []
+        while (out := (jobs._observe(), jobs._news(upto))[1]).get("jobs"):
+            got += [j["id"] for j in out["jobs"]]
+            upto = out["upto"]
+        self.assertEqual((got.count(rid), got.count(new), len(got)), (0, 1, 2501))
+
+    def test_two_connections_do_not_overwrite_each_other_about_a_waiting_job(self):
+        jobs = self._jobs()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            other = mcp_jobs.Jobs(self.state, "one", "codex", "write", rules_ok=True)
+        rid = jobs._put_off({"task": "add half.py", "to": "codex"}, "write", {})["id"]
+        with mock.patch.object(jobs, "_consent", return_value={"state": "needs the person"}), \
+                mock.patch.object(other, "_consent", return_value=None):   # the rules are settled for that one only
+            for each in (jobs, other) * 3:
+                self.assertEqual(self._told(each), [(rid, "needs the person")])
+        self.assertEqual(jobs._news()["upto"], "1.0")
+
+    def test_a_late_fix_round_is_part_of_its_job(self):
+        jobs = self._jobs()
+        rid = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s1",
+                              review={"verdict": "issues", "issues": ["x"], "by": "claude"})
+        os.utime(jobs.p.runs / rid / "run.json", (time.time() - 40,) * 2)
+        self.assertEqual(self._told(jobs), [(rid, "review found problems")])
+        self._record_of(state="finished", ok=True, kind="ok", review_round=1, resumed_from=rid, review_of=rid, session_id="s1")
+        self.assertEqual(self._told(jobs), [(rid, "done")])
+
+    def test_a_job_of_a_project_inside_this_one_is_told_to_both(self):
+        inner = self.repo / "sub"
+        inner.mkdir()
+        subprocess.run([*SERVER, "init", "--state", str(self.state), "--project", str(inner), "--room", "two",
+                        "--members", "claude", "codex"], check=True, capture_output=True)
+        rid = self._record_of(state="finished", ok=True, kind="ok", cwd=str(inner))
+        for jobs in (self._jobs(), self._in_env(mcp_jobs.Jobs, self.state, "two", "claude", "write")):
+            self.assertEqual(self._told(jobs), [(rid, "done")])
 
     def test_the_end_of_a_job_is_told_however_late_somebody_looks(self):
         jobs, rid = self._jobs(), self._record_of(state="finished", ok=True, kind="ok")
@@ -361,7 +389,10 @@ class TestJobs(AdapterEnv):
         with db:
             jobs._saw(db, rid, "running")
         db.close()
-        self.assertEqual(self._told(jobs), [(rid, "done")])
+        with mock.patch.object(jobs, "_items", return_value=[]):           # also when the list no longer shows it
+            self.assertEqual(self._told(jobs), [(rid, "done")])
+        shutil.rmtree(jobs.p.runs / rid)
+        self.assertEqual(jobs.call("ccx_show", {"id": rid})["state"], "failed")       # its record is gone, its id is not
 
     def test_a_start_given_up_for_a_new_one_is_not_told_as_running(self):
         jobs, ask = self._jobs(), {"task": "add half.py", "to": "codex", "request_id": "r"}
@@ -391,7 +422,7 @@ class TestJobs(AdapterEnv):
         with mock.patch.object(mcp_jobs.Jobs, "_started", cancelled), self.assertRaisesRegex(mcp_jobs.Rejected, "cancelled"):
             with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "20"}, clear=True):
                 jobs.run({"task": "add half.py", "to": "codex"}, cancel)
-        (rid, state), = self._told(jobs)
+        (rid, state), = [(j["id"], j["state"]) for j in jobs._news("0.0")["jobs"]]     # at once, not at the next look
         self.assertEqual((state, jobs.call("ccx_show", {"id": rid})["state"]), ("stopped", "stopped"))
 
     def test_a_job_that_was_only_slow_is_not_started_twice(self):
@@ -418,6 +449,8 @@ class TestJobs(AdapterEnv):
         for rid in (bad, good):
             self._job_row(jobs, rid, rid)
         self.assertIn((good, "done"), self._told(jobs))
+        self._record_of(state="finished", ok=True, kind=["x"])
+        self.assertIn(good, " ".join(jobs.call("ccx_show", {})["jobs"]))
 
     def test_news_stays_in_its_room(self):
         other = self.top / "other"

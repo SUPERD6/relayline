@@ -31,7 +31,6 @@ NOTHING_RAN = ("refused", "not_delegated", "never_began")
 STATES = ("running", "needs the person", "done", "partial", "blocked", "failed", "check failed", "review found problems",
           "stopped", "interrupted", "not started")         # of a job; docs/mcp-jobs.md says what each means. Add, never rename
 ENDED = STATES[2:10]                                        # these do not change any more
-KEPT = 2000                 # the last changes of state that `since` can still tell
 OURS = ("user", "ccx", "ccx-review", "unknown")           # what records call the person and ccx itself
 AGAIN = "tell the person; when they have done it, send the same call again"
 PART = 4000                 # characters of one `part`
@@ -106,8 +105,9 @@ class Jobs:
                     request_id TEXT, digest TEXT, created REAL, run_id TEXT UNIQUE, mode TEXT, after TEXT, title TEXT,
                     withdrawn INTEGER DEFAULT 0, UNIQUE(room, sender, request_id))""")
                 # the state each job was last seen in; `changed` counts up over all of them, so no clock is compared
-                box.db.execute("CREATE TABLE IF NOT EXISTS states (run_id TEXT PRIMARY KEY, room TEXT, state TEXT, title TEXT, "
-                               "changed INTEGER)")
+                # (no row is ever removed: about 100 bytes a job, and a job without one would be told as new)
+                box.db.execute("CREATE TABLE IF NOT EXISTS states (room TEXT, run_id TEXT, state TEXT, title TEXT, "
+                               "changed INTEGER, PRIMARY KEY(room, run_id))")
         finally:
             box.db.close()
         self.inside = nested.inside_job(self.p) if level != "look" else None
@@ -603,11 +603,11 @@ class Jobs:
 
     def _saw(self, db, rid: str, state: str, title: str = "", was: str | None = None) -> None:
         """Note the state of a job when it is another one than before. In the caller's write transaction."""
-        old = db.execute("SELECT state FROM states WHERE run_id=?", (rid,)).fetchone()
+        old = db.execute("SELECT state FROM states WHERE room=? AND run_id=?", (self.room, rid)).fetchone()
         if old and old["state"] == state or was is not None and (old["state"] if old else "") != was:
             return                                         # no news, or another server has seen more meanwhile
         db.execute("INSERT INTO states (run_id,room,state,title,changed) SELECT ?,?,?,?,coalesce(max(changed),0)+1 FROM states "
-                   "WHERE true ON CONFLICT(run_id) DO UPDATE SET state=excluded.state, changed=excluded.changed",
+                   "WHERE true ON CONFLICT(room, run_id) DO UPDATE SET state=excluded.state, changed=excluded.changed",
                    (rid, self.room, state, title))
 
     def _observe(self, listed: bool = True) -> None:
@@ -624,10 +624,14 @@ class Jobs:
             db.close()
         look = {rid: "" for rid, state in seen.items() if state not in ENDED and (state != "not started" or rid in jobs)}
         look |= {rid: "" for rid, new in jobs.items() if new and rid not in seen}
-        if listed:                                         # those also when they had ended: a late fix round is part of a job
-            look |= {self._first(i["run_id"]): i["title"] for i in self._items()}
+        for i in self._items() if listed else ():
+            rid = self._first(i["run_id"])
+            if rid not in seen or rid != i["run_id"]:      # a fix round may begin after the job was seen to end
+                look[rid] = i["title"]
         look = {rid: title for rid, title in look.items() if rid not in waiting}
-        look |= {rid: r["title"] for rid, r in waiting.items() if r["created"] > recent and seen.get(rid) not in ENDED}
+        # what stands in its way depends on how the one that asked is connected, so only that one asks again
+        look |= {rid: r["title"] for rid, r in waiting.items() if r["sender"] == self.actor and r["created"] > recent
+                 and seen.get(rid) not in ENDED}
         news, asked = [], {}
         for rid, title in look.items():
             try:
@@ -650,7 +654,6 @@ class Jobs:
                     db.execute("BEGIN IMMEDIATE")
                     for rid, state, title, was in news:
                         self._saw(db, rid, state, _cut(title, 70), was)
-                    db.execute("DELETE FROM states WHERE state<>'running' AND changed<=(SELECT max(changed) FROM states)-?", (KEPT,))
             finally:
                 db.close()
 
@@ -749,14 +752,13 @@ class Jobs:
         return rec or {"run_id": rid, "state": "running"}, running
 
     def _told(self, rid: str) -> dict | None:
-        """The last word on a job whose start came to nothing: `since` named it, so its id must not be unknown here."""
+        """The last word on a job of which nothing is left: `since` named it, so its id must not be unknown here."""
         db = self._db()
         try:
-            row = db.execute("SELECT state FROM states WHERE room=? AND run_id=? AND state='not started'",
-                             (self.room, rid)).fetchone()
+            row = db.execute("SELECT state FROM states WHERE room=? AND run_id=?", (self.room, rid)).fetchone()
         finally:
             db.close()
-        return {"id": rid, "state": row["state"], "why": "nothing ran under this id"} if row else None
+        return {"id": rid, "state": row["state"], "why": "nothing ran under this id" if row["state"] == "not started" else "its record is gone"} if row else None
 
     def show(self, a: dict, cancel) -> dict:
         if a.get("since"):
@@ -992,8 +994,13 @@ class Jobs:
         held = [f"{r['run_id']} {self._still_waiting(r)['state']}: {r['title']}" for r in put_off[:5]]
         if len(put_off) > 5:
             held.append(f"and {len(put_off) - 5} more that were put off")
-        lines = held + [f"{i['run_id']} {self._state(*self._record(i['run_id']))} {i.get('worker') or ''}: {_cut(i['title'], 70)}"
-                        for i in items[:10]]
+        for i in items[:10]:
+            try:
+                state = self._state(*self._record(i["run_id"]))
+            except (Rejected, ValueError, KeyError, TypeError, AttributeError):       # one damaged record hides no other job
+                state = "(record cannot be read)"
+            held.append(f"{i['run_id']} {state} {i.get('worker') or ''}: {_cut(i['title'], 70)}")
+        lines = held
         if len(items) > 10:
             lines.append(f"and {len(items) - 10} more")
         notes = [f"{r['sender']}: {_cut(r['message'], 240)}" for r in rows[:5]]
