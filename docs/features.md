@@ -1622,6 +1622,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - Gemini: `auto_edit` approval mode.
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its
     default session-log upload to DeepSeek and its telemetry for these runs.
+  - `.git/config` can still be written: `git push -u`, `git checkout --track` and `git branch -m` need it, so ccx does
+    not block it (Codex's `workspace-write` sandbox keeps `.git` read-only by itself). A write run compares it before and
+    after instead, and names every other key that changed in the receipt (`git_config_changed`, with `needs_lead`): it
+    is in no diff, and `ccx undo` does not put it back. Names only, never values (#1656). Someone else's change in the
+    same minutes is named too. Hooks in `.git/hooks`, files the config includes and your global git config are not compared.
   - `--mode read` makes any of them analysis-only by request; Codex's is its read-only sandbox, Claude's is an allow-list with a pre-run command check (#706) and partial deny rules (#672), still not a write barrier (#650, #682); Gemini's plan mode and DeepSeek's read-only mode have not been tested as write barriers. Parallel writers go to separate git worktrees.
 - Worktree placement: `[worktree] location = "sibling"` keeps the existing default,
   `<repo parent>/.ccx-worktrees/<repo name>/<run_id>`. Set `ccx config set worktree.location inside` to put new

@@ -28,10 +28,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace as _copy_request
+from dataclasses import dataclass, field, replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, plan_check, quota, recover, subagents
+from . import agents, allowlist, childenv, context_share, dispatch, gitconfig, learn, ledger, plan_check, quota
+from . import recover, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
@@ -112,6 +113,7 @@ class Request:
     max_usd: float | None = None    # P0-15 --max-usd: cap on this whole delegation (attempts, review, fix round)
     chain_usd: float = 0.0          # what the chain spent before this run (a fix round: its first run + review)
     chain_unknown: int = 0          # #1060: attempts of those earlier runs whose cost is unknown (learn.cost_unknown)
+    git_config_before: gitconfig.State | None = field(default=None, repr=False)     # #1656: before the first run
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
@@ -1551,7 +1553,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 return
     threading.Thread(target=_beat, name=f"ccx-beat-{run_id}", daemon=True).start()
     board_run({**record, "label": req.label or req.brief}, "started")      # as the UI shows it: what was asked
+    git_config = None
     if req.mode == "write":
+        git_config = req.git_config_before or gitconfig.state(cwd)      # #1656; values in it: never into the record
         # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
         # from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
         # chain puts back what the chain changed. Before, a fix run had none: resuming it gave a review no diff.
@@ -2488,6 +2492,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             cs = None
         if cs and (cs["uncommitted"] or cs["committed"]):
             record["commit_state"] = cs
+        if names := gitconfig.changed(git_config):
+            record["git_config_changed"] = names
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
@@ -2583,7 +2589,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               merge_of=req.merge_of or (run_id if req.finish_note else None),
                               finish_note=req.finish_note, max_usd=req.max_usd,
                               chain_usd=req.chain_usd + _spent(record),
-                              chain_unknown=req.chain_unknown + _unknown(record)), p)
+                              chain_unknown=req.chain_unknown + _unknown(record),
+                              git_config_before=git_config), p)
         except DispatchStopped:
             record["stop_requested"] = True
             _write_record(run_dir, record)
@@ -3179,6 +3186,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
+    if record.get("git_config_changed"):          # #1656: a warning; changes no ok or gate
+        out["git_config_changed"] = record["git_config_changed"]
+        out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + gitconfig.said(
+            record["git_config_changed"])
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):

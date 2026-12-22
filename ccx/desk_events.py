@@ -48,7 +48,7 @@ def _stuck(reason, basis, since, now):
 def _needs_lead(rec, facts):
     # delegate.compact derives needs_lead at print time. Read its stored signals, never run compact or parse its prose.
     review, check = rec.get("review"), rec.get("check")
-    return (rec.get("needs_lead") or rec.get("max_usd")
+    return (rec.get("needs_lead") or rec.get("max_usd") or rec.get("git_config_changed")
             or rec.get("kind") in ("needs_lead", "needs_write", "check_baseline_failed", "check_broken",
                                    "no_answer", "no_changes", "env", "review_failed")
             or facts.get("review") == "issues"
