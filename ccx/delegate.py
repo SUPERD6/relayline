@@ -762,17 +762,17 @@ def _blind_note(n: int) -> str:
 
 
 def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since: float,
-                 budget: float | None = None, cwd: Path | None = None, blind: list | None = None):
+                 budget: float | None = None, cwd: Path | None = None):
     """While a sub-agent runs, what its own sub-agents have spent; a reason to stop once over the cap: this
     piece's budget, else `[subagents] max_usd` (default $2 API-equivalent per attempt). Codex: its child session
     files; Claude: <session>/subagents/*.jsonl (F12). A child whose usage cannot be read (#1564) is not counted: that is
-    said once on stderr, and `blind` holds the ids of the last look for the run's record."""
+    said once on stderr, and `check.blind` holds the ids of the last look for the run's record."""
     from .agents import NAMES, get
     if cli not in NAMES or not get(cli).live_cost:      # its sub-agents' spend is seen while it runs (#1199)
         return None
     cap = subagents.cap_usd(budget, cfg)
     where = "--budget" if budget is not None else "[subagents] max_usd"
-    blind = [] if blind is None else blind
+    blind: list = []
     said = []
 
     def check():
@@ -804,6 +804,7 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
             return (f"stopped: its own sub-agents spent {money(usd)} (cap {money(cap)}, {where}); add budget and "
                     f"continue with `ccx resume {record['run_id']} --budget <usd>`, or split it with `ccx q`")
         return None
+    check.blind = blind
     return check
 
 
@@ -1922,12 +1923,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
         hb = _Heartbeat(p, cwd, req.task if req.step else None, cli)
         events = _EventLog(run_dir / f"events.{len(record['attempts'])}.log")
-        blind: list = []                 # its own sub-agents' sessions whose usage cannot be read (#1564)
         try:
+            watch = _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None
             oc, so, se = execute(cli, inv, timeout, child_env,
-                                 on_session=on_session, watch=_spend_watch(p, cfg, cli, spec, record, t0,
-                                                                           req.budget_usd, cwd, blind)
-                                 if req.allow_subagents else None,
+                                 on_session=on_session, watch=watch,
                                  watch_every=float((cfg.get("subagents") or {}).get("watch_every_sec", 20)),
                                  on_start=on_start, stop_file=stop_file, stall_sec=stall_sec, on_line=events.add)
         except BaseException:
@@ -2002,6 +2001,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             (run_dir / f"stderr.{n}.log").write_text(se, encoding="utf-8")
         session = oc.session_id or session
         codex_total = None
+        blind = getattr(watch, "blind", [])     # its own sub-agents' sessions whose usage cannot be read (#1564)
         if recovered and cli == "codex":
             codex_total = recovered[1]          # already this attempt's own usage; remember the running total
             if codex_total and oc.session_id:
