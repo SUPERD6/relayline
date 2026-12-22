@@ -65,12 +65,39 @@ def test_codex_requests_come_from_the_rollout_since_the_attempt_began(tmp_path):
     assert reqstats.attempt_inputs("gemini", "anything", "g", t0) == []
 
 
+def test_what_was_sent_before_and_not_read_from_the_cache_was_paid_for_again():
+    # (input, of it from the cache): grows normally; loses all but 2,000; grows normally again
+    assert reqstats.repaid([(30_000, 12_000), (40_000, 30_000), (41_000, 2_000), (42_000, 41_000)]) == 38_000
+    assert reqstats.repaid([(30_000, 0), (90_000, 29_500)]) == 0             # a big new tool result is new, not lost
+    assert reqstats.repaid([(30_000, 0), (31_000, 25_000)]) == 0             # 5,000 lost: not over the floor
+    assert reqstats.repaid([(200_000, 0), (201_000, 181_000)]) == 0          # 19,000 of 200,000: under a tenth
+    assert reqstats.repaid([(100_000, 90_000), (20_000, 0)]) == 0            # compacted: other text, not the same again
+    assert reqstats.repaid([(30_000, 0)]) == reqstats.repaid([]) == 0
+
+
+def test_measure_reads_the_cache_of_each_request(tmp_path):
+    so = "\n".join([_asst("m1", 2, 9_000, 6_000), _asst("m2", 2, 15_500, 0), _asst("m3", 2, 500, 15_502)])
+    got = reqstats.measure("claude", so, None, 0)
+    assert (got["requests"], got["first_input"], got["first_cached"]) == (3, 15_002, 6_000)
+    assert got["repaid_tokens"] == 15_002                                    # m2 read nothing back
+    assert "first_cached" not in reqstats.measure("claude", so, None, 0, fresh_session=False)
+    t0 = time.time() - 100
+    _rollout(tmp_path, "cx-1", [(t0 + 1, 20_000), (t0 + 20, 24_000)])        # the fake caches half of each
+    got = reqstats.measure("codex", "", "cx-1", t0, home=tmp_path)
+    assert (got["first_cached"], got["repaid_tokens"]) == (10_000, 8_000)
+    assert reqstats.measure("gemini", "x", "g", t0) == {}                    # unknown stays unknown, not 0
+
+
 def test_run_fields_sum_requests_and_weigh_the_mean_input_by_requests():
     atts = [{"requests": 3, "input_per_request": 20, "first_input": 10, "request_inputs": [10, 20, 30]},
             {"usage": {}},                                                  # an attempt that recorded nothing
             {"requests": 2, "request_inputs": [40, 50]}]                    # no mean stored: computed from the list
     assert reqstats.run_fields(atts) == {"requests": 5, "prefix_tokens": 30, "first_input": 10}
     assert reqstats.run_fields([{"usage": {}}]) == {}
+    atts[0].update(first_cached=4, repaid_tokens=0)
+    atts[2].update(first_input=40, first_cached=9, repaid_tokens=7_000)
+    assert reqstats.run_fields(atts) == {"requests": 5, "prefix_tokens": 30, "first_input": 10, "first_cached": 4,
+                                         "repaid_tokens": 7_000}
     # malformed attempts are skipped, never an error: ledger.append must not fail a run
     bad = [{"requests": "x"}, {"requests": 2, "request_inputs": [None, 3]}, {"requests": 1, "input_per_request": 7}]
     assert reqstats.run_fields(bad) == {"requests": 1, "prefix_tokens": 7, "first_input": None}
@@ -93,6 +120,7 @@ class TestLedgerAndPage(Env):
         self._run("rNew", "codex", [{"agent": "codex", **base, "requests": 4, "prefix_tokens": 18400,
                                      "request_inputs": [12000, 18000, 18800, 26000]}], label="x")
         self._run("rTwo", "codex", [{"agent": "codex", **base, "requests": 2, "prefix_tokens": 20000,
+                                     "first_input": 19000, "first_cached": 8000, "repaid_tokens": 10000,
                                      "request_inputs": [19000, 21000]}], label="y")
         self._run("rOld", "codex", [{"agent": "codex", **base}], label="z")               # before this ruler existed
         self._run("rCl", "claude", [{"agent": "claude", **base, "rung": "claude:sonnet:medium", "model": "sonnet",
@@ -104,9 +132,13 @@ class TestLedgerAndPage(Env):
         items = {r["run_id"]: r for g in d["tasks"] for r in g["runs"]}
         assert (items["rNew"]["requests"], items["rNew"]["prefix_tokens"]) == (4, 18700)
         assert (items["rOld"]["requests"], items["rOld"]["prefix_tokens"]) == (None, None)
+        assert (rows["rTwo"]["first_cached"], items["rTwo"]["repaid_tokens"], items["rNew"]["repaid_tokens"]) == (
+            8000, 10000, None)                                             # not recorded is not 0
         cx = d["totals"]["by_agent"]["codex"]
         # over the codex runs that recorded it: (4 + 2) / 2 requests a run; the median of the runs' means
         assert (cx["measured_runs"], cx["requests_per_run"], cx["prefix_median"]) == (2, 3.0, 19350)
+        assert (cx["repaid_tokens"], cx["repaid_share"]) == (10000, 0.25)       # of rTwo's 40,000, the one that knows
+        assert d["totals"]["by_agent"]["claude"]["repaid_share"] is None
         assert "requests_per_run" not in d["totals"]["by_agent"].get("?", {})
         assert (d["totals"]["measured_runs"], d["totals"]["requests_per_run"]) == (3, 3.7)
         # the page's strings for both lines exist in both languages (app.js uses t("tok_req") / t("tok_req_avg"))
@@ -115,6 +147,7 @@ class TestLedgerAndPage(Env):
         for lg in ("zh", "en"):
             assert "{n}" in s[lg]["tok_req"] and "{f}" in s[lg]["tok_req_first"] and "{k}" in s[lg]["tok_req_each"]
             assert all(x in s[lg]["tok_req_avg"] for x in ("{n}", "{m}"))
+            assert "{k}" in s[lg]["tok_req_repaid"] and all(x in s[lg]["tok_req_repaid_all"] for x in ("{k}", "{p}"))
             assert "{f}" in s[lg]["tok_req_first_med"] and "{k}" in s[lg]["tok_req_each_med"]
         assert "{n}" not in s["en"]["tok_req_1"]
 
@@ -138,6 +171,7 @@ class TestEndToEnd(Env):
         assert a["requests"] >= 1 and a["prefix_tokens"] == 19245 and a["first_input"] == 19245
         row = next(x for x in ledger.rows(Paths(self.hub)) if x.get("run_id") == out["run_id"])
         assert (row["requests"], row["prefix_tokens"], row["first_input"]) == (a["requests"], 19245, 19245)
+        assert row["first_cached"] == a["first_cached"] and row["repaid_tokens"] == a["repaid_tokens"]
 
     def test_a_run_without_records_adds_nothing(self):
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--mode", "read", "x")
