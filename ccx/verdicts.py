@@ -183,7 +183,8 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
         mine = [e for e in events if e.get("role") == "builtin" and e.get("session") in ids]
         if mine:
             agent = rung.split("-")[0]
-            cost = round(sum(learn.price_usd(p, agent, e["model"], e["usage"]) or 0 for e in mine), 6)
+            each = [learn.price_usd(p, agent, e["model"], e["usage"]) for e in mine]
+            cost = None if None in each else round(sum(each), 6)
     tr = learn.module(p, "routing")
     with tr._Lock(tr.state_path()):
         pri, st = tr.load_priors(), tr.load_state()
@@ -194,7 +195,8 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
     ledger.append_event(p, {"type": "builtin_verdict", "rung": rung, "b": b, "ok": ok, "cost_usd": cost,
                             "agent_id": agent_id, "note": note, "ts": time.time()})
     return {"builtin": rung, "verdict": ok, "cost_usd": cost, "learned": learned,
-            **({} if cost is not None or not agent_id else {"note": "no transcript found for that id: cost not learned"})}
+            **({} if cost is not None or not agent_id else {"note": "no transcript found for that id, or no "
+                                                                      "price for its model: cost not learned"})}
 
 
 def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "") -> dict:

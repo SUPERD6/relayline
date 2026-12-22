@@ -590,7 +590,10 @@ def _probe_agent(p, agent: str) -> dict:
     row = {"ts": time.time(), "agent": agent, "source": "probe", "readings": 0,
            "cost_usd": None, "ae_usd": None, "target_usd": 0.005}
     model = tiermodels.model(cfg, "T1", agent)
-    from . import allowlist
+    from . import allowlist, modeltable
+    old = next((o for o, new in modeltable.in_use(p).get(agent, {}).items() if new == model), None)
+    if old and learn.is_unavailable(p, agent, model):      # `ccx models use` named one this account does not have
+        model = old
     v = allowlist.verdict(cfg, agent, model)
     if not v["allowed"]:       # #1059: a probe is a real request on the T1 model; no list entry for it, no probe
         row["skipped"] = (f"the quota probe would use {agent}:{model}, which is not in security.allowed_models "

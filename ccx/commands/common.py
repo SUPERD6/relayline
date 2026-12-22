@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import learn, ledger, quota, router, tiermodels
 from ..agents import auto_routed, reads_lead
-from ..config import DELEGATE_AGENTS
+from ..config import DELEGATE_AGENTS, paths
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..runners import find_bin, same_process
@@ -151,7 +151,9 @@ def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
         return "claude"
     if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
         return "gemini"
-    return None
+    from .. import modeltable                       # a name of their own that `ccx models use` replaced in the tiers
+    was = [a for a, olds in modeltable.in_use(paths()).items() if model in olds]
+    return was[0] if len(was) == 1 else None
 
 
 CONTINUE_WINDOW_SEC = 3600      # the prompt cache lives 1 h: older sessions would be re-read at full price

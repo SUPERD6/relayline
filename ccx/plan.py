@@ -130,8 +130,8 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
             keep.append(spec)
         elif learn.price_usd(p, ag, spec["model"], {"output_tokens": 1}) is None:
             why = why or (f"{ag}: no price for model {spec['model']!r}, so its daily_usd cap can't be kept; add "
-                          f"prices.\"{spec['model']}\" = {{ input = .., cached = .., output = .. }} (USD per 1M "
-                          f"tokens) to [providers.{ag}] in your tiers.toml")
+                          f"prices.\"{spec['model']}\" = {{ input = .., cached = .., output = .. }} (USD per 1M tokens) "
+                          f"to [{'providers' if provider_of(cfg, ag) else 'pay_per_token'}.{ag}] in your tiers.toml")
         elif ledger.spent_today(p, ag) >= cap:
             why = why or (f"{ag}: today's budget is used up (daily_usd = {cap:g}); raise it, wait until tomorrow, "
                           f"or pick another agent")
