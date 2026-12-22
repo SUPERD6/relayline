@@ -83,6 +83,9 @@ ADAPTER = Adapter(
     context_file="AGENTS.md", start_hook=None,
     permissions="read-only / write flags (config [permissions.example])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
+    # with quota_readable=True also quota_source="<word>": `ccx agents --now` says where the reading came from
+    # (strings.json, avail_src_<word>) and shows no quota without it. A CLI that prints its own quota or models without
+    # a model: ask_quota=, ask_models= (see antigravity.py), and asks_since=(1, 2) when older versions lack them
     live_cost=False, turn_hook=False,
     sessions=None,                        # "ccx.agents.sessions_<name>:SESSIONS" (a ccx.sessions.Sessions) once ccx
                                           # can find and read its conversations and usage; None: said to be unread

@@ -384,6 +384,22 @@ def pace(readings: list[dict], now: float | None = None) -> dict:
     return out
 
 
+def windows(readings: list[dict]) -> dict:
+    """pace(), with each window's `at` (when its last reading was taken) and `minutes` (its length) as numbers. For
+    `ccx agents --now` and the page alike."""
+    last = {}
+    for r in readings:                   # in no order: Codex's come file by file, newest file first
+        if _valid_reading(r) and (r["window"] not in last or r["ts"] >= last[r["window"]]["ts"]):
+            last[r["window"]] = r
+    return {win: {**w, "at": last[win]["ts"], "minutes": last[win].get("window_minutes")}
+            for win, w in pace(readings).items()}
+
+
+def is_tight(w: dict, limit: float) -> bool:
+    """A window with a known share that is over `limit` (quota.avoid_above) or on course to run out before its reset."""
+    return w["used"] > limit or (w.get("projected") or 0) > 1
+
+
 @reading_scope()
 def pressure(p, given: dict | None = None, *, write_cache: bool = True) -> dict:
     """agent -> projected share of its tightest window by its reset (what the total cost prices quota with).
@@ -450,10 +466,10 @@ def _stops_file(p) -> Path:
 
 def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict:
     """Why an attempt was taken for a quota stop (H2): Claude's rejected rate_limit_event as it came, else the hint
-    in runners.QUOTA_HINTS that matched and the words around it. Kept so a wrong call ("quota" in a task's own
+    (runners.quota_hint) that matched and the words around it. Kept so a wrong call ("quota" in a task's own
     text, a new wording of a real limit) can be found and the hints corrected, without spending quota to test."""
-    from .quota_signals import _RESET_RE as RESET_RE
-    from .runners import QUOTA_HINTS, match_hint
+    from .quota_signals import _RESET_RE, _RESET_TODAY_RE
+    from .runners import quota_hint
     if cli == "claude":
         for line in stdout.splitlines():
             if '"rate_limit_event"' not in line:
@@ -469,13 +485,13 @@ def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict
                 return {"by": "rate_limit_event", "event": {k: info.get(k) for k in (
                     "status", "rateLimitType", "resetsAt", "overageStatus", "isUsingOverage") if k in info}}
     text = " ".join(x for x in (error, stderr[-4000:], stdout[-4000:]) if x)
-    match = match_hint(text, QUOTA_HINTS)
+    match = quota_hint(text)
     if match:
         hint, i = match
         end = i + 160
-        # #1190: Codex's reset time sits after the hint; keep that sentence, but only a whole "try again at <date>
+        # #1190: Codex's reset time sits after the hint; keep that sentence, but only a whole "try again at [<date>]
         # <time>" within 600 characters of the hint, so the text stays bounded whatever else the output holds
-        again = RESET_RE.search(text, i, i + 600)
+        again = _RESET_RE.search(text, i, i + 600) or _RESET_TODAY_RE.search(text, i, i + 600)
         if again:
             end = max(end, again.end())
         return {"by": "hint", "hint": hint, "text": " ".join(text[max(0, i - 160): end].split())}
