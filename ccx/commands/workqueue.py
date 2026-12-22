@@ -645,13 +645,11 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             wq.update(root, it["id"], summary=route.get("advice"))
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": route.get("advice")}
         resume = it.get("run") if it.get("resume") else None
-        if resume and (agent := ledger.load_run(p, resume).get("to")) and agent != kw["to"]:
-            kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's,
-            #                                       not the one routing just picked for another vendor
+        if resume and (agent := ledger.load_run(p, resume).get("to")):
+            kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
+            #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
         if warm and (resume or ledger.load_run(p, warm).get("to") != kw["to"]):
             warm = None                    # it goes on in its own session, or (#1612) was routed to another agent
-            if got is not None:
-                got["fresh"] = True
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
         # (ledger.new_run_id makes its folder: two pieces started in the same second can no longer draw one id and
         # share a run folder and a ccx/<run> branch)
@@ -685,6 +683,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         brief = (RESUME_NOTE if resume else "") + spec["brief"] + decisions.answers(questions)
         # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
+        if got is not None:
+            got["warm"] = bool(warm)
         rec = run(Request(brief=brief, mode=spec["mode"], mode_source=spec["mode_source"], run_id=live,
                           queue_run=(got or {}).get("queue_run"),
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
@@ -1012,7 +1012,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
             kind = _pressure(got.get("rec"))
             if kind:
                 hit.setdefault("stop", _backpressure(kind, got.get("rec")))
-            return {**res, **({"warm": False} if got.get("fresh") else {})}, got.get("rec")
+            return {**res, **({} if got.get("warm") else {"warm": False})}, got.get("rec")
         done += lanes.run_lanes(lanes.split(batch, n, lambda it: (it.get("to"), it.get("mode"))), step,
                                 lanes.limits(cfg), width)
         wq.close_parents(root)

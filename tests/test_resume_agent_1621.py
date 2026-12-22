@@ -1,5 +1,7 @@
 """A queue piece that goes on in its own earlier session keeps that session's agent and model, whatever routing says
 now, and only a piece that went on in the lane's session is `warm` (#1621)."""
+import json
+
 from ccx import queue as wq
 from test_queue_pipeline import QEnv
 
@@ -46,3 +48,27 @@ class TestResumeAgent(QEnv):
         self.assertIn("run", res[0])
         self.assertEqual((res[1]["skipped"], res[1]["warm"]), ("budget reached", False))
         self.assertNotIn("continued_from", res[1])
+
+    def test_the_same_agents_other_model_too(self):
+        ids, first = self.interrupted()
+        wq.update(self.work, ids[0], kind=None, minutes=5, to="claude")          # routing: Claude, a smaller model
+        other = self.q("add", "rework part 0 of the scheduler", "--mode", "read", "--minutes", "5", "--to", "claude")["id"]
+        res = {r["id"]: r for r in self.q("run", "--from", "codex", "--max", "1")["results"]}
+        self.assertNotEqual(self.rec(res[other]["run"])["attempts"][0]["model"], self.rec(first[ids[0]])["attempts"][0]["model"])
+        self.check(res[ids[0]], first)
+
+    def test_a_run_that_moved_off_a_provider_stays_where_it_went(self):
+        ids, first = self.interrupted()
+        f = self.hub / "ccx" / "runs" / first[ids[0]] / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        f.write_text(json.dumps({**rec, "provider": "deepseek"}), encoding="utf-8")      # as an escalation leaves it
+        res = self.q("run", "--from", "claude", "--max", "1")["results"]
+        self.check(res[0], first)
+        self.assertIsNone(self.rec(res[0]["run"])["provider"])
+
+    def test_a_stale_receipt_in_the_lanes_session_is_warm(self):
+        from ccx import lanes
+        lim = {"max_blocks": 5, "max_tokens": 10 ** 9}
+        rec = {"run_id": "r1", "ok": True, "result": {"status": "done"}, "session_id": "s", "attempts": []}
+        out = lanes.walk([1, 2, 3], lambda it, warm: (({}, rec) if it == 1 else ({"status": "ignored"}, None)), lim)
+        self.assertEqual([r["warm"] for r in out], [False, True, False])

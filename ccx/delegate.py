@@ -1247,7 +1247,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.mode = prev["mode"]
         req.route = req.route or prev.get("route")
         req.task, req.step = req.task or prev.get("task"), req.step or prev.get("step")
-        req.provider = req.provider or prev.get("provider")
+        # not of a run that began on a provider and moved to another agent: its session and model are that agent's (#1621)
+        req.provider = req.provider or (prev.get("provider") if prev.get("provider") == prev.get("to") else None)
         if req.user_task is None:
             req.user_task = prev.get("user_task")
         # the same task: a lead's `ccx resume` keeps its label (the queue finds a piece's runs by `q:<id>`), its

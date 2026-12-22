@@ -83,12 +83,12 @@ def commit_block(rec: dict) -> str | None:
 
 def walk(lane: list, step: Callable, lim: dict, n: int = 0) -> list[dict]:
     """Run one lane in order. step(item, warm_run_id or None) -> (result dict, run record or None). A result with
-    `warm: False` did not go on in the session it was offered (#1612): the lane goes on from this piece's own. Nor
-    did one without a record: it never ran."""
+    `warm: False` did not go on in the session it was offered (#1612), nor did a `skipped` one: the lane goes on from this
+    piece's own, if it has one."""
     out, warm, blocks, tokens = [], None, 0, 0
     for it in lane:
         res, rec = step(it, warm)
-        if warm and (rec is None or res.get("warm") is False):
+        if warm and (res.get("warm") is False or "skipped" in res):
             warm, blocks, tokens = None, 0, 0
         res = {**res, "lane": n, "warm": bool(warm)}
         if warm:
