@@ -666,6 +666,37 @@ class TestJobs(AdapterEnv):
         self.assertEqual(rows, [], again)
         self.assertEqual([r for r in nested.look(Paths(self.hub))[0]], [])
 
+    def test_a_cancelled_start_that_stops_late_is_forgotten_then(self):
+        """`ccx stop` answers before the run has ended (still preparing, or a slow machine); the job is looked at again."""
+        jobs, real, late = self._jobs(), mcp_jobs.Jobs._ccx, []
+
+        def asked(this, *argv, rid=None):
+            if argv[0] != "stop":
+                out = real(this, *argv, rid=rid)
+                gone.set()                                                 # cancelled while it starts
+                return out
+            if ends == "hang":
+                late.append(threading.Timer(1.5, real, (this, *argv)))
+                late[0].start()
+            return {"requested": True, "stopped": False}
+        for ends, rows in (("hang", 0), ("done", 1)):                      # one that was done before the stop keeps its place
+            gone, a = threading.Event(), {"task": "add half.py", "to": "codex", "request_id": ends}
+            late.clear()
+            with mock.patch.dict(os.environ, self.env | {"FAKE_STATUS_CODEX": ends, "FAKE_HANG_S": "60"}, clear=True), \
+                    mock.patch.object(mcp_jobs.Jobs, "_ccx", asked):
+                self.assertRaises(Rejected, jobs.run, a, gone)
+                [t.join() for t in late]
+            db = sqlite3.connect(self.state / "receipts.sqlite3")
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], rows, ends)
+            db.close()
+
+    def test_a_stopped_job_is_listed_as_stopped(self):
+        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="60")
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        c.call("decide", id=rid, decision="stop")
+        self.assertEqual(self.done(c, rid)["state"], "stopped")
+        self.assertIn(f"{rid} stopped", c.call("show")["jobs"][0])
+
     def test_a_client_that_leaves_does_not_lose_the_job_it_asked_for(self):
         c = self.client()
         c.begin("run", task="add half.py", to="codex", request_id="r")

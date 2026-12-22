@@ -210,8 +210,7 @@ class Jobs:
             return self._refused(out)
         out = self._started(rid, mode, why)
         if cancel.is_set():                                # nobody will read its id
-            if self._ccx("stop", rid, "--wait", "10").get("stopped"):
-                self._forget(seq, rid)
+            self._end(seq, rid)
             raise Rejected("cancelled")
         if out["state"] == "not started":                  # nothing ran: the same request_id may be sent again
             self._forget(seq, rid)
@@ -293,6 +292,16 @@ class Jobs:
             (self.p.runs / rid).rmdir()                    # only the empty folder that held the id
         except OSError:
             pass
+
+    def _end(self, seq: int, rid: str) -> None:
+        """Stop a job whose start was cancelled, and take it off the table once it has ended. A run that is still
+        preparing only answers that it was asked to stop, and does so a moment later."""
+        self._ccx("stop", rid, "--wait", "10")
+        until = time.monotonic() + 60
+        while (live := self._live(rid)) and time.monotonic() < until and not self.closing.wait(0.5):
+            pass
+        if not live and (self._nothing_ran(rid) or ledger.load_run(self.p, rid).get("kind") == "user_stopped"):
+            self._forget(seq, rid)                         # one that was done before the stop came keeps its place
 
     def _detached(self, rid: str) -> bool:
         return (self.p.runs / rid / "bg.log").exists()
@@ -692,11 +701,17 @@ class Jobs:
         return {"agents": [f"{r['agent']}: {r['usable']}{', little quota left' if r.get('tight') else ''}. {r['why']}"
                            for r in rows if r["installed"]["ok"]], "best placed now": best}
 
+    @staticmethod
+    def _said(item: dict) -> str:
+        """The workbench counts a stopped run among those that need a look ("stale"); it did end."""
+        ended = item["status"] == "stale" and (item.get("facts") or {}).get("execution") == "stopped"
+        return "stopped" if ended else item["status"]
+
     def _list(self) -> dict:
         from . import now
         items = [i for i in now.collect(self.p, self.project, offline=True)["items"]       # of the whole repository
                  if i["source"] in ("run", "queue") and i.get("run_id") and self._ours(i["run_id"])]
-        lines = [f"{i['run_id']} {i['status']} {i.get('worker') or ''}: {_cut(i['title'], 70)}" for i in items[:10]]
+        lines = [f"{i['run_id']} {self._said(i)} {i.get('worker') or ''}: {_cut(i['title'], 70)}" for i in items[:10]]
         if len(items) > 10:
             lines.append(f"and {len(items) - 10} more")
         db = self._db()
