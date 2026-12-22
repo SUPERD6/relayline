@@ -1147,6 +1147,9 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
     as a queue's resume brief does). Raises NothingToResume, before anything is prepared, when another run already
     started it anew (that one is named: continue it) or when the task text cannot be read."""
     rid = prev.get("run_id")
+    if prev.get("kind") == "refused" and not prev.get("mode"):     # refused by the command: no settings to start with
+        raise NothingToResume(f"run {rid} was refused before it started ({prev.get('error')}): there is nothing to "
+                              "resume. Put that right, then send the task again with `ccx run`")
     again = _restarted_as(p, str(rid))
     if again:
         raise NothingToResume(

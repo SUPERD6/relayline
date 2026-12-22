@@ -712,6 +712,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      step (an attempt, or one review with its reviewers). `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
+   - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
+     each may still cost is held out of the budget until it ends (#1571). That is what is left of its own `--budget`, else
+     the cost of the dearest piece of the same mode (read or write) this queue has finished, else of the dearest among the
+     last 20 such runs of queue pieces in the ledger, else of this queue's dearest of the other mode. When nothing is
+     known, one piece runs first; if its cost cannot be told either (no price, no usage), others of its mode no longer wait. A piece that does not fit waits for a running one to
+     end, with a line on stderr. Writers that take turns because of the budget still get a worktree each, as parallel ones do.
+     A piece that would run alone starts as long as the budget is not used up, so the queue can
+     still go over by that piece, and by more when a piece costs more than was held for it. A budget of 0 means that nothing
+     may be spent: no piece starts (unlike `--max-usd 0`, which is no limit).
    - How to use a preset, step by step: [pipeline](pipeline.md).
    - The docs stage of `ccx way --preset` (experimental, effect Unknown; e.g. the built-in `full`) starts only after
      every stage before it passed. It is handed the task, the plan, what was built and the review, and may change
@@ -766,6 +775,14 @@ network, your credentials); use it only for a lead you would trust at your own k
 docs but **not yet checked on a real run**: keep `workspace-write` and let only ccx's hand-out commands
 (`run`, `ask`, `resume`, `discuss`) run outside the sandbox with a Codex rule: `ccx doctor --codex-rule >>
 ~/.codex/rules/ccx.rules` (rules are experimental in Codex; `ccx doctor` then says Unknown, not ok).
+
+**What if the same task is started twice?** While a `ccx run` is still at work, a second one with the same task (folder,
+text, names of the files with the person's words, agent, provider, model, effort, tier, mode, role, seat, label, check, worktree or not) starts nothing: it answers
+with the first run, in the form `--bg` uses (`run_id`, `state: running`, `next`), so whoever asked goes on with that one;
+`"delegated": false`, `same_task` and `why` say that it was not given out again (#1588). `--again` runs it all the
+same (a run started beside another one does not keep a third one out). Once the first has ended (its ccx process: it may tidy up for a moment after its result), the task may be given
+again without it. The first is known by a file lock that ends with
+its ccx process; where the file system cannot lock, both run as before.
 
 **Does the sub-agent know what you discussed with the lead?** Not directly: copying a long conversation into every
 sub-agent would be expensive, and Claude and Codex can't share a context window anyway. The sub-agent gets the
