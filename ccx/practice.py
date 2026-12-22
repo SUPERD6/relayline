@@ -17,6 +17,7 @@ from .runners import exe_path
 
 MARK = "ccx-practice.txt"
 ROOM = "practice"
+PLAYED = ("claude", "codex")                               # the AIs practice_ai.py pretends to be
 # what could lead to a real AI, its login, this machine's own ccx or a repository of the person's
 OWN = re.compile(r"(CCX|CLAUDE|CODEX|ANTHROPIC|OPENAI|GEMINI|GOOGLE|DSH|ANTIGRAVITY|GIT|XDG)_|CLAUDECODE$|.*_(API_KEY|TOKEN|BASE_URL)$",
                  re.I)
@@ -46,7 +47,7 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
         raise Rejected(f"{folder} holds something else; practice needs a new or empty folder")
     named = re.search(r"--actor (\S+)\n", mark.read_text(encoding="utf-8")) if mark.is_file() else None
     made_for = named[1] if named else actor
-    if actor not in (made_for, "claude", "codex"):
+    if actor not in (made_for, *PLAYED):
         raise Rejected(f"{folder} was made for --actor {made_for}: use that name or a new folder")
     project, state = folder / "project", folder / "state"
     own = demo.env(folder)
@@ -61,7 +62,7 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
     for name in [n for n in os.environ if OWN.match(n)]:
         del os.environ[name]
     pretend = str(Path(__file__).with_name("practice_ai.py"))
-    os.environ.update({f"CCX_{a.upper()}_BIN": pretend if a in ("codex", "claude") else "none" for a in config.DELEGATE_AGENTS})
+    os.environ.update({f"CCX_{a.upper()}_BIN": pretend if a in PLAYED else "none" for a in config.DELEGATE_AGENTS})
     os.environ.update({
         **own, "CCX_CONFIG": str(folder / "config.toml"), "HOME": str(home), "USERPROFILE": str(home), "PYTHONUSERBASE": base,
         "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
@@ -77,7 +78,7 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
             _run(exe_path("git"), *args, cwd=project)
     store = state / "receipts.sqlite3"
     if not store.is_file() or not store.stat().st_size:
-        init(state, ROOM, project, sorted({made_for, "claude", "codex"}))
+        init(state, ROOM, project, sorted({made_for, *PLAYED}))
     if ask and not (config.Paths(folder / "hub").state / "projects.json").exists():
         _run(*config.ccx_argv(), "projects", "scan", "--root", str(folder), cwd=project)      # listed, so its level is asked for
     if agree:
