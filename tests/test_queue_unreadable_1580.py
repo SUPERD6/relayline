@@ -15,7 +15,7 @@ FOREVER = 10 ** 9
 
 @contextmanager
 def refused(times=FOREVER, error=PermissionError(13, "in use")):
-    seen, read, opened = SimpleNamespace(left=times, waited=0.0), Path.read_text, Path.open
+    seen, read, opened = SimpleNamespace(left=times, waited=0.0), Path.read_text, open
 
     def read_text(self, *a, **kw):
         if self.name == "queue.jsonl" and seen.left > 0:
@@ -23,14 +23,14 @@ def refused(times=FOREVER, error=PermissionError(13, "in use")):
             raise error
         return read(self, *a, **kw)
 
-    def open_(self, mode="r", *a, **kw):             # the page may read it in parts
-        if self.name == "queue.jsonl" and "r" in mode and seen.left > 0:
+    def open_(f, mode="r", *a, **kw):                # the page may read it in parts
+        if str(f).endswith("queue.jsonl") and "r" in mode and seen.left > 0:
             raise error
-        return opened(self, mode, *a, **kw)
+        return opened(f, mode, *a, **kw)
 
     def sleep(s):
         seen.waited += s
-    with mock.patch.object(Path, "read_text", read_text), mock.patch.object(Path, "open", open_), \
+    with mock.patch.object(Path, "read_text", read_text), mock.patch("builtins.open", open_), \
             mock.patch("ccx.queue.time.sleep", sleep):
         yield seen
 
