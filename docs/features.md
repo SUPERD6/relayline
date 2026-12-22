@@ -1547,10 +1547,10 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   is known is picked before it. (A Claude model reached through a gateway or an API key looks the same to ccx.)
   When your own Claude Code conversation says that the limit is reached, after the last reading and the last answer, it
   is `no` until a newer reading or answer, or until that window resets; when the reset is not known, for as long as a
-  reading counts (at least an hour). A refusal in words ccx does not know makes it `unknown`.
+  reading counts (at least an hour, at most five for the five-hour one). A refusal in words ccx does not know makes it `unknown`.
   `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
-  variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after
+  variable, and the last run or answer in your own conversation (one that worked counts for 7 days; one refused for its login means logged out, after
   `auto_refresh_min` unknown). When it is logged out, log in with the tool itself; ccx takes no password.
 - It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
   missing, older than `auto_refresh_min`, about another program file, followed by a login error, or was "logged out".
