@@ -42,10 +42,10 @@ from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other  # noqa: F401
-from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
-                      with_project_notes,
+                      for_antigravity_read, with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
@@ -1342,8 +1342,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
     ctx = _project_context(cwd)
     # "read-only" alone made gpt-6-luna/low answer once that it had no tool to read files (E8 run, 2026-10-24)
-    mode_text = ("read-only: read files and run commands that change nothing (your shell tool works), but do not "
-                 "modify files. If finishing really needs edits, do not make them: stop "
+    mode_text = (f"{READ_PERMISSION}. If finishing really needs edits, do not make them: stop "
                  f"with status blocked and start the summary with {NEEDS_WRITE}: what you would change and why"
                  if req.mode == "read" else "you may edit files in the workspace; keep changes minimal and on-task")
     reviewer = req.caller == REVIEW_CALLER and req.mode == "read"   # ccx's reviewer: reads, runs no tests
@@ -1838,8 +1837,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # not ccx's reviewer, switch on. A fallback or capacity switch to Codex gets the fresh prompt without it.
         if cli == "claude" and not extra and req.mode == "read" and not reviewer and read_project_notes(cfg):
             sent = with_project_notes(prompt, slim)
-            if sent != prompt and prompt is first_prompt and not record["attempts"]:
-                (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
+        elif cli == "antigravity" and req.mode == "read":     # per attempt too: whichever way a run changes agent
+            sent = for_antigravity_read(prompt)
+        if sent != prompt and prompt is first_prompt and not record["attempts"]:
+            (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
@@ -2630,8 +2631,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 # the CLI's own stderr / error, never in the sub-agent's summary: a task *about* CreateProcess that a cheap model
 # fails must still climb. Only the launcher's own markers count; a generic "CreateProcess ... failed" (one command
 # the model picked that could not start, say a missing `rg`) is the model's problem and still climbs.
+# A full disk is the one plain error among them: every other rung would meet it too.
+DISK_FULL = ("no space left on device", "disk quota exceeded", "disc quota exceeded",      # ENOSPC, EDQUOT (macOS: Disc)
+             "[winerror 112]", "not enough space on the disk")            # Windows, as Python and as Rust print it
 ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
                "failed to launch setup helper",
+               *DISK_FULL,
                "ccx launch failed",      # runners.execute: the agent's own process could not be started (#585: WinError 206)
                "ccx launch refused")     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713, `!` #729) or a line past its length limit (#728)
 
@@ -2672,12 +2677,18 @@ _POLICY_SHAPE = re.compile(r"`\s*rejected:\s", re.IGNORECASE)    # "`<command>` 
 _UAC_CODE = re.compile(r":\s*1223(?![\w.])")
 
 
+def disk_full(err: str | None) -> bool:
+    return any(m in (err or "").lower() for m in DISK_FULL)
+
+
 def env_cause(err: str | None, agent: str | None = "codex") -> str:
-    """The receipt's name for a known environment failure ("" when ccx knows no name for it): Codex's sandbox setup
-    helper cancelled (orchestrator_helper_launch_canceled / "setup helper: 1223", Windows' "the operation was
-    cancelled by the user"), i.e. its elevation (UAC) prompt was cancelled. Codex's own launcher words, so other
-    agents get no such name (the hint, needs_lead and `ccx ui` agree on this)."""
+    """The receipt's name for a known environment failure ("" when ccx knows no name for it): a full disk, or Codex's
+    sandbox setup helper cancelled (orchestrator_helper_launch_canceled / "setup helper: 1223", Windows' "the operation
+    was cancelled by the user"), i.e. its elevation (UAC) prompt was cancelled. Those are Codex's own launcher words,
+    so other agents get no such name (the hint, needs_lead and `ccx ui` agree on this)."""
     err = err or ""
+    if disk_full(err):
+        return "the disk, or this user's disk quota, is full"
     if agent != "codex" or not ("launch_canceled" in err.lower() or (_UAC_CODE.search(err) and _ENV_RE.search(err))):
         return ""
     return "sub-agent environment problem: sandbox authorization was cancelled (Windows error 1223)"
@@ -2750,7 +2761,9 @@ def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
-    if cause:
+    if disk_full(why):
+        fix = "free space (or raise the quota) where this folder, the hub and the temp folder are"
+    elif cause:
         fix = ("the current (elevated) Windows sandbox mode needs one UAC approval: run `codex` once yourself in this "
                "folder and allow the prompt, or switch Codex to `[windows] sandbox = \"unelevated\"`; keep CODEX_HOME "
                "outside a temp folder")
@@ -2773,7 +2786,7 @@ def env_hint(record: dict) -> str:
     else:
         fix = f"check that `{agent}` can run shell commands in this folder on its own"
     return ((cause[0].upper() + cause[1:] + ". " if cause else "") +
-            f"{agent} could not start a process on this machine ({why}): an environment problem, not the task, so "
+            f"{agent} {'could not write' if disk_full(why) else 'could not start a process'} on this machine ({why}): an environment problem, not the task, so "
             f"ccx did not move up to a pricier model, retry or resume. Tell the person; once they fixed it: "
             f"{fix}; then `ccx resume {rid} --env-fixed`")
 
