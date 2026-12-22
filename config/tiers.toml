@@ -230,6 +230,7 @@ read = { T1 = 4.0, T2 = 6.0, T3 = 8.0 }      # reading edits nothing: one band c
 slim_small = false        # experimental: skip routing call/brief for clearly small tasks; see docs/lead-slim.md
 route_map = false         # experimental: split rule v0 in the lead's context (do it yourself; no proven cells yet); see docs/lead-slim.md
 slim_context = false      # experimental: minimal lead context, details on demand; see docs/lead-slim.md
+now_inject = false        # experimental: offline ccx now at session start, changes on each turn
 claude = "opus"
 codex = "gpt-6.1-sol"
 model_by_task = false     # 按任务选主导模型（默认关）：ccx 新开/推荐一个新的主对话时按难度选，见 [lead_by_task]
@@ -437,8 +438,9 @@ slim = false
 slim = true
 [run]
 # 一次派活（含升级重试、审查、修复轮）累计花到这么多（API 等价美元）就停，收据写"budget cap reached"；0 = 不限（默认）。
-# 每次可用 ccx run/resume --max-usd 覆盖（run/resume 读它；ccx way --preset 也读，管整条流水线，每段开始前看，可用它自己的 --max-usd 覆盖）。正在跑的那一步不会被中途掐断：在两步之间检查，
-# 所以最多超出一步（一趟尝试，或一次审查）。
+# 每次可用 ccx run/resume --max-usd 覆盖（run/resume 读它；ccx way --preset 也读，管整条流水线，每段开始前看，可用它自己的 --max-usd 覆盖）。两步之间检查，
+# 一趟尝试干活途中也每 5 秒看一次，到数就停（改过的文件留着，ccx resume 接着做）；正在跑的审查会跑完（ccx way --preset 的审查段除外，它也会停）。
+# 只在结束时报用量的（Gemini CLI）和没有价格的型号途中管不住，开工前会说明，靠时间上限 defaults.timeout_sec 兜底。
 max_usd = 0
 # Experimental: stop an attempt whose CLI printed no event (stdout line) for this many minutes; 0 = off (default).
 # 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；

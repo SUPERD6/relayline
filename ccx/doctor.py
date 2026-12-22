@@ -392,8 +392,8 @@ def routing_prior(p: Paths) -> tuple[str, str]:
         return "WARN", f"replaced models are not applied: {e}"
     if stale := modeltable.not_followed(p, uses):
         return "WARN", (f"a pick by difficulty still names a replaced model ({', '.join(stale)}): the hub's task-routing "
-                        "predates `ccx models` (update the checkout it links to, or `ccx skills install`), or "
-                        "TASK_ROUTING_HOME points elsewhere")
+                        "predates `ccx models` (update the checkout it links to, or `ccx skills install --replace --apply`), "
+                        "or TASK_ROUTING_HOME points elsewhere")
     if uses:
         head += "; `ccx models use`: " + ", ".join(f"{a} {old} -> {new}" for a, olds in uses.items()
                                                    for old, new in olds.items())

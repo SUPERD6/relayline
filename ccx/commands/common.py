@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .. import learn, ledger, quota, router, tiermodels
 from ..agents import auto_routed, reads_lead
-from ..config import DELEGATE_AGENTS
+from ..config import DELEGATE_AGENTS, paths
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..runners import find_bin, same_process
@@ -144,6 +144,11 @@ def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
     named = tiermodels.agent_of(cfg or {}, model)
     if named:
         return named
+    from .. import modeltable                       # a name `ccx models use` replaced is still its tool's; as in
+    was = [a for a, olds in modeltable.in_use(paths()).items()                # agent_of, never a tool paid per token
+           if model in olds and a in tiermodels.named()]
+    if len(was) == 1:
+        return was[0]
     m = model.lower()
     if m.startswith(("gpt", "o3", "o4", "codex")):
         return "codex"
@@ -168,6 +173,10 @@ def _session_keeps_mode(agent: str) -> bool:
     return agent in NAMES and get(agent).run_env is not None
 
 
+# how a run ended whose session the next task does not go on in by itself; `ccx resume` still can
+CUT_SHORT = ("quota", "capacity", "auth", "timeout", "max_usd", "user_stopped", "interrupted", "env")
+
+
 def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None = None) -> str | None:
     """Same lead conversation + same folder + same agent + recent + ended cleanly -> its session can take the
     next task, so the sub-agent keeps what it already read instead of re-reading the repo. Not across read/write
@@ -186,7 +195,7 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
             continue
         # env: a session whose sub-agent could not start a process here is not continued (the next task would meet
         # the same wall in it); the new run starts fresh, and a resume of that run needs --env-fixed
-        if r.get("kind") in ("quota", "capacity", "auth", "timeout", "user_stopped", "interrupted", "env") or not r.get("session_id")                 or r["run_id"] in gone:
+        if r.get("kind") in CUT_SHORT or not r.get("session_id") or r["run_id"] in gone:
             return None
         if int(r.get("continue_depth") or 0) + 1 >= CONTINUE_MAX_DEPTH:
             return None
@@ -303,7 +312,7 @@ def find_seat(p, seat: str, cwd: Path, to: str) -> str | None:
             continue
         if time.time() - (r.get("ts") or 0) > SEAT_WINDOW_SEC or r["run_id"] in gone or not r.get("session_id"):
             return None
-        if r.get("kind") in ("quota", "capacity", "auth", "timeout", "user_stopped", "interrupted", "env") or                 int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
+        if r.get("kind") in CUT_SHORT or int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
             return None
         return r["run_id"]
     return None
@@ -510,6 +519,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             route["cheaper_self"] = PERSON_TO_NOTE
         elif pk.get("advice") and not spec.get("force"):
             route["advice"] = pk["advice"]
+            if pk["advice"].startswith("do-it-yourself") and spec.get("managed_to"):
+                route["advice"] += f"; {MANAGED_TO_NOTE}"
             return None, route
         from .. import trial
         rate = float(os.environ.get("CCX_AB_RATE") or cfg["defaults"].get("ab_self_rate", 0) or 0)
@@ -549,6 +560,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             route["cheaper_self"] = PERSON_TO_NOTE
         else:
             route["advice"] = "do-it-yourself: delegating costs more than the task"
+            if spec.get("managed_to"):
+                route["advice"] += f"; {MANAGED_TO_NOTE}"
             return None, route
     if tier == "T0":
         tier = "T1"
@@ -618,6 +631,8 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
 
 PERSON_TO_NOTE = ("small enough that doing it yourself would be cheaper; delegated anyway because you named --to "
                   "(a lead's call without --force is still refused)")
+MANAGED_TO_NOTE = ("naming the AI does not change that here: work handed into a listed project (--project) or with "
+                   "--autonomy counts as a manager's, and a manager keeps a task this small, as a lead does")
 
 
 def person_named_to(caller: str, to: str | None, force: bool = False) -> bool:
