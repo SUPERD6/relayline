@@ -385,6 +385,24 @@ def test_a_limit_is_over_when_the_window_it_names_has_reset(monkeypatch, said, u
     assert row("claude")["usable"] == usable
 
 
+@pytest.mark.parametrize("run_h, week_h, shown", [(-0.1, 48, 48), (0.2, 48, 48), (72, 48, 72), (-0.1, None, None)])
+def test_of_two_limits_the_one_that_ends_later_holds(monkeypatch, run_h, week_h, shown):
+    """A ccx run met one, and the person's own conversation then the weekly one."""
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    claude_quota(0.6, age_min=30)
+    p, now = paths(), time.time()
+    if week_h:
+        with open(p.state / "quota.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": now - 1800, "agent": "claude", "window": "seven_day", "used": 0.6,
+                                 "resets_at": now + week_h * 3600, "window_minutes": WEEK}) + "\n")
+    monkeypatch.setattr(quota, "recent_stops", lambda p, n=5: [       # between the answer and the refusal
+        {"ts": now - 1200.5, "agent": "claude", "model": "claude-x", "retry_after": now + run_h * 3600}])
+    answered("claude-x", None, age_min=20, said="You've hit your weekly limit", error="rate_limit")
+    r = row("claude")
+    assert r["usable"] == "no" and (available._clock(now + shown * 3600) if shown else "reset time unknown") in r["why"], r["why"]
+
+
 def test_a_limit_reached_gives_way_to_newer_news_and_to_another_tool(monkeypatch):
     installed(monkeypatch, ("claude", "codex"))
     logged_in("claude", "codex")

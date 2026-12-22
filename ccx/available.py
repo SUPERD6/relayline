@@ -351,7 +351,10 @@ def _stopped(p, agent: str, since: float, now: float, own: tuple[float, str], wi
         return seen
     reset = row.get("retry_after")
     if quota._unix_seconds(reset) and reset:
-        return {"reset": reset, "model": row.get("model")} if reset > now else seen if at > reset else None
+        if seen and (seen["reset"] or 0) > reset:          # two windows are used up: the longer one holds
+            return seen
+        return {"reset": reset, "model": row.get("model")} if reset > now else (
+            seen if at > reset or window == "seven_day" and not ends else None)
     return {"reset": None, "model": row.get("model")} if now - row["ts"] < hold else seen
 
 

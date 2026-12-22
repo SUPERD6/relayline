@@ -1581,8 +1581,10 @@ when, and at the end who can take work, with a reason. A share is always what is
   is known is picked before it. (A Claude model reached through a gateway or an API key looks the same to ccx.)
   When your own Claude Code conversation says that the limit is reached, after the last reading and the last answer, it
   is `no` until a newer reading or answer, or until that window resets; when the reset is not known, for as long as a
-  reading counts (at least an hour, at most five for the five-hour one). A refusal in words ccx does not know
-  makes it `unknown`.
+  reading counts (at least an hour, at most five for the five-hour one). When a run met one
+  limit and your own conversation the other, the one that ends later counts, as far as both
+  resets are known. A refusal in words ccx does not know makes it `unknown`. That and a refused login
+  count only when the last answer before it in that conversation came from a Claude model: another vendor's model can sit behind Claude Code.
   `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
   variable, and the last run or answer in your own conversation (one that worked counts for 7 days; one refused for its
