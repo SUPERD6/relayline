@@ -14,7 +14,11 @@ attempt whose usage is {} already means that). Field by field:
   info                          null, {} or absent is normal (a line that only refreshes the quota); absent next to a
                                 key that is not known here = it moved
   total_token_usage             absent in older logs, which have last_token_usage only; neither of the two = not known
-  rate_limits                   absent or null is normal, so is a window that is null; neither window named = not known"""
+  rate_limits                   absent or null is normal, so is a window that is null; neither window named = not known
+A request record whose usage is null, {} or absent reported nothing, like info; absent next to an unknown key = it moved.
+
+What was read with these words is cached for compressed session files: a change here that reads a session differently
+also needs a higher FOLD_VERSION in ccx/rolloutcache.py."""
 from __future__ import annotations
 
 import sys
@@ -54,11 +58,13 @@ def turn_usage(event: dict) -> dict | None:
 
 
 def request(entry: dict) -> dict | None:
-    """What one request used; None for a line that is not a request record."""
+    """What one request used; None for a line that is not a request record, or one that reports no usage."""
     if entry.get("type") != "token_usage_record":
         return None
     payload = entry.get("payload")
-    return (tokens(payload.get("usage")) or {}) if isinstance(payload, dict) else {}
+    if not isinstance(payload, dict) or ("usage" not in payload and any(k != "thread_id" for k in payload)):
+        return {}
+    return tokens(payload.get("usage"))
 
 
 def token_count(payload: object) -> tuple[dict | None, dict | None] | None:

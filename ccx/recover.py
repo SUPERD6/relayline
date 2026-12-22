@@ -112,10 +112,10 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
                 except (OSError, OverflowError):
                     t = None
                 count = codex_log.token_count(e.get("payload"))
-                if (used := codex_log.request(e)) is not None:
-                    if t is not None and t < since:
-                        readings.append((t, None))  # there was a prior request, even without a session total
-                    elif not used:
+                if codex_log.REQUEST_MARK in line and t is not None and t < since:
+                    readings.append((t, None))      # there was a prior request, even without a session total
+                elif (used := codex_log.request(e)) is not None:
+                    if not used:
                         lost.append(t)
                     elif t is not None:
                         spent = spent or dict.fromkeys(used, 0)
@@ -128,7 +128,8 @@ def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
     growth, total = _session_window(readings, before, since)
     if lost:
         spent = None                                # without it the sum is too small
-        covered = max((t for t, counts in readings if t is not None and counts and counts == total), default=None)
+        # the first time that total was written: Codex repeats the line, and a repeat holds nothing newer
+        covered = min((t for t, counts in readings if t is not None and counts and counts == total), default=None)
         if covered is None or any(t is None or t > covered for t in lost):
             growth = None
     # Interrupted requests can be absent from token_count. Do not add both sources together.
