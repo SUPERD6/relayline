@@ -2,4 +2,4 @@
   a path as `ccx projects scan` was given it. With a symlink or junction in it, a plain `ccx run --cwd` and
   `ccx autonomy merge` did not find the project by its real folder, so its L0 was not applied and nothing said so. The
   catalog now also compares the real folders, by the one rule the MCP job tools had. `ccx projects scan --root .` writes
-  the full path, so that it is found too (scan again if you did that before).
+  full paths, so that it is found too (if you did that before, scan again from that folder, then look at the levels).

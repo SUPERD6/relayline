@@ -124,7 +124,17 @@ def test_a_scan_of_a_relative_root_writes_full_paths(tmp_path, monkeypatch):
     (tmp_path / "work" / "api").mkdir(parents=True)
     git(tmp_path / "work" / "api", "init", "-q")
     monkeypatch.chdir(tmp_path / "work")
-    assert [e["path"] for e in projects.scan(["."])["projects"]] == [str(tmp_path / "work" / "api")]
+    p, there = paths(), [str(tmp_path / "work" / "api")]
+    assert [e["path"] for e in projects.refresh(p, {}, ["."])["projects"]] == there
+    monkeypatch.chdir(tmp_path)                         # the daily scan runs elsewhere, with the roots of the last one
+    assert [e["path"] for e in projects.refresh(p, {})["projects"]] == there
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows has paths without a drive")
+def test_a_path_without_a_drive_is_not_read_from_the_drive_we_are_on(tmp_path):
+    (tmp_path / "api").mkdir()
+    bare = os.path.splitdrive(str(tmp_path / "api"))[1]
+    assert projects.by_folder({"projects": [{"name": "api", "path": bare}]}) == {}
 
 
 def test_a_broken_entry_costs_only_itself_in_by_folder(tmp_path):

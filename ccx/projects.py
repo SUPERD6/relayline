@@ -423,7 +423,7 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
             found[key] = e
     projects = sorted(found.values(), key=lambda e: -e["last_active"])
     _unique_names(projects)
-    return {"scanned_at": int(time.time()), "roots": [str(Path(r).expanduser()) for r in roots],
+    return {"scanned_at": int(time.time()), "roots": [str(Path(r).expanduser().absolute()) for r in roots],
             "missing_roots": missing, "projects": projects}
 
 
@@ -552,7 +552,7 @@ def by_folder(cat: dict) -> dict[str, dict]:
         for e in listed:
             try:
                 for x in of(e):
-                    if os.path.isabs(x["path"]):
+                    if Path(x["path"]).is_absolute():       # not os.path.isabs: before 3.13 it takes a path without a drive
                         out.setdefault(_real(x["path"]), x)
             except (KeyError, OSError, TypeError, ValueError, AttributeError, RuntimeError):
                 continue
