@@ -6,6 +6,5 @@
   account cannot use the model, what runs instead goes by the effort that was asked, no longer always by `xhigh`. A
   review and work at `--risk critical` never run on one of the three, however ccx got to the model (a tier, a pick, a
   replacement, a climb): they get `xhigh`, unless the effort is named for them (`--effort`, a role, `[review] by` or
-  `also`, a preset). With only this model on the list, a review of Claude's work by Codex still needs `[review] by` to
-  name it. As for every model, a run picked at `low` starts lean, without most of your own Codex settings. A lead on
+  `also`, a preset). As for every model, a run picked at `low` starts lean, without most of your own Codex settings. A lead on
   one of the three efforts now gets the do-it-yourself comparison too.

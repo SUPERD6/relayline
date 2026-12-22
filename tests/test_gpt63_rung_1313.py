@@ -192,7 +192,7 @@ class TestGpt63Rung(unittest.TestCase):
             cfg = load_config(p)
             self.assertEqual([rung(tier="T2")[0], rung(tier="T2", risk="critical")[0]], ["medium", "xhigh"])   # the swap
             for agent, model, effort in review.reviewers(cfg, "claude", lambda a: a == "codex", p):
-                self.assertEqual(rung(to=agent, model=model, effort=effort, label="review:r1"), ["xhigh"])
+                self.assertEqual(rung(to=agent, model=model, effort=effort, label="review:r1")[0], "xhigh")
             seen = {}
             for risk in ("low", "critical"):
                 def fake(b, pri, *a, _risk=risk, **kw):

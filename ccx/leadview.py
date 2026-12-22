@@ -259,7 +259,7 @@ def line(res: dict) -> dict:
     out["check"] = res["check"]       # as it was (cmd, passed, exit, covers): leads, scripts and the receipt read it
     if res.get("review"):
         # "skipped" (#427): the review was skipped as clean, and why
-        out["review"] = {k: res["review"][k] for k in ("verdict", "by", "skipped") if res["review"].get(k)}
+        out["review"] = {k: res["review"][k] for k in ("verdict", "by", "skipped", "put_last") if res["review"].get(k)}
         if res["review"].get("independent") is False:      # #1315: a same-vendor review is not a cross-vendor one
             out["review"].update(independent=False, note=res["review"].get("note"))
     if (res.get("route") or {}).get("role_effort_reason") or (res.get("route") or {}).get("self_first"):
