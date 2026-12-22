@@ -87,4 +87,9 @@ def _own_hub(tmp_path, monkeypatch):
         # the machine's own provider keys (DEEPSEEK_API_KEY ...): a test sets the fake one it needs, and a key
         # that happens to be set must not change what a test sees ("missing key" passed only where none was set)
         monkeypatch.delenv(var, raising=False)
+    env = dict(os.environ)
     yield
+    # what a test set by hand must not reach the next one: which test that is differs from run to run with workers
+    for var in os.environ.keys() - env.keys():
+        del os.environ[var]
+    os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})

@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 
+import pytest
 from test_ccx import ROOT, Env
 from test_queue_pipeline import checked_output
 from test_stop import StopEnv, wait_for
@@ -44,6 +45,7 @@ class TestKilledUsage(RecoverEnv):
         self.assertEqual(row["usage4"]["output_tokens"], a["usage"]["output_tokens"])
         self.assertGreater(row["ae_usd"], 0)
 
+    @pytest.mark.serial
     def test_codex_0164_stopped_in_its_first_request_counts_the_request_records(self):
         # real run 2026-10-25 (codex-cli 0.164): stopped during the first request, the session file had a
         # token_usage_record for it and no token_count; the attempt was counted as 0 tokens

@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from test_ccx import FAKES, Env
 
 from ccx import discuss, review
@@ -403,6 +404,7 @@ class TestCodexLead(AgyEnv):
             self.assertFalse(out["ok"], status)
             self.assertEqual(rec["attempts"][-1]["kind"], kind, status)
 
+    @pytest.mark.serial
     def test_timeout_is_resumable(self):
         self.assertEqual(self.ccx("config", "set", "defaults.timeout_sec", "3").returncode, 0)
         out, rec = self.delegate("--no-escalate", status="timeout", code=2)

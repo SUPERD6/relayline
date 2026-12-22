@@ -98,7 +98,7 @@ jobs:
       - run: python -m pip install pytest pytest-xdist
       # faulthandler_timeout (built into pytest): a test still running after 10 minutes prints every thread's stack
       # into the log, so a hang shows where it is before the job is cut off
-      - run: python scripts/test_part.py ${{ matrix.part }} --workers auto -q -o faulthandler_timeout=600
+      - run: python scripts/test_part.py ${{ matrix.part }} --workers auto -q -rs -o faulthandler_timeout=600
         env:
           PYTHONUTF8: "1"
 
