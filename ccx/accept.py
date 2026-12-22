@@ -379,7 +379,8 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
 
 
 def landed_head(root: Path, it: dict) -> str | None:
-    """Record a hand merge only for a clean piece with commits beyond its original fork."""
+    """Record a hand merge only for a clean piece with commits beyond its original fork, and only once it is final:
+    while an accept or L2 merge holds the landing lock, its merge may still be taken back."""
     wt = Path(it["worktree"])
     if wt.exists() and autonomy._git(wt, "status", "--porcelain", "--untracked-files=normal") != (0, ""):
         return None
@@ -392,6 +393,9 @@ def landed_head(root: Path, it: dict) -> str | None:
     rc, head = autonomy._git(root, "rev-parse", "--verify", "HEAD")
     if rc or not head or not branch_landed(root, it, since=start):
         return None
+    if autonomy.landing_busy(p, _top(root)):
+        return None
+    # Read HEAD again after the lock: an accept that ended in between may have taken its merge back.
     return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
 
 
@@ -1146,6 +1150,16 @@ def _same_approval(it, current, decision, merged):
     return current == expected
 
 
+def _forget_merged(root: Path, i: str, ref: str) -> None:
+    """After a rollback, drop a `merged` that names a commit no longer in `ref`. landed_head does not record one while
+    the landing lock is held; this covers a machine that cannot lock and a write that raced a cut-off accept."""
+    with wq._lock(root):
+        head = wq.load(root)["items"].get(i, {}).get("merged")
+        # 1: not an ancestor. Any other code means git could not tell, so the record stays.
+        if head and autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 1:
+            wq._append(root, {"ev": "update", "id": i, "merged": None})
+
+
 def _record_accept(p, root, it, pin, known, note, **fields):
     """Serialize the last recheck with the verdict write, never with the joint check."""
     from . import oslock, verdicts
@@ -1384,6 +1398,12 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                            f"{target}, so nothing was taken back: it is still there, not accepted (上次中断留下的合并"
                            "之后又有了提交，没法自动撤回，它还在分支上)"}
         if not back:
+            if new or again:
+                try:
+                    _forget_merged(root, it["id"], ref)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    halt = f"the merge was taken back, but the queue may still say it is merged ({exc})"
+                    row.update(warning=f"{row['warning']}; {halt}" if row.get("warning") else f"# {halt}")
             return {**row, "key": "rolled_back", "why": f"{why}: this merge was rolled back" if new or again else
                     f"{why}; {target} had this commit before, so nothing was taken back"}
         return {**row, "key": "rollback_failed", "head": head, "prev": tip,

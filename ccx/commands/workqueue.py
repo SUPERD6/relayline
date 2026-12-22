@@ -202,8 +202,14 @@ def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
 def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
     out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
     if loose:   # recorded as asked; but their work is still only on their branches
-        out["not_merged"] = {"ids": loose, "next": "their branches are not in the checked-out branch: "
-                             "land them with `ccx q accept " + " ".join(loose) + "`"}
+        from .. import autonomy
+        from ..accept import _top
+        land = "`ccx q accept " + " ".join(loose) + "`"
+        out["not_merged"] = {"ids": loose, "next": (
+            "another merge into this project is running and may still be taken back, so no merge was recorded; "
+            f"once it has finished, land what is still not merged with {land}"
+            if autonomy.landing_busy(paths(), _top(root)) else
+            f"their branches are not in the checked-out branch: land them with {land}")}
     out["closed_parents"] = wq.close_parents(root)
     moved = wq.propagate(root)
     out.update({k: v for k, v in moved.items() if v})
