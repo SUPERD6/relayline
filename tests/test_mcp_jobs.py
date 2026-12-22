@@ -262,7 +262,9 @@ class TestJobs(AdapterEnv):
         self.assertNotIn("sk-ant", out["step"])
         self.assertEqual((out["usd_so_far"], out["usd_cap"]), (0.25, 2))
         self.assertIn("claude went on after codex stopped",
-                      (moved := step(current={"agent": "claude", "n": 1, "log": 0}, takeover={"from": "codex", "to": "claude"})[1]["step"]))
+                      (moved := (out := step(current={"agent": "claude", "rung": "claude:opus:high", "n": 1, "log": 0},
+                                             actual_first_rung="codex:x:high", takeover={"from": "codex", "to": "claude"})[1])["step"]))
+        self.assertEqual((out["by"], out["moved"]), ("claude:opus:high", "codex -> claude"))
         self.assertNotIn("last seen", moved)                               # what codex did is not what claude does
         out = step(current={"agent": "claude", "n": 1}, attempts=[{"agent": "codex", "ae_usd": None, "usage": {"input": 5}}])[1]
         self.assertEqual((out.get("usd_so_far"), out["steps_without_price"]), (None, 1))    # unknown, not free
@@ -492,6 +494,37 @@ class TestJobs(AdapterEnv):
         self._job_row(jobs, self._record_of(state="finished", ok=True, kind="ok"))
         self.assertEqual(len(self._told(jobs)), 1)
         self.assertEqual(self._told(self._in_env(mcp_jobs.Jobs, self.state, "two", "claude", "write")), [])
+
+    def test_a_cancelled_job_with_something_left_at_work_is_not_forgotten(self):
+        """Else the same request_id would start a second job beside what may still run."""
+        jobs, cancel, real = self._jobs(), threading.Event(), mcp_jobs.Jobs._ccx
+
+        def stop(this, *argv, **more):
+            if argv[0] != "stop":
+                out = real(this, *argv, **more)
+                cancel.set()
+                return out
+            real(this, *argv, **more)
+            return {"stopped": True, "status": "stop_unknown"}             # it stopped, a job it had started maybe not
+        ask = {"task": "add half.py", "to": "codex", "request_id": "r"}
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "20"}, clear=True):
+            with mock.patch.object(mcp_jobs.Jobs, "_ccx", stop), self.assertRaisesRegex(Rejected, "cancelled"):
+                jobs.run(ask, cancel)
+            rid, = (r["run_id"] for r in self.runs())
+            self.assertEqual(jobs.run(ask, threading.Event())["id"], rid)
+        self.assertEqual([r["run_id"] for r in self.runs()], [rid])
+
+    def test_a_fix_round_is_told_as_part_of_its_job(self):
+        jobs, was = self._jobs(), time.time() - 300
+        first = self._record_of(state="finished", ok=False, kind="review_issues", ts=was,
+                                review={"verdict": "issues", "issues": ["x is wrong"], "by": "claude"})
+        fix = self._record_of(state="running", review_round=1, resumed_from=first, ccx_pid=os.getpid(),
+                              review={"verdict": "pass", "by": "claude"})
+        rec = ledger.load_run(jobs.p, fix)
+        self.assertGreaterEqual(jobs._short(first, rec, True)["seconds"], 300)
+        for rid in (first, fix):                                           # its own id may be known from the list
+            said = jobs._part(rid, rec, "review")
+            self.assertTrue("x is wrong" in said and f"{fix}: pass" in said, said)
 
     def test_a_wait_for_news_ends_when_it_is_cancelled_or_the_server_closes(self):
         for how in ("cancel", "closing"):
@@ -1281,6 +1314,7 @@ def test_a_folder_of_jobs_that_cannot_be_listed_counts_as_inside(tmp_path):
     p = Paths(tmp_path)
     p.runs.mkdir(parents=True)
     (p.runs / "notes").mkdir()                             # not a job's folder
+    (p.runs / "notes" / "run.json").write_text("{", encoding="utf-8")
     clean = {k: v for k, v in os.environ.items() if k not in ("CCX_DEPTH", "CCX_ROLE")}
     with mock.patch.dict(os.environ, clean, clear=True):
         real = os.listdir
@@ -1292,6 +1326,18 @@ def test_a_folder_of_jobs_that_cannot_be_listed_counts_as_inside(tmp_path):
         with mock.patch.object(nested.os, "listdir", refuse):
             assert "the list of jobs cannot be read" in nested.inside_job(p)
         assert nested.inside_job(p) is None
+        (d := p.runs / ledger.new_run_id(p)).joinpath("run.json").write_text("{", encoding="utf-8")
+        old = time.time() - nested.QUIET - 60
+        os.utime(d / "run.json", (old, old))
+        assert nested.inside_job(p) is None
+        scan = os.scandir
+
+        def no_scan(at="."):
+            if at == d:
+                raise PermissionError(13, "no")
+            return scan(at)
+        with mock.patch.object(nested.os, "scandir", no_scan):
+            assert d.name in nested.inside_job(p)          # whether it still writes there cannot be told
 
 
 def test_a_job_in_another_container_cannot_be_told_apart(tmp_path):

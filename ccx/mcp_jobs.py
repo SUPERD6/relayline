@@ -161,9 +161,9 @@ class Jobs:
     def _db(self):
         return Mailbox(*self.where).db
 
-    def _may_start(self) -> None:
+    def _may_start(self, what: str = "no job started") -> None:
         if why := nested.inside_job(self.p):                       # looked at again: the server may have started first
-            raise Rejected(f"no job started: {why}. Do the work yourself or say what is missing in your answer.")
+            raise Rejected(f"{what}: {why}. Do the work yourself or say what is missing in your answer.")
 
     def run(self, a: dict, cancel) -> dict:
         self._may_start()
@@ -222,7 +222,8 @@ class Jobs:
             return {"id": rid} | refused
         out = self._started(rid, mode, why)
         if cancel.is_set():                                # nobody will read its id
-            if self._ccx("stop", rid, "--wait", "10").get("stopped"):
+            out = self._ccx("stop", rid, "--wait", "10")
+            if out.get("stopped") and out.get("status") != "stop_unknown":          # nothing of it is left at work
                 self._forget(seq, rid, "stopped")
             raise Rejected("cancelled")
         if out["state"] == "not started":                  # nothing ran: the same request_id may be sent again
@@ -750,6 +751,16 @@ class Jobs:
             rid = rec["resumed_from"]
         return rid
 
+    def _rounds(self, rec: dict) -> list[dict]:
+        """The records of the job this one belongs to, oldest first: a review's fix rounds each have one."""
+        out = [rec]
+        while out[0].get("review_round") and out[0].get("resumed_from") and len(out) < 6:
+            try:
+                out.insert(0, ledger.load_run(self.p, out[0]["resumed_from"]))
+            except nested.UNREADABLE:
+                break
+        return out
+
     def _started_here(self, rid: str, sender: str | None = None) -> bool:
         rid, db = self._first(rid), self._db()
         try:
@@ -845,7 +856,7 @@ class Jobs:
         """In one sentence what is being done now, and the last thing the AI at work was seen to do."""
         doing = rec.get("current") or {}
         who, moved = doing.get("agent"), rec.get("takeover") or rec.get("quota_fallback") or {}
-        reviewer = next((r for r in nested.running(self.p) if r.get("label") == f"review:{rec.get('run_id')}"), None)
+        reviewer = next((r for r in nested.look(self.p)[0] if r.get("label") == f"review:{rec.get('run_id')}"), None)
         if reviewer:
             return f"{reviewer.get('to')} is reviewing the change"
         attempts = rec.get("attempts") or []
@@ -895,13 +906,15 @@ class Jobs:
         from .delegate import compact
         state = self._state(rec, running)
         if running:
-            began = rec.get("ts")
+            began = self._rounds(rec)[0].get("ts")
             chain = (rec.get("max_usd_chain") or [0])[0]                       # of the job and review before a fix round
             usd, unknown = round(chain + self._usd(rec), 4), self._no_price(rec)
             now = rec.get("current") or {}                 # after a takeover: who is at work, not who began
-            by = now.get("rung") if (rec.get("takeover") or rec.get("quota_fallback") or {}).get("to") == now.get("agent") else None
+            moved = rec.get("takeover") or rec.get("quota_fallback") or {}
+            by = now.get("rung") if moved.get("to") == now.get("agent") else None
             return _kept({"id": rid, "state": state, "by": by or rec.get("actual_first_rung") or rec.get("first_rung"),
                           "seconds": int(time.time() - began) if began else None, "step": self._step(rec) if began else None,
+                          "moved": f"{moved.get('from')} -> {moved['to']}" if moved.get("to") else None,
                           "usd_so_far": usd if usd or ledger.attempts_of(rec) and not unknown else None,
                           "steps_without_price": unknown, "usd_cap": rec.get("max_usd_cap")})
         if state == "not started":
@@ -984,10 +997,9 @@ class Jobs:
     def _part(self, rid: str, rec: dict, part: str):
         from .transcript import redact
         if part == "review":
-            first = rec if rec.get("run_id") == rid else ledger.load_run(self.p, rid)
             text = "\n".join(f"{r['run_id']}: {v.get('verdict')} by {v.get('by')}\n" + "\n".join(
                 f"- {x}" for x in v.get("issues_full") or v.get("issues") or [v.get("summary") or v.get("error") or ""])
-                for r in ([first] if first is rec else [first, rec]) if (v := r.get("review") or {}))
+                for r in self._rounds(rec) if (v := r.get("review") or {}))
         elif part == "diff":
             from .review import changes
             from .workspace import run_snapshot
@@ -1054,7 +1066,7 @@ class Jobs:
         return [_cut(f"{r.get('by')}: {r.get('decision')} {r.get('note') or ''}", 160) for r in rows[-3:]]
 
     def decide(self, a: dict, cancel) -> dict:
-        self._may_start()
+        self._may_start("nothing was done")
         self._sweep()
         if a["decision"] == "stop" and (row := self._waits(a["id"])):
             if row["sender"] != self.actor:
