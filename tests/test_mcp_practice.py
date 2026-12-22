@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -160,6 +161,15 @@ class TestPractice(unittest.TestCase):
         ends = [c.call("show", id=out["id"], wait=50) for out in (first, second)]
         self.assertEqual([x["state"] for x in ends], ["done", "done"], ends)
         self.assertTrue(ends[1].get("own_copy"), ends)                     # which needs a commit to start from
+
+    def test_a_first_start_that_ended_at_its_first_folder_is_made_good(self):
+        """The mark is there before anything else: what a first start left is never taken for somebody else's folder."""
+        cut = ("import pathlib, sys\nfrom ccx import practice\nmake = pathlib.Path.mkdir\n"
+               "def mkdir(self, *a, **k):\n    make(self, *a, **k)\n    if self.name == 'project':\n        sys.exit(9)\n"
+               "pathlib.Path.mkdir = mkdir\npractice.enter(pathlib.Path(sys.argv[1]), 'home-brain')\n")
+        r = subprocess.run([sys.executable, "-c", cut, str(self.folder)], cwd=ROOT, env=self.env, timeout=60)
+        self.assertEqual((r.returncode, (self.folder / "project").is_dir()), (9, True))
+        self.assertEqual(len(self.client().tools), 4)
 
     def test_two_first_starts_at_once_both_work(self):
         with ThreadPoolExecutor() as pool:
