@@ -90,3 +90,35 @@ def test_the_session_start_line_says_it_without_holding_the_hook(root):
     with refused() as seen:
         assert "cannot be read" in queue.unfinished_line(root) or "读不到" in queue.unfinished_line(root)
     assert seen.waited < 0.5
+
+
+def test_a_plan_cut_off_in_the_middle_names_what_is_already_in(root, monkeypatch):
+    real, calls = queue.add, []
+
+    def add(*a, **kw):
+        calls.append(1)
+        if len(calls) == 2:
+            with refused():
+                return real(*a, **kw)
+        return real(*a, **kw)
+    monkeypatch.setattr(queue, "add", add)
+    with pytest.raises(queue.QueueUnreadable, match="Already added from this plan: a as q2; add only the rest"):
+        queue.add_plan(root, {"tasks": [{"id": "a", "brief": "x"}, {"id": "b", "brief": "y"}]})
+    assert list(queue.load(root)["items"]) == ["q1", "q2"]
+
+
+def test_the_page_shows_the_other_projects_while_one_queue_is_refused(root):
+    from ccx import ui
+    from ccx.config import paths
+    p, rd = paths(), ui.Reader(paths())
+    with refused() as seen:
+        assert ui.collect(p, root, rd=rd)["projects"] is not None and seen.waited == 0     # no wait in a poll
+
+    def titles():
+        return [piece["title"] for pr in ui.collect(p, root, rd=rd)["projects"] for tk in pr["tasks"]
+                for piece in tk["pieces"]]
+    assert titles() == ["One"]                       # a refused read was not kept as an empty queue
+    queue.add(root, "Two", "x")
+    with refused():
+        assert titles() == ["One"]                   # what was seen before
+    assert titles() == ["One", "Two"]

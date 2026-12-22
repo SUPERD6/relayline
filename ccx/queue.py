@@ -1143,12 +1143,19 @@ def add_plan(root: Path, plan) -> dict:
         brief = own if t.get("brief") else _piece_brief(t, plan_title, titles, deps[k])
         files = [str(f) for f in t.get("files") or []] or None
         uses = ([str(t["uses"])] if isinstance(t.get("uses"), str) else [str(u) for u in t.get("uses") or []]) or None
-        it = add(root, str(t.get("title") or own[:60]), brief,
-                 deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
-                 check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
-                 mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
-                 mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
-                 budget_usd=t.get("budget_usd", t.get("budget")))
+        try:
+            it = add(root, str(t.get("title") or own[:60]), brief,
+                     deps=[ids.get(d, d) for d in deps[k]], check=t.get("check"), minutes=t.get("minutes"),
+                     check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
+                     mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
+                     mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
+                     budget_usd=t.get("budget_usd", t.get("budget")))
+        except QueueUnreadable as exc:
+            if ids:                               # each piece is written on its own: say what a second try must leave out
+                raise QueueUnreadable(f"{exc}. Already added from this plan: "
+                                      + ", ".join(f"{done} as {qid}" for done, qid in ids.items())
+                                      + "; add only the rest") from exc
+            raise
         ids[k] = it["id"]
     out = {"added": [ids[k] for k in keys], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
     if warnings:
