@@ -46,7 +46,8 @@ only when the assumptions matter.
 The current agent can execute the pieces itself. Use task-checkpoint only when interrupted
 work needs a resumable record. Use task-routing and agent-delegate only if a model choice
 or delegation is actually required and authorized; do not automatically chain all skills. A request to split
-the work *and get it done* ("分工做", "几个一起做") is that authorization: project-manager section 7.
+the work *and get it done* ("分工做", "几个一起做") is that authorization: follow project-manager section 7 if
+installed, else your own dispatch.
 
 Record verified outcomes only (ccx handles its own runs):
 
