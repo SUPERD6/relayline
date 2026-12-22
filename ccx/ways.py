@@ -146,8 +146,8 @@ def attempt_failed(r: dict) -> bool:
 def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict]:
     """One row per piece of work (a run that is not a follow-up of another): agent, tier, kind, judged,
     first_right, rework, opening_failed (the head run itself did not get it done, #1101), attempt_failed (an
-    earlier attempt of it did not, #1121), began (model and effort of the first attempt that says something about its
-    model). Evaluation runs (ledger.is_eval) only with include_evals."""
+    earlier attempt of it did not, #1121), began (agent, model and effort of the first attempt that says something about
+    its model). Evaluation runs (ledger.is_eval) only with include_evals."""
     from .ledger import is_eval
     from .learn import task_kind
     # #917: a `ccx way --preset` stage is left out: its model was pinned, so it would steer who builds without --preset
@@ -184,8 +184,8 @@ def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict
                "judged": v is not None, "follow_ups": n_follow, "ts": r.get("ts"), "opening_failed": opening_failed(r),
                "attempt_failed": attempt_failed(r), "p": (r.get("route") or {}).get("p"),
                "attempts": len(_attempts(r)),
-               "began": next(((a.get("model"), a.get("effort")) for a in _attempts(r)
-                              if a.get("kind") not in NOT_THE_AGENTS), None)}
+               "began": next(((a.get("agent") or r.get("provider") or r.get("to"), a.get("model"), a.get("effort"))
+                              for a in _attempts(r) if a.get("kind") not in NOT_THE_AGENTS), None)}
         if v is not None:
             row["ok"] = bool(v.get("ok"))
             first_v = verdicts.get(r["run_id"])

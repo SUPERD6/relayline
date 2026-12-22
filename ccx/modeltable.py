@@ -115,7 +115,8 @@ def not_followed(p, uses: dict) -> list[str]:
 
 
 def _change(p, edit) -> dict:
-    """Read, `edit(table)`, save, under a lock: two sessions changing it at once do not lose one of the two."""
+    """Read, `edit(table)`, save (not when it returns False), under a lock: two sessions changing it at once do not
+    lose one of the two."""
     from . import oslock
     from .config import _write_settings
 
@@ -127,7 +128,8 @@ def _change(p, edit) -> dict:
         lock = None                        # a file system without locks: as if there were no second session
     try:
         table = read(p)
-        out = edit(table)
+        if (out := edit(table)) is False:
+            return out
         table["v"], table["changes"] = 1, table.get("changes", [])[-CHANGES_KEEP:]
         _write_settings(path(p), json.dumps(table, indent=1))
         return out
@@ -283,68 +285,85 @@ def _since(table: dict, agent: str, old: str) -> tuple[dict, str] | None:
     return None                            # older than CHANGES_KEEP changes
 
 
-def _chance(bad: int, n: int, old_bad: int, old_n: int) -> float:
-    """How often `bad` or more of the `n` would be among the bad ones if both models were equally good (Fisher)."""
+def _chance(bad: int, groups) -> float:
+    """How often `bad` or more pieces of the new model would be the wrong ones if both were equally good within each
+    group of like work (Fisher's test, group by group).
+    `groups`: (pieces of the new one, of the old one, wrong of both)."""
     from math import comb
-    k = bad + old_bad
-    return sum(comb(n, x) * comb(old_n, k - x) for x in range(bad, min(n, k) + 1)) / comb(n + old_n, k)
+    odds = [1.0]                           # odds[x]: the chance that x of the new model's pieces are wrong
+    for n, old_n, wrong in groups:
+        here = [comb(n, x) * comb(old_n, wrong - x) / comb(n + old_n, wrong) if x <= wrong else 0 for x in range(n + 1)]
+        both = [0.0] * (len(odds) + n)
+        for x, a in enumerate(odds):
+            for y, b in enumerate(here):
+                both[x + y] += a * b
+        odds = both
+    return sum(odds[bad:])
 
 
-def compare(p, table: dict, agent: str, old: str, pieces: list[dict] | None = None) -> dict | None:
+def compare(p, table: dict, agent: str, old: str, pieces: list[dict] | None = None,
+            now: float | None = None) -> dict | None:
     """How the model that runs for `old` has done since it was put in use, next to the one before it: judged pieces of
-    real work not right the first time, over the kinds of work and efforts both did. {"new", "before", "judged": pieces
-    of the new one so far, "bad", "n", "old_bad", "old_n", "worse"}: the counts are those of the last look (every
-    LOOK_EVERY pieces), "worse" None while there are too few."""
+    real work not right the first time, like with like (kind of work and effort). {"new", "before", "judged": pieces of
+    the new one so far, "n" and "bad": of them at the last look (every LOOK_EVERY pieces), "old_n": pieces of the old
+    one, "expected": how many of the `n` it would have got wrong at its rates, "worse"}; "worse" None: too few to
+    say."""
     from . import ways
+    from .verdicts import SOFT_AFTER_H
     if not (found := _since(table, agent, old)):
         return None
     change, before = found
-    new, at = table["use"][agent][old], change["at"]
+    now, new, at = now or time.time(), table["use"][agent][old], change.get("at") or 0
     if pieces is None:
-        pieces = ways.pieces(p, days=(time.time() - at) / 86400 + OLD_DAYS)
-    done: dict[str, list] = {new: [], before: []}
+        pieces = ways.pieces(p, days=(now - at) / 86400 + OLD_DAYS)
+    theirs, mine, waiting = {}, [], False
     for x in sorted(pieces, key=lambda x: x.get("ts") or 0):
-        model, effort = x.get("began") or (None, None)
-        ts = x.get("ts") or 0
-        if x["judged"] and x["agent"] == agent and (
-                model == new and ts >= at or model == before and at - OLD_DAYS * 86400 <= ts < at):
-            done[model].append(((x["kind"], effort),
-                                not x["first_right"] or x["opening_failed"] or x["attempt_failed"]))
-    had = {group for group, _ in done[before]}
-    mine = [x for x in done[new] if x[0] in had]
+        who, model, effort = x.get("began") or (None, None, None)
+        ts, group = x.get("ts") or 0, (x["kind"], effort)
+        wrong = x["judged"] and (not x["first_right"] or x["opening_failed"] or x["attempt_failed"])
+        if who != agent:
+            continue
+        if model == before and x["judged"] and at - OLD_DAYS * 86400 <= ts < at:
+            theirs.setdefault(group, []).append(wrong)
+        elif model == new and ts >= at:
+            # wrong work is judged at once, good work often by itself after SOFT_AFTER_H: not past a piece still waiting
+            waiting = waiting or not x["judged"] and now - ts < SOFT_AFTER_H * 3600
+            if x["judged"] and not waiting:
+                mine.append((group, wrong))
+    mine = [x for x in mine if x[0] in theirs]
     look = mine[:len(mine) // LOOK_EVERY * LOOK_EVERY]
-    did = {group for group, _ in look}
-    theirs = [x for x in done[before] if x[0] in did]
-    out = {"new": new, "before": before, "judged": len(mine), "n": len(look), "bad": sum(b for _, b in look),
-           "old_n": len(theirs), "old_bad": sum(b for _, b in theirs), "worse": None}
-    if look and len(theirs) >= OLD_MIN:
-        out["worse"] = out["bad"] / out["n"] > out["old_bad"] / out["old_n"] and _chance(
-            out["bad"], out["n"], out["old_bad"], out["old_n"]) <= CHANCE
+    groups = {g: ([w for k, w in look if k == g], theirs[g]) for g in {g for g, _ in look}}
+    out = {"new": new, "before": before, "judged": len(mine), "n": len(look), "bad": sum(w for _, w in look),
+           "old_n": sum(len(o) for _, o in groups.values()),
+           "expected": round(sum(len(n) * sum(o) / len(o) for n, o in groups.values()), 1), "worse": None}
+    if look and out["old_n"] >= OLD_MIN:
+        out["worse"] = _chance(out["bad"], [(len(n), len(o), sum(n) + sum(o)) for n, o in groups.values()]) <= CHANCE
     return out
 
 
 def said(got: dict, agent: str) -> str:
     """`compare` in words."""
     if got["worse"] is None:
-        return (f"{got['judged']} judged pieces so far; compared with {got['before']} from {LOOK_EVERY} on"
-                + (f", which needs {OLD_MIN} of its own before the change ({got['old_n']})" if got["n"] else ""))
-    counts = (f"not right the first time: {got['bad']} of {got['n']} pieces, {got['before']} before it "
-              f"{got['old_bad']} of {got['old_n']}")
-    return (f"looks worse than {got['before']}. {counts[0].upper()}{counts[1:]}. Go back: ccx models back --agent {agent}"
-            if got["worse"] else counts)
+        return (f"{got['judged']} judged pieces of work that {got['before']} was judged on too; compared with it from "
+                f"{LOOK_EVERY} on" + (f", which needs {OLD_MIN} of its own ({got['old_n']})" if got["n"] else ""))
+    counts = (f"ot right the first time: {got['bad']} of {got['n']} pieces; {got['before']} at the same work, about "
+              f"{got['expected']:g} (from {got['old_n']})")
+    return (f"looks worse than {got['before']}. N{counts}. Go back: ccx models back --agent {agent}"
+            if got["worse"] else "n" + counts)
 
 
 def after_verdict(p, record: dict) -> str | None:
     """A verdict just came in: the line to show when it makes a model put in use look worse than the one before it, None
     otherwise. Said once, and again only when the share that went wrong grew (`told` in that change)."""
-    uses, agent = in_use(p), record.get("provider") or record.get("to")
-    ran = {a.get("model") for a in record.get("attempts") or () if isinstance(a, dict)}
-    for old in [old for old, new in uses.get(agent, {}).items() if new in ran]:       # none: no run is read
+    ran = {(a.get("agent") or record.get("provider") or record.get("to"), a.get("model"))
+           for a in record.get("attempts") or () if isinstance(a, dict)}
+    for agent, old in [(a, old) for a, olds in in_use(p).items() for old, new in olds.items() if (a, new) in ran]:
         got = compare(p, read(p), agent, old)
         if not got or not got["worse"]:
             continue
 
-        def edit(table: dict, share=got["bad"] / got["n"]) -> bool:
+        def edit(table: dict, agent=agent, old=old, got=got) -> bool:
+            share = got["bad"] / got["n"]
             found = _since(table, agent, old) if table["use"].get(agent, {}).get(old) == got["new"] else None
             if not found or share <= found[0].get("told", 0):
                 return False
@@ -369,7 +388,7 @@ def rows(p, cfg: dict) -> list[dict]:
     table, pieces = read(p) if uses else {}, None
     if uses:
         from . import ways
-        first = min((c["at"] for c in table["changes"]), default=time.time())
+        first = min((c.get("at") or 0 for c in table["changes"]), default=time.time())
         pieces = ways.pieces(p, days=(time.time() - first) / 86400 + OLD_DAYS)
     return [{"agent": a, "tiers": out.get(a, {}), "replaced": uses.get(a, {}),
              "compared": {old: got for old in uses.get(a, {}) if (got := compare(p, table, a, old, pieces))},

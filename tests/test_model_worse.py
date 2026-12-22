@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from ccx import cli, ledger, modeltable
+from ccx import cli, learn, ledger, modeltable
 from ccx.commands.models import cmd_models
 from ccx.config import load_config, paths
 from test_find_models import Args
@@ -54,11 +54,11 @@ def judge(rid, ok, capsys):
 def test_a_clearly_worse_model_is_said_once_and_stays_in_use(swapped, capsys):
     did(OLD, 36, 4, 30)
     did(NEW, 5, 4, 5)
-    assert compared()["worse"] is None and "9 judged pieces so far" in shown(capsys)
+    assert compared()["worse"] is None and "9 judged pieces of work" in shown(capsys)
     last = did(NEW, 1, 0, 1, judged=False)
     note = judge(last, "0", capsys)
-    assert note == (f"{NEW} looks worse than {OLD}. Not right the first time: 5 of 10 pieces, {OLD} before it 4 of 40. "
-                    "Go back: ccx models back --agent codex")
+    assert note == (f"{NEW} looks worse than {OLD}. Not right the first time: 5 of 10 pieces; {OLD} at the same work, "
+                    "about 1 (from 40). Go back: ccx models back --agent codex")
     assert note.removeprefix(f"{NEW} ") in shown(capsys)
     assert modeltable.in_use(paths()) == {"codex": {OLD: NEW}}
     assert judge(did(NEW, 1, 0, 1, judged=False), "0", capsys) is None                # the same look: not again
@@ -74,7 +74,8 @@ def test_as_good_as_the_old_one_or_only_a_little_worse_is_not_a_warning(swapped,
     did(NEW, 7, 3, 5)
     assert compared()["worse"] is False
     out = shown(capsys)
-    assert f"not right the first time: 3 of 10 pieces, {OLD} before it 4 of 22" in out and "looks worse" not in out
+    assert f"not right the first time: 3 of 10 pieces; {OLD} at the same work, about 1.8 (from 22)" in out
+    assert "looks worse" not in out
 
 
 def test_only_work_that_compares_counts(swapped):
@@ -91,7 +92,7 @@ def test_only_work_that_compares_counts(swapped):
     assert compared()["judged"] == 0
     did(NEW, 12, 0, 4)
     got = compared()
-    assert [got[k] for k in ("judged", "n", "bad", "old_n", "old_bad", "worse")] == [12, 10, 0, 25, 0, False]
+    assert [got[k] for k in ("judged", "n", "bad", "old_n", "expected", "worse")] == [12, 10, 0, 25, 0, False]
 
 
 def test_a_failed_first_try_another_model_saved_counts_against_it(swapped):
@@ -101,10 +102,53 @@ def test_a_failed_first_try_another_model_saved_counts_against_it(swapped):
     assert compared()["bad"] == 10 and compared()["worse"]
 
 
+def test_a_failed_first_try_another_tool_saved_counts_and_is_said(swapped, capsys):
+    did(OLD, 25, 0, 30)
+    taken_over = {"to": "claude", "attempts": [
+        {"agent": "codex", "model": NEW, "effort": "medium", "kind": "check_failed", "ok": False},
+        {"agent": "claude", "model": "opus", "effort": "high", "kind": "ok", "ok": True}]}
+    did(NEW, 9, 0, 5, **taken_over)
+    assert "10 of 10" in judge(did(NEW, 1, 0, 4, judged=False, **taken_over), "1", capsys)
+
+
+def test_it_waits_for_good_work_that_is_not_judged_yet(swapped):
+    did(OLD, 36, 4, 30)
+    did(NEW, 0, 4, 0.2)
+    did(NEW, 30, 0, 0.1, judged=False)
+    did(NEW, 6, 0, 0.05)
+    p = paths()
+    assert compared()["judged"] == 4
+    later = modeltable.compare(p, modeltable.read(p), "codex", OLD, now=time.time() + DAY)
+    assert later["judged"] == 10                      # nobody will judge those 30 any more
+
+
+def test_harder_work_is_not_a_worse_model(swapped):
+    did(OLD, 40, 0, 30, kind="read", effort="low")
+    did(OLD, 4, 4, 30)
+    did(NEW, 2, 0, 5, kind="read", effort="low")
+    did(NEW, 4, 4, 5)
+    got = compared()
+    assert (got["bad"], got["expected"], got["worse"]) == (4, 4, False)
+
+
+def test_put_in_use_again_it_starts_anew(swapped, capsys):
+    p = paths()
+    did(OLD, 25, 0, 30)
+    did(NEW, 0, 9, 5)
+    assert judge(did(NEW, 0, 1, 4, judged=False), "0", capsys)
+    before = modeltable.path(p).stat().st_mtime_ns
+    assert judge(did(NEW, 0, 1, 3, judged=False), "0", capsys) is None
+    assert modeltable.path(p).stat().st_mtime_ns == before         # nothing new to say: not written again
+    assert learn.module(p, "routing").replacements()["use"] == {"codex": {OLD: NEW}}
+    modeltable.back(p, load_config(p), "codex")
+    modeltable.use(p, load_config(p), NEW, OLD)
+    assert compared()["judged"] == 0 and "told" not in modeltable.read(p)["changes"][-1]
+
+
 def test_too_little_known_of_the_old_one_says_so(swapped, capsys):
     did(OLD, 12, 0, 30)
     did(NEW, 0, 10, 5)
-    assert compared()["worse"] is None and "needs 20 of its own before the change (12)" in shown(capsys)
+    assert compared()["worse"] is None and "needs 20 of its own (12)" in shown(capsys)
 
 
 def test_after_a_second_change_it_is_compared_with_the_one_before(capsys):

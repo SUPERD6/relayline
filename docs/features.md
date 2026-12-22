@@ -1272,13 +1272,14 @@ it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the prog
   (`claude-opus-5-5`) is priced as its alias until then, as before.
 - While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
   difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error).
-- Whether it does worse than the old one is read from your judged runs: the share not right the first time since the
-  change, next to the old model's in the 90 days before it, over the kinds of work and efforts both did. ccx looks at
-  every tenth judged piece, needs 20 of the old model, and warns when equally good models would differ that much less
-  than one time in 20. `ccx models` shows the numbers; `ccx verify` says it once when it happens (`model_note`), and
-  again only when it got worse. ccx never goes back by itself: that is `ccx models back`. By chance alone, an equally
-  good model is called worse in up to about 1 change in 10; one that fails 30 % instead of 10 % is caught in about 6 of
-  10 cases (20 old pieces) to 8 of 10 (40), within 60 pieces.
+- Whether it does worse than the old one is read from your judged runs: the pieces not right the first time since
+  the change, next to the old model's in the 90 days before it, each kind of work and effort with its like. ccx looks at
+  every tenth judged piece, needs 20 of the old model, waits for work from the last 12 hours that nobody judged yet, and
+  warns when equally good models would differ that much less than one time in 20. `ccx models` shows the numbers;
+  `ccx verify` says it once when it happens (`model_note`), and again only when it got worse. ccx never goes back by
+  itself: that is `ccx models back`. Computed, not measured: by chance alone, up to about 1 in 10 equally good models is
+  called worse within 200 pieces; one that fails 30 % instead of 10 % is caught within 60 pieces in about 6 of 10 cases
+  (20 old pieces) to 8 of 10 (40).
 - A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
   that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.
 - Not followed: `[lead]` and `[lead_by_task]` (what your own conversation runs on) and task-split's time estimates per
