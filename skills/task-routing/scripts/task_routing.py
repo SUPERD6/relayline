@@ -481,11 +481,13 @@ def route(b: float, pri: dict, state: dict, agents: list[str], tradeoff: str = "
                      "n": state["counts"].get(k, 0),
                      **({"theta_prior": r["theta_prior"], "bench": r["bench"]} if "bench" in r else {})})
     # a rung marked `unmeasured` (#1313) takes no part in automatic picking until an outcome was recorded on it; it stays
-    # when it is all that is left for its agent (an allow list that names only it, `--model` never comes through here)
+    # when its model is all that is left for its agent (an allow list that names only it; `--model` never comes through
+    # here), whichever of its efforts have outcomes
     unmeasured = {rung_key(x) for x in pri["rungs"] if x.get("unmeasured")}
     held_back = lambda r: r["rung"] in unmeasured and r["n"] == 0       # noqa: E731
-    has_others = {r["agent"] for r in rows if not held_back(r)}
-    rows = [r for r in rows if not (held_back(r) and r["agent"] in has_others)]
+    model_of = lambda r: r["rung"].split(":", 1)[1].rpartition(":")[0]  # noqa: E731
+    known = {(r["agent"], model_of(r)) for r in rows if not held_back(r)}
+    rows = [r for r in rows if not (held_back(r) and any(a == r["agent"] and m != model_of(r) for a, m in known))]
     if not rows:
         raise ValueError("no rungs available for agents " + ",".join(agents))
 
