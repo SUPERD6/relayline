@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from . import learn, ledger
+from . import learn, ledger, modeltable
 from .config import Paths, daily_cap, next_tier, provider_env, provider_of, tier_spec
 from .rungs import split_rung, split_spec
 
@@ -230,7 +230,8 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
     first = out[0]
     cheap = (cfg.get("tiers", {}).get("T1", {}).get(first["agent"]) or {})
     if not ((first["model"], first["effort"]) == (cheap.get("model"), cheap.get("effort"))
-            or (first["model"] == "gpt-6-luna" and first["effort"] == "low")):
+            or (first["model"] in ("gpt-6-luna", modeltable.in_use(p).get(first["agent"], {}).get("gpt-6-luna"))
+                and first["effort"] == "low")):
         return out
     stronger = out[1:]
     if not stronger:
@@ -533,7 +534,10 @@ def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...]
     """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
     to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
     from .agents import has_any_model, others, same_vendor
+    from .takeover_run import NOT_KNOWN
     pool = others(agent, cfg, model=has_any_model) if takeover else others(agent, cfg)
+    if NOT_KNOWN in exclude:             # whoever that is may be any of them (#1677)
+        pool = []
     pool = [ag for ag in (pool if takeover else auto_quota_agents(cfg, pool))
             if not any(same_vendor(ag, x, cfg) for x in exclude)]
     ranked = quota_candidates(p, cfg, pool)

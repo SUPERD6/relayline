@@ -1275,6 +1275,31 @@ not prove that a token remains valid. Configured providers retain their environm
 | T4 | critical / research | gpt-6-astra · xhigh | opus · max | pro |
 
 Gemini uses the CLI's aliases, so new model releases need no config change. Gemini CLI has no effort flag.
+
+**A new model without a new ccx (experimental).** `ccx models` shows which model each tool runs per tier.
+`ccx models use gpt-7-sol --for gpt-6.1-sol` runs the new one wherever a table that starts a model names the old one:
+the tiers above (your own tiers.toml included), the routing table a pick by difficulty uses, `[review] by` and `also`,
+and the models of a provider. `ccx models back` takes the last change back, and again the one before it; `--agent
+codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the program; without that file nothing changes.
+- The new model starts from the ability guess of the one it replaces, with nothing learned yet. What was learned about
+  the old one is kept and counts again after `back`.
+- Its price comes from ccx's table; if that does not have it, from your own `[providers.<name>] prices` (a provider
+  such as `deepseek`; not `codex`, `claude` or `dsh`), then from the published list task-routing already keeps
+  (models.dev), looked up again each time that list is refreshed. Until one of them has it, the cost of its runs shows
+  as unknown and only the pick estimates with the old model's price; a tool paid per token refuses to run it, and a
+  pick by difficulty stays on its old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then,
+  as before.
+- While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
+  difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error). ccx
+  does not check that the new model is any good.
+- A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
+  that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.
+- Not followed: `[lead]` and `[lead_by_task]` (what your own conversation runs on) and task-split's time estimates per
+  model (`ccx plan size --rung` does not know a new one); `[review] tests_model` and the stages of your presets, where
+  you named a model yourself.
+- `opus`, `sonnet` and `haiku` always mean Claude Code's newest. `ccx models use claude-opus-5-5 --for opus` stays on
+  one version.
+
 DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, deepseek-v4-pro · max for T4.
 
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
@@ -1578,9 +1603,14 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   exception: a tool that answered within that time (a ccx run, or your own Claude Code conversation) and has not failed
   or refused since can be used, so it is `yes`, and the reason says that nobody knows how much is left. One whose quota
   is known is picked before it. (A Claude model reached through a gateway or an API key looks the same to ccx.)
+  When your own Claude Code conversation says that the limit is reached, after the last reading and the last answer, it
+  is `no` until a newer reading or answer, or until that window resets; when the reset is not known, for as long as a
+  reading counts (at least an hour, at most five for the five-hour one). A refusal in words ccx does not know
+  makes it `unknown`.
   `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
 - The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
-  variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after
+  variable, and the last run or answer in your own conversation (one that worked counts for 7 days; one refused for its
+  login means logged out, after
   `auto_refresh_min` unknown). When it is logged out, log in with the tool itself; ccx takes no password.
 - It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
   missing, older than `auto_refresh_min`, about another program file, followed by a login error, or was "logged out".
@@ -1668,6 +1698,11 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its
     default session-log upload to DeepSeek and its telemetry for these runs.
   - `--mode read` makes any of them analysis-only by request; Codex's is its read-only sandbox, Claude's is an allow-list with a pre-run command check (#706) and partial deny rules (#672), still not a write barrier (#650, #682); Gemini's plan mode and DeepSeek's read-only mode have not been tested as write barriers. Parallel writers go to separate git worktrees.
+- **Settings a repository brings itself** (hooks, MCP servers, command rules) can start programs. Read runs of Claude and
+  Codex leave them out. Antigravity and Gemini cannot, so ccx does not start them in a read run there until you have
+  looked at the files and typed `ccx held . --kind <tool> --ok`; a changed file asks again. A write run prints one line
+  with what they name; settings that an earlier run of ccx changed wait for your look first. Details:
+  [threat model](threat-model.md#settings-a-repository-brings-itself).
 - Worktree placement: `[worktree] location = "sibling"` keeps the existing default,
   `<repo parent>/.ccx-worktrees/<repo name>/<run_id>`. Set `ccx config set worktree.location inside` to put new
   worktrees in `<repo>/.ccx/worktrees/<run_id>`, within the project folder; set it back to `sibling` to restore the
