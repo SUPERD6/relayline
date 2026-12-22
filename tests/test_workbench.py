@@ -1500,14 +1500,20 @@ def test_a_done_piece_accepted_in_the_terminal_and_taken_back_reads_rejected(tmp
     assert (queue.load(root)["items"]["q1"]["verdict"], _find(desk, run_id="receipt")["status"]) == (False, "rejected")
 
 
-def test_an_accept_whose_parents_cannot_be_updated_now_still_counts(tmp_path, desk, clerk, monkeypatch):
-    """#1629: the verdict and the queue are written; only the update after them met a busy queue."""
+@pytest.mark.parametrize("held", [False, True])
+def test_an_accept_whose_parents_cannot_be_updated_now_still_counts(tmp_path, desk, clerk, monkeypatch, held):
+    """#1629: the verdict and the queue are written; only the update after them met a busy queue. `held`: another
+    program has the queue file open, so that it cannot be read back either."""
     root = tmp_path / "work"
     row = _unverified(desk, root)
 
     def busy(*_, **__):
-        raise RuntimeError("queue lock still busy")
-    monkeypatch.setattr(queue, "close_parents", busy)
-    out = clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
+        if not held:
+            raise RuntimeError("queue lock still busy")
+        mp.setattr(queue, "load", busy)
+        raise queue.QueueUnreadable("queue file still busy")
+    with monkeypatch.context() as mp:
+        mp.setattr(queue, "close_parents", busy)
+        out = clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
     assert "still busy" in str(out) and "ccx q run" in str(out), out
     assert queue.load(root)["items"]["q1"]["verdict"] is True

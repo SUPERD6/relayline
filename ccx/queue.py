@@ -529,7 +529,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
     if not isinstance(label, str) or not label.startswith("q:") or not cwd or not rid:
         return None
     item_id = label[2:]
-    repo = worktree_repo(cwd)
+    repo, unsure = worktree_repo(cwd), None
     for root in dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None)):
         if root is None or not _file(root).is_file():
             continue
@@ -544,10 +544,11 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
             redo, unknown = _redo_of(p, record, settled) if it.get("verdict") is False else (False, None)
             if rid not in (it.get("run"), settled) and not redo:
                 if unknown and it["status"] == "done" and record["verdict"]["ok"]:
-                    return {"not_updated": {"why": f"{unknown}, so ccx cannot tell whether {rid} repairs {item_id}",
-                                            "next": f"the verdict on the run is written; {item_id} stays rejected. If "
-                                                    f"this run is its repair: ccx q done {item_id} --ok 1"}}
-                continue
+                    unsure = unsure or {"not_updated": {       # `ccx q done` cannot confirm the piece either
+                        "why": f"{unknown}, so ccx cannot tell whether {rid} repairs {item_id} in {root}",
+                        "next": f"the verdict on the run is written; {item_id} stays rejected. Once that record can be "
+                                f"read again, give the verdict again: ccx verify {rid} --ok 1"}}
+                continue                                       # the piece of this run may be in the next folder's queue
             done = it["status"] == "done"
             verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verified_run") == rid
                                                  and it.get("verdict_run", rid) == rid)
@@ -568,7 +569,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
             if say := merge_running(root, [item_id]):
                 out["not_merged"] = {"ids": [item_id], "next": say}
         return out or None
-    return None
+    return unsure
 
 
 def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
