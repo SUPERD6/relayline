@@ -49,6 +49,24 @@ class TestANamedModel(Moves):
         self.assertEqual((out["ok"], out["quota_fallback"]["to"]), (True, "codex"))
         self.assertNotIn("quota_no_switch", rec)
 
+    def test_a_tool_nobody_rated_goes_on_when_a_model_is_set_for_it_at_that_tier(self):
+        """Codex is out of quota too; what Antigravity may take over is what the person put in its row of tiers.toml."""
+        self.env["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "true").returncode, 0)
+        self.go("run", "--from", "user", "--to", "codex", "--mode", "read", "--no-fallback", "look", env={"FAKE_STATUS_CODEX": "quota"})
+        tiers = self.hub / "ccx" / "tiers.toml"
+        for tier in (None, "T2", "T4"):
+            with self.subTest(tier):
+                if tier:
+                    tiers.write_text(f'[tiers.{tier}]\nantigravity = {{ model = "gemini-x-high", effort = "default" }}\n', encoding="utf-8")
+                out, rec = self.opus(model=("opus", "max"))
+                if tier == "T4":
+                    self.assertEqual(self.rungs(rec), ["claude:opus:max", "antigravity:gemini-x-high:default"])
+                    self.assertEqual((out["ok"], out["quota_fallback"]["to"]), (True, "antigravity"))
+                else:
+                    self.not_moved(out, rec, "antigravity: no model is set up for it at T4 or above, where claude:opus:max is: add antigravity = ")
+                    self.assertIn("codex: ", rec["quota_no_switch"]["why"])
+
     def test_nobody_able_enough_is_said(self):
         out, rec = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "max", "--mode", "read",
                            "fix the typo", env={"FAKE_STATUS_CODEX": "quota_real"})

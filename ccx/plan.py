@@ -543,28 +543,36 @@ def _who_can_now(p: Paths, cfg: dict, ranked: dict, candidates: list[str],
     return groups + ([last] if last else []), {r["agent"]: r["why"] for r in rows if not r.get("no_model")}
 
 
+def _without_a_model(cfg: dict, agent: str, exclude: tuple[str, ...]) -> list[str]:
+    """The installed tools that could take over from `agent` if the person had set a model for them in some tier."""
+    from .agents import has_any_model, others, same_vendor
+    return [ag for ag in others(agent, cfg, model=lambda name, cfg: not has_any_model(name, cfg))
+            if not any(same_vendor(ag, x, cfg) for x in exclude)]
+
+
 def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (), takeover: bool = False,
                      unfit: dict[str, str] | None = None) -> str | None:
     """Why a stop of `agent` did not switch: each other tool with its own reason. `unfit`: what _fallback_plan said about
     the ones that can work but have no model fit to go on. None: nothing is known against any of them."""
-    from .agents import has_any_model, others, same_vendor
+    from .agents import others, same_vendor
     ranked, candidates, out = _switch_candidates(p, cfg, agent, exclude, takeover)
-    unfit = unfit or {}
+    unfit, empty = unfit or {}, _without_a_model(cfg, agent, exclude)
     if not takeover:
         why = {ag: unfit.get(ag) or ("not logged in" if ag in out else None if ag in candidates else "little quota left")
                for ag in ranked["candidates"]}
         for ag in others(agent, cfg):
             if ag not in why and not any(same_vendor(ag, x, cfg) for x in exclude):
                 why[ag] = "takes over only with defaults.crash_fallback on"
+        for ag in empty:
+            why.setdefault(ag, "takes over only with defaults.crash_fallback on, and " + unfit.get(ag, "with a model set up for it"))
         return "; ".join(f"{ag}: {w}" for ag, w in why.items() if w) or None
     groups, known = _who_can_now(p, cfg, ranked, candidates)
     able = {ag for g in groups for ag in g}
     none = "no model is set up for it that ccx may use"
     why = {ag: unfit.get(ag, none) if ag in able else known.get(ag) or ("not logged in" if ag in out else "little quota left")
            for ag in ranked["candidates"]}
-    for ag in others(agent, cfg, model=lambda name, cfg: not has_any_model(name, cfg)):
-        if not any(same_vendor(ag, x, cfg) for x in exclude):
-            why.setdefault(ag, none)
+    for ag in empty:
+        why.setdefault(ag, unfit.get(ag, none))
     return "; ".join(f"{ag}: {w}" for ag, w in why.items()) or None
 
 
@@ -579,7 +587,8 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     from . import allowlist
     allow = allowlist.predicate(cfg)
     ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"], exclude, takeover)
-
+    if why is not None:                  # only to say which tier to give them a model in
+        _rung_among(req, p, cfg, failed, _without_a_model(cfg, failed["agent"], exclude), allow, takeover, why)
     groups, known = _who_can_now(p, cfg, ranked, candidates, fresh=True) if takeover else ([candidates], {})
     if not any(groups):
         return None
@@ -602,6 +611,7 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     by its difficulty is picked by it again. Any other, and one that had climbed above its pick, goes on no weaker than
     what stopped: with the model its tier gives the next agent (a takeover: or a stronger one's, when that agent has none
     there), else, a model somebody named included, by how able that model is (`_no_weaker`)."""
+    from .agents import model_hint
     route, work = req.route or {}, _working_tiers(cfg)
     b, tier = route.get("b"), failed.get("tier") if failed.get("tier") in cfg["tiers"] else None
     if tier:                    # not the lower one of a cheap first attempt (dispatch.cheap_first)
@@ -624,7 +634,7 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
         else:
             rungs = _tier_rungs(cfg, tier, to)
             rungs = rungs if takeover else [r for r in rungs if r["tier"] == tier]
-            why[to] = f"no model is set up for it at {tier}{' or above' if takeover else ''}"
+            why[to] = f"no model is set up for it at {tier}{' or above' if takeover else ''}{model_hint(to, tier)}"
         for spec in rungs:
             if allow is None or allow(to, spec["model"]):
                 spec = {**spec, "floor": failed if named else spec}
@@ -667,8 +677,9 @@ def _tier_rungs(cfg: dict, tier: str | None, to: str) -> list[dict]:
 
 def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow) -> tuple[list[dict], str]:
     """(rungs of `to` that are not weaker than the model that stopped, what to say when none is taken). task-routing's
-    ability values decide when they rate both; else the tiers do: the row that has the stopped model at its effort or a
-    higher one, and the rows above it."""
+    ability values decide when they rate both; else the tiers do: a model the person put in a tier counts as good enough
+    for it. The job's tier is then the lowest whose model of the agent that stopped is no weaker than the one at work."""
+    from .agents import model_hint
     agent, model, effort = failed["agent"], failed.get("model") or "", failed.get("effort") or ""
     asked = f"{agent}:{model}:{effort}"
     rungs = learn.as_able(p, agent, model, effort, to, None if allow is None else lambda m: allow(to, m))
@@ -677,12 +688,14 @@ def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow) -> tuple[list[
             rungs = learn.as_able(p, agent, model, effort, to) or []
         return [_rung_spec(f"{to}:{m}:{e}") for m, e in rungs], f"no model of it is known to be as able as {asked}"
     rank = learn.EFFORT_RANK.get
-    tier = next((t for t in _working_tiers(cfg) for row in [cfg["tiers"][t].get(agent)] if row and row.get("model") == model
-                 and rank(tier_spec(cfg, t, agent)["effort"], 9) >= rank(effort, 0)), None)
+    rows = {t: tier_spec(cfg, t, agent) for t in _working_tiers(cfg) if cfg["tiers"][t].get(agent)}
+    tier = next((t for t, row in rows.items() if rank(row["effort"], 9) >= rank(effort, 0) and (
+        row["model"] == model or learn.stronger(p, agent, row["model"], row["effort"], asked, or_equal=True))), None)
     if tier is None:
-        return [], f"nothing says how able its models are next to {asked}"
+        return [], (f"nothing says how able its models are next to {asked}: that is in no tier of tiers.toml, and above all of them "
+                    "or not rated")
     return ([r for r in _tier_rungs(cfg, tier, to) if not learn.is_unavailable(p, to, r["model"])],
-            f"no model is set up for it at {tier} or above, where {asked} is")
+            f"no model is set up for it at {tier} or above, where {asked} is{model_hint(to, tier)}")
 
 
 def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow) -> dict | None:

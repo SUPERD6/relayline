@@ -1560,7 +1560,9 @@ other agent with its own reason. The rules:
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
-  An agent those values do not rate (Antigravity) needs a model in the tier that holds the named one, or a stronger tier.
+  An agent those values do not rate (Antigravity) takes over what you set a model for in tiers.toml: the model you put in a
+  tier counts as good enough for that tier. The named one belongs to the lowest tier whose model of its own agent is no
+  weaker; filled in at T4, Antigravity can take over whatever T4 covers. With no model there, the reason names the line to add.
   Nobody able enough, or a model whose ability nothing says: no switch. What counts is the model that was at work when the
   quota ran out, also when it had climbed or stood in for one the account lacks. When the account turns out not to have
   the next agent's model either, another one of it that is as able is used, or the run stops (a job picked by its difficulty

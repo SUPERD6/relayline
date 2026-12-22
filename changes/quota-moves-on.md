@@ -1,6 +1,7 @@
 - A job whose model you named now goes on with another vendor's agent when its quota runs out: before, `--model` without a
   difficulty never moved and never said why. Whoever goes on is at least as able as the named model (or the one that stood in for it) and thinks at least as
-  hard (task-routing's values; for an agent they do not rate, the tier that holds the named model or a stronger one), also
+  hard (task-routing's values; an agent they do not rate, Antigravity, takes over what its rows in tiers.toml are good for:
+  a model you put in a tier counts as good enough for that tier, and without one the reason names the line to add), also
   after a sudden stop (`defaults.crash_fallback`), where a short task could end up on the cheapest model, and
   when a job with a difficulty or a tier moves because its model is at capacity. A job given `--tier` goes on at that tier even when its size is
   known, and one that had climbed is not sent back to where it began. If the account lacks the next agent's model, another

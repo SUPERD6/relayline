@@ -386,15 +386,16 @@ def _ability(rows: list[dict], model: str, effort: str) -> float | None:
     return t0 if r1 <= r0 else t0 + (t1 - t0) * (need - r0) / (r1 - r0)
 
 
-def stronger(p: Paths, agent: str, model: str | None, effort: str | None, rung: str | None) -> bool:
-    """Is agent:model:effort above `rung` in the price table, a job that climbed? False when it does not say."""
+def stronger(p: Paths, agent: str, model: str | None, effort: str | None, rung: str | None, *, or_equal: bool = False) -> bool:
+    """Is agent:model:effort above `rung` in the price table, a job that climbed (or_equal: or level with it)? False when
+    it does not say."""
     try:
         tr = module(p, "routing")
         pri, (ag, m, e) = tr.load_priors(), split_rung(rung or "")
         got, was = _ability(_rated_rungs(pri, agent), model or "", effort or ""), _ability(_rated_rungs(pri, ag), m, e)
     except Exception:  # noqa: BLE001 — no rung, no routing skill or a broken copy
         return False
-    return got is not None and was is not None and got > was
+    return got is not None and was is not None and (got > was or or_equal and got == was)
 
 
 def as_able(p: Paths, agent: str, model: str, effort: str, to: str, allow=None) -> list[tuple[str, str]] | None:
