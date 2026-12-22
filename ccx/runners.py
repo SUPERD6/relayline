@@ -1089,6 +1089,11 @@ def proc_start(pid: int | None) -> str | None:
     return None
 
 
+def clock_base() -> float:
+    """The time of day this machine started at, by its clock now: less than earlier when the clock was set back since."""
+    return round(time.time() - time.monotonic(), 3)
+
+
 def same_process(pid: int | None, recorded: str | None) -> bool:
     """False only when it is proven that `pid` is not the process `recorded` (a proc_start string) was taken from: both
     can be read, are from the same kind of reader, and differ. Anything else (nothing recorded, an old record, not

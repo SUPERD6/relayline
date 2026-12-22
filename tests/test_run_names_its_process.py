@@ -29,7 +29,7 @@ class TestFirstWrite(Beat1050):
         def held(run_dir, record):
             if record.get("state") == "running" and record.get("pid") and not on_disk:
                 on_disk.append(ledger.read_record(run_dir / "run.json"))       # what others read from now on
-                with mock.patch.object(nested, "ancestors", lambda: {os.getpid(): None}), mock.patch.dict(os.environ):
+                with mock.patch.object(nested, "ancestors", lambda: {os.getpid(): (None, False)}), mock.patch.dict(os.environ):
                     os.environ.pop("CCX_DEPTH", None)
                     asked.append(nested.inside_job(Paths(self.hub)))           # as the sub-agent's MCP server asks
                 raise PermissionError(13, "held by another program")
@@ -37,7 +37,9 @@ class TestFirstWrite(Beat1050):
         with self.patched(), mock.patch.object(ledger, "write_record", held):
             rec = delegate.run(self.request(), Paths(self.hub))
         self.assertEqual(self.record(rec["run_id"])["state"], "finished")
-        self.assertEqual(on_disk[0]["started_by"], by(os.getpid()))
+        named = on_disk[0]["started_by"]
+        self.assertAlmostEqual(named.pop("clock"), runners.clock_base(), delta=1)
+        self.assertEqual(named, by(os.getpid()))
         self.assertNotIn("ccx_pid", on_disk[0])
         self.assertIn(rec["run_id"], asked[0] or "")
 
@@ -70,7 +72,7 @@ def top(monkeypatch):
     """This process, with only its parent above it."""
     for k in ("CCX_DEPTH", "CCX_ROLE"):
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setattr(nested, "ancestors", lambda: {os.getppid(): None})
+    monkeypatch.setattr(nested, "ancestors", lambda: {os.getppid(): (None, False)})
 
 
 def test_a_sub_agent_whose_number_was_not_written_is_known_by_its_ccx(hub, top):

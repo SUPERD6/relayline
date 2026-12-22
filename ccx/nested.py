@@ -57,31 +57,40 @@ def _start(pid: int) -> str | None:
     return runners.proc_start(pid) if os.name == "nt" else None
 
 
-def ancestors(pid: int | None = None) -> dict[int, str | None] | None:
-    """{the number of this process's parent, of its parent and so on: the start of the process it started (Windows; None:
-    not known)}; None when the tree cannot be read. Windows goes on naming a parent that has ended, and gives its number
-    to a new process: one that began after its "child" is not the parent, and the line ends there. Elsewhere an orphan
-    gets a new parent."""
+def ancestors(pid: int | None = None) -> dict[int, tuple[str | None, bool]] | None:
+    """The numbers of this process's parent, of its parent and so on; None when the tree cannot be read. With each, on
+    Windows: a start it cannot have begun after (the nearest known one below it; None: not known), and whether the line
+    was already broken there. Windows goes on naming a parent that has ended and gives its number to a new process: one
+    that began after its "child" is not the parent, nor is anything above it. Elsewhere an orphan gets a new parent."""
     pid = pid or os.getpid()
     table = _parents()
     if table is None or pid not in table:
         return None
-    out: dict[int, str | None] = {}
-    start = _start(pid)
+    out: dict[int, tuple[str | None, bool]] = {}
+    start, broken = _start(pid), False
     up = table[pid]
     while up > 0 and up not in out:
         above = _start(up) if up in table else None
-        if _began_after(above, start):
-            break
-        out[up] = start
-        up, start = table.get(up, 0), above
+        broken = broken or _began_after(above, start)
+        out[up] = start, broken
+        up, start = table.get(up, 0), above or start
     return out
 
 
-def _above(ups: dict, pid, start) -> bool:
+def _above(ups: dict, pid, start, by) -> bool:
     """Is the process a record names by number and start above this one? Also when its start cannot be read or was not
-    kept; not when it began after the process that number is said to have started (the number was another's then)."""
-    return pid in ups and runners.same_process(pid, start) and not _began_after(start, ups[pid])
+    kept. Not when the starts show that the number was another's then: they are times of day, so that counts only when
+    the clock was not set back since the job began (`by`: the record's `started_by`)."""
+    if pid not in ups or not runners.same_process(pid, start):
+        return False
+    below, broken = ups[pid]
+    return not (broken or _began_after(start, below)) or _set_back(by)
+
+
+def _set_back(by) -> bool:
+    """May the clock have been set back since this job began? True also when its record does not tell."""
+    then = by.get("clock") if isinstance(by, dict) else None
+    return type(then) not in (int, float) or not runners.clock_base() >= then - 1
 
 
 def look(p) -> tuple[list[dict], list[str]]:
@@ -145,7 +154,7 @@ def _starter(by: dict, ups: dict, mine: str | None, here: str) -> str | None:
         return None
     if type(pid) is not int or not 0 < pid < 2 ** 31:
         return "gone"
-    if _above(ups, pid, start):
+    if _above(ups, pid, start, by):
         return "above"
     return None if runners.ccx_alive({"ccx_pid": pid, "ccx_start": start, "host": here}) else "gone"
 
@@ -179,7 +188,7 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
         if rec.get("host") not in (None, here):
             continue
         for key, start in (("pid", "pid_start"), ("ccx_pid", "ccx_start")):
-            if type(rec.get(key)) is int and _above(ups, rec[key], rec.get(start)):
+            if type(rec.get(key)) is int and _above(ups, rec[key], rec.get(start), by):
                 return f"this AI is doing the ccx job {rec.get('run_id')}"
     if unread and not lasting:
         return (f"ccx cannot tell here whether this AI is itself doing a ccx job ({unread[0]} cannot be read just now; "
