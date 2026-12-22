@@ -162,7 +162,7 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
         sys.stdout, sys.stderr = real_out, real_err
         raise
     if t.is_alive():                   # output stays caught: whatever the worker prints now goes nowhere
-        real_out.write(budget.ready or out.getvalue())
+        real_out.write(budget.take() or out.getvalue())
         real_out.flush()
         rec = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "cmd": name,
                "elapsed_s": round(time.monotonic() - t0, 2), "limit_s": timeout, "step": _step(t)}

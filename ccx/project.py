@@ -39,9 +39,9 @@ CONTEXT_TEMPLATE = """# 项目上下文 / Project context
 ## 约定 / Conventions
 - 
 """
-IGNORES = [".ccx/inbox/", ".ccx/tasks/", ".ccx/cursors.json", ".ccx/*.lock", ".ccx/runs/", ".ccx/handoff.seen.json",
-           ".ccx/undo/", ".ccx/handoff.shown.json", ".ccx/handoff.receipts.json", ".ccx/handoffs/*.items.json",
-           ".ccx/archives/"]
+IGNORES = [".ccx/inbox/", ".ccx/tasks/", ".ccx/cursors.json", ".ccx/cursors.json.*", ".ccx/*.lock", ".ccx/runs/",
+           ".ccx/handoff.seen.json", ".ccx/undo/", ".ccx/handoff.shown.json", ".ccx/handoff.receipts.json",
+           ".ccx/handoffs/*.items.json", ".ccx/archives/"]
 
 
 @dataclass(frozen=True)
@@ -299,25 +299,67 @@ def pending_handoffs(root: Path, me: str) -> list[tuple[Path, re.Match, str]]:
     return out
 
 
-def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int | None = None) -> str:
+_handoff_commit = None      # what `commit_handoff` still has to mark as shown (#1502)
+
+
+def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int | None = None,
+                    defer: bool = False) -> str:
     """Every handoff to me (or to any) not shown yet, each once per agent: the newest whole or summarised, older
-    ones (parallel sessions) one line each with their file (bounded to keep start-up context constant)."""
+    ones (parallel sessions) one line each with their file (bounded to keep start-up context constant).
+
+    `defer` (the session-start hook): nothing is marked as shown here; `commit_handoff()` does it once the text is
+    in the hook's saved output. A hook cut off at its time limit before that leaves the handoff unseen, so the next
+    start shows it again instead of never (#1502)."""
+    global _handoff_commit
+    _handoff_commit = None
     todo = pending_handoffs(root, me)
     if not todo:
         return ""
+    later: list = []
+    shown = _build_handoff(root, me, todo, advance, max_older, later)
     if advance:
-        seen = _seen(root)
-        old = seen.get(me)
-        names = old if isinstance(old, list) else []
-        if isinstance(old, str):                 # convert: everything up to that timestamp was shown
-            for f in (root / ".ccx" / "handoffs").glob("*.md"):
-                m = _HEAD.match(f.read_text(encoding="utf-8", errors="replace"))
-                if m and m.group(3) <= old:
-                    names.append(f.name)
-        hdir = root / ".ccx" / "handoffs"      # forget only files that are gone, never one that still exists
-        keep = {n for n in (*names, *(f.name for f, _, _ in todo)) if (hdir / n).exists() or (hdir.parent / n).exists()}
-        seen[me] = sorted(keep, key=lambda n: _order(Path(n)))
-        (root / ".ccx" / "handoff.seen.json").write_text(json.dumps(seen), encoding="utf-8")
+        if defer:
+            _handoff_commit = later
+        else:
+            _run_commits(later)
+    return shown
+
+
+def commit_handoff() -> None:
+    """Mark the handoffs `pending_handoff(..., defer=True)` built last as shown. Never raises."""
+    global _handoff_commit
+    later, _handoff_commit = _handoff_commit, None
+    _run_commits(later or [])
+
+
+def _run_commits(later: list) -> None:
+    for step in later:
+        try:
+            step()
+        except Exception as e:  # noqa: BLE001 — marking as shown is best effort; never break session start
+            from . import hooktimeout
+            hooktimeout.note(e, "handoff mark shown")      # one line in hook-errors.jsonl (#971)
+
+
+def _mark_seen(root: Path, me: str, todo: list) -> None:
+    seen = _seen(root)
+    old = seen.get(me)
+    names = old if isinstance(old, list) else []
+    if isinstance(old, str):                 # convert: everything up to that timestamp was shown
+        for f in (root / ".ccx" / "handoffs").glob("*.md"):
+            m = _HEAD.match(f.read_text(encoding="utf-8", errors="replace"))
+            if m and m.group(3) <= old:
+                names.append(f.name)
+    hdir = root / ".ccx" / "handoffs"      # forget only files that are gone, never one that still exists
+    keep = {n for n in (*names, *(f.name for f, _, _ in todo)) if (hdir / n).exists() or (hdir.parent / n).exists()}
+    seen[me] = sorted(keep, key=lambda n: _order(Path(n)))
+    (root / ".ccx" / "handoff.seen.json").write_text(json.dumps(seen), encoding="utf-8")
+
+
+def _build_handoff(root: Path, me: str, todo: list, advance: bool, max_older: int | None, later: list) -> str:
+    """The start-up text for `todo`; what marks it as shown goes into `later` (when `advance`), not run here."""
+    if advance:
+        later.append(lambda: _mark_seen(root, me, todo))
     f, m, text = todo[-1]
     rel = f.relative_to(root).as_posix()
     head = f"[ccx handoff to you from {m.group(1)}] ({m.group(3)}, {rel})\n"
@@ -343,14 +385,17 @@ def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int
         shown = (f"[ccx: {len(todo)} handoffs to you not seen yet (parallel sessions); the newest first, then the "
                  f"others — read the one that belongs to your task]\n" + head + body
                  + "\n\n[older handoffs not seen yet]\n" + "\n".join(others))
-    extra = _not_in_text(root, me, shown_todo, shown, advance)
+    extra = _not_in_text(root, me, shown_todo, shown, advance, later)
     if advance:
         from . import handoff_receipt
-        handoff_receipt.mark_read_by_filenames(root, me, [f.name for f, _, _ in shown_todo])
+        names = [f.name for f, _, _ in shown_todo]
+        # a short wait only: past it the receipt stays `delivered` (#1502); the hook's 2 s are for showing it
+        later.append(lambda: handoff_receipt.mark_read_by_filenames(root, me, names,
+                                                                     wait=handoff_receipt.HOOK_LOCK_WAIT_SEC))
     return shown + ("\n\n" + extra if extra else "")
 
 
-def _not_in_text(root: Path, me: str, todo: list, shown: str, advance: bool) -> str:
+def _not_in_text(root: Path, me: str, todo: list, shown: str, advance: bool, later: list | None = None) -> str:
     """Two extra paragraphs, both empty (not a character added) when there is nothing to say: decisions the
     previous handoff had and this one does not mention, and items of the handoffs just shown that are not in the
     text just built (cut for length, or an older one shown as one line). Never breaks session start."""
@@ -373,7 +418,10 @@ def _not_in_text(root: Path, me: str, todo: list, shown: str, advance: bool) -> 
             rows.append((f.name, len(its), miss, hi._sha(full)))
             entries.append((f.relative_to(root).as_posix(), len(its), miss))
         if advance and rows:
-            hi.record(root, me, rows)
+            if later is None:
+                hi.record(root, me, rows)
+            else:
+                later.append(lambda: hi.record(root, me, rows))
         return "\n\n".join(x for x in (hi.dropped_note(dropped), hi.note(entries)) if x)
     except Exception:  # noqa: BLE001 — the check is extra; the handoff itself is already built
         return ""
