@@ -270,7 +270,7 @@ hook_file = ""
 进程不联网、不查询账号、不标记已读、不派活，也不打开收件箱附件。
 
 如果已经在记录 Claude Code 或 Codex 钩子摘要，把 `hook_file` 设为本地 UTF-8 JSONL 文件的绝对路径。
-留空时读 `<hub>/ccx/notify-hooks.jsonl`。每条记录占一个完整行，包含 `who`（`claude` 或 `codex`）、
+留空时读 `<hub>/ccx/notify-hooks.jsonl`。每条记录占一个完整行，包含 `who`（`claude` 或 `codex`，即适配器里有 `start_hook` 的工具，其他行跳过）、
 `session`（匿名会话标识）、`t`（Unix 秒，整数或小数）和 `event`（`PermissionRequest`、`Stop`、`StopFailure`
 或 `Notification`，最后一种还需 `kind` 为 `permission_prompt`、`elicitation_dialog` 或 `agent_needs_input`）。
 这个命令不会安装钩子。请省略正文，并跳过已有 ccx 运行记录的子会话，避免同一件事从两处上报。

@@ -120,6 +120,10 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
 9. Optional: `takeover` in the adapter names a reader of its session files, so the next lead (another tool) is told
    when it stopped mid-task (`ccx/takeover.py`; `ccx/agents/takeover_codex.py` is an example). Without one the tool
    is skipped. Its read command (`ccx handoff --from-transcript`) reads the tool once `sessions` (step 8) is filled in.
+10. Optional: `context` in the adapter names a `ccx.context_share.Reader`, so the other tools can see what its open
+   session is about (`ccx run --context`, `ccx peek`, the per-turn line); `live_tokens` in its `sessions` gives the page
+   the tokens of a run still going. Without them `ccx peek` and the page say it is not supported
+   (`tests/test_tool_lists_1568.py` shows both on a made-up tool).
 
 ## Pull requests
 

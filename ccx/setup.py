@@ -306,10 +306,14 @@ def install_plugins(w: "Wizard", agents: list[str]) -> None:
     """Optional, `--advanced` only: install the relayline plugin where `claude` / `codex` is on PATH. It goes over the
     network (git clone from GitHub), so it is never part of the one-question path or --yes. Any failure only prints
     the command to run by hand; setup goes on (wiring with `ccx sync` needs nothing from the marketplace)."""
+    from .agents import get
     from .sync import plugin_tools
     have = plugin_tools()
-    todo = [a for a in ("claude", "codex") if a in agents and a not in have]
-    for a in ("claude", "codex"):
+    todo = [a for a in PLUGIN_COMMANDS if a in agents and a not in have]
+    for a in agents:
+        if a not in PLUGIN_COMMANDS:
+            w.say(f"  {get(a).display()}: the relayline plugin is not supported there")
+    for a in PLUGIN_COMMANDS:
         if a in have:
             w.say(f"  {a}: the relayline plugin is already enabled")
             note = plugin_pin_note(a)
@@ -576,7 +580,7 @@ def _plan_only(w: Wizard, where: Path, agents: list[str], logged_out: list[str])
              "make those changes (each changed file is backed up; `ccx uninstall` removes them): ccx sync --apply",
              "health check: ccx doctor",
              *[f"optional, downloads from GitHub (the plugin brings skills, and in Claude Code the hooks; MCP stays with ccx sync): {line}"
-               for a in ("claude", "codex") if a in agents and a not in _plugged() for line in plugin_manual(a)]]
+               for a in PLUGIN_COMMANDS if a in agents and a not in _plugged() for line in plugin_manual(a)]]
     for i, t in enumerate(steps, 1):
         w.say(f"    {i}. {t}")
     w.say("  Then your first delegation:")

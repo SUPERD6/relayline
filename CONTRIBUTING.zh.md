@@ -64,6 +64,7 @@ Linux 还会运行 `cargo deny check`。使用 Python 包无需安装 Rust。
 7. 对真的命令行跑一次，在 PR 里写清楚（版本、跑了什么、得到了什么）。
 8. 可选：适配器里的 `sessions` 指向一个 `ccx.sessions.Sessions`（写 `"module:NAME"`，例子见 `ccx/agents/sessions_codex.py`）：ccx 怎么找、怎么读这家自己的会话和用量。填了以后，交接（`ccx handoff --from-transcript`）、记忆建议、主导的用量和最近会话列表都能读到它，通用代码不用改（`tests/test_read_sessions_1199.py` 用一个编出来的格式演示）。没填时 ccx 如实说还读不了这家的会话，也不给它记任何数。
 9. 可选：适配器里的 `takeover` 指向它会话记录的读取器，这样它断在半路时，下一家主导会被告知（`ccx/takeover.py`；例子见 `ccx/agents/takeover_codex.py`）。没填就跳过。读进度的命令（`ccx handoff --from-transcript`）填了第 8 步的 `sessions` 就能读它。
+10. 可选：适配器里的 `context` 指向一个 `ccx.context_share.Reader`，别家就能看到它开着的会话在做什么（`ccx run --context`、`ccx peek`、每轮一行）；`sessions` 里的 `live_tokens` 让页面显示还在跑的那次用了多少 token。没填时 `ccx peek` 和页面会直说不支持（`tests/test_tool_lists_1568.py` 用一个编出来的工具演示了两种情况）。
 
 ## 提交 PR
 

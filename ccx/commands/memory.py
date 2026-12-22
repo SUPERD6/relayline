@@ -123,6 +123,8 @@ def cmd_handoff(a) -> int:
             out["lead_model"] = lm
             flag = " ".join(leadmodel.start_argv(lm))
             out["start"] = (f"start the new {a.to} conversation with {flag}" if flag else
+                            f"start the new {a.to} conversation; {leadmodel.not_started(lm)}"
+                            if leadmodel.not_started(lm) else
                             f"start the new {a.to} conversation on the model it normally runs on")
     if not text and not out.get("duplicate"):
         out["note"] = f"empty template written: fill in {out['handoff']} before switching"
@@ -261,6 +263,8 @@ def cmd_fresh(a) -> int:
                     f"{shown} \"{prompt}\"" + ("" if a.launch else " (or ccx fresh --launch)"))
     if lm:
         out["lead_model"] = lm
+        if leadmodel.not_started(lm):
+            out["next"] += f". {leadmodel.not_started(lm)}"
     if a.launch:
         if not sys.stdin.isatty():
             out["launch"] = "skipped: not in a terminal"

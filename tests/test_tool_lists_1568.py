@@ -255,6 +255,7 @@ def test_the_relay_refuses_the_sixth_tool_and_its_hook_line_stays_quiet(hooked, 
 
 def test_a_model_the_sixth_tool_cannot_be_started_on_is_said(unread, tmp_path, monkeypatch, capsys):
     from ccx import cli
+    from ccx.commands import memory as memory_commands
     from ccx.config import paths
     paths().user_tiers.parent.mkdir(parents=True, exist_ok=True)
     paths().user_tiers.write_text('[lead]\nmodel_by_task = true\nsixth = "big"\n[lead_by_task.easy]\n'
@@ -267,6 +268,12 @@ def test_a_model_the_sixth_tool_cannot_be_started_on_is_said(unread, tmp_path, m
     said = start("1")
     assert "not supported" in said and "Sixth CLI" in said and "small" in said
     assert "not supported" not in start("9")             # a hard task keeps the model it normally runs on: no flag
+
+    monkeypatch.setattr(memory_commands, "transcript_handoff", lambda *a, **k: (tmp_path / "s-1.log", "what was done"))
+    monkeypatch.setattr(memory_commands, "_suggest_quietly", lambda *a: [])
+    monkeypatch.setattr("ccx.runners.bin_argv", lambda agent: [agent])
+    cli.main(["fresh", "--as", SIXTH, "--b", "1", "--no-model"])
+    assert "choose small in it yourself" in json.loads(capsys.readouterr().out)["next"]
 
 
 def test_setup_says_the_plugin_is_not_for_the_sixth_tool(unread, monkeypatch, capsys):

@@ -384,7 +384,7 @@ new alerts in one scan become one line of counts.
 
 If you already log Claude Code or Codex hook summaries, set `hook_file` to the absolute path of that
 local UTF-8 JSONL file. The default is `<hub>/ccx/notify-hooks.jsonl`. Each complete line needs `who`
-(`claude` or `codex`), `session` (an opaque ID), `t` (Unix seconds, a whole or decimal number) and `event` (`PermissionRequest`,
+(`claude` or `codex`: the tools whose adapter has a `start_hook`; other rows are skipped), `session` (an opaque ID), `t` (Unix seconds, a whole or decimal number) and `event` (`PermissionRequest`,
 `Stop`, `StopFailure` or `Notification` with `kind` set to `permission_prompt`, `elicitation_dialog` or
 `agent_needs_input`). The watcher does not install hooks. Omit body text and skip delegated sessions
 already covered by ccx run records.
