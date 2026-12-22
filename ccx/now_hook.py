@@ -127,6 +127,20 @@ def _changes(items, old, session_keys):
     return current, sessions, changed, removed
 
 
+def _hold(old, current, sessions):
+    """#1719: with records unreadable this turn, a row not seen is not taken for gone (#1607): keep it in the cursor
+    as it was, and say nothing about it. Once the record reads again it matches and is not told as new."""
+    for ref, values in old.get("items", {}).items():
+        have = current.setdefault(ref, [])
+        short = len(values) - len(have)       # rows missing, not values changed: a changed row is still one row
+        if short > 0:
+            have.extend(sorted((Counter(values) - Counter(have)).elements())[:short])
+            have.sort()
+    for key, kept in old.get("sessions", {}).items():
+        sessions.setdefault(key, kept)
+    return current, sessions
+
+
 def _render(card, rows, removed, start, slim):
     from .now import HEADINGS, LIMIT, NOTICE, _short
     header = "ccx now · " + (_short(card["project"]) if start else "changes")
@@ -188,6 +202,10 @@ def append(parts, p, agent, data, *, start=False, slim=False, peek=False):
         hookbudget.check()
         items = [r for r in card["items"] if r["group"] != "merged"]
         current, sessions, changed, removed = _changes(items, old, session_keys)
+        from .agents.now_github import INCOMPLETE
+        if removed and card["incomplete"] > (card["github"] in INCOMPLETE):   # records unreadable, not only GitHub
+            current, sessions = _hold(old, current, sessions)
+            removed = []
         status = {"incomplete": card["incomplete"], "github": card["github"]}
         state = {"items": current, "sessions": sessions, **status}
         if start or changed or removed or (old and any(old.get(k) != v for k, v in status.items())):

@@ -499,8 +499,22 @@ def verdict_fields(it: dict, ok: bool) -> dict:
     return fields
 
 
-def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
-    """Persist an explicit verify on the exact unverified piece, including later changes of verdict. The answer is
+def _redo_of(p, record: dict, first: str | None) -> bool:
+    """Is this run a resume of `first`, directly or through other resumes (a fix round is one too)? Not one that only
+    goes on in the same session with a new piece (`continued`)."""
+    rec, up, left = _records(p) if p else None, record, 50
+    while first and up and not up.get("continued") and left:
+        parent, left = up.get("resumed_from"), left - 1
+        if not isinstance(parent, str) or parent == first:
+            return parent == first
+        up = rec(parent) if rec else None
+    return False
+
+
+def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict | None:
+    """Persist an explicit verify on the piece of that run: one still unverified, or a later change of the verdict it
+    was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
+    accept said about its merge stays), or the first word on a resume of the run it was rejected with. The answer is
     None, or what to do when a merge was left out because another one is running."""
     from .gitpaths import worktree_repo
 
@@ -519,14 +533,18 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
                     and before.get("worktree") and not before.get("merged") else None)
         with _lock(root):
             it = load(root)["items"].get(item_id, {})
-            if it.get("run") != rid:
+            settled = it.get("verdict_run") or it.get("run")          # an item of an older ccx may not name it
+            redo = it.get("verdict") is False and _redo_of(p, record, settled)
+            if rid not in (it.get("run"), settled) and not redo:
                 continue
-            if it["status"] != "unverified" and not (it["status"] == "done" and it.get("verified_run") == rid
-                                                     and it.get("verdict_run", rid) == rid):
+            done = it["status"] == "done"
+            verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verified_run") == rid
+                                                 and it.get("verdict_run", rid) == rid)
+            if not verified and not (done and it.get("verdict") is not None and (settled == rid or redo)):
                 return None
-            event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
-                     "verdict_run": rid, "verdict": record["verdict"]["ok"]}
-            if event["verdict"] and it.get("worktree") and not it.get("merged"):
+            event = {"ev": "update", "id": item_id, "status": "done", "verdict_run": rid, "verdict": record["verdict"]["ok"],
+                     **({"verified_run": rid} if verified else {})}
+            if verified and event["verdict"] and it.get("worktree") and not it.get("merged"):
                 if not granted:
                     head = landed_head(root, it)
                 if head and (not granted or it == before):
@@ -534,7 +552,7 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
             _append(root, event)
         close_parents(root)
         propagate(root)
-        if event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
+        if verified and event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
             from .accept import merge_running
             say = merge_running(root, [item_id])
             return {"ids": [item_id], "next": say} if say else None
@@ -549,12 +567,30 @@ def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
     them when every part does: its parts' work may sit in worktrees too."""
     if it.get("status") != "done" or it.get("rejected") or awaiting_merge(it):
         return False
-    if it.get("verified_run") and it["verified_run"] == it.get("run") and it.get("verdict") is False and not it.get("latest_run"):
+    judged_run = it.get("verdict_run") or it.get("run")
+    if it.get("verdict") is False and judged_run and it.get("latest_run") in (None, judged_run):
         return False
     kids = children(q, it["id"]) if q else []
     if kids:
         return all(accepted(k, gate, q) for k in kids)
     return it.get("verdict") is True if (gate or it.get("worktree")) else True
+
+
+def repair_to_judge(it: dict) -> str | None:
+    """#1626: the newer run of a piece rejected after its accept, when that run passed and nobody said yes to it."""
+    if it.get("status") == "done" and it.get("verdict") is False and not it.get("rejected"):
+        new = it.get("latest_run")
+        return new if new != it.get("verdict_run") else None
+    return None
+
+
+def repair_next(it: dict, run: str | None = None) -> str:
+    """What to do about it. ccx merges a piece once: what the repair changed after that merge is for the lead to merge.
+    One still in its worktree is landed after the yes, or what waits on it starts without its work."""
+    branch = f", merge what is new on its branch {it['branch']}" if it.get("merged") and it.get("branch") else ""
+    return (f"check the repair {run or repair_to_judge(it)}{branch} and confirm it with `ccx q done {it['id']} --ok 1` "
+            "if it is right" + (f", then land it with `ccx q accept {it['id']}`"
+                                     if it.get("worktree") and not it.get("merged") else ""))
 
 
 def _unaccepted(it: dict, gate: bool, q: dict) -> list[dict]:
@@ -944,7 +980,7 @@ def unmerged(q: dict) -> list[dict]:
     items = q["items"]
     return [{"id": i, "branch": items[i].get("branch"), "worktree": items[i]["worktree"]} for i in q["order"]
             if items[i]["status"] == "done" and items[i].get("worktree")
-            and (items[i].get("verdict") is not True or awaiting_merge(items[i]))]
+            and not items[i].get("merged") and (items[i].get("verdict") is not True or awaiting_merge(items[i]))]
 
 
 def _branch(it: dict) -> dict:
@@ -1286,7 +1322,8 @@ def tree(q: dict) -> list[str]:
             who += f"  (fix {', '.join(it['blocked_by'])} first)"
         elif it.get("rejected"):
             who += "  (judged wrong: see `ccx q ls`)"
-        elif it["status"] == "done" and it.get("worktree") and (it.get("verdict") is not True or awaiting_merge(it)):
+        elif (it["status"] == "done" and it.get("worktree") and not it.get("merged")
+              and (it.get("verdict") is not True or awaiting_merge(it))):
             who += f"  (unmerged: {it.get('branch') or it['worktree']})"
         lines.append(f"{'  ' * depth}{it['id']} {it['status']:<11} {it['title']}{deps}{who}")
         for k in children(q, i):
