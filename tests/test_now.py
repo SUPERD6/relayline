@@ -1581,5 +1581,19 @@ def test_now_hook_line_says_what_ccx_now_says_for_unread_edits_and_later_work():
     task = {"source": "checkpoint", "group": "paused", "task": "t1", "title": "fix it", "status": "interrupted",
             "worker": "claude", "next": "step 3"}
     assert "may be out of date" not in now_hook._line(task)
-    assert now_hook._line(dict(task, later=2)).endswith(
-        "next: step 3 · 2 runs or PRs updated since its last entry: may be out of date")
+    assert "interrupted · may be out of date (newer runs or PRs) · worker claude" in now_hook._line(dict(task, later=2))
+
+
+def test_now_hook_turn_card_keeps_the_out_of_date_checkpoint_within_its_limit(project, hook):
+    set_setting(paths(), "lead.now_inject", "true")
+    folder = task(project, "paused-task1", "done", "doing")
+    stamp = datetime.fromtimestamp(time.time() - 2 * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (folder / "progress.jsonl").write_text(json.dumps({"ts": stamp, "event": "done", "step": 1}) + "\n",
+                                           encoding="utf-8")
+    assert "may be out of date" not in hook("mem", "delta")
+    _run(paths(), project, "later-one", label="Follow-up")
+    turn = hook("turn")                      # it turned stale: its line still fits the turn's 300 characters
+    assert "paused-task1" in turn and "may be out of date (newer runs or PRs)" in turn
+    _run(paths(), project, "later-two", label="Second follow-up")
+    turn = hook("turn")                      # a second newer run is not news about the checkpoint
+    assert "later-two" in turn and "paused-task1" not in turn and "more ·" not in turn

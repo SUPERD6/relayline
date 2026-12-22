@@ -90,15 +90,13 @@ def _line(row):
         edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
         return f"{label} · {edits} · {row['status']}"     # "not linked", or "not linked, busy" for Antigravity
     label += f" · {_short(row['title'])} · {row['status']}"
+    if row.get("later"):     # #1550, short: a turn's card has 300 characters and drops a line that is too long
+        label += " · may be out of date (newer runs or PRs)"
     if row["source"] == "github":
         return f"{label} · CI {row['facts']['ci']} · review {_short(row['facts']['review'] or 'none')}"
     blocked = ", ".join(map(str, row.get("blocked_by") or []))
-    line = (f"{label} · worker {_short(row.get('worker') or 'unknown', 32)}"
+    return (f"{label} · worker {_short(row.get('worker') or 'unknown', 32)}"
             f" · blocked by {_short(blocked or 'unknown')} · next: {_short(row.get('next') or 'unknown')}")
-    if n := row.get("later"):     # #1550: the same warning `ccx now` gives, so the line says why it changed
-        line += (f" · {n} run{'s' if n != 1 else ''} or PR{'s' if n != 1 else ''} updated since its last entry: "
-                 "may be out of date")
-    return line
 
 
 def _changes(items, old, session_keys):
@@ -109,7 +107,8 @@ def _changes(items, old, session_keys):
     for row in items:
         ref = _ref(row)
         # Session mtimes advance every turn. Display prefixes grow or shrink as neighbours come and go.
-        digest = _digest({k: v for k, v in row.items() if k not in ("at", "session_id")})
+        # `later` counts newer runs: it goes up with every new one, so only its turning on is a change (#1550).
+        digest = _digest({k: (bool(v) if k == "later" else v) for k, v in row.items() if k not in ("at", "session_id")})
         if row["source"] == "session":
             key = session_keys[row["worker"], row["session_id"]]
             sessions[key] = [ref, digest]  # remember the last short name for a future removal
