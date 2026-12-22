@@ -34,6 +34,12 @@ def leads() -> tuple[str, ...]:
     return tuple(a.name for a in all_adapters() if a.can_lead)
 
 
+def start_notices() -> tuple[str, ...]:
+    """Tools that cannot lead but whose session-start hook shows the takeover notice (`start_notice`, #610): also
+    `ccx mem delta --as` choices."""
+    return tuple(a.name for a in all_adapters() if a.start_notice and not a.can_lead)
+
+
 def can_ask(name: str, version: str | None) -> bool:
     """Its login, quota and model commands exist in this version (what `--version` printed). An older program can take
     them for something else, e.g. a login-status question for a login."""

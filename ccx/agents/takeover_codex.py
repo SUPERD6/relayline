@@ -87,14 +87,14 @@ def _main(f: Path, here: set[str]) -> str | None:
     return str(meta.get("id") or meta.get("session_id") or "")
 
 
-def find(folders: list[Path], deadline: float) -> tuple[Path, str, float, int] | None:
+def find(folders: list[Path], deadline: float, skip=frozenset()) -> tuple[Path, str, float, int] | None:
     from ..config import codex_home
     from ..transcript import _resolved
     here = {_resolved(x) for x in folders}
     for mtime, size, f in _files(codex_home(), time.time())[:MAX_HEADERS]:
         tk.check(deadline)
         sid = _main(f, here)
-        if sid is not None:
+        if sid is not None and sid not in skip:
             return f, sid, mtime, size
     return None
 
