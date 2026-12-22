@@ -488,10 +488,14 @@ def _queue(p, gid, op):
         updates = {i: workqueue.settlement(root, items[i], args["ok"], loose) for i in ids}
         prepared = _prepare(p, op, (raw, items))
 
-    with ExitStack() as held:
+    with ExitStack() as judging, ExitStack() as held:
+        for rid in sorted(set(runs.values())):      # the order of queue.decision_lock: verdicts first, then the queue
+            try:
+                judging.enter_context(verdicts.verdict_lock(p, rid, required=True))
+            except oslock.Unlockable as exc:
+                raise grants.Refused("lock", detail=f"the verdict of run {rid} is being written or cannot be locked: "
+                                                    f"{exc}. Nothing was done, the grant is still good: retry") from exc
         try:
-            for rid in sorted(set(runs.values())):  # the order of queue.decision_lock: verdicts first, then the queue
-                held.enter_context(verdicts.verdict_lock(p, rid, required=True))
             still_held = held.enter_context(wq._lock(root))
         except (RuntimeError, OSError) as exc:
             raise grants.Refused("lock") from exc
@@ -506,13 +510,26 @@ def _queue(p, gid, op):
                 wq._append_many(root, [{"ev": "meta", "budget_usd": payload["usd"]}], check)
                 return {"budget_usd": payload["usd"]}, 0
             # The runs' verdicts first, then the queue, as `q done` without a grant. Cut off between the two, the queue
-            # still asks; it never says accepted over a run nobody judged (#1623).
+            # still asks; it never says accepted over a run nobody judged (#1623). A verdict can take long (archiving
+            # its session waits for other archives) and a queue lock is good for seconds: let go of it meanwhile.
+            # The verdict locks stay, so nobody judges these runs otherwise until the queue is written too.
+            held.close()
             for i in payload["ids"]:
                 if i in runs:
-                    check()
                     verdicts.verify_locked(p, runs[i], payload["ok"], notes[i], "")
-            wq._append_many(root, [{"ev": "update", "id": i, **updates[i]} for i in payload["ids"]], check)
-            held.close()  # no nested queue locks, including parent/dependency updates
+            try:
+                with wq._lock(root) as again:
+                    now = wq.load(root)["items"]
+                    if moved := [i for i in payload["ids"] if now.get(i) != raw.get(i)]:
+                        raise grants.Refused("changed", detail="the verdicts are in the run records, but the queue was "
+                                             f"not updated: {', '.join(moved)} changed meanwhile")
+                    if not again():
+                        raise RuntimeError("queue lock lost")
+                    wq._append_many(root, [{"ev": "update", "id": i, **updates[i]} for i in payload["ids"]])
+            except RuntimeError as exc:
+                raise grants.Refused("lock", detail="the verdicts are in the run records, but the queue was not "
+                                                    f"updated: {exc}") from exc
+            # no nested queue locks, including parent/dependency updates
             return workqueue.finish_done(root, payload["ids"], loose), 0
 
         return _consume(p, gid, op, act, prepared=prepared, check=check)

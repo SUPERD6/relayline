@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import board, queue, ui
+from ccx import board, cli, queue, ui
 from ccx.workbench_actions import Invalid
 from test_workbench import _find, _job, _run, clerk, desk  # noqa: F401 — desk and clerk are fixtures
 
@@ -138,17 +138,35 @@ def test_the_receipt_follows_the_language(tmp_path, desk, clerk):
     assert shown == ["已记下验收（运行 receipt）。", False, "Accepted (run receipt).", True, "已记下验收（运行 receipt）。"]
 
 
-def test_a_finished_piece_still_on_its_branch_says_it_is_not_merged(tmp_path, desk):
+def test_a_finished_piece_with_no_merge_on_record_says_so_and_how_to_land_it(tmp_path, desk):
     root = tmp_path / "work"
     _run(desk.p, root, check={"passed": True})
     queue.add(root, "piece", "brief")
-    said = {}
-    for merged in (None, "abc123"):
-        queue.update(root, "q1", status="done", run="receipt", worktree="its-own", merged=merged)
+
+    def said():
         key = _find(desk, run_id="receipt")["key"]
-        said[merged] = _page(_records(desk), f"""
+        return _page(_records(desk), f"""
             await open("{key}"); const zh = $("detail").textContent;
             await click($("language")); return [zh, $("detail").textContent];""")
-    zh, en = said[None]
-    assert "没有合并" in zh and "ccx q accept q1" in zh and "not merged" in en and "ccx q accept q1" in en
-    assert not any("ccx q accept" in x for x in said["abc123"])
+
+    piece = {"status": "done", "run": "receipt", "worktree": "its-own"}
+    queue.update(root, "q1", **piece)
+    zh, en = said()
+    land = f"ccx q accept q1 --cwd {ui._q(str(root))}"            # other projects on this page have a q1 too
+    assert "所以不能在这里验收" in zh and land in zh and "cannot be accepted here" in en and land in en
+    queue.update(root, "q1", merged="abc123")
+    assert not any("ccx q accept" in x for x in said())
+    queue.update(root, "q1", merged=None, status="failed")         # `q accept` would refuse it
+    assert not any("ccx q accept" in x for x in said())
+
+
+def test_a_piece_you_accepted_that_still_waits_for_its_merge_does_not_ask_for_a_verdict_again(tmp_path, desk):
+    root = tmp_path / "work"
+    _run(desk.p, root, label="q:q1", check={"passed": True})
+    queue.add(root, "piece", "brief")
+    queue.update(root, "q1", status="unverified", run="receipt", worktree="its-own")
+    assert cli.main(["q", "done", "q1", "--ok", "1", "--note", "read it", "--cwd", str(root)]) == 0
+    row = _find(desk, run_id="receipt")
+    assert row["status"] == "blocked"
+    zh = _page(_records(desk), f"""await open("{row['key']}"); return $("detail").textContent;""")
+    assert "你已经验收，但队列里没有合并记录" in zh and "不能在这里验收" not in zh and "ccx q accept q1 --cwd" in zh

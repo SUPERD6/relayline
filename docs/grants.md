@@ -104,8 +104,10 @@ by another session invalidate the grant.
 Git and previews run outside the grant ledger and queue locks. Merge and undo hold the merge lock.
 `q done` reads working trees before locking the queue, recording a missing tree or non-Git folder explicitly.
 The queue lock cannot prevent a file edit between that read and the claim. Under the lock, ccx rechecks
-the items and runs, writes the runs' verdicts, then all queue verdicts together. Cut off in between, the
-queue still asks for the verdict. Parent and dependency updates follow after release. Each working tree calculation has a 60-second timeout. A timeout during
+the items and runs. It then lets go of the queue, writes the runs' verdicts under their own locks, takes the
+queue again and writes all queue verdicts together, unless a named item changed meanwhile. Cut off in between,
+the queue has no verdict yet and the grant is used up: give the verdict again, with a new grant or without one.
+Parent and dependency updates follow after release. Each working tree calculation has a 60-second timeout. A timeout during
 preflight leaves the grant unused.
 
 Do not combine `--grant` with `--all-ready`, `--dry-run`, `--sweep`, `--sample`, `--list`, `--dismiss`,

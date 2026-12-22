@@ -49,17 +49,17 @@ class TestCutBetweenTheTwoWrites(GrantEnv):
         it = wq.load(self.work)["items"][i]
         return it.get("verdict"), (ledger.load_run(self.p, it["run"]).get("verdict") or {}).get("ok")
 
-    def every_cut(self, name, pieces=1, grant=False, status="done"):
+    def every_cut(self, name, pieces=1, grant=False, status="done", ok=True):
         """Each place the command could die, on fresh pieces, until it gets through."""
         for n in range(1, 12):
             ids = [self.piece(f"{name} {n} {k}", {f"{name}{n}{k}.txt": "a\n"}, status=status) for k in range(pieces)]
-            argv = self.command(name, ids)
+            argv = [("0" if x == "1" else x) if not ok else x for x in self.command(name, ids)]
             cut = self.cut_before([*argv, "--grant", self.issue(argv)] if grant else argv, n)
             for i in ids:
                 with self.subTest(cut_before_write=n, piece=i):
                     queue, run = self.both(i)
-                    self.assertFalse(queue is True and run is not True, "the queue says accepted, the run was never judged")
-                    self.assertEqual(cut or (queue, run) == (True, True), True)
+                    self.assertFalse(queue is ok and run is not ok, "the queue has a verdict the run never got")
+                    self.assertTrue(cut or (queue, run) == (ok, ok))
             if not cut:
                 self.assertGreater(n, pieces + 1)    # every write was tried as the last one
                 return
@@ -67,7 +67,7 @@ class TestCutBetweenTheTwoWrites(GrantEnv):
                 self.assertEqual(cli.main(argv), 0)
             for i in ids:
                 with self.subTest(again_after=n, piece=i):
-                    self.assertEqual(self.both(i), (True, True))
+                    self.assertEqual(self.both(i), (ok, ok))
         self.fail("the command never got through")
 
     def test_done(self):
@@ -82,6 +82,9 @@ class TestCutBetweenTheTwoWrites(GrantEnv):
     def test_done_two_with_a_grant(self):
         self.every_cut("done", pieces=2, grant=True)
 
+    def test_done_not_ok_with_a_grant(self):
+        self.every_cut("done", pieces=2, grant=True, ok=False)
+
     def test_accept(self):
         self.every_cut("accept")
 
@@ -93,3 +96,48 @@ class TestCutBetweenTheTwoWrites(GrantEnv):
 
     def test_verify_with_a_grant(self):
         self.every_cut("verify", grant=True, status="unverified")
+
+
+class TestSlowVerdicts(GrantEnv):
+    """A verdict can take longer than a queue lock is good for (it archives the run's session, and waits its turn)."""
+    def granted(self):
+        ids = [self.piece(f"slow {k}", {f"slow{k}.txt": "a\n"}) for k in range(2)]
+        argv = ["q", "done", *ids, "--ok", "1", *[x for i in ids for x in ("--note", f"{i}: read it")],
+                "--cwd", str(self.work)]
+        return ids, argv, self.issue(argv)
+
+    def during_the_first(self, argv, gid, act):
+        real, seen = verdicts.verify_locked, []
+
+        def slow(*a, **k):
+            if not seen:
+                seen.append(1)
+                act()
+            return real(*a, **k)
+        with mock.patch.object(verdicts, "verify_locked", slow):
+            return self.in_process(argv, gid)
+
+    def test_others_can_write_the_queue_meanwhile_and_all_is_recorded(self):
+        ids, argv, gid = self.granted()
+        code, out = self.during_the_first(
+            argv, gid, lambda: wq.add(self.work, "meanwhile", "another piece"))    # waits for the lock when it is held
+        self.assertEqual((code, self.row(gid)["state"]), (0, "done"), out)
+        items = wq.load(self.work)["items"]
+        self.assertEqual([items[i]["verdict"] for i in ids], [True, True])
+        self.assertEqual(len(items), 3)
+
+    def test_a_piece_that_changed_meanwhile_is_not_overwritten(self):
+        ids, argv, gid = self.granted()
+        code, out = self.during_the_first(argv, gid, lambda: wq.update(self.work, ids[1], note="something new"))
+        self.refused((code, out), gid, "outcome_unknown")
+        self.assertIn(f"the queue was not updated: {ids[1]} changed", out["why"])
+        self.assertEqual([wq.load(self.work)["items"][i]["verdict"] for i in ids], [None, None])
+
+    def test_a_busy_verdict_names_its_run_and_leaves_the_grant(self):
+        ids, argv, gid = self.granted()
+        run = wq.load(self.work)["items"][ids[1]]["run"]
+        with verdicts.verdict_lock(self.p, run):
+            code, out = self.in_process(argv, gid)
+        self.refused((code, out), gid, "lock")
+        self.assertIn(run, out["why"])
+        self.assertEqual((self.in_process(argv, gid)[0], self.row(gid)["state"]), (0, "done"))

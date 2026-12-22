@@ -546,13 +546,13 @@
     running:["运行记录或心跳最近有更新。心跳只表示进程有响应。","Recent run record or heartbeat. A heartbeat indicates liveness only."],
     history:["这是较早的记录。请在最新一轮核对进度和验收。","Earlier record. Check the latest attempt before deciding."]
   };
-  // A finished queue piece whose files are still on its own branch: accepting it here would release what waits on it
-  // without those files, so the page says what is missing instead of a general "blocked".
+  // A finished queue piece not merged yet, as far as the queue knows (the server says which): what is missing, and how.
   function guide(r) {
-    if (["blocked","unverified"].includes(r.status) && r.facts?.delivery==="done" && r.queue?.worktree && !r.queue.merged)
-      return t("这一块做完了，但改动还在它自己的分支上，没有合并，所以不能在这里验收。核对后要收下，请在命令行运行 ccx q accept "+r.queue_id+"：它会合并并记下验收。",
-               "This piece is finished, but its changes are still on its own branch, not merged, so it cannot be accepted here. To keep it after checking, run ccx q accept "+r.queue_id+" in a terminal: it merges the branch and records the verdict.");
-    return t(...guidance[r.status]);
+    if (!r.to_land) return t(...guidance[r.status]);
+    return (r.facts.decision==="accepted" ?
+      t("你已经验收，但队列里没有合并记录，改动可能还只在它自己的分支上。","You accepted this piece, but the queue has no record of a merge: its changes may still be only on its own branch. ") :
+      t("这一块做完了，但队列里没有合并记录，改动可能还只在它自己的分支上，所以不能在这里验收。","This piece is finished, but the queue has no record of a merge: its changes may still be only on its own branch, so it cannot be accepted here. ")) +
+      t("核对后要收下，请在命令行运行：","To keep it after checking, run in a terminal: ") + r.to_land;
   }
   // The last answer about an item (a refusal, an unknown result, a receipt), shown until the next preview.
   function noteBox(key) {
