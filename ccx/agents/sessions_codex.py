@@ -93,6 +93,12 @@ def _live_tokens(state, line):
     return state
 
 
+def _children(session, cwd, since, home=None, kids=None, unread=None):
+    from .codex import _add_children
+    usage = _add_children({}, session, since, {} if kids is None else kids, unread)
+    return [(None, usage, None)] if any(usage.values()) else []
+
+
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id, has_session=_has_session,
                     turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads,
-                    lost=_lost, live_tokens=_live_tokens)
+                    lost=_lost, live_tokens=_live_tokens, children=_children)

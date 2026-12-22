@@ -149,6 +149,7 @@ if mode == "quota":
     print(json.dumps({"type": "turn.failed", "error": {"message": "usage limit reached"}}))
     sys.exit(1)
 # #1564: a release that calls a usage field something else, in the sub-agents' own session files only
+LIVE_OUTPUT = "completion_tokens" if os.environ.get("FAKE_USAGE_RENAMED") else "output_tokens"    # its own, at work
 CHILD_OUTPUT = "completion_tokens" if os.environ.get("FAKE_CHILD_RENAMED") else "output_tokens"
 if os.environ.get("FAKE_BIG_CHILD") and os.environ.get("CODEX_HOME"):
     # a runaway multi_agent child: lots of tokens straight away (for the spend watchdog)
@@ -195,7 +196,7 @@ if mode == "hang":
                     fh.write(json.dumps({"timestamp": stamp,
                                          "type": "event_msg", "payload": {"type": "token_count", "info": {
                                              "total_token_usage": {"input_tokens": 3000 * n, "cached_input_tokens": 1000 * n,
-                                                                   "output_tokens": 120 * n}}}}) + "\n")
+                                                                   LIVE_OUTPUT: 120 * n}}}}) + "\n")
         time.sleep(min(2.0, max(0.0, end - time.time())))
 if mode == "auth":
     print(json.dumps({"type": "error", "message": "unexpected status 401 Unauthorized"}))

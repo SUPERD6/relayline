@@ -159,7 +159,19 @@ def _live_tokens(state, line):
     return state
 
 
+def _by_request(session, cwd, since, home=None):
+    from ..recover import _claude_partial
+    from ..reqstats import claude_request_usages
+    usage, lines = _claude_partial(session, cwd, since, home)
+    return usage, claude_request_usages(lines)
+
+
+def _children(session, cwd, since, home=None, kids=None, unread=None):
+    from ..subagents import claude_children
+    return [(c["model"] or None, c["usage"], [c["usage"]]) for c in claude_children(session, cwd, home, since)]
+
+
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,
                     latest_user=_latest_user, session_id=lambda f: f.stem, stream_floor=_stream_floor,
                     has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads,
-                    live_tokens=_live_tokens, last_answer=_last_answer)
+                    live_tokens=_live_tokens, last_answer=_last_answer, by_request=_by_request, children=_children)

@@ -14,7 +14,7 @@ from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
 from ..runners import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, converse, decode_output,
                        match_hint, usage_dict)
 from . import codex_log
-from .base import Adapter
+from .base import Adapter, ends_with
 from .modelargs import finder
 
 # Settings a lean start (--ignore-user-config) must still carry over from the user's config.toml.
@@ -334,7 +334,8 @@ ADAPTER = Adapter(
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
     ask_quota=ask_quota,
-    live_cost=True, turn_hook=False, model_args=MODEL_ARGS,
+    live_cost=True, usage_live="session", ended=ends_with(codex_log.TURN_DONE, codex_log.TURN_FAILED),
+    turn_hook=False, model_args=MODEL_ARGS,
     repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,
     label="Codex", login_files=("auth.json",), login_how=("codex login",),
     lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
