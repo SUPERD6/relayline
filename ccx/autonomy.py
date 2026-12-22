@@ -29,8 +29,7 @@ from . import ledger, oslock, projects
 from .assessment import assess
 from .config import Paths, load_config, paths
 from .printed import plain_name, shown
-from .gitconfig import git_exe
-from .runners import pid_alive, real_objects
+from .runners import git_exe, pid_alive, real_objects
 
 LEVELS = ("L0", "L1", "L2")
 DEFAULTS = {"level": "L1", "max_lines": 80, "max_files": 5, "protected": ["main", "master", "trunk", "release/*"]}

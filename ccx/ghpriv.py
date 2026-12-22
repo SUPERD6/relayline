@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
-from .gitconfig import git_exe
+from .runners import git_exe
 
 
 def gh(args: list[str], timeout: int = 30) -> subprocess.CompletedProcess:

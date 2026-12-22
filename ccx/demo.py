@@ -33,7 +33,7 @@ import time
 from pathlib import Path
 
 from .config import Paths, load_config, set_setting, worktree_location
-from .gitconfig import git_exe
+from .runners import git_exe
 
 DEMO_MARK = "ccx-demo.json"
 DEMO_DIRS = ("hub", "projects", "homes")          # all build() writes under its folder

@@ -394,7 +394,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
 | MCP | `mcp/servers.json` | `ccx sync` 用 `claude mcp add-json` / `codex mcp add` 分别注册 |
 | 项目背景 | `<项目>/.ccx/context.md` | 每个子任务的简报都会指向它，子智能体开局自己读 |
 | 运行记录/账本 | `ccx/runs/`、`ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
-| 学到的参数 | `ccx/routing-state.json`、`ccx/split-state.json` | 两边共用；带难度（`--b`、打分参数或 `--minutes`）且结果明确或已检查的运行结束时更新，`ccx verify` 和“大概率正确”判定也会更新 |
+| 学到的参数 | `ccx/routing-state.json`、`ccx/split-state.json` | 两边共用；带难度（`--b`、打分参数或 `--minutes`）且结果明确或已检查的运行结束时更新，`ccx verify` 和“大概率正确”判定也会更新。`routing-state.json`、`cursors.json`、`context-hints.json` 损坏时，原件改名留成 `<名字>.bad-<时间>`，再新建一份 |
 | 设置 | `ccx/settings.toml` | `ccx config set ...` |
 | 待办队列 | `<项目>/.ccx/queue/` | `ccx q tree`；开局会提示还没做完的活 |
 
@@ -715,7 +715,7 @@ tier 表模型，why 写明实际模型和对应 tier。
 `ccx doctor` 已执行的登录检查也可提供带时间的布尔缓存，覆盖系统钥匙串登录；路由不读取凭据内容，
 不执行登录请求。快照写在 `<hub>/ccx/agent-readiness.json`；只有 doctor 结果与规范化的工具 home 关联、
 按 `quota.auto_refresh_min` 复用（0/false 时不复用）。文件存在性每次重新检查；文件 mtime 晚于 doctor
-结果时立即使缓存失效，包括否定缓存。doctor 超时或启动异常记 Unknown，不缓存成未登录。
+结果时立即使缓存失效，包括否定缓存。没有登录文件的工具（Antigravity），「没登录」最多算 5 分钟，之后又是不明。doctor 超时或启动异常记 Unknown，不缓存成未登录。
 文件存在不保证令牌仍有效；provider 原密钥和预算门槛保留。
 
 | 级 | 任务 | Codex | Claude Code | Gemini CLI（实验性） |
@@ -962,16 +962,25 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 `--json` 给出同样内容的数据（`ccx/available.py` 的 `rows`、`pick`，给需要知道「谁能接手」的代码用）。
 
 - `usable` 为 `no`：真用不了，没装、没登录、没配模型，或额度用完还没重置。为 `unknown`：登录或额度不明，或某个窗口的
-  读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。`tight: true` 沿用派活时的线（`quota.avoid_above`，或照这
-  速度撑不到重置）：还能用，但排最后。
+  读数超过 `quota.auto_refresh_min`（关掉时按 60 分钟）；额度不明不当成有额度。只有一个例外：这段时间内
+  刚成功回答过（ccx 派的活，或你自己的 Claude Code 对话）、之后没有出错或被拒的，说明用得了，算 `yes`，理由里写明
+  剩多少不明；额度已知的排在它前面。（经网关或 API key 用 Claude 型号的，ccx 分不出来。）
+  `tight: true` 沿用派活时的线（`quota.avoid_above`，或照这速度撑不到重置）：还能用，但排最后。
 - 登录看最新的证据：官方工具自己的登录状态命令、登录文件（只看在不在，不打开）或密钥变量、上一次运行（成功过的
   7 天内算数；因登录被拒的算没登录，过了 `auto_refresh_min` 改为不明）。没登录就在官方工具里登录，ccx 不收密码。
-- 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了，或之后出过登录错误时，会运行各家自己的
-  `--version` 和登录状态命令。加 `--refresh` 才会给已登录、没有读数或读数过期的订阅发一次上面说的极小请求。
+- 不调模型。上次的回答缺失、超过 `auto_refresh_min`、程序文件变了、之后出过登录错误，或上次答的是没登录时，会运行各家自己的
+  `--version` 和登录状态命令。Antigravity 不在这台电脑上留额度记录，所以上次的回答过期时也会运行它自己的额度命令
+  （型号表一天一次）；`auto_refresh_min` 设为 0 时不运行。
+- 加 `--refresh` 会现在就读一次额度。Codex（`codex app-server`）和 Antigravity（`agy usage`，1.6.1 起）能自己报，
+  不调模型，约 2 到 5 秒；Antigravity 还能报型号表（`agy models`，一天问一次）。自己报不了的（Claude），或 Codex 这次
+  没报成，并且没有读数或读数过期，才发一次上面说的极小请求，输出里写明发给了谁（`requests`）。回答存在
+  `<hub>/ccx/agents-asked.jsonl`，不含账号、套餐和邮箱。
 - 最后一行给出的那家如果还没确认能用，会写明「可以先试」（`pick.usable: unknown`）。和派活一样，不明的排在额度紧的前面。
 - `ccx route` 和 `ccx run` 仍按原来的办法选：共用的是「额度紧」的线和登录结果，不看 `usable`。
-- Antigravity 和 Gemini 的登录与额度现在还读不到，只能写不明。模型来自你的设置；`verified` 只表示这些模型都在这台
-  电脑上跑成功过。
+- Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
+  一份时仍算能用，标 `tight`；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
+- 模型来自你的设置；`verified` 表示每个型号都在官方工具自己的型号表里，或在这台电脑上跑成功过；`at` 是读到那张表的时间。一个都没配时列出官方
+  工具给的型号（`source: official_cli`），`usable` 仍是 `no`，直到你配好或派活时写 `--model`。
 
 ### 每日页里的额度事件（`ccx report --daily --quota-events`，#480）
 
@@ -996,7 +1005,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 
 - 子智能体默认**可以改文件**（Codex `workspace-write` 沙箱；Claude `acceptEdits` 加工具白名单，只放行 git/python/pytest/npm/node 命令）。只想让它分析时加 `--mode read`（Codex 的是沙箱；Claude 的是允许清单，加执行前的命令检查（#706）和部分禁止规则（#672），仍不是写入屏障，见 #650、#682）。多个并行写任务自动放进不同 git worktree。
 - `.git/config` 仍然写得进去：`git push -u`、`git checkout --track`、`git branch -m` 都要写它，所以 ccx 不拦（Codex 的 `workspace-write` 沙箱自己就把 `.git` 设成只读）。能改文件的运行改成前后各读一次，除这几条命令、`git submodule` 和编辑器平常会写的以外，别的键变了就在回执里写出键名（`git_config_changed`，并写进 `needs_lead`）：它不在任何 diff 里，`ccx undo` 也不会还原。只写键名，不写值（#1656）。同一段时间里别人改的、验收命令改的（比如安装依赖时顺带装钩子）也会列出来，配置引用的其他文件变了也算。不比较的有：`.git/hooks`、子模块自己的配置、你的全局 git 配置，以及 ccx 被强行结束、用 `--abandon` 关掉、或在验收和审查时按 Ctrl+C 打断的运行。
-- 其中有些设置会让 git **自己去跑程序**，或去别处读东西：`core.hooksPath`、`core.fsmonitor`、`core.sshCommand`、`credential.helper`、别名、filter/diff/merge 的外部命令、`include.path`、`url.*.insteadOf`，以及 git 官方文档里其余同类的（完整清单是 `ccx/gitconfig.py` 里的 `RISKY`）。这类设置被加上、改掉或去掉之后，在那里再跑一条 git 命令，就可能跑起子 agent 写进去的东西。所以运行就停在那里，类型是 `env`，并带 `git_held`：不验收、不审查、不换人接手、不算通过也不合并；在本人看过之前，ccx **不在这个仓库里跑 git，也不派子 agent**（同一仓库的其他工作树也一样）。用编辑器打开 `.git/config`（先别在那里跑 git），把不要的改回去，再在终端里输入 `ccx git-config --ok`；之后 `ccx resume <运行编号>` 会接着做并验收。agent 不能替你放行：这条命令只认外面没有 agent 的终端。ccx 不会自动把文件改回去。带 husky 的项目第一次 `npm install` 会设 `core.hooksPath`，也会停一次。你自己、主导 agent 或已经在跑的子 agent 直接敲的 git，ccx 拦不住。
+- 其中有些设置会让 git **自己去跑程序**，或去别处读东西：`core.hooksPath`、`core.fsmonitor`、`core.sshCommand`、`credential.helper`、别名、filter/diff/merge 的外部命令、`include.path`、`url.*.insteadOf`，以及 git 官方文档里其余同类的（完整清单是 `ccx/gitconfig.py` 里的 `RISKY`）。这类设置被加上、改掉或去掉之后，在那里再跑一条 git 命令，就可能跑起子 agent 写进去的东西。所以运行就停在那里，类型是 `env`，并带 `git_held`：不验收、不审查、不换人接手、不算通过也不合并；在本人看过之前，ccx **不在这个仓库里跑 git，也不派子 agent**（同一仓库的其他工作树也一样）。用编辑器打开 `.git/config`（先别在那里跑 git），把不要的改回去，再在终端里输入 `ccx held --ok`；之后 `ccx resume <运行编号>` 会接着做并验收。agent 不能替你放行：这条命令只认外面没有 agent 的终端。ccx 不会自动把文件改回去。带 husky 的项目第一次 `npm install` 会设 `core.hooksPath`，也会停一次。你自己、主导 agent 或已经在跑的子 agent 直接敲的 git，ccx 拦不住。
 - Worktree 位置：`[worktree] location = "sibling"` 保留原默认目录
   `<repo 父目录>/.ccx-worktrees/<repo 名>/<run_id>`。用 `ccx config set worktree.location inside` 把新 worktree 放到
   `<repo>/.ccx/worktrees/<run_id>`，位于项目文件夹内；设回 `sibling` 即恢复默认。复用 hub 的覆盖顺序

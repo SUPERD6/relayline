@@ -20,8 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import allowlist, fence, learn
-from .runners import real_objects, without_launcher_vars
-from .gitconfig import git_exe
+from .runners import git_exe, real_objects, without_launcher_vars
 
 if TYPE_CHECKING:
     from .config import Paths

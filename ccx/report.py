@@ -40,7 +40,7 @@ from pathlib import Path
 from . import accuracy, learn, ledger, tiermodels, usage
 from .config import Paths, load_config
 from .readscope import once
-from .gitconfig import git_exe
+from .runners import git_exe
 from .rungs import model_of
 
 STREAMS = [("claude", "lead"), ("claude", "sub"), ("codex", "lead"), ("codex", "sub"), ("gemini", "sub"),

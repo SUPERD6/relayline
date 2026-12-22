@@ -394,10 +394,10 @@ def test_prune_blocks_intermediate_archive_link_and_handles_missing_git_exe(tmp_
     assert not (outside / "deep" / "old.log").exists()
     assert any(e["error"] == "unsafe_archive_destination" for e in out["reports"]["errors"])
 
-    # Missing git executable (covering BOTH workspace._worktree_lock -> workspace.exe_path
+    # Missing git executable (covering BOTH workspace._worktree_lock -> workspace.git_exe
     # and guardrails._git -> runners.exe_path) returns an error record without crashing.
     from ccx import guardrails
-    with mock.patch.object(workspace, "exe_path", side_effect=FileNotFoundError("git not found")), \
+    with mock.patch.object(workspace, "git_exe", side_effect=FileNotFoundError("git not found")), \
             mock.patch.object(guardrails.runners, "exe_path", side_effect=FileNotFoundError("git not found")):
         res = guardrails.prune_project(repo, Paths(tmp_path / "hub"), apply=False)
     assert res["worktrees"]["errors"] and "git not found" in res["worktrees"]["errors"][0]["error"]

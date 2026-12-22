@@ -18,11 +18,10 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import ledger, printed
+from . import holds, ledger, printed
 from .config import Paths, check_no_cwd_exe, load_config, worktree_location
 from .verdicts import _hard_verdict, verify
-from .gitconfig import git_exe, git_free
-from .runners import real_objects
+from .runners import git_exe, real_objects
 
 # `git worktree add` reads every worktree already registered; one another `worktree add` is creating at that moment
 # has its .git/worktrees/<name>/ but no commondir yet, and git stops: "fatal: failed to read
@@ -875,7 +874,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     from .runners import without_launcher_vars
     from .check_shell import find_bash, needs_bash
 
-    git_free(cwd)                   # #1656: a check may well start git
+    holds.free(cwd, "git")              # #1656: a check may well start git
     t0 = time.perf_counter()        # a duration: monotonic, unmoved by wall-clock changes (#392)
     ran = quote_k_expr(cmd)
     check_env = without_launcher_vars(os.environ if env is None else env)

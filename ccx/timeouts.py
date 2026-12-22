@@ -6,7 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 from .config import loads_deep_safe
-from .gitconfig import git_exe
+from .runners import git_exe
 
 MESSAGE_CHARS = 4000
 

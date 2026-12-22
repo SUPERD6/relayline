@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from .gitconfig import git_exe
+from .runners import git_exe
 
 RULE_FILES = ("AGENTS.md", "CLAUDE.md")
 BUILD_FILES = ("pyproject.toml", "package.json", "Cargo.toml", "go.mod", "setup.py", "pom.xml", "build.gradle",

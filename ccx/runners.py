@@ -2,6 +2,7 @@
 command line, its output, where its files are, what it can do) lives in ccx/agents/<name>.py."""
 from __future__ import annotations
 
+import json
 import locale
 import os
 import re
@@ -9,10 +10,12 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from . import holds
 from .config import loads_deep_safe
 
 
@@ -191,6 +194,25 @@ def exe_path(name: str) -> str:
     return found
 
 
+def git_exe(cwd: Path | str | None = None) -> str:
+    """`exe_path("git")` for a git command that runs in `cwd`: every one ccx starts in a project goes through here.
+    `holds.Held` while a person has to look at that repository's git settings first (#1656)."""
+    holds.free(cwd, "git")
+    return exe_path("git")
+
+
+class AsksFirst:
+    """`subprocess` for a skill script that ccx loads (the copy in the hub may be an older one): its git commands ask
+    first like ccx's own. `Held` is an OSError, which it takes for a missing git."""
+    def __getattr__(self, name: str):
+        return getattr(subprocess, name)
+
+    def run(self, argv, **kwargs):
+        if argv[0] == "git":
+            argv = [git_exe(kwargs.get("cwd")), *argv[1:]]
+        return subprocess.run(argv, **kwargs)
+
+
 def _adapter(agent: str):
     try:
         from .agents import NAMES, get
@@ -341,6 +363,78 @@ def group_flags() -> dict:
     if os.name == "nt":
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
+
+
+ASK_TIMEOUT = 15                # seconds for one such question (seen: 2 to 4.3)
+
+
+def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: float) -> list[str]:
+    """Start a program that answers without a model, write `send` to it (one JSON object a line), and return its
+    output lines up to the first one `done` accepts, or all of them; TimeoutError after `timeout` seconds. It runs in an
+    empty folder. Its input is closed when it is done; if it does not end by that, or is late, it is killed with what it
+    started (on Windows not what outlives a parent that has already ended)."""
+    import queue
+    import tempfile
+    import threading
+    lines: queue.Queue = queue.Queue()
+
+    def read():
+        # in a thread: a program it left behind can hold the output open after it has ended (Windows cannot find such
+        # an orphan by its parent), and the caller must not wait for that one
+        try:
+            for line in proc.stdout:
+                lines.put(line.rstrip("\r\n"))
+        except (OSError, ValueError):
+            pass
+        lines.put(None)
+    with tempfile.TemporaryDirectory(prefix="ccx-ask-", ignore_cleanup_errors=True) as tmp:
+        until = time.monotonic() + timeout
+        proc = subprocess.Popen(argv, cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", **group_flags())
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        out: list[str] = []
+        try:
+            try:
+                for message in send:
+                    proc.stdin.write(json.dumps(message) + "\n")
+                if send:
+                    proc.stdin.flush()
+                else:
+                    proc.stdin.close()
+            except OSError:                # it ended at once: what it printed says why
+                pass
+            while True:
+                try:
+                    left = until - time.monotonic()
+                    if left <= 0:          # also for one that never stops printing
+                        raise queue.Empty
+                    line = lines.get(timeout=left)
+                except queue.Empty:
+                    kill_tree(proc.pid)
+                    raise TimeoutError(f"no answer within {timeout:g} s") from None
+                if line is None:
+                    return out
+                out.append(line)
+                if done(line):
+                    return out
+        finally:
+            try:
+                proc.stdin.close()         # the end of its input is its sign to stop
+            except OSError:
+                pass
+            try:
+                proc.wait(3)
+            except subprocess.TimeoutExpired:
+                if not kill_tree(proc.pid):
+                    proc.kill()
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    pass
+            reader.join(1)
+            if not reader.is_alive():
+                proc.stdout.close()
 
 
 def kill_tree(pid: int | None) -> bool:
@@ -744,8 +838,10 @@ def win_left(pid: int | None, recorded: str | None) -> list[tuple[int, str, str]
         holder = None
         if pid in table:
             holder = _win_start_int(pid)
-            if holder is None:
-                return []                      # something holds the number and cannot be read: nothing to compare with
+            # Not readable: it left the system after the snapshot, as if it had never been in it (#1636), or something
+            # holds the number and refuses. pid_alive says no to both; a new snapshot tells them apart.
+            if holder is None and pid in (_win_table() or {pid: None}):
+                return []                      # nothing to compare with
             if holder == s0 and pid_alive(pid):
                 return []                      # the sub-agent itself is still there: nothing was left
             holder = None if holder == s0 else holder

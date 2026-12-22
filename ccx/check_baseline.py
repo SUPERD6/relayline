@@ -11,8 +11,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from .gitconfig import git_exe
-from .runners import real_objects
+from .runners import git_exe, real_objects
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
 BASELINE_FAILED = "check_baseline_failed"

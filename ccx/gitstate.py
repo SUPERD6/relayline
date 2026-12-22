@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from .gitconfig import git_exe
+from .runners import git_exe
 
 # what `ccx q run` and `ccx batch` print (under "shared_folder") when they kept writers in the project folder
 SHARED_WHY = ("the project has uncommitted changes, which a worktree (made from the last commit) would not see: "

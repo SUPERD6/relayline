@@ -17,7 +17,7 @@ import subprocess
 from pathlib import Path
 
 from .review import edited_tests, is_test_file
-from .gitconfig import git_exe
+from .runners import git_exe
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
 WALK_CAP = 5000                           # files looked at when a folder is not in git (then the count is a floor)

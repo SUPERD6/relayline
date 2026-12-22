@@ -20,7 +20,7 @@ import re
 import subprocess
 import time
 from pathlib import Path
-from .gitconfig import git_exe
+from .runners import git_exe
 from .config import loads_deep_safe
 
 MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to change

@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 from .config import git_auto_stage
-from .gitconfig import git_exe
+from .runners import git_exe
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
 

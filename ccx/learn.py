@@ -18,10 +18,9 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import readscope
+from . import holds, readscope, tailread
 from .config import Paths, data_dir
-from .runners import cli_version
-from .gitconfig import AsksFirst, git_exe, held, repo_root
+from .runners import AsksFirst, cli_version, git_exe
 from .rungs import split_rung
 
 REPO_SKILLS = data_dir("skills")
@@ -268,6 +267,9 @@ def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     keys = [tr.rung_key(r) for r in rows]
     if rung not in keys:
         return []
+    if rows[keys.index(rung)].get("unmeasured"):      # a guess says nothing about which other model is stronger: the
+        rows = [r for r in rows if r["model"] == start_model]      # model that was named keeps the work, at more effort
+        keys = [tr.rung_key(r) for r in rows]
     i = keys.index(rung)
     out, top = [], th(rows[i])
     # strictly stronger steps only; on equal strength the start's own model comes first
@@ -606,8 +608,8 @@ def backfill_kinds(p: Paths) -> dict:
         if isinstance(rec, dict) and isinstance(rec.get("route"), dict) and isinstance(rec.get("attempts"), list):
             records.append(rec)
     with tr._Lock(tr.state_path()):
-        st = tr.load_state()
-        if not isinstance(st, dict):
+        st = tr.load_state()                 # the defaults when the file is damaged
+        if tailread.damage(tr.state_path()):
             return {"done": False, "already": False, "added": 0, "skipped": 0, "runs": 0, "bad_state": True}
         if st.get("kind_backfill"):
             return {"done": False, "already": True, **st["kind_backfill"]}
@@ -733,8 +735,8 @@ def checkpoint(p: Paths, cwd: Path, *args: str) -> None:
 
 def cp_root(cwd: Path) -> Path:
     import subprocess
-    if held(cwd):
-        return repo_root(cwd)
+    if holds.held(cwd, "git"):                      # #1656: found without starting git
+        return dirs[1].parent if (dirs := holds.repo_dirs(cwd)) else Path(cwd)
     r = subprocess.run([git_exe(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     if r.returncode == 0 and r.stdout.strip():

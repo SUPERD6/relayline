@@ -7,7 +7,7 @@ import sys
 
 from pathlib import Path
 
-from .. import gitconfig, hooktimeout, leadmodel, learn, memory
+from .. import hooktimeout, leadmodel, learn, memory, runners
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads
 from .common import _caller, _out, hook_text, read_user_text
@@ -481,8 +481,8 @@ def cmd_mem(a) -> int:
         try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
             hints(parts, a.as_)
             from ..lang import say
-            from ..ui import waiting
-            n = waiting(p)
+            from ..ui import waiting_hint
+            n = waiting_hint(p)                  # #1520: cached, not every run record at every start
             if n:
                 parts.append(say("hint_waiting", p, n=n))
         except Exception as e:  # noqa: BLE001 — never break session start
@@ -610,7 +610,7 @@ def _unfinished_tasks() -> str:
         spec = importlib.util.spec_from_file_location("ccx_checkpoint", script)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        mod.subprocess = gitconfig.AsksFirst()              # #1656
+        mod.subprocess = runners.AsksFirst()              # #1656
         import io
         import contextlib
         buf = io.StringIO()

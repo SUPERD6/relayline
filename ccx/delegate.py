@@ -31,8 +31,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, childenv, context_share, dispatch, gitconfig, learn, ledger, plan_check, quota
-from . import recover, subagents
+from . import agents, allowlist, childenv, context_share, dispatch, gitconfig, learn, ledger, plan_check
+from . import holds, quota, recover, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
@@ -1306,7 +1306,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
-    gitconfig.git_free(req.cwd)      # #1656: held until a person has looked: no sub-agent there either
+    holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     if req.before_start:
         req.before_start(req, prev, not_held)
         req.before_start = None
@@ -1569,7 +1569,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     board_run({**record, "label": req.label or req.brief}, "started")      # as the UI shows it: what was asked
     git_config = None
     if req.mode == "write":
-        git_config = req.git_config_before or gitconfig.state(cwd)      # #1656; values in it: never into the record
+        # #1656; there are values in it: never into the record
+        git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before
         # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
         # from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
         # chain puts back what the chain changed. Before, a fix run had none: resuming it gave a review no diff.
@@ -2783,7 +2784,7 @@ def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
     if record.get("git_held"):
         return ("the sub-agent's own answer is in the summary, its work is where it left it and nothing checked it; "
-                f"once a person has looked at .git/config and typed `ccx git-config --ok`: `ccx resume {rid}` goes on and "
+                f"once a person has looked at .git/config and typed `ccx held --ok`: `ccx resume {rid}` goes on and "
                 f"checks it, or `ccx verify {rid} --ok 1|0` says what came of it")
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
@@ -2821,7 +2822,7 @@ def env_refusal(prev: dict) -> dict | None:
     """`ccx resume` of a run that stopped on an environment failure (kind env), without --env-fixed: what it prints
     instead of paying for another attempt that meets the same wall (2026-10-31 eval pg1: the lead resumed twice on
     "the shell failure may be transient. Retry."). None for any other run."""
-    if prev.get("kind") != "env" or prev.get("git_held"):       # #1656: gitconfig.git_free is what refuses that one
+    if prev.get("kind") != "env" or prev.get("git_held"):       # #1656: holds.free is what refuses that one
         return None
     rid = prev["run_id"]
     cause = env_cause(prev.get("env_error"), prev.get("to")) or "the sub-agent could not start a process here"
@@ -3339,7 +3340,7 @@ def _next(record: dict) -> str:
     if record.get("auth_problem"):
         return f"run `{record.get('to')} login` (see hint)"
     if record.get("git_held"):
-        return "a person looks at .git/config, then types ccx git-config --ok (see hint)"
+        return "a person looks at .git/config, then types ccx held --ok (see hint)"
     if record.get("kind") == "env":
         return f"tell the person to fix the environment (see hint); after their fix ccx resume {record['run_id']} --env-fixed"
     return f"ccx show {record['run_id']}"

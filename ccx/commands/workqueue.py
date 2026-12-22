@@ -12,7 +12,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, gitconfig, grants, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
+from .. import decisions, gitconfig, grants, holds, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
 from ..assessment import assess
 from ..config import load_config, paths
 from ..delegate import Request, compact, run
@@ -23,7 +23,8 @@ from ..stop import DispatchStopped, queue_runner
 from ..verdicts import receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve
-from ..gitconfig import git_exe, held, said_held
+from ..gitconfig import said_held
+from ..runners import git_exe
 
 
 def _root(a) -> Path:
@@ -598,7 +599,7 @@ def _tree_fields(rec: dict) -> tuple[dict, str | None]:
     cwd = str(canonical(cwd))
     from ..lanes import commit_block
     from ..workspace import _git
-    if held(cwd):                              # #1656: no git there now; the work is not accepted either
+    if holds.held(cwd, "git"):                            # #1656: no git there now; the work is not accepted either
         return {"worktree": cwd, "branch": None, "verdict": None}, None
     sha = commit_block(rec)
     _, branch = _git(Path(cwd), "rev-parse", "--abbrev-ref", "HEAD")

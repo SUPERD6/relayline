@@ -94,8 +94,7 @@ from .config import Paths, claude_home, codex_home, current_snapshot, display_sn
 from .ledger import is_eval
 from .usage import _ts
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
-from .gitconfig import git_exe
-from .runners import real_objects
+from .runners import git_exe, real_objects
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
 INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
@@ -718,7 +717,7 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         if rec.get("git_held"):                      # #1656: not the machine; only a person at a terminal can say ok
             return {"kind": "decide", "what": "a_git_held",
                     "why": ["w_git_held", {"keys": ", ".join(rec["git_held"][:10]), "rid": rid}],
-                    "buttons": [show, _btn("b_git_ok", "ccx git-config --ok", "primary")]}
+                    "buttons": [show, _btn("b_git_ok", "ccx held --ok", "primary")]}
         err = rec.get("env_error") or ""
         if not err:                                  # no reason kept: the exit code, else no empty brackets
             ex = ((rec.get("attempts") or [{}])[-1]).get("exit")
@@ -4431,6 +4430,36 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
     n = sum(rid not in gone for rid in open_)
     rd._waiting = (key, n)
+    return n
+
+
+WAITING_TTL_S = 600     # the session-start line may be this old: counting reads every recent run record
+
+
+def waiting_hint(p: Paths, ttl: float = WAITING_TTL_S) -> int:
+    """`waiting(p)` for the session-start line, from a small cache in the hub when it is younger than `ttl`.
+    Counting reads every run record of the last 7 days; several sessions starting at once on a cold disk ran past
+    the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the ledger changed
+    (a run ended, a verdict or a dismissal was recorded). Changes that touch run records but not the ledger show
+    up at most `ttl` late: a run folder deleted or edited by hand, a project root removed, a run passing 7 days, a
+    resume just started (its run.json is written at once, the ledger line only when it ends). Never raises on a broken cache: it is counted again."""
+    from .tailread import write_json
+    f = p.state / "waiting-count.json"
+    try:
+        st = p.ledger.stat()
+        book = [st.st_mtime_ns, st.st_size]
+    except OSError:
+        book = None
+    try:
+        c = json.loads(f.read_text(encoding="utf-8"))
+        n = c.get("n") if isinstance(c, dict) else None
+        if (type(n) is int and n >= 0 and c.get("ledger") == book
+                and 0 <= time.time() - float(c.get("at", 0)) < ttl):
+            return n
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        pass
+    n = waiting(p)
+    write_json(f, {"n": n, "at": time.time(), "ledger": book})
     return n
 
 

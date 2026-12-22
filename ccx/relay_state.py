@@ -10,7 +10,7 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timezone
-from .gitconfig import git_exe
+from .runners import git_exe
 
 
 def utc_now() -> str:

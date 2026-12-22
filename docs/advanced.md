@@ -97,7 +97,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `relay` | quota handoff: `capture` and `continue` (`capture`: `--hook`, `--source`, `--session-id`, `--goal`, `--progress`, `--next-step`, `--check`; `continue`: `--to`, `--budget-seconds`, `--old-stopped`, `--launch`, `--force-unconfirmed`, `--check`, `--use-packet-check`, `--check-timeout-seconds`; both: `--cwd`, `--git-timeout-seconds`) | Experimental (opt-in, no transparent takeover; see [relay](relay.md)) |
 | `ask` | quick read-only second opinion (`--to`, `--from`, `--cwd`, `--brief-file`, `--model`, `--effort`, `--no-fallback`: hard pin, no model swap and no other vendor, it stops with an error instead) | Shipped |
 | `now` | show open work in this project, read-only | Experimental |
-| `git-config` | repositories in which a run changed a setting that makes git start a program; ccx starts no git there until a person types `git-config --ok` in a terminal ([features](features.md)) | Shipped |
+| `held` | what ccx stopped until a person has looked, and where to look; `--ok`: you looked, it goes on (only typed by a person in a terminal). `--kind`, a folder: only that | Shipped |
 
 `ccx q hold q1 --question "Keep the old parser?" --options yes,no` pauses that piece until answered.
 Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. Use its ID in

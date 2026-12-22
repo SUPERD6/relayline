@@ -2,5 +2,5 @@
 - When what changed makes git start a program by itself or read from another place (`core.hooksPath`, `core.fsmonitor`,
   `core.sshCommand`, `credential.helper`, an alias, a filter, diff or merge driver, `include.path`, `url.*.insteadOf` and
   the others in git's documentation), the run ends there: no check, no review, no takeover (`kind: env`, `git_held`), and
-  ccx starts no git and no sub-agent in that repository until a person has looked and typed the new `ccx git-config
-  --ok` in a terminal. The file is never changed back (#1656).
+  ccx starts no git and no sub-agent in that repository until a person has looked and typed `ccx held --ok` in a
+  terminal. The file is never changed back (#1656).

@@ -9,7 +9,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import gitconfig, ledger, project, runners, workspace
+from . import ledger, project, runners, workspace
 from .config import Paths
 
 DEFAULT_KEEP_HANDOFFS = 50
@@ -359,7 +359,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     git_exe = "git"
     try:
-        git_exe = gitconfig.git_exe(cwd) or "git"
+        git_exe = runners.git_exe(cwd) or "git"
         env = {**runners.real_objects(), "GIT_OPTIONAL_LOCKS": "0"}
         return subprocess.run(
             [git_exe, "-C", str(cwd), *args],
