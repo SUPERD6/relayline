@@ -90,6 +90,31 @@ class TestTokens(CapEnv):
         self.assertEqual(out["cap_used"]["tokens"], sum(u["input"] + u["cached"] + u["output"] for u in used))
         self.assertEqual(out["cap_used"]["cache_reads"], sum(u["cached"] for u in used))
 
+    def test_what_was_used_before_the_quota_ran_out_counts(self):
+        """The job moves to another agent on its quota: that one gets what is left of the cap, not the whole cap again."""
+        for flag, cap, used in (("--max-tokens", "1000", "990"), ("--max-tokens", "1000", "1000"), ("--max-usd", "0.001", "9000000")):
+            with self.subTest(flag=flag, used=used):
+                out = self.go("codex", None, flag, cap, env={"FAKE_STATUS": "done", "FAKE_STATUS_CODEX": "quota_after_work",
+                                                             "FAKE_USED": used})
+                rec = self.record(out)
+                first = rec["attempts"][0]
+                self.assertEqual((first["kind"], first["usage"]["input_tokens"], first["codex_total"]["input"]),
+                                 ("quota", int(used), int(used)))
+                if used == "990":                            # the other agent did start, and its own use comes on top
+                    self.assertEqual([a["agent"] for a in rec["attempts"]], ["codex", "claude"])
+                    self.assertEqual(out["quota_fallback"]["to"], "claude")
+                    self.assertGreater(out["cap_used"]["tokens"], 990)
+                    continue
+                self.assertEqual((out["kind"], len(rec["attempts"]), out["max_usd"]["stopped_before"]), ("max_usd", 1, "attempt"))
+                self.assertNotIn("quota_fallback", rec)      # nobody else worked on it, so no text may say so
+                self.assertIn("budget cap", out["quota_no_switch"]["why"])
+                self.assertEqual(out["quota_no_switch"]["from"], "codex")
+
+    def test_a_quota_refusal_at_once_used_nothing(self):
+        out = self.go("codex", None, "--max-tokens", "1", "--no-fallback", env={"FAKE_STATUS_CODEX": "quota"})
+        self.assertEqual((out["kind"], out["cap_used"]["tokens"]), ("quota", 0))
+        self.assertNotIn("recovered", self.record(out)["attempts"][0])
+
     def test_the_default_and_what_is_refused(self):
         self.assertEqual(self.ccx("config", "set", "run.max_tokens", "100").returncode, 0)
         out = self.go("codex", None)

@@ -144,6 +144,15 @@ if model and model in os.environ.get("FAKE_UNSUPPORTED", "").split(","):
         "message": f"The '{model}' model is not supported when using Codex with a ChatGPT account."}})}))
     print(json.dumps({"type": "turn.failed", "error": {"message": "unsupported model"}}))
     sys.exit(1)
+if mode.startswith("quota") and os.environ.get("FAKE_USED") and "[ccx review" not in prompt:
+    # requests it finished before the limit: only its session file has them (turn.failed names no usage)
+    from datetime import datetime, timezone
+    d = os.path.join(os.environ["CODEX_HOME"], "sessions", time.strftime("%Y/%m/%d"))
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, f"rollout-{time.strftime('%Y-%m-%dT%H-%M-%S')}-{tid}.jsonl"), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(), "type": "event_msg", "payload": {
+            "type": "token_count", "info": {"total_token_usage": {"input_tokens": int(os.environ["FAKE_USED"]),
+                                                                  "cached_input_tokens": 0, "output_tokens": 0}}}}) + "\n")
 if mode == "quota_real":
     # Wording of a real usage-limit refusal (ChatGPT account, codex-cli 0.164.0, 2026-11-25, from the CLI's own log;
     # reset time made up). The JSON envelope around it is NOT captured: shape taken from the docs, Unknown (#525).

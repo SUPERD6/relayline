@@ -1695,6 +1695,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     spared = () if fix_round else tuple(dict.fromkeys(
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
+    quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
     def next_agent(wide: bool, tried: tuple[str, ...] = ()) -> tuple[dict | None, dict | None, dict]:
@@ -2124,18 +2125,23 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #1616: one that prints a result and goes on for another turn (Claude) can be stopped by the cap in it: that
         # result's usage is the first turn's, the cap counted both
         later_turn = used and agents.get(cli).turns_after_result and oc.kind == "max_usd"
-        if (oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or lost) and (not used or later_turn):
+        # one that ran out of quota on the way may have done a lot before it (Codex names no usage then); refused at once,
+        # nothing is found and it stays at nothing
+        refused = oc.kind in ("quota", "capacity")
+        if (oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or lost or refused) and (not used or later_turn):
             # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
             sid = oc.session_id or session
             ch = child_env.get("CLAUDE_CONFIG_DIR")
             recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid),
                                               home=Path(ch).expanduser() if ch else None)
             oc.usage = recovered[0] or oc.usage
+            if refused and not any(recovered[0].values()):
+                recovered = None
             # #1214, #818: it reached its session and nothing could be read back: what it spent is unknown, not 0. Not
             # for a failure the CLI itself explained (an API 400 at once): that one spent nothing, as before. What its
             # stream surely shows (Claude's input and cache counts, not the placeholder output) is a known lower bound
             # the caps count; `usage_partial` keeps the attempt's cost unknown (learn.cost_unknown) all the same
-            if sid and not any((oc.usage or {}).values()) and not (lost and _cli_said_why(oc, se)):
+            if sid and not refused and not any((oc.usage or {}).values()) and not (lost and _cli_said_why(oc, se)):
                 oc.usage = recover.stream_floor(cli, so)
                 partial = bool(oc.usage)
             if later_turn:
@@ -2336,7 +2342,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["quota_fallback"] = {"from": to, "to": fb["agent"], "resets_at": reset,
                     "message": (f"因 {to} 限额改派 {fb['agent']}，重置时间 {quota.reset_text(reset)}"
                                 f"（{to} -> {fb['agent']}）")}
-                handed = record["quota_fallback"]
+                handed, quota_move = record["quota_fallback"], len(record["attempts"])
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
                 # fresh session on the other agent, told how far it got; also what a later fresh start is sent
@@ -2550,6 +2556,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if moving:                           # decided, but a stop, the spending cap or the model list came first
         record["takeover"] = {**moving, "to": None,
                               "not_switched": f"nobody took over: {(oc.error if oc else None) or 'stopped before it started'}"[:300]}
+        _write_record(run_dir, record)
+    if quota_move == len(record["attempts"]):      # the same after a quota stop: the other agent never started
+        gone = record.pop("quota_fallback")["from"]
+        why = f"{(oc.error if oc else None) or 'stopped before it started'}"[:300]
+        record["quota_no_switch"] = {"from": gone, "why": why, "message": f"{gone} 限额已停，没有改派（{why}）"}
         _write_record(run_dir, record)
     if (run_dir / "final.lock").exists():     # --abandon can land during the last attempt's checks
         if bg_review is not None:
