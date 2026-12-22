@@ -43,7 +43,7 @@ class StopEnv(Env):
 
     def start_bg(self, **env):
         r = self.ccx("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
-                     "--no-ab", "--bg", "implement x", env=env)
+                     "--no-ab", "--bg", "--again", "implement x", env=env)     # some tests want several of it
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         run_id = json.loads(r.stdout)["run_id"]
         self._bg = [*getattr(self, "_bg", []), run_id]
