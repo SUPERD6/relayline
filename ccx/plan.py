@@ -605,13 +605,14 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     from . import allowlist
     allow = allowlist.predicate(cfg)
     ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"], exclude, takeover)
-    if why is not None:                  # only to say which tier to give them a model in
-        _rung_among(req, p, cfg, failed, _without_a_model(cfg, failed["agent"], exclude), allow, takeover, why)
+    without = _without_a_model(cfg, failed["agent"], exclude) if why is not None else []
+    if without:                          # only to say which tier to give them a model in
+        _rung_among(req, p, cfg, failed, without, allow, takeover, why)
     groups, known = _who_can_now(p, cfg, ranked, candidates, fresh=True) if takeover else ([candidates], {})
     if not any(groups):
         return None
     if ranked.get("why") and req.route is not None:
-        req.route["fallback"] = {"candidates": ranked["candidates"], "why": ranked["why"]}
+        req.route.setdefault("fallback", {}).update(candidates=ranked["candidates"], why=ranked["why"])
     left_out = None
     for group in groups:
         spec, turned_down = _rung_among(req, p, cfg, failed, group, allow, takeover, {} if why is None else why)
@@ -642,12 +643,10 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
         try:
             pk = learn.pick(p, float(b), candidates, route.get("tradeoff", "save"), mode=req.mode, allow=allow)
             if pk.get("not_considered"):
-                req.route.setdefault("fallback", {})["not_considered"] = pk["not_considered"]
-                print(f"ccx: the fallback: {pk['not_considered']}", file=sys.stderr)
+                _fallback_note(req, "not_considered", pk["not_considered"], "the fallback")
             return _rung_spec(pk["rung"]), None
         except learn.SkillError as e:       # #1565: the run goes on by tier; what broke is said and recorded
-            req.route.setdefault("fallback", {})["routing_error"] = str(e)
-            print(f"ccx: the fallback is picked by tier: {e}", file=sys.stderr)
+            _fallback_note(req, "routing_error", str(e), "the fallback is picked by tier")
         except Exception:  # noqa: BLE001
             pass
         tier = tier_for_difficulty(cfg, learn.task_kind(req.mode), b) or tier
@@ -677,6 +676,14 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
                 why[to] = f"{spec['model']} is not in security.allowed_models"
             left_out = left_out or {"agent": to, "model": spec["model"]}
     return None, left_out
+
+
+def _fallback_note(req: Request, key: str, text: str, said: str) -> None:
+    """Keep `text` in route.fallback; on stderr once, however often the next agent is asked for."""
+    kept = req.route.setdefault("fallback", {})
+    if kept.get(key) != text:
+        kept[key] = text
+        print(f"ccx: {said}: {text}", file=sys.stderr)
 
 
 def _model_named(req: Request) -> bool:

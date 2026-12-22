@@ -1707,6 +1707,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
             unfit = {}
             fb = fb or _fallback_plan(req, p, cfg, spec, exclude=exclude, takeover=wide, why=unfit)
+        record["route"] = req.route                     # skill_failed starts one when the run had none
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit
 

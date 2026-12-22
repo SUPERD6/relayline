@@ -159,6 +159,19 @@ class TestErrorInsideTheSkill(SkillCopy):
         self.assertIn("boom in route", req.route["fallback"]["routing_error"])
         self.assertIn("boom in route", err.getvalue())
 
+    def test_it_is_said_once_however_often_the_next_agent_is_asked_for(self):
+        req = delegate.Request(brief="x", to="claude", cwd=self.work, route={"b": 4.0, "tradeoff": "save"}, mode="write", tier="T2")
+        ranked = {"candidates": ["codex"], "eligible": ["codex"], "why": "most quota left"}
+        err = io.StringIO()
+        with mock.patch.object(plan, "_switch_candidates", return_value=(ranked, ["codex"], [])), \
+                mock.patch.object(plan, "_without_a_model", return_value=["gemini"]), \
+                mock.patch("ccx.learn.known_quota", return_value=QUOTA), redirect_stderr(err):
+            for _ in range(2):
+                plan._fallback_target(req, self.p, load_config(self.p), {"agent": "claude", "tier": "T2"}, why={})
+        self.assertEqual(err.getvalue().count("the fallback is picked by tier"), 1, err.getvalue())
+        self.assertIn("boom in route", req.route["fallback"]["routing_error"])
+        self.assertEqual(req.route["fallback"]["why"], "most quota left")
+
     def test_the_reviewer_list_goes_on_and_says_so(self):
         err = io.StringIO()
         with mock.patch("ccx.learn.known_quota", return_value=QUOTA), redirect_stderr(err):
@@ -205,6 +218,18 @@ class TestModelNotAvailable(SkillCopy):
         self.assertEqual(spec["agent"], "codex")
         self.assertIn("boom in unavailable", req.route["routing_error"])
         self.assertEqual(err.getvalue().count("boom in unavailable"), 1)
+
+    def test_a_run_without_a_route_records_it_when_another_agent_takes_over(self):
+        """`ccx ask` has no route of its own; its record is written before the skill breaks."""
+        self.install(BROKEN_ALL.replace("if True:\n        raise TypeError(\"boom in unavailable",
+                                        "if agent == \"codex\":\n        raise TypeError(\"boom in unavailable"))
+        r = self.ccx("ask", "--from", "user", "--to", "claude", "--model", "opus", "--effort", "high", "why?",
+                     env={"FAKE_STATUS_CLAUDE": "quota"})
+        out = json.loads(r.stdout)
+        rec = json.loads((self.p.runs / out["run_id"] / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(rec["attempts"][-1]["agent"], "codex", rec["attempts"])
+        self.assertIn("boom in unavailable", (rec["route"] or {}).get("routing_error") or "")
+        self.assertEqual(r.stderr.count("boom in unavailable"), 1, r.stderr)
 
     def test_a_model_found_missing_during_the_run_is_still_swapped(self):
         self.install(BROKEN_MARK)
