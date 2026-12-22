@@ -18,7 +18,13 @@ with `ccx config set`, or leave it unset to follow the browser.
 
 The top shows pending decisions, recent independent reviews and each capped queue's remaining budget.
 Select a project and describe a read-only task to see commands for Codex and Claude.
-While [person checks](grants.md#dashboard) are unavailable, sensitive actions are copy-only and budgets cannot increase.
+While [person checks](grants.md#dashboard-experimental) are unavailable, sensitive actions are copy-only and budgets cannot increase.
+For a new task or board reply, the page checks the project folder with the local server before showing commands.
+The check sends only the project ID and, for a reply, the message number. If the folder or reply target cannot be
+confirmed, the draft stays on the open page without a command. Check the folder again in the terminal before
+running a copied command. It can change after the page checks it.
+A reply stays with its original message, including the sender and the text beyond the first line.
+A chat preview requires the same project folder even when a new folder has the old name.
 Check the preview before confirming an allowed action. The receipt stays in place until the next action.
 Choose **Refresh tasks and progress** at the bottom to update the cards and discard the preview.
 The page never moves tasks automatically. A part whose data cannot be read says so on its own; the other parts
@@ -62,7 +68,7 @@ the live UI; static export remains read-only.
 | | What | Where it stands |
 |---|---|---|
 | **1. Each other's lead and sub-agent** | Claude Code leads and Codex works, or the other way round; DeepSeek leads too (as `dsh`, or as Claude Code on a DeepSeek model) and takes work (through Claude Code, Codex, or `dsh`); Gemini CLI takes work (experimental, untested). One adapter per CLI; `ccx agents` lists what each can do, the version tested, official or community. | Both directions run for real; DeepSeek as lead (dsh, and Claude Code on DeepSeek) and as sub-agent (all three routes) for real; Gemini experimental, untested |
-| **2. Two models talking directly** | `ccx ask` gets a quick second opinion from the other vendor; `ccx resume` follows up in the same sub-session; `ccx say --to codex --now` pushes a message into a live Codex session (in the Codex desktop app not run live yet; `ccx send` can also do it); `ccx say` / `ccx board` let open Claude Code, Codex and DeepSeek sessions in one project write to each other (each turn sees what is new for it; Claude Code desktop only sees it on its next turn, a DeepSeek session runs `ccx board` itself); `ccx discuss` lets 2–3 models from different vendors talk a costly decision through (propose, find faults, judge; at most 3 rounds) and shows it as a conversation in `ccx ui`. From outside: Remote Control from your phone, or `ccx intake` takes tasks you file as labelled issues in a private repository and reports back there ([docs](intake.md)). | The first three work for real; `ccx discuss` ran for real twice, two vendors and then three (Codex, Claude, DeepSeek; [notes](research/2026-10-25-discuss-three-vendors.md)); `ccx intake` experimental: only with a stand-in `gh`, not real GitHub |
+| **2. Two models talking directly** | `ccx ask` gets a quick second opinion from the other vendor; `ccx resume` follows up in the same sub-session; `ccx say --to codex --now` pushes a message into a live Codex session (in the Codex desktop app not run live yet; `ccx send` can also do it); `ccx say` / `ccx board` let open Claude Code, Codex and DeepSeek sessions in one project write to each other (each turn sees what is new for it; Claude Code desktop only sees it on its next turn, a DeepSeek session runs `ccx board` itself); `ccx discuss` lets 2–3 models from different vendors talk a costly decision through (propose, find faults, judge; at most 3 rounds) and shows it as a conversation in `ccx ui`. From outside: Remote Control from your phone, or `ccx intake` takes tasks you file as labelled issues in a private repository and reports back there ([docs](intake.md); `ccx intake` is not recommended, give the lead the issue link instead). | The first three work for real; `ccx discuss` ran for real twice, two vendors and then three (Codex, Claude, DeepSeek; [notes](research/2026-10-25-discuss-three-vendors.md)); `ccx intake` experimental: only with a stand-in `gh`, not real GitHub |
 | **3. Shared memory** | A personal layer (your hub: memory, skills, MCP, ledger) and a project layer (`.ccx/`: context, journal, handoffs, checkpoints). The session-start hook brings only the other side's new lines; `ccx handoff` passes the baton, `ccx fresh` moves a long conversation to a fresh one of the same tool. A **shared work context** ([docs](shared-context.md)): what a session has been doing lately, read by code from each tool's session file, goes with delegated tasks (`ccx run --context`), on demand (`ccx peek`) and as one line per turn — each tool still keeps its own context. | Works for real; shared work context: first try right 36/36 vs 7/36 without, on tasks built to need it ([A/B](research/2026-10-25-shared-context-ab.md)) |
 | **4. Splitting the work** | A five-question difficulty score → agent, model, effort and the odds; when doing it yourself is cheaper, or the task should be split first, it says so instead of delegating. `ccx batch` / `ccx q` run pieces in parallel (warm lanes are experimental and not recommended; see the results below); `ccx task resume` continues a long task after a stop. | Routing works for real but priors are uncalibrated; the queue only with stand-ins |
 | **5. Cheap and fast** | Slim sub-agent start-up; B3 lean switches are separately experimental and not recommended (results below); `ccx lead` shows what every turn of the lead re-reads (`--breakdown` part by part, `--cache` where the prompt cache broke, `--suggest` a model for the lead itself); `ccx sum` gives the lead only what matters of a big output. | The tools exist; their savings depend on use. B3 separately showed no reliable saving |
@@ -76,11 +82,11 @@ the live UI; static export remains read-only.
 
 ## Commands: everyday first, nothing removed
 
-`ccx -h` lists the everyday commands only: `setup`, `doctor`, `run`, `ask`, `resume`, `stop`, `undo`, `verify`,
+`ccx -h` lists the everyday commands only: `setup`, `doctor`, `run`, `resume`, `stop`, `undo`, `verify`,
 `show`, `ui`, `mem`, `handoff` (and `demo`). `ccx advanced` (same as `ccx -h --all`) lists every group: memory and
 context, accounting and reports (with `lead`), between agents (the commands open sessions call: `peek`, `board`, `say`,
 `reply`), advanced (the work queue, the hub, several projects, installing: `q`, `init`, `projects`, `where`, `intake`,
-`sync`, `config`, `uninstall`, `repair`, `agents`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
+`sync`, `config`, `uninstall`, `repair`, `agents`, `ask`, `now`), maintenance, and developer last. `ccx dev` lists the developer commands (`trial`,
 `ab`, `bench`, `improve`, `namecheck`); `ccx dev trial ...` is `ccx trial ...`. In `ccx run -h`, `ccx resume -h`,
 `ccx verify -h` and `ccx lead -h` the rarely used options sit under an "advanced" heading. This is help layout only:
 every command and option keeps its name and parses as before (`tests/data/cli_surface.json` froze the full list
@@ -94,6 +100,9 @@ are `review`; explicit read mode is `read`; otherwise the first action word in t
 decides ("fix the bug, then test" is `fix`, "add tests" is `test`). Explicit task types take priority over keywords.
 With no action word, the recorded five-question rubric's `novelty = new` suggests `plan`; otherwise the fallback
 is `code`. File count, coupling and risk alone cannot identify a task type.
+
+`ccx ability set` is not recommended: it does not steer routing; to choose a model pass `--to` / `--model` to
+`ccx run`.
 
 ```bash
 ccx ability show --vendor codex --task fix
@@ -177,7 +186,11 @@ Run `ccx now` inside a project for a short, read-only card. It puts questions fo
 running and queued work, then deliveries awaiting acceptance. It reads local runs, the queue, board and
 unfinished checkpoint tasks afresh, including open work older than seven days. A passed check describes
 the recorded run. The current version is unknown. `incomplete` counts unreadable work records plus
-one per tool whose session list could not be read in full.
+one per tool whose session list could not be read in full. A checkpoint task whose last progress entry
+(`progress.jsonl`, else the plan's save time) is more than ten minutes older than runs or PRs updated since says
+"N runs or PRs updated since its last entry: may be out of date" (JSON: `later`). They need not be about the same
+task. Sessions do not count, since the one asking is always newer, and neither does a running checkpoint.
+Nothing is rewritten.
 
 **Sessions in this folder** covers local main sessions in this directory or its project root whose files
 were written in the last 24 hours. Cloud threads are not visible from this machine.
@@ -187,12 +200,21 @@ With `--all`, the group follows **Running** and shows each tool, short ID, last 
 attempted, even if it failed. JSON uses `source: "session"`, `group: "active"` and `facts.edit_call`.
 `incomplete_sessions` names tools with unreadable sessions, including compressed Codex or DeepSeek
 logs without Python's built-in zstd decoder. Other results remain visible.
+Antigravity conversations (experimental, checked against Antigravity CLI 1.6.1) come from Antigravity's own index,
+`conversation_summaries.db` in `~/.gemini/antigravity-cli` and `~/.gemini/antigravity`, read only: a conversation
+counts when its workspace is this folder or its project root and the index says it changed in the last 24 hours. Its status reads
+`not linked, idle|busy|stopped`; the conversations themselves are not read, so the card says "edits not read" and
+JSON has `facts.edit_call: null`. Sub-conversations are left out; an unreadable row marks Antigravity incomplete.
 
 Only the GitHub source uses the network. For this project's GitHub.com origin (or sole remote),
 `gh pr list` fetches up to 100 open PRs, then up to 30 merged in the last seven days. Each call has a
 four-second timeout. Only `--all` and `--json` show merged PRs. Among open PRs, failing CI goes to
 **Stuck or failed**. Ready PRs with passing CI or no checks (`facts.ci: "none"`) go to **Delivered,
 awaiting acceptance**. Other drafts and PRs with pending checks go to **Running**.
+If completed checks include a cancellation and no failure, `facts.ci` is `cancelled`.
+Open PRs with this result appear under **Stuck or failed**, with cancellations counted separately.
+A successful check with the same name may belong to another workflow. Check the runs before accepting.
+A failure takes priority over a cancellation, and an unfinished check keeps the result pending if none failed.
 
 `ccx now` uses the first fetch URL declared directly in the repository's Git config for `origin`
 or the sole remote. It reads the common config for linked worktrees. An empty `url` on the selected remote
@@ -811,7 +833,7 @@ Everything personal lives in **your hub** folder. `ccx init --hub <path>` sets i
 | MCP servers | `mcp/servers.json` | `ccx sync` registers them with `claude mcp add-json` / `codex mcp add` |
 | project background | `<project>/.ccx/context.md` | every brief points to it; the sub-agent reads it itself |
 | runs / ledger | `ccx/runs/`, `ccx/ledger.jsonl` | `ccx show` / `ccx stats` / `ccx report` |
-| learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict |
+| learned estimates | `ccx/routing-state.json`, `ccx/split-state.json` | shared by both agents; updated after a run that has a difficulty (`--b`, rubric flags or `--minutes`) and a definite or checked result, by `ccx verify`, and by a probable verdict. A `routing-state.json`, `cursors.json` or `context-hints.json` that is damaged is kept as `<name>.bad-<time>` and a new one is started |
 | settings | `ccx/settings.toml` | `ccx config set ...` |
 | work queue | `<project>/.ccx/queue/` | `ccx q tree`; open work is shown at session start |
 
@@ -1162,6 +1184,52 @@ each check in `check_timing` and copies `review_timing`. `scripts/eval/handover_
 startup and check/review wall time; rows written before have none and stay `Unknown`. Receipts (the one line and the
 whole result) are unchanged, and no default changes.
 
+### Who can independently review a change after a handover? (#1475)
+
+Normal reviews, confirmations and test reviews exclude every vendor that contributed to the patch. Each attempt
+records its configured `vendor` in `run.json`, so changing a provider alias later leaves earlier attempts intact.
+If a resumed run or an automatic fix cannot identify all those vendors, a read-only review can still run with
+`independent: false`. A test review returns `unknown` without starting a reviewer.
+If an older run record is missing or incomplete, saved writer summaries still exclude known vendors from the
+independent candidates. If an interrupted attempt has conflicting vendor records, ccx retains both. If the agent
+name is missing, ccx still excludes the recorded vendor. In both cases the history is incomplete.
+If a writer's vendor reviews a change with incomplete history, the receipt and merge preview give both reasons.
+A read-only verdict counts as independent only if ccx can identify who gave the accepted answer.
+When another agent answers, the review's `by` field names the returning agent and `requested_by` keeps the
+original `agent:model:effort` request in `run.json` and the full result. Missing details for a different agent
+are `unknown`. A confirmation that replaces the verdict also replaces `by`. Test reviews keep each call's
+identity, model and effort in `reviewer_calls`. A failed attempt cannot establish who returned a successful answer.
+If a test has both an unknown author and a known contributor from the implementation vendor, ccx reports both reasons.
+Before running generated tests, ccx checks the returning reviewer and every vendor that contributed to the tests.
+A missing launch time does not erase an author when the attempt shows usage or other evidence of execution.
+If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
+
+A vendor can review if the handover shows it left no changes. When the tree verifiably matches the review base,
+later resumes and fixes stop tracing writers there. The diff and undo still use the original base. An existing
+untracked file has no recorded baseline content, so even an unchanged timestamp cannot clear its possible writer.
+Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While either flag is present in the
+reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content
+differs from both HEAD and the file on disk. For example, a staged new file deleted from disk (`AD`) can still
+be restored by the next writer. A matching file snapshot alone cannot clear a writer if HEAD moved or the starting
+commit is missing from the snapshot. On resume, even a complete snapshot cannot show whether an older handover
+checked file contents. For an attempt that started, ccx honors `contributed: false` only with a recorded
+`contribution_check`. A comparison of the full tree before and after the attempt covers that attempt alone.
+Clearing earlier runs also requires a complete base and a matching `writer_base_reset_check` on the reset.
+A failed launch still counts as no work.
+
+Git can report a same-size edit as clean when the modification time is restored. Before clearing a writer at a
+cross-vendor handover, ccx checks the files on disk against the proposed baseline or handover snapshot using
+a fresh temporary index. This also applies to direct local submodules. If Git cannot verify the contents or
+times out, ccx keeps the possible writer. A single-vendor run skips these extra checks.
+
+The parent repository can look clean while a submodule contains ignored files. At handover ccx checks each direct
+local submodule at its tracked path, even if `core.worktree` points elsewhere. It keeps possible writers if a
+submodule has hidden edits or ignored files, is uninitialized, uses a link or an unrecognized Git directory, or
+contains another submodule. Each visibility check shares a 10-second budget across its Git commands.
+Each Git command comparing the base has a 10-second timeout. Building a full tree and rechecking its contents
+each have their own 10-second budget. Submodule checks share the visibility check's budget.
+A handover can therefore take longer than 10 seconds. Writer attribution was checked with fake CLIs.
+
 ## Tiers (`config/tiers.toml`, override in `hub/ccx/tiers.toml`)
 
 Fixed tiers are the fallback. With rubric flags, task-routing picks by success probability and cost per success,
@@ -1190,7 +1258,8 @@ Fresh boolean login results from `ccx doctor` also count, including OS keychain 
 never read and routing sends no login request. Snapshots live in `<hub>/ccx/agent-readiness.json`;
 only doctor's results are reused for `quota.auto_refresh_min` (no reuse when 0/false), tied to the canonical
 tool home. File-existence checks run on every call; a file modified after the doctor result invalidates even a
-negative cache immediately. Doctor timeouts/launch errors are Unknown and never cached as logged out. File presence does
+negative cache immediately. For a tool without a login file (Antigravity) a "logged out" counts 5 minutes at most, then
+the login is Unknown again. Doctor timeouts/launch errors are Unknown and never cached as logged out. File presence does
 not prove that a token remains valid. Configured providers retain their environment-key and budget gates.
 
 | Tier | Work | Codex | Claude Code | Gemini CLI (experimental) |
@@ -1218,7 +1287,9 @@ own tiers.toml. Until then ccx does not pick it on its own (`ccx way`, `ccx disc
 selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming it (`--to`, `--with`, a role) without a
 model says what to add. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
-read-only guarantee, and ccx does not check whether a read run changed files). A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
+read-only guarantee, and ccx does not check whether a read run changed files). In that mode `agy` refuses every
+command, `git status` included, and stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
+tools only: give a task that needs a command to another agent. A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
 `--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
 and it also edits other git repositories outside the task's folder; set
 `[permissions.antigravity] write = ["--mode", "accept-edits"]` to keep edits inside it. ccx looks only at the
@@ -1489,6 +1560,42 @@ not delegations: they create no run directory or ledger row, and do not enter le
 itself is unchanged. Live limit recovery and the refresh cost still need the lead's next real quota-stop
 check; no improvement in task success or savings has been measured here.
 
+### Which AI can take work now (`ccx agents --now`)
+
+One line per installed tool: version, login, quota and the models ccx would use, each with where it was read and
+when, and at the end who can take work, with a reason. `--json` gives the same as rows (`ccx/available.py`: `rows`,
+`pick`, for code that needs to know who can take over).
+
+- `usable` is `no` when it cannot run: not installed, logged out, no model configured, or a quota window used up.
+  It is `unknown` when the login or the quota is not known, or a window's reading is older than
+  `quota.auto_refresh_min` (60 minutes when that is off): an unknown quota is never taken as quota left. The one
+  exception: a tool that answered within that time (a ccx run, or your own Claude Code conversation) and has not failed
+  or refused since can be used, so it is `yes`, and the reason says that nobody knows how much is left. One whose quota
+  is known is picked before it. (A Claude model reached through a gateway or an API key looks the same to ccx.)
+  `tight: true` is routing's own line (`quota.avoid_above`, or on course to run out): still usable, picked last.
+- The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
+  variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after
+  `auto_refresh_min` unknown). When it is logged out, log in with the tool itself; ccx takes no password.
+- It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
+  missing, older than `auto_refresh_min`, about another program file, followed by a login error, or was "logged out".
+  Antigravity leaves no quota on this computer, so its own quota command is started too when its last answer is that old
+  (and its list of models, once a day); not when `auto_refresh_min` is 0.
+- `--refresh` reads the quota now. Codex (`codex app-server`) and Antigravity (`agy usage`, 1.6.1 or newer) say it
+  themselves, without a model, in 2 to 5 seconds; so does Antigravity its list of models (`agy models`, once a day).
+  Only where that is not possible (Claude), or failed for Codex, and the reading is missing or old, is the tiny quota
+  request described above sent; the output says to whom (`requests`). The answers are kept in `<hub>/ccx/agents-asked.jsonl`,
+  without account, plan or address.
+- The last line says when the one it names is only worth a try (`pick.usable: unknown`). An unknown one comes before
+  a tight one, as in routing.
+- `ccx route` and `ccx run` still choose as before: they share the "tight" line and the login answers, not `usable`.
+- Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
+  models in your settings count; when one of two is used up, it stays usable and `tight`, and when one could not be
+  read it is `unknown`. An Antigravity older than
+  1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
+- The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
+  computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
+  you configure one or name one with `--model`.
+
 ### Real-use extras in the daily page (`ccx report --daily --real-use`, #541)
 
 Off by default; without the option the page and its JSON are unchanged. It adds a `real_use` object and a section, read
@@ -1613,6 +1720,29 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   When a run left a merge unfinished in its worktree, accepting that piece is refused also after you resolved the merge
   again yourself: merge it by hand. The same goes for a run of which ccx has no note on this point, when the piece and
   the project both changed a file and merging it conflicts there.
+  An ordinary `q accept` rechecks the queue and verdicts before merging and before recording acceptance.
+  If you reject the latest run of a piece or one of its prerequisites during the joint check, ccx stops
+  that piece and tries to take back only its new merge. Earlier accepted commits stay in place.
+  This also applies when you explicitly name an unverified piece after `ccx resume`. A new task in the same
+  session is separate. If ccx loses access to a run record it matched to the piece or a prerequisite
+  during this command, it stops that piece. Restore access to the named record before retrying.
+  A rejection saved only in a run record still counts. A later repair can pass without overwriting it.
+  After such a rejection, `q done` and its preview also target the latest repair. Before saving your verdict,
+  `q done` rechecks the queue item and its runs under lock. If the target changed or ccx cannot confirm it,
+  check the run records and retry. The command leaves the earlier run's verdict alone.
+  ccx records a queue resume's ID in its parent run folder so that it can detect a missing record even
+  before the resume reaches the ledger. A manual decision preview can also save this link for an older
+  resume. The link alone never counts as approval.
+  A dependency must still refer to the same delivery after the joint check. Queue decisions name the run
+  they cover (`verdict_run`). A separate verdict on another run cannot transfer that approval. Older queue
+  entries still apply to the original run. Check a replacement and use `ccx q done <id> --ok 1` to approve it.
+  For the final write, ccx locks the verdicts for the piece and its prerequisites,
+  including runs that resumed those tasks. It then rechecks the queue and run records.
+  If another command cannot acquire a verdict lock, it reports
+  that no verdict was written for that run. Check the current state and retry. A background sweep skips a busy run.
+  If saving the verdict fails, ccx checks the record before unlocking. An unchanged record lets ccx try to
+  undo the current merge. A possible partial write leaves the merge in place for recovery. Inspect the branch,
+  verdict and queue before retrying.
   `ccx q accept` merges in the project folder and then runs the joint check there, so leave the project alone until it
   is done. If somebody switches it to another branch or commits on the same branch meanwhile, the piece is not
   accepted, also when the check passed, the merge is taken back from the branch it was confirmed for (no other branch

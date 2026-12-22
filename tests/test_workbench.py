@@ -1254,23 +1254,44 @@ def _find_project(desk, row):
     return next(p for p in desk.snapshot()["projects"] if p["key"] == row["project"])
 
 
-@pytest.mark.parametrize("case", ["after_run", "off", "archived already", "no session"])
+@pytest.mark.parametrize("case", ["after_run", "off", "archived already", "failed before", "no session"])
 def test_the_preview_says_when_a_verdict_archives_the_session(tmp_path, desk, clerk, monkeypatch, case):
     from ccx import archive
-    _run(desk.p, tmp_path / "work", check={"passed": True}, **({} if case == "no session" else {"session_id": "s-1"}))
+    # Keep archive selection and the journal real. Stub only the external session command.
+    attempted = []
+
+    def codex(verb, sid):
+        attempted.append((verb, sid))
+        return True, ""
+
+    monkeypatch.setattr(archive, "_codex", codex)
+    fields = {} if case == "no session" else {"session_id": "s-1",
+                                              "attempts": [{"agent": "codex", "session_id": "s-1", "seconds": 1}]}
+    _run(desk.p, tmp_path / "work", check={"passed": True}, **fields)
     row = _find(desk, run_id="receipt")
     assert "archive" not in clerk.prepare(_job(row))["writes"]           # tests switch auto-archiving off
     monkeypatch.delenv("CCX_NO_AUTO_ARCHIVE")
     if case == "off":
         monkeypatch.setattr(archive, "mode", lambda p: "off")
+    session = [["codex", "s-1", None]]
     if case == "archived already":
-        monkeypatch.setattr(archive, "archived_ids", lambda p, after_run=True: {"receipt"})
-    said = "archive" in clerk.prepare(_job(row))["writes"]
-    done = []                                # the archiving itself, replaced: what the real verdict would set off
-    monkeypatch.setattr(archive, "archive", lambda p, ids, apply=False, why="": done.append((ids, why)) or {})
-    clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
-    assert said == bool(done) == (case == "after_run")
-    assert done in ([], [(["receipt"], "after_run")])
+        archive._record(desk.p, {"run_id": "receipt", "sessions": session, "why": "after_run"})
+    if case == "failed before":
+        archive._record(desk.p, {"run_id": "receipt", "sessions": [], "archive_failed": ["s-1"],
+                                 "failed_agents": {"s-1": "codex"}, "why": "after_run"})
+    before = archive._entries(desk.p)
+    job = clerk.prepare(_job(row))
+    said = "archive" in job["writes"]
+    assert not attempted and archive._entries(desk.p) == before
+    clerk.confirm({"nonce": job["nonce"]})
+    assert said == bool(attempted) == (case in ("after_run", "failed before"))
+    assert attempted == ([("archive", "s-1")] if said else [])
+    entries = archive._entries(desk.p)
+    assert entries[:len(before)] == before and len(entries) == len(before) + int(said)
+    if said:
+        assert entries[-1]["run_id"] == "receipt" and entries[-1]["why"] == "after_run"
+        assert entries[-1]["sessions"] == session and "archive_failed" not in entries[-1]
+    assert ("receipt" in archive.archived_ids(desk.p)) == (said or case == "archived already")
 
 
 # ---------------------------------------------------------------- linked Git worktrees

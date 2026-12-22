@@ -16,7 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from ccx.workspace import undo, undo_snapshot  # noqa: E402
 from test_undo_shared_dir_833 import RID, end, env, start  # noqa: E402,F401  (env is a fixture)
-from test_undo_staged_896 import git, index, read, status, trash, write  # noqa: E402
+from test_undo_staged_896 import commit, git, index, read, status, trash, write  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not shutil.which("git"), reason="the undo snapshot needs git")
 NAMES = ["gone.txt", "sub dir/新 文件.txt"]          # plain; a folder with a space and a Chinese name
@@ -190,6 +190,70 @@ def test_an_entry_whose_content_cannot_be_saved_stays_in_the_index(env, monkeypa
     out = undo(p, RID, apply=True)
     assert out["not_restored"] == ["gone.txt"] and "NOT put back" in out["warning"]
     assert "gone.txt" in index(repo) and read(repo / "mine.py") == "orig\n"       # the rest is undone as always
+
+
+@pytest.mark.parametrize("base, staged", [("d/a", "d"), ("d", "d/a")])
+@pytest.mark.parametrize("fail", [True, False], ids=["failed-copy", "saved"])
+def test_checkout_only_replaces_a_conflicting_index_entry_after_backup(env, monkeypatch, base, staged, fail):
+    """#1471: checkout alone can evict an index entry above or below the path being restored."""
+    repo, p, run_dir = env
+    commit(repo, base)
+    commit(repo, "d-other")
+    start(repo, run_dir)
+    git(repo, "rm", "-q", "--", base)
+    stage_and_delete(repo, staged, "only in the index")
+    if staged == "d/a":
+        (repo / "d").rmdir()
+    write(repo / "d-other", "independent")
+    stage_and_delete(repo, "ok.txt", "other staged file")
+    end(repo, p, run_dir, [base, staged, "d-other", "ok.txt"])
+
+    write_bytes = Path.write_bytes
+
+    def save(path, data):
+        if fail and data == b"only in the index":
+            raise OSError("cannot save this copy")
+        return write_bytes(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", save)
+    out = undo(p, RID, apply=True)
+    assert out["applied"] and read(repo / "d-other") == "orig\n" and read(trash(repo) / "d-other") == "independent"
+    assert "ok.txt" not in index(repo) and read(trash(repo) / "ok.txt") == "other staged file"
+    if fail:
+        assert staged in index(repo) and git(repo, "show", f":0:{staged}") == "only in the index"
+        assert base not in index(repo) and not (repo / "d").exists()
+        assert set(out["not_restored"]) == {base, staged}
+        assert base in out["warning"].partition("NOT put back")[2]
+        assert f"Kept in the git index: {staged}" in out["warning"]
+        assert json.loads((run_dir / "undone.json").read_text(encoding="utf-8"))["not_restored"] == out["not_restored"]
+    else:
+        assert "not_restored" not in out and read(repo / base) == "orig\n" and status(repo) == []
+        assert staged not in index(repo) and read(trash(repo) / staged) == "only in the index"
+
+
+@pytest.mark.parametrize("when", ["after-run", "other-piece"])
+def test_checkout_respects_a_conflicting_index_entry_outside_the_undo(env, monkeypatch, when):
+    from ccx import merge
+    repo, p, run_dir = env
+    commit(repo, "d/a")
+    start(repo, run_dir)
+    git(repo, "rm", "-q", "--", "d/a")
+    write(repo / "mine.py", "independent")
+    piece = None
+    if when == "other-piece":
+        piece = "one"
+        monkeypatch.setattr(merge, "piece_files", lambda rec, piece: ["d/a", "mine.py"])
+        stage_and_delete(repo, "d", "another piece")
+    end(repo, p, run_dir, [])
+    if when == "after-run":
+        stage_and_delete(repo, "d", "later entry")
+    entry = git(repo, "ls-files", "-s", "--", "d")
+    dry = undo(p, RID, piece=piece)
+    out = undo(p, RID, apply=True, piece=piece)
+    assert "d" in index(repo) and git(repo, "ls-files", "-s", "--", "d") == entry
+    assert out["not_restored"] == ["d/a"] and not (repo / "d").exists()
+    assert read(repo / "mine.py") == "orig\n" and read(trash(repo) / "mine.py") == "independent"
+    assert "d/a" in dry["warning"] and "--apply restores them: d/a" not in dry["warning"]
 
 
 # ---- after the run ended: not the run's ---------------------------------------------------------------------------

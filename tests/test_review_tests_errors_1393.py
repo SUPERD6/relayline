@@ -17,7 +17,7 @@ def _review(tmp_path, method):
             source = "import unittest\nclass Check(unittest.TestCase):\n" + indent(method, "    ")
             (req.cwd / "checks" / case["file"]).write_text(source, encoding="utf-8", newline="")
             (req.cwd / "manifest.json").write_text(json.dumps({"cases": [case]}), encoding="utf-8")
-        return {"ok": True, "result": {"status": "done", "open_questions": []}}
+        return {"ok": True, "agent": req.to, "result": {"status": "done", "open_questions": []}}
 
     record = {"run_id": "synthetic"}
     review_tests.run_review(Request(to="codex", brief=case["task_quote"]), Paths(tmp_path), {},

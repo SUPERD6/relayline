@@ -496,11 +496,13 @@ class Desk:
         self.reader = ui.Reader(p, keep_last=False)     # a half-written record shows as unreadable, not old
         self.lock = threading.Lock()
         self.entries = {}
+        self.project_roots = {}                         # 32-hex project key -> canonical repository Path
         self.shown = {}                                 # generated -> the rows of that snapshot, as `mark` wants them
 
     def snapshot(self):
         with self.lock:
             index, self.entries = collect(self.reader, self.project, self.days)
+            self.project_roots = {row["key"]: Path(row["path"]) for row in index["projects"] if row.get("path")}
             judged, state, bad = desk_seen.judge(index["tasks"], *desk_seen.read(self.p))
             index["tasks"] = [{**row, "changed": hit[0]} if hit else row for row, hit in judged]
             index["seen"] = {"state": state, "unreadable": bad}
@@ -522,6 +524,17 @@ class Desk:
                     raise LookupError("changed")
                 groups = {project: groups[project]}
             return desk_seen.mark(self.p, groups, generated)
+
+    def project_root(self, project_key: str) -> Path:
+        """Resolve an opaque 32-hex project key from the latest workbench snapshot to its local folder."""
+        with self.lock:
+            if project_key not in self.project_roots:
+                index, self.entries = collect(self.reader, self.project, self.days)
+                self.project_roots = {row["key"]: Path(row["path"]) for row in index["projects"] if row.get("path")}
+            root = self.project_roots.get(project_key)
+            if root is None:
+                raise FileNotFoundError("not found")
+            return root
 
     def detail(self, key):
         with self.lock:

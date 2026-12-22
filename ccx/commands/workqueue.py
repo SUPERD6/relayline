@@ -12,16 +12,15 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources
+from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
 from ..assessment import assess
-from ..verdicts import unverified_write
 from ..config import load_config, paths
-from ..delegate import Request, compact, run, verify
+from ..delegate import Request, compact, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import _no_price, cost_unknown
 from ..modes import resolve_mode
 from ..stop import DispatchStopped, queue_runner
-from ..verdicts import receipt_matches
+from ..verdicts import receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve
 from ..runners import exe_path
@@ -43,7 +42,7 @@ def cmd_q(a) -> int:
     if a.q_cmd == "add":
         if a.plan:
             plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
-            out = wq.add_plan(root, plan)
+            out = wq.add_plan(root, plan, request_id=a.request_id)
             tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
             told = plan_check.warnings(tasks, load_config(paths()), lambda n, t: f"plan task {t.get('id') or n}")
             if told:                         # a check from a plan runs only listed commands (ccx/plan_check.py)
@@ -54,7 +53,8 @@ def cmd_q(a) -> int:
         # own state too, outside the project, where the queue file is (ccx/plan_check.py::mark_typed)
         it = wq.add(root, a.title, a.brief or a.title, deps=a.dep or [], parent=a.parent, check=a.check,
                     check_from=plan_check.FLAG if a.check else None,
-                    minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget)
+                    minutes=a.minutes, mode=a.mode, kind=a.kind, to=a.to, budget_usd=a.budget,
+                    request_id=a.request_id)
         if a.check:
             plan_check.mark_typed(paths(), root, it["id"], a.check)
         _out(it)
@@ -96,16 +96,18 @@ def cmd_q(a) -> int:
             return 1
         _out({"budget_usd": a.usd})
     elif a.q_cmd == "done":
-        q = wq.load(root)
+        p, q = paths(), wq.load(root)
         ids = list(dict.fromkeys(wq.norm_id(x, q["items"]) for x in a.id))
-        wq.judged(paths(), q, also=ids)      # #1224: your verdict goes to the newest run of a piece once rejected
-        notes = done_notes(paths(), q, ids, bool(a.ok), a.note or [])
+        known = wq.judge_runs(p, q, ids)
+        notes = done_notes(p, q, ids, bool(a.ok), a.note or [])
+        for decision in known.values():
+            if decision.error:
+                raise ValueError(decision.error)
         loose = []
         for i in ids:
             it = q["items"][i]
-            if it.get("run"):
-                verify(paths(), it.get("latest_run") or it["run"], bool(a.ok), notes[i])
-            wq.update(root, i, **settlement(root, it, bool(a.ok), loose))
+            fields = settlement(root, it, bool(a.ok), loose)  # do the Git checks outside the locks
+            _record_done(p, root, it, known.get(i), notes[i], fields)
         out = finish_done(root, ids, loose)
         _out(out)
     elif a.q_cmd == "accept":
@@ -167,29 +169,44 @@ def _refused_batch(a, root, refusal, bg):
     return 0
 
 
+def _record_done(p, root, it, decision, note, fields):
+    """Never redirect a manual verdict if a resume appeared or disappeared while we were looking."""
+    i = it["id"]
+    with wq.decision_lock(p, root, decision.ids if decision else ()) as check:
+        q = wq.load(root)
+        # Discovery already saved any missing links. Do not take another parent lock here.
+        current = wq.judge_runs(p, q, [i], dry_run=True).get(i)
+        if current != decision or q["items"].get(i) != it:
+            raise ValueError(f"the queue item, run or verdict for {i} changed. Check it and retry.")
+        check()
+        if decision:
+            verdicts.verify_locked(p, decision.target, fields["verdict"], note, "")
+        wq._append_many(root, [{"ev": "update", "id": i, **fields}], check)
+
+
 def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
     i = it["id"]
-    settled = {"why": None} if it.get("why") else {}     # your verdict settles why it was stuck (#1053)
-    if it["status"] == "unverified" and ok:
-        settled["verified_run"] = it.get("run")
+    settled = wq.verdict_fields(it, ok)
     if ok and it.get("worktree") and not it.get("merged"):
-        from ..accept import branch_landed, landed_head
+        from ..accept import _top, branch_landed, landed_head
+        from ..autonomy import landing_busy
         if it["status"] == "unverified" or wq.awaiting_merge(it):
             head = landed_head(root, it)
             if head:
                 settled["merged"] = head
             else:
                 loose.append(i)
-        elif not branch_landed(root, it):
-            loose.append(i)
-    return {"status": "done" if ok else "failed", "verdict": ok, **settled}
+        elif landing_busy(paths(), _top(root)) or not branch_landed(root, it):
+            loose.append(i)             # in the branch now, but a running accept may still take it back
+    return settled
 
 
 def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
     out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
     if loose:   # recorded as asked; but their work is still only on their branches
-        out["not_merged"] = {"ids": loose, "next": "their branches are not in the checked-out branch: "
-                             "land them with `ccx q accept " + " ".join(loose) + "`"}
+        from ..accept import merge_running
+        out["not_merged"] = {"ids": loose, "next": merge_running(root, loose) or (
+            "their branches are not in the checked-out branch: land them with `ccx q accept " + " ".join(loose) + "`")}
     out["closed_parents"] = wq.close_parents(root)
     moved = wq.propagate(root)
     out.update({k: v for k, v in moved.items() if v})
@@ -1394,6 +1411,8 @@ def register(sub) -> None:
     ad.add_argument("--kind", choices=["code", "read", "research", "write"])
     ad.add_argument("--to")
     ad.add_argument("--budget", type=float, help="this item's budget (API-equivalent USD); split parts share it")
+    ad.add_argument("--request-id", metavar="KEY", help="your own name for this request: asked again with the same "
+                    "content, the piece (or plan) already queued is returned and nothing is added twice")
     ad.add_argument("--plan", help="plan JSON: {\"tasks\": [{id, title?, brief, deps?, check?, minutes?, mode?, kind?, "
                     "to?, files?}]} or task-split's {\"pieces\": [{id, title, depends_on?, files?}]}; a dependency may "
                     "name a later piece; an unknown id is an error")

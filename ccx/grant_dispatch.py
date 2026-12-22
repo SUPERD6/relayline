@@ -16,6 +16,10 @@ _TRANSPORT = {"fn", "grant", "approved", "bg", "wait", "help_all", "_explicit"}
 _PROGRESS = {"updated", "status", "blocked_by"}
 
 
+class BatchNotReady(ValueError):
+    """Fixed guidance safe to display when a queue has no batch to preview."""
+
+
 def operation(p, a, files=None) -> dict:
     """Snapshot parsed arguments before role defaults, routing or background bookkeeping change them."""
     cmd = f"q {a.q_cmd}" if a.cmd == "q" else a.cmd
@@ -66,7 +70,7 @@ def fingerprint(item):
     return grants.content_hash({}, {k: v for k, v in item.items() if k not in _PROGRESS})
 
 
-def target(p, op, *, live=False, prev=None, files=None):
+def target(p, op, *, live=False, prev=None, files=None, preview=None):
     args, cmd = op["payload"], op["executor"]
     if cmd == "run":
         return {"mode": args["effective_mode"]}
@@ -95,13 +99,13 @@ def target(p, op, *, live=False, prev=None, files=None):
     if type(limit) not in (int, float) or not math.isfinite(limit):
         if live:
             return {"missing_budget": True}
-        raise ValueError("set a total limit first with ccx q budget USD")
+        raise BatchNotReady("set a total limit first with ccx q budget USD")
     retry = args.get("retry")
     spent = wq.spent(q)
     if not live:
         workqueue._check_retry_options(retry, args.get("force"), args.get("reason"))
         if spent >= limit:
-            raise ValueError("queue budget reached, review the limit with ccx q budget USD before approving")
+            raise BatchNotReady("queue budget reached, review the limit with ccx q budget USD before approving")
         if retry is not None:
             view = wq.view(wq.judged(p, q), wq.failure_limit(load_config(p)))
             try:
@@ -122,7 +126,18 @@ def target(p, op, *, live=False, prev=None, files=None):
         pieces[i] = dict(title=it.get("title"), to=it.get("to") or "auto", status=it["status"],
                          mode=workqueue._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
     if not live and not pieces:
-        raise ValueError("no pieces in this batch, check ccx q ls or add work with ccx q add")
+        raise BatchNotReady("no pieces in this batch, check ccx q ls or add work with ccx q add")
+    if not live:
+        ready = 1  # a specific retry already passed _check_retry
+        if retry is None:
+            view = wq.view(wq.judged(p, q), wq.failure_limit(load_config(p)))
+            ready = len(wq.ready(view, args.get("gate", False)))
+            if not ready and not any(it["status"] == "doing" for it in pieces.values()):
+                raise BatchNotReady("no ready pieces, check ccx q ls for dependencies and unanswered questions")
+        if preview is not None:  # advisory only, not part of the target rechecked at admission
+            preview["ready_count"] = ready
+            # `q resume` puts these back to todo and starts them first
+            preview["interrupted_count"] = sum(it["status"] == "doing" for it in pieces.values())
     return dict(order=list(pieces), pieces=pieces, budget_usd=limit, spent_usd=spent)
 
 

@@ -18,6 +18,28 @@ from ccx.config import Paths, load_config  # noqa: E402
 from ccx.sync import TOML_BEGIN, sync_all, upsert_block  # noqa: E402
 
 
+def read_fake_calls(log: Path):
+    """Read the fake calls, allowing a background writer time to finish."""
+    if not log.exists():
+        return []
+    # #916: a fake may be appending right now (a --bg run). On Windows its lock (fakes/fake_log.py) makes this read
+    # raise PermissionError; a read may also end in a half-written line (every writer ends one with "\n").
+    # Read again for ~1.5 s, then let the last read raise, or parse what is there.
+    # Side effect: a new writer that leaves no "\n" at the end makes every call here wait that long, silently.
+    import time
+    for _ in range(29):
+        try:
+            text = log.read_text(encoding="utf-8")
+            if not text or text.endswith("\n"):
+                break
+        except PermissionError:
+            pass
+        time.sleep(0.05)
+    else:
+        text = log.read_text(encoding="utf-8")
+    return [json.loads(l) for l in text.splitlines()]
+
+
 class Env(unittest.TestCase):
     # SessionStart maintenance can outlive mem delta, even with
     # CCX_NO_AUTO_ARCHIVE=1. Join hook children before removing the test hub.
@@ -71,24 +93,7 @@ class Env(unittest.TestCase):
         return r
 
     def calls(self):
-        if not self.log.exists():
-            return []
-        # #916: a fake may be appending right now (a --bg run). On Windows its lock (fakes/fake_log.py) makes this read
-        # raise PermissionError; a read may also end in a half-written line (every writer ends one with "\n").
-        # Read again for ~1.5 s, then let the last read raise, or parse what is there.
-        # Side effect: a new writer that leaves no "\n" at the end makes every call here wait that long, silently.
-        import time
-        for _ in range(29):
-            try:
-                text = self.log.read_text(encoding="utf-8")
-                if not text or text.endswith("\n"):
-                    break
-            except PermissionError:
-                pass
-            time.sleep(0.05)
-        else:
-            text = self.log.read_text(encoding="utf-8")
-        return [json.loads(l) for l in text.splitlines()]
+        return read_fake_calls(self.log)
 
 
 class TestRouting(unittest.TestCase):

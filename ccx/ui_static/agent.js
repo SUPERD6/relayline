@@ -26,7 +26,8 @@
   if (settings) document.body.classList.add("settings");
   let lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
   let step = 0, busy = false, action = 0;
-  let copyOnly = false;
+  let copyOnly = false, replyCopyOnly = false;
+  let unavailableWhy = "";
   const t = (key, args = {}) => (words[lang][key] || words[lang].af_unknown)
     .replace(/\{(\w+)\}/g, (_, name) => args[name] ?? "");
   const short = text => {
@@ -47,6 +48,11 @@
     $("receipt").scrollTop = 0;
   }
   function failed(err) {
+    if (err.unknown) return receipt(t("af_outcome_unknown"), true);
+    if (err.denied) {
+      $("preview").replaceChildren();
+      return receipt(t("af_refused") + " " + err.message, true);
+    }
     if (err.refusal) {
       $("preview").replaceChildren();
       add($("preview"), "p", err.message);
@@ -66,16 +72,25 @@
   }
 
   // The server's common refusals in the page's language; anything else keeps its original text in brackets.
+  const EXPIRED = /^this confirmation has expired or was used/;
   const REASONS = [
     [/^token$/, "af_err_token"],
     [/^(origin|host)$/, "af_err_origin"],
     [/^(json only|bad_request)$/, "af_err_bad"],
     [/^not found$/, "af_err_route"],
     [/^server$/, "af_err_server"],
-    [/^this confirmation has expired or was used/, "af_err_expired"],
+    [EXPIRED, "af_err_expired"],
     [/no longer (on the page|there|exists)|not on the board|not in this thread/, "af_err_gone"],
     [/^too many unconfirmed/, "af_err_busy"],
     [/^role configuration or template changed/, "af_err_changed"],
+    [/^preview unavailable: preview again$/, "af_err_preview"],
+    [/^(changed|(content|undo plan) changed: preview again)$/, "af_changed"],
+    [/^verification_busy$/, "af_prompt_busy"],
+    [/^verification_cooldown$/, "af_cooldown"],
+    [/^not_verified$/, "af_not_verified"],
+    [/^verification_error$/, "af_verification_error"],
+    [/^expired$/, "af_err_expired"],
+    [/^not_executed$/, "af_not_executed"],
     [/^select a project shown on the page/, "af_missing"],
     [/^an empty message$/, "af_err_empty"],
     [/^af_save_error$/, "af_save_error"],
@@ -86,7 +101,9 @@
     return t("af_err_other", {raw});
   }
 
-  async function api(path, body) {
+  const copyReason = why => [t("af_not_you"), why].filter(Boolean).join(" · ");
+
+  async function api(path, body, verifiedRun = false) {
     const headers = {"X-CCX-Token": token};
     const opts = {headers, cache: "no-store"};
     if (body) {
@@ -98,13 +115,34 @@
     try {
       res = await fetch(path, opts);
       data = await res.json();
-    } catch (_) { throw Error(t("af_error")); }
+      if (verifiedRun) {
+        const hasText = value => typeof value === "string" && value.trim() !== "";
+        // The pending message shows the run ID first, otherwise the log. Check the exact value it will show.
+        const pending = data?.confirmed === false;
+        const receipt = pending
+          ? data.started === true && hasText(data.run_id || data.log) &&
+            (data.grant_state == null || ["approved", "consuming"].includes(data.grant_state))
+          : data?.grant_state === "done";
+        const accepted = res.ok && data?.ok === true && receipt;
+        const refused = hasText(data?.error) || (data?.ok === false && hasText(data.reason));
+        if (res.status >= 500 || (!accepted && !refused)) throw Error("unknown");
+      }
+    } catch (_) { throw Object.assign(Error(t("af_error")), {unknown: verifiedRun}); }
+    if (res.status === 409 && typeof data.error === "string" &&
+        (verifiedRun || EXPIRED.test(data.error) || data.error.endsWith(": preview again"))) {
+      // Expired previews are stale even across mode changes. Keep ordinary non-expiry errors unchanged.
+      throw Object.assign(Error(reasonText(data.error)), {refusal: true});
+    }
     if (res.status === 403 && ["person_check_unavailable", "off_from_terminal"].includes(data.error)) {
-      const key = data.error === "off_from_terminal" ? "af_off_terminal" : "af_not_you";
-      throw Object.assign(Error(t(key)), {refusal: true, copy: data.copy});
+      const message = data.error === "off_from_terminal" ? t("af_off_terminal") : copyReason(data.why);
+      throw Object.assign(Error(message), {refusal: true, copy: data.copy});
     }
     if (!res.ok || data.ok === false || data.delegated === false || data.error) {
       const reason = data.reason || data.error || data.err || data.out;
+      if (reason === "outcome_unknown") throw Object.assign(Error(reason), {unknown: true});
+      if (data.grant_state === "refused" || (verifiedRun && reason === "changed")) {
+        throw Object.assign(Error(reason === "refused" ? t("af_not_executed") : reasonText(reason)), {denied: true});
+      }
       throw Error(reason ? reasonText(reason) : t("af_error"));
     }
     return data;
@@ -125,7 +163,7 @@
       try {
         if (!keep) resetPreview();
         const result = await work();
-        receipt(t(result.started ? "af_started" : "af_done", {
+        receipt(result.message || t(result.started ? "af_started" : "af_done", {
           action: result.action || label, id: result.id ?? id
         }));
       } catch (err) { failed(err); }
@@ -146,8 +184,45 @@
   document.addEventListener("input", resetPreview);
   document.addEventListener("change", resetPreview);
 
+  // Keep a literal escape sequence distinct from a control character in a name.
+  function displayField(value) {
+    const text = String(value);
+    if (!/["\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]|^\s|\s$/u.test(text)) return text;
+    return JSON.stringify(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, c =>
+      c.split("").map(unit => "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0")).join(""));
+  }
+
+  function grantPreview(box, r) {
+    const target = r.target;
+    add(box, "strong", t("af_match", {hash: r.fingerprint}));
+    add(box, "p", r.summary);
+    add(box, "p", displayField(r.project));
+    if (!r.spends) add(box, "p", t("af_no_agent"));
+    if (target.mode) add(box, "p", t("af_mode", {mode: target.mode}));
+    if (r.effective_defaults) add(box, "p", t("af_defaults") + " " + JSON.stringify(r.effective_defaults));
+    if (target.budget_usd != null) {
+      add(box, "p", t("af_limit", {limit: target.budget_usd, spent: target.spent_usd}));
+    }
+    if (r.ready_count != null) add(box, "p", t("af_ready_count", {count: r.ready_count}));
+    if (r.interrupted_count) add(box, "p", t("af_interrupted", {count: r.interrupted_count}));
+    if (target.branch) {
+      add(box, "p", displayField(target.branch));
+      if (target.tip) add(box, "p", target.tip);
+    }
+    if (target.pieces) {
+      const list = add(box, "ul");
+      for (const id of target.order || Object.keys(target.pieces)) {
+        const p = target.pieces[id];
+        const fields = [id, p.title, p.mode, p.to, p.branch, p.head, p.check_says || p.check].filter(Boolean);
+        const item = add(list, "li");
+        for (const field of fields) add(item, "div", displayField(field));
+      }
+    }
+    add(box, "p", t("af_expires", {time: new Date(r.expires * 1000).toLocaleTimeString(lang)}));
+  }
+
   async function prepare(kind, body, label, note) {
-    const r = await api("/api/" + kind + "/prepare", body);
+    const r = await api("/api/" + kind + "/prepare" + (kind === "say" ? "" : "?grant_preview=1"), body);
     const box = $("preview");
     box.replaceChildren();
     add(box, "strong", label);
@@ -162,59 +237,137 @@
     if (!r.nonce) throw Error(t("af_error"));
     if (r.spends) add(box, "p", t("af_cost"));
     if (r.undo) {
-      for (const [key, title] of [["restore", "undo_restore"], ["move_aside", "undo_aside"]]) {
-        if (r.undo[key]?.length) add(box, "p", t(title) + "\n" + r.undo[key].join("\n"));
+      for (const [key, title] of [["restore", "undo_restore"], ["move_aside", "undo_aside"],
+                                  ["unstage", "af_undo_unstage"]]) {
+        if (!r.undo[key]?.length) continue;
+        const group = add(box, "p", t(title));
+        for (const path of r.undo[key]) {
+          group.append("\n");
+          add(group, "span", displayField(path));
+        }
       }
       if (r.undo.chain_from) add(box, "p", t("undo_chain", {r: r.undo.chain_from}));
     }
-    const confirm = t(kind === "say" ? "af_send" : r.spends ? "af_spend" : "af_confirm");
-    button(box, confirm, async () => {
-      const out = await api("/api/" + kind + "/run", {nonce: r.nonce});
+    if (r.fingerprint) grantPreview(box, r);
+    const confirm = t(r.fingerprint ? "af_verify" : kind === "say" ? "af_send" : r.spends ? "af_spend" : "af_confirm");
+    const submit = button(box, confirm, async () => {
+      if (r.fingerprint) receipt(t("af_wait_system") + " · #" + r.fingerprint);
+      let out;
+      try {
+        out = await api("/api/" + kind + "/run", {nonce: r.nonce}, !!r.fingerprint);
+      } finally {
+        if (r.fingerprint) {
+          // Only a successful receipt can keep this preview. A fallback supplies its own rechecked copy.
+          if (out) submit.remove();
+          else box.replaceChildren();
+        }
+      }
       if (out.executed === false) throw Error(t("act_demo"));
       if (!out.ok) throw Error(t("af_error"));
+      if ("command_exit" in out) {
+        const message = out.command_exit == null ? t("af_executed_timeout") : t("af_executed_exit", {exit: out.command_exit});
+        return {message: [message, out.log || out.err || out.out].filter(Boolean).join("\n")};
+      }
+      if (out.started && out.confirmed === false) {
+        return {message: t("af_pending", {where: out.run_id ? "ccx show " + out.run_id : out.log})};
+      }
       return {started: out.started, action: t(out.started ? "af_launch" : kind === "say" ? "af_sent" : "af_ran"),
               id: out.run_id || out.posted?.id || out.action || out.pid};
-    }, {keep: true}).className = "primary";
+    }, {keep: true});
+    submit.className = "primary";
     return {action: t("af_ready")};
   }
 
-  // A draft stays on the page. Do not interpolate shell expansions or ambiguous quotes into a command.
-  function copyDraft(panel, input, folder, commands, select) {
-    add(panel, "p", t("af_not_you"));
-    const box = add(panel, "div");
-    function update() {
-      box.replaceChildren();
-      const path = folder(), text = input.value;
-      if (!path || !text.trim()) return;
-      // A backslash in a POSIX name is literal. Only drive and UNC paths have Windows separators.
-      const cwd = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("\\", "/") : path;
-      if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)) || text === "-") {
-        add(box, "p", t("af_manual"));
-        return;
-      }
-      for (const cmd of commands(' --cwd "' + cwd + '"')) add(box, "pre", cmd + ' -- "' + text + '"');
+  // Do not interpolate shell expansions or ambiguous quotes into a command.
+  function copyDraft(box, path, text, commands) {
+    // A backslash in a POSIX name is literal. Only drive and UNC paths have Windows separators.
+    const cwd = /^(?:[A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("\\", "/") : path;
+    if ([cwd, text].some(s => /["“”„$!`%\\\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s)) || text === "-") {
+      add(box, "p", t("af_manual"));
+      return;
     }
-    input.oninput = update;
-    if (select) select.onchange = update;
-    update();
+    for (const cmd of commands(' --cwd "' + cwd + '"')) add(box, "pre", cmd + ' -- "' + text + '"');
   }
 
+  // Only IDs go to the server, after a pause in typing. An edit or a refresh retires the old
+  // check immediately, even if the user switches back to the same project and text.
+  const copyChecks = new Set();
+  function watchDraft(panel, input, selected, commands, select, msg) {
+    add(panel, "p", t("af_not_you"));
+    if (unavailableWhy) add(panel, "small", unavailableWhy);
+    const box = add(panel, "div");
+    box.setAttribute("role", "status");
+    let timer, version = 0;
+    function update(check = true) {
+      const current = ++version;
+      clearTimeout(timer);
+      box.replaceChildren();
+      const pr = selected(), text = input.value;
+      if (!text.trim() || !check || document.hidden) return;
+      if (!pr?.path || !/^p[0-9a-f]{10}$/.test(pr.id) || !copyChecks.has(update)) {
+        add(box, "p", t("af_copy_unavailable"));
+        return;
+      }
+      box.textContent = t("af_checking");
+      timer = setTimeout(async () => {
+        const url = "/api/copy-project/" + pr.id + (msg ? "/" + msg.id : "");
+        const result = await api(url).catch(() => null);
+        if (current !== version || !box.isConnected || document.hidden || input.value !== text ||
+            selected() !== pr || input.closest("[hidden]") || !input.getClientRects().length) return;
+        box.replaceChildren();
+        const path = result?.cwd ?? result?.path;
+        if (!pr.copy_version || result?.copy_version !== pr.copy_version) {
+          if (select && result) select.selectedIndex = -1;
+          add(box, "p", t("af_copy_unavailable"));
+          return;
+        }
+        if (result.id !== pr.id || result.path !== pr.path || typeof path !== "string" || !path ||
+            (msg && (result.thread !== msg.key || !msg.reply_version || result.reply_version !== msg.reply_version))) {
+          add(box, "p", t("af_copy_unavailable"));
+          return;
+        }
+        copyDraft(box, path, text, commands);
+      }, 180);
+    }
+    copyChecks.add(update);
+    input.onfocus = input.oninput = () => update();
+    if (select) select.onchange = select.oninput = () => update();
+    update();
+  }
+  function checkDrafts(check = true) {
+    for (const update of copyChecks) update(check);
+  }
+  document.addEventListener("visibilitychange", () => checkDrafts(!document.hidden));
+  window.addEventListener("pagehide", () => checkDrafts(false));
+  window.addEventListener("pageshow", () => checkDrafts());
+  window.addEventListener("focus", () => checkDrafts());
+
   function compose(data) {
-    const panel = $("compose"), old = $("project")?.value, draft = $("draft")?.value || "";
+    const panel = $("compose"), old = $("project"), draft = $("draft")?.value || "";
     try {
       panel.replaceChildren();
       const projects = data.projects;
-      if (!projects.length) { add(panel, "p", t("af_empty")); return; }
+      if (!projects.length && !(copyOnly && draft)) { add(panel, "p", t("af_empty")); return; }
       const select = add(add(panel, "label", t("runs_project")), "select");
       select.id = "project";
-      for (const pr of projects) add(select, "option", pr.name + " · " + pr.path).value = pr.id;
-      if (old) select.value = old;
+      for (const pr of projects) {
+        const option = add(select, "option", pr.name + " · " + pr.path);
+        option.value = pr.id;
+        option.dataset.path = pr.path;
+        option.dataset.version = pr.copy_version || "";
+      }
+      if (copyOnly && old) {
+        const previous = old.selectedOptions[0];
+        select.selectedIndex = projects.findIndex(pr => pr.id === previous?.value && pr.path === previous.dataset.path &&
+          pr.copy_version && pr.copy_version === previous.dataset.version);
+      } else if (old?.value) select.value = old.value;
       const input = add(add(panel, "label", t("af_task")), "textarea");
       input.id = "draft";
       input.rows = 2;
       input.value = draft;
       if (copyOnly) {
-        return copyDraft(panel, input, () => projects.find(p => p.id === select.value)?.path,
+        return watchDraft(panel, input, () => projects.find(pr => pr.id === select.value &&
+            pr.path === select.selectedOptions[0]?.dataset.path),
           cwd => ["codex", "claude"].map(agent => "ccx run --to " + agent + " --mode read" + cwd), select);
       }
       for (const agent of ["codex", "claude"]) {
@@ -236,6 +389,7 @@
         add(card, "p", t("af_copy") + " · " + t(b.label));
         if (copyOnly && b.person) add(card, "p", t("af_not_you"));
         add(card, "code", b.cmd);
+        if (copyOnly && b.person && unavailableWhy) add(card, "small", unavailableWhy);
         return;
       }
       const fields = {};
@@ -272,6 +426,39 @@
   const pieceTag = p => p.run_id || short(p.title || p.id);   // runs often share a title; the run ID does not
   const taskTitle = (pr, task) => [pr.name, task.folder, task.title || task.id].filter(Boolean).join(" · ");
 
+  // A refresh can remove a board altogether. Keep its unsent text with the original question,
+  // never in a different project's reply box, even when the message numbers coincide.
+  const replyDrafts = new Map();
+  function renderReply(box, conv, msg, present) {
+    const row = add(box, "article");
+    add(row, "strong", [conv.name, msg.from, msg.id].join(" · "));
+    add(row, "p", msg.text);
+    const input = add(add(row, "label", t("af_answer", {id: msg.id})), "textarea");
+    if (replyCopyOnly) {
+      const key = JSON.stringify([conv.id, conv.path, conv.copy_version, msg.key, msg.id, msg.kind, msg.from, msg.ts,
+                                  msg.text, msg.reply_version]);
+      input.value = replyDrafts.get(key)?.input.value || "";
+      replyDrafts.set(key, {input, conv, msg});
+      if (present && Number.isSafeInteger(msg.id) && msg.id > 0) {
+        watchDraft(row, input, () => conv, cwd => ["ccx reply" + cwd + " " + msg.id], null, msg);
+      } else {
+        add(row, "p", copyReason(unavailableWhy));
+        add(row, "p", t("af_copy_unavailable"));
+      }
+      return;
+    }
+    const label = t("af_reply", {n: ++action, id: msg.id});
+    button(row, label, () => prepare("say", {project: conv.id, thread: msg.key,
+      reply_to: msg.id, text: input.value}, label), {preview: true});
+  }
+  function keepReplies(box) {
+    for (const [key, {input, conv, msg}] of replyDrafts) {
+      if (input.isConnected) continue;
+      if (input.value) renderReply(box, conv, msg, false);
+      else replyDrafts.delete(key);
+    }
+  }
+
   function renderDecisions(data) {
     const box = $("decisions");
     try {
@@ -286,23 +473,11 @@
         actions(row, p.act.buttons, {project: pr.id, task: task.id, piece: p.id}, "a", pieceTag(p));
       });
       for (const conv of data.conversations) {
-        for (const msg of conv.todos) {
-          const row = add(box, "article");
-          add(row, "strong", [conv.name, msg.from, msg.id].join(" · "));
-          add(row, "p", msg.text);
-          const input = add(add(row, "label", t("af_answer", {id: msg.id})), "textarea");
-          if (copyOnly) {
-            if (Number.isSafeInteger(msg.id)) copyDraft(row, input, () => conv.path, cwd => ["ccx reply" + cwd + " " + msg.id]);
-            else add(row, "p", t("af_not_you"));
-            continue;
-          }
-          const label = t("af_reply", {n: ++action, id: msg.id});
-          button(row, label, () => prepare("say", {project: conv.id, thread: msg.key,
-            reply_to: msg.id, text: input.value}, label), {preview: true});
-        }
+        for (const msg of conv.todos) renderReply(box, conv, msg, true);
       }
-      if (!box.childElementCount) add(box, "p", t("af_clear"));
     } catch (_) { unavailable(box); }
+    keepReplies(box);
+    if (!box.childElementCount) add(box, "p", t("af_clear"));
   }
 
   function renderTasks(data) {
@@ -383,14 +558,21 @@
     renderBudget(data);
     renderProgress(data);
   }
+  let loadVersion = 0;
   async function load() {
+    const current = ++loadVersion;
+    checkDrafts(false);
+    copyChecks.clear();
     let data;
     try { data = await api("/api/data"); }
     catch (err) {
+      if (current !== loadVersion) return;
       PARTS.forEach(id => unavailable($(id)));
+      if (copyOnly) $("draft")?.oninput?.();
+      if (replyCopyOnly) keepReplies($("decisions"));
       throw err;
     }
-    render(data);
+    if (current === loadVersion) render(data);
   }
 
   function mode(enabled) {
@@ -419,6 +601,8 @@
     words_();
     const check = await api("/api/person-check").catch(() => ({available: false}));
     copyOnly = cfg.enabled && check.available !== true;
+    unavailableWhy = copyOnly ? check.why : "";
+    replyCopyOnly = copyOnly || check.reply_copy_only === true;
     const beat = () => api("/api/alive" + (document.hidden ? "?hidden=1" : ""), {}).catch(() => {});
     beat();
     setInterval(beat, 10000);

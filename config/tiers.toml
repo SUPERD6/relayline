@@ -71,6 +71,7 @@ stages = [{ kind = "plan" }, { kind = "build" }, { kind = "review" }, { kind = "
 auto_escalate = true      # 子任务返回 blocked/failed 时，在同一会话里换更强一档继续（续接上下文，不重新喂背景）
 max_escalations = 1
 capacity_fallback = true  # Skip models at capacity; at most two switches / 容量不足时换模型，最多两次
+crash_fallback = false    # true: the agent's program ended without a result, so another vendor goes on, once / true：突然断掉时换一家接着做，最多一次；真机测过之前先关着
 focused_retry = false     # 说做完了但 --check 没过时，下一次（同一家）续同一会话，带上失败的命令和约 2000 字的输出，只修失败处；
 # false = 照旧（升档提示 + 400 字）。r6a 里这类重试中位 389 s、比首轮还慢；默认关，等一轮实测确认不降正确率再开
 max_parallel = 3         # batch 并行上限
@@ -246,6 +247,7 @@ claude = "sonnet"
 
 [projects]                # 项目目录（ccx projects / ccx where）：在这些根目录下找项目，目录只存在本机 hub
 roots = []                # 默认空；ccx config set projects.roots "DIR;DIR"
+exclude = []              # 这些目录及其下面都不扫（绝对路径，支持 ~）；系统临时目录、pytest-of-*、tmp 后接正好 8 位（含数字）的名字本来就跳过；自定义的 pytest --basetemp 要写进这里
 max_depth = 5             # 根目录往下最多找几层
 refresh_hours = 24        # 开局时目录比这更旧就在后台轻量刷新（0 = 关）
 
@@ -448,6 +450,10 @@ enabled = true
 # true：已投进 Claude Code 收件箱的就不再给钩子留一份；false：也留一份（被暂存或过期的消息下一轮仍能看到，代价是可能看到两次）
 trust_socket = true
 
+[handoff]
+# 跨客户端交接定向唤醒默认关闭（#1499，ccx/handoff_receipt.py）：true 仅在目标端有钩子支持且非广播/非自唤醒/非回执时写入下一轮定向唤醒提示，不启常驻守护
+auto_wake = false
+
 [output]
 # 主导拿到的结果（ccx/leadview.py）：check 和审查都过、没有要主导看的东西时，只给一行 JSON（做了什么、改了哪些文件、recap 里的
 # 花费和 `ccx show <id>`）；line = 默认，full = 每次都给完整结果（以前的样子）。`ccx show <id>` 永远是完整结果。
@@ -589,8 +595,8 @@ context = false
 # 默认空 = 不设，由 Claude Code 自己定（订阅额度内 -p 运行是 1 小时）。审查是一次性会话、不会续跑，1 小时的缓存写入更贵却用不上；
 # "5m" 只作用于 ccx 的审查者，主会话和干活的子任务不受影响。默认关，A/B 量过再说。
 cache_ttl = ""
-# 审查者默认：已安装、另一家厂商（I3），先用它 T1 那一档（最便宜），再用选模型算出的“简单只读”那一档（提案 I4）。
-# 只装了一家时（#1315）退一步用同一家的新只读会话、只用它的 T1 档，结果标 independent=false（不算跨家审查）。
+# 审查者默认避开参与本次改动的所有厂商（I3），先用其他已安装厂商的 T1 档，再用“简单只读”选出的档位（I4）。
+# 找不到独立候选时，普通审查用参与厂商的 T1 档新开只读会话（#1315），结果标 independent=false。
 # 七核心 A/B（PR #30）里按数据选成了 sonnet medium，一次的花费是被审的活的 20–40 倍，通过率没提高。
 # 想固定某家的审查者就在这里写，例如 by = { codex = "claude:haiku:low" }（写了的排在最前）。
 by = {}

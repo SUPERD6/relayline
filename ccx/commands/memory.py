@@ -1,6 +1,7 @@
 """Shared memory and the project layer: mem, ctx, project, inbox, handoff."""
 from __future__ import annotations
 
+import argparse
 import os
 import sys
 
@@ -19,14 +20,35 @@ PRESETS_SHOWN = 5
 
 def cmd_handoff(a) -> int:
     """Switch leads mid-project (e.g. Claude did tasks 1-4, Codex continues with 5-8)."""
-    from .. import project
+    from .. import handoff_receipt, project
     import contextlib
     import io
     here = Path(a.cwd).resolve() if getattr(a, "cwd", None) else Path.cwd()     # --cwd: ccx ui's switch-lead button
     root = project.find_root(here) or learn.cp_root(here)
-    by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
-    if by == "user" and not (getattr(a, "print", False) and not a.from_transcript):   # --print says what it needs
-        raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
+    if getattr(a, "receipt_status", False):
+        _out(handoff_receipt.status(root, handoff_id=getattr(a, "handoff_id", None)))
+        return 0
+    if getattr(a, "ack", None):
+        by = a.by or _caller(None)
+        if by == "user":
+            raise ValueError("say who acknowledges: --by " + "|".join(sorted(DELEGATE_AGENTS)))
+        if not getattr(a, "state", None):
+            raise ValueError("--ack requires --state read|accepted|blocked")
+        out = handoff_receipt.acknowledge(
+            root,
+            paths(),
+            load_config(),
+            handoff_id=a.ack,
+            by=by,
+            state=a.state,
+            step=getattr(a, "step", "") or "",
+            reason=getattr(a, "reason", "") or "",
+            note=" ".join(a.text) if a.text else "",
+            write_receipt=bool(getattr(a, "write_receipt", False)),
+            wake_opt=bool(getattr(a, "wake", False)),
+        )
+        _out(out)
+        return 0
     if getattr(a, "print", False):          # #1201: read-only, for a lead taking over a stopped session
         if not a.from_transcript:
             have = _installed_readable()
@@ -40,6 +62,12 @@ def cmd_handoff(a) -> int:
                              + _missed(unread))
         print(_printed(src[1], a.from_transcript, src[0]) + _missed_line(unread))
         return 0
+    if not a.to:
+        print("ccx handoff: error: the following arguments are required: --to", file=sys.stderr)
+        return 2
+    by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
+    if by == "user":
+        raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
     text = read_user_text(a.file) if a.file else (" ".join(a.text) if a.text else "")
     src, unread = None, []
     if a.from_transcript:
@@ -50,17 +78,35 @@ def cmd_handoff(a) -> int:
                              + _missed(unread))
         by = a.by or a.from_transcript
         text = src[1] + _missed_line(unread) + (f"\n\n## Added by hand\n{text}" if text else "")
-    out = project.handoff(root, by, a.to, text)
+    p = paths()
+    cfg = load_config(p)
+    from .common import lead_session_id
+    out = handoff_receipt.deliver(
+        root,
+        p,
+        cfg,
+        by=by,
+        to=a.to,
+        text=text,
+        handoff_id=getattr(a, "handoff_id", None),
+        wake_opt=bool(getattr(a, "wake", False)),
+        target_session=getattr(a, "target_session", None),
+        caller_session=lead_session_id(by),
+    )
     if unread:
         out["codex_compressed_unread"] = len(unread)
     # the one line to give the incoming lead when it is opened in this folder (claude/codex: their session start
     # shows the handoff too; a tool without that hook is told to read the file)
-    out["paste"] = paste_line(a.to, Path(out["handoff"]).relative_to(root).as_posix())
-    if src:
+    if out.get("handoff"):
+        from .. import guardrails, workspace
+        root_can = workspace.canonical(root)
+        hpath = Path(out["handoff"])
+        if guardrails._path_stays_inside(hpath, root_can):
+            out["paste"] = paste_line(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix())
+    if src and not out.get("duplicate"):
         out["from_transcript"] = str(src[0])
         out["suggested_notes"] = _suggest_quietly(a.from_transcript, src[0])
-    if a.next:
-        p = paths()
+    if a.next and not out.get("duplicate"):
         cp = learn.module(p, "checkpoint")
         os.environ["CHECKPOINT_ROOT"] = str(root)
         buf = io.StringIO()
@@ -69,16 +115,16 @@ def cmd_handoff(a) -> int:
                      *[x for n in a.next for x in ("--step", n)]])
         out["task"] = buf.getvalue().strip()
         out["next"] = f"in {a.to}: the session start shows this handoff; continue with ccx task resume {out['task']}"
-    if a.to != "any":
+    if a.to != "any" and not out.get("duplicate"):
         # the handing-off lead (`by`) gave --minutes: its estimating bias adjusts b, as in its own `ccx route`
-        lm = leadmodel.for_new_lead(paths(), load_config(), a.to, a, "handoff", {"handoff": out.get("handoff")},
+        lm = leadmodel.for_new_lead(p, cfg, a.to, a, "handoff", {"handoff": out.get("handoff")},
                                     estimator=by)
         if lm:          # advice for the incoming lead's NEW conversation; a running one keeps its model
             out["lead_model"] = lm
             flag = " ".join(leadmodel.start_argv(lm))
             out["start"] = (f"start the new {a.to} conversation with {flag}" if flag else
                             f"start the new {a.to} conversation on the model it normally runs on")
-    if not text:
+    if not text and not out.get("duplicate"):
         out["note"] = f"empty template written: fill in {out['handoff']} before switching"
     _out(out)
     return 0
@@ -413,9 +459,9 @@ def cmd_mem(a) -> int:
         root = project.find_root()
         handoff = ""
         if root:
-            handoff = project.pending_handoff(root, a.as_, advance=not a.peek)
+            handoff = project.pending_handoff(root, a.as_, advance=not a.peek, defer=True)
             parts.append(handoff)
-            hints(parts, a.as_)
+            hints(parts, a.as_, on_saved=project.commit_handoff)   # #1509: marked shown once it is saved output
             parts.append(project.delta_text(root, a.as_, advance=not a.peek))
             hints(parts, a.as_)
         from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
@@ -439,8 +485,8 @@ def cmd_mem(a) -> int:
         try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
             hints(parts, a.as_)
             from ..lang import say
-            from ..ui import waiting
-            n = waiting(p)
+            from ..ui import waiting_hint
+            n = waiting_hint(p)                  # #1520: cached, not every run record at every start
             if n:
                 parts.append(say("hint_waiting", p, n=n))
         except Exception as e:  # noqa: BLE001 — never break session start
@@ -605,6 +651,18 @@ def cmd_project(a) -> int:
         _out(out)
     elif a.project_cmd == "compact":
         _out(memory.compact(project.ProjectPaths(root)))
+    elif a.project_cmd == "prune":
+        from .. import guardrails
+        _out(guardrails.prune_project(
+            root,
+            paths(),
+            apply=bool(a.apply),
+            keep_handoffs=a.keep_handoffs,
+            keep_reports_days=a.keep_reports_days,
+            keep_runs_days=a.keep_runs_days,
+            prune_worktrees=not bool(a.no_worktrees),
+            current_cwd=Path.cwd(),
+        ))
     return 0
 
 
@@ -666,10 +724,24 @@ def register(sub) -> None:
     ho.add_argument("text", nargs="*", help="the handoff text (or --file); empty = write the template")
     # a lead is a tool: `deepseek` names DeepSeek's own agent, dsh (what the page calls "DeepSeek (dsh)"). Only here:
     # `ccx run --to deepseek` stays the deepseek provider (Claude Code on DeepSeek's API), as before
-    ho.add_argument("--to", type=lead_name, choices=[*DELEGATE_AGENTS, "any"], required=True,
+    ho.add_argument("--to", type=lead_name, choices=[*DELEGATE_AGENTS, "any"],
                     help="the incoming lead (deepseek = dsh)")
     ho.add_argument("--by", type=lead_name, choices=list(DELEGATE_AGENTS), help="the outgoing lead (deepseek = dsh)")
     ho.add_argument("--file")
+    adv.add_argument("--handoff-id", help="stable id for idempotent delivery and receipt tracking (#1499)")
+    adv.add_argument("--wake", action="store_true",
+                     help="opt-in directed wake notice for the target session (default off; ignored on receipts)")
+    adv.add_argument("--target-session", help="target session id for directed wake (never wakes other sessions)")
+    adv.add_argument("--ack", metavar="HANDOFF_ID",
+                     help="record explicit read|accepted|blocked receipt for a handoff (never transfers lead)")
+    adv.add_argument("--state", choices=["read", "accepted", "blocked"],
+                     help="with --ack: receipt state (read, accepted, or blocked)")
+    adv.add_argument("--step", help="with --ack: current step or milestone")
+    adv.add_argument("--reason", help="with --ack --state blocked: why the handoff is blocked")
+    adv.add_argument("--write-receipt", action="store_true",
+                     help="with --ack: also write a receipt file in .ccx/handoffs/ (transfer_lead=false, no wake)")
+    adv.add_argument("--receipt-status", action="store_true",
+                     help="read-only: show handoff delivery/read/accepted/blocked receipt state")
     ho.add_argument("--next", action="append", help="a next task; repeat. Creates a task-checkpoint plan")
     adv.add_argument("--title", help="title for that plan")
     ho.add_argument("--from-transcript", choices=_readable(),
@@ -733,22 +805,31 @@ def register(sub) -> None:
     m.set_defaults(fn=cmd_mem)
     c = sub.add_parser("ctx", help="per-project context file read by every sub-agent")
     csub = c.add_subparsers(dest="ctx_cmd", required=True)
-    hlp = "create the project layer (.ccx/); same as `ccx project init`, the usual way"
+    hlp = "not recommended (use `ccx project init`): create the project layer (.ccx/), the same thing"
     csub.add_parser("init", help=hlp, description=hlp)
     csub.add_parser("show")
     cadd = csub.add_parser("add")
     cadd.add_argument("text", nargs="+")
     c.add_argument("--cwd")
     c.set_defaults(fn=cmd_ctx)
-    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact")
+    pj = sub.add_parser("project", help="project layer (.ccx/): init, status, compact, prune")
     pjs = pj.add_subparsers(dest="project_cmd", required=True)
     hlp = "create the project layer (.ccx/): context file, journal and inbox for this project"
     pjs.add_parser("init", help=hlp, description=hlp)
     pjs.add_parser("status")
     pjs.add_parser("compact")
+    pp = pjs.add_parser("prune", help="preview (or --apply) archiving old seen handoffs/reports and removing clean merged ccx worktrees")
+    pp.add_argument("--apply", action="store_true", help="move eligible handoffs/reports to .ccx/archives and remove clean merged ccx worktrees")
+    pp.add_argument("--keep-handoffs", type=int, default=50, help="keep at least the newest N handoffs (default 50)")
+    pp.add_argument("--keep-reports-days", type=float, default=30.0, help="archive .ccx/reports files older than D days (default 30)")
+    pp.add_argument("--keep-runs-days", type=float, default=30.0, help="report hub runs older than D days (report only, default 30)")
+    pp.add_argument("--no-worktrees", action="store_true", help="skip scanning linked ccx worktrees")
+    pp.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
     pj.add_argument("--cwd")
     pj.set_defaults(fn=cmd_project)
-    ib = sub.add_parser("inbox", help="keep a file/email the user gave you in .ccx/inbox + one journal line")
+    hlp = ("not recommended (give the session the file's path instead): keep a file/email the user gave you in "
+           ".ccx/inbox + one journal line")
+    ib = sub.add_parser("inbox", help=hlp, description=hlp)
     ib.add_argument("note", nargs="+", help="one line: what it is and what it asks for")
     ib.add_argument("--file", help="file to keep (omit to read text from stdin, e.g. an email body)")
     ib.add_argument("--name", help="name for the kept copy")

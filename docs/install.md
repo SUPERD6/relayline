@@ -319,8 +319,39 @@ ccx undo <run_id> [--apply] [--wrong]   # put back what a write run changed (new
 ccx ask "question"                    # quick read-only second opinion from the other agent, low effort
                                       # [--model M [--effort E]] names the model, checked against security.allowed_models
                                       # [--no-fallback] hard pin: no model swap, no other vendor; stops with an error instead
-ccx archive [--apply] | --restore <run>   # archive finished sub-sessions (automatic once a result is final;
-                                          # sessions.archive = after_run | hours | off)
+ccx archive                           # preview finished sub-sessions. By default they are archived once results are final.
+                                      # sessions.archive = after_run | hours | off
+ccx archive --apply                   # archive them or retry failed archives
+                                      # Shared Claude archives must be readable. Put missing copies back before retrying.
+                                      # Reuse and restore know the saved file by its size and first and last 64 KB, so an archive
+                                      # copied to another disk or back from a backup still restores. Damage only in the middle
+                                      # of a larger file is not noticed. A file that is cut off or another one is refused: keep
+                                      # it and return the original to the archive path. An entry of an older version has only the
+                                      # file ID until the next clean-up. If only a copy is left for such an entry and
+                                      # nothing is at the original path, copy it there and run --restore, which then keeps the
+                                      # archived copy as a .bak file. Never copy it over a newer conversation there.
+                                      # A file back at the live path blocks reuse, even if identical. Check both copies,
+                                      # move the live file aside and retry --apply to keep the existing archive.
+                                      # For a new archive, move any different file at the archive path aside first.
+                                      # Claude archives and restores normally move the same file without a lasting backup.
+                                      # On Linux and macOS, ccx prefers exclusive rename and can fall back to a hard link.
+                                      # If neither operation can safely publish the file, ccx stops and keeps the source.
+                                      # Copies are checked before publication. After a move, ccx checks it can read the file.
+ccx archive --restore <run>           # retry a partial restore with the same run. Sessions archived later stay archived.
+                                      # While a restore needs a retry, startup protects all sessions in that request.
+                                      # It can still retry unrelated sessions in a run that shares a protected session.
+                                      # Successfully resuming one session allows later cleanup even if others stay archived.
+                                      # Resume matches both the tool and the session id, even if another tool uses the same id.
+                                      # If Claude files conflict, check both, move the live one aside and retry --restore.
+                                      # If ccx uses a link, copies a file or finds a matching file, check the original for late
+                                      # writes. It stays as <id>.jsonl.*.bak beside the source, under projects on archive
+                                      # or ccx-archive on restore. The command reports the path. Later moves leave it intact.
+                                      # If a backup move or rollback fails, check the reported paths. Move any conflict
+                                      # aside and put the original back at the source path before retrying.
+                                      # If DSH's workspace.json disappears after an archive attempt, all runs sharing
+                                      # that session wait for the file. Retry --apply for archives or --restore <run>
+                                      # for the run whose restore failed.
+                                      # Sessions that never used the desktop still need no archive when the file is absent.
 ccx batch plan.json                   # independent tasks in parallel; parallel writers get separate worktrees
                                       # (with uncommitted changes they share the folder: commit first);
                                       # `deps` / `depends_on` are NOT read (output: deps_ignored): use `ccx q add --plan`
@@ -328,6 +359,9 @@ ccx batch plan.json                   # independent tasks in parallel; parallel 
 ccx q add "title" --brief "..." [--dep q1] [--check CMD] [--minutes 30] [--budget 1]   # the project's work queue
 ccx q run | resume | tree | done q3 --ok 1   # run every ready piece in parallel; a piece too big splits itself
 ccx q add --plan plan.json            # a whole plan: {"tasks": ...} or task-split's {"pieces": ...} (depends_on, files)
+ccx q add ... --request-id KEY        # not sure an earlier `q add` arrived? ask again with the same KEY: what is already
+                                      # queued is returned (failed or done too: it is not run again), not added twice;
+                                      # the same KEY for other work, or for a changed plan file, is refused
 ccx q run --gate                      # dependents start only after `ccx q done <id> --ok 1` (default off); parallel
                                       # writers get worktrees (clean checkout only), and what waits on one waits for
                                       # your merge + verdict; a piece whose dependency failed is marked dep_blocked
@@ -381,7 +415,7 @@ ccx run --context auto|on|off ...     # attach the lead's recent work to a deleg
 ccx config set board.github owner/repo   # optional: mirror the board to a PRIVATE repo of yours (ccx board --sync)
 ccx skills find pdf table             # search the shared skill library before writing a new skill
 ccx skills install [--replace] [--apply]   # link this repo's skills into the hub (dry run first), so `git pull` upgrades them
-ccx improve add <skill> "concrete problem" --fix "what to change"   # log real problems only
+ccx improve add <skill> "concrete problem" --fix "what to change"   # not recommended: file a GitHub issue instead
 ccx mem add "one sentence" --by claude    # shared memory
 ccx mem delta --as codex                  # the other side's new lines (the hook runs this)
 ccx mem compact                           # fold the journal into the snapshot
@@ -390,14 +424,19 @@ ccx mem add "..." --kind pitfall          # preference|constraint|fact|pitfall|e
 ccx mem compact --by project              # one short block per project in memory/scenes.md
 ccx ctx add "…" | show                    # project background file (create it with ccx project init)
 ccx config set projects.roots "DIR;DIR" ; ccx projects scan   # catalog of your projects (hub, this machine only)
+ccx config set projects.exclude "DIR;DIR"      # leave these out (absolute paths); temp folders are skipped anyway
 ccx projects | projects show <name>      # list them / one: path, summary, rules to read first, recent work
 ccx where "the desk pet"                # which project a sentence is about: one clear pick, else the candidates and why
                                          # a linked worktree is listed under its repository; two clones of one remote stay two, marked `same_repo_as`; a deleted folder is skipped
 ccx run --project "the desk pet" "brief"   # delegate into it (its rules first; approval rules quoted, then --rules-ok)
 ccx autonomy --project desk-pet            # how much the manager does without asking: L0 / L1 (default) / L2
-ccx project init | status | compact ; ccx inbox "note" --file mail.eml   # project layer (`ccx ctx init` also does the init)
+ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file mail.eml   # project layer (not recommended: `ccx ctx init`, use `project init`; `ccx inbox`, give the session the file's path)
 ccx sync [--apply] [--only skills,memory,hooks,mcp] ; ccx doctor ; ccx uninstall [--apply]
 ```
+
+**Storage & start-up context guardrails (`#1500`):** at session start, `pending_handoff` lists the newest handoff plus at most **5** older unseen one-liners (`HANDOFF_OLDER_MAX = 5`), omitting earlier ones with a count line while advancing the seen cursor (so those omitted files will not re-flood the next session start and become eligible for archival once beyond `--keep-handoffs`; archived/moved files remain readable in `.ccx/archives/`). `ccx project prune` is read-only **dry-run by default** (`--cwd` works either before or after `prune`); with `--apply`, it archives only already-seen handoffs beyond `--keep-handoffs` (default `50`, always keeping the newest baton and every unseen handoff) to `.ccx/archives/handoffs/`, archives `.ccx/reports/` files older than `--keep-reports-days` (default `30`) to `.ccx/archives/reports/`, keeps hub `runs/` report-only (`--keep-runs-days`, default `30`, never deletes ledger records), and removes only clean, merged, unlocked, inactive `ccx/*` (or detached) linked worktrees without `--force` (skipping symlinks/junctions, nested worktrees, active or starting runs, in-progress git operations, and non-`ccx/` user branches).
+
+**Controlled handoff wake & receipt state (`#1499`):** `ccx handoff` tracks four distinct states in `.ccx/handoff.receipts.json` — `delivered`, `read`, `accepted`, and `blocked` (reading or session-start display moves state at most to `read`, never `accepted`, and never downgrades `accepted`/`blocked`). Directed wake is **off by default** (`ccx config set handoff.auto_wake true`, default `false`, never starts a background daemon); opt in with `--wake [--target-session ID]` or `handoff.auto_wake = true` to leave a project-scoped `UserPromptSubmit` hook notice for the target client/session (shown on that session's next turn, expires after 24 h per `ccx/wake.py`, and does not push into an idle window; omitting `--target-session` matches the first next turn of the target client in this project, while same-vendor handoffs require a distinct `--target-session` to avoid waking the sender; broadcast `--to any` and tools without hook support degrade visibly as pending). Passing `--handoff-id ID` makes identical redelivery idempotent and rejects conflicting sender/target/content/session reuse. Confirm with `ccx handoff --ack ID --by AGENT --state read|accepted|blocked [--step ...] [--reason ...] [--write-receipt]` and inspect with `ccx handoff --receipt-status [--handoff-id ID]`; receipts always record `transfer_lead: false`, never overwrite `.ccx/handoff.md`, never trigger wake loops, and cannot themselves be acknowledged.
 
 `verify --list` is an engineering-checked, read-only pending list (`{"pending": [...]}`), newest first.
 It excludes running, ephemeral, dismissed, already judged (including probable verdicts), internal and evaluation runs;

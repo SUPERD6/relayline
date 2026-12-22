@@ -83,16 +83,17 @@ import sys
 import threading
 import time
 import traceback
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
 
-from . import agents, board, console, leadview, ledger, personcheck, printed, sessions
+from . import agents, board, console, grants, leadview, ledger, personcheck, printed, sessions, ui_grants
 from . import queue as wq
 from .config import Paths, claude_home, codex_home, current_snapshot, display_snapshot, load_config
 from .ledger import is_eval
 from .usage import _ts
-from .workspace import UndoRecordError, _names_of
+from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import exe_path, real_objects
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
@@ -127,6 +128,12 @@ class Reader:
         self._briefs: dict[Path, tuple] = {}        # the sidebar/overview shares the five-second refresh
         self._line_generation = 0
         self._waiting = None
+        self._draft_key = secrets.token_bytes(32)
+
+    def draft_version(self, entry: dict) -> str:
+        """Compare draft targets without sending a hidden message body or file IDs to the page."""
+        data = json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("ascii")
+        return hmac.digest(self._draft_key, data, "sha256").hex()
 
     def json_file(self, f: Path, *, stat=None):
         try:
@@ -449,6 +456,46 @@ def _quota_units(rec: dict, cfg: dict) -> float:
     return round(sum(record_quota(rec, cfg).values()), 6)
 
 
+def _chat_folder(root: Path) -> tuple[int, int] | None:
+    """A preview names a resolved directory. Refuse a redirected or replaced folder on reuse."""
+    try:
+        if root.is_absolute() and root.is_dir() and root.resolve(strict=True) == root:
+            info = root.stat()
+            return info.st_dev, info.st_ino
+    except (OSError, ValueError, RuntimeError):
+        pass
+    return None
+
+
+class _Held:
+    """Keeps folders open as long as this object lives, so that a deleted one's number is not given to a new folder at
+    the same path (ext4 and tmpfs reuse it at once). Windows and macOS do not reuse the numbers. Best effort."""
+
+    def __init__(self, *paths):
+        self.fds = []
+        for path in paths if os.name == "posix" else ():
+            try:
+                self.fds.append(os.open(path, os.O_RDONLY | os.O_DIRECTORY))
+            except (OSError, ValueError):
+                pass                                  # gone or not readable: its state still has to match
+
+    def __del__(self):
+        while self.fds:
+            os.close(self.fds.pop())
+
+
+def _folder_state(path) -> tuple[str, tuple[int, int] | None]:
+    """Where a path leads now and which directory is there, None when there is none."""
+    folder = canonical(path)
+    return str(folder), _chat_folder(folder)
+
+
+def _preview_argument(value: str) -> str:
+    """Quote an argument for display and keep literal escapes distinct from invisible characters."""
+    quoted = json.dumps(value, ensure_ascii=False)
+    return "".join(c if c.isprintable() else json.dumps(c)[1:-1] for c in quoted)
+
+
 def _q(s: str) -> str:
     """One argument of the copied command line, for bash, PowerShell and cmd: in double quotes when a shell would not
     keep it whole, with look-alikes for what is not kept between quotes (printed.inside_quotes). Only the copied text:
@@ -458,6 +505,18 @@ def _q(s: str) -> str:
         return s
     tail = len(s) - len(s.rstrip("\\"))             # a \ just before the closing quote would take it along
     return '"' + s + "\\" * tail + '"'
+
+
+def _action_preview(argv: list[str]) -> str:
+    """Keep familiar commands when safe, otherwise show the exact arguments as data."""
+    return _manual_command(argv) or "[" + ", ".join(_preview_argument(v) for v in argv) + "]"
+
+
+def _manual_command(argv: list[str]) -> str | None:
+    # Never silently change the project, destination or task to make it printable.
+    if any(printed.inside_quotes(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
+        return None
+    return " ".join(_q(x) for x in argv)
 
 
 # K6: the ccx commands a button may run from the page (`run: true`); anything else is shown to copy. Each spends
@@ -491,9 +550,44 @@ def _button_key(argv: list[str]) -> tuple[str, ...]:
     return tuple(words[:2] if words[:1] == ["q"] else words[:1])
 
 
+def _work_folders(p, argv: list[str]) -> list[str]:
+    """The folders a button's agent would work in, the project's or the run's own first: a resume continues where its
+    run was, and `q resume` where the pieces it goes on with were. A ccx worktree comes with its repository. Empty for
+    a button that starts no agent."""
+    if _op(argv) != "spend":
+        return []
+    if argv[1] == "resume":
+        found = [ledger.load_run(p, argv[2]).get("cwd") or "."]
+    else:
+        found = [argv[argv.index("--cwd") + 1] if "--cwd" in argv else "."]
+    if argv[1] == "q":
+        from .commands.workqueue import item_runs
+        root = Path(found[0])
+        for it in wq.load(root)["items"].values():
+            doing = it["status"] == "doing"
+            if doing or it.get("resume"):
+                runs = item_runs(p, root, it) if doing else []
+                if it.get("run"):
+                    with suppress(OSError, ValueError):     # that piece cannot go on, the others can
+                        runs.append(ledger.load_run(p, it["run"]))
+                found += [r["cwd"] for r in runs if r.get("cwd")]
+    return list(dict.fromkeys(str(x) for cwd in found for x in (cwd, worktree_repo(cwd)) if x))
+
+
 def _op(argv: list[str]) -> str | None:
     """'record' | 'long' | 'spend' for a ccx command a button may run, else None (shown to copy only)."""
     return RUNS.get(_button_key(argv))
+
+
+def _person_status() -> dict:
+    """A failed provider probe is not consent. Both the page and the effect points use this result."""
+    try:
+        status = personcheck.status()
+    except Exception:  # Do not expose provider diagnostics in the response.
+        return {"available": False, "why": "unavailable"}
+    if not isinstance(status, dict) or not isinstance(status.get("available"), bool):
+        return {"available": False, "why": "unavailable"}
+    return status
 
 
 def person_kind(argv: list[str]) -> str | None:
@@ -626,8 +720,10 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
             err = f"exit {ex}" if ex not in (None, "") else ""
         why = (("w_env_codex" if agent == "codex" else "w_env") if err else
                ("w_env_codex_noerr" if agent == "codex" else "w_env_noerr"))
-        from .delegate import env_cause
-        if env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
+        from .delegate import disk_full, env_cause
+        if disk_full(err):
+            why = "w_env_disk"
+        elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
             why = "w_env_codex_uac"
         return {"kind": "decide", "what": "a_env",
                 "why": [why, {"agent": agent, "err": err, "rid": rid}],
@@ -731,7 +827,7 @@ def _record_unreadable(run_id: str) -> str:
     return f'ccx cannot read this run\'s undo record: use "ccx undo {run_id}" in a terminal to check it or undo there'
 
 
-def undo_preview(p: Paths, run_id: str) -> dict:
+def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     """What the page's "Undo this run" would do now, from `ccx undo <id>`'s own dry run, for the confirm box.
     LookupError (said on the page) when the page must not offer it: the run or a link going on from it is running,
     it was undone already, git cannot list the files, or the undo would also put back files this run did not leave
@@ -777,7 +873,7 @@ def undo_preview(p: Paths, run_id: str) -> dict:
                           f"be told), because the run changed a .gitignore ({', '.join(ignored[:5])}{more}). "
                           f"`ccx undo {run_id}` in a terminal lists everything first")
     only_index = [x for x in dry.get("unstage") or [] if x not in dry["move_aside"] and x not in (dry.get("aliases") or {})]
-    if only_index:                            # #896: the confirm box lists files put back or moved, not these
+    if only_index:                            # #896: index-only changes still require a terminal
         raise LookupError(f"undo would also take files out of the git index that it neither puts back nor moves "
                           f"({', '.join(only_index[:5])}). `ccx undo {run_id}` in a terminal lists everything first")
     card = judge(p, run_id)
@@ -796,6 +892,10 @@ def undo_preview(p: Paths, run_id: str) -> dict:
         raise LookupError(f"undo would also put back files this run did not leave changed ({', '.join(extra[:5])}"
                           f"{more}): a later commit, your own edits or another run's work. `ccx undo {run_id}` in a "
                           "terminal lists everything first; undo there if that is what you want")
+    if full:  # A protected preview must show and bind every path, including those after the classic page's limit.
+        if dry.get("apply_blocked"):
+            raise LookupError(dry["apply_blocked"])
+        return dry
     return {"restore": list(dry["restore"])[:UNDO_LIST_MAX],
             "move_aside": list(dry["move_aside"])[:UNDO_LIST_MAX],
             "chain_from": dry.get("chain_from")}
@@ -1137,12 +1237,11 @@ def quota_view(rd: Reader, wait: bool = True, *, sources: dict | None = None) ->
                 readings = quota.claude_readings(rd.p, **({} if sources is None else {"_source": source}))
                 if sources is not None:
                     sources[agent] = source.report(readings)
-            for win, w in (quota.pace(readings) if readings else {}).items():
+            for win, w in quota.windows(readings).items():
                 out.append({"agent": agent, "window": quota.window_name(win), **{k: w.get(k) for k in (
                     "used", "projected", "projected_at_reset", "resets_at", "hours_left", "reading_age_min",
                     "freshness", "note")},
-                    "read_at": max(r["ts"] for r in readings if r["window"] == win),
-                    "minutes": next((r.get("window_minutes") for r in reversed(readings) if r["window"] == win), None)})
+                    "read_at": w["at"], "minutes": w["minutes"]})
             if not any(w["agent"] == agent for w in out):
                 out.append({"agent": agent, "window": None, "used": None, "projected": None,
                             "resets_at": None, "read_at": None, "freshness": None, "reading_age_min": None})
@@ -2043,6 +2142,7 @@ def run_detail(p: Paths, run_id: str) -> dict:
 RUN_TEXT_MAX, RUN_EVENTS_MAX = 120_000, 1200
 CHAT_TTL_S = 60
 CHAT_COMMANDS = ("run", "say", "review", "discuss", "show")
+CHAT_COPY_COMMANDS = ("run", "say", "discuss")
 
 
 def _activity_ts(value) -> float | None:
@@ -2213,7 +2313,7 @@ def _activity_lines(state: dict, line: str) -> dict:
 def run_activity(rd: Reader, d: Path, rec: dict, after: int = 0, source: str = "") -> dict:
     files = sorted({*d.glob("events.*.log"), *d.glob("stream*.jsonl"), *d.glob("stderr.*.log")})
     files = [f for f in files if f.resolve().parent == d.resolve()]
-    # ccx buffers exec stdout until an attempt ends. The tool's own session is the live source meanwhile.
+    # While it runs, the tool's own session is the source: unlike exec stdout it dates every event.
     session_source = False
     if rec.get("state") == "running" and rec.get("session_id"):
         cli = cli_of(rec.get("to"), rd.cfg())
@@ -2593,7 +2693,8 @@ def conv_summary(rd: Reader, root: Path, since: float, cfg: dict, entry: dict | 
         if ts is not None and ts < since:              # old: the to-do list is about now (the thread still shows)
             continue
         todos.append({"kind": w["kind"], "thread": _field(w["thread"]), "key": str(w["thread"]), "id": w["id"],
-                      "run": w["run"], "from": _field(e.get("from")), "ts": ts, "text": _short(str(e.get("text") or ""))})
+                      "run": w["run"], "from": _field(e.get("from")), "ts": ts, "text": _short(str(e.get("text") or "")),
+                      "reply_version": rd.draft_version(e)})
     todos.sort(key=lambda x: -x["id"])
     return {"id": _pid(root), "name": (entry or {}).get("name") or root.name or str(root), "path": str(root),
             "threads": len({str(e.get("thread")) for e in es}), "messages": len(es),
@@ -2735,19 +2836,25 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
 
 
 # ------------------------------------------------------------------ P2-11: deterministic dialogue commands, never a shell
-def chat_argv(text: str, root: Path, rd: Reader) -> list[str]:
+def _chat_words(text: str) -> list[str]:
+    """Identify the original operation before expanding any UI shorthand."""
+    import shlex
+    if not isinstance(text, str) or not text.strip() or len(text) > SAY_MAX or "\0" in text:
+        raise ValueError(f"text: 1..{SAY_MAX} characters, no NUL")
+    text = text.strip()
+    return shlex.split(text)[1:] if text.startswith("ccx ") else ["run", text]
+
+
+def chat_argv(text: str, root: Path, rd: Reader, *, copy_only=False) -> list[str]:
     """A deliberately small UI grammar. Text becomes ONE task argument; flags have explicit allowlists.
 
     No arbitrary cwd, file-input, check/shell command, autonomy override, stop/undo/resume, or CLI abbreviation.
     The installed CLI has no `review` verb: that UI shorthand previews an ordinary read-only run instead.
     """
-    import shlex
-    if not isinstance(text, str) or not text.strip() or len(text) > SAY_MAX or "\0" in text:
-        raise ValueError(f"text: 1..{SAY_MAX} characters, no NUL")
-    text = text.strip()
-    words = shlex.split(text) if text.startswith("ccx ") else ["run", text]
-    if words and words[0] == "ccx":
-        words.pop(0)
+    words = _chat_words(text)
+    # The review shorthand writes a brief file. Refuse it before building any arguments.
+    if copy_only and words[0] not in CHAT_COPY_COMMANDS:
+        raise ValueError("no manual command for this request")
     return _chat_words_argv(words, root, rd)
 
 
@@ -3041,7 +3148,7 @@ TYPES = {"index.html": "text/html; charset=utf-8", "app.js": "text/javascript; c
          "agent.js": "text/javascript; charset=utf-8", "agent.css": "text/css; charset=utf-8"}
 # `ccx ui --workbench` (experimental) serves only these files, and the overview never serves them.
 WORKBENCH_TYPES = {"workbench.html": "text/html; charset=utf-8", "workbench.js": "text/javascript; charset=utf-8",
-                   "workbench.css": "text/css; charset=utf-8"}
+                   "workbench.css": "text/css; charset=utf-8", "stream_surface.js": "text/javascript; charset=utf-8"}
 
 
 class _PersonCheckRefused(Exception):
@@ -3077,10 +3184,13 @@ class UI:
         self.panels = console.Context(p, project, days, config=self.reader.config)
         self.lock = threading.Lock()
         self.settings_lock = threading.RLock()     # check and change the switch together, apart from self.lock
+        self.prompts = ui_grants.Prompts()
         self.pending: dict[str, dict] = {}
         self.says: dict[str, dict] = {}            # I1: prepared replies, by nonce
-        self.chats: dict[str, dict] = {}           # P2-11: separate 60-second nonce namespace
+        self.chats: dict[str, dict] = {}           # separate nonce namespace for chat
+        self.preparing = {"act": 0, "chat": 0}    # slots reserved by previews still being built
         self.boards: dict[str, tuple[Path, str]] = {}   # U2: project id -> (folder, name) of the boards shown
+        self.copy_targets: dict[tuple[str, str | None], tuple[Path, str | None, str | None, str | None]] = {}
         self.why_stopped = ""
         from .tokenflow import Flow
         self.flow = Flow(p)                       # B1: caches of the tokens page (children, parsed lead sessions)
@@ -3154,15 +3264,42 @@ class UI:
                     return self._deny("token")
                 try:
                     if path == "/api/person-check":
-                        return self._send(200, json.dumps(personcheck.status()).encode())
-                    if ui.workbench:              # its own reads and one run's recorded diff (/api/judge/), no more
+                        status = _person_status()
+                        if status.get("available") is True:
+                            status = {**status, "reply_copy_only": ui._person_gate(path, "say", probe=True) == "copy"}
+                        return self._send(200, json.dumps(status).encode())
+                    if ui.workbench:              # its own reads, read-only stream/health, and one run's recorded diff (/api/judge/)
                         if path == "/api/workbench" or re.fullmatch(r"/api/workbench/[0-9a-f]{32}", path):
                             out = ui.desk.snapshot() if path == "/api/workbench" else ui.desk.detail(path.rsplit("/", 1)[1])
+                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                        if re.fullmatch(r"/api/workbench/stream/[A-Za-z0-9_-]{1,64}", path):
+                            from . import workbench_stream
+                            q = {k: v[0] for k, v in parse_qs(urlsplit(self.path).query).items() if v}
+                            rid = path.rsplit("/", 1)[1]
+                            raw_after, raw_limit = q.get("after", "0"), q.get("limit", "120")
+                            if (len(raw_after) > 18 or len(raw_limit) > 10
+                                    or not re.fullmatch(r"[0-9]+", raw_after)
+                                    or not re.fullmatch(r"[0-9]+", raw_limit)):
+                                return self._send(400, b'{"error":"invalid_query"}')
+                            out = workbench_stream.read_stream(
+                                ui.p, rid, after=int(raw_after), limit=int(raw_limit),
+                            )
+                            return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
+                        if re.fullmatch(r"/api/workbench/health/[0-9a-f]{32}", path):
+                            from . import workbench_stream
+                            pkey = path.rsplit("/", 1)[1]
+                            proot = ui.desk.project_root(pkey)
+                            out = workbench_stream.project_health(proot, ui.p)
                             return self._send(200, json.dumps(out, ensure_ascii=True, allow_nan=False).encode("utf-8"))
                         if not re.fullmatch(r"/api/judge/[A-Za-z0-9_-]{1,64}", path):   # one run id, nothing else
                             return self._send(404, b'{"error":"not found"}')
                     if path == "/api/agent-friendly":
                         return self._send(200, json.dumps(ui.agent_settings()).encode())
+                    if path.startswith("/api/copy-project/"):
+                        pid, sep, reply = path.removeprefix("/api/copy-project/").partition("/")
+                        if not _PID.fullmatch(pid) or (sep and not re.fullmatch(r"[1-9][0-9]{0,15}", reply)):
+                            return self._send(404, b'{"error":"not found"}')
+                        return self._send(200, json.dumps(ui.copy_project(pid, reply or None)).encode())
                     if path.startswith("/api/panel/"):
                         panel = path.removeprefix("/api/panel/")
                         if panel not in console.REGISTRY:
@@ -3291,23 +3428,41 @@ class UI:
                     return self._deny("origin")
                 if not self.headers.get("Content-Type", "").startswith("application/json"):
                     return self._send(415, b'{"error":"json only"}')
-                if chat or say:
-                    ui._person_gate(urlsplit(self.path).path, "spend" if chat else "say")
+                # Display capability only. A run still requires the nonce and a fresh person check.
+                preview = parse_qs(urlsplit(self.path).query).get("grant_preview") == ["1"]
+                if say:
+                    ui._person_gate(urlsplit(self.path).path, "say")
                 try:
                     body = self._body(SAY_BODY_MAX if say or chat else 4000)
-                    if chat:
-                        out = ui.prepare_chat(body) if step == "prepare" else ui.run_chat(str(body.get("nonce") or ""))
+                    if chat and step == "run":
+                        nonce = str(body.get("nonce") or "")
+                        out = ui.run_chat(nonce, ui._chat_gate(nonce))
+                    elif chat:
+                        out = ui.prepare_chat(body, preview=preview)
                     elif say:
                         out = ui.prepare_say(body) if step == "prepare" else ui.run_say(str(body.get("nonce") or ""))
                     elif step == "prepare":
-                        out = ui.prepare(body)
+                        out = ui.prepare(body, preview=preview)
                     else:
                         out = ui.run_prepared(str(body.get("nonce") or ""))
+                except grants.Refused as e:
+                    if chat and step == "run" and e.code == "changed":
+                        return self._send(200, b'{"ok":false,"reason":"changed","grant_state":"refused"}')
+                    if e.code == "outcome_unknown":
+                        return self._send(200, b'{"ok":false,"reason":"outcome_unknown"}')
+                    return self._send(403, json.dumps({"error": e.code}).encode())
                 except (LookupError, FileNotFoundError) as e:
                     return self._send(409, json.dumps({"error": str(e)[:300]}).encode())
                 except (ValueError, TypeError, KeyError) as e:
                     return self._send(400, json.dumps({"error": str(e)[:300]}).encode())
-                return self._send(200, json.dumps(out, ensure_ascii=False).encode("utf-8"))
+                try:
+                    response = json.dumps(out, ensure_ascii=False).encode("utf-8")
+                except Exception:
+                    if step != "run" or "grant_state" not in out:
+                        raise
+                    _log_failure("encoding grant receipt")
+                    response = b'{"ok":false,"reason":"outcome_unknown"}'
+                return self._send(200, response)
 
             def _desk(self, step: str):
                 """The workbench's reply / verdict, two requests: prepare {key, revision, action, text, reason}
@@ -3457,53 +3612,234 @@ class UI:
         return enabled
 
     def _person_gate(self, route: str, kind: str | None, *, copy: str | None = None,
-                     argv: list[str] | None = None, given: dict | None = None) -> bool:
-        """Read the mode at each step. Return it for budget buttons, refuse verified writes before previews."""
+                     argv: list[str] | None = None, given: dict | None = None,
+                     allow_grant=False, probe=False, job=None) -> bool | str:
+        """Return the mode for ordinary actions, 'verify' only on routes backed by a grant consumer."""
         try:
             enabled = self._read_agent_mode()
         except (OSError, ValueError, TypeError, AttributeError):
             enabled = True
         if not enabled or kind is None:
             return enabled
-        why = personcheck.status()["why"]
+        if probe:
+            return "copy"
+        status = _person_status()
+        if allow_grant and status.get("available") is True:
+            return "verify"
+        why = "copy_only" if status.get("available") is True else status.get("why") or "unavailable"
+        self._refuse_person(route, kind, why, copy, argv, given, job=job)
+
+    def _refuse_person(self, route, kind, why, copy=None, argv=None, given=None, *, job=None):
         try:
             ledger.append_event(self.p, {"type": "person_check_refused", "route": route, "kind": kind,
                                          "why": why, "ts": time.time()})
         except Exception:  # A failed audit write must never let the operation through.
             _log_failure(route)
-        if argv is not None:
+        if job is not None:
+            copy = self._prepared_copy(job, chat=route == "/api/chat/run")
+        elif argv is not None:
             try:
                 args = fill(argv, given) if given is not None else argv
-                copy = " ".join(_q(x) for x in args)
+                copy = _manual_command(args)
             except (AttributeError, ValueError, TypeError, OverflowError):
                 pass  # Invalid form values cannot yield a command. Still refuse the request.
         raise _PersonCheckRefused(kind, why, copy)
 
-    def prepare(self, want: dict) -> dict:
+    def _chat_copy(self, root: Path, argv: list[str], folder_id: tuple[int, int] | None) -> str | None:
+        """Render a validated chat command. Terminal discussions and messages carry no UI approval."""
+        op = argv[1]
+        if not argv[-1].strip() or folder_id is None or _chat_folder(root) != folder_id:
+            return None
+        if op in ("run", "say") and argv[-1] == "-":
+            return None  # A lone dash reads stdin instead of the previewed task or message.
+        if op in ("say", "discuss"):
+            if op == "say":
+                # An empty thread would silently start a new one.
+                if "--thread" in argv[2:-2] and not argv[argv.index("--thread") + 1].strip():
+                    return None
+                argv = [*argv[:2], "--cwd", str(root), *argv[2:]]
+            else:
+                # Keep the selected project, options and literal question, dropping the UI-only flags.
+                options = argv[argv.index("--cwd"):-2]
+                options.remove("--confirmed")
+                if "--with" in options:
+                    from . import discuss
+                    names = options[options.index("--with") + 1].split(",")
+                    try:
+                        if discuss.participants(self.reader.cfg(), names) != names:
+                            return None
+                    except (OSError, ValueError, TypeError, LookupError):
+                        return None  # Even a previously prepared discussion may no longer be valid.
+                argv = [*argv[:2], *options, *argv[-2:]]
+        return _manual_command(argv)
+
+    def _undo_current(self, job):
+        if "undo_hash" not in job:
+            undo_preview(self.p, job["argv"][2])  # keep the ordinary button's validation and errors
+            return True
+        try:
+            current = undo_preview(self.p, job["argv"][2], full=True)
+            return grants.content_hash({}, current) == job["undo_hash"]
+        except Exception as exc:
+            raise LookupError("preview unavailable: preview again") from exc
+
+    def _prepared_copy(self, job, *, chat):
+        """Validate the original preview at the point of fallback, including after verifier setup."""
+        argv = job["argv"]
+        if chat:
+            if job.get("source_op") not in CHAT_COPY_COMMANDS:  # review expands to run with a generated file
+                return None
+            if not self._same_chat_folder(job):
+                return None
+            self._check_chat_role(job)
+        # A button prepared outside protected mode has no bound queue, run or worktree snapshot.
+        if not chat and not job.get("gid"):
+            if argv[1] == "verify":
+                return None  # Preserve the original refusal for an old verdict, without a command.
+            raise LookupError("preview unavailable: preview again")
+        if argv[1] == "undo" and "undo_hash" not in job:
+            raise LookupError("preview unavailable: preview again")
+        try:
+            current = argv[1] != "undo" or self._undo_current(job)
+            if not chat:
+                current = current and self._same_work_folders(job)
+            if current and job.get("gid"):
+                current = ui_grants.preview_current(self.p, job["gid"], argv, job["grant_hash"])
+        except Exception as exc:
+            raise LookupError("preview unavailable: preview again") from exc
+        if not current:
+            raise LookupError("content changed: preview again")
+        copy = self._chat_copy(job["root"], argv, job["folder_id"]) if chat else _manual_command(argv)
+        # A recheck or verifier startup can outlast a saved preview.
+        if "until" in job and job["until"] <= time.time():
+            if chat:
+                return None
+            raise LookupError("this confirmation has expired or was used: preview again")
+        return copy
+
+    def _chat_gate(self, nonce):
+        try:
+            return self._person_gate("/api/chat/run", "spend", allow_grant=True)
+        except _PersonCheckRefused as exc:
+            with self.lock:
+                job = self.chats.pop(nonce, None)
+            if job and job["until"] > time.time():
+                copy = self._prepared_copy(job, chat=True)
+                if copy:
+                    exc.body["copy"] = copy
+            raise
+
+    def _draft(self, job, ttl):
+        from .grant_dispatch import BatchNotReady
+        argv = job["argv"]
+        try:
+            return ui_grants.draft(self.p, argv, ttl, undo_hash=job.get("undo_hash"))
+        except BatchNotReady as exc:
+            # An ineligible queue has explicit guidance, before a draft is made.
+            self._refuse_person("/api/act/prepare", person_kind(argv), str(exc), argv=argv)
+        except grants.Refused as exc:
+            if exc.code == "changed":
+                raise LookupError("content changed: preview again") from exc
+            raise LookupError("preview unavailable: preview again") from exc
+        except Exception as exc:
+            # A failed draft may be incomplete. Never expose storage details or an unchecked command.
+            raise LookupError("preview unavailable: preview again") from exc
+
+    def _drop_expired(self, now):
+        """Also from the watcher: a preview nobody confirmed keeps its folders open, so a disk could not be ejected."""
+        for jobs in (self.pending, self.chats):
+            for key in [k for k, v in jobs.items() if v["until"] <= now]:
+                del jobs[key]
+
+    def _save_preview(self, kind, job, verify):
+        """Reserve capacity before drafting. Neither git nor ledger I/O holds the dashboard lock."""
+        jobs = self.chats if kind == "chat" else self.pending
+        ttl = CHAT_TTL_S if kind == "chat" and not verify else ACT_TTL_S
+        with self.lock:
+            now = time.time()
+            self._drop_expired(now)
+            if len(jobs) + self.preparing[kind] >= 20:
+                raise LookupError("too many unconfirmed commands" if kind == "chat"
+                                  else "too many unconfirmed actions: wait a minute")
+            self.preparing[kind] += 1
+        nonce = None
+        try:
+            grant, details = self._draft(job, ttl) if verify else ({}, {})
+            job.update(gid=grant["id"] if verify else None, until=details.get("expires", time.time() + ttl))
+            if verify:
+                job["grant_hash"] = grant["hash"]
+            nonce = secrets.token_urlsafe(18)
+        finally:
+            with self.lock:
+                self.preparing[kind] -= 1
+                if nonce is not None:
+                    jobs[nonce] = job
+        return {"nonce": nonce, "ttl_s": ttl, **details}
+
+    @contextmanager
+    def _confirmed(self, job, gate, route):
+        """A nonce from before a mode change cannot authorize a new kind of action."""
+        gid = job.get("gid")
+        if not gid:
+            yield job["argv"]
+            return
+        if gate != "verify":
+            raise LookupError("mode changed: preview again")
+        try:
+            if "folder_id" in job:
+                def chat_current():
+                    if not self._same_chat_folder(job):
+                        return False
+                    role = job.get("role_preview")
+                    return not role or self.role_preview(job["root"], job["argv"]) == role
+
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"], still_current=chat_current)
+            elif job["folders"]:
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"],
+                                     still_current=lambda: self._same_work_folders(job))
+            else:
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"])
+        except grants.Refused as exc:
+            if exc.code == "person_check_unavailable":
+                kind = "spend" if route == "/api/chat/run" else person_kind(job["argv"])
+                self._refuse_person(route, kind, "unavailable", job=job)
+            raise
+        except Exception as exc:
+            raise grants.Refused("verification_error") from exc
+        try:
+            yield ui_grants.with_grant(job["argv"], gid)
+        except Exception as exc:
+            # The child may already have acted, even if all we lost was the audit write.
+            _log_failure("after person check")
+            raise grants.Refused("outcome_unknown") from exc
+
+    def prepare(self, want: dict, *, preview=False) -> dict:
         b = self.find_button(want)
-        enabled = self._person_gate("/api/act/prepare", b["person"], argv=b["argv"], given=want.get("fill") or {})
+        enabled = self._person_gate("/api/act/prepare", b["person"], argv=b["argv"], given=want.get("fill") or {},
+                                    allow_grant=preview)
         argv = fill(b["argv"], want.get("fill"))
+        if enabled == "verify" and b["label"] in ("b_resume", "b_more_budget"):
+            argv.insert(3, "Continue the original task.")
         if enabled and _button_key(argv) == ("q", "budget"):
             argv.append("--lower-only")
         extra = {}
         if b.get("handoff"):                          # U7: from the current lead's session file when there is one
             argv, extra["transcript"] = handoff_argv(self.p, argv, b["handoff"]["by"])
         if argv[1:2] == ["undo"]:                     # the dry run's lists in the confirm box; refused when unsafe
-            extra["undo"] = undo_preview(self.p, argv[2])
+            extra["undo"] = undo_preview(self.p, argv[2], full=enabled == "verify")
         if argv[1:3] == ["q", "accept"]:              # a refusal (protected branch, ...) said now, not in a log
             merge_preview(self.p, argv)
-        cmd = " ".join(_q(x) for x in argv)
+        cmd = _action_preview(argv)
         if self.demo and b["spends"]:                 # U6: a demo hub never starts an agent; the command is shown
             return {"nonce": None, "cmd": cmd, "spends": True, "demo": True, "ttl_s": 0}
-        nonce = secrets.token_urlsafe(18)
-        now = time.time()
-        with self.lock:
-            self.pending = {k: v for k, v in self.pending.items() if v["until"] > now}
-            if len(self.pending) >= 20:
-                raise LookupError("too many unconfirmed actions: wait a minute")
-            self.pending[nonce] = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg")),
-                                   "until": now + ACT_TTL_S}
-        return {"nonce": nonce, "cmd": cmd, "spends": b["spends"], "ttl_s": ACT_TTL_S, **extra}
+        job = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg")), **self._bind_folders(argv)}
+        if enabled == "verify" and "undo" in extra:
+            job["undo_hash"] = grants.content_hash({}, extra["undo"])
+        details = self._save_preview("act", job, enabled == "verify")
+        if "undo_hash" in job:
+            plan = details["target"]["preview"]
+            extra["undo"] = {key: plan.get(key) for key in ("restore", "move_aside", "unstage", "chain_from")}
+        return {"cmd": cmd, "spends": b["spends"], **extra, **details}
 
     def run_prepared(self, nonce: str) -> dict:
         with self.lock:
@@ -3511,17 +3847,22 @@ class UI:
         if not job or job["until"] < time.time():
             raise LookupError("this confirmation has expired or was used: press the button again")
         argv = job["argv"]
-        enabled = self._person_gate("/api/act/run", person_kind(argv), argv=argv)
+        enabled = self._person_gate("/api/act/run", person_kind(argv), job=job, allow_grant=bool(job.get("gid")))
         if enabled and _button_key(argv) == ("q", "budget") and "--lower-only" not in argv:
             argv.append("--lower-only")  # prepared before desktop agent mode was enabled
         if self.demo and job["spends"]:
             raise LookupError("demo data: a command that starts an agent is shown, not run")
-        if job["argv"][1:2] == ["undo"]:              # again: a resume may have started since it was prepared
-            undo_preview(self.p, job["argv"][2])
-        out = execute(self.p, job["argv"], background=job["spends"] or bool(job.get("bg")))
-        if job["argv"][1:2] == ["handoff"] and out.get("ok"):
-            out["handoff"] = handoff_result(job["argv"], out.get("out") or "")
-        return {**out, "cmd": " ".join(_q(x) for x in job["argv"])}
+        if argv[1] == "undo" and not self._undo_current(job):  # a resume may have started since preparation
+            raise LookupError("undo plan changed: preview again")
+        if not self._same_work_folders(job):
+            raise LookupError("content changed: preview again")
+        with self._confirmed(job, enabled, "/api/act/run") as command:
+            out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
+            if job.get("gid"):
+                out = ui_grants.result(self.p, job["gid"], out)
+            if job["argv"][1:2] == ["handoff"] and out.get("ok"):
+                out["handoff"] = handoff_result(job["argv"], out.get("out") or "")
+            return {**out, "cmd": _action_preview(job["argv"])}
 
     # ---------------------------------------------------------------- U2 / I1: the conversation and the reply
     def chat_root(self, pid: str) -> Path:
@@ -3548,32 +3889,51 @@ class UI:
             raise ValueError("select a project shown on the page")
         return roots[pid]
 
-    def prepare_chat(self, want: dict) -> dict:
+    def prepare_chat(self, want: dict, *, preview=False) -> dict:
+        try:
+            gate = self._person_gate("/api/chat/prepare", "spend", allow_grant=preview)
+            words = None if "task" in want else _chat_words(want.get("text"))
+            source_op = "run" if words is None else words[0]
+            if gate == "verify" and source_op != "run":
+                self._refuse_person("/api/chat/prepare", "spend", "copy_only")
+        except _PersonCheckRefused as exc:
+            try:
+                root = self.chat_root(str(want.get("project") or ""))
+                folder_id = _chat_folder(root)
+                argv = (role_chat_argv(want, root, self.reader) if "task" in want else
+                        chat_argv(want.get("text"), root, self.reader, copy_only=True))
+                copy = self._chat_copy(root, argv, folder_id)
+                if copy:
+                    exc.body["copy"] = copy
+            except (OSError, ValueError, LookupError, TypeError):
+                pass
+            raise
         root = self.chat_root(str(want.get("project") or ""))
-        if not root.is_dir():
+        held = _Held(root)
+        folder_id = _chat_folder(root)
+        if folder_id is None:
             raise ValueError("the selected project no longer exists")
         with self.lock:
-            argv = (role_chat_argv(want, root, self.reader) if "task" in want else
-                    chat_argv(want.get("text"), root, self.reader))
+            argv = (role_chat_argv(want, root, self.reader) if words is None else
+                    _chat_words_argv(words, root, self.reader))
             role_preview = self.role_preview(root, argv)
-            now = time.time()
-            self.chats = {k: v for k, v in self.chats.items() if v["until"] > now}
-            if len(self.chats) >= 20:
-                raise LookupError("too many unconfirmed commands")
-            nonce = secrets.token_urlsafe(18)
-            self.chats[nonce] = {"argv": argv, "root": root, "until": now + CHAT_TTL_S,
-                                 **({"role_preview": role_preview} if role_preview else {})}
+        verify = gate == "verify" and not self.demo
+        if verify and (argv[1] != "run" or argv[-1] == "-" or not argv[-1].strip()):
+            self._refuse_person("/api/chat/prepare", "spend", "copy_only")
+        job = {"argv": argv, "root": root, "source_op": source_op, "folder_id": folder_id, "held": held,
+               **({"role_preview": role_preview} if role_preview else {})}
+        details = self._save_preview("chat", job, verify)
         hint = role_preview["mode_hint"] if role_preview else None
         # one entry stands for the repository and its worktrees: say which of them a command goes to (#1174)
         where = Path(argv[5]) if argv[4:5] == ["--cwd"] else root
         main = argv[1] != "show" and where == root and _has_linked_worktrees(root)
         if hint and want.get("mode"):
             hint = {**hint, "source": "explicit", "why": "--mode given", "evidence": ""}
-        return {"nonce": nonce, "argv": argv, "cmd": "ccx " + " ".join(json.dumps(x, ensure_ascii=False) for x in argv[1:]),
-                "estimate": "unknown" if argv[1] in ("run", "discuss") else 0, "ttl_s": CHAT_TTL_S,
+        return {"argv": argv, "cmd": "ccx " + " ".join(_preview_argument(x) for x in argv[1:]),
+                "estimate": "unknown" if argv[1] in ("run", "discuss") else 0,
                 **({"role": role_preview["role"], "brief": role_preview["brief"]} if role_preview else {}),
                 **({"mode_hint": hint} if hint else {}), **({"main_repo": root.name} if main else {}),
-                "demo": self.demo, "spends": argv[1] in ("run", "discuss")}
+                "demo": self.demo, "spends": argv[1] in ("run", "discuss"), **details}
 
     def role_preview(self, root: Path, argv: list[str]) -> dict | None:
         if argv[1] != "run" or "--role" not in argv:
@@ -3592,15 +3952,50 @@ class UI:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
 
-    def run_chat(self, nonce: str) -> dict:
+    def _bind_folders(self, argv):
+        """What a preview keeps about the folders its agent would work in."""
+        try:
+            paths = _work_folders(self.p, argv)
+            held = _Held(*paths)                      # before the look, so that the number seen stays taken
+            folders = {path: _folder_state(path) for path in paths}
+        except (OSError, ValueError, LookupError, RuntimeError) as exc:
+            raise LookupError("preview unavailable: preview again") from exc   # no storage details on the page
+        if paths and folders[paths[0]][1] is None:
+            raise LookupError("the folder this task works in is not there")
+        return {"folders": folders, "held": held}
+
+    @staticmethod
+    def _same_work_folders(job):
+        try:
+            return all(_folder_state(path) == state for path, state in job["folders"].items())
+        except (OSError, ValueError, RuntimeError):
+            return False                              # a folder that cannot be looked at is not the previewed one
+
+    @staticmethod
+    def _same_chat_folder(job):
+        return job.get("folder_id") is not None and _chat_folder(job["root"]) == job["folder_id"]
+
+    def _check_chat_role(self, job):
+        if job.get("role_preview"):
+            try:
+                current = self.role_preview(job["root"], job["argv"]) == job["role_preview"]
+            except Exception:
+                current = False  # An unreadable role invalidates the preview before a prompt or copy.
+            if not current:
+                raise LookupError("role configuration or template changed: preview again")
+
+    def run_chat(self, nonce: str, gate) -> dict:
         from . import ledger
         with self.lock:
             job = self.chats.pop(nonce, None)
         if not job or job["until"] < time.time():
             raise LookupError("this confirmation has expired or was used: preview again")
         argv, root = job["argv"], job["root"]
-        if job.get("role_preview") and self.role_preview(root, argv) != job["role_preview"]:
-            raise LookupError("role configuration or template changed: preview again")
+        if gate == "verify" and not job.get("gid"):
+            self._refuse_person("/api/chat/run", "spend", "copy_only", job=job)
+        if not self._same_chat_folder(job):
+            raise LookupError("content changed: preview again")
+        self._check_chat_role(job)
         op = argv[1]
         if self.demo and op in ("run", "discuss"):
             return {"ok": True, "demo": True, "executed": False, "href": "/runs/demo-r-ok"}
@@ -3612,15 +4007,18 @@ class UI:
             ledger.append_event(self.p, {"type": "ui_command", "via": "ui", "ts": time.time(), "command": "say",
                                          "board_id": e["id"], "cwd": str(root)})
             return {"ok": True, "posted": e["id"], "href": f"/#/conv/{_pid(root)}"}
-        out = execute_chat(self.p, argv, root)
-        if not out.get("ok"):
+        with self._confirmed(job, gate, "/api/chat/run") as command:
+            out = execute_chat(self.p, command, root)
+            if job.get("gid"):
+                out = ui_grants.result(self.p, job["gid"], out)
+            if not out.get("ok"):
+                return out
+            board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")
+            if out.get("run_id"):
+                rec = {"run_id": out["run_id"], "caller": "user", "to": argv[argv.index("--to") + 1] if "--to" in argv else "auto",
+                       "label": argv[-1], "via": "ui"}
+                board.post_run(root, rec, "started", via="ui")
             return out
-        board.post(root, "user", "all", f"UI {op}: {argv[-1]}", thread=f"ui:{out.get('action') or nonce}", via="ui")
-        if out.get("run_id"):
-            rec = {"run_id": out["run_id"], "caller": "user", "to": argv[argv.index("--to") + 1] if "--to" in argv else "auto",
-                   "label": argv[-1], "via": "ui"}
-            board.post_run(root, rec, "started", via="ui")
-        return out
 
     def observe_runs(self) -> None:
         """While UI is open, append lifecycle transitions outside the read-only HTTP handlers."""
@@ -3643,8 +4041,62 @@ class UI:
                     board.post_run(root, rec, "finished", via=via)
             self.run_seen[rid] = state
 
+    def _copy_version(self, root: Path, cwd: Path) -> str | None:
+        """Keep the displayed project and the actual checkout tied to the same directories."""
+        project_id = _chat_folder(root)
+        checkout_id = project_id if cwd == root else _chat_folder(cwd)
+        if not project_id or not checkout_id or not project_id[1] or not checkout_id[1]:
+            return None
+        return self.reader.draft_version({"project": (str(root), project_id), "cwd": (str(cwd), checkout_id)})
+
     def remember_boards(self, data: dict) -> None:
         self.boards = {c["id"]: (Path(c["path"]), c["name"]) for c in data.get("conversations") or []}
+        # The task picker groups worktrees. Reply IDs belong to one particular board, never to the group.
+        targets = {}
+        for project in data.get("projects") or []:
+            root = Path(project["path"])
+            project["copy_version"] = self._copy_version(root, self.project or root)
+            targets[project["id"], None] = (root, None, None, project["copy_version"])
+        for c in data.get("conversations") or []:
+            root = self.boards[c["id"]][0]
+            c["copy_version"] = self._copy_version(root, root)
+            for msg in c["todos"]:
+                targets[c["id"], str(msg["id"])] = (root, msg["key"], msg.get("reply_version"), c["copy_version"])
+        self.copy_targets = targets
+
+    def copy_project(self, pid: str, reply: str | None) -> dict:
+        """Read-only check of a displayed target. No client path, draft, preview or person check."""
+        target = self.copy_targets.get((pid, reply))
+        if target is None:
+            return {}
+        root, thread, version, folder = target
+        # --project pins the actual checkout for new tasks. Looking up a missing checkout's
+        # nearest project root could otherwise silently substitute its parent repository.
+        cwd = self.project if self.project and reply is None else root
+        try:
+            if not folder or self._copy_version(root, cwd) != folder:
+                return {}
+            out = {"id": pid, "path": str(root), "copy_version": folder}
+            if reply is not None:
+                # Without a local context, ccx reply in a linked worktree can resolve to its main board.
+                if not (root / ".ccx" / "context.md").is_file() and shown_root(str(root)) != root:
+                    return {}
+                board_file = _board_file(root)
+                if not board_file.is_file() or board_file.resolve(strict=True) != board_file:
+                    return {}
+                message_id = int(reply)
+                matches = [m for m in board.entries(root) if m["id"] == message_id]
+                if (len(matches) != 1 or str(matches[0].get("thread")) != thread
+                        or self.reader.draft_version(matches[0]) != version):
+                    return {}
+                out.update(thread=thread, reply_version=version)
+            elif shown_project(cwd) != root:
+                return {}
+            elif cwd != root:
+                out["cwd"] = str(cwd)
+            return out if self._copy_version(root, cwd) == folder else {}
+        except (OSError, ValueError, RuntimeError):
+            return {}  # The page needs no filesystem error or details of another folder.
 
     def conv_root(self, pid: str) -> tuple[Path, str]:
         """The folder of a board the page shows (by project id): never a path the page sends."""
@@ -3831,6 +4283,8 @@ class UI:
     def _watch(self):
         observed = 0.0
         while not self._done.wait(1.0):
+            with self.lock:
+                self._drop_expired(time.time())
             if not self.workbench and time.time() - observed >= 5:
                 try:
                     self.observe_runs()
@@ -3972,6 +4426,36 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
     n = sum(rid not in gone for rid in open_)
     rd._waiting = (key, n)
+    return n
+
+
+WAITING_TTL_S = 600     # the session-start line may be this old: counting reads every recent run record
+
+
+def waiting_hint(p: Paths, ttl: float = WAITING_TTL_S) -> int:
+    """`waiting(p)` for the session-start line, from a small cache in the hub when it is younger than `ttl`.
+    Counting reads every run record of the last 7 days; several sessions starting at once on a cold disk ran past
+    the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the ledger changed
+    (a run ended, a verdict or a dismissal was recorded). Changes that touch run records but not the ledger show
+    up at most `ttl` late: a run folder deleted or edited by hand, a project root removed, a run passing 7 days, a
+    resume just started (its run.json is written at once, the ledger line only when it ends). Never raises on a broken cache: it is counted again."""
+    from .tailread import write_json
+    f = p.state / "waiting-count.json"
+    try:
+        st = p.ledger.stat()
+        book = [st.st_mtime_ns, st.st_size]
+    except OSError:
+        book = None
+    try:
+        c = json.loads(f.read_text(encoding="utf-8"))
+        n = c.get("n") if isinstance(c, dict) else None
+        if (type(n) is int and n >= 0 and c.get("ledger") == book
+                and 0 <= time.time() - float(c.get("at", 0)) < ttl):
+            return n
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        pass
+    n = waiting(p)
+    write_json(f, {"n": n, "at": time.time(), "ledger": book})
     return n
 
 

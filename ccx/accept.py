@@ -142,7 +142,9 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return "already accepted (its branch is already in the checked-out branch)"
     if rec is None:
         return f"its run record ({it.get('run')}) is missing"
-    now = (_rec(p, said_run) or rec) if said_run else rec     # whose verdict and evidence speak for the work now
+    now = _rec(p, said_run) if said_run else rec
+    if not now or now.get("run_id") != (said_run or it["run"]):
+        return f"cannot confirm run {said_run or it['run']}, check its record and retry"
     v = now.get("verdict") or {}
     if v.get("ok") is False and not v.get("soft"):
         return (f"you rejected this run (`ccx verify {now['run_id']} --ok 0`): send it back "
@@ -377,7 +379,9 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
 
 
 def landed_head(root: Path, it: dict) -> str | None:
-    """Record a hand merge only for a clean piece with commits beyond its original fork."""
+    """Record a hand merge only for a clean piece with commits beyond its original fork, and not while an accept or L2
+    merge holds the landing lock: its merge may still be taken back. An accept that was killed holds no lock; the
+    merge it left unchecked is not told apart here."""
     wt = Path(it["worktree"])
     if wt.exists() and autonomy._git(wt, "status", "--porcelain", "--untracked-files=normal") != (0, ""):
         return None
@@ -388,14 +392,29 @@ def landed_head(root: Path, it: dict) -> str | None:
     if not start:
         return None
     rc, head = autonomy._git(root, "rev-parse", "--verify", "HEAD")
-    if rc or not head or not branch_landed(root, it, since=start):
+    # Ask about this very commit: an accept that merges and takes its merge back meanwhile leaves the same HEAD behind.
+    if rc or not head or not branch_landed(root, it, since=start, at=head):
         return None
+    if autonomy.landing_busy(p, _top(root)):
+        return None
+    # Read HEAD again after the lock: an accept that ended in between may have taken `head` back.
     return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
 
 
-def branch_landed(root: Path, it: dict, *, since: str | None = None) -> bool:
+def merge_running(root: Path, ids: list[str]) -> str | None:
+    """What to do after a verdict whose merge could not be recorded, because another accept or merge is running."""
+    if not autonomy.landing_busy(paths(), _top(root)):
+        return None
+    # `ccx verify` takes a run id, so it may have been typed in another project's folder.
+    named = " ".join(ids) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd "{root}"')
+    return ("another merge into this project is running and may still be taken back, so no merge was recorded "
+            "(另一个合并还在进行，可能被撤回，所以没有记成已合并). Once it has finished, land what is still not merged "
+            f"with `ccx q accept {named}`; for a branch you merged by hand, run `ccx q done {named} --ok 1` again")
+
+
+def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "HEAD") -> bool:
     """Are the piece's committed branch commits already ancestors of what the project has checked out (merged by
-    hand, say)?
+    hand, say)? `at`: judge this commit instead.
 
     #402: with its worktree still there, the commit the worktree has checked out must be in, so new commits on a
     detached worktree count, and a resumed piece (whose own ccx/<run> never existed: its worktree is on the first
@@ -429,7 +448,7 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None) -> bool:
     if head is None:
         if autonomy._git(root, "rev-parse", "--verify", "-q", f"{branch}^{{commit}}")[0] != 0:
             return False
-        return _in_head(root, branch, {})
+        return _in_head(root, branch, {}, at)
     refs = [head]
     if autonomy._git(root, "rev-parse", "--verify", "-q", f"refs/heads/{branch}")[0] == 0:
         refs.append(branch)
@@ -438,16 +457,16 @@ def branch_landed(root: Path, it: dict, *, since: str | None = None) -> bool:
         if rc != 0 or not cur.startswith("ccx/"):   # #402 review: moved off its run's branch, which we cannot name
             return False
     seen: dict = {}
-    return all(_in_head(root, r, seen) for r in refs)
+    return all(_in_head(root, r, seen, at) for r in refs)
 
 
-def _in_head(root: Path, ref: str, seen: dict) -> bool:
+def _in_head(root: Path, ref: str, seen: dict, at: str = "HEAD") -> bool:
     """Is ref in what the project has checked out: an ancestor of HEAD, or (#413) its changes already there.
     seen: shared by the calls of one branch_landed, so HEAD's tree is read once."""
-    return autonomy._git(root, "merge-base", "--is-ancestor", ref, "HEAD")[0] == 0 or _content_in(root, ref, seen)
+    return autonomy._git(root, "merge-base", "--is-ancestor", ref, at)[0] == 0 or _content_in(root, ref, seen, at)
 
 
-def _content_in(root: Path, ref: str, seen: dict | None = None) -> bool:
+def _content_in(root: Path, ref: str, seen: dict | None = None, at: str = "HEAD") -> bool:
     """#413: are the changes of ref (not an ancestor of HEAD) already in HEAD, landed by squash, cherry-pick or rebase?
 
     1. `git merge-tree --write-tree HEAD ref` (git 2.38+) merges ref into HEAD. A clean merge decides alone: landed
@@ -464,13 +483,13 @@ def _content_in(root: Path, ref: str, seen: dict | None = None) -> bool:
     a squash is not seen and a reverted cherry-pick reads as landed. Test 1 writes the merged tree into the object
     store (unreferenced, gc removes it); nothing in the work tree, index or refs changes."""
     seen = {} if seen is None else seen
-    rc, out = autonomy._git(root, "merge-tree", "--write-tree", "HEAD", ref)
+    rc, out = autonomy._git(root, "merge-tree", "--write-tree", at, ref)
     if rc == 0 and out:
         if "tree" not in seen:
-            rc2, own = autonomy._git(root, "rev-parse", "HEAD^{tree}")
+            rc2, own = autonomy._git(root, "rev-parse", f"{at}^{{tree}}")
             seen["tree"] = own if rc2 == 0 and own else None
         return seen["tree"] is not None and out.splitlines()[0].strip() == seen["tree"]
-    rc, out = autonomy._git(root, "cherry", "HEAD", ref)
+    rc, out = autonomy._git(root, "cherry", at, ref)
     lines = [x for x in out.splitlines() if x.strip()] if rc == 0 else []
     return bool(lines) and all(x.startswith("-") for x in lines)
 
@@ -571,7 +590,7 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
 
 def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: str | None, dry_run: bool,
             into_protected: bool, busy: str | None, pinned: dict | None = None) -> tuple[dict, int]:
-    q = wq.judged(p, wq.load(root))
+    q = wq.load(root)
     items = q["items"]
     target, ref, tip = _confirmed(root)                   # #1112: before anything is judged against it
     if all_ready:
@@ -579,6 +598,15 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         asked = [i for i in q["order"] if i in asked]
     else:
         asked = list(dict.fromkeys(wq.norm_id(x, items) for x in ids))
+    if pinned is None:
+        # Judge the same records now and at each recheck, including explicitly named unverified pieces.
+        relevant = {i for i in asked if items.get(i, {}).get("status") in ("done", "unverified")}
+        for i in list(relevant):
+            relevant.update(wq.prerequisites(q, i))
+        known = wq.judge_runs(p, q, relevant, dry_run=dry_run)
+    else:
+        known = None
+        wq.judged(p, q)  # match the grant's preview
     if pinned is not None and not dry_run:
         from .grant_actions import merge_change
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
@@ -602,7 +630,9 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     ok_ids: list[str] = []
     for i in asked:
         tree = pinned["pieces"][i].get("tree") if pinned is not None else None
-        why = why_not(p, q, items.get(i), bool(check), root, cut_off=bool(cut and cut["id"] == i), tree=tree)
+        why = known[i].error if known and i in known else None
+        if not why:
+            why = why_not(p, q, items.get(i), bool(check), root, cut_off=bool(cut and cut["id"] == i), tree=tree)
         if why:
             out["refused"].append({"id": i, "why": why, **_assessment(p, items.get(i))})
         else:
@@ -610,12 +640,14 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     # a piece waiting on another that is not accepted, and not landing here before it, cannot land first
     order = _order(q, ok_ids)
     for i in list(order):
-        missing = [d for d in _upstream(q, i) if d in items and not wq.accepted(items[d], q=q) and d not in order]
-        if missing:
+        waiting = [d for d in _upstream(q, i) if d in items and d not in order]
+        missing = [d for d in waiting if not wq.accepted(items[d], q=q)]
+        why = _dependency_error(q, waiting, known)
+        if why or missing:
             order.remove(i)
-            out["refused"].append({"id": i, "why": f"it waits on {', '.join(sorted(missing))}, not accepted yet: "
-                                                  f"accept {'it' if len(missing) == 1 else 'them'} first "
-                                                  f"(`ccx q accept {' '.join(sorted(missing))} {i}`)"})
+            out["refused"].append({"id": i, "why": why or (
+                f"it waits on {', '.join(sorted(missing))}, not accepted yet: "
+                f"accept {'it' if len(missing) == 1 else 'them'} first (`ccx q accept {' '.join(sorted(missing))} {i}`)")})
     out["into"] = target
     stop = None
     merging = any(items[i].get("worktree") for i in order)
@@ -656,13 +688,11 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             continue
         branch, why = piece_branch(p, items[i])
         if branch and not held:
-            # the piece's own check, when it came from a plan or a split, runs only a listed command (plan_check)
-            own, not_run, origin = plan_check.for_item(items[i], cfg, p, root)
             step = {"id": i, "run": items[i].get("run"), "branch": branch,
-                    **_check_of(cut if cut and cut["id"] == i else None, check, own, cfg, origin,
-                                items[i].get("check")), **_assessment(p, items[i])}
-            if not_run and not step.get("check") and not step.get("check_not_run"):
-                step["check_not_run"] = not_run
+                    **planned_check(p, cfg, root, items[i], cut, check), **_assessment(p, items[i])}
+            if pinned is not None and not check and step.get("check") != pinned["pieces"][i].get("check"):
+                from .grants import Refused
+                raise Refused("changed", detail=f"the inherited check for {i} changed")
             plan.append(step)
             continue
         lost.add(i)                 # its worktree left its branch since why_not looked: never merge a None branch
@@ -699,18 +729,20 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             continue
         pin = pinned["pieces"][i] if pinned is not None else None
         if pin is not None:
-            why = merge_change(p, root, it, pin, check_source=True)
-            if why:
-                out["refused"].append({"id": i, "why": why})
-                not_landed.add(i)
-                continue
+            why, blocked = merge_change(p, root, it, pin, check_source=True), False
+        else:
+            why, blocked = _decision_change(p, root, it, known)
+        if why:
+            out.setdefault("skipped" if blocked else "refused", []).append({"id": i, "why": why})
+            not_landed.add(i)
+            continue
         if not it.get("worktree"):
             chk = run_check(check, root, timeout) if check else None
             if chk and not chk["passed"]:
                 out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
                 not_landed.add(i)
                 continue
-            why = _record_accept(p, root, it, pin, "ccx q accept: manually accepted in the project folder")
+            why = _record_accept(p, root, it, pin, known, "ccx q accept: manually accepted in the project folder")
             if why:
                 out["refused"].append({"id": i, "why": why})
                 not_landed.add(i)
@@ -718,7 +750,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             out["accepted"].append({"id": i, "run": it["run"], "check": chk})
             continue
         again = cut if cut and cut["id"] == i else None
-        row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout, again, pin)
+        row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout, again, pin,
+                    known=known)
         # #1229: its outcome is recorded. The record of a cut-off accept of it goes only once that merge is settled
         kept = unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(
             p, top, ref)
@@ -766,6 +799,15 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     bad = (out["refused"] or out.get("conflict") or out.get("rolled_back") or out.get("rollback_failed")
            or out.get("failed") or out.get("skipped") or out.get("dirty_after") or out.get("unfinished"))
     return _tidy(out), (2 if bad else 0)
+
+
+def planned_check(p, cfg, root, item, cut, given):
+    """Resolve the same worktree check for the grant preview and the merge, including interrupted accepts."""
+    own, not_run, origin = plan_check.for_item(item, cfg, p, root)
+    step = _check_of(cut if cut and cut["id"] == item["id"] else None, given, own, cfg, origin, item.get("check"))
+    if not_run and not step.get("check") and not step.get("check_not_run"):
+        step["check_not_run"] = not_run
+    return step
 
 
 def _check_of(cut: dict | None, given: str | None, own: str | None, cfg: dict, origin: str = plan_check.FLAG,
@@ -1030,32 +1072,169 @@ def _take_out(root: Path, target: str, tip: str, mixed: set[str]) -> str:
     return "; then ".join(say) + f"; then `{g} commit -m \"Take the piece out again\"` (把混进去的文件放回原样，再提交一次)"
 
 
-def _record_accept(p, root, it, pin, note, **fields):
-    """A concurrent verdict during a joint check wins over an earlier grant."""
+def _dependency_error(q, deps, known) -> str | None:
+    """A prior queue yes alone cannot approve a repair, including after an interrupted q done."""
+    for i in sorted(deps):
+        decision = known.get(i) if known else None
+        if not decision:
+            continue
+        if decision.error:
+            return decision.error
+        it = q["items"].get(i, {})
+        if it.get("verdict") is True and decision.target != it.get("run"):
+            verdict = decision.verdict
+            # The queue may still say yes to the original, and the repair may have an older,
+            # independent yes. Only an approval of this exact repair joins the two.
+            if (it.get("verdict_run") != decision.target or not isinstance(verdict, dict)
+                    or verdict.get("ok") is not True or verdict.get("soft")):
+                return (f"it waits on {i}: check the repair {decision.target} and confirm it "
+                        f"with `ccx q done {i} --ok 1` if it is right")
+    return None
+
+
+def _decision_view(p, root, i, known, *, locked=False):
+    """Only this piece and its prerequisites can affect this decision."""
+    q = wq.load(root)
+    deps = wq.prerequisites(q, i)
+    relevant = deps | {i}
+    # Backfilling a legacy link takes the parent's verdict lock. Once locked, only read.
+    current = wq.judge_runs(p, q, relevant, dry_run=locked)
+    # An unreadable record cannot prove a resume relationship. Once confirmed, never silently
+    # drop it from the verdicts or locks, even if both reads around lock acquisition miss it.
+    for k in sorted(relevant):
+        before, now = known.get(k), current.get(k)
+        if before and before.error:
+            raise ValueError(before.error)
+        if now and now.error:
+            raise ValueError(now.error)
+        if before and (not now or before.target != now.target):
+            raise ValueError(f"the run for {k} changed during acceptance, retry")
+        if before and (missing := before.ids - now.ids):
+            raise ValueError(f"run {min(missing)} for {k} could not be confirmed again. "
+                             "Check its record before retrying.")
+    known.update(current)
+    return q, deps, set().union(*(run.ids for run in current.values()))
+
+
+def _decision_change(p, root, it, known) -> tuple[str | None, bool]:
+    """Check the planned piece again before landing it."""
+    try:
+        q, deps, _ = _decision_view(p, root, it["id"], known)
+        # The person may have approved this delivery while an earlier piece was being checked.
+        current = q["items"].get(it["id"])
+        if it["id"] in known and _same_approval(it, current, known[it["id"]], None):
+            it = current
+        return _decision_error(p, it, q, deps, known)
+    except (OSError, ValueError) as exc:
+        return f"cannot recheck {it['id']}: {exc}", False
+
+
+def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
+    """Return the reason to stop and whether it is a dependency, not this piece (#1414)."""
+    i, items = it["id"], q["items"]
+    if items.get(i) != it:
+        return f"the queue item or verdict for {i} changed during acceptance", False
+    rid = it.get("latest_run") or it["run"]
+    rec = _rec(p, rid)
+    if not rec or rec.get("run_id") != rid:
+        return f"cannot recheck run {rid}", False
+    # judged() selects the latest run but only marks done pieces as rejected.
+    verdict = rec.get("verdict") or {}
+    if verdict.get("ok") is False and not verdict.get("soft"):
+        return f"you rejected run {rid} during acceptance", False
+    if why := _dependency_error(q, deps, known):
+        return why, True
+    held = sorted(d for d in deps if d not in items or not wq.accepted(items[d], q=q))
+    if held:
+        return f"it waits on {', '.join(held)}, no longer accepted", True
+    return None, False
+
+
+def _same_approval(it, current, decision, merged):
+    """Allow only the exact effect of q done --ok 1 on the delivery being checked."""
+    if current == it or not current or current.get("verdict") is not True:
+        return False
+    verdict = decision.verdict
+    if not isinstance(verdict, dict) or verdict.get("ok") is not True or verdict.get("soft"):
+        return False
+    expected = {**it, **wq.verdict_fields(it, True), "updated": current.get("updated")}
+    if merged and current.get("merged"):
+        expected["merged"] = merged
+    return current == expected
+
+
+def _forget_merged(root: Path, i: str, ref: str) -> None:
+    """After a rollback, drop a `merged` that names a commit no longer in `ref`. landed_head does not record one while
+    the landing lock is held; this covers a machine that cannot lock and a write that raced a cut-off accept."""
+    with wq._lock(root):
+        head = wq.load(root)["items"].get(i, {}).get("merged")
+        # 1: not an ancestor. Any other code means git could not tell, so the record stays.
+        if head and autonomy._git(root, "merge-base", "--is-ancestor", head, ref)[0] == 1:
+            wq._append(root, {"ev": "update", "id": i, "merged": None})
+
+
+def _record_accept(p, root, it, pin, known, note, **fields):
+    """Serialize the last recheck with the verdict write, never with the joint check."""
     from . import oslock, verdicts
-    rid = it.get("latest_run") or it.get("run")
+    rid = it.get("latest_run") or it["run"]
     if pin is not None:
         from .grant_actions import merge_change
         try:
             with verdicts.verdict_lock(p, rid, required=True):
-                if why := merge_change(p, root, it, pin):
+                why = merge_change(p, root, it, pin)
+                if why:
                     return why
                 verdicts.verify_locked(p, rid, True, note, "")
-                wq.update(root, it["id"], status="done", verdict=True, **fields)
+                wq.update(root, it["id"], status="done", verdict=True, verdict_run=rid, **fields)
         except oslock.Unlockable as exc:
-            return f"cannot recheck the approved run under its verdict lock: {exc}"
+            return f"cannot recheck the run under its verdict lock: {exc}"
         return None
-    elif rid:
-        try:
-            verdicts.verify(p, rid, True, note)
-        except Exception:  # Without a grant the manual decision still belongs in the queue.
-            pass
-    wq.update(root, it["id"], status="done", verdict=True, **fields)
+
+    # Read once to discover the locks. Acquire them in a fixed order before the queue lock,
+    # then re-read under all locks. Never take an extra verdict lock out of order.
+    may_be_saved = False
+    try:
+        _, _, runs = _decision_view(p, root, it["id"], known)
+        if rid not in runs:
+            return "the run changed during acceptance, retry"
+        with wq.decision_lock(p, root, runs) as check:
+            q, deps, now = _decision_view(p, root, it["id"], known, locked=True)
+            if now != runs:
+                return "the set of runs changed during acceptance, retry"
+            current = q["items"].get(it["id"])
+            confirmed = _same_approval(it, current, known[it["id"]], fields.get("merged"))
+            why, _ = _decision_error(p, current if confirmed else it, q, deps, known)
+            if why:
+                return why
+            before = _rec(p, rid)
+            if not before or before.get("run_id") != rid or before.get("verdict") != known[it["id"]].verdict:
+                return f"cannot recheck run {rid}"
+            check()
+            may_be_saved = True
+            if confirmed:
+                # Keep the person's note and timestamp. Only the merge may still need recording.
+                if not fields.items() <= current.items():
+                    wq._append_many(root, [{"ev": "update", "id": it["id"], **fields}], check)
+                return None
+            try:
+                verdicts.verify_locked(p, rid, True, note, "")
+            except Exception:
+                # After unlock, another writer's verdict could look like our partial write.
+                may_be_saved = _rec(p, rid) != before
+                raise
+            event = {"ev": "update", "id": it["id"], "status": "done", "verdict": True, "verdict_run": rid, **fields}
+            wq._append_many(root, [event], check)
+    except (oslock.Unlockable, OSError, ValueError, RuntimeError) as exc:
+        if not may_be_saved:
+            return f"could not record acceptance for {rid}: {exc}"
+        # A partial write is not proof of failure. Keep the merge and its recovery note.
+        raise RuntimeError(f"acceptance for {rid} may be partly recorded: {exc}. "
+                           "Check the branch, verdict and queue before retrying.") from exc
     return None
 
 
 def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, patterns: list[str],
-          timeout: int, cut: dict | None = None, pin: dict | None = None) -> dict:
+          timeout: int, cut: dict | None = None, pin: dict | None = None, *, known) -> dict:
     """Merge one piece into `target`, confirmed at `tip`; run the joint check; take the merge back when it fails or when
     the project changed under us (#1112); record the outcome. Never raises on git. `halt` in the answer: why nothing
     more may be landed in this batch. #1229: right before the merge, unfinished.begin notes it (the caller drops the
@@ -1114,6 +1293,11 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         tip = str(cut["prev"])                                  # what a failed check takes it back to
         event.update({"from": tip, "cut_off_before": True})
     if new:
+        # Preparing the commit and checking its contents may have taken time since the batch selected it.
+        if pin is None:
+            why, _ = _decision_change(p, root, it, known)
+            if why:
+                return refused(why)
         note = unfinished.begin(p, _top(root), {"id": it["id"], "run": run_id, "branch": branch, "into": target,
                                                 "ref": ref, "prev": tip, "sha": sha, "check": step.get("check"),
                                                 **{k: step[k] for k in ("check_origin", "check_spec") if k in step},
@@ -1183,7 +1367,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
         if chk:
             note += f"; joint check passed: {cmd}"
         try:
-            why = _record_accept(p, root, it, pin, note, merged=at)
+            why = _record_accept(p, root, it, pin, known, note, merged=at)
         except Exception as exc:
             if pin is None:
                 raise
@@ -1227,6 +1411,14 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                            f"{target}, so nothing was taken back: it is still there, not accepted (上次中断留下的合并"
                            "之后又有了提交，没法自动撤回，它还在分支上)"}
         if not back:
+            if new or again:
+                try:
+                    _forget_merged(root, it["id"], ref)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    left = (f"the merge was taken back, but the queue may still say {it['id']} is merged ({exc}): do "
+                            f"not start what waits on it before you have merged {branch} by hand "
+                            "(合并已撤回，但队列里可能还写着已合并；先手动合进来，再开始等它的活)")
+                    row.update(warning=f"{row['warning']}; {left}" if row.get("warning") else f"# {left}", halt=left)
             return {**row, "key": "rolled_back", "why": f"{why}: this merge was rolled back" if new or again else
                     f"{why}; {target} had this commit before, so nothing was taken back"}
         return {**row, "key": "rollback_failed", "head": head, "prev": tip,

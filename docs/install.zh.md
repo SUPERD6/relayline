@@ -248,13 +248,42 @@ ccx undo <run_id> [--apply] [--wrong]   # 撤回某次可写运行改动的文�
 ccx ask "问题"                       # 让另一个模型快速给个第二意见（只读、低强度）
                                     # [--model M [--effort E]] 指定型号，照 security.allowed_models 检查
                                     # [--no-fallback] 型号不可用或额度用完时直接报错，不换型号、不转别家
-ccx archive [--apply] | --restore <run>   # 归档用完的子会话（结果确定时自动归档；
-                                          # sessions.archive = after_run | hours | off）
+ccx archive                         # 预览待归档的子会话。默认在结果确定时自动归档。
+                                    # sessions.archive = after_run | hours | off
+ccx archive --apply                 # 执行归档，或重试归档失败的会话
+                                    # Claude 的共享归档文件必须可读。文件缺失时，先把它放回提示中的路径再重试。
+                                    # 复用和恢复时，按大小和首尾各 64 KB 的内容认归档文件。
+                                    # 所以归档换了硬盘、复制过或从备份还原后，仍能恢复。较大的文件只有中间损坏时看不出来。
+                                    # 被截断或换成别的文件会拒绝：留着它，把原件移回归档路径。
+                                    # 旧版本留下的记录在下次清理前只有文件编号。这类记录如果只剩复制品，
+                                    # 而且原来的路径没有文件，就把它复制回去，再运行 --restore。归档里的那份会留成 .bak 文件。
+                                    # 原来的路径已有更新的对话时，不要用归档盖掉它。
+                                    # 如果原路径又有文件，即使内容相同也暂停复用。要保留已有归档，
+                                    # 先核对两份文件，把原路径的文件移到别处，再重试 --apply。
+                                    # 新建归档时，如果归档目标已有不同内容，先把冲突文件移到别处。
+                                    # Claude 归档和恢复通常直接移动原文件，不留额外备份。在 Linux 和 macOS 上，
+                                    # 优先用禁止覆盖目标的重命名操作，其次用硬链接。两种方式都不可用时，
+                                    # ccx 会停止并保留源文件。复制时先核对副本。移动完成后，ccx 还会检查文件是否能读。
+ccx archive --restore <run>         # 部分恢复失败后，用同一运行编号重试，只恢复当时失败的会话，保留后来归档的会话。
+                                    # 等待重试期间，启动清理会跳过这次请求涉及的所有会话，包括已经恢复的会话。
+                                    # 其他运行即便共用了其中一个会话，也能继续重试无关的会话。
+                                    # 续跑成功取回单个会话后，其他会话仍在归档中也不影响它之后按时归档。
+                                    # 续跑时按工具和会话编号一起匹配，避免取回其他工具的同名会话。
+                                    # Claude 会话文件冲突时保留两份。核对后把原路径的文件移到别处，再重试 --restore。
+                                    # 如果用了硬链接、复制，或目标已有同内容文件，请检查原文件中后来追加的内容。
+                                    # 原文件会保留为同目录下的 <id>.jsonl.*.bak。归档时在 projects 下，恢复时在
+                                    # ccx-archive 下。命令会显示具体路径，后续归档和恢复会保留这份备份。
+                                    # 备份或回退失败时，先核对提示中的路径，移开冲突文件，把原件放回源路径后再重试。
+                                    # DSH 尝试归档后若 workspace.json 暂时缺失，共享该会话的运行都要等文件恢复。
+                                    # 文件回来后，用 --apply 重试归档。恢复失败的那次运行用 --restore <run> 重试。
+                                    # 从未用过桌面端的会话在缺少该文件时仍无需归档。
 ccx batch plan.json                 # 互不依赖的任务并行；多个写任务自动分到不同 worktree（有未提交改动时共用项目目录：先提交）；
                                     # 不认 deps / depends_on（输出里 deps_ignored 会点名）：有先后关系用 ccx q add --plan
                                     # （队列不保留每个任务的 cwd / tier / model / effort / review，加进去时会警告；队列自己路由，审查按默认的 auto）
 ccx q add "标题" --brief "..." [--dep q1] [--check CMD]   # 项目的待办队列；--plan plan.json 一次加整份计划
                                     # （{"tasks": ...} 或 task-split 的 {"pieces": ...}，认 depends_on、files）
+ccx q add ... --request-id 编号      # 不确定上次 q add 成没成功？带同一个编号再发一次：已经排上的原样返回（失败或做完的也是，
+                                    # 不会重跑），不会加两份；同一个编号换了内容、或计划文件改过，会拒绝
 ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；多个写任务各开 worktree（仅限没有未提交改动时），依赖它们的块
                                     # 等你合并并 q done --ok 1；--gate（默认关）让所有下游都等你的结论；
                                     # 依赖失败的块标成 dep_blocked，不再一直卡着
@@ -310,16 +339,17 @@ ccx run --context auto|on|off ...     # 派活时附上主导最近的工作（a
 ccx config set board.github owner/repo   # 可选：对话板同步到你自己的私人仓库（ccx board --sync）
 ccx skills find pdf 表格             # 先在共享技能库里找，别重复写
 ccx skills install [--replace] [--apply]   # 把仓库里的技能链接进 hub（默认先预演），以后 git pull 就是升级
-ccx improve add <技能> "遇到的具体问题" --fix "怎么改"   # 只记真实遇到的问题
+ccx improve add <技能> "遇到的具体问题" --fix "怎么改"   # 不推荐：改进项走 GitHub issue
 ccx mem add "一句话" --by claude     # 写入共享记忆
 ccx mem delta --as codex            # 拿对方新增的条目（hook 会自动运行）
 ccx mem compact                     # 把日志合并进快照
 ccx mem search gradle 签名           # 最相关的排前面（BM25）；--all-words：只要每个词都有的
 ccx mem add "..." --kind 坑          # 偏好|约束|事实|坑|事件；`ccx mem kinds --list` 看归类
 ccx mem compact --by project        # 每个项目一小段场景块，写到 memory/scenes.md
-ccx project init                    # 建项目层（.ccx/；`ccx ctx init` 效果相同）
+ccx project init | status | compact | prune [--apply]   # 项目层（不推荐：`ccx ctx init`，用 `project init`；`ccx inbox`，直接把文件路径给会话）
 ccx ctx add "…" | show              # 项目背景文件
 ccx config set projects.roots "目录;目录" ; ccx projects scan   # 本机项目目录（只存在 hub，不进仓库）
+ccx config set projects.exclude "目录;目录"   # 这些目录不扫（写绝对路径）；临时目录本来就跳过
 ccx projects | projects show <名字>        # 列出项目 / 看一个：路径、简介、先读的规则、最近在做什么
 ccx where "改一下那个桌宠"               # 一句话说的是哪个项目：只有一个明显的才直接给，否则列候选和理由
                                          # 关联工作树归到主仓库；同一远端的两份克隆仍是两个，标 `same_repo_as`；已删除的目录不再推荐
@@ -328,6 +358,10 @@ ccx autonomy --project desk-pet         # 总管不用问能做多少：L0 / L1�
 ccx sync [--apply] [--only skills,memory,hooks,mcp]
 ccx doctor
 ```
+
+**硬盘与上下文防爆护栏（`#1500`）**：新会话开局时，未读交接展示最新 1 条外加最多 **5** 条较早未读的单行摘要（`HANDOFF_OLDER_MAX = 5`），超出条数只写省略计数并推进已读游标（避免下次开局再次刷屏；这些被省略的旧文件一旦超出 `--keep-handoffs` 即可被 `ccx project prune --apply` 归档，归档后仍保留在 `.ccx/archives/` 可查）。`ccx project prune` 默认只读 **dry-run 预览**（`--cwd` 写在 `prune` 前后均可）；加 `--apply` 后：① 仅将超出 `--keep-handoffs`（默认 `50`，始终保留最新 1 条及所有未读交接）的已读旧交接移入 `.ccx/archives/handoffs/`；② 仅将超过 `--keep-reports-days`（默认 `30` 天）的 `.ccx/reports/` 旧文件移入 `.ccx/archives/reports/`；③ hub 的 `runs/` 仅做只读统计（`--keep-runs-days`，默认 `30` 天，不删除账本记录）；④ 仅对干净、已合入基线、未锁定、无活跃/启动中运行、无进行中 git 操作（如 rebase/merge）、无嵌套工作树的 `ccx/*`（或 detached）链接工作树执行不带 `--force` 的 `git worktree remove`（拒绝符号链接/Windows 联结越界，绝不静默删用户非 `ccx/` 分支或未合并改动）。
+
+**可控交接唤醒与回执状态（`#1499`）**：`ccx handoff` 在 `.ccx/handoff.receipts.json` 中严格区分四态：`delivered`（已投递）、`read`（已读）、`accepted`（明确接手）、`blocked`（受阻）；开局展示或只读查看最多只推进到 `read`，绝不算作 `accepted`，也不会将已接手/受阻回退为已读。自动唤醒**默认关闭**（可用 `ccx config set handoff.auto_wake true` 开启，默认 `false`，不启常驻后台服务），仅在显式传 `--wake [--target-session ID]` 或开启配置时，为目标客户端/会话写入按项目隔离的 `UserPromptSubmit` 下一轮唤醒提示（由目标会话下一轮钩子读取，按 `ccx/wake.py` 24 小时后过期，不会直接强推空闲窗口；未传 `--target-session` 时由同目录目标厂商下一个触发轮次的会话接收，同厂商自交接须指定不同 `--target-session` 防止唤醒自己；广播 `--to any` 或无 hook 能力的工具会保持可见待收状态，不静默丢弃）。传入 `--handoff-id ID` 可对同源同内容重投幂等防重，并对不同发送方/目标/正文/会话的冲突重投报错。接收方可用 `ccx handoff --ack ID --by AGENT --state read|accepted|blocked [--step ...] [--reason ...] [--write-receipt]` 回报状态，用 `ccx handoff --receipt-status [--handoff-id ID]` 只读查看；回执固定带 `transfer_lead: false`（不转移总主管权）、不覆盖 `.ccx/handoff.md`、绝不触发循环唤醒，且回执本身不可被再次 `--ack`。
 
 `verify --list` 是经过工程检查的只读待判列表（`{"pending": [...]}`），按时间从新到旧排列。
 它排除运行中、临时、已忽略、已有判定（包括自动判定）、内部和评测运行；`--include-evals` 可包含内部和评测运行，

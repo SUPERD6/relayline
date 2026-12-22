@@ -25,6 +25,10 @@ and one ledger counts the usage of both (costs are API-equivalent estimates; a s
 Two scripted clients exchange one question over MCP. Watch the first client reconnect and recover the same ticket.
 No login or model call. See `docs/mcp-handoff.md` for client setup and limitations.
 
+**Watch two changes fail together.** With Git and Python 3.11+, run `python -I -S -B scripts/demo/joint_check.py`
+or double-click `scripts/demo/try-joint-check.cmd` on Windows. Two scripted workers pass their own checks.
+In a temporary shop project, ccx rolls back the wrong price, keeps the currency change and accepts the repair.
+
 ```bash
 pipx install relayline      # no pipx: python -m pip install relayline (details under "Quick start")
 ccx setup     # setup asks one question; the full steps are under "Quick start"

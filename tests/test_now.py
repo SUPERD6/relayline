@@ -111,6 +111,59 @@ def test_checkpoint_reports_only_state_and_step(project):
     assert not any(key in text for key in ("execution ", "delivery ", "check ", "review ", "decision ", "version unknown"))
 
 
+def test_checkpoint_saved_before_later_work_says_so(project):
+    folder = task(project, "old", "done", "doing")
+    two_days = time.time() - 2 * 86400
+    stamp = datetime.fromtimestamp(two_days, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (folder / "progress.jsonl").write_text(json.dumps({"ts": stamp, "event": "done", "step": 1}) + "\n",
+                                           encoding="utf-8")
+    _run(paths(), project, "later-one", label="Follow-up")              # a run from after the checkpoint (#1550)
+    rows = now(project, "--json")["items"]
+    cp = next(r for r in rows if r["source"] == "checkpoint")
+    assert cp["later"] == 1 and "_saved" not in cp                     # plan.json was just written: the event counts
+    assert "1 run or PR updated since its last entry: may be out of date" in now(project, "--all")
+    (folder / "progress.jsonl").write_text(json.dumps({"ts": datetime.now(timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"), "event": "note"}) + "\n", encoding="utf-8")
+    assert "later" not in next(r for r in now(project, "--json")["items"] if r["source"] == "checkpoint")
+
+
+def test_running_checkpoint_or_one_without_events_follows_its_own_rule(project):
+    folder = task(project, "live", "done", "doing")
+    two_days = time.time() - 2 * 86400
+    stamp = datetime.fromtimestamp(two_days, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (folder / "progress.jsonl").write_text(json.dumps({"ts": stamp, "event": "start", "step": 2}) + "\n",
+                                           encoding="utf-8")
+    (folder / "lock.json").write_text(json.dumps({"pid": 1, "heartbeat": time.time()}), encoding="utf-8")
+    _run(paths(), project, "later-one", label="Follow-up")
+    cp = next(r for r in now(project, "--json")["items"] if r["source"] == "checkpoint")
+    assert "later" not in cp                                            # a live heartbeat: not marked (#1550)
+    (folder / "lock.json").unlink()
+    (folder / "progress.jsonl").unlink()                                # no events: plan.json's time decides
+    os.utime(folder / "plan.json", (two_days, two_days))
+    assert next(r for r in now(project, "--json")["items"] if r["source"] == "checkpoint")["later"] == 1
+
+
+def test_what_counts_as_later_work():
+    from ccx import now as card
+    base = 1_000_000.0
+
+    def rows(*others, saved=base):
+        return [{"source": "checkpoint", "facts": {}, "_saved": saved}, *others]
+
+    def later(items):
+        card._mark_later(items)
+        return items[0].get("later")
+
+    assert card.LATER_S == 600                                          # "ten minutes" in the docs
+    after, close = base + card.LATER_S + 1, base + card.LATER_S - 1
+    assert later(rows({"source": "run", "at": after}, {"source": "github", "at": after},
+                      {"source": "queue", "run_id": "r", "at": after})) == 3
+    assert later(rows({"source": "queue", "at": after}, {"source": "session", "at": after},
+                      {"source": "message", "at": after}, {"source": "run", "at": close},
+                      {"source": "run", "at": None})) is None
+    assert later(rows({"source": "run", "at": after}, saved=None)) is None    # a running checkpoint is not marked
+
+
 @pytest.mark.parametrize("accepted", [False, True])
 def test_queue_retry_folds_previous_run(project, accepted):
     p = paths()
@@ -918,6 +971,31 @@ def test_github_last_snapshot_after_failure_and_corrupt_cache(project, github):
     assert len(log.read_text(encoding="utf-8").splitlines()) == 3  # initial pair, then one failed open request
 
 
+@pytest.mark.parametrize("damaged", [
+    [], None, {}, {"pulls": {}, "limited": False}, {"pulls": "", "limited": False},
+    {"failed": 1}, {"failed": True, "pulls": None},
+], ids=["array", "null", "empty", "object-pulls", "string-pulls", "numeric-failure", "invalid-failed-snapshot"])
+def test_github_recent_bad_cache_refreshes_without_force(project, github, damaged):
+    state, log = github
+    state.write_text("[]", encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"
+    cache, = paths().state.glob("now-github-*.json")
+    cache.write_text(json.dumps(damaged), encoding="utf-8")
+    assert now(project, "--json")["github"] == "live"
+    assert now(project, "--json")["github"] == "cached"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 4  # two lookups, each open and merged
+
+
+def test_github_refresh_overrides_failure_without_snapshot(project, github):
+    state, log = github
+    state.write_text("error", encoding="utf-8")
+    assert now(project, "--json")["github"] == "unavailable"
+    state.write_text("[]", encoding="utf-8")
+    assert now(project, "--json")["github"] == "unavailable"
+    assert now(project, "--refresh", "--json")["github"] == "live"
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 3
+
+
 @pytest.mark.parametrize("damaged", [[], {"pulls": {}, "limited": False}, {"pulls": "", "limited": False}],
                          ids=["array-root", "object-pulls", "string-pulls"])
 def test_github_invalid_cache_shape_still_backs_off(project, github, damaged):
@@ -986,6 +1064,45 @@ def test_github_retry_after_backoff(project, github):
     assert len(log.read_text(encoding="utf-8").splitlines()) == 5
 
 
+def test_github_cancelled_check_is_neither_a_failure_nor_a_pass(project, github):
+    state, log = github
+    cancelled = {"name": "build", "conclusion": "CANCELLED"}
+    ok = {"name": "build", "conclusion": "SUCCESS"}
+    merged = datetime.now(timezone.utc).isoformat()
+    state.write_text(json.dumps([
+        _pr(1, statusCheckRollup=[cancelled, ok]),
+        _pr(2, statusCheckRollup=[ok, cancelled], state="MERGED", mergedAt=merged),
+        _pr(3, statusCheckRollup=[cancelled], isDraft=True),
+        _pr(4, statusCheckRollup=[cancelled, {"status": "IN_PROGRESS"}]),
+        _pr(5, statusCheckRollup=[cancelled, {"conclusion": "FAILURE"}]),
+        _pr(6, statusCheckRollup=[{"state": "ERROR"}, cancelled]),
+    ]), encoding="utf-8")
+    live = now(project, "--json")
+    assert live["github"] == "live"
+    rows = {r["number"]: (r["group"], r["status"], r["facts"]["ci"]) for r in live["items"]}
+    assert rows == {
+        1: ("stuck", "ready", "cancelled"), 2: ("merged", "merged", "cancelled"),
+        3: ("stuck", "draft", "cancelled"), 4: ("running", "ready", "pending"),
+        5: ("stuck", "ready", "failing"), 6: ("stuck", "ready", "failing"),
+    }
+    assert now(project, "--offline", "--json")["items"] == live["items"]
+    text = now(project, "--offline", "--all")
+    assert text.count("CI includes cancellations") == 3 and text.count("CI failing") == 2
+    assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_github_cancelled_checks_are_not_counted_as_failures_in_short_card(project, github):
+    state, _ = github
+    _run(paths(), project, "sent", label="Delivery to inspect")
+    checks = [_pr(n, statusCheckRollup=[{"conclusion": "CANCELLED"}]) for n in range(1, 30)]
+    checks.append(_pr(30, statusCheckRollup=[{"state": "ERROR"}]))
+    state.write_text(json.dumps(checks), encoding="utf-8")
+    short = now(project)
+    assert "Delivery to inspect" in short and len(short) <= 1200
+    assert "30 open PRs · 1 failing · 29 with cancellations" in short
+    assert "awaiting acceptance" in short
+
+
 def test_github_short_card_keeps_local_delivery(project, github):
     state, _ = github
     _run(paths(), project, "sent", label="Delivery to inspect")
@@ -1010,20 +1127,21 @@ def gh_audit_site(github, tmp_path_factory, monkeypatch):
         "    return os.path.dirname(path) == state and re.fullmatch(\n"
         "        r'now-github-[0-9a-f]+\\.json(\\.[0-9a-f]+\\.tmp)?', os.path.basename(path))\n"
         "def audit(event, args):\n"
+        "    online = '--offline' not in sys.argv\n"
         "    if event in ('subprocess.Popen', 'os.posix_spawn'):\n"
         "        # POSIX can report both events for one launch. Windows Popen reports a command line.\n"
         "        exe, cmd = args[:2]\n"
-        "        if '--offline' not in sys.argv:\n"
+        "        if online:\n"
         "            if exe == sys.executable and cmd[:len(gh)] == gh: return\n"
         "            if (os.name == 'nt' and event == 'subprocess.Popen' and exe is None\n"
         "                    and isinstance(cmd, str) and cmd.startswith(subprocess.list2cmdline(gh) + ' ')): return\n"
         "    elif event == 'open':\n"
-        "        if args[0] == os.devnull: return  # gh's stdin is subprocess.DEVNULL (O_RDWR)\n"
-        "        if not args[2] & (os.O_CREAT | os.O_WRONLY | os.O_RDWR) or cache(args[0]): return\n"
+        "        if not args[2] & (os.O_CREAT | os.O_WRONLY | os.O_RDWR | os.O_TRUNC | os.O_APPEND): return\n"
+        "        if online and (args[0] == os.devnull or cache(args[0])): return\n"
         "    elif event == 'os.mkdir':\n"
-        "        if args[0] == state: return\n"
+        "        if online and args[0] == state: return\n"
         "    elif event == 'os.rename':\n"
-        "        if cache(args[0]) and cache(args[1]): return\n"
+        "        if online and cache(args[0]) and cache(args[1]): return\n"
         "    elif event not in ('os.remove', 'os.rmdir', 'os.truncate', 'os.utime', 'os.chmod', 'os.system',\n"
         "                        'os.spawn', 'socket.connect'): return\n"
         "    print('unexpected side effect', event, args[0], file=sys.stderr)\n"
@@ -1055,6 +1173,19 @@ def test_github_audit_process_events(gh_audit_site, monkeypatch, event):
         audit(event, (python, argv, {}))
 
 
+def test_github_audit_rejects_offline_cache_writes(gh_audit_site, monkeypatch):
+    import runpy
+
+    monkeypatch.setattr(sys, "argv", ["probe", "--offline"])
+    audit = runpy.run_path(str(gh_audit_site))["audit"]
+    cache = str(paths().state / "now-github-123abc.json")
+    tmp = cache + ".abc.tmp"
+    for event, args in [("os.mkdir", (str(paths().state),)), ("open", (tmp, "w", os.O_CREAT | os.O_WRONLY)),
+                        ("open", (cache, "r+", os.O_RDWR)), ("os.rename", (tmp, cache))]:
+        with pytest.raises(PermissionError):
+            audit(event, args)
+
+
 def test_github_only_gh_and_hub_cache(project, github, tmp_path, gh_audit_site):
     state, log = github
     state.write_text("[]", encoding="utf-8")
@@ -1067,6 +1198,14 @@ def test_github_only_gh_and_hub_cache(project, github, tmp_path, gh_audit_site):
     assert {tmp_path / f for f in after if after[f] != before.get(f) or f not in before} == {paths().state, cache, log}
     assert before.items() <= after.items()
     assert len(log.read_text(encoding="utf-8").splitlines()) == 2
+    for status in ("cached", "unavailable"):
+        if status == "unavailable":
+            cache.write_text("[]", encoding="utf-8")
+        before = snapshot(tmp_path)
+        mtime = cache.stat().st_mtime_ns
+        assert now(project, "--offline", "--json", expected_stderr="audit active\n")["github"] == status
+        assert snapshot(tmp_path) == before
+        assert cache.stat().st_mtime_ns == mtime
 
 
 def test_github_ignores_unrelated_remotes_and_nested_project(project, github):

@@ -72,11 +72,7 @@ def test_every_frozen_command_option_and_positional_is_still_there():
         assert v["positionals"] == now[k]["positionals"][:len(v["positionals"])], k
 
 
-# `plan` passes everything after it to task-split (add_help=False), so `ccx plan -h` is not argparse's help
-OWN_HELP = {"plan"}
-
-
-@pytest.mark.parametrize("path", sorted(k for k in FROZEN if k and k not in OWN_HELP))
+@pytest.mark.parametrize("path", sorted(k for k in FROZEN if k))
 def test_every_frozen_command_still_parses_its_help(path, capsys):
     argv = path.split() + ["-h"]
     with pytest.raises(SystemExit) as e:
@@ -86,6 +82,15 @@ def test_every_frozen_command_still_parses_its_help(path, capsys):
 
 def test_plan_still_passes_its_words_on():
     assert cli.parse(["plan", "size", "x"]).args == ["size", "x"]
+    assert cli.parse(["plan", "size", "-h"]).args == ["size", "-h"]
+
+
+@pytest.mark.parametrize("flag", ["-h", "--help"])
+def test_plan_help_prints_usage(flag, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["plan", flag])
+    assert e.value.code == 0
+    assert capsys.readouterr().out.startswith("usage: ccx plan [-h]")
 
 
 @pytest.mark.parametrize("name", cli.DEV)
@@ -167,7 +172,9 @@ ROUTE_ADVANCED = ("--role --cwd --mode --to --parallel --files --independent-par
 ADVANCED = {"route": ROUTE_ADVANCED,
             "propose": ROUTE_ADVANCED + " --days",
             "way": "--kind --with --from --force --label --days --include-evals",
-            "handoff": "--title --session --no-model --max-chars --minutes --difficulty --risk"}
+            "handoff": ("--title --session --no-model --max-chars --minutes --difficulty --risk "
+                        "--handoff-id --wake --target-session --ack --state --step --reason "
+                        "--write-receipt --receipt-status")}
 
 
 def _command(name: str) -> argparse.ArgumentParser:
@@ -187,7 +194,7 @@ def test_help_lists_the_common_options_first_and_the_rest_under_advanced(name):
     # no option sits in a third group, and grouping hides none of them
     every = {o for a in p._actions for o in a.option_strings} - {"-h", "--help"}
     assert main | rare == every
-    assert [o for a in p._actions if a.required for o in a.option_strings] == (["--to"] if name == "handoff" else [])
+    assert [o for a in p._actions if a.required for o in a.option_strings] == []
     text = p.format_help()
     for o in every:
         assert re.search(r"\n  " + re.escape(o) + r"(\s|$)", text), o

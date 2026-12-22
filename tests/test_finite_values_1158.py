@@ -2,7 +2,7 @@
 written to the ledger or in a ledger row being read, is not written out, not shown, and does not raise; the field is
 read as "not known" (a count as 0, an amount as absent) and every other row, and every other field of the same row,
 gives what it gives with no bad number. Each case is checked against a control: the same rows with the bad value
-replaced by that "not known"."""
+replaced by that "not known". An unknown duration adds zero to the total and is counted separately (#1482)."""
 import json
 import math
 import time
@@ -51,18 +51,34 @@ class TestAppend(Base):
         ledger.append(self.p, record)
         return _strict(self.p.ledger.read_text(encoding="utf-8"))      # raises when Infinity / NaN was written
 
+    def expected_row(self, field, *controls):
+        rows = self.written(_record(*controls))
+        if field == "seconds":
+            # The zero-duration control preserves the expected total and every other field.
+            self.assertNotIn("seconds_unknown", rows[0])
+            rows[0]["seconds_unknown"] = 1
+        return rows
+
+    def test_unknown_durations_are_counted_separately_from_a_measured_zero(self):
+        zero = _attempt(seconds=0)
+        expected, = self.written(_record(_attempt(), zero, zero, zero))
+        self.assertEqual(expected["seconds"], 1.5)
+        self.assertNotIn("seconds_unknown", expected)
+        got, = self.written(_record(_attempt(), zero, _attempt(seconds=None), _attempt(seconds=NAN)))
+        self.assertEqual(got, {**expected, "seconds_unknown": 2})
+
     def test_a_bad_number_in_one_attempt_is_not_written(self):
         for name, make, neutral in ATTEMPT_CASES:
             for kind, bad in BAD.items():
                 with self.subTest(field=name, bad=kind):
                     got = self.written(_record(_attempt(), make(bad)))
-                    self.assertEqual(got, self.written(_record(_attempt(), neutral)))
+                    self.assertEqual(got, self.expected_row(name, _attempt(), neutral))
 
     def test_a_bad_number_in_the_only_attempt(self):
         for name, make, neutral in ATTEMPT_CASES:
             for kind, bad in BAD.items():
                 with self.subTest(field=name, bad=kind):
-                    self.assertEqual(self.written(_record(make(bad))), self.written(_record(neutral)))
+                    self.assertEqual(self.written(_record(make(bad))), self.expected_row(name, neutral))
 
     def test_what_the_slim_row_has_no_rule_for_is_still_not_written_as_infinity(self):
         """`check_baseline_seconds` is copied as it is: a row with an `inf` / `NaN` there is written with a null (an

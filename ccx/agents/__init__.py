@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import time
 
 from ..config import DELEGATE_AGENTS
@@ -31,6 +32,14 @@ def leads() -> tuple[str, ...]:
     """Agents that can sit in the lead's chair (`can_lead`: a start hook and memory wiring): the `--as` choices.
     A tool becomes a possible lead by saying so in its adapter, not by an edit to each command."""
     return tuple(a.name for a in all_adapters() if a.can_lead)
+
+
+def can_ask(name: str, version: str | None) -> bool:
+    """Its login, quota and model commands exist in this version (what `--version` printed). An older program can take
+    them for something else, e.g. a login-status question for a login."""
+    since = get(name).asks_since
+    m = re.search(r"\d+(?:\.\d+)+", version or "")
+    return not since or bool(m) and tuple(map(int, m.group(0).split("."))) >= since
 
 
 def quota_readers() -> tuple[str, ...]:
@@ -130,21 +139,47 @@ def cache_login(p, agent: str, logged_in: bool) -> None:
     from ..workspace import canonical
     data = _login_cache(p)
     data[agent] = {"ts": time.time(), "home": str(canonical(get(agent).home())),
-                   "logged_in": logged_in, "source": "doctor"}
+                   "logged_in": logged_in, "source": "doctor", **_kept_version(data.get(agent))}
     _save_readiness(p, data)
 
 
-def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
-    """Installed + local login evidence. Only doctor results use quota.auto_refresh_min caching.
+def _kept_version(entry) -> dict:
+    """The version part of a saved entry, carried over when the login part is written again."""
+    cli = entry.get("cli") if isinstance(entry, dict) else None
+    return {"cli": cli} if isinstance(cli, dict) else {}
+
+
+def cache_version(p, agent: str, version: str, binary: list) -> None:
+    """The version the CLI gave, with the program it was asked of (ccx/available.py)."""
+    data = _login_cache(p)
+    old = data.get(agent)
+    data[agent] = {**(old if isinstance(old, dict) else {}),
+                   "cli": {"version": version, "at": time.time(), "binary": binary}}
+    _save_readiness(p, data)
+
+
+def cached_version(p, agent: str, binary: list) -> dict | None:
+    """{"version", "at"} when it was asked of this same program, else None."""
+    cli = _kept_version(_login_cache(p).get(agent)).get("cli") or {}
+    ok = cli.get("binary") == binary and isinstance(cli.get("version"), str) and isinstance(cli.get("at"), (int, float))
+    return {"version": cli["version"], "at": cli["at"]} if ok else None
+
+
+def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> dict[str, dict]:
+    """Installed + local login evidence. Only doctor results use quota.auto_refresh_min caching (max_age_min instead,
+    when given: with auto_refresh_min = 0 routing uses no kept answer, `ccx agents --now` still has to).
 
     Credential paths are stat'ed on every file-based check, never read. No CLI or network calls.
-    A fresh doctor result also covers OS keychains. A newer login file invalidates that result.
+    A fresh doctor result also covers OS keychains. A newer login file invalidates that result; for a tool without one,
+    "logged out" counts 5 minutes at most.
     Missing files mean Unknown: a keychain or environment login may exist. Presence is not token validity.
     """
     from ..config import provider_of
     from ..runners import find_bin
     from ..workspace import canonical
-    interval = max(0, float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)) * 60
+    if max_age_min is None:
+        max_age_min = float((cfg.get("quota") or {}).get("auto_refresh_min", 60) or 0)
+    interval = max(0, max_age_min) * 60
     data, out, now = _login_cache(p), {}, time.time()
     for agent in names if names is not None else NAMES:
         pv = provider_of(cfg, agent)
@@ -156,7 +191,9 @@ def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
         cached = data.get(agent)
         cached = cached if isinstance(cached, dict) else {}
         try:
-            fresh = 0 <= now - float(cached.get("ts", 0)) < interval
+            # "logged out" goes stale when the person logs in. With a login file that shows; without one it holds briefly
+            told_no = cached.get("logged_in") is False and ad is not None and not ad.login_files
+            fresh = 0 <= now - float(cached.get("ts", 0)) < (min(interval, 300) if told_no else interval)
         except (TypeError, ValueError):
             fresh = False
         login_mtime = None
@@ -186,11 +223,12 @@ def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
         row = {"ts": cached["ts"] if source == "doctor" else now,
                "home": key, "binary": str(found), "installed": bool(found), "logged_in": logged,
                "login_state": "unknown" if logged is None else "logged_in" if logged else "not_logged_in",
-               "ready": bool(found and logged), "source": source}
+               "ready": bool(found and logged), "source": source, "login_file_at": login_mtime}
         row["why"] = (f"{agent}: not installed" if not found else
                       f"{agent}: no login file found; keychain or env login possible" if logged is None else
                       f"{agent}: installed, {'logged in' if logged else 'not logged in'}")
-        data[agent] = out[agent] = row
+        out[agent] = row
+        data[agent] = {**row, **_kept_version(cached)}
     _save_readiness(p, data)
     return out
 

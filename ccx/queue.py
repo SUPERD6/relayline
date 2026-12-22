@@ -17,14 +17,17 @@ says done (#1224): see judged(), which marks such items on what was just loaded 
 them starts or lands until the verdict is changed or a newer run of the piece passes."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import random
+import re
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from decimal import Decimal, ROUND_DOWN, localcontext
 from pathlib import Path
 
@@ -281,12 +284,23 @@ def load(root: Path) -> dict:
     return from_events(root, _events(lines))
 
 
-def _events(lines):
-    for line in lines:
-        try:
-            yield json.loads(line)
-        except ValueError:
+def _events(lines, *, skip_damaged=True):
+    # read_text normalizes CR/LF. Other splitlines() boundaries can be part of a JSON string.
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
             continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            if skip_damaged:
+                continue
+            raise
+        except (ValueError, RecursionError):
+            # Integer and nesting limits can stop the decoder even on a complete record.
+            raise ValueError(f"check queue.jsonl line {number}: cannot decode event object") from None
+        if not isinstance(event, dict):
+            raise ValueError(f"check queue.jsonl line {number}: expected an event object")
+        yield event
 
 
 def from_events(root: Path, events) -> dict:
@@ -301,8 +315,11 @@ def from_events(root: Path, events) -> dict:
             items[it["id"]] = it
             order.append(it["id"])
         elif ev.get("ev") == "update" and ev.get("id") in items:
-            items[ev["id"]].update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
-            items[ev["id"]]["updated"] = ev["ts"]
+            it = items[ev["id"]]
+            if "verdict" in ev or ("run" in ev and ev["run"] != it.get("run")):
+                it.pop("verdict_run", None)  # a retry or an older writer must not inherit a prior binding
+            it.update({k: v for k, v in ev.items() if k not in ("ev", "ts", "id")})
+            it["updated"] = ev["ts"]
         elif ev.get("ev") == "meta":
             meta.update({k: v for k, v in ev.items() if k not in ("ev", "ts")})
     return {"items": items, "order": order, "budget_usd": meta.get("budget_usd"), "meta": meta, "root": str(root)}
@@ -317,7 +334,38 @@ def norm_id(x, items: dict | None = None) -> str:
     return s
 
 
-def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, **extra) -> dict:
+def request_digest(content) -> str:
+    return hashlib.sha256(json.dumps(content, sort_keys=True, ensure_ascii=False, default=str).encode(
+        "utf-8", "surrogatepass")).hexdigest()
+
+
+def _own_id(request_id: str) -> str:
+    from .handoff_store import KEY          # one rule for a caller's own ids, also over MCP
+    if not re.fullmatch(KEY, request_id):
+        raise ValueError(f"request id {request_id[:60]!r}: use 1 to 64 letters, digits or . _ - and start with a letter "
+                         "or digit")
+    return request_id
+
+
+def _asked_before(q: dict, request_id: str, digest: str) -> dict | None:
+    """The piece an earlier add with this id made (#1573), or None. ValueError when that one asked for something else."""
+    def key(o) -> str:                      # a plan's pieces share the id: "KEY#<plan id>"
+        return str(o or "").partition("#")[0]
+
+    same = [o for o in q["items"].values() if o.get("request_id") and key(o["request_id"]) == key(request_id)]
+    if other := next((o for o in same if o.get("request_digest") != digest), None):
+        raise ValueError(f"request id {key(request_id)!r} was used for other work ({other['id']}, "
+                         f"{str(other.get('title'))[:60]!r}); nothing was added: use a new id for new work")
+    return next((o for o in same if o["request_id"] == request_id), None)
+
+
+def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, request_id: str | None = None,
+        piece_of: tuple[str, str, str] | None = None, **extra) -> dict:
+    """`request_id`: the caller's own name for this request. Asked again with the same content, the piece already
+    there is returned with `already_queued` (#1573). `piece_of`: (the plan's request id and digest, this piece's id
+    in the plan), given by add_plan."""
+    if request_id is not None:
+        _own_id(request_id)
     with _lock(root):
         q = load(root)
         deps = [norm_id(d, q["items"]) for d in deps]           # `--dep 1` means q1
@@ -326,6 +374,14 @@ def add(root: Path, title: str, brief: str, deps=(), parent: str | None = None, 
         unknown = [d for d in deps if d not in q["items"]]
         if unknown:
             raise ValueError(f"unknown dependencies: {', '.join(unknown)}")
+        if request_id is not None or piece_of:
+            if piece_of:
+                request_id, digest = f"{piece_of[0]}#{piece_of[2]}", piece_of[1]
+            else:
+                digest = request_digest([title, brief, deps, parent, {k: v for k, v in extra.items() if v is not None}])
+            if old := _asked_before(q, request_id, digest):
+                return {**old, "already_queued": True}
+            extra = {**extra, "request_id": request_id, "request_digest": digest}
         it = {"id": f"q{n}", "title": title, "brief": brief, "deps": list(deps), "parent": parent, "depth": depth,
               **{k: v for k, v in extra.items() if v is not None}}
         _append(root, {"ev": "add", **it})
@@ -381,7 +437,7 @@ def current_budget(root: Path) -> float | None:
     except FileNotFoundError:
         lines = []
     try:
-        return from_events(root, (json.loads(line) for line in lines if line.strip()))["budget_usd"]
+        return from_events(root, _events(lines, skip_damaged=False))["budget_usd"]
     except (AttributeError, TypeError, KeyError) as exc:
         raise ValueError("cannot read the queue budget") from exc
 
@@ -405,13 +461,26 @@ def awaiting_merge(it: dict) -> bool:
                 and it["verified_run"] == it.get("run"))
 
 
-def record_run_verdict(record: dict, *, granted: bool = False) -> None:
-    """Persist an explicit verify on the exact unverified piece, including later changes of verdict."""
+def verdict_fields(it: dict, ok: bool) -> dict:
+    """The exact q done update, apart from a merge that must be checked in Git."""
+    fields = {"status": "done" if ok else "failed", "verdict": ok}
+    if it.get("why"):
+        fields["why"] = None  # your verdict settles why it was stuck (#1053)
+    if it.get("run"):
+        fields["verdict_run"] = it.get("latest_run") or it["run"]
+    if it["status"] == "unverified" and ok:
+        fields["verified_run"] = it.get("run")
+    return fields
+
+
+def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
+    """Persist an explicit verify on the exact unverified piece, including later changes of verdict. The answer is
+    None, or what to do when a merge was left out because another one is running."""
     from .workspace import worktree_repo
 
     label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
     if not isinstance(label, str) or not label.startswith("q:") or not cwd or not rid:
-        return
+        return None
     item_id = label[2:]
     repo = worktree_repo(cwd)
     for root in dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None)):
@@ -426,10 +495,11 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> None:
             it = load(root)["items"].get(item_id, {})
             if it.get("run") != rid:
                 continue
-            if it["status"] != "unverified" and not (it["status"] == "done" and it.get("verified_run") == rid):
-                return
+            if it["status"] != "unverified" and not (it["status"] == "done" and it.get("verified_run") == rid
+                                                     and it.get("verdict_run", rid) == rid):
+                return None
             event = {"ev": "update", "id": item_id, "status": "done", "verified_run": rid,
-                     "verdict": record["verdict"]["ok"]}
+                     "verdict_run": rid, "verdict": record["verdict"]["ok"]}
             if event["verdict"] and it.get("worktree") and not it.get("merged"):
                 if not granted:
                     head = landed_head(root, it)
@@ -438,7 +508,12 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> None:
             _append(root, event)
         close_parents(root)
         propagate(root)
-        return
+        if event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
+            from .accept import merge_running
+            say = merge_running(root, [item_id])
+            return {"ids": [item_id], "next": say} if say else None
+        return None
+    return None
 
 
 def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
@@ -490,70 +565,186 @@ def held_by(q: dict, it: dict, gate: bool = False) -> list[str]:
     return out
 
 
-def judged(p, q: dict, also=()) -> dict:
+@dataclass(frozen=True)
+class DecisionRuns:
+    """The runs to lock, and the particular run whose verdict the piece uses (#1414)."""
+    ids: frozenset[str]
+    target: str
+    verdict: dict | None
+    error: str | None
+
+
+def judge_runs(p, q: dict, ids, *, dry_run=False) -> dict[str, DecisionRuns]:
+    """Annotate only the named items, using the same rule for q done and ordinary q accept."""
+    relevant = {i: q["items"][i] for i in ids if i in q["items"]}
+    runs: dict[str, DecisionRuns] = {}
+    judged(p, {"items": relevant}, also=relevant, decision_runs=runs, dry_run=dry_run)
+    return runs
+
+
+def note_resume(p, parent: str, child: str, *, publish=None) -> None:
+    """Publish a queue resume and its parent link together, or backfill a confirmed older link."""
+    from . import verdicts
+    from .autonomy import _is_run_id
+
+    if not _is_run_id(parent) or not _is_run_id(child):
+        raise ValueError("cannot record an invalid resume identifier")
+    # A decision can lock the parent before it knows the child exists. Take that same
+    # lock before sessionguard.start takes the archive lock, as verify_locked does.
+    with verdicts.verdict_lock(p, parent):
+        if publish is not None:
+            publish()
+        try:
+            (p.runs / parent / f"q-resume.{child}").touch(exist_ok=False)
+        except FileExistsError:
+            pass  # immutable, including when two readers identify the same older resume
+
+
+@contextmanager
+def decision_lock(p, root: Path, runs):
+    """Take verdict locks in a fixed order, then the queue lock, for the last read and write only."""
+    from . import autonomy, verdicts
+
+    def check():
+        if not held():
+            raise RuntimeError("queue lock lost")
+
+    with ExitStack() as stack:
+        for rid in sorted(runs):
+            if not autonomy._is_run_id(rid):
+                raise ValueError("cannot recheck an invalid run identifier")
+            stack.enter_context(verdicts.verdict_lock(p, rid))
+        held = stack.enter_context(_lock(root))
+        yield check
+
+
+def judged(p, q: dict, also=(), *, decision_runs: dict[str, DecisionRuns] | None = None, dry_run=False) -> dict:
     """#1224: read what was said about each done item's run and mark q (from load(); in memory only, never written).
 
     `rejected` (a done item): why nothing may build on it, with what to do. The newest run of the piece (the item's
     run, or a later `ccx resume` of it) is one the person or the lead said is wrong, or it redoes such a run and has
     not passed (assessment.why_stop). ccx's own soft verdicts never count.
-    `latest_run`: only when some run of the piece was said to be wrong and a newer run exists: that newer run is the
-    one whose verdict counts now.
-    An item none of whose runs was said to be wrong gets neither. Returns q.
+    `latest_run`: the newer run whose verdict counts after a rejection. An explicit queue decision on a
+    resume stays with it even when approving it cleared the only rejection. Returns q.
 
-    What it reads: the ledger and each done item's run record. The runs folder is listed only for an item found
-    said to be wrong, and then only the records of runs that are about it are opened: the ledger's rows labelled
-    for it, and runs not booked yet. Items not done are left alone, except those named in `also` (`q done`, whose
-    verdict has to reach the newest run whatever the item's status)."""
+    Normally reads the ledger and each done item's run record, looking for redos only after a rejection.
+    Explicit decisions (also) include unfinished pieces and look for rejections in the run records
+    even if the ledger append failed. Ordinary accept, q done and its preview must agree on the latest run.
+    For a decision, report the runs we could confirm per piece, even before a rejection. This lets the
+    caller detect a lost resume on a later read and lock just the runs involved in each decision. Check their
+    records too: a verdict can be saved before its ledger entry (#1414)."""
     from .assessment import assess, why_stop
 
+    also = set(also)
     items = {i: it for i, it in q["items"].items() if it.get("run") and (it.get("status") == "done" or i in also)}
     if not items:
         return q
-    rec = _records(p)
-    said, labels = _ledger_says(p)
+    deciding = bool(also) or decision_runs is not None
+    rec = _records(p, confirm=deciding)
+    locations = {} if deciding else None
+    said, labels = _ledger_says(p, locations)
 
     def parent_run(r):
         """The run this one redoes: not one it only shares a session with for a new piece (`continued`)."""
         up = (r or {}).get("resumed_from")
         return up if isinstance(up, str) and not r.get("continued") else None
 
-    def redoes(run_id, first):
+    def redoes(run_id, first, missing=None):
         """Is run_id a redo of `first`, directly or through other redos?"""
         seen: set = set()
         while run_id and run_id not in seen and len(seen) < 50:
             seen.add(run_id)
-            run_id = parent_run(rec(run_id))
+            record = rec(run_id)
+            if record is None and missing is not None and _not_older(run_id, first):
+                missing.add(run_id)
+            run_id = parent_run(record)
             if run_id == first:
                 return True
         return False
 
     unbooked: list | None = None          # runs without a ledger row yet (still running), listed once, if at all
 
-    def latest(item_id, first):
+    def redos(item_id, first):
         nonlocal unbooked
         if unbooked is None:
             unbooked = [d.name for d in (p.runs.iterdir() if p.runs.exists() else [])
                         if d.name not in labels and not (d / "final.row").exists()]
-        mine = [r for r, label in labels.items() if label == f"q:{item_id}"]
-        found = []
+        label = f"q:{item_id}"
+        mine = [r for r in labels if labels[r] == label]
+        found, missing = [], set()
+        cwd = (rec(first) or {}).get("cwd")
         for r in {*mine, *unbooked}:
-            if r != first and _not_older(r, first) and redoes(r, first):
-                ts = rec(r).get("ts")
+            if r == first or not _not_older(r, first):
+                continue
+            # A resume keeps the label and cwd. Either its row or a readable child can
+            # identify an unreadable link. A q1 in a different project cannot.
+            record = rec(r) or {}
+            same = cwd and locations is not None and (
+                locations.get(r) == cwd or (record.get("label") == label and record.get("cwd") == cwd))
+            if redoes(r, first, missing if same else None):
+                ts = record.get("ts")
                 found.append((float(ts) if isinstance(ts, (int, float)) else 0.0, r))
+        return found, min(missing, default=None)
+
+    def latest(first, found):
         if not found:
             return first
         ups = {parent_run(rec(r)) for _, r in found}       # same time: the run nothing else redid is the later one
         return max(found, key=lambda x: (x[0], x[1] not in ups, x[1]))[1]
 
+    def lost_resume(first, ids):
+        """Links can stop a decision, never supply a verdict or establish a target on their own."""
+        from .autonomy import _is_run_id
+
+        linked = set()
+        for parent in sorted(ids):
+            if not _is_run_id(parent):
+                return parent
+            for path in (p.runs / parent).iterdir():
+                if path.name.startswith("q-resume."):
+                    child = path.name.removeprefix("q-resume.")
+                    if child not in ids or parent_run(rec(child)) != parent:
+                        return child or parent
+                    linked.add(child)
+        # Only a row with this piece's label AND cwd can flag a missing record in redos().
+        # Preserve every other confirmed edge across a preview, lock acquisition and a later command.
+        if not dry_run:
+            cwd = rec(first).get("cwd")
+            for child in sorted(ids - {first} - linked):
+                if not cwd or locations.get(child) != cwd:
+                    note_resume(p, parent_run(rec(child)), child)
+        return None
+
     for item_id, it in items.items():
         first = it["run"]
-        if not (assess(rec(first))["decision"] == "rejected"
-                or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first))):
+        bound = it.get("verdict_run", first)
+        rejected = (assess(rec(first))["decision"] == "rejected"
+                    or any(redoes(r, first) for r in _later_said_no(said, labels, item_id, first)))
+        if not rejected and bound == first and decision_runs is None and item_id not in also:
             continue
-        new = latest(item_id, first)
+        found, missing = redos(item_id, first)
+        rejected = rejected or any(assess(rec(r))["decision"] == "rejected" for _, r in found)
+        ids = frozenset(r for _, r in found) | {first}
+        if not isinstance(bound, str) or bound not in ids:
+            missing = bound or first
+            bound = first
+        new = latest(first, found) if rejected else bound
+        if decision_runs is not None or item_id in also:
+            if not rec(first):
+                missing = first
+            if not missing:
+                try:
+                    missing = lost_resume(first, ids)
+                except (OSError, ValueError):
+                    missing = first
+            error = f"cannot confirm run {missing} for {item_id}, check its record and retry" if missing else None
+            if decision_runs is not None:
+                decision_runs[item_id] = DecisionRuns(ids, new, (rec(new) or {}).get("verdict"), error)
+            elif error:  # q done preview
+                raise ValueError(error)
         if new != first:
             it["latest_run"] = new
-        if it["status"] != "done":
+        if not rejected or it["status"] != "done":
             continue
         said_now = assess(rec(new))
         if said_now["decision"] == "rejected":
@@ -569,7 +760,7 @@ def judged(p, q: dict, also=()) -> dict:
     return q
 
 
-def _records(p):
+def _records(p, *, confirm=False):
     """run id -> its record (None when missing or unreadable), each read once."""
     from . import ledger
     cache: dict = {}
@@ -578,15 +769,17 @@ def _records(p):
         if run_id not in cache:
             try:
                 got = ledger.load_run(p, run_id)
-                cache[run_id] = got if isinstance(got, dict) else None
+                if not isinstance(got, dict) or (confirm and got.get("run_id") != run_id):
+                    got = None
+                cache[run_id] = got
             except (OSError, ValueError):
                 cache[run_id] = None
         return cache[run_id]
     return rec
 
 
-def _ledger_says(p) -> tuple[dict, dict]:
-    """({run id: the ok of its last verdict that is not soft}, {run id: its row's label}) from one ledger read."""
+def _ledger_says(p, locations=None) -> tuple[dict, dict]:
+    """Last explicit verdicts and run labels by ID. For decisions, collect working directories in the same read."""
     from . import ledger
     said: dict = {}
     labels: dict = {}
@@ -598,6 +791,8 @@ def _ledger_says(p) -> tuple[dict, dict]:
             said[run_id] = row.get("ok")
         elif not row.get("type"):
             labels[run_id] = str(row.get("label") or "")
+            if locations is not None and labels[run_id].startswith("q:"):
+                locations[run_id] = row.get("cwd")
     return said, labels
 
 
@@ -638,6 +833,13 @@ def rejected_behind(q: dict, item_id: str) -> list[str]:
     items = q["items"]
     if not any(it.get("rejected") for it in items.values()):
         return []
+    deps = prerequisites(q, item_id)
+    return [i for i in q["order"] if i in deps and items[i].get("rejected")]
+
+
+def prerequisites(q: dict, item_id: str) -> set[str]:
+    """Dependencies of this piece, including split parts and inherited dependencies."""
+    items = q["items"]
     seen, todo = {item_id}, [item_id]
     while todo:
         x = todo.pop()
@@ -654,7 +856,7 @@ def rejected_behind(q: dict, item_id: str) -> list[str]:
             if d not in seen:
                 seen.add(d)
                 todo.append(d)
-    return [i for i in q["order"] if i in seen and i != item_id and items[i].get("rejected")]
+    return seen - {item_id}
 
 
 def failure_limit(cfg: dict) -> int:
@@ -907,7 +1109,7 @@ def _piece_brief(t: dict, plan_title: str, titles: dict[str, str], deps: list[st
 NOT_KEPT_FIELDS = ("cwd", "tier", "model", "effort", "review")
 
 
-def add_plan(root: Path, plan) -> dict:
+def add_plan(root: Path, plan, request_id: str | None = None) -> dict:
     """Queue a whole plan: `{"tasks": [...]}` (same task shape as `ccx batch`, plus ids + deps, which only the queue
     waits for: `ccx batch` ignores them and says so), task-split's `{"pieces": [...]}`
     (ids + depends_on + files; a piece without a brief gets one from its title, the plan's title, its files and
@@ -915,12 +1117,18 @@ def add_plan(root: Path, plan) -> dict:
     name any piece of the plan, earlier or later, or an item already in the queue (a plan id wins over a queue id
     of the same name); they are resolved once every id is known, and an unknown id or a cycle is an error before
     anything is added (it used to be dropped silently, so a piece ran before what it needed).
-    -> {"added": [queue ids in plan order], "ids": {plan id: queue id}, "warnings": [...] when there are any}"""
+    With a `request_id` (#1573) the same plan asked again adds only the pieces that are not there yet.
+    -> {"added": [queue ids in plan order], "ids": {plan id: queue id}, "already_queued": [queue ids] and
+    "warnings": [...] when there are any}"""
     tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
     plan_title = "" if isinstance(plan, list) else str(plan.get("title") or "")
     if not tasks:
         raise ValueError('the plan has no tasks: give {"tasks": [...]} or task-split\'s {"pieces": [...]}')
     existing = load(root)["items"]
+    digest = None
+    if request_id is not None:
+        digest = request_digest(plan)
+        _asked_before({"items": existing}, _own_id(request_id), digest)          # refused before anything is added
     keys: list[str] = []
     for n, t in enumerate(tasks):
         if not (t.get("brief") or t.get("title")):
@@ -944,7 +1152,8 @@ def add_plan(root: Path, plan) -> dict:
     if unknown:
         raise ValueError(f"unknown dependencies in the plan: {', '.join(unknown)} (plan ids: {', '.join(keys)})")
     warnings = [f"plan id {k!r} is also a queue item: inside this plan it means the plan's piece"
-                for k in keys if k in existing and any(k in deps[o] for o in keys)]
+                for k in keys if k in existing and any(k in deps[o] for o in keys)
+                and not (digest and existing[k].get("request_digest") == digest)]          # its own, asked again
     order, placed = [], set()
     while len(order) < len(keys):              # earlier pieces first, each after what it waits for
         nxt = next((k for k in keys if k not in placed and all(d in placed or d not in keys for d in deps[k])), None)
@@ -965,6 +1174,7 @@ def add_plan(root: Path, plan) -> dict:
                         "folder and reviews it by the default (auto), not by the plan's `review`; only `ccx batch` "
                         "reads them per task")
     ids: dict[str, str] = {}
+    there: set[str] = set()
     for k in order:
         t = tasks[keys.index(k)]
         own = str(t.get("brief") or t["title"])
@@ -976,9 +1186,14 @@ def add_plan(root: Path, plan) -> dict:
                  check_from="plan" if t.get("check") not in (None, "") else None,   # ccx/plan_check.py
                  mode=t.get("mode"), kind=t.get("kind"), to=t.get("to"), files=files, uses=uses,
                  mode_from=None if t.get("brief") else own,     # read or write: from the piece's own words
-                 budget_usd=t.get("budget_usd", t.get("budget")))
+                 budget_usd=t.get("budget_usd", t.get("budget")),
+                 piece_of=(request_id, digest, k) if digest else None)
         ids[k] = it["id"]
-    out = {"added": [ids[k] for k in keys], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
+        if it.get("already_queued"):
+            there.add(k)
+    out = {"added": [ids[k] for k in keys if k not in there], "ids": {k: ids[k] for k in keys if not k.startswith("#")}}
+    if there:
+        out["already_queued"] = [ids[k] for k in keys if k in there]
     if warnings:
         out["warnings"] = warnings
     return out

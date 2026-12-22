@@ -624,7 +624,7 @@
       headers: {"X-CCX-Token": TOKEN, "Content-Type": "application/json"}, body: JSON.stringify(body)});
     let j = {}; try { j = await r.json(); } catch (e) { /* empty */ }
     if (r.status === 403 && j.error === "person_check_unavailable") {
-      const message = [t("person_check_unavailable"), j.copy].filter(Boolean).join("\n");
+      const message = [t("person_check_unavailable"), j.why, j.copy].filter(Boolean).join("\n");
       throw Object.assign(new Error(message), {personCheck: true});
     }
     if (!r.ok) throw new Error(j.error || String(r.status));

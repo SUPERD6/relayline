@@ -49,20 +49,18 @@ def _hard_verdict(record: dict) -> bool:
 
 @contextmanager
 def verdict_lock(p: Paths, run_id: str, *, required=False):
-    """Serialize verdict read/modify/write. Only an explicit grant requires locking support."""
+    """Serialize verdict changes. A busy writer must never be bypassed after a timeout."""
     if not (p.runs / run_id).is_dir():
         # Do not create a run folder for a mistyped ID.
         if required:
             raise oslock.Unlockable("missing run")
-        yield
-        return
+        raise FileNotFoundError(f"no ccx run {run_id!r} under {p.runs}")
     try:
         f = oslock.take(p.runs / run_id / "verdict.lock", 2, lambda: oslock.Unlockable("busy"))
-    except oslock.Unlockable:
+    except oslock.Unlockable as exc:
         if required:
             raise
-        yield
-        return
+        raise ValueError(f"could not lock verdict for {run_id}: {exc}. No verdict written, retry.") from exc
     try:
         yield
     finally:
@@ -71,12 +69,15 @@ def verdict_lock(p: Paths, run_id: str, *, required=False):
 
 def _soft_verdict(p: Paths, record: dict, ok: bool, reason: str, note: str) -> bool:
     rid = record["run_id"]
-    with verdict_lock(p, rid):
-        # The sweep may have read its evidence before a person judged or dismissed the run.
-        if (p.runs / rid / "run.json").exists() and ledger.load_run(p, rid) != record:
-            return False
-        _write_soft(p, record, ok, reason, note)
-        return True
+    try:
+        with verdict_lock(p, rid, required=True):
+            # The sweep may have read its evidence before a person judged or dismissed the run.
+            if (p.runs / rid / "run.json").exists() and ledger.load_run(p, rid) != record:
+                return False
+            _write_soft(p, record, ok, reason, note)
+            return True
+    except oslock.Unlockable:
+        return False  # A later sweep can try again.
 
 
 def _write_soft(p: Paths, record: dict, ok: bool, reason: str, note: str) -> None:
