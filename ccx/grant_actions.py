@@ -482,7 +482,7 @@ def _judge_then_queue(p, root, before, runs, ok, notes, updates):
     written = []
 
     def half(what):
-        done = f"verdicts written: {', '.join(written)}" if written else "no verdict was written"
+        done = f"verdicts written: {', '.join(written)}" if written else "no other verdict was written"
         return f"{what} ({done})"
 
     for i, rid in runs.items():

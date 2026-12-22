@@ -163,6 +163,18 @@ class TestSlowVerdicts(VerdictEnv):
                 self.half(got, gid, "the queue was not updated: still busy", "verdicts written: ")
                 self.assertEqual([self.both(i) for i in ids], [(None, True)] * 2)
 
+    def test_a_queue_lock_lost_right_before_the_write(self):
+        ids, argv, gid = self.granted()
+        real = wq._append_many
+
+        def taken_over(root, events, check=None):
+            next(f for f in self.work.rglob("*.lock") if f.name == "queue.lock").write_bytes(b"somebody else")
+            return real(root, events, check)
+        with mock.patch.object(wq, "_append_many", taken_over):
+            got = self.in_process(argv, gid)
+        self.half(got, gid, "the queue was not updated: queue lock lost", "verdicts written: ")
+        self.assertEqual([self.both(i) for i in ids], [(None, True)] * 2)
+
     def test_a_queue_write_that_fails_says_it_may_be_partly_there(self):
         ids, argv, gid = self.granted()
 
@@ -186,6 +198,20 @@ class TestSlowVerdicts(VerdictEnv):
             got = self.in_process(argv, gid)
         self.half(got, gid, f"the verdict of run {second} may be missing", f"verdicts written: {first})")
         self.assertEqual([self.both(i) for i in ids], [(None, True), (None, None)])
+
+    def test_a_verdict_whose_ledger_line_fails_is_not_called_missing_for_sure(self):
+        i = self.piece("one", {"one.txt": "a\n"})
+        argv = ["q", "done", i, "--ok", "1", "--cwd", str(self.work)]
+        gid, real = self.issue(argv), ledger.append_event
+
+        def full(p, event):
+            if event.get("type") == "verify":
+                raise OSError("disk full")
+            return real(p, event)
+        with mock.patch.object(ledger, "append_event", full):
+            got = self.in_process(argv, gid)
+        self.half(got, gid, "may be missing or incomplete: disk full", "no other verdict was written")
+        self.assertEqual(self.both(i), (None, True))
 
     def test_a_piece_without_a_run(self):
         i = wq.add(self.work, "by hand", "done by hand")["id"]
