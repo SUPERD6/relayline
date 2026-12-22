@@ -186,10 +186,18 @@ def test_hard_limit_while_the_handoff_is_built_leaves_it_unseen(tmp_path, monkey
         raise SystemExit(code)
     monkeypatch.setattr(hooktimeout.os, "_exit", fake_exit)
     monkeypatch.chdir(repo)
-    monkeypatch.setenv("CCX_HOOK_TIMEOUT_S", "1")
+    monkeypatch.setenv("CCX_HOOK_TIMEOUT_S", "2")
     from ccx.cli import main
+    import sys
+    stdout, stderr = sys.stdout, sys.stderr
     try:
         main(["mem", "delta", "--as", "claude"])
     except SystemExit:
         pass
+    finally:
+        sys.stdout, sys.stderr = stdout, stderr        # the runner "exited" with them still swapped
+    assert printed.is_set() and go.is_set()            # the interleaving really happened, not an early stop
+    for th in threading.enumerate():
+        if th is not threading.current_thread() and th.daemon:
+            th.join(5)
     assert _seen(repo) == []
