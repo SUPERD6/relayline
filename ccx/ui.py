@@ -83,7 +83,7 @@ import sys
 import threading
 import time
 import traceback
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PureWindowsPath
 from urllib.parse import parse_qs, urlsplit
@@ -93,7 +93,7 @@ from . import queue as wq
 from .config import Paths, claude_home, codex_home, current_snapshot, display_snapshot, load_config
 from .ledger import is_eval
 from .usage import _ts
-from .workspace import UndoRecordError, _names_of
+from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import exe_path, real_objects
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
@@ -468,6 +468,29 @@ def _chat_folder(root: Path) -> tuple[int, int] | None:
     return None
 
 
+class _Held:
+    """Keeps folders open as long as this object lives, so that a deleted one's number is not given to a new folder at
+    the same path (ext4 and tmpfs reuse it at once). Windows and macOS do not reuse the numbers. Best effort."""
+
+    def __init__(self, *paths):
+        self.fds = []
+        for path in paths if os.name == "posix" else ():
+            try:
+                self.fds.append(os.open(path, os.O_RDONLY | os.O_DIRECTORY))
+            except (OSError, ValueError):
+                pass                                  # gone or not readable: its state still has to match
+
+    def __del__(self):
+        while self.fds:
+            os.close(self.fds.pop())
+
+
+def _folder_state(path) -> tuple[str, tuple[int, int] | None]:
+    """Where a path leads now and which directory is there, None when there is none."""
+    folder = canonical(path)
+    return str(folder), _chat_folder(folder)
+
+
 def _preview_argument(value: str) -> str:
     """Quote an argument for display and keep literal escapes distinct from invisible characters."""
     quoted = json.dumps(value, ensure_ascii=False)
@@ -526,6 +549,30 @@ def _button_key(argv: list[str]) -> tuple[str, ...]:
     if argv[1:3] == ["q", "--cwd"]:                  # ccx q --cwd ROOT resume
         words = ["q", *argv[4:5]]
     return tuple(words[:2] if words[:1] == ["q"] else words[:1])
+
+
+def _work_folders(p, argv: list[str]) -> list[str]:
+    """The folders a button's agent would work in, the project's or the run's own first: a resume continues where its
+    run was, and `q resume` where the pieces it goes on with were. A ccx worktree comes with its repository. Empty for
+    a button that starts no agent."""
+    if _op(argv) != "spend":
+        return []
+    if argv[1] == "resume":
+        found = [ledger.load_run(p, argv[2]).get("cwd") or "."]
+    else:
+        found = [argv[argv.index("--cwd") + 1] if "--cwd" in argv else "."]
+    if argv[1] == "q":
+        from .commands.workqueue import item_runs
+        root = Path(found[0])
+        for it in wq.load(root)["items"].values():
+            doing = it["status"] == "doing"
+            if doing or it.get("resume"):
+                runs = item_runs(p, root, it) if doing else []
+                if it.get("run"):
+                    with suppress(OSError, ValueError):     # that piece cannot go on, the others can
+                        runs.append(ledger.load_run(p, it["run"]))
+                found += [r["cwd"] for r in runs if r.get("cwd")]
+    return list(dict.fromkeys(str(x) for cwd in found for x in (cwd, worktree_repo(cwd)) if x))
 
 
 def _op(argv: list[str]) -> str | None:
@@ -1176,12 +1223,11 @@ def quota_view(rd: Reader, wait: bool = True, *, sources: dict | None = None) ->
                 readings = quota.claude_readings(rd.p, **({} if sources is None else {"_source": source}))
                 if sources is not None:
                     sources[agent] = source.report(readings)
-            for win, w in (quota.pace(readings) if readings else {}).items():
+            for win, w in quota.windows(readings).items():
                 out.append({"agent": agent, "window": quota.window_name(win), **{k: w.get(k) for k in (
                     "used", "projected", "projected_at_reset", "resets_at", "hours_left", "reading_age_min",
                     "freshness", "note")},
-                    "read_at": max(r["ts"] for r in readings if r["window"] == win),
-                    "minutes": next((r.get("window_minutes") for r in reversed(readings) if r["window"] == win), None)})
+                    "read_at": w["at"], "minutes": w["minutes"]})
             if not any(w["agent"] == agent for w in out):
                 out.append({"agent": agent, "window": None, "used": None, "projected": None,
                             "resets_at": None, "read_at": None, "freshness": None, "reading_age_min": None})
@@ -3641,6 +3687,8 @@ class UI:
             raise LookupError("preview unavailable: preview again")
         try:
             current = argv[1] != "undo" or self._undo_current(job)
+            if not chat:
+                current = current and self._same_work_folders(job)
             if current and job.get("gid"):
                 current = ui_grants.preview_current(self.p, job["gid"], argv, job["grant_hash"])
         except Exception as exc:
@@ -3683,14 +3731,19 @@ class UI:
             # A failed draft may be incomplete. Never expose storage details or an unchecked command.
             raise LookupError("preview unavailable: preview again") from exc
 
+    def _drop_expired(self, now):
+        """Also from the watcher: a preview nobody confirmed keeps its folders open, so a disk could not be ejected."""
+        for jobs in (self.pending, self.chats):
+            for key in [k for k, v in jobs.items() if v["until"] <= now]:
+                del jobs[key]
+
     def _save_preview(self, kind, job, verify):
         """Reserve capacity before drafting. Neither git nor ledger I/O holds the dashboard lock."""
         jobs = self.chats if kind == "chat" else self.pending
         ttl = CHAT_TTL_S if kind == "chat" and not verify else ACT_TTL_S
         with self.lock:
             now = time.time()
-            for key in [k for k, v in jobs.items() if v["until"] <= now]:
-                del jobs[key]
+            self._drop_expired(now)
             if len(jobs) + self.preparing[kind] >= 20:
                 raise LookupError("too many unconfirmed commands" if kind == "chat"
                                   else "too many unconfirmed actions: wait a minute")
@@ -3727,6 +3780,9 @@ class UI:
                     return not role or self.role_preview(job["root"], job["argv"]) == role
 
                 self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"], still_current=chat_current)
+            elif job["folders"]:
+                self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"],
+                                     still_current=lambda: self._same_work_folders(job))
             else:
                 self.prompts.approve(self.p, gid, expected_hash=job["grant_hash"])
         except grants.Refused as exc:
@@ -3762,7 +3818,7 @@ class UI:
         cmd = _action_preview(argv)
         if self.demo and b["spends"]:                 # U6: a demo hub never starts an agent; the command is shown
             return {"nonce": None, "cmd": cmd, "spends": True, "demo": True, "ttl_s": 0}
-        job = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg"))}
+        job = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg")), **self._bind_folders(argv)}
         if enabled == "verify" and "undo" in extra:
             job["undo_hash"] = grants.content_hash({}, extra["undo"])
         details = self._save_preview("act", job, enabled == "verify")
@@ -3784,6 +3840,8 @@ class UI:
             raise LookupError("demo data: a command that starts an agent is shown, not run")
         if argv[1] == "undo" and not self._undo_current(job):  # a resume may have started since preparation
             raise LookupError("undo plan changed: preview again")
+        if not self._same_work_folders(job):
+            raise LookupError("content changed: preview again")
         with self._confirmed(job, enabled, "/api/act/run") as command:
             out = execute(self.p, command, background=job["spends"] or bool(job.get("bg")))
             if job.get("gid"):
@@ -3837,6 +3895,7 @@ class UI:
                 pass
             raise
         root = self.chat_root(str(want.get("project") or ""))
+        held = _Held(root)
         folder_id = _chat_folder(root)
         if folder_id is None:
             raise ValueError("the selected project no longer exists")
@@ -3847,7 +3906,7 @@ class UI:
         verify = gate == "verify" and not self.demo
         if verify and (argv[1] != "run" or argv[-1] == "-" or not argv[-1].strip()):
             self._refuse_person("/api/chat/prepare", "spend", "copy_only")
-        job = {"argv": argv, "root": root, "source_op": source_op, "folder_id": folder_id,
+        job = {"argv": argv, "root": root, "source_op": source_op, "folder_id": folder_id, "held": held,
                **({"role_preview": role_preview} if role_preview else {})}
         details = self._save_preview("chat", job, verify)
         hint = role_preview["mode_hint"] if role_preview else None
@@ -3878,6 +3937,25 @@ class UI:
         if selected != hint["mode"]:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
+
+    def _bind_folders(self, argv):
+        """What a preview keeps about the folders its agent would work in."""
+        try:
+            paths = _work_folders(self.p, argv)
+            held = _Held(*paths)                      # before the look, so that the number seen stays taken
+            folders = {path: _folder_state(path) for path in paths}
+        except (OSError, ValueError, LookupError, RuntimeError) as exc:
+            raise LookupError("preview unavailable: preview again") from exc   # no storage details on the page
+        if paths and folders[paths[0]][1] is None:
+            raise LookupError("the folder this task works in is not there")
+        return {"folders": folders, "held": held}
+
+    @staticmethod
+    def _same_work_folders(job):
+        try:
+            return all(_folder_state(path) == state for path, state in job["folders"].items())
+        except (OSError, ValueError, RuntimeError):
+            return False                              # a folder that cannot be looked at is not the previewed one
 
     @staticmethod
     def _same_chat_folder(job):
@@ -4191,6 +4269,8 @@ class UI:
     def _watch(self):
         observed = 0.0
         while not self._done.wait(1.0):
+            with self.lock:
+                self._drop_expired(time.time())
             if not self.workbench and time.time() - observed >= 5:
                 try:
                     self.observe_runs()
