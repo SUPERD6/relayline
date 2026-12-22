@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, grant_actions, grants, ledger, personcheck, queue, ui, ui_grants
+from ccx import config, grant_actions, grants, ledger, personcheck, queue, ui, ui_grants, workspace
 from test_ccx import FAKES
 from test_ui import put_run
 from test_ui_agent_mode_1356 import agent_words, server  # noqa: F401
@@ -1878,16 +1878,29 @@ def button_argv(srv, root, command):
         queue.add(root, "alpha", "inspect alpha", to="codex", mode="read", minutes=5)
         queue.set_budget(root, 8)
         return ["ccx", "q", "--cwd", str(root), "resume"], root
-    folder = root
-    if command == "resume_worktree":                  # beside the repository: only the worktree is replaced
-        folder = root.with_name("side")
-        folder.mkdir()
-    put_run(srv.p.hub, "one", folder, session_id="session", brief="inspect alpha")
+    cwd = folder = root
+    if command != "resume":                           # in a ccx worktree beside the repository
+        cwd = folder = root.parent / workspace.SIBLING_WORKTREE_DIR / root.name / "one"
+        folder.mkdir(parents=True)
+        if command == "resume_repository":            # the worktree stays, the repository behind it is replaced
+            folder = root
+    put_run(srv.p.hub, "one", cwd, session_id="session", brief="inspect alpha", label="q:q1")
+    if command == "queue_worktree":                   # the piece that `q resume` goes on with was cut off there
+        argv, _ = button_argv(srv, root, "queue")
+        queue.update(root, "q1", run="one", resume=True)
+        return argv, folder
     return ["ccx", "resume", "one", "go on"], folder
 
 
 def replace_folder(folder, change="new_folder"):
     """Another directory at the same path, with the same files, so only its identity differs."""
+    if change == "deleted":                           # ext4 and tmpfs give the freed number to the next folder
+        kept = folder.with_name("kept")
+        shutil.copytree(folder, kept)
+        shutil.rmtree(folder)
+        folder.mkdir()
+        shutil.copytree(kept, folder, dirs_exist_ok=True)
+        return
     old = folder.rename(folder.with_name(folder.name + "-original"))
     target = folder.with_name("other") if change == "redirect" else folder
     shutil.copytree(old, target)
@@ -1899,7 +1912,10 @@ def replace_folder(folder, change="new_folder"):
             folder.symlink_to(target, target_is_directory=True)
 
 
-@pytest.mark.parametrize("command", ["run", "resume", "resume_worktree", "queue"])
+FOLDER_BUTTONS = ["run", "resume", "resume_worktree", "resume_repository", "queue", "queue_worktree"]
+
+
+@pytest.mark.parametrize("command", FOLDER_BUTTONS)
 def test_replacing_a_buttons_folder_during_the_prompt_rejects_the_grant(page, command):
     srv, root, check = page
     argv, folder = button_argv(srv, root, command)
@@ -1919,7 +1935,7 @@ def test_replacing_a_buttons_folder_during_the_prompt_rejects_the_grant(page, co
     assert rows(srv)[gid]["state"] == "refused"
 
 
-@pytest.mark.parametrize("change", ["new_folder", "redirect"])
+@pytest.mark.parametrize("change", ["new_folder", "deleted", "redirect"])
 @pytest.mark.parametrize("mode", ["on", "off"])
 def test_a_buttons_folder_replaced_after_the_preview_is_refused_before_any_prompt(page, mode, change):
     srv, root, check = page
@@ -1947,7 +1963,43 @@ def test_no_copied_command_for_a_buttons_replaced_folder(page):
     assert code == 409 and "copy" not in out
 
 
-@pytest.mark.parametrize("command", ["run", "resume", "resume_worktree", "queue"])
+def test_a_chat_folder_deleted_and_made_again_is_refused(page):
+    srv, root, check = page
+    code, r = post(srv, "/api/chat/prepare", {"text": "ccx run --to codex --tier T1 --review off -- inspect alpha"})
+    assert code == 200, r
+    replace_folder(root, "deleted")
+    code, _ = confirm(srv, r, "chat")
+    assert code == 409 and not check.calls
+
+
+def test_a_used_preview_lets_go_of_its_folder(page):
+    srv, root, _ = page
+    job = srv._bind_folders(button_argv(srv, root, "run")[0])
+    fds = list(job["held"].fds)
+    assert bool(fds) == (os.name == "posix")
+    del job
+    for fd in fds:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+
+
+@pytest.mark.parametrize("broken", ["folder", "record"])
+def test_a_button_whose_folder_cannot_be_looked_at_has_no_preview(page, broken):
+    srv, root, _ = page
+    argv, folder = button_argv(srv, root, "resume_worktree")
+    if broken == "folder":
+        folder.rmdir()
+    with mock.patch.object(srv, "find_button", return_value={"argv": argv, "person": True, "label": "b_x",
+                                                             "spends": True}):
+        if broken == "record":
+            (srv.p.runs / "one" / "run.json").write_text("{", encoding="utf-8")
+        code, out = post(srv, "/api/act/prepare", {})
+    assert code == 409 and "nonce" not in out
+    assert out["error"] == ("the folder this task works in is not there" if broken == "folder"
+                            else "preview unavailable: preview again")
+
+
+@pytest.mark.parametrize("command", FOLDER_BUTTONS)
 def test_a_button_still_runs_in_its_unchanged_folder(page, command):
     srv, root, check = page
     argv, folder = button_argv(srv, root, command)

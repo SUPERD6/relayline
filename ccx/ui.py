@@ -467,6 +467,23 @@ def _chat_folder(root: Path) -> tuple[int, int] | None:
     return None
 
 
+class _Held:
+    """Keeps folders open as long as this object lives, so that a deleted one's number is not given to a new folder at
+    the same path (ext4 and tmpfs reuse it at once). Windows and macOS do not reuse the numbers. Best effort."""
+
+    def __init__(self, *paths):
+        self.fds = []
+        for path in paths if os.name == "posix" else ():
+            try:
+                self.fds.append(os.open(path, os.O_RDONLY | os.O_DIRECTORY))
+            except (OSError, ValueError):
+                pass                                  # gone or not readable: its state still has to match
+
+    def __del__(self):
+        while self.fds:
+            os.close(self.fds.pop())
+
+
 def _folder_state(path) -> tuple[str, tuple[int, int] | None]:
     """Where a path leads now and which directory is there, None when there is none."""
     folder = canonical(path)
@@ -533,15 +550,27 @@ def _button_key(argv: list[str]) -> tuple[str, ...]:
     return tuple(words[:2] if words[:1] == ["q"] else words[:1])
 
 
-def _work_folders(p, argv: list[str]) -> list[tuple]:
-    """The folders a button's agent would work in, as they are now: a resume continues where its run was, which may be
-    a worktree beside the repository. Empty for a button that starts no agent."""
+def _work_folders(p, argv: list[str]) -> list[str]:
+    """The folders a button's agent would work in, the project's or the run's own first: a resume continues where its
+    run was, and `q resume` where the pieces it goes on with were. A ccx worktree comes with its repository. Empty for
+    a button that starts no agent."""
     if _op(argv) != "spend":
         return []
     if argv[1] == "resume":
-        cwd = ledger.load_run(p, argv[2]).get("cwd") or "."
-        return [_folder_state(x) for x in (cwd, worktree_repo(cwd)) if x]
-    return [_folder_state(argv[argv.index("--cwd") + 1] if "--cwd" in argv else ".")]
+        found = [ledger.load_run(p, argv[2]).get("cwd") or "."]
+    else:
+        found = [argv[argv.index("--cwd") + 1] if "--cwd" in argv else "."]
+    if argv[1] == "q":
+        from .commands.workqueue import item_runs
+        root = Path(found[0])
+        for it in wq.load(root)["items"].values():
+            doing = it["status"] == "doing"
+            if doing or it.get("resume"):
+                runs = item_runs(p, root, it) if doing else []
+                if it.get("run") and (p.runs / it["run"] / "run.json").is_file():
+                    runs.append(ledger.load_run(p, it["run"]))
+                found += [r["cwd"] for r in runs if r.get("cwd")]
+    return list(dict.fromkeys(str(x) for cwd in found for x in (cwd, worktree_repo(cwd)) if x))
 
 
 def _op(argv: list[str]) -> str | None:
@@ -3796,7 +3825,7 @@ class UI:
         cmd = _action_preview(argv)
         if self.demo and b["spends"]:                 # U6: a demo hub never starts an agent; the command is shown
             return {"nonce": None, "cmd": cmd, "spends": True, "demo": True, "ttl_s": 0}
-        job = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg")), "folders": _work_folders(self.p, argv)}
+        job = {"argv": argv, "spends": b["spends"], "bg": bool(b.get("bg")), **self._bind_folders(argv)}
         if enabled == "verify" and "undo" in extra:
             job["undo_hash"] = grants.content_hash({}, extra["undo"])
         details = self._save_preview("act", job, enabled == "verify")
@@ -3873,6 +3902,7 @@ class UI:
                 pass
             raise
         root = self.chat_root(str(want.get("project") or ""))
+        held = _Held(root)
         folder_id = _chat_folder(root)
         if folder_id is None:
             raise ValueError("the selected project no longer exists")
@@ -3883,7 +3913,7 @@ class UI:
         verify = gate == "verify" and not self.demo
         if verify and (argv[1] != "run" or argv[-1] == "-" or not argv[-1].strip()):
             self._refuse_person("/api/chat/prepare", "spend", "copy_only")
-        job = {"argv": argv, "root": root, "source_op": source_op, "folder_id": folder_id,
+        job = {"argv": argv, "root": root, "source_op": source_op, "folder_id": folder_id, "held": held,
                **({"role_preview": role_preview} if role_preview else {})}
         details = self._save_preview("chat", job, verify)
         hint = role_preview["mode_hint"] if role_preview else None
@@ -3915,11 +3945,24 @@ class UI:
             hint = {"mode": selected, "source": "explicit", "why": "--mode given", "evidence": ""}
         return {"role": role, "brief": text, "mode_hint": hint, "configuration": roles.table(self.p, root, cfg)}
 
-    def _same_work_folders(self, job):
+    def _bind_folders(self, argv):
+        """What a preview keeps about the folders its agent would work in."""
         try:
-            return _work_folders(self.p, job["argv"]) == job["folders"]
-        except (OSError, ValueError, LookupError, RuntimeError):
-            return False                              # a run or folder that cannot be read is not the previewed one
+            paths = _work_folders(self.p, argv)
+            held = _Held(*paths)                      # before the look, so that the number seen stays taken
+            folders = {path: _folder_state(path) for path in paths}
+        except (OSError, ValueError, LookupError, RuntimeError) as exc:
+            raise LookupError("preview unavailable: preview again") from exc   # no storage details on the page
+        if paths and folders[paths[0]][1] is None:
+            raise LookupError("the folder this task works in is not there")
+        return {"folders": folders, "held": held}
+
+    @staticmethod
+    def _same_work_folders(job):
+        try:
+            return all(_folder_state(path) == state for path, state in job["folders"].items())
+        except (OSError, ValueError, RuntimeError):
+            return False                              # a folder that cannot be looked at is not the previewed one
 
     @staticmethod
     def _same_chat_folder(job):
