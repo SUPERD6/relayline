@@ -57,13 +57,6 @@ def hold(p, name: str):
         oslock.let_go(f)                        # the lock file stays: another process may be waiting on this very file
 
 
-def drop_empty(folder: Path) -> None:
-    try:
-        folder.rmdir()
-    except OSError:
-        pass                                    # gone, or there is something in it
-
-
 def _noted(who: Path) -> str | None:
     try:
         return who.read_text(encoding="utf-8").strip() or None

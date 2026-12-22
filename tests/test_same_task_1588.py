@@ -1,6 +1,7 @@
 """#1588: the same task started twice runs once while the first is still going. Fake CLIs only; the tests wait for a
 state, with a deadline."""
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -124,6 +125,28 @@ class TestSameTask(Env):
         self.working()
         self.start("--user-words-file", "two", "look at a.py")
         self.working(2)
+
+    def test_nothing_is_left_of_a_run_that_did_not_start(self):
+        r = self.ccx(*RUN, "--fork", "look at a.py")                # refused after its id was drawn
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.runs(), [])
+
+    def test_whoever_waits_for_a_run_that_did_not_start_is_told(self):
+        from types import SimpleNamespace
+
+        from ccx.commands import delegation
+        from ccx.config import Paths
+        p = Paths(self.hub)
+        d = p.runs / "20260101-000000-none"
+        d.mkdir(parents=True)
+        (d / f"waiting.{os.getpid()}").touch()
+        a = SimpleNamespace(caller="claude", to="codex", tier="T1", cwd=str(self.work), label="")
+        delegation._nothing_came(p, a, d.name)
+        out = json.loads(self.ccx("show", d.name, "--wait").stdout)
+        self.assertIn("before a sub-agent was started", json.dumps(out))
+        (d / "run.json").write_text("{}", encoding="utf-8")         # a run that has its record is left alone
+        delegation._nothing_came(p, a, d.name)
+        self.assertEqual((d / "run.json").read_text(encoding="utf-8"), "{}")
 
     def test_a_dry_run_is_shown_all_the_same(self):
         self.start("look at a.py")

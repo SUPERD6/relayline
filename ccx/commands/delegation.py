@@ -303,8 +303,12 @@ def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str |
     is working in: write a finished record so `ccx show <id> --wait` ends at once instead of waiting out its
     timeout. Only for that detached process; a foreground refusal stays an error."""
     rid = os.environ.get("CCX_RUN_ID")
-    if not rid or not (p.runs / rid / "bg.log").exists() or (p.runs / rid / "run.json").exists():
-        return
+    if rid and (p.runs / rid / "bg.log").exists() and not (p.runs / rid / "run.json").exists():
+        _write_refused(p, a, rid, caller, error, cwd, to, next_step)
+
+
+def _write_refused(p, a, rid: str, caller: str, error: str, cwd: str | None = None, to: str | None = None,
+                   next_step: str | None = None) -> None:
     rec = {"run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "refused",
            "to": to or getattr(a, "to", None) or "-", "tier": getattr(a, "tier", None) or "-", "mode": None,
            "caller": caller, "route": {"proposal": getattr(a, "proposal", None)},
@@ -541,6 +545,21 @@ def _cmd_run(a, admission=None) -> int:
         return _run_task(a, admission, held)
 
 
+def _nothing_came(p, a, rid: str) -> None:
+    """A run id was drawn: when no run came of it, its empty folder goes, or, when somebody who was told of it waits
+    there (`ccx show ID --wait`, wake.waiting), a finished record ends their wait."""
+    folder = p.runs / rid
+    try:
+        left = [f.name for f in folder.iterdir()]
+        if not left:
+            folder.rmdir()
+        elif all(n.startswith("waiting.") for n in left):
+            _write_refused(p, a, rid, _caller(a.caller), "it ended before a sub-agent was started",
+                           next_step="run the task again; the answer says why nothing starts")
+    except OSError:
+        pass                                     # nothing depends on it but that wait, which has its own end
+
+
 def _still_going(p, a, held) -> tuple[bool, str | None]:
     """Hold the task of this run until it has ended (#1588) -> (False, the run id drawn for it, when one was); (True,
     None) after telling the lead that another run is doing this same task."""
@@ -556,7 +575,7 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
         note = held.enter_context(same_task.hold(p, name))
         rid = child or ledger.new_run_id(p)      # drawn now, so that the next one is told whom to wait for
         if not child:
-            held.callback(same_task.drop_empty, p.runs / rid)        # nothing came of it
+            held.callback(_nothing_came, p, a, rid)
         note(rid)
         return False, None if child else rid
     except same_task.Going as e:

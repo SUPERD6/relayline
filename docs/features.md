@@ -758,7 +758,7 @@ docs but **not yet checked on a real run**: keep `workspace-write` and let only 
 **What if the same task is started twice?** While a `ccx run` is still at work, a second one with the same task (folder,
 text, names of the files with the person's words, agent, provider, model, effort, tier, mode, role, seat, label, check, worktree or not) starts nothing: it answers
 `"delegated": false`, names the first run in `same_task` and says how to wait for it (#1588). `--again` runs it all the
-same. Once the first has ended (its ccx process: it may tidy up for a moment after its result), the task may be given
+same (a run started beside another one does not keep a third one out). Once the first has ended (its ccx process: it may tidy up for a moment after its result), the task may be given
 again without it. The first is known by a file lock that ends with
 its ccx process; where the file system cannot lock, both run as before.
 
