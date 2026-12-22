@@ -2,7 +2,8 @@
 
 `CCX_DEPTH` says so for what a sub-agent starts itself. An MCP server is started by the agent's program, and Codex hands
 its servers only the variables their entry names, so there the answer comes from the process tree: a parent, or a parent's
-parent and so on, that a running job's record names. When the tree cannot be read the answer is "maybe", never "no"."""
+parent and so on, that a running job's record names. When the tree or the record of a job that may be running cannot be read the
+answer is "maybe", never "no"."""
 from __future__ import annotations
 
 import os
@@ -13,8 +14,10 @@ import time
 from pathlib import Path
 
 from . import ledger, runners
+from .recover import STALE_SEC
 
 DAYS = 3                    # a job still running after this long is not looked for
+QUIET = STALE_SEC           # seconds without a file written in its folder: that job has ended (a live one writes `beat`)
 
 
 def _parents() -> dict[int, int] | None:
@@ -55,17 +58,43 @@ def ancestors(pid: int | None = None) -> list[int] | None:
 
 
 def running(p) -> list[dict]:
-    since, out = time.strftime("%Y%m%d", time.localtime(time.time() - DAYS * 86400)), []
-    for d in p.runs.iterdir() if p.runs.exists() else ():
-        if d.name[:8] < since:
+    return _look(p)[0]
+
+
+def _look(p) -> tuple[list[dict], list[str]]:
+    """(the records of the running jobs, what could not be read and may be a running job too)"""
+    since, out, unread = time.strftime("%Y%m%d", time.localtime(time.time() - DAYS * 86400)), [], []
+    try:
+        names = os.listdir(p.runs)
+    except FileNotFoundError:
+        return [], []
+    except OSError:
+        return [], ["the list of jobs"]
+    for name in names:
+        if name[:8] < since:
             continue
         try:
-            rec = ledger.read_record(d / "run.json") if (d / "run.json").exists() else {}
-        except (OSError, ValueError):
+            rec = ledger.read_record(p.runs / name / "run.json")
+            if not isinstance(rec, dict):
+                raise ValueError("no record")
+        except (FileNotFoundError, NotADirectoryError):    # nothing runs yet: a job has its record before its AI starts
             continue
-        if isinstance(rec, dict) and rec.get("state") == "running":
+        except (OSError, ValueError):
+            if _moving(p.runs / name):
+                unread.append(f"the record of job {name}")
+            continue
+        if rec.get("state") == "running":
             out.append(rec)
-    return out
+    return out, unread
+
+
+def _moving(folder: Path) -> bool:
+    """Was anything written in this job's folder lately? True when that cannot be told either."""
+    try:
+        with os.scandir(folder) as files:
+            return time.time() - max((f.stat().st_mtime for f in files), default=0) < QUIET
+    except OSError:
+        return True
 
 
 def _elsewhere(mine: str | None, start) -> bool:
@@ -86,7 +115,8 @@ def inside_job(p) -> str | None:
     if ups is None:
         return "ccx cannot tell here whether this AI is itself doing a ccx job (the process list is not readable)"
     ups, mine, here = set(ups), runners.proc_start(os.getpid()), socket.gethostname()
-    for rec in running(p):
+    jobs, unread = _look(p)
+    for rec in jobs:
         if _elsewhere(mine, rec.get("pid_start")):         # before the host name: a container has one of its own
             return f"ccx cannot tell here whether this AI is itself doing the ccx job {rec.get('run_id')} (another container)"
         if rec.get("host") not in (None, here):
@@ -94,4 +124,6 @@ def inside_job(p) -> str | None:
         for key, start in (("pid", "pid_start"), ("ccx_pid", "ccx_start")):
             if type(rec.get(key)) is int and rec[key] in ups and runners.same_process(rec[key], rec.get(start)):
                 return f"this AI is doing the ccx job {rec.get('run_id')}"
+    if unread:
+        return f"ccx cannot tell here whether this AI is itself doing a ccx job ({unread[0]} cannot be read just now)"
     return None

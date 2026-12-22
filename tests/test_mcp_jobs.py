@@ -693,6 +693,47 @@ def test_a_reused_process_number_is_not_the_job(tmp_path):
         assert nested.inside_job(p) is None
 
 
+@pytest.mark.parametrize("held", ["refused", "damaged", "no object"])
+def test_a_job_whose_record_cannot_be_read_counts_as_one_this_may_be_inside(tmp_path, held):
+    p = Paths(tmp_path)
+    clean = {k: v for k, v in os.environ.items() if k not in ("CCX_DEPTH", "CCX_ROLE")}
+    with mock.patch.dict(os.environ, clean, clear=True):
+        rid = ledger.new_run_id(p)
+        d = p.runs / rid
+        ledger.write_record(d, {"run_id": rid, "state": "running", "pid": os.getppid()})
+        assert "is doing the ccx job" in nested.inside_job(p)
+        real = ledger.read_record
+
+        def refuse(f):                                     # Windows: another program has the file open
+            if f.parent.name == rid:
+                raise PermissionError(13, "in use")
+            return real(f)
+        if held != "refused":
+            (d / "run.json").write_text('{"state": "runn' if held == "damaged" else "[]", encoding="utf-8")
+        with mock.patch.object(ledger, "read_record", refuse if held == "refused" else real):
+            why = nested.inside_job(p)
+            assert why and "cannot tell" in why and rid in why
+            old = time.time() - nested.QUIET - 60          # nothing was written there for a while (a live run does, `beat`)
+            for f in d.iterdir():
+                os.utime(f, (old, old))
+            assert nested.inside_job(p) is None
+
+
+def test_a_folder_of_jobs_that_cannot_be_listed_counts_as_inside(tmp_path):
+    p = Paths(tmp_path)
+    clean = {k: v for k, v in os.environ.items() if k not in ("CCX_DEPTH", "CCX_ROLE")}
+    with mock.patch.dict(os.environ, clean, clear=True):
+        real = os.listdir
+
+        def refuse(d="."):
+            if d == p.runs:
+                raise PermissionError(13, "no")
+            return real(d)
+        with mock.patch.object(nested.os, "listdir", refuse):
+            assert "the list of jobs cannot be read" in nested.inside_job(p)
+        assert nested.inside_job(p) is None                # none was ever started
+
+
 def test_a_job_in_another_container_cannot_be_told_apart(tmp_path):
     p = Paths(tmp_path)
     rid = ledger.new_run_id(p)
