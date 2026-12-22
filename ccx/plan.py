@@ -2,6 +2,7 @@
 models swapped out, and the first rung on another vendor after a quota stop (from delegate.py)."""
 from __future__ import annotations
 
+import sys
 from typing import TYPE_CHECKING
 
 from . import learn, ledger
@@ -528,7 +529,12 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | 
         try:
             pk = learn.pick(p, float(b), candidates,
                             (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
+            if pk.get("not_considered"):
+                req.route.setdefault("fallback", {})["not_considered"] = pk["not_considered"]
             return _rung_spec(pk["rung"]) | {"why": ranked.get("why", "")}
+        except learn.SkillError as e:       # #1565: the run goes on by tier; what broke is said and recorded
+            req.route.setdefault("fallback", {})["routing_error"] = str(e)
+            print(f"ccx: the fallback is picked by tier: {e}", file=sys.stderr)
         except Exception:  # noqa: BLE001
             pass
     tier = failed.get("tier") or req.tier

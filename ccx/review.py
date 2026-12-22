@@ -16,6 +16,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -857,6 +858,8 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
             try:
                 rungs.append(learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read")["rung"])
+            except learn.SkillError as e:       # #1565: a bug in the installed skill, not "no data": say it, go on
+                print(f"ccx: no routing pick for a {agent} reviewer: {e}", file=sys.stderr)
             except Exception:  # noqa: BLE001 — no routing data for it: the pinned ones still apply
                 pass
     out, pinned = [], set(filter(None, by.values()))
