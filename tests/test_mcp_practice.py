@@ -66,15 +66,16 @@ class TestPractice(unittest.TestCase):
     def test_every_word_does_what_the_guide_says(self):
         c = self.client()
         for task, state, more in (
-                ("add a file", "done", {}), ("practice: partial", "partial", {}), ("practice: blocked", "blocked", {}),
-                ("practice: failed", "failed", {}), ("practice: issues", "done", {}),
-                ("practice: issues-stay", "review found problems", {}), ("add a file", "check failed", {"check": "fails"}),
+                ("add a file", "done", {}), ("add a file. practice: partial", "partial", {}),
+                ("add a file. practice: blocked", "blocked", {}), ("add a file. practice: failed", "failed", {}),
+                ("add a file. practice: issues", "done", {}), ("add a file. practice: issues-stay", "review found problems", {}),
+                ("add a file", "check failed", {"check": "fails"}),
                 ("add a file, now for claude", "done", {"to": "claude", "check": "passes"}), ("look at it", "done", {"mode": "read"})):
             with self.subTest(task, **more):
                 out = self.end(c, task, **more)
                 self.assertEqual(out["state"], state, out)
                 self.assertEqual(bool(out.get("files")), more.get("mode") != "read" and state not in ("blocked", "failed"), out)
-        out = self.end(c, "practice: no-quota")
+        out = self.end(c, "add a file. practice: no-quota")
         self.assertEqual((out["state"], out.get("moved"), out["review"]), ("done", "codex -> claude", "pass"), out)
         self.assertNotIn("files", self.end(c, "look at it", to="claude", mode="read"))
 
@@ -102,6 +103,14 @@ class TestPractice(unittest.TestCase):
         self.assertEqual(self.end(c, "add a file", request_id="r1")["id"], out["id"])
         again = self.client("--ask")                                       # a restart: the folder keeps what was done
         self.assertEqual(again.call("show", request_id="r1")["state"], "done")
+
+    def test_the_example_of_the_guide_starts_also_where_the_person_was_asked(self):
+        example = json.loads(re.search(r'for example `(\{"task".*?\})`', (ROOT / "docs" / "mcp-jobs.md").read_text(encoding="utf-8"))[1])
+        self.assertIn(json.dumps(example), (ROOT / "docs" / "mcp-jobs.zh.md").read_text(encoding="utf-8"))
+        subprocess.run(self.argv("--ask", "--agree"), env=self.env, capture_output=True, timeout=90, stdin=subprocess.DEVNULL)
+        out = self.client("--ask").call("run", **example)
+        self.assertEqual(out["state"], "running", out)
+        self.assertEqual(self.client("--actor", "claude").call("run", **example)["state"], "running")
 
     def test_a_folder_with_other_files_is_left_alone(self):
         self.folder.mkdir()

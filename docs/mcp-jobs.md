@@ -118,10 +118,10 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 Give it to your program as the MCP server's command. Everything but the two AIs is the real ccx: ids, states, checks, reviews,
 stops, news. It works in the folder you name (new or empty, or the one of an earlier practice) on a small project of its own,
 uses no login, key or network, and touches neither your own ccx nor your git settings; the other AI tools count as not installed. Delete the folder when you are done.
-Name the AI in `to` (a task of a few words without it is answered with "do it yourself", as in the real ccx), and say in the task what
-should happen, for example `{"task": "practice: issues", "to": "codex", "mode": "write"}`:
+Give a task of at least a few words, as the real ccx answers a smaller one with "do it yourself", and add to it what
+should happen, for example `{"task": "Add a file. practice: issues", "to": "codex", "mode": "write"}`:
 
-| In the task | What the pretend AI does |
+| Added to the task | What the pretend AI does |
 |---|---|
 | nothing special | writes a small file and is `done` |
 | `practice: slow 30` | works for 30 seconds, to follow, wait for or stop (20 without a number) |

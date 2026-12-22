@@ -1077,7 +1077,7 @@ class TestJobs(AdapterEnv):
         out = c.call("show", id=ids[0])
         self.assertEqual((out["state"], out["why"]), ("not started", "it ended before it began: ccx: error: the disk is full"))
         (Paths(self.hub).runs / ids[1] / "bg.log").write_text(
-            'ccx: a note {x}\n' + json.dumps({"ok": False, "error": "no model for it"}, indent=2) + "\n", encoding="utf-8")
+            '{"a": "note"}\n' + json.dumps({"ok": False, "error": "no model for it"}, indent=2) + "\nmore\n", encoding="utf-8")
         self.assertEqual(c.call("show", id=ids[1])["why"], "it ended before it began: no model for it")
         self.assertEqual(c.call("show", id=ids[0], part="diff")["diff"], "none")
         self.assertIn("never began", c.call("run", True, task="go on", after=ids[0])["error"])

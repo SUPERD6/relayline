@@ -184,6 +184,10 @@ class Jobs:
         if mode == "write" and self.level != "write":
             raise Rejected("jobs from here may only read, and this task reads like a change"
                            + (f" ({why})" if why else "") + "; pass mode \"read\" when nothing is to be changed")
+        from .rungs import split_spec
+        agent = split_spec(a["to"])[0] if a.get("to") else ""
+        if agent in config.DELEGATE_AGENTS and not runners.find_bin(agent):       # before the person is asked anything
+            raise Rejected(f"to: {agent} is not installed on this machine; ccx_show with part agents says who can work")
         refusal = self._consent(mode, last)
         if a.get("plan_only"):                             # also when the person has to agree: this is what to tell them
             plan = self._plan(a, mode, why, last)
@@ -432,8 +436,9 @@ class Jobs:
             log = ""
         said = log.splitlines()[-1:]
         try:                                               # ccx ends with its answer as JSON, over several lines
-            said = [json.loads(log[re.search(r"^\{", log, re.M).start():])["error"]]
-        except (AttributeError, ValueError, KeyError, TypeError):
+            start = [m.start() for m in re.finditer(r"^\{", log, re.M)][-1]
+            said = [json.JSONDecoder().raw_decode(log, start)[0]["error"] or said[0]]
+        except (IndexError, ValueError, KeyError):
             pass
         return "it ended before it began" + (f": {_cut(redact(str(said[0])), 240)}" if said else "")
 
@@ -488,8 +493,6 @@ class Jobs:
         known = config.DELEGATE_AGENTS
         if agent and agent not in known:
             raise Rejected(f"to: no such AI {agent!r}; one of {', '.join(known)}")
-        if agent and not runners.find_bin(agent):
-            raise Rejected(f"to: {agent} is not installed on this machine; ccx_show with part agents says who can work")
         if last and agent in ("", last.get("agent") or last.get("to")) and mode == last.get("mode"):
             argv = ["resume", last["run_id"]]
         else:

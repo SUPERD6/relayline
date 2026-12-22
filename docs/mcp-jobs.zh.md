@@ -104,10 +104,10 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 
 把它当作 MCP 服务的启动命令交给你的程序。除了这两个 AI，其余都是真的 ccx：编号、状态、验收、审查、叫停、新变化。它只在你指定的文件夹里做事
 （新的、空的，或者以前练习用过的那个），里面有一个自己的小项目；不登录、不用密钥、不联网，不碰你自己的 ccx 和 git 设置；其他几家 AI 工具一律当作没装。练完把文件夹删掉就行。
-用 `to` 点名哪个 AI（只有几个字的任务又不点名，会和真的 ccx 一样回答「自己做更划算」），想要什么结果写在任务里，
-例如 `{"task": "practice: issues", "to": "codex", "mode": "write"}`：
+任务要写成一句话，太短的会和真的 ccx 一样回答「自己做更划算」；想要什么结果接在后面写，
+例如 `{"task": "Add a file. practice: issues", "to": "codex", "mode": "write"}`：
 
-| 任务里写 | 假 AI 怎么做 |
+| 任务后面接着写 | 假 AI 怎么做 |
 |---|---|
 | 不用特别写 | 写一个小文件，结果是 `done` |
 | `practice: slow 30` | 做 30 秒，用来试跟进度、等待和叫停（不写数字是 20 秒） |
