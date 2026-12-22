@@ -166,6 +166,11 @@ class TestJobs(AdapterEnv):
         more = c.call("run", task="go on", after=free["id"], mode="read", plan_only=True)
         self.assertIn("in the session of", more["by"])
         self.assertEqual(more["cost_cap"], free["cost_cap"], more)
+        early = self._record_of(state="finished", ok=False, kind="error", session_id="s",
+                                mode="read", first_rung="codex:gpt-6-luna:low")
+        more = c.call("run", task="go on", after=early, mode="read", plan_only=True)     # stopped before an attempt
+        self.assertIn("in the session of", more["by"])
+        self.assertNotIn("cost_cap", more)
         out = self.done(c, c.call("run", task="add half.py", to="codex:gpt-6-luna:low")["id"])
         self.assertEqual(out["state"], "stopped at its cost cap", out)
         self.assertRegex(out["cost_cap"], r"^reached: about \$\d+\.\d\d of \$0.0001, the rest of the attempt did not run$")

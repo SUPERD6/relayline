@@ -485,9 +485,10 @@ class Jobs:
     def _plan(self, a: dict, mode: str, why: str, last: dict | None) -> dict:
         argv = self._argv(a, mode, last)
         if argv[0] == "resume":
-            from .rungs import split_spec
+            from .rungs import model_of, split_spec
             agent = last.get("agent") or last.get("to")
-            model = (split_spec(a["to"])[1] if a.get("to") else "") or (last.get("attempts") or [{}])[-1].get("model")
+            model = ((split_spec(a["to"])[1] if a.get("to") else "") or (last.get("attempts") or [{}])[-1].get("model")
+                     or model_of(last.get("first_rung") or ""))     # stopped before its first attempt was recorded
             return _kept({"state": "plan", "by": f"{agent}, in the session of {last['run_id']}", "mode": mode,
                           "cost_cap": self._cap_of(agent, model or "")})
         out = self._ccx(*argv, "--dry-run")

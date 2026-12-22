@@ -79,6 +79,9 @@ class TestStopped(Env):
         a = self.record(out)["attempts"][0]
         self.assertEqual((out["kind"], a["usage_partial"]), ("max_usd", True))
         self.assertEqual([a["usage"][k] for k in ("cached_input_tokens", "output_tokens")], [5000, 7])     # both turns'
+        self.assertIsNone(a["cost_usd"])
+        out = self.go("claude", "0.1", env={"FAKE_FIRST_TURN": "100000"})          # the first turn alone is over it
+        self.assertEqual(out["kind"], "max_usd")
 
     def seen_while_working(self, attempt):
         """What the cap had added up when it stopped it: the receipt's own sum must not be taken for it."""

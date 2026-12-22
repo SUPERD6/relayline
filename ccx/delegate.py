@@ -2078,12 +2078,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if sid and not any((oc.usage or {}).values()) and not (lost and _cli_said_why(oc, se)):
                 oc.usage = recover.stream_floor(cli, so)
                 partial = bool(oc.usage)
-            if later_turn and recovered[0]:
+            if later_turn:
                 oc.cost_usd = None                  # the first turn's
-            elif later_turn:                        # no transcript to read: what its stream shows is a lower bound
-                floor = recover.stream_floor(cli, so)
-                oc.usage = {**oc.usage, **{k: max(v, oc.usage.get(k) or 0) for k, v in floor.items()}}
-                recovered, partial = None, True
+                if not recovered[0]:                # no transcript to read: what its stream shows is a lower bound
+                    oc.usage = livecap.at_least(oc.usage, recover.stream_floor(cli, so))
+                    recovered, partial = None, True
         n = len(record["attempts"])
         events.finish(so)
         timeout_detail = None
