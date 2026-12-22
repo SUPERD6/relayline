@@ -1,10 +1,11 @@
 """routing.guess_difficulty (experimental, off by default): a run nobody gave a difficulty gets one from the words of its
 task, so that what was learned picks its model too. Fake CLIs and fake states only."""
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from ccx import learn
+from ccx import learn, plan
 from ccx.commands import common
 from ccx.config import load_config, paths
 from ccx.plan import COLD_START_TIERS, difficulty_of_tier, tier_for_difficulty
@@ -29,10 +30,11 @@ def ask(p, cfg, **spec):
     return common.resolve({"to": "auto", "brief": BRIEF, "mode": "write", **spec}, "claude", p, cfg)
 
 
-def teach(p, rung, offset, n=20):
+def teach(p, rung, offset, n=20, kind="code"):
     tr = learn.module(p, "routing")
     st = tr.load_state()
     st["offsets"][rung], st["counts"][rung] = offset, n
+    st.setdefault("kind_counts", {}).setdefault(kind, {})[rung] = n
     tr.save_state(st)
 
 
@@ -48,7 +50,16 @@ def test_off_nothing_changes(p):
     assert route["source"] == "keywords" and kw["tier"] == "T2" and "b" not in route
 
 
+def test_until_something_was_learned_the_words_pick(p):
+    teach(p, "codex:gpt-6.1-sol:medium", 0.0, kind="read")         # of another kind of work
+    kw, route = ask(p, conf(p))
+    off, _ = ask(p, conf(p, on=False))
+    assert (route["source"], route["b"], route["b_from"]) == ("keywords", 4.0, "keywords")      # b: to learn from it
+    assert {k: v for k, v in kw.items() if k != "route"} == {k: v for k, v in off.items() if k != "route"}
+
+
 def test_what_was_learned_picks_the_model(p):
+    teach(p, "codex:gpt-6.1-sol:medium", 0.0)
     kw, route = ask(p, conf(p))
     assert (route["source"], route["b"], route["b_from"]) == ("task-routing", 4.0, "keywords")
     assert "policy" not in route
@@ -67,7 +78,36 @@ def test_a_given_choice_or_difficulty_is_left_alone(p):
             {k: v for k, v in (without[0] or {}).items() if k != "route"}
 
 
+def test_only_models_of_the_tiers_table_and_the_list(p):
+    teach(p, "codex:gpt-6.1-sol:medium", 0.0)
+    own = conf(p)
+    own["tiers"] = {t: {**row, **({"codex": {"model": "gpt-6.3-astra", "effort": "xhigh"}} if "codex" in row else {})}
+                    for t, row in own["tiers"].items()}
+    kw, route = ask(p, own, to="codex")
+    assert (kw["to"], kw["model"], route["source"]) == ("codex", "gpt-6.3-astra", "task-routing")
+    listed = {**conf(p), "security": {**conf(p)["security"], "allowed_models": ["codex:gpt-6-astra"]}}
+    kw, route = ask(p, listed, to="codex")
+    assert (kw["model"], route["source"]) == ("gpt-6-astra", "task-routing")
+    assert all(":gpt-6-astra:" in r for r in route["ladder"])
+    none = {**own, "security": {**own["security"], "allowed_models": ["codex:gpt-6-astra"]}}      # not in the table
+    assert ask(p, none, to="codex")[1]["source"] == "keywords"
+
+
+@pytest.mark.parametrize("tier", ["T2", None])
+def test_the_swap_after_a_quota_stop_keeps_to_the_tiers_table(p, monkeypatch, tier):
+    cfg = conf(p)
+    cfg["tiers"] = {**cfg["tiers"], **{t: {**cfg["tiers"][t], "claude": {"model": "opus", "effort": "high"}}
+                                       for t in ("T1", "T2", "T3", "T4")}}
+    monkeypatch.setattr(plan, "_switch_candidates", lambda *a: ({"candidates": ["claude"]}, ["claude"], []))
+    req = SimpleNamespace(route={"b": 4.0, "b_from": "keywords"}, tier=tier or "auto", mode="write")
+    got = plan._fallback_target(req, p, cfg, {"agent": "codex", "tier": tier})
+    assert got["rung"] == "claude:opus:high" and got.get("tier") == tier
+    req.route.pop("b_from")                                                    # a given difficulty: as before
+    assert plan._fallback_target(req, p, cfg, {"agent": "codex", "tier": tier})["model"] == "sonnet"
+
+
 def test_a_guess_sends_no_work_back(p, monkeypatch):
+    teach(p, "codex:gpt-6.1-sol:medium", 0.0)
     real = learn.pick
     monkeypatch.setattr(learn, "pick", lambda *a, **k: {**real(*a, **k), "advice": "split: no model is likely to finish"})
     monkeypatch.setenv("CCX_AB_RATE", "1")          # every routed task would be a do-it-yourself sample
@@ -87,13 +127,17 @@ def test_no_guess_puts_real_money_to_work(p, monkeypatch):
     seen = []
     real = learn.pick
     monkeypatch.setattr(learn, "pick", lambda p_, b, agents, *a, **k: seen.append(list(agents)) or real(p_, b, agents, *a, **k))
+    teach(p, "codex:gpt-6.1-sol:medium", 0.0)
     ask(p, conf(p))
     assert seen and all("deepseek" not in a for a in seen)
 
 
-def test_nothing_to_rank_goes_by_the_words(p, monkeypatch):
-    monkeypatch.setattr(learn, "pick", lambda *a, **k: (_ for _ in ()).throw(ValueError("no rungs available")))
-    assert ask(p, conf(p))[1]["source"] == "keywords"
+@pytest.mark.parametrize("error", [ValueError("no rungs available"), KeyError("rungs"), FileNotFoundError("priors")])
+def test_nothing_to_rank_goes_by_the_words(p, monkeypatch, error):
+    teach(p, "codex:gpt-6.1-sol:medium", 0.0)
+    monkeypatch.setattr(learn, "pick", lambda *a, **k: (_ for _ in ()).throw(error))
+    kw, route = ask(p, conf(p))
+    assert (route["source"], route["b_from"], kw["tier"]) == ("keywords", "keywords", "T2")
     kw, route = ask(p, conf(p), to="antigravity")                # no price rows: its tier comes from the words
     assert route["source"] == "keywords" and "b" not in route
 
@@ -104,10 +148,25 @@ class TestRun(AdapterEnv):
         out = self.j("run", "--from", "claude", "--mode", "read", "--review", "off", "--new", "--check", "exit 0", BRIEF)
         rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
         self.assertEqual(rec["route"]["b_from"], "keywords")
-        self.assertIn("guessed from the words of the task", rec["rung_why"]["agent"])
         self.j("verify", out["run_id"], "--ok", "1")
         st = json.loads((self.hub / "ccx" / "routing-state.json").read_text(encoding="utf-8"))
-        self.assertEqual(sum(st["counts"].values()), 1)
+        self.assertEqual((sum(st["counts"].values()), st["outcomes"][0]["b_from"]), (1, "keywords"))
         self.assertFalse(st.get("lead_bias"))
         row = [json.loads(x) for x in (self.hub / "ccx" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()][0]
         self.assertEqual((row["b"], row["b_from"]), (4.0, "keywords"))
+        out = self.j("run", "--from", "claude", "--mode", "read", "--review", "off", "--new", "--check", "exit 0", BRIEF + "s")
+        rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(rec["route"]["source"], "task-routing")            # now something was learned
+        self.assertIn("guessed from the words of the task", rec["rung_why"]["agent"])
+
+
+def test_a_guess_is_no_measure_of_difficulty():
+    from pathlib import Path
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "eval"))
+    try:
+        import routing_calibration as cal
+    finally:
+        sys.path.pop(0)
+    assert cal.signals_of({"b": 4.0}) == {"b": 4.0}
+    assert cal.signals_of({"b": 4.0, "b_from": "keywords"}) == cal.signals_of({"route": {"b": 4.0, "b_from": "keywords"}}) == {}

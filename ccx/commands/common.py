@@ -210,8 +210,7 @@ def _guessed_difficulty(p, cfg: dict, spec: dict, agents: list[str]) -> float | 
     the setting (it is off, a tier was named, the task is too small to hand over, or none of `agents` is rated)."""
     from ..plan import difficulty_of_tier
     from ..small_tasks import enabled
-    if (not enabled(cfg, "guess_difficulty") or spec.get("tier", "auto") != "auto" or spec.get("_sizing_only")
-            or spec.get("_no_guess")):
+    if (not enabled(cfg, "guess_difficulty") or spec.get("tier", "auto") != "auto" or spec.get("_sizing_only")):
         return None
     tier, _ = _tier("auto", spec.get("brief", ""), int(spec.get("files") or 0))
     if tier == "T0" and not spec.get("force") or not learn.rated(p, agents):
@@ -541,10 +540,14 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     guessed = _guessed_difficulty(p, cfg, spec, pool if to == "auto" else [to]) if "b" not in route else None
     if guessed is not None:
         route.update(b=guessed, b_from="keywords")
-    if "b" in route and spec.get("tier", "auto") == "auto":
+        # it ranks the tools the words choose among (none paid per token), once ccx learned something about them. Until
+        # then, or with nothing task-routing can start, the words pick as ever; the outcome is learned from all the same
+        agents = list(pool) if to == "auto" else [to]
+        if spec.get("_by_words") or not learn.has_history(p, agents, learn.task_kind(spec.get("mode"), spec.get("kind"))):
+            agents = None
+    elif "b" in route and spec.get("tier", "auto") == "auto":
         agents = ((auto_agents(cfg, installed_agents()) or list(auto_routed()))
-                  + (cash_ready(p, cfg, spec.get("quota") or {}) if guessed is None else [])     # real money: not on a guess
-                  if to == "auto" else [to])
+                  + cash_ready(p, cfg, spec.get("quota") or {}) if to == "auto" else [to])
         if to == "auto":
             # none of the agents ccx reads quota for is installed: the installed ones that can work on a
             # subscription (auto_pool; never a pay-per-token one the cash rule did not authorise)
@@ -575,15 +578,18 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         # #1059: ccx picks among the models the list allows, not one it then refuses. #1314: not when the pick only
         # sizes the effort for a model the person's role already fixed; the list is checked for that model when it runs
         allow = None if spec.get("_sizing_only") else predicate(cfg)
+        if guessed is not None:
+            from ..plan import in_tiers         # among the models [tiers] names: the person's own choice of models holds
+            allow = in_tiers(cfg, allow)
         pick_args = (p, route["b"], eligible, tradeoff)
         pick_kw = dict(max_escalations=int(cfg["defaults"].get("max_escalations", 1)), mode=spec.get("mode"),
                        kind=spec.get("kind"), quota=spec.get("quota"), risk=spec.get("risk"))
         try:
             pk = learn.pick(*pick_args, **pick_kw, allow=allow)
-        except ValueError:
-            if guessed is not None:         # nothing task-routing can start: by the words of the task, as without a guess
-                return resolve({**spec, "_no_guess": True}, caller, p, cfg)
-            if allow is None:
+        except Exception as e:  # noqa: BLE001 — a broken skill copy too: a run nobody gave a difficulty needs none
+            if guessed is not None:
+                return resolve({**spec, "_by_words": True}, caller, p, cfg)
+            if allow is None or not isinstance(e, ValueError):
                 raise
             learn.pick(*pick_args, **pick_kw)       # without the list too: the error is not the list's, say it as it is
             from ..allowlist import ModelNotAllowed     # a refusal, as it was when ccx picked first and the run said no
@@ -592,8 +598,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                                   "--model, or add one to the list")
         route["kind"] = learn.task_kind(spec.get("mode"), spec.get("kind"))
         from ..plan import cold_start
-        cold = cold_start(p, cfg, spec, route, pk, eligible,      # #426: experimental, off unless switched on
-                          max_esc=int(cfg["defaults"].get("max_escalations", 1)))
+        cold = None if guessed is not None else cold_start(       # #426: experimental, off unless switched on
+            p, cfg, spec, route, pk, eligible, max_esc=int(cfg["defaults"].get("max_escalations", 1)))
         if cold:
             pk = {**pk, **{k: cold[k] for k in ("rung", "agent", "model", "effort", "ladder")}}
         route.update(source="task-routing", rung=pk["rung"], ladder=pk["ladder"], p=pk["p"],

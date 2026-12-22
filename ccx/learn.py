@@ -550,6 +550,15 @@ def kind_history(state: dict, agents: list[str], kind: str | None) -> dict | Non
     return {"kind": same, "other": other, "unknown": unknown}
 
 
+def has_history(p: Paths, agents: list[str], kind: str) -> bool:
+    """Whether an outcome of this kind of work, or of no recorded kind, was learned for any of `agents`."""
+    try:
+        hist = kind_history(module(p, "routing").load_state() or {}, agents, kind)
+    except Exception:  # noqa: BLE001 — no routing skill or an unreadable state: nothing learned that could be used
+        return False
+    return bool(hist and (hist["kind"] or hist["unknown"]))
+
+
 # attempt failures that say nothing about the model's ability: record_outcomes skips them, and so does the backfill
 NOT_ABILITY = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
                "user_stopped", "killed", "interrupted")
@@ -690,6 +699,8 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
             except TypeError:                            # skill copy without time learning
                 r = tr.record(rung, float(b), ok, pri, st, cost_usd=cost)
             note_kind(st, rung, kind)                    # #437: kind of work, for the per-kind cold-start check
+            if route.get("b_from") and st.get("outcomes"):
+                st["outcomes"][-1]["b_from"] = route["b_from"]       # told apart from one with a difficulty somebody gave
             if kind:
                 record["kind_noted"] = True              # #440: the backfill must not count this run again
             tr.save_state(st)

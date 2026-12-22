@@ -1411,13 +1411,19 @@ wins over `[lanes] default` and an explicit `--lanes` over `[merge] default`; bo
 ### Experimental: learned results without an estimate (`routing.guess_difficulty`, off until measured)
 
 What ccx learned from earlier runs picks the model only when a run has a difficulty (`--b`, `--minutes`, the rubric).
-A run without one, and every job given over MCP, goes by the words of the task to a tier and by the order of the
-tools. `ccx config set routing.guess_difficulty on` gives such a run the difficulty in the middle of that tier's
-`[cold_start]` band (2.5, 4, 6 and 8 as shipped), so the same pick as with `--b` follows, and its outcome is learned
-from. No model is asked. `route.b_from = "keywords"` and `rung_why` say that it was a guess.
+A run without one goes by the words of the task to a tier and by the order of the tools. `ccx config set
+routing.guess_difficulty on` gives such a run the difficulty in the middle of that tier's `[cold_start]` band (2.5, 4,
+6 and 8 as shipped); its outcome is learned from, and once an outcome of that kind of work was learned for one of the
+tools, the pick is made as with `--b`. No model is asked. `route.b_from = "keywords"` and `rung_why` say it was a guess.
+- It picks among the models `[tiers]` names (and `security.allowed_models` lets), so a model you did not choose never
+  comes in. Until something was learned, and when nothing can be ranked, the tier picks as before.
 - A guess sends no work back: no "split" advice and no A/B sample. A task too small to hand over is told as before.
-- It never brings in an agent paid per token, and teaches nothing about how well the lead estimates.
-- `--tier`, `--model`, `--provider`, a role's model and a tool without ability rows (`antigravity`, `dsh`) stay as they were.
+- It never brings in an agent paid per token, teaches nothing about how well the lead estimates, and stays out of the
+  report's comparison of tasks of the same difficulty.
+- `--tier`, `--model`, `--provider`, a role's model and a tool without ability rows (`antigravity`, `dsh`) stay as they
+  were. `ccx route` without a difficulty still shows the tier only.
+- Switching it off ends the guessing. What such runs taught stays in the routing state, where every outcome learned
+  on a guess is marked `b_from`.
 - The words tell little about how hard a task is; an estimate of yours is better. Whether this picks better than the
   tiers has not been measured.
 

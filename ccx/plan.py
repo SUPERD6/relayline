@@ -293,6 +293,13 @@ def difficulty_of_tier(cfg: dict, tier: str) -> float | None:
     return (bounds[i] + bounds[i + 1]) / 2 if i + 1 < len(bounds) else bounds[-1] + 1
 
 
+def in_tiers(cfg: dict, allow=None):
+    """(agent, model) -> whether [tiers] names this model for this agent, and `allow` (security.allowed_models) lets it."""
+    named = {(agent, row["model"]) for t in (cfg.get("tiers") or {}).values() if isinstance(t, dict)
+             for agent, row in t.items() if isinstance(row, dict) and row.get("model")}
+    return lambda agent, model: (agent, model) in named and (allow is None or allow(agent, model))
+
+
 def cold_start(p: Paths, cfg: dict, spec: dict, route: dict, pk: dict, agents: list[str],
                max_esc: int = 1) -> dict | None:
     """Experimental, off unless routing.cold_start is on (#426). When task-routing has no learned outcome yet of this
@@ -544,15 +551,15 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     if ranked.get("why") and req.route is not None:
         req.route["fallback"] = {"candidates": ranked["candidates"], "why": ranked["why"]}
     to = candidates[0]
-    b = (req.route or {}).get("b")
-    if b is not None:
+    b, guess = (req.route or {}).get("b"), (req.route or {}).get("b_from")
+    tier = failed.get("tier") or req.tier
+    if b is not None and not (guess and tier in cfg["tiers"]):      # picked by the words of the task: so is the next one
         try:
-            pk = learn.pick(p, float(b), candidates,
-                            (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
+            pk = learn.pick(p, float(b), candidates, (req.route or {}).get("tradeoff", "save"), mode=req.mode,
+                            allow=in_tiers(cfg, allow) if guess else allow)
             return _rung_spec(pk["rung"]) | {"why": ranked.get("why", "")}
         except Exception:  # noqa: BLE001
             pass
-    tier = failed.get("tier") or req.tier
     left_out = None
     for to in (candidates if allow is not None else [to]):
         if tier in cfg["tiers"] and cfg["tiers"][tier].get(to):
