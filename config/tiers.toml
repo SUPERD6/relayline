@@ -71,6 +71,7 @@ stages = [{ kind = "plan" }, { kind = "build" }, { kind = "review" }, { kind = "
 auto_escalate = true      # 子任务返回 blocked/failed 时，在同一会话里换更强一档继续（续接上下文，不重新喂背景）
 max_escalations = 1
 capacity_fallback = true  # Skip models at capacity; at most two switches / 容量不足时换模型，最多两次
+crash_fallback = false    # true: the agent's program ended without a result, so another vendor goes on, once / true：突然断掉时换一家接着做，最多一次；真机测过之前先关着
 focused_retry = false     # 说做完了但 --check 没过时，下一次（同一家）续同一会话，带上失败的命令和约 2000 字的输出，只修失败处；
 # false = 照旧（升档提示 + 400 字）。r6a 里这类重试中位 389 s、比首轮还慢；默认关，等一轮实测确认不降正确率再开
 max_parallel = 3         # batch 并行上限
@@ -245,6 +246,7 @@ claude = "sonnet"
 
 [projects]                # 项目目录（ccx projects / ccx where）：在这些根目录下找项目，目录只存在本机 hub
 roots = []                # 默认空；ccx config set projects.roots "DIR;DIR"
+exclude = []              # 这些目录及其下面都不扫（绝对路径，支持 ~）；系统临时目录、pytest-of-*、tmp 后接正好 8 位（含数字）的名字本来就跳过；自定义的 pytest --basetemp 要写进这里
 max_depth = 5             # 根目录往下最多找几层
 refresh_hours = 24        # 开局时目录比这更旧就在后台轻量刷新（0 = 关）
 

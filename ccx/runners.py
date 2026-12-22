@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import locale
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -69,6 +70,15 @@ def decode_output(data: bytes) -> str:
 AUTH_HINTS = ("401", "unauthorized", "not logged in", "login", "authenticate", "api key")
 QUOTA_HINTS = ("429", "rate limit", "rate_limit", "usage limit", "quota", "resource_exhausted", "too many requests",
                "limit reached", "credits", "exhausted your capacity")
+# an account out of allowance or money, said without any of the words above: Claude Code's "You've hit your weekly limit"
+# (or daily, Opus, ...), Codex's "You hit your spend cap", agy's "prepaid balance is insufficient", Anthropic's "credit
+# balance is too low". DeepSeek's "Insufficient Balance" counts only with its 402: the words alone are everyday payment code
+_OUT_OF_ALLOWANCE = re.compile(r"hit your (?:\S+ ){0,2}(?:limit|cap)\b|prepaid balance|credit balance is too low"
+                               r"|\b402\b.{0,60}?insufficient balance", re.I)
+# limits that are no account's allowance, so nobody is out of quota ("Disk quota exceeded" is EDQUOT, "Disc" on macOS);
+# of the token limits only the one on a single answer: "daily token limit reached" is the account's
+_NOT_ACCOUNT = re.compile(r"\bdis[ck] quota\b|\b(?:tool[ -](?:calls?|use)|watch(?:er)?|context(?: window| length)?"
+                          r"|(?:output|max(?:imum)?)[ -]tokens?|steps?|turns?|file size) limit\b(?: reached\b)?", re.I)
 
 
 MODEL_HINTS = ("model is not supported", "is not supported when using", "model_not_found", "model not found",
@@ -99,10 +109,20 @@ def match_hint(text: str, hints: tuple[str, ...]) -> tuple[str, int] | None:
     return None
 
 
+def quota_hint(text: str) -> tuple[str, int] | None:
+    """The words that say the account is out of allowance, and where they are in `text`; None when nothing does."""
+    text = _NOT_ACCOUNT.sub(lambda m: " " * len(m.group()), text or "")        # same length: positions stay valid
+    hit = match_hint(text, QUOTA_HINTS)
+    if hit:
+        return hit
+    m = _OUT_OF_ALLOWANCE.search(text)
+    return (m.group().lower(), m.start()) if m else None
+
+
 def classify(text: str) -> str:
     if match_hint(text, MODEL_HINTS):
         return "model"          # this account can't use this model: try another model, not a stronger effort
-    if match_hint(text, QUOTA_HINTS):
+    if quota_hint(text):
         return "quota"
     if match_hint(text, AUTH_HINTS):
         return "auth"
@@ -265,6 +285,7 @@ class Outcome:
     # resumed session must not have an earlier total subtracted from
     cumulative_from: dict | None = None
     receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
+    exit_code: int | None = None        # what the program ended with; None: it never started (never written to a record)
 
 
 # Usage is normalized to the same four buckets for every agent (billing differs per bucket):
@@ -1112,9 +1133,10 @@ def wall_now() -> str:
 
 def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=None, watch=None,
             watch_every: float = 20.0, on_start=None, stop_file: Path | None = None,
-            stall_sec: float = 0) -> tuple[Outcome, str, str]:
+            stall_sec: float = 0, on_line=None) -> tuple[Outcome, str, str]:
     """Run the sub-agent, streaming stdout so the session id is persisted the moment it appears. `watch()` is
     asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap).
+    `on_line(line)` gets each stdout line as it arrives.
     `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
     timeout marked `stalled`; 0 leaves the run exactly as before. A `stop_file` that already exists starts no
@@ -1124,6 +1146,13 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     if stop_file and stop_file.exists():
         # #1046: a `ccx stop` that landed while the run was getting ready: the sub-agent is not started at all
         return Outcome(ok=False, error="stopped by `ccx stop`", kind="user_stopped"), "", ""
+    if inv.last_message_file:
+        # an earlier attempt of this run wrote its answer there: a program that ends without one must not hand that in as
+        # its own (it was then refused as another dispatch's receipt, and the run stopped there)
+        try:
+            inv.last_message_file.unlink(missing_ok=True)
+        except OSError:
+            pass
     try:
         from .semantic_cli import launch_argv
         if inv.receipt:
@@ -1215,6 +1244,11 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
                 first_event.append((wall_now(), time.perf_counter()))
             line = decode_output(raw)
             out_lines.append(line)
+            if on_line:
+                try:
+                    on_line(line)
+                except Exception:  # noqa: BLE001 — showing the output must never kill the run
+                    pass
             if not seen and on_session:
                 sid = _first_session_id(agent, line.strip())
                 if sid:
@@ -1238,7 +1272,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         # Missing IDs stay missing. A receipt is never populated from the outgoing prompt.
         reported = oc.result if isinstance(oc.result, dict) else {}
         oc.receipt = {key: reported.get(key) for key in inv.receipt}
-    oc.started_at = started_at
+    oc.started_at, oc.exit_code = started_at, rc
     if first_event:
         oc.first_event_at = first_event[0][0]
         oc.startup_seconds = round(max(0.0, first_event[0][1] - t_launch), 3)
@@ -1253,6 +1287,10 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             # kept as a timeout: every rule for a timeout (no climb, resumable, not learned as the model's
             # failure, ccx resume / ui / lanes / merge) applies unchanged; `stalled` says which kind of timeout
             oc.kind, oc.stalled = "timeout", True
+    if oc.kind == "quota" and not oc.retry_after and quota_hint(oc.error or ""):
+        # whatever the agent, but only from an error that is itself the quota one: a later error may name another time
+        from .quota_signals import parse_reset_time
+        oc.retry_after = parse_reset_time(oc.error)
     return oc, so, se
 
 

@@ -31,6 +31,13 @@ mechanism; the content stays on their own machine.
    - The session id is saved the moment it appears, so a crash or timeout can be continued with `ccx resume`.
    - Failures are classified ok / quota / auth / timeout / error:
      - quota or rate limit: one retry on the other agent;
+     - with `[defaults] crash_fallback` on (off by default until it has been tried with the real CLIs): the program ended
+       with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
+       agent goes on once from the files as they are (`takeover` in the result). Not while something it started still
+       runs, never a tool of the vendor that reviewed the job, and once a job, its fix round included (where it also
+       covers a quota stop).
+       Whoever goes on is sent the task plus the relay packet (`ccx/relaypack.py`: files changed per git, last check,
+       last words; 4000 characters at most), also after a quota stop with the setting off;
      - `blocked` or `failed`: one rung up, in the same session.
    - A *provider* is the same tool pointed at another API (e.g. DeepSeek through Claude Code, or through Codex with a
      `-c model_providers.<id>` override). Keys come only from the environment.
@@ -62,7 +69,7 @@ mechanism; the content stays on their own machine.
      (`memory.for_brief`, ~300 tokens at most). No shared word, no note.
    - Each use (shown at a start, found by a search, put in a brief) is logged with who saw it and in which project;
      `ccx mem report --days 14` prints who wrote the notes that were used and who used them.
-   - The project layer (`.ccx/`) works the same way. A file or email given to one side is archived by `ccx inbox`,
+   - The project layer (`.ccx/`) works the same way. A file or email given to one side is archived by `ccx inbox` (now not recommended: give the session the file's path),
      and the other side reads one line about it.
 6. **Sync** (`ccx/sync.py`):
    - Each skill is one real copy, linked into the other tool (junction on Windows, symlink elsewhere). MCP servers are
@@ -188,7 +195,7 @@ On your own machine:
 | A2 | Claude → Codex | `ccx selftest --agents codex`, then delegate one real small task from Claude Code |
 | A3 | Codex → Claude | `ccx selftest --agents claude`, then delegate one real small task from Codex |
 | A4 | memory increments only | `ccx mem add` on one side; a new session on the other side sees just that line |
-| A5 | project layer shared | `ccx inbox "…" --file mail.eml`; the other side's next session shows one line |
+| A5 | project layer shared | `ccx inbox "…" --file mail.eml` (not recommended: give the session the file's path); the other side's next session shows one line |
 | A6 | skills on both sides | both tools list the same skill |
 | A7 | MCP on both sides | both tools list the same MCP server |
 | A8 | dashboard | `ccx report` shows lead/sub and Claude/Codex tokens and AE$ |
