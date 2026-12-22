@@ -52,7 +52,7 @@
 7. **记账与看板**（`ccx/ledger.py`、`ccx/usage.py`、`ccx/report.py`）：
    - token 统一成 4 类（新输入、写缓存、读缓存、输出），按价格表折算成 API 等价美元（AE$）。
    - 主导自己的用量从工具自带的会话记录里读，并排除子智能体会话。
-   - 节省有两个来源：每个任务的估算（附置信区间），以及约 10% 的 A/B 实测。
+   - 节省有两个来源：每个任务的估算（附置信区间），以及 A/B 实测（默认关）。
    - `ccx report` 生成离线单文件看板；`--publish` 提交到私有仓库。
 8. **读压缩的 Codex 会话**（`ccx/zstdlines.py` 解码，`ccx/rolloutcache.py` 缓存；#904；实验性）：
    - 谁解码：`usage.codex_events(compressed=True)`，只有 `ccx report`、`ccx stats --summary`、`ccx lead` 列表和
