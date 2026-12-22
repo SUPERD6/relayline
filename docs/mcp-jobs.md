@@ -74,13 +74,14 @@ nothing is in its way, and the same call sent again starts it under that id. `cc
 does not start by itself, and `ccx now` and the web page do not show it yet: the AI that asked has to tell you.
 
 `request_id` is an id of the caller's own. The same call with the same `request_id` gives the same job (`repeated`), also
-after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again.
+after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran
+is started anew.
 
 ## Connect a program of your own
 
 A program that is not one of ccx's AI tools, such as a home assistant, connects in the same way under a name of its own
-(small letters, digits, `-`, `_`; `user` is taken by you): give it in `--members` and `--actor`. The record of each of
-its jobs has `asked_by` with that name.
+(small letters, digits, `-`, `_`; `user`, `ccx`, `ccx-review` and `unknown` are taken): give it in `--members` and `--actor`. The record of each of
+its jobs has `asked_by` with that name; where a page names only the AI tool that asked, such a job counts as yours.
 
 ccx adds none of your shared notes and no pointer to your background index to those jobs, their reviews and what goes on
 from them; the record says `shared_notes: left out`. The rest is as for any job: the project's own files can be read, an

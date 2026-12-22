@@ -1440,7 +1440,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
         rev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
-                          pinned=bool(req.reviewer), ephemeral=True, label=f"review:{record['run_id']}"), p)
+                          pinned=bool(req.reviewer), ephemeral=True, private=record.get("shared_notes") == "left out",
+                          label=f"review:{record['run_id']}"), p)
         attempts = attempts_of(rev)
         usd += sum(a.get("ae_usd") or 0 for a in attempts)
         unknown += sum(1 for a in attempts if learn.cost_unknown(a))
@@ -1468,7 +1469,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
                 crev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
-                                   allow_subagents=False, ephemeral=True, label=f"review:{record['run_id']}"), p)
+                                   allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
+                          label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(crev)
                 usd += sum(a.get("ae_usd") or 0 for a in attempts)
                 unknown += sum(1 for a in attempts if learn.cost_unknown(a))

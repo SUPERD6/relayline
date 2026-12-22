@@ -368,6 +368,73 @@ class TestJobs(AdapterEnv):
         self.assertIn("no such tool", c.call("run", **ask)["why"])
         self.assertEqual((c.call("show", id=rid)["state"], c.call("run", **ask)["state"]), ("not started", "not started"))
 
+    def test_the_list_says_when_the_person_has_agreed(self):
+        self._waits_for_the_person()
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
+        self.assertEqual(c.call("show")["jobs"], [f"{rid} not started: add half.py"])
+
+    def test_a_start_and_a_withdrawal_at_the_same_time(self):
+        """Whichever comes first counts: never `stopped` for a job that then runs."""
+        self._waits_for_the_person()
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            a, b = self._jobs(), self._jobs()
+            ask = {"task": "add half.py", "to": "codex", "request_id": "r"}
+            rid = a.call("ccx_run", ask)["id"]
+            row, second = a._waits(rid), {**ask, "request_id": "r2"}
+            rid2 = a.call("ccx_run", second)["id"]
+            self.assertEqual(self.ccx("autonomy", "set", "L2", "--project", self.repo.name).returncode, 0)
+            self.assertEqual(a.call("ccx_run", ask)["id"], rid)            # started between b's look and its withdrawal
+            with mock.patch.object(b, "_waits", side_effect=[row, None, None, None]):
+                out = b.call("ccx_decide", {"id": rid, "decision": "stop"})
+            until = time.time() + 30
+            while (now := b.call("ccx_show", {"id": rid}))["state"] == "running" and time.time() < until:
+                time.sleep(0.2)
+            self.assertTrue(now["state"] == "stopped" or out.get("stop"), (out, now))
+
+            def meanwhile(mode, last):                                     # withdrawn while the second call is let through
+                b.call("ccx_decide", {"id": rid2, "decision": "stop"})
+            before = len(self.runs())
+            with mock.patch.object(a, "_consent", side_effect=meanwhile):
+                out = a.call("ccx_run", second)
+            self.assertEqual((out["id"], out["state"]), (rid2, "stopped"))
+            self.assertEqual(len(self.runs()), before)
+
+    def test_what_is_put_off_late_finds_the_job_that_was_started(self):
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            a, b = self._jobs(), self._jobs()
+            ask, ids = {"task": "add half.py", "to": "codex", "request_id": "r"}, []
+
+            def meanwhile(mode, last):
+                ids.append(b.call("ccx_run", ask)["id"])
+                return {"state": "needs the person", "why": "asked a moment too early"}
+            with mock.patch.object(a, "_consent", side_effect=meanwhile):
+                self.assertEqual(a.call("ccx_run", ask)["id"], ids[0])
+        self.done(self.client(), ids[0])
+        self.assertNotIn("needs the person", " ".join(self.client().call("show")["jobs"]))
+
+    def test_a_request_is_followed_to_where_it_stands(self):
+        c = self.client()
+        dead = self._dead_start("r")
+        self._waits_for_the_person()
+        out = c.call("run", task="add x", to="codex", request_id="r")
+        self.assertEqual(out["state"], "needs the person", out)
+        self.assertNotEqual(out["id"], dead)
+        self.assertEqual(c.call("show", request_id="r"), out)
+
+    def test_what_is_gone_is_said_and_not_done_again(self):
+        c = self.client()
+        first = c.call("run", task="add half.py", to="codex", request_id="r")["id"]
+        self.done(c, first)
+        self._waits_for_the_person()
+        waits = c.call("run", task="and handle zero", after=first, mode="write")
+        self.assertEqual(waits["state"], "needs the person", waits)
+        shutil.rmtree(Paths(self.hub).runs / first)
+        self.assertEqual(c.call("show", id=waits["id"])["why"], f"the job it was to go on from, {first}, is gone")
+        for out in (c.call("show", request_id="r"), c.call("run", task="add half.py", to="codex", request_id="r")):
+            self.assertEqual((out["id"], out["state"], out["problem"]), (first, "failed", "its record is gone"))
+
     def test_the_states_are_the_ones_written_down(self):
         text = Path(mcp_jobs.__file__).parent.parent.joinpath("docs", "mcp-jobs.md").read_text(encoding="utf-8")
         listed = [line.split("`")[1] for line in text.split("## The states of a job")[1].split("\n## ")[0].splitlines()
@@ -404,9 +471,19 @@ class TestJobs(AdapterEnv):
         self.assertGreater(said.count("[ccx sub-task]"), 1)      # the reviewer's prompt is among them
         for private in ("must stay under ten lines", "background index"):
             self.assertNotIn(private, said)
-        r = self.ccx("resume", rec["run_id"], "--from", "user", "and a comment", env=self.env)     # by hand, later
+        first = rec["run_id"]
+        before = len(self.calls())
+        r = self.ccx("resume", first, "--from", "user", "--review", "on", "under ten lines, please",             # by hand, later
+                     env={**self.env, "FAKE_WRITE": "third.py=x = 1"})
         later = self.rec(json.loads(r.stdout)["run_id"])
         self.assertEqual((later.get("asked_by"), later["shared_notes"]), (None, "left out"))
+        claude = self.client(FAKE_WRITE="fourth.py=x = 1")                 # and another AI goes on from it, in a new run
+        rec, _ = prompts(claude, to="claude", after=first)
+        self.assertEqual((rec["caller"], rec.get("asked_by"), rec["shared_notes"]), ("claude", None, "left out"))
+        said = "\n".join(x.get("prompt") or "" for x in self.calls()[before:])
+        self.assertGreater(said.count("[ccx sub-task") + said.count("[ccx follow-up"), 3, "two jobs and their reviews")
+        for private in ("must stay under ten lines", "background index"):
+            self.assertNotIn(private, said)
         self.assertIn("home-brain: hello", self._note_of(brain))
 
     def _note_of(self, c):
@@ -557,13 +634,14 @@ class TestJobs(AdapterEnv):
     def test_what_a_stop_says_is_passed_on_as_it_is(self):
         jobs = self._jobs()
         nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
-        for said, state in (({"why": nothing}, "it had already ended"), ({"why": soon}, "not stopped yet"),
-                            ({"why": nothing, "status": "stop_unknown"}, "not known to have stopped"),
-                            ({"stopped": True, "status": "stop_unknown"}, "not known to have stopped"),
-                            ({"stopped": True}, "stopped")):
+        for said, now, state in (({"why": nothing}, "done", "it had already ended"), ({"why": soon}, "", "not stopped yet"),
+                                 ({"why": nothing, "status": "stop_unknown"}, "", "not known to have stopped"),
+                                 ({"stopped": True, "status": "stop_unknown"}, "", "not known to have stopped"),
+                                 ({"stopped": True}, "stopped", "stopped"), ({"stopped": True}, "running", "stopping"),
+                                 ({"stopped": True}, "done", "it had already ended")):
             with mock.patch.object(jobs, "_may_start"), mock.patch.object(jobs, "_ccx", return_value=said), \
                     mock.patch.object(jobs, "_record", return_value=({"run_id": "r"}, True)), \
-                    mock.patch.object(jobs, "_short", return_value={"id": "r", "state": "done"}), \
+                    mock.patch.object(jobs, "_short", return_value={"id": "r", "state": now}), \
                     mock.patch.object(jobs, "_started_here", return_value=True):
                 out = jobs.decide({"id": "r", "decision": "stop"}, None)
                 self.assertEqual(out.get("stop") or out["state"], state, said)

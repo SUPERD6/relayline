@@ -127,6 +127,7 @@ class Request:
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
     restart_task: str | None = None  # original brief checked for a granted resume without a session
+    private: bool = False           # add nothing of the person's own (see _asked_by): a review of such a run
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -494,7 +495,8 @@ def _project_context(cwd: Path) -> Path | None:
 def _asked_by() -> str | None:
     """The person's own program (a home assistant, say) this job is for, named by mcp_jobs in CCX_ASKED_BY. It removes
     private things from its tasks, so ccx adds none: no shared notes, no pointer to the background index. The variable
-    also reaches the review and the fix round, which run in the same process."""
+    also reaches the review and the fix round, which run in the same process. Its record says `shared_notes: left out`;
+    whatever goes on from it keeps that (CCX_NO_NOTES: mcp_jobs, when another AI goes on from it in a new run)."""
     name = os.environ.get("CCX_ASKED_BY", "")
     return name if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name) else None
 
@@ -1347,7 +1349,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
     ctx = _project_context(cwd)
     asked_by = _asked_by()
-    private = bool(asked_by) or (prev or {}).get("shared_notes") == "left out"       # going on from such a job keeps it
+    private = (bool(asked_by) or req.private or os.environ.get("CCX_NO_NOTES") == "1"
+               or (prev or {}).get("shared_notes") == "left out")                 # going on from such a job keeps it
     # "read-only" alone made gpt-6-luna/low answer once that it had no tool to read files (E8 run, 2026-10-24)
     mode_text = ("read-only: read files and run commands that change nothing (your shell tool works), but do not "
                  "modify files. If finishing really needs edits, do not make them: stop "
@@ -1421,7 +1424,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if fork_turns == "none":
                 brief += subagents.FORK_NONE
     shared, shared_meta = "", None
-    if fresh and not req.fork_lead and context_share.wanted(req.share_context, cfg, req.mode):
+    if fresh and not req.fork_lead and not private and context_share.wanted(req.share_context, cfg, req.mode):
         try:
             shared, shared_meta = context_share.for_run(p, cfg, req.caller, req.lead_session, req.cwd.resolve())
         except Exception as x:  # noqa: BLE001 — background for the sub-agent, never a reason to fail the run
@@ -1453,7 +1456,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
     from . import user_words
-    words, words_meta = user_words.capture(req, cfg, p, run_dir, prev_for_settings)
+    words, words_meta = ("", {"source": None, "chars": 0}) if private and not req.user_words_file else \
+        user_words.capture(req, cfg, p, run_dir, prev_for_settings)
     first_prompt = user_words.attach(first_prompt, words)
     if fresh_prompt is not None:
         fresh_prompt = user_words.attach(fresh_prompt, words)
