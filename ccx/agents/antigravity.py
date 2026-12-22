@@ -239,7 +239,9 @@ ADAPTER = Adapter(
     # modelProvider in settings.json too, so a variable alone proves nothing (login_env=()).
     login_argv=("login", "--status"), asks_since=(1, 6, 1), login_how=("agy login",),
     home=antigravity_home,
-    session_files="not read by ccx yet (experimental adapter, #612)",
+    session_files="brain/<id>/.system_generated/logs/transcript.jsonl: read for takeover and handoff only (#1220); usage not read (#612)",
+    takeover="ccx.agents.agy_transcript:READER", handoff="ccx.agents.agy_transcript:HANDOFF",
+    start_notice="injectSteps",             # its SessionStart hook (#610): only with hooks.antigravity_start = true, then `ccx sync --apply`
     context_file="AGENTS.md", start_hook=None,
     permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity]); over ACP every "
                 "request the mode leaves open is refused",
@@ -254,5 +256,5 @@ ADAPTER = Adapter(
     # trusted workspace and over ACP too; no option or setting turns it off (1.6.2 with a stand-in model, 2026-12-22)
     repo_files=tuple(f"{d}/{n}" for d in (".agents", ".agent", "_agents")
                      for n in ("hooks.json", "mcp_config.json", "plugins")),
-    label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; sessions are #612
+    label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; usage reading is #612
 )

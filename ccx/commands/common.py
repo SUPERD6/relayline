@@ -11,7 +11,7 @@ import uuid
 
 from pathlib import Path
 
-from .. import learn, ledger, quota, router, tiermodels
+from .. import learn, ledger, modeltable, quota, router
 from ..agents import auto_routed, reads_lead
 from ..config import DELEGATE_AGENTS, paths
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
@@ -140,23 +140,7 @@ def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
 
 
 def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
-    """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
-    named = tiermodels.agent_of(cfg or {}, model)
-    if named:
-        return named
-    from .. import modeltable                       # a name `ccx models use` replaced is still its tool's; as in
-    was = [a for a, olds in modeltable.in_use(paths()).items()                # agent_of, never a tool paid per token
-           if model in olds and a in tiermodels.named()]
-    if len(was) == 1:
-        return was[0]
-    m = model.lower()
-    if m.startswith(("gpt", "o3", "o4", "codex")):
-        return "codex"
-    if m.startswith(("claude", "haiku", "sonnet", "opus")):
-        return "claude"
-    if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
-        return "gemini"
-    return None
+    return modeltable.whose(paths(), cfg or {}, model)
 
 
 CONTINUE_WINDOW_SEC = 3600      # the prompt cache lives 1 h: older sessions would be re-read at full price

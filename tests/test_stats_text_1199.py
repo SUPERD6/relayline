@@ -151,7 +151,7 @@ def test_a_quota_stop_does_not_switch_to_a_tool_known_to_be_logged_out(monkeypat
              "why": f"{ag}: logged out" if ag == "codex" else ""} for ag in (names or [])})
     req = Request(to="claude", brief="x", cwd=tmp_path, caller="claude")
     assert plan._fallback_target(req, paths(), load_config(), {"agent": "claude", "tier": "T2"}) is None
-    assert plan.no_switch_reason(paths(), load_config(), "claude") == "codex not logged in"   # #1275 review
+    assert plan.no_switch_reason(paths(), load_config(), "claude") == "codex: not logged in"   # #1275 review
     from ccx.delegate import compact
     note = {"from": "claude", "why": "codex not logged in", "message": "x"}
     import inspect

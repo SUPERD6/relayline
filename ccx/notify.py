@@ -112,7 +112,7 @@ def _folder(p):
 class Watcher:
     def __init__(self, p: Paths, settings: dict, send):
         self.p, self.settings, self.send = p, settings, send
-        self.reader = ui.Reader(p, keep_last=False)
+        self.reader = ui.Reader(p, keep_last=False, wait=3)     # what the first scan misses would be sent as new later
         hook = settings["hook_file"]
         self.hooks = workspace.canonical(Path(hook).expanduser() if hook else p.state / "notify-hooks.jsonl")
         self.state_file = _folder(p) / "state.json"
