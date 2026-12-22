@@ -251,6 +251,12 @@ class TestCannotLock(LockEnv):
 
             def __getattr__(self, name):
                 return getattr(self.f, name)
+
+            def __enter__(self):                    # like a real file: `with open(...)` works (#1527)
+                return self
+
+            def __exit__(self, *exc):
+                return self.f.__exit__(*exc)
         with mock.patch("ccx.oslock.open", lambda *a, **k: Full(real(*a, **k)), create=True):
             with self.assertRaises(autonomy._Unlockable):
                 autonomy._take_landing(p, autonomy._landing_name(self.work), 0.1)

@@ -74,5 +74,22 @@ class TestLeanImports(unittest.TestCase):
                 holder.stdout.close()
 
 
+    def test_a_session_lock_that_cannot_be_opened_is_not_a_held_session(self):
+        # a real failure, no fake open: the lock path is a folder. Resume's archive lock (oslock.wait_lock) is taken
+        # as before, and the session lock (oslock.take) says "not held", never SessionHeld.
+        from ccx import sessionguard
+        from ccx.config import Paths
+        with tempfile.TemporaryDirectory() as hub:
+            p = Paths(Path(hub))
+            (p.state / sessionguard._session_name("s1")).mkdir(parents=True)
+            published = []
+            sessionguard.start(p, {}, lambda: published.append(1))
+            with sessionguard.lock(p):
+                release = sessionguard.hold_session(p, "s1", "test")
+            self.assertTrue(release.not_held, "an unopenable session lock must be said, not taken for held")
+            release()
+            self.assertEqual(published, [1])
+
+
 if __name__ == "__main__":
     unittest.main()

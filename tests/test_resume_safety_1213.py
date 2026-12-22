@@ -461,6 +461,10 @@ class TestOneAtATime(Base):
             "        raise OSError(errno.ENOSPC, 'no space left on device')\n"
             "    def __getattr__(self, name):\n"
             "        return getattr(self.f, name)\n"
+            "    def __enter__(self):\n"                   # a real file works in `with` (oslock.wait_lock, #1527)
+            "        return self\n"
+            "    def __exit__(self, *exc):\n"
+            "        return self.f.__exit__(*exc)\n"
             "def full_open(*a, **k):\n"
             "    return Full(builtins.open(*a, **k))\n"
             "oslock.open = full_open\n", encoding="utf-8")
@@ -479,6 +483,12 @@ class TestOneAtATime(Base):
 
             def __getattr__(self, name):
                 return getattr(self.f, name)
+
+            def __enter__(self):                    # like a real file: `with open(...)` works (#1527)
+                return self
+
+            def __exit__(self, *exc):
+                return self.f.__exit__(*exc)
         with mock.patch("ccx.oslock.open", lambda *a, **k: Full(real(*a, **k)), create=True):
             release = sessionguard.hold_session(self.p, "s-full", "test")
         self.assertIn("no space left on device", release.not_held)
