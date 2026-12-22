@@ -925,7 +925,8 @@ stopped). A finished turn, a turn the person stopped (Esc / Ctrl+C), one waiting
 person's answer, one that only read files, and a stop older than 72 hours say nothing. The notice quotes the person's
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
-git state; writes nothing, never starts a model). Shown once per stopped turn, only when a conversation starts
+git state; writes nothing, never starts a model). The same tool's own earlier conversation counts too when a new one starts: the one starting is left out by the
+id in the hook's input (#1693). Shown once per stopped turn, only when a conversation starts
 (not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
 `any`, or a relay notice, covers it leaves it for the next start); a
 sub-agent never sees it. This passes the person's words from one vendor's session to the other's model; switch it
