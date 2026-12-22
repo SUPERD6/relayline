@@ -593,7 +593,7 @@
       /* a background job that starts no agent (q accept): no run appears on the chart; its answer is in its log */
       const html = r.started && !a.spends ? t("act_started_bg", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), l: r.log || ""})
         : r.started ? t("act_started", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)})
-        : r.ok ? t("act_done", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)})
+        : r.ok ? t("act_done", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)}) + (r.left ? `<br>${esc(t("act_left"))} ${esc(r.left)}` : "")
         : t("act_exit", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), e: String(r.exit), m: (r.err || r.out || "").slice(-300)});
       if (r.handoff) HANDOFF[where(a.key).project] = r.handoff;      /* U7: kept on the panel, not only flashed */
       FLASH = {at: Date.now(), ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; ACT = null;

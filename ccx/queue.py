@@ -546,8 +546,9 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
                 if unknown and it["status"] == "done" and record["verdict"]["ok"]:
                     unsure = unsure or {"not_updated": {       # `ccx q done` cannot confirm the piece either
                         "why": f"{unknown}, so ccx cannot tell whether {rid} repairs {item_id} in {root}",
-                        "next": f"the verdict on the run is written; {item_id} stays rejected. Once that record can be "
-                                f"read again, give the verdict again: ccx verify {rid} --ok 1"}}
+                        "next": f"the verdict on the run is written; {item_id} stays rejected. If that record cannot be "
+                                "brought back, queue the work again as a new piece; once it can be read, give the "
+                                f"verdict again: ccx verify {rid} --ok 1"}}
                 continue                                       # the piece of this run may be in the next folder's queue
             done = it["status"] == "done"
             verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verified_run") == rid

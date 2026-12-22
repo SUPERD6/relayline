@@ -47,6 +47,18 @@ class TestButtons(Env):
         with self.assertRaises(ValueError):                       # the last guard, whoever calls it
             ui.execute(self.p, ["ccx", "sync", "--apply"], background=False)
 
+    def test_what_a_finished_command_leaves_undone_reaches_the_page(self):
+        """#1629: exit 0 with `not_updated` is not "all of it is done"; the output itself may be cut."""
+        self.p.state.mkdir(parents=True, exist_ok=True)
+        late = {"ok": True, "not_updated": {"why": "queue lock still busy", "next": "the next ccx q run does it"},
+                "not_merged": {"ids": ["q1"], "next": "land it"}, "pad": "x" * 2000}
+        for text, left in ((json.dumps(late), "queue lock still busy. the next ccx q run does it\nland it"),
+                           ('{"ok": true}', None), ("[1]", None), ("plain words", None), ("", None)):
+            done = types.SimpleNamespace(returncode=0, stdout=text, stderr="")
+            with mock.patch("subprocess.run", return_value=done):
+                out = ui.execute(self.p, ["ccx", "verify", "r1", "--ok", "1"], background=False)
+            self.assertEqual((out["ok"], out.get("left")), (True, left))
+
     def test_form_values_are_checked_and_stay_one_argument(self):
         argv = ["ccx", "verify", "r1", "--ok", "0", "--reason", "{reason}", "--note", "{note}"]
         self.assertEqual(ui.fill(argv, {"reason": "wrong", "note": "off by one"})[-3:], ["wrong", "--note", "off by one"])

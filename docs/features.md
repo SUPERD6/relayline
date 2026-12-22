@@ -1814,7 +1814,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   A dependency must still refer to the same delivery after the joint check. Queue decisions name the run
   they cover (`verdict_run`). A separate verdict on another run cannot transfer that approval. Older queue
   entries still apply to the original run. Check a replacement and use `ccx q done <id> --ok 1` to approve it.
-  One exception: a piece that was done and then rejected with `ccx verify` is also approved by
+  One exception: a piece that was accepted and then rejected with `ccx verify` is also approved by
   `ccx verify <the resumed run> --ok 1`. If a run between the two cannot be read, it stays rejected and
   `not_updated` says so. A piece rejected with `ccx q done <id> --ok 0` needs `ccx q done <id> --ok 1`.
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
