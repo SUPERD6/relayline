@@ -14,7 +14,7 @@ from unittest import mock
 from test_beat_while_preparing_1050 import Beat1050, aged, wait_for
 from test_ccx import ROOT, Env
 
-from ccx import ability, delegate, git_pending, ledger, recover, runners  # noqa: F401 — delegate: Beat1050 runs it
+from ccx import ability, delegate, git_pending, ledger, oslock, recover, runners  # noqa: F401 — delegate: Beat1050 runs it
 from ccx.config import Paths, load_config
 from ccx.memory import open_append
 
@@ -136,7 +136,7 @@ class TestRowNeverWritten(FinalLockEnv):
         for _ in range(3):
             dead = self.dead_pid()
             ids.append(self.run_dir("finished", dead, {"by": "run", "pid": dead, "host": HOST})[0])
-        with mock.patch.object(ability, "_lock", side_effect=TimeoutError("busy")) as lock:
+        with mock.patch.object(oslock, "wait_lock", side_effect=TimeoutError("busy")) as lock:
             self.assertEqual(recover.sweep(self.p), [])
         self.assertEqual(lock.call_count, 1)
         self.assertEqual(sorted(recover.sweep(self.p)), sorted(ids))             # the next sweep writes them all
@@ -174,7 +174,7 @@ class TestRowNeverWritten(FinalLockEnv):
     def test_a_busy_ledger_lock_writes_nothing(self):
         # unlike `append`: the next sweep tries again, so there is no row to force in without the lock
         rid, d = self.run_dir("finished", self.dead_pid())
-        with mock.patch.object(ability, "_lock", side_effect=TimeoutError("busy")):
+        with mock.patch.object(oslock, "wait_lock", side_effect=TimeoutError("busy")):
             self.assertFalse(ledger.append_once(self.p, ledger.load_run(self.p, rid)))
         self.assertEqual((self.rows(rid), (d / "final.row").exists()), ([], False))
 

@@ -68,18 +68,24 @@ and `[take] ...` for anything worth taking over from the other version (at most 
 
 # ------------------------------------------------------------------ H9: who is good at what
 
-def _records(p: Paths, since: float) -> list[dict]:
-    out = []
+def _records(p: Paths, since: float, unread: list[str] | None = None) -> list[dict]:
+    """`unread` is given the ids of the records that are there but cannot be read: they have no say in the table."""
+    from . import ledger
+    out, patience = [], ledger.Patience()
     if p.runs.exists():
         for d in p.runs.iterdir():
             f = d / "run.json"
             try:
                 if f.stat().st_mtime < since:
                     continue
-                r = json.loads(f.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (FileNotFoundError, NotADirectoryError):
                 continue
-            if isinstance(r, dict) and r.get("run_id") and r.get("state") != "running":
+            except OSError:                       # not even its date: the look below says that it cannot be read
+                pass
+            r, why = ledger.look_record(f, ledger.SHOW_WAIT, patience)
+            if why in (ledger.REFUSED, ledger.DAMAGED) and unread is not None:
+                unread.append(d.name)
+            if r and r.get("run_id") and r.get("state") != "running":
                 out.append(r)
     return out
 
@@ -110,9 +116,8 @@ def _tier(r: dict) -> str:
 
 # a failed head run says nothing about the agent when it ended for one of these reasons: the same ones ccx/delegate.py
 # leaves out of learning (its `not in (...)` lists) plus learn.NOT_ABILITY; tests/test_first_right_strict_1101.py locks
-# it. "refused" (#1130) is in neither of those: it is added here because the settings (security.allowed_models) stopped
-# the run before any attempt, so there is no attempt for learning to skip, and the head run still must not count as the
-# agent's failure
+# it. "refused" (#1130): the settings (security.allowed_models, [permissions]) stopped the run, before any attempt or
+# before the task was sent, and that must not count as the agent's failure either
 NOT_THE_AGENTS = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
                   "user_stopped", "killed", "interrupted", "max_usd", "review_issues", "review_failed", "env",
                   "check_broken", "check_baseline_failed", "no_changes", "no_answer",
@@ -143,14 +148,14 @@ def attempt_failed(r: dict) -> bool:
     return False
 
 
-def pieces(p: Paths, days: float = 90, include_evals: bool = False) -> list[dict]:
+def pieces(p: Paths, days: float = 90, include_evals: bool = False, unread: list[str] | None = None) -> list[dict]:
     """One row per piece of work (a run that is not a follow-up of another): agent, tier, kind, judged,
     first_right, rework, opening_failed (the head run itself did not get it done, #1101), attempt_failed (an
     earlier attempt of it did not, #1121). Evaluation runs (ledger.is_eval) only with include_evals."""
     from .ledger import is_eval
     from .learn import task_kind
     # #917: a `ccx way --preset` stage is left out: its model was pinned, so it would steer who builds without --preset
-    recs = [r for r in _records(p, time.time() - days * 86400)
+    recs = [r for r in _records(p, time.time() - days * 86400, unread)
             if not r.get("ephemeral") and not r.get("pipeline") and not str(r.get("label") or "").startswith(INTERNAL)
             and (include_evals or not is_eval({"label": r.get("label"), "no_ab": (r.get("route") or {}).get("no_ab"),
                                                     "dismissed": r.get("dismissed")}))]
@@ -224,12 +229,13 @@ def _rates(s: dict) -> dict:
     return s
 
 
-def track(p: Paths, days: float = 90, include_evals: bool = False) -> dict[str, dict[str, dict]]:
+def track(p: Paths, days: float = 90, include_evals: bool = False,
+          unread: list[str] | None = None) -> dict[str, dict[str, dict]]:
     """kind -> agent -> {judged, first_right, rework, pieces, tiers: {model:effort -> the same}}: rates over judged
     pieces only. The agent's own rates order who builds; `tiers` shows which of its tiers they come from.
     first_right_strict and first_right_dropped (#1101) are shown beside first_right; nothing reads them to steer."""
     out: dict[str, dict[str, dict]] = {}
-    for x in pieces(p, days, include_evals):
+    for x in pieces(p, days, include_evals, unread):
         s = out.setdefault(x["kind"], {}).setdefault(x["agent"], {**_new(), "tiers": {}})
         _add(s, x)
         _add(s["tiers"].setdefault(x["tier"], _new()), x)

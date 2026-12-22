@@ -153,6 +153,28 @@ class TestJobs(AdapterEnv):
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
 
+    def test_the_one_who_asked_is_told_of_the_cost_cap(self):
+        for name in ("gemini", "antigravity"):
+            self.env[f"CCX_{name.upper()}_BIN"] = str(Path(__file__).parent / "fakes" / f"fake_{name}.py")
+        c = self.client("write", "--max-usd", "0.0001", FAKE_STATUS="hang", FAKE_HANG_S="60")
+        plan = c.call("run", task="look at half.py", to="gemini:flash", mode="read", plan_only=True)
+        self.assertEqual(plan["cost_cap"], "gemini cannot be stopped by it while it works", plan)
+        self.assertNotIn("cost_cap", c.call("run", task="add half.py", to="codex", plan_only=True))
+        free = c.call("run", task="look at a", to="antigravity:gemini-4-hydrogen-medium", mode="read")
+        self.assertEqual(free["cost_cap"], "it leaves out what has no known price", free)
+        self.done(c, free["id"])
+        more = c.call("run", task="go on", after=free["id"], mode="read", plan_only=True)
+        self.assertIn("in the session of", more["by"])
+        self.assertEqual(more["cost_cap"], free["cost_cap"], more)
+        early = self._record_of(state="finished", ok=False, kind="error", session_id="s",
+                                mode="read", first_rung="codex:gpt-6-luna:low")
+        more = c.call("run", task="go on", after=early, mode="read", plan_only=True)     # stopped before an attempt
+        self.assertIn("in the session of", more["by"])
+        self.assertNotIn("cost_cap", more)
+        out = self.done(c, c.call("run", task="add half.py", to="codex:gpt-6-luna:low")["id"])
+        self.assertEqual(out["state"], "stopped at its cost cap", out)
+        self.assertRegex(out["cost_cap"], r"^reached: about \$\d+\.\d\d of \$0.0001, the rest of the attempt did not run$")
+
     def test_what_the_tools_cost_the_one_who_reads_them(self):
         c = self.client("write", "--check", "small=true")
         self.assertEqual(sorted(c.tools), ["ccx_decide", "ccx_note", "ccx_run", "ccx_show"])
@@ -165,6 +187,15 @@ class TestJobs(AdapterEnv):
             codex.call("note", to="claude", text=f"n{i}")
         self.assertEqual(codex.call("show")["notes"], ["claude: 先看 half.py"])
         self.assertEqual(c.call("show")["notes"][-1], "and 7 older ones")
+
+    def test_an_ai_can_ask_who_can_take_work_now(self):
+        c = self.client("look")
+        got = c.call("show", part="agents")
+        self.assertIn("claude", [line.split(":")[0] for line in got["agents"]])
+        self.assertIn(got["best placed now"], ("claude", "codex", "gemini", "antigravity"))
+        self.assertLess(len(c.raw), 900)
+        c.call("show", fail=True, part="agents", id="20260101-000000-abcdef")
+        self.assertEqual([x for x in self.calls() if x["prompt"]], [])       # no model was asked
 
     def test_looking_is_the_default_and_reading_jobs_change_nothing(self):
         look = self.client("look")
@@ -415,6 +446,24 @@ class TestJobs(AdapterEnv):
         self.assertEqual((out["files"], out.get("files_from")), (["half.py"], None))
         self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
 
+    def test_a_file_git_did_not_track_before_the_job_is_told_apart_too(self):
+        """#1558: in the diff when the job changed it; not when only the person did, after the job."""
+        (self.repo / "notes.txt").write_text("before\n", encoding="utf-8")
+        (self.repo / "half.py").write_text("x = 0  # half\n", encoding="utf-8")
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.done(c, rid)["files"], ["half.py"])
+        said = c.call("show", id=rid, part="diff")["diff"]
+        self.assertIn("half.py", said)
+        self.assertNotIn("edited after", said)
+        (self.repo / "notes.txt").write_text("a private line of mine\n", encoding="utf-8")
+        said = c.call("show", id=rid, part="diff")["diff"]
+        self.assertNotIn("private", said)
+        self.assertNotIn("notes.txt", said)
+        (self.repo / "half.py").write_text("x = 3  # by hand\n", encoding="utf-8")
+        self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
+        self.assertEqual(c.call("show", id=rid)["files"], ["half.py"])
+
     def test_a_job_whose_copy_was_removed_can_still_be_looked_at(self):
         slow = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")
         first, second = [slow.call("run", task=f"add part {i}", to="codex") for i in range(2)]
@@ -504,6 +553,22 @@ class TestJobs(AdapterEnv):
         ledger.write_record(p.runs / rid, {"run_id": rid, "cwd": str(self.repo), "to": "codex", "agent": "codex", "mode": "write",
                                            "tier": "T2", "result": {"status": "done", "summary": "added"}, "attempts": [], "ts": time.time() - 90, **more})
         return rid
+
+    def test_a_record_that_cannot_be_read_holds_jobs_back_only_for_now(self):
+        rid = self._record_of(state="running")
+        d = Paths(self.hub).runs / rid
+        (d / "run.json").write_text('{"state": "runn', encoding="utf-8")
+        c = self.client()                                       # starts while it cannot be read: the tools stay
+        with self.assertRaisesRegex(AssertionError, "ask again in a few minutes"):
+            c.call("run", task="add half.py", to="codex")
+        jobs = self._jobs()
+        self.assertTrue(jobs._live(rid))
+        with self.assertRaisesRegex(Rejected, rid):             # it may be changing files in the folder
+            jobs._apart_from(1, str(self.repo), False)
+        for f in d.iterdir():
+            os.utime(f, (time.time() - nested.QUIET - 60,) * 2)
+        self.assertFalse(jobs._live(rid))
+        self.assertEqual(self.done(c, c.call("run", task="add half.py", to="codex")["id"])["state"], "done")
 
     def test_found_problems_and_no_fix_round_is_an_end(self):
         """The cap was reached, or somebody stopped it: ccx gives a fix round 30 s to appear, then this is the result."""
@@ -597,7 +662,7 @@ class TestJobs(AdapterEnv):
                 break
             time.sleep(0.3)
         self.assertEqual(rows, [], again)
-        self.assertEqual([r for r in nested.running(Paths(self.hub))], [])
+        self.assertEqual([r for r in nested.look(Paths(self.hub))[0]], [])
 
     def test_a_client_that_leaves_does_not_lose_the_job_it_asked_for(self):
         c = self.client()
@@ -690,6 +755,51 @@ def test_a_reused_process_number_is_not_the_job(tmp_path):
             ledger.write_record(p.runs / rid, {"run_id": rid, "state": "running", "pid": os.getppid(), "pid_start": start})
             assert bool(nested.inside_job(p)) is inside
         ledger.write_record(p.runs / rid, {"run_id": rid, "state": "finished", "pid": os.getppid()})
+        assert nested.inside_job(p) is None
+
+
+@pytest.mark.parametrize("held", ["refused", "damaged", "no object", "deep"])
+def test_a_job_whose_record_cannot_be_read_counts_as_one_this_may_be_inside(tmp_path, held):
+    p = Paths(tmp_path)
+    clean = {k: v for k, v in os.environ.items() if k not in ("CCX_DEPTH", "CCX_ROLE")}
+    with mock.patch.dict(os.environ, clean, clear=True):
+        rid = ledger.new_run_id(p)
+        d = p.runs / rid
+        ledger.write_record(d, {"run_id": rid, "state": "running", "pid": os.getppid()})
+        assert "is doing the ccx job" in nested.inside_job(p)
+        real = ledger.read_record
+
+        def refuse(f):                                     # Windows: another program has the file open
+            if f.parent.name == rid:
+                raise PermissionError(13, "in use")
+            return real(f)
+        if held != "refused":
+            (d / "run.json").write_text({"damaged": '{"state": "runn', "no object": "[]", "deep": "[" * 200_000}[held],
+                                        encoding="utf-8")
+        with mock.patch.object(ledger, "read_record", refuse if held == "refused" else real):
+            why = nested.inside_job(p)
+            assert why and "cannot tell" in why and rid in why
+            assert nested.inside_job(p, lasting=True) is None
+            for away in (-nested.QUIET - 60, 86400):       # nothing was written there for a while (a live run does,
+                for f in d.iterdir():                      # `beat`), or the clock was set back since
+                    os.utime(f, (time.time() + away,) * 2)
+                assert nested.inside_job(p) is None
+
+
+def test_a_folder_of_jobs_that_cannot_be_listed_counts_as_inside(tmp_path):
+    p = Paths(tmp_path)
+    p.runs.mkdir(parents=True)
+    (p.runs / "notes").mkdir()                             # not a job's folder
+    clean = {k: v for k, v in os.environ.items() if k not in ("CCX_DEPTH", "CCX_ROLE")}
+    with mock.patch.dict(os.environ, clean, clear=True):
+        real = os.listdir
+
+        def refuse(d="."):
+            if d == p.runs:
+                raise PermissionError(13, "no")
+            return real(d)
+        with mock.patch.object(nested.os, "listdir", refuse):
+            assert "the list of jobs cannot be read" in nested.inside_job(p)
         assert nested.inside_job(p) is None
 
 

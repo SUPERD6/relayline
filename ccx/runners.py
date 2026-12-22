@@ -284,6 +284,9 @@ class Outcome:
     # is the session's `modelUsage` totals; None when `usage` came from `result.usage` alone (no modelUsage), which a
     # resumed session must not have an earlier total subtracted from
     cumulative_from: dict | None = None
+    # #1691 (never written to a record): what the steps of this process added up to (all 0: none said), when `usage` is
+    # a total that counts a resumed conversation from its start (Antigravity's `result`)
+    own_usage: dict | None = None
     receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
     exit_code: int | None = None        # what the program ended with; None: it never started (never written to a record)
 
@@ -333,7 +336,7 @@ def _first_session_id(agent: str, line: str) -> str | None:
     if agent == "codex" and ev.get("type") == "thread.started":
         return ev.get("thread_id")
     if agent != "codex":
-        return ev.get("session_id")
+        return ev.get("session_id") or ev.get("conversation_id")      # agy's own name for it
     return None
 
 
@@ -346,13 +349,15 @@ def group_flags() -> dict:
 
 
 ASK_TIMEOUT = 15                # seconds for one such question (seen: 2 to 4.3)
+ASK_IN_OWN_GROUP = True         # False in agents/acp_client.py, itself a run's process: what stops the run ends the question too
 
 
 def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: float) -> list[str]:
     """Start a program that answers without a model, write `send` to it (one JSON object a line), and return its
     output lines up to the first one `done` accepts, or all of them; TimeoutError after `timeout` seconds. It runs in an
     empty folder. Its input is closed when it is done; if it does not end by that, or is late, it is killed with what it
-    started (on Windows not what outlives a parent that has already ended)."""
+    started (on Windows not what outlives a parent that has already ended; without a group of its own, on POSIX, only
+    the program itself: the rest goes with the caller's group)."""
     import queue
     import tempfile
     import threading
@@ -370,7 +375,8 @@ def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: flo
     with tempfile.TemporaryDirectory(prefix="ccx-ask-", ignore_cleanup_errors=True) as tmp:
         until = time.monotonic() + timeout
         proc = subprocess.Popen(argv, cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", **group_flags())
+                                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
+                                **(group_flags() if ASK_IN_OWN_GROUP else {}))
         reader = threading.Thread(target=read, daemon=True)
         reader.start()
         out: list[str] = []
@@ -1137,7 +1143,8 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             watch_every: float = 20.0, on_start=None, stop_file: Path | None = None,
             stall_sec: float = 0, on_line=None) -> tuple[Outcome, str, str]:
     """Run the sub-agent, streaming stdout so the session id is persisted the moment it appears. `watch()` is
-    asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap).
+    asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap): a text,
+    or (kind, text) for another kind than over_budget.
     `on_line(line)` gets each stdout line as it arrives.
     `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
@@ -1221,7 +1228,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             except Exception:  # noqa: BLE001 — a failing check never stops the run
                 why = None
             if why:
-                stopped.append(("over_budget", why))
+                stopped.append(why if isinstance(why, tuple) else ("over_budget", why))
                 _stop()
                 return
     if watch or stop_file:
@@ -1282,7 +1289,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         oc.error, oc.kind = f"timed out after {timeout}s", "timeout"
     if not stopped and stop_file and stop_file.exists() and not oc.ok:
         stopped.append(("user_stopped", "stopped by `ccx stop`"))   # `ccx stop` killed the tree itself
-    if stopped and not (stopped[0][0] in ("user_stopped", "stalled") and oc.ok):
+    if stopped and not (stopped[0][0] in ("user_stopped", "stalled", "max_usd") and oc.ok):
         # a stop that came as the sub-agent finished keeps its finished result: nothing done is thrown away
         oc.ok, oc.kind, oc.error = False, *stopped[0]
         if oc.kind == "stalled":

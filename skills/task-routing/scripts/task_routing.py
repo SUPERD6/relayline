@@ -26,6 +26,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import math
 import os
@@ -263,8 +264,17 @@ def replacements() -> dict:
 
 def published_prices() -> dict[str, dict]:
     """{model: USD per 1M tokens} of the list models.dev publishes, from the copy kept with the benchmarks."""
+    try:
+        at = bench_path().stat()
+    except OSError:
+        return {}
+    return _published(bench_path(), at.st_mtime_ns, at.st_size)
+
+
+@functools.lru_cache(maxsize=2)
+def _published(path: Path, *_stamp) -> dict[str, dict]:
     out = {}
-    for key, v in (bench().load(bench_path()).get("prices") or {}).items():
+    for key, v in (bench().load(path).get("prices") or {}).items():
         try:
             out[key.split("/", 1)[1]] = {"input": float(v["input"]), "cached": float(v["cache_read"]),
                                          "output": float(v["output"])}
@@ -275,7 +285,9 @@ def published_prices() -> dict[str, dict]:
 
 def family(pri: dict, agent: str, model: str) -> str | None:
     """The name in the priors a full name belongs to and is priced by: "opus" for claude-opus-5-5."""
-    return next((r["model"] for r in pri["rungs"] if r["agent"] == agent and f"-{r['model']}-" in f"{model}-"), None)
+    name = re.sub(r"\[[^\]]*\]$", "", model)                     # "opus[1m]": the same model with a longer context
+    return next((r["model"] for r in pri["rungs"] if r["agent"] == agent
+                 and (f"-{r['model']}-" in f"{name}-" or r["model"] == name != model)), None)
 
 
 def with_replacements(pri: dict, table: dict) -> dict:
@@ -283,12 +295,12 @@ def with_replacements(pri: dict, table: dict) -> dict:
     guess of the model it replaces (`guess_of`), as a new rung with nothing learned yet, and with public benchmarks that
     carry its name. The old rungs stay (a lead on that model, or past runs, are still priced by them) with
     `replaced_by`: picks use those only while the new model cannot be used.
-    Every model ever put in use has an entry in [model_prices]: its published price, or None, not known; the pick then
-    estimates with the old model's (`price_assumed`)."""
+    Every model ever put in use has an entry in "agent_prices" {agent: {model: ...}}: its published price, or None, not
+    known; the pick then estimates with the old model's (`price_assumed`)."""
     if not table:
         return pri
     rungs, prices, aliases = [dict(r) for r in pri["rungs"]], dict(pri["prices"]), dict(pri.get("aliases") or {})
-    model_prices = dict(pri.get("model_prices") or {})
+    model_prices, agent_prices = pri.get("model_prices") or {}, {}
     rated = {(r["agent"], r["model"]): r["price"] for r in rungs}
     unpriced = [(a, model, old) for a, olds in table["seen"].items() for model, old in olds.items()
                 if (a, model) not in rated and model not in model_prices]
@@ -297,14 +309,15 @@ def with_replacements(pri: dict, table: dict) -> dict:
         own = rated.get((agent, family(pri, agent, model)))          # its family's price, long prompts and all
         if model in published:                           # what a maker charges for cache writes: as for the old one
             like = prices.get(own or rated.get((agent, old), model_prices.get(old)), {})
-            prices[model] = {k: v for k, v in like.items() if own or k.startswith("cache_write")} | published[model]
-            model_prices[model] = model
+            key = f"{agent}:{model}"
+            prices[key] = {k: v for k, v in like.items() if own or k.startswith("cache_write")} | published[model]
         else:
-            model_prices[model] = own
+            key = own
+        agent_prices.setdefault(agent, {})[model] = key
     for agent, olds in table["use"].items():
         for old, new in reversed(olds.items()):          # two models replaced by one: it starts from the later
             own = {r["effort"]: r for r in rungs if r["agent"] == agent and r["model"] == new}
-            known = rated.get((agent, new), model_prices.get(new))
+            known = rated.get((agent, new)) or agent_prices.get(agent, {}).get(new, model_prices.get(new))
             for r in [r for r in rungs if r["agent"] == agent and r["model"] == old]:
                 r["replaced_by"] = new
                 if r["effort"] in own:                   # the priors rate the new one themselves
@@ -314,7 +327,7 @@ def with_replacements(pri: dict, table: dict) -> dict:
                 rungs.append({k: v for k, v in r.items() if k not in ("replaced_by", "unmeasured")}
                              | {"model": new, "guess_of": old} | ({"price": known} if known else {"price_assumed": True}))
             aliases.setdefault(new, [[re.escape(re.sub(r"[^a-z0-9]", "", new.lower())), 1]])
-    return {**pri, "rungs": rungs, "prices": prices, "model_prices": model_prices, "aliases": aliases}
+    return {**pri, "rungs": rungs, "prices": prices, "agent_prices": agent_prices, "aliases": aliases}
 
 
 def rung_key(r: dict) -> str:
@@ -597,8 +610,12 @@ def route(b: float, pri: dict, state: dict, agents: list[str], tradeoff: str = "
     a = pri["irt"]["a"]
     avail = available_codex_models()
     unknown_new = sorted(avail - {r["model"] for r in pri["rungs"]}) if avail else []
-    usable = lambda agent, model: not (agent == "codex" and avail is not None and model not in avail  # noqa: E731
-                                       or unavailable(state, agent, model))
+    # a replacement (`ccx models use`) nobody has published a price for is refused by an agent paid per token, and one the
+    # caller left out (an allow list) is not there: the old one goes on
+    cash = set((pri.get("cash") or {}).get("agents", []))
+    there = {(r["agent"], r["model"]) for r in pri["rungs"] if not (r.get("price_assumed") and r["agent"] in cash)}
+    usable = lambda agent, model: (agent, model) in there and not (  # noqa: E731
+        agent == "codex" and avail is not None and model not in avail or unavailable(state, agent, model))
     rows = []
     for r in pri["rungs"]:
         if r["agent"] not in agents or not usable(r["agent"], r["model"]):

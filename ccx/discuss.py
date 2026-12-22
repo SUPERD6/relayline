@@ -260,6 +260,10 @@ def rung(cfg: dict, agent: str, tier: str) -> tuple[str, str]:
     pv = (cfg.get("providers") or {}).get(agent) or {}
     if pv.get("models"):
         return pv["models"][-1], "low"
+    from .agents import own_model
+    own = own_model(agent)
+    if own:
+        return own["model"], own["effort"]
     raise ValueError(f"tier {tier} has no model for {agent}")
 
 

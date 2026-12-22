@@ -138,6 +138,18 @@ def test_an_estimated_price_is_no_other_models_price(p):
     assert learn.price_usd(p, "codex", NEW + "-fast", USAGE) is None
 
 
+def test_a_known_price_is_no_other_models_price_either(p):
+    use(p, NEW, SOL)
+    publish(p, **{f"openai/{NEW}": 3, "deepseek/deepseek-v5": 1})
+    assert learn.price_usd(p, "codex", NEW, USAGE) == 3
+    assert learn.price_usd(p, "codex", NEW + "-fast", USAGE) is None
+    own_price(p, "{ input = 2, cached = 0.2, output = 4 }\n"
+                 'prices."deepseek-v5-pro" = { input = 8, cached = 1, output = 20 }')
+    price = learn.price_usd(p, "deepseek", "deepseek-v5", USAGE)         # 2, or less off peak
+    assert price in (1, 2) and learn.price_usd(p, "deepseek", "deepseek-v5-pro", USAGE) == 4 * price
+    assert learn.price_usd(p, "deepseek", "deepseek-v5-max", USAGE) is None
+
+
 def test_a_full_claude_name_is_still_priced_by_its_alias_and_says_so(p):
     was = learn.price_usd(p, "claude", "claude-opus-5-5", USAGE)
     assert use(p, "claude-opus-5-5", "opus")["notes"] == ["no price of its own published yet: priced as opus"]
@@ -168,11 +180,14 @@ def test_a_tool_paid_per_token_without_rungs_of_its_own(p):
 
 
 def test_every_table_that_starts_a_model_follows(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[review]\nby = { claude = "codex:gpt-6-luna:low" }\n', encoding="utf-8")
     cfg = load_config(p)
     assert "codex:gpt-6-luna:high" in cfg["review"]["also"] and cfg["providers"]["deepseek"]["models"] == ["deepseek-flash"]
     use(p, "gpt-7-luna", "gpt-6-luna")
     use(p, "deepseek-flash-2", "deepseek-flash", "deepseek")
     now = load_config(p)
+    assert now["review"]["by"] == {"claude": "codex:gpt-7-luna:low"}
     assert now["review"]["also"] == [r.replace("gpt-6-luna", "gpt-7-luna") for r in cfg["review"]["also"]]
     assert now["providers"]["deepseek"]["models"] == ["deepseek-flash-2"]
     assert now["providers"]["deepseek-codex"]["models"] == ["deepseek-flash"]           # another tool: its own choice
@@ -199,6 +214,123 @@ def test_the_old_model_goes_on_while_the_new_one_cannot_be_used(p, monkeypatch):
     learn.mark_unavailable(p, "codex", NEW)
     assert picked(p, 5) == before
     assert learn.substitute(p, "codex", NEW, "medium") == (SOL, "medium")
+
+
+def test_a_swap_from_a_third_model_goes_to_the_old_one_when_the_new_one_cannot_be_used(p):
+    learn.mark_unavailable(p, "codex", "gpt-6-astra")
+    before = learn.substitute(p, "codex", "gpt-6-astra", "xhigh")
+    assert before[0] == SOL
+    use(p, NEW, SOL)
+    assert learn.substitute(p, "codex", "gpt-6-astra", "xhigh") == (NEW, before[1])
+    assert learn.substitute(p, "codex", "gpt-6-astra", "xhigh", allow=lambda m: m != NEW) == before
+    learn.mark_unavailable(p, "codex", NEW)
+    assert learn.substitute(p, "codex", "gpt-6-astra", "xhigh") == before
+
+
+def test_a_list_without_the_new_model_leaves_the_old_one(p):
+    use(p, NEW, SOL)
+    got = learn.pick(p, 5, ["codex"], "save", allow=lambda a, m: m == SOL)
+    assert got["model"] == SOL
+
+
+def test_a_replacement_chosen_for_one_tool_is_not_swapped_in_on_another(p):
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+    assert learn.substitute(p, "dsh", "deepseek-flash", "high") is None
+    assert learn.substitute(p, "deepseek", "deepseek-flash", "high")[0] == "deepseek-v5"
+
+
+def test_a_tool_paid_per_token_is_picked_on_the_old_model_until_the_new_ones_price_is_known(p):
+    before = picked(p, 3, ["deepseek"])
+    assert "deepseek-flash" in before[0]
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+    assert picked(p, 3, ["deepseek"]) == before
+    publish(p, deepseek__deepseek_v5=1)
+    assert picked(p, 3, ["deepseek"]) == before                                           # another name
+    publish(p, **{"deepseek/deepseek-v5": 0.1})
+    assert "deepseek-v5" in picked(p, 3, ["deepseek"])[0]
+
+
+OWN = '[providers.%s]\nagent = "claude"\nmodels = ["m"]\nprices."%s" = { input = 7.0, cached = 0.7, output = 9.0 }\n'
+
+
+def test_a_price_the_person_wrote_counts_for_the_pick_and_before_the_published_one(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[providers.deepseek]\nprices."deepseek-v5" = { input = 0.1, cached = 0.01, output = 0.2 }\n',
+                            encoding="utf-8")
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+    assert "deepseek-v5" in picked(p, 3, ["deepseek"])[0]
+    mine = learn.price_usd(p, "deepseek", "deepseek-v5", USAGE)
+    publish(p, **{"deepseek/deepseek-v5": 50})
+    assert mine and learn.price_usd(p, "deepseek", "deepseek-v5", USAGE) == mine
+
+
+def own_price(p, row: str) -> None:
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text(f'[providers.deepseek]\nprices."deepseek-v5" = {row}\n', encoding="utf-8")
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+
+
+def test_learning_and_the_comparison_use_the_price_the_person_wrote(p):
+    own_price(p, "{ input = 0.02, cached = 0.002, output = 0.05 }")
+    tr = learn.module(p, "routing")
+    pri = learn._priors(p, tr)
+    rung = next(r for r in pri["rungs"] if r["model"] == "deepseek-v5")
+    as_estimated = tr.attempt_cost(rung, 3, tr.with_benchmarks(pri, "code"))["usd"]
+    learn.record_outcomes(p, {"route": {"b": 3}, "attempts": [
+        {"agent": "deepseek", "model": "deepseek-v5", "effort": rung["effort"], "ae_usd": as_estimated}]}, True)
+    assert tr.load_state()["cost_factor"][tr.rung_key(rung)] == 1.0
+
+    seen = []
+    whole, tr.self_vs_delegate = tr.self_vs_delegate, lambda b, pri, st, lead, best, *a: seen.append(best["rung"])
+    try:
+        learn.self_vs_delegate(p, 3, "claude", tr.rung_key(rung), 1000, 5)
+    finally:
+        tr.self_vs_delegate = whole
+    assert seen == [tr.rung_key(rung)]
+
+
+@pytest.mark.parametrize("row", ["0.3", "{ input = 0.1, output = 0.2 }", '{ input = "a", cached = 0, output = 1 }',
+                                 "{ input = nan, cached = 0, output = 1 }", "{ input = -1, cached = 0, output = 1 }"])
+def test_a_price_row_that_is_not_whole_is_no_price_and_stops_nothing_else(p, row):
+    own_price(p, row)
+    assert learn.price_usd(p, "deepseek", "deepseek-v5", USAGE) is None
+    assert learn.price_usd(p, "claude", "opus", USAGE)
+    assert "deepseek-flash" in picked(p, 3, ["deepseek"])[0]
+
+
+def test_prices_that_are_no_table_stop_nothing_else(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text("[providers.deepseek]\nprices = 0.3\n", encoding="utf-8")
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+    assert learn.price_usd(p, "deepseek", "deepseek-v5", USAGE) is None
+    assert learn.price_usd(p, "claude", "opus", USAGE)
+
+
+def test_a_free_model_is_not_said_to_have_no_price(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[providers.deepseek]\nprices."deepseek-v5" = { input = 0, cached = 0, output = 0 }\n',
+                            encoding="utf-8")
+    said = modeltable.use(p, load_config(p), "deepseek-v5", "deepseek-flash", "deepseek")["notes"]
+    assert not [n for n in said if "no price" in n]
+
+
+def test_another_tools_price_for_the_same_name_is_its_own(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text(OWN % ("gw", "claude-opus-5-5"), encoding="utf-8")
+    assert learn.price_usd(p, "gw", "claude-opus-5-5", USAGE) == 7.0
+    publish(p, **{"anthropic/claude-opus-5-5": 5})
+    use(p, "claude-opus-5-5", "opus", "claude")
+    assert learn.price_usd(p, "gw", "claude-opus-5-5", USAGE) == 7.0
+    assert learn.price_usd(p, "claude", "claude-opus-5-5", USAGE) == 5
+    assert learn.price_usd(p, "kimi", "claude-opus-5-5", USAGE) is None                # still refused there
+
+
+def test_the_long_context_name_keeps_its_models_price(p):
+    was = learn.price_usd(p, "claude", "opus[1m]", USAGE)
+    use(p, "opus[1m]", "opus", "claude")
+    assert was and learn.price_usd(p, "claude", "opus[1m]", USAGE) == was
+    back(p)
+    assert learn.price_usd(p, "claude", "opus[1m]", USAGE) == was
 
 
 @pytest.mark.parametrize("new,old", [(NEW, SOL), ("gpt-6.3-astra", "gpt-6-astra")])    # its own are copies
@@ -275,6 +407,13 @@ def test_a_damaged_file_is_said_and_not_written_over(p, text):
         use(p, NEW, SOL)
     assert modeltable.path(p).read_text(encoding="utf-8") == text
     assert doctor.routing_prior(p)[0] == "WARN"
+
+
+def test_a_damaged_file_is_said_once(p, capsys):
+    modeltable.path(p).parent.mkdir(parents=True, exist_ok=True)
+    modeltable.path(p).write_text("{", encoding="utf-8")
+    load_config(p), load_config(p)
+    assert capsys.readouterr().err.count("is damaged") == 1
 
 
 def test_two_at_once_lose_nothing(p):

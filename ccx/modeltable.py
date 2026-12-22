@@ -9,8 +9,8 @@ change back.
 
 `use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. `seen` keeps every model ever put in use, with
 the name in ccx's tables it ran for: `back` leaves it, so that what its runs cost can still be worked out. The tables that start a model follow it: [tiers],
-[review] also and the providers' models (`apply`, called by config.load_config after the person's own files), and the
-routing rungs (task_routing.load_priors, which reads this file itself because that script runs without ccx). A model
+[review] by and also, and the providers' models (`apply`, called by config.load_config after the person's own files),
+and the routing rungs (task_routing.load_priors, which reads this file itself because that script runs without ccx). A model
 named by a person (`--model`, a role) is run as named. Without the file nothing changes. This module is the only
 writer."""
 from __future__ import annotations
@@ -50,13 +50,15 @@ def in_use(p) -> dict:
     so): a run goes on with the tables as they are."""
     try:
         return read(p).get("use") or {}
-    except (ValueError, OSError):
+    except (ValueError, OSError) as e:
+        from .config import _warn_once
+        _warn_once(f"{e}. Until then nothing is replaced")
         return {}
 
 
 def apply(cfg: dict, use: dict) -> dict:
-    """`cfg` with every replaced model in [tiers], [review] also and [providers.*] models written as the one that
-    runs. A new dict."""
+    """`cfg` with every replaced model in [tiers], [review] by and also, and [providers.*] models written as the
+    one that runs. A new dict."""
     if not use:
         return cfg
 
@@ -72,8 +74,11 @@ def apply(cfg: dict, use: dict) -> dict:
         return {a: {**r, "model": runs(a, r["model"])} if isinstance(r, dict) and "model" in r else r
                 for a, r in rows.items()} if isinstance(rows, dict) else rows
     out = {**cfg, "tiers": {name: tier(rows) for name, rows in (cfg.get("tiers") or {}).items()}}
-    if isinstance((cfg.get("review") or {}).get("also"), list):
-        out["review"] = {**cfg["review"], "also": [rung(r) for r in cfg["review"]["also"]]}
+    review = out["review"] = dict(cfg.get("review") or {})
+    if isinstance(review.get("also"), list):
+        review["also"] = [rung(r) for r in review["also"]]
+    if isinstance(review.get("by"), dict):
+        review["by"] = {writer: rung(r) for writer, r in review["by"].items()}
     if cfg.get("providers"):
         out["providers"] = {a: {**v, "models": [runs(a, m) for m in v["models"]]}
                             if isinstance(v, dict) and isinstance(v.get("models"), list) else v
@@ -138,12 +143,12 @@ def _notes(p, cfg: dict, agent: str, new: str) -> list[str]:
                 "`ccx models` (`ccx skills install`), or TASK_ROUTING_HOME points elsewhere"]
     out, tr = [], learn.module(p, "routing")
     family = tr.family(tr.load_priors(), agent, new)
-    if not learn.price_usd(p, agent, new, {"input_tokens": 1_000_000}):
+    if learn.price_usd(p, agent, new, {"input_tokens": 1_000_000}) is None:
         paid = agent in (cfg.get("providers") or {}) or agent in (cfg.get("pay_per_token") or {})
         out.append("no price known yet, looked up again when the published list is refreshed: until then " + (
             "ccx refuses to run it, as this tool is paid per token" if paid else
             "what its runs cost shows as unknown"))
-    elif family and new not in tr.published_prices():
+    elif family and new not in tr.published_prices() and agent not in (cfg.get("providers") or {}):
         out.append(f"no price of its own published yet: priced as {family}")
     if new not in (tr.listed_models(agent) or {new}):
         out.append(f"{agent}'s own list on this computer does not have {new}: a pick by difficulty stays on the old model "
