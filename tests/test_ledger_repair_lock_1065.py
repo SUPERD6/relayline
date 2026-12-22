@@ -92,7 +92,7 @@ class TestRepairLock(Env):
         return [(self.p.runs / f"r{i}" / "run.json").read_bytes() for i in (1, 2)]
 
     def test_append_between_last_read_and_replace_is_kept(self):
-        real, writers = ledger_repair.replace, []
+        real, writers = ledger.replace, []
 
         def replace_after_append(tmp, dst):
             if dst == self.p.ledger and not writers:
@@ -102,7 +102,7 @@ class TestRepairLock(Env):
                 t.join(1.0)         # no lock held: it is done at once; with the lock held it waits for repair
             real(tmp, dst)
 
-        with patch("ccx.ledger_repair.replace", replace_after_append):
+        with patch("ccx.ledger.replace", replace_after_append):
             result = ledger_repair.repair(self.p, apply=True)
         writers[0].join(15)
         self.assertFalse(writers[0].is_alive())
@@ -140,7 +140,7 @@ class TestRepairLock(Env):
         self.assertEqual(self.run_jsons(), runs)
 
     def test_error_inside_the_lock_is_not_reported_as_locked(self):
-        with patch("ccx.ledger_repair._rewrite_ledger", side_effect=TimeoutError("slow disk")):
+        with patch("ccx.ledger._rewrite_ledger", side_effect=TimeoutError("slow disk")):
             with self.assertRaises(TimeoutError):
                 ledger_repair.repair(self.p, apply=True)
 
@@ -168,7 +168,7 @@ class TestRepairLock(Env):
         self.assertEqual(self.p.ledger.read_bytes(), before)
 
     def test_without_concurrency_result_is_unchanged(self):
-        with patch("ccx.ledger_repair.time.strftime", return_value="X"):
+        with patch("ccx.ledger.time.strftime", return_value="X"):
             result = ledger_repair.repair(self.p, apply=True)
         self.assertEqual(sorted(result), ["ae_after", "ae_before", "applied", "ledger_backup", "runs", "runs_fixed",
                                           "unreadable_lines"])
