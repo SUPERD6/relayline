@@ -583,7 +583,7 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
             asked = [i for i in q["order"] if i in asked]
         else:
             asked = list(dict.fromkeys(wq.norm_id(x, items) for x in ids))     # `1` is shown as q1, as elsewhere
-        return _tidy({"busy": str(e), "accepted": [], "into": _confirmed(root)[0],
+        return _tidy({"busy": str(e), "accepted": [], "into": autonomy._confirmed(root)[0],
                       "refused": [{"id": i, "why": str(e), **_assessment(p, items.get(i))} for i in asked],
                       "next": f"`{what}` again once the other one has finished: it looks at everything anew"}), 2
 
@@ -592,7 +592,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             into_protected: bool, busy: str | None, pinned: dict | None = None) -> tuple[dict, int]:
     q = wq.load(root)
     items = q["items"]
-    target, ref, tip = _confirmed(root)                   # #1112: before anything is judged against it
+    target, ref, tip = autonomy._confirmed(root)          # #1112: before anything is judged against it
     if all_ready:
         asked = [u["id"] for u in wq.unmerged(q)] + accepted_unmerged(root, q)
         asked = [i for i in q["order"] if i in asked]
@@ -608,7 +608,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         known = None
         wq.judged(p, q)  # match the grant's preview
     if pinned is not None and not dry_run:
-        from .grant_actions import merge_change
+        from .grantcheck import merge_change
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
             from .grants import Refused
             raise Refused("changed", detail="the approved merge destination or piece list changed")
@@ -839,18 +839,8 @@ def _tidy(out: dict) -> dict:
     return {k: v for k, v in out.items() if v not in ([], None, "") or k in ("accepted", "into")}
 
 
-def _confirmed(root: Path) -> tuple[str, str, str]:
-    """What the project has checked out: (branch as `symbolic-ref --short` gives it, full ref, its commit), all from one
-    read of HEAD; empty without a branch."""
-    rc, ref = autonomy._git(root, "symbolic-ref", "-q", "HEAD")
-    rc2, out = autonomy._git(root, "-c", "core.warnAmbiguousRefs=false", "for-each-ref",
-                             "--format=%(objectname) %(refname:short)", ref)
-    tip, _, name = out.partition(" ")
-    return (name, ref, tip) if rc == 0 and rc2 == 0 and name else ("", "", "")
-
-
 def _on(root: Path) -> str:
-    name = _confirmed(root)[0]
+    name = autonomy._confirmed(root)[0]
     return autonomy.shown(name) if name else "no branch"
 
 
@@ -1178,7 +1168,7 @@ def _record_accept(p, root, it, pin, known, note, **fields):
     from . import oslock, verdicts
     rid = it.get("latest_run") or it["run"]
     if pin is not None:
-        from .grant_actions import merge_change
+        from .grantcheck import merge_change
         try:
             with verdicts.verdict_lock(p, rid, required=True):
                 why = merge_change(p, root, it, pin)

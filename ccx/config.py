@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -399,11 +400,22 @@ def _quota_minutes(raw: str) -> float | bool:
     return False if raw.strip().lower() == "false" else float(raw)
 
 
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def check_names(names) -> None:
+    """security.env_pass: a list of variable names, no wildcards."""
+    if not isinstance(names, list):
+        raise ValueError("security.env_pass must be a list of variable names")
+    for name in names:
+        if not isinstance(name, str) or not _NAME.match(name):
+            raise ValueError(f"security.env_pass: {name!r} is not a variable name (no wildcards)")
+
+
 def _var_names(raw: str) -> list[str]:
     """`ccx config set` value for security.env_pass: variable names separated by ';'."""
-    from . import childenv
     names = path_list(raw)
-    childenv.check_names(names)
+    check_names(names)
     return names
 
 

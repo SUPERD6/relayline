@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 
 _WIN_PATHEXT = ".COM;.EXE;.BAT;.CMD"
 _LAUNCH_EXTS = (".exe", ".com")        # what CreateProcess itself adds to a bare name; .cmd/.bat go through cmd.exe
@@ -91,3 +92,13 @@ def pid_alive(pid: int | None) -> bool:
     except OSError:
         return False
     return True
+
+
+def run_text(argv, timeout=20):
+    """(exit code, stdout + stderr) of a helper program; (-1, why) when it did not run or took too long."""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                           encoding="utf-8", errors="replace")
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except Exception as e:  # noqa: BLE001
+        return -1, str(e)

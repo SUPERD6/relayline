@@ -6,13 +6,15 @@ import json
 import re
 import sqlite3
 import sys
+from collections import Counter
 from pathlib import Path
 
 if __name__ == "__main__" and not __package__:
     # Support python -I -S -B /trusted/path/ccx/mcp_handoff.py in a checkout or installed wheel.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ccx import __version__
+from ccx import __version__, now
+from ccx.config import Paths
 from ccx.handoff_store import BODY, KEY, NAME, TICKET, Mailbox, Rejected, init
 
 VERSION = "2026-07-28"
@@ -82,6 +84,25 @@ def encode(obj):
     return json.dumps(obj, ensure_ascii=True, separators=(",", ":"), allow_nan=False)
 
 
+def checkpoints(root, state):
+    """Reuse the same checkpoint classification as ccx now. Never scan other rooms, CLIs or session logs."""
+    try:
+        base = root / ".ccx" / "tasks"
+        if root.resolve(strict=True) != root or not root.is_dir() or base.resolve() != base:
+            raise Rejected("source_unavailable")
+        if not base.is_dir():
+            return {"status": "unavailable", "scope": "checkpoints", "counts": None}
+        reader = now._Reader(Paths(state))
+        counts = Counter(item["group"] for item in now._checkpoints(root, [], reader))
+        # A finished plan proves we read part of the source even if there are no active tasks.
+        if reader.bad and not counts and not reader.finished_checkpoints:
+            return {"status": "unavailable", "scope": "checkpoints", "counts": None}
+        return {"status": "partial" if reader.bad else "complete", "scope": "checkpoints",
+                "counts": {g: counts[g] for g in ("running", "stuck", "queued", "delivered")}}
+    except (ValueError, OSError, RuntimeError, OverflowError):
+        return {"status": "unavailable", "scope": "checkpoints", "counts": None}
+
+
 class Endpoint:
     def __init__(self, box):
         self.box = box
@@ -93,7 +114,8 @@ class Endpoint:
         try:
             if not valid(self.specs[name]["inputSchema"], args):
                 raise Rejected("invalid_arguments")
-            data = self.box.call(name, args)
+            data = (checkpoints(self.box.project, self.box.state) if name == "ccx_progress"
+                    else self.box.call(name, args))
             error = False
         except Rejected as exc:
             data, error = {"error": str(exc)}, True

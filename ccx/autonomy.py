@@ -164,6 +164,16 @@ def _git(cwd, *args, env=None) -> tuple[int, str]:
     return r.returncode, (r.stdout if r.returncode == 0 else r.stdout + r.stderr).strip()
 
 
+def _confirmed(root: Path) -> tuple[str, str, str]:
+    """What the project has checked out: (branch as `symbolic-ref --short` gives it, full ref, its commit), all from one
+    read of HEAD; empty without a branch."""
+    rc, ref = _git(root, "symbolic-ref", "-q", "HEAD")
+    rc2, out = _git(root, "-c", "core.warnAmbiguousRefs=false", "for-each-ref",
+                             "--format=%(objectname) %(refname:short)", ref)
+    tip, _, name = out.partition(" ")
+    return (name, ref, tip) if rc == 0 and rc2 == 0 and name else ("", "", "")
+
+
 def _repo_of(wt: Path) -> Path | None:
     from .workspace import canonical
     rc, common = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")

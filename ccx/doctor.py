@@ -4,24 +4,15 @@ from __future__ import annotations
 import json
 import re
 import os
-import subprocess
 import sys
 
 from . import memory
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
 from .config import Paths, claude_home, codex_home, load_config, worktree_location
+from .osproc import run_text as _run
 from .runners import bin_argv, find_bin
 from .runners import which as runners_which
 from .sync import BEGIN, PLUGIN, codex_hook_needs_call_operator, plugin_tools
-
-
-def _run(argv, timeout=20):
-    try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                           encoding="utf-8", errors="replace")
-        return r.returncode, (r.stdout + r.stderr).strip()
-    except Exception as e:  # noqa: BLE001
-        return -1, str(e)
 
 
 def _absent(agent: str) -> str:

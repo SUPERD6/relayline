@@ -1221,14 +1221,14 @@ def test_a_broken_line_in_a_thread_does_not_block_replies(tmp_path, desk, clerk)
 
 
 def test_a_folder_that_cannot_be_resolved_keeps_the_page(tmp_path, desk, monkeypatch):
-    from ccx import workbench, workbench_history
+    from ccx import gitpaths, workbench
     _linked(tmp_path / "repo", "loop")
     (tmp_path / "repo" / ".git" / "HEAD").parent.mkdir(parents=True, exist_ok=True)
     _run(desk.p, tmp_path / "repo" / ".claude" / "worktrees" / "loop", "looped", check={"passed": True})
 
     def loop(_):
         raise RuntimeError("Symlink loop")   # what Path.resolve raises on a symlink loop in 3.11 and 3.12
-    monkeypatch.setattr(workbench_history, "_owner", loop)
+    monkeypatch.setattr(gitpaths, "_owner", loop)
     srv = ui.UI(desk.p, idle_s=60, workbench=True)
     t = _serve(srv)
     try:

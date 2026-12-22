@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import accept, autonomy, cli, grant_actions, grants, ledger, workspace
+from ccx import accept, autonomy, cli, grant_actions, grantcheck, grants, ledger, workspace
 from ccx import queue as wq
 from ccx.config import Paths
 from test_queue_accept import AcceptEnv, git
@@ -629,7 +629,7 @@ class TestSecondReview(GrantEnv):
                 argv = self.argv(name)
                 gid, before = self.issue(argv), self.state()
                 with mock.patch.object(workspace, "full_tree", return_value=None), \
-                        mock.patch.object(grant_actions, "TREE_TIMEOUT_S", 0):
+                        mock.patch.object(grantcheck, "TREE_TIMEOUT_S", 0):
                     got = self.in_process(argv, gid)
                 self.refused(got, gid, "invalid", before)
                 self.assertIn("timed out", got[1]["why"])

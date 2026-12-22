@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import board, decisions as queue_decisions, desk_seen, ledger, queue, runners, ui, workbench_history, workspace
 from .assessment import assess
+from .gitpaths import _group
 from .workbench_history import parent as _parent
 
 RUN_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
@@ -32,22 +33,6 @@ def _digest(*values) -> str:
 
 def _project(root: Path) -> str:
     return _digest(os.path.normcase(str(root)))
-
-
-def _group(home: Path) -> Path:
-    """The repository a linked Git worktree (`git worktree add`) belongs to, for showing and counting only.
-
-    `home` is where a run's queue and board live (`ui.project_root`), and every read or write still uses it. A
-    submodule, a bare repository's worktree or a broken `.git` file keeps its own folder: one entry, never the page.
-    """
-    try:
-        if (home / ".git").is_file():
-            repo = workbench_history._owner(home)
-            if repo != home and (repo / ".git").is_dir():
-                return repo
-    except (OSError, ValueError, UnicodeDecodeError, RuntimeError):    # RuntimeError: a symlink loop (3.11, 3.12)
-        pass
-    return home
 
 
 def _number(n):

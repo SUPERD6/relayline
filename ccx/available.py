@@ -101,8 +101,8 @@ def _binary(agent: str) -> list:
 
 
 def _run(argv):
-    from .doctor import _run as run
-    return run(argv, timeout=10)
+    from .osproc import run_text
+    return run_text(argv, timeout=10)
 
 
 # ---------------------------------------------------------------- what ccx already has on record

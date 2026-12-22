@@ -1,6 +1,6 @@
 """Read-only interpretation of stored run evidence (#1134, #1175). Never executes a check, writes a file,
 changes a record or grants an action. Every function takes one run record as read from `runs/<id>/run.json`
-and never raises on a malformed one: what it cannot read is "unknown".
+and never raises on a malformed one: what it cannot read is "unknown" (`exit_ok` alone needs a record with an `ok`).
 
 positive_self_report(text) -> bool
     True only when every non-blank line of the self-report is, in full, a passing pytest summary
@@ -246,3 +246,11 @@ def why_stop(assessment: object, *, ok: object) -> str | None:
     if a.get("review") not in _REVIEW_GOES:
         return f"the previous step's review did not pass (review: {a.get('review')})"
     return None
+
+
+def exit_ok(record: dict) -> bool:
+    """What decides `ccx run` / `resume`'s exit code (0 or 2), as before `ok` also said no for status blocked/failed:
+    exit codes of existing commands stay as they were."""
+    # review_issues as a final kind = the review found problems and no fix round ran: not a success either
+    return bool(record["ok"]) and record.get("kind") not in ("review_issues", "review_failed", "check_broken",
+                                                              "no_changes", "no_answer")

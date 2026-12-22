@@ -48,7 +48,7 @@ from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, 
                       with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
-from .assessment import assess, positive_self_report, review_status
+from .assessment import assess, exit_ok, positive_self_report, review_status
 from .merge import REVIEW_LINE
 from .review import (BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers,
                      review_run as _review)
@@ -2892,14 +2892,6 @@ def _self_checked_now(p: Paths, record: dict, cwd: Path, chk: dict, independent:
                 if independent else coverage.self_checked(covers))
     except Exception:  # noqa: BLE001 — an unknown check basis cannot accept the cheap attempt
         return independent
-
-
-def exit_ok(record: dict) -> bool:
-    """What decides `ccx run` / `resume`'s exit code (0 or 2), as before `ok` also said no for status blocked/failed:
-    exit codes of existing commands stay as they were."""
-    # review_issues as a final kind = the review found problems and no fix round ran: not a success either
-    return bool(record["ok"]) and record.get("kind") not in ("review_issues", "review_failed", "check_broken",
-                                                              "no_changes", "no_answer")
 
 
 def compact(record: dict, cfg: dict | None = None) -> dict:

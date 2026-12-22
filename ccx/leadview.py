@@ -191,7 +191,7 @@ def receipt_headline(res: dict) -> str:
 
 def record_headline(record: dict) -> str:
     """Adapt a stored run to the same display rules as its compact receipt, without mutating it."""
-    from .delegate import exit_ok
+    from .assessment import exit_ok
 
     check = dict(record.get("check") or {})
     covers = check.get("covers") or {}

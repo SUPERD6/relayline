@@ -31,11 +31,11 @@ if sys.version_info >= (3, 11):
 
 from . import memory
 from .config import Paths, ccx_argv, claude_home, codex_home, data_dir
+from .marked import BEGIN, END, upsert_block
 from .runners import bin_argv, find_bin
 from .semantic_cli import direct_argv
 
-BEGIN = "<!-- ccx:begin {id} -->"
-END = "<!-- ccx:end {id} -->"
+
 TOML_BEGIN = "# >>> ccx:begin hooks (managed by claude-codex-bridge; edit via `ccx sync`)"
 TOML_END = "# <<< ccx:end hooks"
 HOST_SPECIFIC_MCP = {"node_repl", "cua_repl"}   # tied to the Codex desktop app; never shared
@@ -115,18 +115,6 @@ def codex_hook_needs_call_operator(config_text: str) -> bool:
 def _defang_block_markers(text: str, block_id: str) -> str:
     """A snapshot written before #648 may hold the block's own begin/end marker inside a note; inline it harmless."""
     return re.sub(r"<!--(\s*ccx:(?:begin|end) " + re.escape(block_id) + r"\s*-->)", r"&lt;!--\1", text)
-
-
-def upsert_block(text: str, block_id: str, body: str) -> str:
-    b, e = BEGIN.format(id=block_id), END.format(id=block_id)
-    if re.search(r"<!--\s*ccx:(begin|end) " + re.escape(block_id) + r"\s*-->", body):
-        raise ValueError(f"refusing to write block {block_id!r}: its body contains its own begin/end marker "
-                         "(a memory note in the snapshot or journal? edit that note and remove the `<!-- ccx:` text)")
-    block = f"{b}\n{body.rstrip()}\n{e}"
-    pat = re.compile(re.escape(b) + r".*?" + re.escape(e), re.S)
-    if pat.search(text):
-        return pat.sub(lambda _: block, text, count=1)
-    return (text.rstrip() + "\n\n" if text.strip() else "") + block + "\n"
 
 
 def shared_line() -> str:

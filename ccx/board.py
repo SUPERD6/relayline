@@ -73,7 +73,7 @@ RULES = rules()
 def init_rules(root: Path) -> dict:
     """Put the board's rules in the project's AGENTS.md (read by Codex and DeepSeek; Claude Code reads it through
     CLAUDE.md `@AGENTS.md`), inside ccx's marked block only."""
-    from .sync import upsert_block
+    from .marked import upsert_block
     f = root / "AGENTS.md"
     old = f.read_text(encoding="utf-8") if f.exists() else ""
     new = upsert_block(old, "board", rules())
