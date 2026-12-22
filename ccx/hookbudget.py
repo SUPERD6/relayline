@@ -17,6 +17,14 @@ class Budget:
         self.clock = clock
         self.deadline = clock() + seconds if seconds > 0 else None
         self.ready = ""
+        self.lock = threading.Lock()
+        self.closed = False         # set by the hook runner when it prints `ready` at the hard limit
+
+    def take(self) -> str:
+        """`ready` for printing at the hard limit; no later `checkpoint` saves anything after this (#1509)."""
+        with self.lock:
+            self.closed = True
+            return self.ready
 
     def check(self):
         if self.deadline is not None and self.clock() >= self.deadline:
@@ -40,9 +48,13 @@ def check():
 
 def checkpoint(text, on_saved=None):
     """Save `text` as what a cut-off hook prints; `on_saved` runs once it is saved, before the deadline check, so
-    what it marks as shown (#1509) is marked exactly when the text is sure to be printed."""
+    what it marks as shown (#1509) is marked only when the text is sure to be printed. Once the hook runner has
+    taken `ready` at the hard limit, nothing is saved and `on_saved` does not run."""
     if b := getattr(_local, "budget", None):
-        b.ready = text + "\n" if text else ""
+        with b.lock:
+            if b.closed:
+                raise Exhausted()
+            b.ready = text + "\n" if text else ""
     if on_saved is not None:
         on_saved()
     if b:

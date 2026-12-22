@@ -129,3 +129,67 @@ def test_start_cut_off_before_the_handoff_is_saved_leaves_it_unseen(tmp_path, mo
     assert _seen(repo) == []                     # not printed, so not marked: the next start shows it
     _start_cut_off(repo, monkeypatch, saved=True)
     assert len(_seen(repo)) == 1                 # printed by the cut-off hook, so marked once (shown once)
+
+
+def test_checkpoint_marks_after_saving_and_still_stops_at_the_deadline():
+    import pytest
+    from ccx import hookbudget
+    now = [0.0]
+    b = hookbudget.Budget(2, clock=lambda: now[0])
+    seen_ready = []
+    with hookbudget.using(b):
+        hookbudget.checkpoint("first", on_saved=lambda: seen_ready.append(b.ready))
+        assert seen_ready == ["first\n"]
+        now[0] = 5.0                                   # past the deadline: saved and marked, then stopped
+        with pytest.raises(hookbudget.Exhausted):
+            hookbudget.checkpoint("handoff", on_saved=lambda: seen_ready.append(b.ready))
+    assert seen_ready == ["first\n", "handoff\n"]
+
+
+def test_checkpoint_after_the_runner_printed_saves_and_marks_nothing():
+    import pytest
+    from ccx import hookbudget
+    b = hookbudget.Budget(2)
+    marked = []
+    with hookbudget.using(b):
+        hookbudget.checkpoint("before")
+        assert b.take() == "before\n"                  # the hook runner printed this at the hard limit
+        with pytest.raises(hookbudget.Exhausted):
+            hookbudget.checkpoint("handoff", on_saved=lambda: marked.append(1))
+    assert marked == [] and b.ready == "before\n"      # not printed, so not marked: the next start shows it
+
+
+def test_hard_limit_while_the_handoff_is_built_leaves_it_unseen(tmp_path, monkeypatch):
+    """The runner prints at the limit while the worker is still building the handoff; the worker then reaches the
+    handoff's checkpoint. Nothing was printed of it, so it stays unseen."""
+    import threading
+    from ccx import hookbudget, hooktimeout
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    r = _ccx("handoff", "--cwd", str(repo), "--by", "codex", "--to", "claude", f"## Next\n- {TEXT}\n", cwd=repo)
+    assert r.returncode == 0, r.stderr
+    printed, go = threading.Event(), threading.Event()
+    real = project.pending_handoff
+
+    def slow(*a, **k):
+        out = real(*a, **k)
+        printed.wait(10)                               # held here until the runner has printed and "exited"
+        go.set()
+        return out
+    monkeypatch.setattr(project, "pending_handoff", slow)
+
+    def fake_exit(code):
+        printed.set()
+        go.wait(10)
+        import time as _t
+        _t.sleep(0.5)                                  # the worker reaches the checkpoint meanwhile
+        raise SystemExit(code)
+    monkeypatch.setattr(hooktimeout.os, "_exit", fake_exit)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("CCX_HOOK_TIMEOUT_S", "1")
+    from ccx.cli import main
+    try:
+        main(["mem", "delta", "--as", "claude"])
+    except SystemExit:
+        pass
+    assert _seen(repo) == []

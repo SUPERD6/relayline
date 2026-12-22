@@ -409,8 +409,9 @@ def mark_read_by_filenames(root: Path, reader: str, filenames: list[str], *, wai
                 changed = True
             if changed:
                 _save_store(root, store)
-    except Exception:  # noqa: BLE001 — receipt tracking must never break session start
-        pass
+    except Exception as e:  # noqa: BLE001 — receipt tracking must never break session start
+        from . import hooktimeout
+        hooktimeout.note(e, "handoff receipt read")     # a busy lock too: the receipt stays `delivered` (#1509)
 
 
 def _adopt_from_history(root: Path, hid: str) -> dict | None:
