@@ -277,6 +277,10 @@ class Checks:
         self.defer_review = self.on_fail or self.sensitivity == "escalate"
         self.start = ((start if start is not None else capture(cwd, run_dir))
                       if enabled and (self.on_fail or self.sensitivity != "off") else None)
+        brought = record.get("worktree_files") or {}
+        if self.start is not None and (brought.get("copied") or brought.get("linked")):
+            # the baseline is a clean clone: a check that needs them fails there whatever the change did
+            self.start = {"status": "Unknown", "reason": "the worktree has ignored files a clean clone lacks"}
         if self.sensitivity != "off":
             record.update(check_sensitivity="unknown", check_sensitivity_mode=self.sensitivity)
         self.mark_attempt = mark_attempt

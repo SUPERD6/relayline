@@ -5,22 +5,32 @@ folders are linked. Never stops a run: what could not be done is said and the wo
 worktrees: .gitignore syntax, and only files that git also ignores are taken."""
 from __future__ import annotations
 
+import json
+import locale
 import os
 import re
 import shutil
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from .runners import exe_path, real_objects
 from .transcript import redact
 
 INCLUDE = ".worktreeinclude"
-MAX_FILES, MAX_BYTES = 500, 50_000_000        # local configuration, not data or dependencies
+MAX_FILES, MAX_BYTES, MAX_ONE = 500, 50_000_000, 5_000_000     # local configuration, not data or dependencies
 GIT_TIMEOUT = 30
 # A sub-agent of another vendor reads the worktree, so a file that looks like it holds keys stays behind and is named
 _KEYS = re.compile(r"(?:^|/)(?:\.env(?!\.(?:example|sample|template)$)[^/]*|[._]netrc|\.npmrc|\.pypirc|\.htpasswd"
-                   r"|id_[a-z0-9]+|[^/]*(?:secret|credential|token(?!iz))[^/]*"
-                   r"|[^/]*\.(?:env|pem|key|p12|pfx|jks|keystore|kdbx))$", re.I)
+                   r"|id_[a-z0-9]+|[^/]*\.(?:env|pem|key|p12|pfx|jks|keystore|kdbx))$"
+                   r"|(?:^|/)(?:\.(?:ssh|aws|docker|kube|gnupg|azure)/"
+                   r"|[^/]*(?:secret|credential|passw|token(?!iz)))", re.I)
+# "password": "x" (JSON), SECRET_KEY = 'x' (Python), 'PASSWORD' => 'x' (PHP), scheme://user:pass@host. Wider than
+# `redact`: leaving out one file too many costs a line, handing over a key cannot be undone
+_KEY_IN = re.compile(r"(?:passw(?:or)?d|pwd|secret|token|credential|(?:api|access|private|auth|account)[_-]?key)\w*"
+                     r"[\"']?\s*(?:=>?|:)\s*[\"']?(?!(?:true|false|none|null|\d+)\b)[^\s\"',;}]{4,}"
+                     r"|://[^/\s:@]+:[^/\s@]+@", re.I)
 
 
 def bring(root: Path, wt: Path, links: list[str] | None = None) -> dict:
@@ -41,7 +51,8 @@ def bring(root: Path, wt: Path, links: list[str] | None = None) -> dict:
             out["linked"].append(name)
         elif why:
             out["skipped"].append(f"{name}: {why}")
-    return {k: v for k, v in out.items() if v}
+    # a name that is not valid text (POSIX) can be copied but not printed or written to run.json
+    return {k: [x.encode("utf-8", "backslashreplace").decode() for x in v] for k, v in out.items() if v}
 
 
 def _names(cwd: Path, *args: str, names: list[str] | None = None) -> list[str]:
@@ -70,26 +81,34 @@ def _copy(root: Path, wt: Path, out: dict) -> None:
         src, dst = root / n, wt / n
         if n not in there or os.path.lexists(dst):
             continue
-        size = src.lstat().st_size
-        if src.is_symlink():
-            out["skipped"].append(f"{n}: a link")
-        elif _KEYS.search(n) or _holds_key(src):
-            out["skipped"].append(f"{n}: may hold keys, not given to a sub-agent")
-        elif total + size > MAX_BYTES:
-            out["skipped"].append(f"{n}: over {MAX_BYTES // 1_000_000} MB in all")
-        elif not dst.parent.resolve().is_relative_to(wt.resolve()):
-            out["skipped"].append(f"{n}: its folder leads out of the worktree")
+        try:
+            size = src.lstat().st_size
+            why = ("a link" if src.is_symlink() else
+                   "may hold keys, not given to a sub-agent" if _KEYS.search(n) else
+                   f"over {MAX_ONE // 1_000_000} MB" if size > MAX_ONE else
+                   f"over {MAX_BYTES // 1_000_000} MB in all" if total + size > MAX_BYTES else
+                   "its folder leads out of the worktree" if not dst.parent.resolve().is_relative_to(wt.resolve()) else
+                   "may hold keys, not given to a sub-agent" if _holds_key(src) else "")
+            if not why:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    shutil.copy2(src, dst)
+                except OSError:
+                    dst.unlink(missing_ok=True)        # no half a file
+                    raise
+                total += size
+        except OSError as e:                           # locked, unreadable, gone: this one only
+            why = e.strerror or str(e)
+        if why:
+            out["skipped"].append(f"{n}: {why}")
         else:
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dst)
-            total += size
             out["copied"].append(n)
 
 
 def _holds_key(f: Path) -> bool:
-    with f.open("rb") as h:
-        text = h.read(1_000_000).decode("utf-8", "replace")
-    return redact(text) != text
+    raw = f.read_bytes()
+    text = raw.decode("utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8", "replace")
+    return bool(_KEY_IN.search(text)) or redact(text) != text
 
 
 def _link(root: Path, wt: Path, name: str) -> str | None:
@@ -103,8 +122,10 @@ def _link(root: Path, wt: Path, name: str) -> str | None:
     if not src.is_dir() or os.path.lexists(dst):
         return ""
     probe = f"{Path(name).as_posix()}/x"
-    if not _ignored(root, [probe]) or not _ignored(wt, [probe]):
+    if not _ignored(root, [probe]):
         return "git does not ignore it"
+    if not _ignored(wt, [probe]):              # uv and Python 3.13 put a .gitignore inside the environment itself
+        return "git ignores it here but not in the worktree; name it in the committed .gitignore"
     if _leads_back(src, root):
         return ("it leads back into this checkout (a workspace or an editable install): tests in the worktree would "
                 "run this checkout's code, not the change")
@@ -126,21 +147,39 @@ def _link(root: Path, wt: Path, name: str) -> str | None:
 
 
 def _leads_back(folder: Path, root: Path) -> bool:
-    """Would code found through `folder` come from `root` itself? npm / pnpm workspaces are links to the packages beside
-    it; an editable Python install is a .pth or finder file naming the source folder."""
+    """Would code found through `folder` come from `root` itself? npm / pnpm workspaces and `flit install -s` are links
+    to packages beside it; an editable Python install says so in direct_url.json (PEP 610: pip, uv, poetry) and names
+    the source in a .pth or finder file; Composer's autoloader finds the project from its own real path."""
+    if (folder / "composer").is_dir():
+        return True
     top, inside = root.resolve(), folder.resolve()
-    for base in (folder, folder / ".pnpm" / "node_modules"):
-        for x in (*base.glob("*"), *base.glob("@*/*")):
-            to = x.resolve()
-            if to.is_relative_to(top) and not to.is_relative_to(inside):
-                return True
-    spellings = {str(p).lower() for p in (root, top)} | {p.as_posix().lower() for p in (root, top)}
-    spellings |= {s.replace("\\", "\\\\") for s in spellings}
-    for sp in (*folder.glob("lib/python*/site-packages"), *folder.glob("Lib/site-packages")):
-        for f in (*sp.glob("*.pth"), *sp.glob("__editable__*.py"), *sp.glob("*.egg-link")):
-            text = f.read_text(encoding="utf-8", errors="replace").lower()
-            if any(s in text for s in spellings):
-                return True
+
+    def back(path: Path) -> bool:
+        to = path.resolve()
+        return to.is_relative_to(top) and not to.is_relative_to(inside)
+
+    sites = [*folder.glob("lib/python*/site-packages"), *folder.glob("Lib/site-packages")]
+    if any(back(x) for base in (folder, folder / ".pnpm" / "node_modules", *sites)
+           for x in (*base.glob("*"), *base.glob("@*/*"))):
+        return True
+    for sp in sites:
+        for f in sp.glob("*.dist-info/direct_url.json"):
+            try:
+                said = json.loads(f.read_text(encoding="utf-8"))
+                url = urlsplit(said["url"])
+                local = url.scheme == "file"
+                if said.get("dir_info", {}).get("editable") and (not local or back(Path(url2pathname(url.path)))):
+                    return True
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return True                    # an install record it cannot read: not taken for safe
+        for f in (*sp.glob("*.pth"), *sp.glob("*.egg-link"), *sp.glob("*editable*.py")):
+            raw = f.read_bytes()
+            for text in {raw.decode("utf-8", "replace"), raw.decode(locale.getpreferredencoding(False), "replace")}:
+                # a .pth line is a path; a finder holds paths as quoted strings
+                for x in (*text.splitlines(), *re.findall(r"""['"]([^'"\n]+)['"]""", text)):
+                    x = x.strip().replace("\\\\", "\\")
+                    if os.path.isabs(x) and len(x) < 1000 and back(Path(x)):
+                        return True
     return False
 
 
