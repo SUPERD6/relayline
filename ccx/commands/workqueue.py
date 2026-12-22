@@ -22,7 +22,7 @@ from ..modes import resolve_mode
 from ..stop import DispatchStopped, queue_runner
 from ..verdicts import receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
-from .common import _caller, _out, resolve
+from .common import _caller, _out, resolve, user_file
 from ..runners import exe_path
 
 
@@ -41,7 +41,8 @@ def cmd_q(a) -> int:
     root = _root(a)
     if a.q_cmd == "add":
         if a.plan:
-            plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+            with user_file(a.plan, "--plan"):
+                plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
             out = wq.add_plan(root, plan, request_id=a.request_id)
             tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
             told = plan_check.warnings(tasks, load_config(paths()), lambda n, t: f"plan task {t.get('id') or n}")

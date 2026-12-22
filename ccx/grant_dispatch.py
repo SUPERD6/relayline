@@ -35,7 +35,7 @@ def operation(p, a, files=None) -> dict:
             files = {}
         for key in ("brief_file", "user_task_file", "user_words_file"):
             if path := payload.get(key):
-                with user_file(path):
+                with user_file(path, "--" + key.replace("_", "-"), text=key == "brief_file"):
                     raw = Path(path).read_bytes()
                 text = raw.decode("utf-8-sig")
                 files[key] = text if key == "user_words_file" else text.replace("\r\n", "\n").replace("\r", "\n")

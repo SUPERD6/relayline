@@ -22,7 +22,7 @@ from ..runners import exe_path, find_bin
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
-from .common import (SIZE_SIGNALS, _brief, read_user_text, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
+from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _out, lead_out, _routing_args, human_tail, _spec_from_args, _target, find_continuable, claim_session,
     apply_mode, auto_agents, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     provider_agents, resolve, tier_policy)
@@ -532,7 +532,7 @@ def _user_task(a, default=None):
         return default
     if hasattr(a, "_grant_files"):
         return a._grant_files["user_task_file"]
-    return read_user_text(a.user_task_file)
+    return read_user_text(a.user_task_file, "--user-task-file")
 
 
 def _cmd_run(a, admission=None) -> int:
@@ -614,6 +614,7 @@ def _cmd_run(a, admission=None) -> int:
     if a.effort and not a.model and not a.provider and not role:
         print(EFFORT_ALONE_NOTE, file=sys.stderr, flush=True)
     if a.bg and not auto and a.grant is None:
+        _user_task(a)                            # a file that is not there fails here, not in the detached child (#1670)
         if a.proposal:
             # refuse a used-up, smaller or lapsed pre-authorisation here, before detaching: the detached child's
             # refusal would leave `ccx show <id> --wait` waiting (it checks again, and records a refusal, below)
@@ -1253,6 +1254,9 @@ def _cmd_resume(a, admission=None) -> int:
     if getattr(a, "bg", False):
         if not a.brief and not a.brief_file:
             raise ValueError("--bg needs the follow-up as text or --brief-file (stdin is not passed on)")
+        if a.brief_file:                             # a file that is not there fails here, not in the detached child
+            _brief(a)
+        _user_task(a)
         prev = ledger.load_run(p, a.run_id)          # an unknown run id fails here, not in the detached child
         if a.check:                                  # the same check the child makes, before anything detaches
             _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
@@ -1367,7 +1371,8 @@ def cmd_batch(a) -> int:
     cfg = load_config(p)
     if _refused_off(p, cfg, a, "ccx batch"):
         return 0
-    plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+    with user_file(a.plan, "ccx batch"):
+        plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
     caller = _caller(a.caller)
     tasks = plan["tasks"]
     for t in tasks:
