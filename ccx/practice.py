@@ -41,7 +41,8 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
     mark = folder / MARK
     if folder.exists() and (not folder.is_dir() or any(folder.iterdir()) and not mark.is_file()):
         raise Rejected(f"{folder} holds something else; practice needs a new or empty folder")
-    made_for = ([actor] + (mark.read_text(encoding="utf-8").split() if mark.is_file() else []))[-1]
+    named = re.search(r"--actor (\S+)", mark.read_text(encoding="utf-8")) if mark.is_file() else None
+    made_for = named[1] if named else actor
     if actor not in (made_for, "claude", "codex"):
         raise Rejected(f"{folder} was made for --actor {made_for}: use that name or a new folder")
     project, state = folder / "project", folder / "state"
@@ -61,7 +62,7 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
     os.environ.update({
         **own, "CCX_CONFIG": str(folder / "config.toml"), "HOME": str(home), "USERPROFILE": str(home), "PYTHONUSERBASE": base,
         "GIT_CONFIG_GLOBAL": str(home / ".gitconfig"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
-        "GIT_CEILING_DIRECTORIES": str(folder),            # never up into a repository that the folder lies in
+        "GIT_CEILING_DIRECTORIES": os.pathsep.join((str(folder), str(folder.parent))),      # never up into a repository that the folder lies in
         "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1", "CCX_NO_LOCATE": "1", "CCX_NO_AUTO_ARCHIVE": "1",
         "CCX_PRACTICE": "run the command of this practice server once more with --agree at its end"})
     if subprocess.run([exe_path("git"), "rev-parse", "--verify", "-q", "HEAD"], cwd=project, capture_output=True,
@@ -71,7 +72,8 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
             (project / f"{name}.py").write_text(code + "\n", encoding="utf-8")
         for args in (["init", "-q"], ["add", "README.md", "passes.py", "fails.py"], ["commit", "-qm", "start"]):
             _run(exe_path("git"), *args, cwd=project)
-    if not state.exists() or not any(state.iterdir()):
+    store = state / "receipts.sqlite3"
+    if not store.is_file() or not store.stat().st_size:
         init(state, ROOM, project, sorted({made_for, "claude", "codex"}))
     if ask and not (config.Paths(folder / "hub").state / "projects.json").exists():
         _run(*config.ccx_argv(), "projects", "scan", "--root", str(folder), cwd=project)      # listed, so its level is asked for
@@ -85,4 +87,4 @@ def _run(*argv: str, cwd: Path) -> None:
                        stdin=subprocess.DEVNULL)
     if r.returncode:
         raise Rejected(f"practice: {argv[0]} ended with {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}\n"
-                       "If this stays, delete the practice folder and start again.")
+                       "Try once more; if this stays, delete the practice folder and start again.")
