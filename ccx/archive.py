@@ -278,9 +278,9 @@ class Unreadable(Exception):
     """A run's record is there and cannot be read: which sessions it used is not known."""
 
 
-def _sessions(p: Paths, run_id: str) -> list[tuple[str, str]]:
+def _sessions(p: Paths, run_id: str, patience: ledger.Patience | None = None) -> list[tuple[str, str]]:
     """The sessions of a run's attempts. FileNotFoundError: no such run; Unreadable: its record cannot be read."""
-    rec, why = ledger.look_record(p.runs / run_id / "run.json")
+    rec, why = ledger.look_record(p.runs / run_id / "run.json", patience=patience)
     if why == ledger.MISSING:
         raise FileNotFoundError(run_id)
     if why:
@@ -288,9 +288,9 @@ def _sessions(p: Paths, run_id: str) -> list[tuple[str, str]]:
     seen, out = set(), []
     for a in ledger.attempts_of(rec):
         sid = a.get("session_id")
-        if sid and sid not in seen:
+        if sid and isinstance(sid, str) and sid not in seen:
             seen.add(sid)
-            out.append((a.get("agent") or rec["to"], sid))
+            out.append((a.get("agent") or rec.get("to"), sid))
     return out
 
 
@@ -758,6 +758,7 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
             startup: bool = False, older_than_h: float = 0) -> dict:
     rows, failed, archived = [], [], 0
     state = _ArchiveState(p)
+    named = run_ids is not None and why != "after_run"
     # Select and apply under the same guard. A fresh replay would forget a failed precheck.
     if run_ids is None or why == "after_run":
         done_ids = _archived_ids(state)
@@ -777,14 +778,17 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
     protected = set().union(*state.restoring.values()) if startup else set()
     # Keep the original path for restore even when a retry skips a successful move.
     handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items() if key not in retry}
-    busy, unread = running_sessions(p)
+    busy, unread, quiet = running_sessions(p)
+    patience = ledger.Patience()          # one for all: the archive lock is held meanwhile, and a resume waits for it
     for run_id in dict.fromkeys(run_ids):
         try:
-            sessions = _sessions(p, run_id)
+            sessions = _sessions(p, run_id, patience)
         except FileNotFoundError:
             continue
         except Unreadable as e:
-            rows.append({"run_id": run_id, "action": f"{e}: left alone"})
+            rows.append({"run_id": run_id, "agent": None, "session": None, "action": f"{e}: left alone"})
+            if named and apply:
+                failed.append(rows[-1])          # asked for by name and not done
             continue
         deferred = [list(key) for key in sessions if key in protected]
         if deferred:
@@ -797,7 +801,7 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
             continue
         if unread:                               # #1634: that run may be working in one of these; next time
             rows.extend({"run_id": run_id, "agent": agent, "session": sid,
-                         "action": f"{ledger.cannot_read(unread[0])}, so whether it works in this session is not known: "
+                         "action": "; ".join(map(ledger.cannot_read, unread)) + ", so whether this session is in use is not known: "
                                    "left alone"} for agent, sid in sessions)
             continue
         previous = state.runs.get(run_id, {})
@@ -879,6 +883,7 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
             _record(p, entry)
             state.recorded_files.update((key, state.files[key]) for key in sessions if key in state.files)
     return {"applied": apply, "runs": len(run_ids), "sessions": rows, "failed": failed, "archived": archived,
+            **({"unreadable_runs": unread + quiet} if unread or quiet else {}),
             "note": "" if apply else "dry run: add --apply"}
 
 

@@ -51,6 +51,7 @@ def test_nothing_is_archived_while_a_run_at_work_cannot_be_read(hub, archived, h
     assert archived == [] and out["archived"] == 0 and out["failed"] == []
     assert {r["run_id"] for r in out["sessions"]} == {"old", "other"}
     assert all("the record of run new cannot be read" in r["action"] for r in out["sessions"])
+    assert out["unreadable_runs"] == ["new"]
     f.write_text(json.dumps({"run_id": "new", "state": "finished", "session_id": "s1", "attempts": []}), encoding="utf-8")
     archive.archive(hub, None, apply=True)              # nothing was settled meanwhile
     assert sorted(archived) == [("archive", "s1"), ("archive", "s2")]
@@ -65,8 +66,39 @@ def test_a_record_refused_for_a_moment_is_waited_for(hub, archived):
 def test_an_old_record_that_stays_unreadable_does_not_stop_archiving_for_good(hub, archived):
     age(hub, "new", "run.json", "beat")
     with refused(record_of(hub, "new"), FOREVER):
-        archive.archive(hub, None, apply=True)
+        out = archive.archive(hub, None, apply=True)
     assert sorted(archived) == [("archive", "s1"), ("archive", "s2")]
+    assert out["unreadable_runs"] == ["new"]            # done without knowing it, and said
+
+
+def test_many_finished_runs_that_cannot_be_read_share_one_wait(hub, archived):
+    """The archive lock is held meanwhile; a resume gives up on it after 60 seconds and goes on without."""
+    write(hub, "new", {"state": "finished", "attempts": []})
+    many = [f"old{n:02}" for n in range(30)]
+    for rid in many:
+        rec = {"run_id": rid, "ts": 1, "state": "finished", "to": "codex", "session_id": rid,
+               "attempts": [{"agent": "codex", "session_id": rid}]}
+        write(hub, rid, rec)
+        ledger.append(hub, rec)
+        age(hub, rid, "run.json")
+    with refused({record_of(hub, rid) for rid in many}, FOREVER) as seen:
+        out = archive.archive(hub, None, apply=True)
+    assert seen.waited < 10 and sorted(archived) == [("archive", "s1"), ("archive", "s2")]
+    assert out["unreadable_runs"] == many
+
+
+def test_a_run_asked_for_by_name_that_cannot_be_read_is_a_failure(hub, archived):
+    with refused(record_of(hub, "other"), FOREVER):
+        assert archive.archive(hub, ["other"])["failed"] == []
+        out = archive.archive(hub, ["other"], apply=True)
+    assert archived == [] and [r["run_id"] for r in out["failed"]] == ["other"]
+
+
+def test_a_record_with_odd_fields_does_not_stop_the_others(hub, archived):
+    write(hub, "new", {"state": "running", "session_id": ["s1"], "attempts": [{"session_id": {}}]})
+    write(hub, "old", {"state": "finished", "attempts": [{"session_id": "s1"}, {"session_id": ["x"]}]})
+    out = archive.archive(hub, None, apply=True)
+    assert archived == [("archive", "s2")] and out["failed"] == []
 
 
 def test_a_finished_run_whose_own_record_cannot_be_read_is_named_and_the_rest_goes_on(hub, archived):
@@ -99,7 +131,8 @@ def files(p):
 def test_repair_sees_a_run_folder_closed_to_this_user(codex_runs):
     p, before = codex_runs, files(codex_runs)
     with closed_folder(p.runs / "r2"):
-        assert ledger.repair(p)["unreadable_runs"] == ["r2"]
+        dry = ledger.repair(p)
+        assert dry["unreadable_runs"] == ["r2"] and "too high" in dry["note"]       # r3 is not charged less for r2
         out = ledger.repair(p, apply=True)
     assert out["applied"] is False and out["unreadable_runs"] == ["r2"] and files(p) == before
 
@@ -111,9 +144,10 @@ def test_repair_does_not_say_nothing_to_fix_when_it_cannot_tell(tmp_path):
     with refused(record_of(p, "r1"), FOREVER):
         out = ledger.repair(p, apply=True)
     assert out["applied"] is False and out["locked"] and "nothing to fix" not in out["note"]
-    record_of(p, "r1").write_text("{", encoding="utf-8")
-    out = ledger.repair(p, apply=True)                  # damaged for good: said, and no reason to try again
-    assert "locked" not in out and "nothing to fix in the records that can be read" in out["note"]
+    for damaged in ("{", "[]"):
+        record_of(p, "r1").write_text(damaged, encoding="utf-8")
+        out = ledger.repair(p, apply=True)              # damaged for good: said, and no reason to try again
+        assert "locked" not in out and "nothing to fix in the records that can be read" in out["note"]
     record_of(p, "r1").unlink()
     assert ledger.repair(p, apply=True)["note"] == "nothing to fix"
 

@@ -839,7 +839,10 @@ def repair(p: Paths, apply: bool = False) -> dict:
             unread.append(f.parent.name)                # that are not UTF-8; RecursionError: nested too deeply (#1111)
             refused |= isinstance(e, OSError)
             continue
-        if not _repairable(rec):    # not an object (#1082) or fields the loop below cannot read (#1102): left alone
+        if not isinstance(rec, dict):       # #1082, and damaged for look_record too
+            unread.append(f.parent.name)
+            continue
+        if not _repairable(rec):    # fields the loop below cannot read (#1102): left alone
             continue
         if _usage_readable(rec):
             recs.append((f, rec))
@@ -923,8 +926,9 @@ def repair(p: Paths, apply: bool = False) -> dict:
                        "runs of its session used cannot be told; nothing was rewritten",
                        next="run `ccx repair --apply` again")
         else:
-            out["note"] = ("dry run: add --apply" if not apply else
-                           "nothing to fix" + (" in the records that can be read" if unread else ""))
+            out["note"] = ("nothing to fix" + (" in the records that can be read" if unread else "") if apply else
+                           "dry run: add --apply" + ("; what the runs in unreadable_runs used is not taken off, so the "
+                                                     "amounts can be too high" if unread else ""))
         return out
     # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
     # `repair --apply` again recomputes and fixes the same rows (the other order would say "nothing to fix").
