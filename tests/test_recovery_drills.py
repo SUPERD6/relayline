@@ -21,6 +21,7 @@ from pathlib import Path
 
 import pytest
 
+from _own_procs import end_own
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
 from test_queue_accept import AcceptEnv, git
@@ -83,12 +84,12 @@ class Drill(AdapterEnv):
     def setUp(self):
         super().setUp()
         self.p = Paths(self.hub)
-        self.procs, self.pids = [], []          # only what this test started is ever ended
+        self.procs, self.pids = [], {}          # {number: start}; only what this test started is ever ended
 
     def tearDown(self):
-        for pid in self.pids:
+        for pid, start in self.pids.items():
             if pid_alive(pid):
-                kill_tree(pid)
+                end_own(pid, start)
         for proc in self.procs:
             if proc.poll() is None:
                 kill_tree(proc.pid)
@@ -154,14 +155,14 @@ class Drill(AdapterEnv):
             rec = ledger.read_record(f) if f.exists() else {}
             return rec.get("pid") and rec.get("session_id") and pid_file.exists() and rec
         rec = need(wait_for(started), "the background run never started its sub-agent")
-        self.pids += [rec["ccx_pid"], rec["pid"]]
+        self.pids |= {rec["ccx_pid"]: rec.get("ccx_start"), rec["pid"]: rec.get("pid_start")}
         return run_id, rec
 
     def kill_only_ccx(self, rec):
         """The run's ccx ends; the sub-agent it started is left as it is."""
         os.kill(rec["ccx_pid"], signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
         need(wait_for(lambda: not pid_alive(rec["ccx_pid"])), "the run's ccx survived the kill (sandboxed?)")
-        self.pids.remove(rec["ccx_pid"])        # gone: its number may be someone else's by tearDown
+        self.pids.pop(rec["ccx_pid"])           # gone: its number may be someone else's by tearDown
 
     def age(self, run_id, seconds=700):
         """No sign of life from the run for `seconds`, without waiting for them."""
