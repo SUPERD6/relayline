@@ -2234,6 +2234,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the target is not in the list
             if stopped and not remaining:
                 _stopped_by_list(record, {**stopped, "step": f"the capacity switch from {spec['rung']}"})
+                unfit[stopped["agent"]] = f"{stopped['wanted']} is not in security.allowed_models"
             target = remaining[0]["rung"] if remaining else None
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
@@ -2323,7 +2324,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 i += 1
                 continue
             if spec.get("floor"):      # it took over from a stronger model than any that is left: stop, and say so
-                why = (f"{to} went on for {spec['floor']['rung']}, but this account cannot use {spec['model']}, and no other "
+                why = (f"{to} went on for {spec.get('instead_of')}, but this account cannot use {spec['model']}, and no other "
                        f"model of {to} that may be used is known to be as able ({(oc.error or '')[:200]})")
             else:
                 why = learn.unrated_refusal(p, to, spec["model"], oc.error, pinned=req.pinned, ask=req.label == "ask")

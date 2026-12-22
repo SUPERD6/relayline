@@ -589,7 +589,7 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     for group in groups:
         spec, turned_down = _rung_among(req, p, cfg, failed, group, allow, takeover, {} if why is None else why)
         if spec:
-            return spec | {"why": known.get(spec["agent"]) or ranked.get("why", "")}
+            return spec | {"instead_of": failed.get("rung"), "why": known.get(spec["agent"]) or ranked.get("why", "")}
         left_out = left_out or turned_down
     if left_out:        # the list is what left no fallback: the run record says so (the first candidate it turned down)
         not_listed(req, cfg, left_out, "the fallback to another agent")
@@ -687,7 +687,7 @@ def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow) -> dict | None:
     whose next model may not be weaker than spec["floor"]. None: nothing of that agent is known to be as able."""
     for r in _no_weaker(p, cfg, spec["floor"], spec["agent"], allow)[0]:
         if r["model"] != spec["model"] and (allow is None or allow(r["agent"], r["model"])):
-            return {**r, "floor": spec["floor"], "substituted_for": spec["rung"]}
+            return {**r, "floor": spec["floor"], "instead_of": spec.get("instead_of"), "substituted_for": spec["rung"]}
     return None
 
 

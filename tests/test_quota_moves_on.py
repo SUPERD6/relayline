@@ -76,6 +76,7 @@ class TestANamedModel(Moves):
                                   "claude:opus;codex:gpt-6-astra;codex:gpt-6.1-sol").returncode, 0)
         out, rec = self.opus(env={**OUT, "FAKE_UNSUPPORTED": "gpt-6-astra"})
         self.assertEqual(self.rungs(rec), ["claude:opus:xhigh", "codex:gpt-6-astra:xhigh"])
+        self.assertIn("codex went on for claude:opus:xhigh, but this account cannot use gpt-6-astra", rec["error"])
         self.assertIn("no other model of codex that may be used is known to be as able", rec["error"])
         self.assertFalse(out["ok"])
 
@@ -87,6 +88,10 @@ class TestANamedModel(Moves):
         out = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "max", "--no-escalate",
                       "--mode", "read", "fix the typo", env=env)[0]
         self.assertIn("claude: no model of it is known to be as able", out["capacity_recovery"][-1]["why"])
+        self.assertEqual(self.ccx("config", "set", "security.allowed_models", "codex:gpt-6-astra;claude:haiku").returncode, 0)
+        out = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "xhigh", "--no-escalate",
+                      "--mode", "read", "fix the typo", env=env)[0]
+        self.assertEqual(out["capacity_recovery"][-1]["why"], "claude: opus is not in security.allowed_models")
 
     def test_a_model_known_to_be_missing_is_not_replaced_by_a_weaker_one(self):
         self.opus(env={**OUT, "FAKE_UNSUPPORTED": "gpt-6-astra"})
@@ -116,12 +121,13 @@ class TestANamedModel(Moves):
         rec = self.go("run", "--from", "user", "--provider", "deepseek", "--model", "deepseek-v4-pro", "--minutes", "5",
                       "--mode", "read", "fix the typo")[1]
         self.assertTrue(rec["model_named"], rec["attempts"])
+        before = set((self.hub / "ccx" / "runs").glob("*/run.json"))
         plan = self.work / "plan.json"
         plan.write_text(json.dumps({"tasks": [{"id": "a", "brief": "fix the typo", "to": "claude", "model": "opus", "effort": "xhigh",
                                                "b": 2, "mode": "read"}]}), encoding="utf-8")
         r = self.ccx("batch", str(plan), env=OUT)
-        rec = [self.rec(json.loads(f.read_text(encoding="utf-8"))["run_id"])
-               for f in sorted((self.hub / "ccx" / "runs").glob("*/run.json"))][-1]
+        new, = set((self.hub / "ccx" / "runs").glob("*/run.json")) - before
+        rec = json.loads(new.read_text(encoding="utf-8"))
         self.assertEqual(self.rungs(rec), ["claude:opus:xhigh", "codex:gpt-6-astra:xhigh"], r.stderr)
 
     def test_one_that_began_below_its_pick_is_still_picked_by_its_difficulty(self):
