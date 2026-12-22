@@ -24,7 +24,7 @@ from .handoff_store import BODY, KEY, Mailbox, Rejected
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
 WHO = r"^[A-Za-z0-9][\w./@+-]*(:([A-Za-z0-9][\w./@+-]*)?){0,3}$"
-TASK = 24000                # characters of a task: a line of the protocol is at most 64 KiB
+TASK = 24000                # characters of a task: a line of the protocol is at most 256 KiB (mcp_handoff.serve)
 LIVE = 4                    # jobs of one room at the same time
 STARTING = 120              # seconds a start may take before it leaves a trace (`ccx run --bg` itself is given 90)
 NOTHING_RAN = ("refused", "not_delegated", "never_began")
@@ -167,10 +167,14 @@ class Jobs:
         if mode == "write" and self.level != "write":
             raise Rejected("jobs from here may only read, and this task reads like a change"
                            + (f" ({why})" if why else "") + "; pass mode \"read\" when nothing is to be changed")
-        if refusal := self._consent(mode):
+        refusal = self._consent(mode, last)
+        if a.get("plan_only"):                             # also when the person has to agree: this is what to tell them
+            plan = self._plan(a, mode, why, last)
+            if refusal and plan["state"] == "plan":
+                plan |= {"needs the person": refusal["why"], "next": refusal["next"]}
+            return plan
+        if refusal:
             return refusal
-        if a.get("plan_only"):
-            return self._plan(a, mode, why, last)
         folder = str(Path(last["cwd"]) if last else self.project)
         seq, rid, known = self._reserve(a, folder, mode == "write")
         if known:
@@ -202,22 +206,27 @@ class Jobs:
             self._forget(seq, rid)
         return out
 
-    def _consent(self, mode: str) -> dict | None:
+    def _consent(self, mode: str, last: dict | None) -> dict | None:
         """The project's own rules and level, for every way a job starts: a new one, one that goes on in a session and
         one that another AI takes over (`ccx run` alone looks at them only for `--project`)."""
         from . import autonomy, projects
         from .commands.delegation import plain_l0
-        cfg, entry = config.load_config(self.p), None
-        for folder in (self.project, *self.project.parents):       # the project may be a folder inside a listed one
-            if entry := autonomy._entry(self.p, str(folder)):
-                break
-        rules = projects.approval_rules(entry) if entry else []
-        if rules and not self.rules_ok:
-            return self._refused({"approval_rules": rules})
-        infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
-        for info in (*infos, plain_l0(self.p, cfg, self.project)):
-            if info and (stop := autonomy.gate(info, mode, False, {})):
-                return self._refused(stop)
+        cfg, places = config.load_config(self.p), [self.project]
+        if last:                                           # a job of a project inside this one: that one is asked too
+            from .workspace import worktree_repo
+            places.append(Path(worktree_repo(last["cwd"]) or last["cwd"]).resolve())
+        for place in dict.fromkeys(places):
+            entry = None
+            for folder in (place, *place.parents):         # the project may be a folder inside a listed one
+                if entry := autonomy._entry(self.p, str(folder)):
+                    break
+            rules = projects.approval_rules(entry) if entry else []
+            if rules and not (self.rules_ok and place == self.project):
+                return self._refused({"approval_rules": rules})
+            infos = [autonomy.level_for(entry, self.p, cfg)] if entry else []
+            for info in (*infos, plain_l0(self.p, cfg, place)):
+                if info and (stop := autonomy.gate(info, mode, False, {})):
+                    return self._refused(stop)
         return None
 
     def _reserve(self, a: dict, folder: str, writes: bool) -> tuple[int, str, dict | None]:
@@ -226,8 +235,10 @@ class Jobs:
         digest = hashlib.sha256(json.dumps({k: v for k, v in a.items() if k != "request_id"}, sort_keys=True).encode()
                                 ).hexdigest()
         rid = a.get("request_id") or "auto-" + uuid.uuid4().hex
+        recent = "SELECT * FROM jobs WHERE room=? AND created>?", (self.room, time.time() - nested.DAYS * 86400)
         db = self._db()
         try:
+            ended = {r["run_id"] for r in db.execute(*recent).fetchall() if not self._live(r["run_id"])}     # before the lock
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 old = db.execute("SELECT * FROM jobs WHERE room=? AND sender=? AND request_id=?",
@@ -238,8 +249,7 @@ class Jobs:
                     if not self._nothing_ran(old["run_id"]):
                         return 0, "", {"id": old["run_id"], "state": "already started", "next": "ccx_show"}
                     db.execute("DELETE FROM jobs WHERE seq=?", (old["seq"],))
-                live = [r for r in db.execute("SELECT * FROM jobs WHERE room=? AND created>?",
-                                              (self.room, time.time() - nested.DAYS * 86400)) if self._live(r["run_id"])]
+                live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
                 if len(live) >= LIVE:
                     raise Rejected(f"{LIVE} jobs are running already; wait for one of them: "
                                    + ", ".join(r["run_id"] for r in live))
@@ -308,7 +318,8 @@ class Jobs:
         if not busy:
             db = self._db()
             try:
-                rows = db.execute("SELECT run_id FROM jobs WHERE folder=? AND writes=1 AND seq<?", (folder, seq)).fetchall()
+                rows = db.execute("SELECT run_id FROM jobs WHERE folder=? AND writes=1 AND seq<? AND created>?",
+                                  (folder, seq, time.time() - nested.DAYS * 86400)).fetchall()
             finally:
                 db.close()
             for r in rows:                                 # one that has no record yet, or is between two rounds
@@ -375,7 +386,7 @@ class Jobs:
 
     def _ccx(self, *argv: str, rid: str | None = None) -> dict:
         env = {k: v for k, v in os.environ.items() if k not in ("CCX_RUN_ID", "CCX_BG_ID")}
-        env |= {"CCX_LEAD_VIEW": "full", **({"CCX_BG_ID": rid} if rid else {})}
+        env |= {"CCX_LEAD_VIEW": "full", "CCX_HUB": str(Path(self.p.hub).resolve()), **({"CCX_BG_ID": rid} if rid else {})}
         r = subprocess.run([*config.ccx_argv(), *argv], cwd=self.where[0], env=env,
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
                            stdin=subprocess.DEVNULL)
@@ -393,6 +404,9 @@ class Jobs:
                     "rules": [_cut(x["text"], 200) for x in out["approval_rules"][:3]],
                     "next": "ask the person; they allow it for this connection with --rules-ok (docs/mcp-jobs.md)"}
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
+            if own.get("source") == "project .ccx/autonomy.toml":
+                return {"state": "needs the person", "why": _cut(out.get("why"), 200),
+                        "next": "ask the person; the level is set in the project's own .ccx/autonomy.toml"}
             return {"state": "needs the person", "why": _cut(out.get("why"), 200), "next":
                     f"ask the person; they allow it with: ccx autonomy set L2"
                     + (f' --project "{own["project"]}"' if own.get("project") else "")}
@@ -450,25 +464,45 @@ class Jobs:
         return rec, (rec.get("state") == "running" or fix_round_due(self.p, rec)
                      or last != rid and fix_round_finishing(self.p, rec))
 
+    def _first(self, rid: str) -> str:
+        """The id a job began under: a fix round has one of its own."""
+        for _ in range(5):
+            try:
+                rec = ledger.load_run(self.p, rid)
+            except (OSError, ValueError):
+                break
+            if not (rec.get("review_round") and rec.get("resumed_from")):
+                break
+            rid = rec["resumed_from"]
+        return rid
+
     def _started_here(self, rid: str, sender: str | None = None) -> bool:
-        db = self._db()
+        rid, db = self._first(rid), self._db()
         try:
             return bool(db.execute("SELECT 1 FROM jobs WHERE room=? AND run_id=? AND sender=coalesce(?, sender)",
                                    (self.room, rid, sender)).fetchone())
         finally:
             db.close()
 
-    def _record(self, rid: str) -> tuple[dict, bool]:
-        """A job of this project, else the same answer as for one that does not exist."""
+    def _ours(self, rid: str) -> bool:
+        """Does the job belong to this project (or was it started here, in a copy of the repository around it)?"""
         from .workspace import worktree_repo
         try:
-            rec, running = self._follow(rid)
-            if not self._started_here(rid):
-                cwd = Path(rec["cwd"]).resolve()
-                home = Path(worktree_repo(cwd) or cwd).resolve()
-                if home != self.project and self.project not in home.parents:
-                    raise ValueError
+            if self._started_here(rid):
+                return True
+            cwd = Path(ledger.load_run(self.p, rid)["cwd"]).resolve()
+            home = Path(worktree_repo(cwd) or cwd).resolve()
         except (OSError, ValueError, KeyError, TypeError):
+            return False
+        return home == self.project or self.project in home.parents
+
+    def _record(self, rid: str) -> tuple[dict, bool]:
+        """A job of this project, else the same answer as for one that does not exist."""
+        try:
+            if not self._ours(rid):
+                raise ValueError
+            rec, running = self._follow(rid)
+        except (OSError, ValueError):
             raise Rejected(f"no job {rid} in this project") from None
         return rec or {"run_id": rid, "state": "running"}, running
 
@@ -507,7 +541,7 @@ class Jobs:
         state = {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                  "review_issues": "review found problems"}.get(rec.get("kind"), state)
         return _kept({
-            "id": rid, "state": state, "by": f"{res['agent']}:{':'.join(str(res['model']).rsplit('/', 1))}",
+            "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400), "problem": _cut(rec.get("error"), 200) if not res["ok"] else None,
             "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),
@@ -521,10 +555,18 @@ class Jobs:
             "usd": round(self._usd(rec), 4), "views": self._views(rec)})
 
     def _files(self, rec: dict) -> list[str]:
-        """From git, since the job began; [] when it cannot say (then the job's own list is shown)."""
+        """From git, as the job left them; [] when it cannot say (then the job's own list is shown)."""
         from .relaypack import changed
-        names, source = changed(self.p, rec, Path(rec["cwd"])) if rec.get("cwd") else ([], "")
+        if not rec.get("cwd") or self._edited_since(rec):
+            return []
+        names, source = changed(self.p, rec, Path(rec["cwd"]))
         return names if source == "job" else []
+
+    def _edited_since(self, rec: dict) -> bool:
+        """Is the folder no longer as the job left it? Then what git lists is not only this job's work."""
+        from .workspace import run_snapshot, tree_state
+        after = (run_snapshot(self.p, rec) or {}).get("after")
+        return not after or tree_state(Path(rec["cwd"])) != after
 
     @staticmethod
     def _apart(rec: dict) -> str | None:
@@ -549,6 +591,8 @@ class Jobs:
             from .review import changes
             from .workspace import run_snapshot
             text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec))[1] if rec.get("cwd") else ""
+            if text and self._edited_since(rec):
+                text = "(the folder was edited after this job: later changes are in here too)\n" + text
         elif part == "check":
             check = rec.get("check") or {}
             text = f"passed: {check.get('passed')}\n{check.get('tail') or ''}" if check else ""
@@ -559,8 +603,8 @@ class Jobs:
 
     def _list(self) -> dict:
         from . import now
-        items = [i for i in now.collect(self.p, self.project, offline=True)["items"]
-                 if i["source"] in ("run", "queue") and i.get("run_id")]
+        items = [i for i in now.collect(self.p, self.project, offline=True)["items"]       # of the whole repository
+                 if i["source"] in ("run", "queue") and i.get("run_id") and self._ours(i["run_id"])]
         lines = [f"{i['run_id']} {i['status']} {i.get('worker') or ''}: {_cut(i['title'], 70)}" for i in items[:10]]
         if len(items) > 10:
             lines.append(f"and {len(items) - 10} more")
@@ -591,9 +635,11 @@ class Jobs:
             if not running:
                 return self._short(a["id"], rec, False)
             out = self._ccx("stop", rec["run_id"], "--wait", "10")
-            if out.get("stopped"):
+            unsure = out.get("status") == "stop_unknown"            # also when only a job it had started is unclear
+            if out.get("stopped") and not unsure:
                 return {"id": a["id"], "state": "stopped"}
-            unsure = out.get("status") == "stop_unknown"
+            if str(out.get("why") or "").startswith("not running"):
+                return {"id": a["id"], "state": "had already ended", "next": "ccx_show"}
             return _kept({"id": a["id"], "state": "not known to have stopped" if unsure else "stopping",
                           "why": _cut(out.get("why") or out.get("hint"), 200), "next": "ccx_show"})
         if running:

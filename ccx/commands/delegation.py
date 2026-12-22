@@ -102,8 +102,10 @@ def _background(argv: list[str], p, procs: list | None = None) -> dict:
     given, gets the detached process (for `--bg --wait N`, which waits on it in the same call)."""
     from .common import detach
     given = os.environ.pop("CCX_BG_ID", "")      # drawn by a caller that must know the id whatever happens (mcp_jobs)
-    run_id = given if re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", given) and (p.runs / given).is_dir() and not any(
-        (p.runs / given).iterdir()) else ledger.new_run_id(p)     # its folder made here: no other run can draw the same id
+    if given and (not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", given) or not (p.runs / given).is_dir()
+                  or any((p.runs / given / f).exists() for f in ("bg.log", "run.json"))):     # a stop.request may be there
+        raise ValueError("CCX_BG_ID names no run id reserved here; nothing was started")
+    run_id = given or ledger.new_run_id(p)       # its folder made here: no other run can draw the same id
     log = p.runs / run_id / "bg.log"
     # its stdout is a log the waiting parent reads (_child_extras): always the whole result there; the parent hands
     # the lead the one line (ccx/leadview.py)

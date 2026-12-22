@@ -293,12 +293,95 @@ class TestJobs(AdapterEnv):
                      "add half.py", env=self.env)
         before = len(self.runs())
         for after in (look["id"], json.loads(r.stdout)["run_id"]):         # a read turned into a write; an approved write
-            for to in ({}, {"to": "claude"}, {"plan_only": True}):
+            for to in ({}, {"to": "claude"}):
                 out = c.call("run", task="now change it", after=after, mode="write", **to)
                 self.assertEqual(out["state"], "needs the person", out)
+        plan = c.call("run", task="add half.py", to="claude", mode="write", plan_only=True)
+        self.assertEqual(plan["state"], "plan", plan)                      # who would do it can be told to the person
+        self.assertIn("wait for the person", plan["needs the person"])
         (self.repo / "AGENTS.md").write_text("# Rules\n- Ask the owner for approval first.\n", encoding="utf-8")
         self.assertEqual(c.call("run", task="and the others?", after=look["id"])["state"], "needs the person")
         self.assertEqual(len(self.runs()), before)
+
+    def test_a_job_of_a_project_inside_this_one_keeps_that_ones_rules(self):
+        inner = self.repo / "foo"
+        inner.mkdir()
+        (inner / "AGENTS.md").write_text("# Foo\n- Ask the owner for approval first.\n", encoding="utf-8")
+        subprocess.run(["git", "init", "-q"], cwd=inner, check=True)
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(self.repo)).returncode, 0)
+        rid = self._record_of(state="finished", ok=True, kind="ok", session_id="s", cwd=str(inner))
+        out = self.client("write", "--rules-ok").call("run", task="go on", after=rid, mode="read")
+        self.assertEqual((out["state"], out["rules"]), ("needs the person", ["- Ask the owner for approval first."]))
+
+    def test_the_list_holds_only_what_can_be_looked_at(self):
+        for name in ("app", "other"):
+            (self.repo / name).mkdir()
+        self.state = self.top / "state2"
+        subprocess.run([*SERVER, "init", "--state", str(self.state), "--project", str(self.repo / "app"), "--room", "one",
+                        "--members", "claude", "codex"], check=True, capture_output=True)
+        ids = [self._record_of(state="finished", ok=True, kind="ok", cwd=str(self.repo / d), brief=f"in {d}")
+               for d in ("app", "other")]
+        c = self.client()
+        listed = " ".join(c.call("show")["jobs"])
+        self.assertIn(ids[0], listed)
+        self.assertNotIn(ids[1], listed)
+        self.assertIn("no job", c.call("show", True, id=ids[1])["error"])
+
+    def test_later_edits_are_not_put_down_to_the_job(self):
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.done(c, rid)["files"], ["half.py"])          # from git, not the a.py the fake claims
+        self.assertNotIn("edited after", c.call("show", id=rid, part="diff")["diff"])
+        (self.repo / "mine.py").write_text("y = 2\n", encoding="utf-8")
+        self.assertNotIn("mine.py", c.call("show", id=rid)["files"])
+        self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
+
+    def _jobs(self):
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            return mcp_jobs.Jobs(self.state, "one", "claude", "write")
+
+    def test_a_stop_before_the_job_has_a_record_is_heeded(self):
+        jobs, real = self._jobs(), mcp_jobs.Jobs._ccx
+
+        def slow(this, *argv, rid=None):                                   # the stop comes while `ccx run --bg` starts
+            if rid:
+                self.assertIn(jobs.decide({"id": rid, "decision": "stop"}, None)["state"], ("stopping", "stopped"))
+            return real(this, *argv, rid=rid)
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(mcp_jobs.Jobs, "_ccx", slow):
+            out = jobs.call("ccx_run", {"task": "add half.py", "to": "codex"})
+            until = time.time() + 20
+            while (now := jobs.call("ccx_show", {"id": out["id"]}))["state"] == "running" and time.time() < until:
+                time.sleep(0.2)
+        self.assertEqual(now["state"], "stopped", now)
+        self.assertEqual([x for x in self.calls() if x.get("agent") == "codex" and x.get("prompt")], [])
+
+    def test_a_job_that_started_is_kept_when_what_ccx_said_is_lost(self):
+        jobs, real = self._jobs(), mcp_jobs.Jobs._ccx
+
+        def garbled(this, *argv, rid=None):
+            real(this, *argv, rid=rid)
+            raise Rejected("ccx: not json")
+        with mock.patch.dict(os.environ, self.env, clear=True), mock.patch.object(mcp_jobs.Jobs, "_ccx", garbled):
+            out = jobs.call("ccx_run", {"task": "add half.py", "to": "codex", "request_id": "r"})
+            self.assertEqual(out["state"], "running")
+            self.assertEqual(jobs.call("ccx_run", {"task": "add half.py", "to": "codex", "request_id": "r"})["id"], out["id"])
+        self.done(self.client(), out["id"])
+
+    def test_the_fifth_job_waits_for_one_of_the_four(self):
+        alive = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            c = self.client()
+            db = sqlite3.connect(self.state / "receipts.sqlite3")
+            for i in range(mcp_jobs.LIVE):
+                rid = self._record_of(state="running", ccx_pid=alive.pid, host=socket.gethostname())
+                with db:
+                    db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) "
+                               "VALUES('one','claude',?,'d',?,'x',0,?)", (f"r{i}", time.time(), rid))
+            db.close()
+            self.assertIn("4 jobs are running already", c.call("run", True, task="add half.py", to="codex")["error"])
+        finally:
+            alive.kill()
+            alive.wait()
 
     def _record_of(self, **more):
         p = Paths(self.hub)
@@ -492,6 +575,17 @@ def test_a_reused_process_number_is_not_the_job(tmp_path):
             assert bool(nested.inside_job(p)) is inside
         ledger.write_record(p.runs / rid, {"run_id": rid, "state": "finished", "pid": os.getppid()})
         assert nested.inside_job(p) is None
+
+
+def test_a_job_in_another_container_cannot_be_told_apart(tmp_path):
+    p = Paths(tmp_path)
+    rid = ledger.new_run_id(p)
+    clean = {k: v for k, v in os.environ.items() if k not in ("CCX_DEPTH", "CCX_ROLE")}
+    starts = {123: "linux:boot:11:7:500"}
+    with mock.patch.dict(os.environ, clean, clear=True), \
+            mock.patch.object(nested.runners, "proc_start", lambda pid: starts.get(pid, "linux:boot:22:7:900")):
+        ledger.write_record(p.runs / rid, {"run_id": rid, "state": "running", "pid": 123, "pid_start": starts[123], "host": "box"})
+        assert "cannot tell" in nested.inside_job(p)
 
 
 def test_the_actor_must_be_an_ai_ccx_knows(tmp_path):

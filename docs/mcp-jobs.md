@@ -10,7 +10,7 @@ follow it, and have a third one review it. They are a thin layer over `ccx run`,
 |---|---|
 | `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself, `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets a summary), `plan_only` starts nothing |
 | `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you |
-| `ccx_decide` | records this AI's view (accept or reject) or stops a job started from here |
+| `ccx_decide` | records this AI's view (accept or reject) or stops a job it started |
 | `ccx_note` | leaves a short note for another AI |
 
 ## Connect it
@@ -48,7 +48,7 @@ AI that connects, by its name in ccx.
 
 A project in ccx's catalog keeps its own level: at L1, the default, a job that may change files answers
 `needs the person` until you run `ccx autonomy set L2 --project NAME`. That also holds for a job that goes on from an
-earlier one. A small task can come back as `not started` with
+earlier one. `plan_only` still says who would do it, so the AI can tell you before you decide. A small task can come back as `not started` with
 the reason that doing it yourself is cheaper.
 
 An accept or reject given here is a view. It is shown with the job and is not the person's verdict.

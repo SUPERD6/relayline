@@ -87,10 +87,10 @@ def inside_job(p) -> str | None:
         return "ccx cannot tell here whether this AI is itself doing a ccx job (the process list is not readable)"
     ups, mine, here = set(ups), runners.proc_start(os.getpid()), socket.gethostname()
     for rec in running(p):
+        if _elsewhere(mine, rec.get("pid_start")):         # before the host name: a container has one of its own
+            return f"ccx cannot tell here whether this AI is itself doing the ccx job {rec.get('run_id')} (another container)"
         if rec.get("host") not in (None, here):
             continue
-        if _elsewhere(mine, rec.get("pid_start")):
-            return f"ccx cannot tell here whether this AI is itself doing the ccx job {rec.get('run_id')} (another container)"
         for key, start in (("pid", "pid_start"), ("ccx_pid", "ccx_start")):
             if type(rec.get(key)) is int and rec[key] in ups and runners.same_process(rec[key], rec.get(start)):
                 return f"this AI is doing the ccx job {rec.get('run_id')}"
