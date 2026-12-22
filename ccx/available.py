@@ -35,7 +35,7 @@ WINDOWS = {300: "five_hour", 10080: "seven_day"}       # Codex calls its windows
 LOGIN_SOURCE = {"doctor": "official_cli", "file existence": "login_file", "provider environment": "env"}
 WHY_MAX = 80
 MODELS_SHOWN = 5
-NO_ANSWER = ("auth", "capacity", "error", "model", "quota", "timeout")      # kinds of a run the service did not serve
+NO_ANSWER = ("auth", "capacity", "error", "model", "quota", "timeout")      # a run that ended so says no more that it works
 MODELS_AGE_S = 86400       # a tool's own list of models is asked for again after a day, or when its version changes
 
 
@@ -239,10 +239,9 @@ def _last_runs(p) -> dict[str, dict]:
         if r.get("type") or not isinstance(r.get("rungs"), list) or not r["rungs"] or not quota._unix_seconds(r.get("ts")):
             continue
         try:
-            tried = [split_rung(x)[:2] for x in r["rungs"]]
+            agent, model, _ = split_rung(r["rungs"][-1])       # the last one tried: the row's ok / kind are its
         except ValueError:
             continue
-        agent, model = tried[-1]           # the last one tried: the row's ok / kind are its
         took = r.get("seconds")            # `ts` is when the run began
         at = max(r["ts"], min(now, r["ts"] + took)) if quota._unix_seconds(took) else r["ts"]
         got = out.setdefault(agent, _no_runs())
@@ -253,7 +252,8 @@ def _last_runs(p) -> dict[str, dict]:
             got["failed"] = max(got["failed"], at)
             if r["kind"] == "auth":
                 got["auth"] = max(got["auth"], at)
-        for other in {a for a, _ in tried} - {agent}:          # another tool took over from it; the row does not say why
+        # another tool took over from these; the row says neither why nor when, so the end of the run counts
+        for other in {str(x).split(":")[0] for x in r["rungs"]} & set(agents.NAMES) - {agent}:
             got = out.setdefault(other, _no_runs())
             got["failed"] = max(got["failed"], at)
     for agent in sessions.readable():      # used without ccx: by the person, or as the lead

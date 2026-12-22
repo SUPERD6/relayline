@@ -241,7 +241,11 @@ def test_what_does_not_count_as_just_used(monkeypatch):
     for lines in (("claude-x", None), ("deepseek-x",), ()):                # refused since; another vendor behind it
         answered(*lines)
         assert row("claude")["usable"] == "unknown", lines
-    answered("claude-x", "deepseek-x")                                     # which says nothing about Claude either way
+    for lines in (("claude-x", "deepseek-x"), ("claude-x", "deepseek-x", None), ("claude-x", "<synthetic>")):
+        answered(*lines)                                                   # nothing about Claude either way
+        assert row("claude")["usable"] == "yes", lines
+    for i in range(6):                                                     # nor do they hide what Claude said before
+        answered("deepseek-x", None, age_min=0.1, name=f"other{i}")
     assert row("claude")["usable"] == "yes"
     answered("claude-x", age_min=5)
     answered(None, name="newer")
@@ -768,6 +772,10 @@ def test_the_plain_command_asks_once_an_hour_and_not_when_that_is_switched_off(m
     monkeypatch.setenv("CCX_NO_QUOTA_PROBE", "1")
     assert now(refresh=False)[0]["usable"] == "unknown" and asked() == ["login --status"]
     monkeypatch.delenv("CCX_NO_QUOTA_PROBE")
+    cfg = load_config(paths())
+    cfg["quota"]["auto_refresh_min"] = 0
+    available.survey(paths(), cfg, ["antigravity"], ask=True)
+    assert asked() == ["login --status"]
     now(refresh=False)
     now(refresh=False)                                                     # it failed: not again at every call
     assert asked().count("usage --output-format json") == 1
