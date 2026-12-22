@@ -11,7 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from ccx import allowlist, doctor, learn, modeltable, plan, quota, tiermodels  # noqa: E402
+from ccx import allowlist, doctor, learn, modeltable, plan, quotaprobe, tiermodels  # noqa: E402
 from ccx.config import daily_cap, load_config, paths  # noqa: E402
 
 SOL, NEW = "gpt-6.1-sol", "gpt-7-sol"
@@ -495,9 +495,9 @@ def test_the_quota_probe_uses_the_old_model_when_the_account_has_not_the_new_one
     asked = []
     monkeypatch.setattr(allowlist, "verdict", lambda cfg, agent, model: asked.append(model) or {
         "allowed": False, "allowed_models": []})
-    quota._probe_agent(p, "claude")
+    quotaprobe._probe_agent(p, "claude")
     learn.mark_unavailable(p, "claude", "haiku-9")
-    quota._probe_agent(p, "claude")
+    quotaprobe._probe_agent(p, "claude")
     assert asked == ["haiku-9", old]
 
 
@@ -509,9 +509,9 @@ def test_the_quota_probe_goes_back_to_the_weaker_old_model_also_when_only_the_li
     monkeypatch.setattr(allowlist, "verdict", lambda cfg, agent, model: asked.append(model) or {
         "allowed": False, "allowed_models": []})
     monkeypatch.setattr(learn.module(p, "routing"), "listed_models", lambda agent: {luna, SOL})
-    quota._probe_agent(p, "codex")
+    quotaprobe._probe_agent(p, "codex")
     monkeypatch.setattr(learn.module(p, "routing"), "listed_models", lambda agent: None)       # it does not say
-    quota._probe_agent(p, "codex")
+    quotaprobe._probe_agent(p, "codex")
     assert asked == [luna, "gpt-7-all"]
 
 
