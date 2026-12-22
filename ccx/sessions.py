@@ -41,7 +41,10 @@ class Sessions:
         function: its name and the file are the key the state is kept under. None = the page says live tokens are not
         supported for this tool.
     skill_loads(home, since) -> [(skill name, time)]: each time a shared skill was loaded in its conversations
-        (`ccx skills stats`); None = ccx cannot count them for this tool."""
+        (`ccx skills stats`); None = ccx cannot count them for this tool.
+    lost(start, end, exclude, session=None, compressed=False, memo=None) -> [file name]: files with usage between the
+        two times that is there but in a form ccx does not know (#1564), only that conversation's and its own
+        sub-agents' when named: their sum is unknown. None = the tool's reader does not tell."""
     find: Callable
     read: Callable
     events: Callable
@@ -56,6 +59,7 @@ class Sessions:
     skill_loads: Callable | None = None
     live_file: Callable | None = None
     live_tokens: Callable | None = None
+    lost: Callable | None = None
 
 
 def _load(ref: str | None):
@@ -103,6 +107,11 @@ def read(agent: str, path: Path) -> dict:
 def events(agent: str, since: float, exclude: set[str], **kw) -> tuple[list[dict], list[dict]]:
     s = of(agent)
     return s.events(since, exclude, **kw) if s else ([], [])
+
+
+def lost(agent: str, start: float, end: float, exclude: set[str], session: str | None = None, **kw) -> list[str]:
+    s = of(agent)
+    return s.lost(start, end, exclude, session, **kw) if s and s.lost else []
 
 
 def stream_floor(agent: str, stdout: str) -> dict:

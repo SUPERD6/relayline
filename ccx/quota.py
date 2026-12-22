@@ -220,16 +220,17 @@ def _sample_lines(f: Path):
 
 def _codex_sample(e, out: list, *, token_only=False) -> bool:
     """Append usable windows, returning False once for a damaged record (also used by the UI)."""
+    from .agents import codex_log
     from .usage import _ts
     payload = e.get("payload") if isinstance(e, dict) else None
     if not isinstance(payload, dict):
         return False
-    rl = payload.get("rate_limits")
-    if rl is None:                     # token_count without a quota snapshot
+    windows = codex_log.rate_windows(payload)
+    if windows is None:                # token_count without a quota snapshot
         return True
-    if not isinstance(rl, dict) or not isinstance(e.get("timestamp"), str):
+    if not isinstance(e.get("timestamp"), str):
         return False
-    if token_only and payload.get("type") != "token_count":
+    if token_only and codex_log.token_count(payload) is None:
         return True
     try:
         t = _ts(e["timestamp"])
@@ -238,23 +239,20 @@ def _codex_sample(e, out: list, *, token_only=False) -> bool:
     if not _unix_seconds(t):
         return False
     valid = True
-    for win in ("primary", "secondary"):
-        w = rl.get(win)
-        if w is None:                  # this plan may have only one window
-            continue
-        if (not isinstance(w, dict) or not _finite(w.get("used_percent"))
-                or w["used_percent"] < 0               # over 100 is real: the plan is overdrawn
-                or (w.get("resets_at") is not None and not _unix_seconds(w["resets_at"]))):
+    for win, used, minutes, resets in windows:         # a plan may have only one window, or none
+        if (not _finite(used) or used < 0              # over 100 is real: the plan is overdrawn
+                or (resets is not None and not _unix_seconds(resets))):
             valid = False
             continue
-        out.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
-                    "resets_at": w.get("resets_at"), "window_minutes": window_minutes(w.get("window_minutes"))})
+        out.append({"ts": t, "agent": "codex", "window": win, "used": used / 100, "resets_at": resets,
+                    "window_minutes": window_minutes(minutes)})
     return valid
 
 
 def _tail_readings(f: Path, *, _source: _Source | None = None) -> list[dict]:
+    from .agents.codex_log import LIMITS_MARK
     out = []
-    bad = collect_lines((line for line in _sample_lines(f) if '"rate_limits"' in line),
+    bad = collect_lines((line for line in _sample_lines(f) if LIMITS_MARK in line),
                         lambda e: _codex_sample(e, out))
     if _source is not None:
         _source.bad_lines = bad

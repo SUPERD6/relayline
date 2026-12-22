@@ -245,9 +245,11 @@ def priced_requests(stdout: str, sid: str | None, cwd: Path | str | None, since:
 
 
 def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> list[int]:
-    """One entry per request the Codex session made since `since` (the attempt's start), from its rollout file."""
+    """One entry per request the Codex session made since `since` (the attempt's start), from its rollout file; [] =
+    unknown, also when one of them cannot be read (#1564)."""
     if not sid:
         return []
+    from .agents import codex_log
     from .config import codex_home
     from .usage import _ts, codex_rollouts
     out: list[tuple[float, int]] = []
@@ -257,19 +259,18 @@ def codex_inputs(sid: str | None, since: float, home: Path | None = None) -> lis
         except OSError:
             continue
         for line in lines:
-            if '"token_usage_record"' not in line:
+            if codex_log.REQUEST_MARK not in line:
                 continue
             try:
                 e = json.loads(line)
             except ValueError:
                 continue
-            if e.get("type") != "token_usage_record":
+            used, t = codex_log.request(e), _ts(e.get("timestamp"))
+            if used is None or t is None or t < since:
                 continue
-            t = _ts(e.get("timestamp"))
-            u = (e.get("payload") or {}).get("usage") or {}
-            if t is None or t < since or not u:
-                continue
-            out.append((t, int(u.get("input_tokens", 0) or 0)))
+            if not used:
+                return []
+            out.append((t, used["input"]))
     return [n for _, n in sorted(out, key=lambda x: x[0])]
 
 

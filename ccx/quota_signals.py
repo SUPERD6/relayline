@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 
+from .agents.codex_log import TURN_DONE, TURN_FAILED
 from .config import loads_deep_safe
 
 
@@ -111,7 +112,7 @@ def identify(value: dict | str) -> dict:
         return {"kind": "network", "source": "structured_error"}
     if code == "billing_error":
         return {"kind": "billing", "source": "structured_error"}
-    protocol_error = event in ("error", "turn.failed", "result") or value.get("is_api_error_message") is True
+    protocol_error = event in ("error", TURN_FAILED, "result") or value.get("is_api_error_message") is True
     if protocol_error and (code == "usage_limit_reached" or value.get("api_error") == "usage_limit_reached"):
         return {"kind": "quota", "source": "usage_limit_reached"}
     if protocol_error and code in ("model_capacity_exceeded", "model_overloaded", "overloaded_error"):
@@ -143,7 +144,7 @@ def identify(value: dict | str) -> dict:
         if evidence["kind"] == "capacity":
             return evidence
     # Only error envelopes may use the conservative text fallback, never assistant/tool/user prose.
-    if event in ("error", "turn.failed"):
+    if event in ("error", TURN_FAILED):
         message = error.get("message", "") if isinstance(error, dict) else value.get("message", "")
         return identify(message) if isinstance(message, str) else {"kind": "unknown"}
     return {"kind": "unknown"}
@@ -159,6 +160,6 @@ def terminal_error(text: str) -> dict | None:
             continue
         if not isinstance(event, dict):
             continue
-        if event.get("type") in ("error", "turn.failed", "result", "turn.completed"):
+        if event.get("type") in ("error", TURN_FAILED, "result", TURN_DONE):
             terminal = identify(event)
     return terminal

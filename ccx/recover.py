@@ -54,14 +54,6 @@ def _claude_usage(lines) -> dict:
     return tot
 
 
-def _reading(usage) -> dict | None:
-    from .agents.codex import _checked_total
-    if not isinstance(usage, dict):
-        return None
-    return _checked_total({"input": usage.get("input_tokens"), "cached": usage.get("cached_input_tokens", 0),
-                           "output": usage.get("output_tokens", 0)})
-
-
 def _session_window(readings, before, since):
     """Establish the start before checking the window, even if the files were read in another order."""
     from .agents.codex import _checked_total
@@ -92,44 +84,54 @@ def _session_window(readings, before, since):
 def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
                    before: dict | None = None) -> tuple[dict | None, dict | None]:
     """From the session's rollout file(s): (what its requests since `since` cost, as {input, cached, output}; the
-    last reliable token_count for completed work). codex-cli 0.164 writes a
-    token_usage_record per request, also for a turn that never finished; its token_count total covers only what
-    got that far (a turn stopped during its first request was in no token_count at all: real run, 2026-10-25)."""
+    last reliable running total for completed work). codex-cli 0.164 writes a record per request, also for a turn that
+    never finished; its running total covers only what got that far (a turn stopped during its first request was in
+    none at all: real run, 2026-10-25). What cannot be read (#1564) leaves the
+    cost unknown (None), unless a running total written after it covers it."""
+    from .agents import codex_log
+    from .agents.codex import _checked_total
     from .usage import _ts, walk
     root = (home or codex_home()) / "sessions"
-    spent, readings = None, []
+    spent, readings, lost = None, [], []
     for f in walk(root, f"rollout-*{sid}.jsonl") if sid else []:
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
         for line in lines:
-            if '"token_usage_record"' in line or '"token_count"' in line:
+            if codex_log.REQUEST_MARK in line or codex_log.COUNT_MARK in line:
                 try:
                     e = loads_deep_safe(line)
                 except ValueError:
                     continue
                 if not isinstance(e, dict):
                     continue
-                pl = e.get("payload")
-                if not isinstance(pl, dict):
-                    continue
                 stamp = e.get("timestamp")
                 try:
                     t = _ts(stamp) if isinstance(stamp, str) else None
                 except (OSError, OverflowError):
                     t = None
-                if e.get("type") == "token_usage_record":
-                    u = _reading(pl.get("usage"))
-                    if t is not None and t < since:
-                        readings.append((t, None))  # there was a prior request, even without a session total
-                    elif t is not None and u is not None:
-                        spent = spent or dict.fromkeys(u, 0)
-                        for key, value in u.items():
+                count = codex_log.token_count(e.get("payload"))
+                if codex_log.REQUEST_MARK in line and t is not None and t < since:
+                    readings.append((t, None))      # there was a prior request, even without a session total
+                elif (used := codex_log.request(e)) is not None:
+                    if not used:
+                        lost.append(t)
+                    elif t is not None:
+                        spent = spent or dict.fromkeys(used, 0)
+                        for key, value in used.items():
                             spent[key] += value
-                elif pl.get("type") == "token_count" and isinstance(pl.get("info"), dict):
-                    readings.append((t, _reading(pl["info"].get("total_token_usage"))))
+                elif count and count != (None, None):
+                    readings.append((t, _checked_total(count[0])))
+                    if count[0] == {} and (t is None or t >= since):
+                        lost.append(t)
     growth, total = _session_window(readings, before, since)
+    if lost:
+        spent = None                                # without it the sum is too small
+        # the first time that total was written: Codex repeats the line, and a repeat holds nothing newer
+        covered = min((t for t, counts in readings if t is not None and counts and counts == total), default=None)
+        if covered is None or any(t is None or t > covered for t in lost):
+            growth = None
     # Interrupted requests can be absent from token_count. Do not add both sources together.
     return spent if spent is not None else growth, total
 

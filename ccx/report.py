@@ -38,6 +38,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import accuracy, learn, ledger, tiermodels, usage
+from .agents.codex_log import UNKNOWN_FORM
 from .config import Paths, load_config
 from .readscope import once
 from .runners import exe_path
@@ -175,7 +176,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
             "relay_usage": [r for r in rows if r.get("type") == "relay_usage"],
             "selfruns": selfruns, "quota": quota, "lead_models": cfg.get("lead", {}),
             "lead_seen": include_lead, "billing": {"mode": billing["mode"]},
-            "codex_compressed_unread": len(unread),
+            **usage.unread_fields(unread),
             "lead_not_read": [{"agent": a, "why": w} for a, w in failed]}
 
 
@@ -415,8 +416,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                               for d, v in sorted(quota_by_day.items())],
         "runs": sorted(run_rows, key=lambda r: r["run_id"], reverse=True),
         **({"relay": relay_summary(data)} if data.get("relay_usage") else {}),
-        **({"codex_compressed_unread": data["codex_compressed_unread"]}
-           if data.get("codex_compressed_unread") else {}),
+        **{k: data[k] for k in ("codex_compressed_unread", "codex_format_unread") if data.get(k)},
         **({"lead_not_read": data["lead_not_read"]} if data.get("lead_not_read") else {}),
         "ab": ab, "trial": tr, "quota": list(quota.values()), "compare": compare,
         "accuracy": accuracy.summary(p, include_evals=bool(data.get("include_evals"))),
@@ -754,6 +754,9 @@ def render_html(s: dict) -> str:
         missed = "could not be read in full" if rolloutcache.available() else "were not read"
         lead_note += (f'<p class="note">{n:,} compressed Codex session file(s) (.jsonl.zst) in this window {missed}: '
                       "lead and built-in sub-agent usage and quota readings may be missing here.</p>")
+    if n := s.get("codex_format_unread"):
+        lead_note += (f'<p class="note">{n:,} Codex session file(s) in this window record {UNKNOWN_FORM} (a newer Codex?): '
+                      "lead and built-in sub-agent usage is missing here.</p>")
     for x in s.get("lead_not_read") or []:      # a tool whose reader failed: its lead usage is left out (#1199)
         lead_note += (f'<p class="note">{_esc(x["agent"])} lead usage could not be read ({_esc(x["why"])}): '
                       "it is left out here.</p>")
@@ -800,6 +803,7 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
         result["billing"] = s["billing"]
     for key in ("relay",         # #524: only when a relay was launched in the window
                 "codex_compressed_unread",           # #904: only when there are such files
+                "codex_format_unread",               # #1564: the same
                 "lead_not_read"):                    # #1199: only when a tool's reader failed
         if key in s:
             result[key] = s[key]

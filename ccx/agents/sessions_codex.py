@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..sessions import Sessions
+from . import codex_log
 
 
 def _find(root, exclude, session=None, home=None, since_mtime=None, unread=None, compressed=False):
@@ -21,6 +22,11 @@ def _read(path):
 def _events(since, exclude, home=None, skipped=None, unread=None, compressed=False, memo=None):
     from ..usage import codex_events
     return codex_events(since, exclude, home, skipped=skipped, unread=unread, compressed=compressed, memo=memo)
+
+
+def _lost(start, end, exclude, session=None, compressed=False, memo=None):
+    from ..usage import codex_lost
+    return codex_lost(start, end, exclude, session, compressed, memo)
 
 
 def _session_id(f):
@@ -73,19 +79,20 @@ def _skill_loads(home, since):
 
 
 def _live_tokens(state, line):
-    """A rollout's newest token_count line: the session's running total."""
+    """A rollout's newest token_count line: the session's running total; None when it cannot be read (#1564)."""
     import json
-    if '"token_count"' in line:
+    if codex_log.COUNT_MARK in line:
         try:
-            info = ((json.loads(line).get("payload") or {}).get("info") or {})
+            total, last = codex_log.token_count(json.loads(line).get("payload")) or (None, None)
         except ValueError:
             return state
-        tot = info.get("total_token_usage")
-        if tot:
-            state = {**state, "tokens": int(tot.get("input_tokens", 0) or 0) + int(tot.get("output_tokens", 0) or 0)}
+        if total:
+            state = {**state, "tokens": total["input"] + total["output"]}
+        elif total is not None or last is not None:      # used, but no total that can be read: unknown
+            state = {**state, "tokens": None}
     return state
 
 
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id, has_session=_has_session,
                     turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads,
-                    live_tokens=_live_tokens)
+                    lost=_lost, live_tokens=_live_tokens)

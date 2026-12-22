@@ -755,16 +755,25 @@ class _Heartbeat:
                 self._worker.join(timeout=1.0)
 
 
+def _blind_note(n: int) -> str:
+    from .agents.codex_log import UNKNOWN_FORM
+    return (f"{n} session(s) of its own sub-agents record {UNKNOWN_FORM}: the spending cap for its sub-agents does not "
+            "count them, and the cost of this attempt is unknown")
+
+
 def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since: float,
-                 budget: float | None = None, cwd: Path | None = None):
+                 budget: float | None = None, cwd: Path | None = None, blind: list | None = None):
     """While a sub-agent runs, what its own sub-agents have spent; a reason to stop once over the cap: this
     piece's budget, else `[subagents] max_usd` (default $2 API-equivalent per attempt). Codex: its child session
-    files; Claude: <session>/subagents/*.jsonl (F12)."""
+    files; Claude: <session>/subagents/*.jsonl (F12). A child whose usage cannot be read (#1564) is not counted: that is
+    said once on stderr, and `blind` holds the ids of the last look for the run's record."""
     from .agents import NAMES, get
     if cli not in NAMES or not get(cli).live_cost:      # its sub-agents' spend is seen while it runs (#1199)
         return None
     cap = subagents.cap_usd(budget, cfg)
     where = "--budget" if budget is not None else "[subagents] max_usd"
+    blind = [] if blind is None else blind
+    said = []
 
     def check():
         sid = record.get("session_id")
@@ -773,7 +782,13 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
         usd = 0.0
         if cli == "codex":
             from .usage import codex_children
-            for tot in codex_children(sid, since - 5).values():
+            unread: list = []
+            found = codex_children(sid, since - 5, unread=unread)
+            blind[:] = unread
+            if unread and not said:
+                said.append(True)
+                print(f"ccx: {record['run_id']}: {_blind_note(len(unread))} (cap: {where})", file=sys.stderr, flush=True)
+            for tot in found.values():
                 usd += learn.price_usd(p, "codex", spec["model"], usage_dict(
                     fresh=max(0, tot["input"] - tot["cached"]), cached=tot["cached"], out=tot["output"])) or 0.0
         else:
@@ -1907,10 +1922,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
         hb = _Heartbeat(p, cwd, req.task if req.step else None, cli)
         events = _EventLog(run_dir / f"events.{len(record['attempts'])}.log")
+        blind: list = []                 # its own sub-agents' sessions whose usage cannot be read (#1564)
         try:
             oc, so, se = execute(cli, inv, timeout, child_env,
                                  on_session=on_session, watch=_spend_watch(p, cfg, cli, spec, record, t0,
-                                                                           req.budget_usd, cwd)
+                                                                           req.budget_usd, cwd, blind)
                                  if req.allow_subagents else None,
                                  watch_every=float((cfg.get("subagents") or {}).get("watch_every_sec", 20)),
                                  on_start=on_start, stop_file=stop_file, stall_sec=stall_sec, on_line=events.add)
@@ -1996,7 +2012,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc.usage = _codex_growth(codex_total, seen[resume_id])
             if oc.session_id:
                 seen[oc.session_id] = codex_total
-                oc.usage = _add_children(oc.usage, oc.session_id, t0, kids)
+                blind = []
+                oc.usage = _add_children(oc.usage, oc.session_id, t0, kids, blind)
+        partial = partial or bool(blind and oc.usage)       # what is known counts for the caps, the cost is unknown
         if (prior_total and cli == "claude" and oc.usage and oc.cumulative_from and not recovered
                 and oc.session_id == resume_id):
             from .agents.claude import claude_growth
@@ -2034,6 +2052,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),
+            **({"subagents_unread": {"n": len(blind), "note": _blind_note(len(blind))}} if blind else {}),
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
         if req.mode == "write":

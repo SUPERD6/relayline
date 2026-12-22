@@ -9,7 +9,7 @@ from ..config import SETTINGS, daily_cap, load_config, paths, set_setting
 from ..agents import leads
 from ..delegate import compact, recap, undo
 from .common import _out, lead_out, lead_session_id, provider_agents
-from ..usage import unread_note
+from ..usage import unread_fields, unread_note
 
 
 def cmd_report(a) -> int:
@@ -342,9 +342,9 @@ def cmd_stats(a) -> int:
                   "quota": s["quota"]}
         if "billing" in s:
             result["billing"] = s["billing"]
-        if "codex_compressed_unread" in s:
-            result["codex_compressed_unread"] = s["codex_compressed_unread"]
-            result["codex_unread_note"] = unread_note(s["codex_compressed_unread"])
+        counts = {k: s[k] for k in ("codex_compressed_unread", "codex_format_unread") if k in s}
+        if counts:
+            result |= {**counts, "codex_unread_note": unread_note(sum(counts.values()))}
         _out(result)
         return 0
     p = paths()
@@ -421,7 +421,7 @@ def cmd_lead(a) -> int:
     for r in rows:
         r["advice"] = context.advice(r, a.threshold) or None
     _out({"sessions": rows[: a.limit], "threshold_tokens": a.threshold,
-          **({"codex_compressed_unread": len(unread), "codex_unread_note": unread_note(len(unread))}
+          **({**unread_fields(unread), "codex_unread_note": unread_note(len(unread))}
              if unread else {}),
           "note": "each turn re-reads the whole conversation; a shorter lead conversation is the biggest saving"})
     return 0

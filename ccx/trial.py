@@ -116,6 +116,7 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
     """The lead's own usage in a delegated run's window. "unmeasured" says why it could not be read (the lead
     conversation's files gone or unreadable): such a run is shown but left out of the comparison."""
     from . import learn, sessions, usage
+    from .agents.codex_log import UNKNOWN_FORM
     skipped: list = []
     unread: list = []                      # compressed Codex files in the window that were not read in full (#904)
     if sessions.of(agent) is None:         # not read at all (#1199 step 4): said so, never a zero spend
@@ -123,7 +124,9 @@ def _lead(p: Paths, agent: str, start_ts: float, end_ts: float, session: str | N
                 "unmeasured": f"{sessions.not_read(agent)}: lead conversation {session}"}
     evs = sessions.events(agent, start_ts, subs, skipped=skipped, unread=unread, compressed=compressed,
                           memo=memo)[0]
-    why = next((r for d, r in skipped if session and session in str(d)), None)
+    why = next((r for d, r in skipped if session and session in str(d) and r != UNKNOWN_FORM), None)
+    if why is None and session and sessions.lost(agent, start_ts, end_ts, subs, session, compressed=compressed, memo=memo):
+        why = UNKNOWN_FORM                 # in this window, by the lead or a sub-agent of its own (#1564)
     if why is None and session and agent == "claude" and not usage.session_files(session):
         why = "files gone"                 # e.g. a temporary scratchpad's conversation, deleted with it
     if why:
@@ -165,12 +168,14 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
     for r in rows:
         if r.get("type") == "selfrun" and r.get("trial") == t["id"]:
             u = r.get("usage4") or {}
+            from .agents.codex_log import UNKNOWN_FORM
             from .context import turn_tokens
             out.append({"arm": "self", "bucket": r.get("bucket") or bucket(r.get("kind"), r.get("b")),
                         "lead_tokens": turn_tokens(u) + int(u.get("output_tokens", 0) or 0),
                         "lead_usd": r.get("ae_usd") or 0.0, "sub_usd": 0.0,
                         "minutes": round((r.get("seconds") or 0) / 60, 1), "ok": bool(r.get("ok")),
-                        "judged": "lead", "agent": r.get("agent")})
+                        "judged": "lead", "agent": r.get("agent"),
+                        **({"unmeasured": UNKNOWN_FORM} if r.get("usage4") == {} else {})})
         elif not r.get("type") and r.get("trial") == t["id"]:
             end_ts = float(r["ts"]) + float(r.get("seconds") or 0) + TAIL_S
             lead = _lead(p, r.get("caller") or "claude", float(r["ts"]), min(end_ts, now),
@@ -276,8 +281,8 @@ def summarize(p: Paths, t: dict | None = None, compressed: bool = False) -> dict
     # Compressed Codex files not read in full, whichever run's window they fell in (one count per file, the same
     # file is in several runs' windows). Shown only when there are any, like `ccx report`'s field (#904).
     unread = {n for s in every for n in s.get("unread_files") or []}
-    if unread:
-        res["codex_compressed_unread"] = len(unread)
+    from .usage import unread_fields
+    res |= unread_fields(unread)
     if t.get("void"):                      # the numbers stay visible; no saving and no result are claimed
         return res | {"void": t["void"], "compare": {}, "saving_per_task_usd": None, "saving_ci95": None,
                       "enough": False, "note": f"void: {t['void']} — no result is claimed from this trial"}
@@ -361,6 +366,10 @@ def markdown(s: dict) -> str:
         missed = "could not be read in full" if rolloutcache.available() else "were not read"
         lines += ["", f"{n} compressed Codex session file(s) (.jsonl.zst) changed since the delegated runs started {missed}: "
                   "spend by other sessions in those windows may be missing from the numbers above."]
+    if n := s.get("codex_format_unread"):
+        from .agents.codex_log import UNKNOWN_FORM
+        lines += ["", f"{n} Codex session file(s) changed since the delegated runs started record {UNKNOWN_FORM}: spend by "
+                  "those sessions is missing from the numbers above."]
     for arm, label in (("delegated", "Delegated with ccx"), ("native", "Claude Code's own helpers / workflow")):
         c = (s.get("compare") or {}).get(arm)
         if not c or not s["arms"].get(arm, {}).get("n"):

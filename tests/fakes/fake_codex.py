@@ -133,6 +133,8 @@ if mode == "quota":
     print(json.dumps({"type": "error", "message": "429 Too Many Requests: usage limit reached, try again at 18:00"}))
     print(json.dumps({"type": "turn.failed", "error": {"message": "usage limit reached"}}))
     sys.exit(1)
+# #1564: a release that calls a usage field something else, in the sub-agents' own session files only
+CHILD_OUTPUT = "completion_tokens" if os.environ.get("FAKE_CHILD_RENAMED") else "output_tokens"
 if os.environ.get("FAKE_BIG_CHILD") and os.environ.get("CODEX_HOME"):
     # a runaway multi_agent child: lots of tokens straight away (for the spend watchdog)
     d = os.path.join(os.environ["CODEX_HOME"], "sessions", "2026", "10", "24")
@@ -142,7 +144,7 @@ if os.environ.get("FAKE_BIG_CHILD") and os.environ.get("CODEX_HOME"):
             "subagent": {"thread_spawn": {"parent_thread_id": tid}}}}}) + "\n")
         fh.write(json.dumps({"type": "event_msg", "timestamp": "2026-10-24T00:00:01Z", "payload": {
             "type": "token_count", "info": {"total_token_usage": {"input_tokens": 50_000_000, "cached_input_tokens": 0,
-                                                                  "output_tokens": 1_000_000}}}}) + "\n")
+                                                                  CHILD_OUTPUT: 1_000_000}}}}) + "\n")
 if os.environ.get("FAKE_PID"):         # file to write this process's own pid (a tree check finds it)
     with open(os.environ["FAKE_PID"], "w", encoding="utf-8") as fh:
         fh.write(str(os.getpid()))
@@ -289,9 +291,11 @@ if os.environ.get("FAKE_CHILD") and os.environ.get("CODEX_HOME"):
             "source": {"subagent": {"thread_spawn": {"parent_thread_id": tid}}}}}
     rows = [meta] + [{"type": "event_msg", "timestamp": "2026-10-24T00:00:0%dZ" % i, "payload": {
         "type": "token_count", "info": {"total_token_usage": {"input_tokens": 500 * i, "cached_input_tokens": 100 * i,
-                                                              "output_tokens": 20 * i}}}} for i in range(1, n + 1)]
+                                                              CHILD_OUTPUT: 20 * i}}}} for i in range(1, n + 1)]
     with open(cf, "w", encoding="utf-8") as fh:
         fh.write("\n".join(json.dumps(r) for r in rows) + "\n")
+if os.environ.get("FAKE_USAGE_RENAMED"):     # #1564: a release that calls a usage field something else
+    usage["completion_tokens"] = usage.pop("output_tokens")
 print(json.dumps({"type": "turn.completed", "usage": usage}))
 if out_file:
     with open(out_file, "w", encoding="utf-8") as f:

@@ -1,0 +1,115 @@
+"""Codex's own words for usage, quota, the model and the end of a turn: the one place that spells them (#1564). A
+Codex release that renames or moves a field is fixed here; the readers ask this module.
+
+Where they come from, one JSON object a line: `codex exec --json` prints `turn.completed` (usage) and `turn.failed`;
+the session files (rollout-*.jsonl) hold `turn_context` (model), `token_usage_record` (one request) and `token_count`
+(info.total_token_usage: the session's running total; info.last_token_usage: the last request; rate_limits).
+
+Usage is returned as {"input", "cached", "output"}, the cached part inside input, as Codex counts it. None = nothing was
+reported there; {} = usage is there in a form not known here, which a reader has to say as unknown, never as 0 (an
+attempt whose usage is {} already means that). Field by field:
+  input_tokens, output_tokens   required, whole numbers >= 0
+  cached_input_tokens           optional, absent or null = 0; but another key about the cache in its place, or more
+                                cached than input, says that the counts mean something else now: not known
+  info                          null, {} or absent is normal (a line that only refreshes the quota); absent next to a
+                                key that is not known here = it moved
+  total_token_usage             absent in older logs, which have last_token_usage only; neither of the two = not known
+  rate_limits                   absent or null is normal, so is a window that is null; neither window named = not known
+A request record whose usage is null, {} or absent reported nothing, like info; absent next to an unknown key = it moved.
+
+What was read with these words is cached for compressed session files: a change here that reads a session differently
+also needs a higher FOLD_VERSION in ccx/rolloutcache.py."""
+from __future__ import annotations
+
+import sys
+
+from ..config import loads_deep_safe
+
+# What a line that can hold such a record contains: a cheap look before it is parsed.
+COUNT_MARK, REQUEST_MARK, TURN_MARK, LIMITS_MARK = ('"token_count"', '"token_usage_record"', '"turn_context"',
+                                                    '"rate_limits"')
+SESSION_MARKS = ('"session_meta"', TURN_MARK, COUNT_MARK)       # all that a session's usage needs
+TURN_DONE, TURN_FAILED = "turn.completed", "turn.failed"        # how a `codex exec --json` turn ends
+UNKNOWN_FORM = "usage in a form this ccx does not know"         # what a reader says of {}
+
+
+def _whole(n: object) -> bool:
+    return (type(n) is int or type(n) is float and n.is_integer()) and 0 <= n <= sys.float_info.max   # not True or "12"
+
+
+def tokens(usage: object) -> dict | None:
+    """One usage object's counts (see above for None and {})."""
+    if usage is None or usage == {}:
+        return None
+    if not isinstance(usage, dict):
+        return {}
+    used, cached, out = usage.get("input_tokens"), usage.get("cached_input_tokens"), usage.get("output_tokens")
+    if cached is None and not any("cache" in k and v for k, v in usage.items()):
+        cached = 0
+    if not (_whole(used) and _whole(cached) and _whole(out)) or cached > used:
+        return {}
+    return {"input": int(used), "cached": int(cached), "output": int(out)}
+
+
+def turn_usage(event: dict) -> dict | None:
+    """What a finished turn of `codex exec --json` used; None for any other event. (After `exec resume` it is the
+    session's running total: agents/codex.py counts the growth.)"""
+    return (tokens(event.get("usage")) or {}) if event.get("type") == TURN_DONE else None
+
+
+def request(entry: dict) -> dict | None:
+    """What one request used; None for a line that is not a request record, or one that reports no usage."""
+    if entry.get("type") != "token_usage_record":
+        return None
+    payload = entry.get("payload")
+    if not isinstance(payload, dict) or ("usage" not in payload and any(k != "thread_id" for k in payload)):
+        return {}
+    return tokens(payload.get("usage"))
+
+
+def token_count(payload: object) -> tuple[dict | None, dict | None] | None:
+    """(the session's running total, the last request) of a token_count payload; None for any other payload."""
+    if not isinstance(payload, dict) or payload.get("type") != "token_count":
+        return None
+    info = payload.get("info")
+    if info is None or info == {}:
+        moved = "info" not in payload and any(k not in ("type", "rate_limits") for k in payload)
+        return ({}, {}) if moved else (None, None)
+    if not isinstance(info, dict) or not ("total_token_usage" in info or "last_token_usage" in info):
+        return {}, {}
+    return tokens(info.get("total_token_usage")), tokens(info.get("last_token_usage"))
+
+
+def turn_model(entry: dict) -> str | None:
+    """The model a turn_context line names, "" when it cannot be read; None for any other line."""
+    if entry.get("type") != "turn_context":
+        return None
+    payload = entry.get("payload")
+    model = payload.get("model") if isinstance(payload, dict) else None
+    return model if isinstance(model, str) else ""
+
+
+def last_model(lines: list[str]) -> str:
+    """The model of the last turn in these session lines, "" when there is none or it cannot be read."""
+    for line in reversed(lines):
+        if TURN_MARK in line:
+            try:
+                entry = loads_deep_safe(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and (model := turn_model(entry)) is not None:
+                return model
+    return ""
+
+
+def rate_windows(payload: dict) -> list[tuple] | None:
+    """The quota windows a payload carries, as (name, used percent, window minutes, resets at) with the values as they
+    are written; None without a quota snapshot. What cannot be read comes as a window whose used percent is None."""
+    limits = payload.get("rate_limits")
+    if limits is None:
+        return None
+    names = ("primary", "secondary")
+    if not isinstance(limits, dict) or (limits and not any(n in limits for n in names)):
+        return [("?", None, None, None)]
+    return [(n, w.get("used_percent"), w.get("window_minutes"), w.get("resets_at")) if isinstance(w, dict) else
+            (n, None, None, None) for n in names if (w := limits.get(n)) is not None]

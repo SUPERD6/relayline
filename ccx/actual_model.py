@@ -64,13 +64,14 @@ def _claude(stdout: str, resumed: bool) -> str | None:
 
 
 def _codex(sid: str | None, since: float, home: Path) -> str | None:
+    from .agents import codex_log
     from .usage import _ts, codex_rollouts
     model = None
     for f in codex_rollouts(home, f"rollout-*{sid}.jsonl") if sid else []:
         with f.open(encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                for e in _events(line, '"turn_context"'):
+                for e in _events(line, codex_log.TURN_MARK):
                     t = _ts(e.get("timestamp"))     # a resumed session's file holds the earlier turns too
-                    if e.get("type") == "turn_context" and t is not None and t >= since:
-                        model = (e.get("payload") or {}).get("model") or model
+                    if t is not None and t >= since and (named := codex_log.turn_model(e)) is not None:
+                        model = named or None       # one that cannot be read is not the turn before's
     return model

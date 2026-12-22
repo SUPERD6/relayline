@@ -989,6 +989,11 @@ Four commands read them into their numbers, when the machine can decode zstd (Py
 - A file that could not be read in full (damaged, cut off, over a limit, out of time, no decoder) is counted in
   `codex_compressed_unread`; what was read of a cut-off one is used. `ccx trial report` also lists a delegated run whose
   lead session was not read in full under `unmeasured` (that file is counted in `codex_compressed_unread` too).
+- A plain session file whose usage is in a form this ccx does not know (a newer Codex that renamed a field, #1564) is
+  counted in `codex_format_unread` by the same reports: what could be read is used, and the rest is said to be missing,
+  not counted as 0. A run with such usage is of unknown cost. When only a sub-agent of the run's own cannot be read, the
+  attempt keeps the known part, marked `usage_partial`, and the caps count that part; `subagents_unread` in the run's
+  record, and a line on stderr while it runs, say that the `[subagents] max_usd` cap does not see such a session.
 
 These outputs say how many compressed files they did not read in full (`codex_compressed_unread`):
 
@@ -1115,10 +1120,10 @@ requests are all a sub-agent's, like the three streams above, is not changed by 
 (`over_budget`, a timeout, `ccx stop`) or gone mid-run has its totals read back from the transcript only, never from
 the stream's placeholders. With no transcript (an ephemeral run, a review, `ccx ask`) its cost is unknown, not 0: the
 attempt keeps what its stream surely shows (input and cache counts; output 0) as a known lower bound, marked
-`usage_partial`; Codex with no session file has none. Spending caps (`--max-usd`, the queue's budget) count that lower
-bound and never stop a run because a cost is unknown; the receipt's `max_usd_unpriced` says the cap holds for the known
-part only. A failure the CLI itself explained (an API 400 at once) spent nothing, as before (#818, #1214; ledger rows
-count such attempts in `ae_unknown`; `ccx stats` shows `cost_unknown_runs`, runs of the whole ledger with some cost
+`usage_partial`; Codex with no session file has none (one whose own sub-agent's usage cannot be read is marked the
+same, #1564). Spending caps (`--max-usd`, the queue's budget) count that lower bound and never stop a run because a
+cost is unknown; the receipt's `max_usd_unpriced` says the cap holds for the known part only. A failure the CLI itself explained
+(an API 400 at once) spent nothing, as before (#818, #1214; ledger rows count such attempts in `ae_unknown`; `ccx stats` shows `cost_unknown_runs`, runs of the whole ledger with some cost
 unknown, and `--summary` `runs_cost_unknown`, the same count within `--days`), a process killed
 hard may not have flushed the transcript's last rows (that message is then missing from the count), the Claude Code versions checked are 2.1.308 to 2.1.316, and the
 real output of a long Haiku request was never checked against a retained transcript (none was kept).
