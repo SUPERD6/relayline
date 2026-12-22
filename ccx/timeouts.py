@@ -6,7 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 from .config import loads_deep_safe
-from .runners import exe_path
+from .gitconfig import git_exe
 
 MESSAGE_CHARS = 4000
 
@@ -66,7 +66,7 @@ def changed_paths(snap: dict) -> list[str]:
     def git(*args: str) -> list[str]:
         # bytes, not text mode: text mode turns a CR inside a name into LF, and then the name no longer matches
         # the one the snapshot recorded (#1018, like #1007)
-        result = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", *args], cwd=Path(snap["repo"]),
+        result = subprocess.run([git_exe(snap["repo"]), "-c", "core.quotepath=off", *args], cwd=Path(snap["repo"]),
                                 capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
                                 env=real_objects(without_launcher_vars(os.environ)))
         result.check_returncode()

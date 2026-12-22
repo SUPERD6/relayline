@@ -95,6 +95,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `relay` | 额度接力：`capture` 和 `continue`（`capture`：`--hook`、`--source`、`--session-id`、`--goal`、`--progress`、`--next-step`、`--check`；`continue`：`--to`、`--budget-seconds`、`--old-stopped`、`--launch`、`--force-unconfirmed`、`--check`、`--use-packet-check`、`--check-timeout-seconds`；两者都有：`--cwd`、`--git-timeout-seconds`） | 实验性（需主动开启，不做透明接管；见 [relay](relay.zh.md)） |
 | `ask` | 快速只读的第二意见（`--to`、`--from`、`--cwd`、`--brief-file`、`--model`、`--effort`、`--no-fallback`：硬钉住，不换型号、不转别家，不行就直接报错） | 普通功能 |
 | `now` | 只读显示本项目未完成的事 | 实验性 |
+| `git-config` | 列出被运行改了「会让 git 自己跑程序」的设置的仓库；本人在终端里输入 `git-config --ok` 之前，ccx 不在那里跑 git（见[功能](features.zh.md)） | 普通功能 |
 
 `ccx q hold q1 --question "保留旧解析器吗？" --options yes,no` 让这一块等到有人回答再派发。
 不限制选项就省略 `--options`。`q ls`、`q run` 和 `ccx ui` 都能看到问题。用问题编号回答，例如

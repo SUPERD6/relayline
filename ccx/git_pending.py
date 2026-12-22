@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 from .config import git_auto_stage
-from .runners import exe_path
+from .gitconfig import git_exe
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
 
@@ -29,7 +29,7 @@ def guard_env(scratch: Path | None) -> dict[str, str] | None:
 
 
 def _git(cwd: Path, *args: str, input_data: bytes | None = None, env: dict[str, str] | None = None) -> str:
-    r = subprocess.run([exe_path("git"), "--literal-pathspecs", *args], cwd=cwd, capture_output=True,
+    r = subprocess.run([git_exe(cwd), "--literal-pathspecs", *args], cwd=cwd, capture_output=True,
                        input=input_data, **({"stdin": subprocess.DEVNULL} if input_data is None else {}),
                        timeout=15, env=env)
     if r.returncode:

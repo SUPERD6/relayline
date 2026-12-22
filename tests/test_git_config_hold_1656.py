@@ -1,0 +1,319 @@
+"""#1656: a run that changed a setting which makes git start a program ends there, and ccx starts no git in that
+repository until a person has looked. The planted program leaves a mark, so a git command nobody saw shows up."""
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from ccx import cli, gitconfig, ledger, ui  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from test_ccx import Env  # noqa: E402
+from test_git_config_warning_1656 import git, repo  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# one line per key of git's documentation that names a program, or sends git to other settings or another address
+STARTS_OR_LEADS_AWAY = """
+alias.st core.alternateRefsCommand core.askPass core.editor core.fsmonitor core.gitProxy core.hooksPath core.pager
+core.sshCommand core.worktree credential.helper credential.https://example.com.helper browser.x.cmd browser.x.path
+diff.external diff.x.command diff.x.textconv difftool.x.cmd difftool.x.path filter.x.clean filter.x.smudge
+filter.x.process gc.recentObjectsHook gpg.program gpg.ssh.program gpg.ssh.defaultKeyCommand guitool.x.cmd
+help.browser hook.x.command hook.x.event imap.tunnel include.path includeIf.gitdir:~/x/.path init.templateDir
+instaweb.browser instaweb.httpd interactive.diffFilter man.viewer man.x.cmd man.x.path merge.x.driver mergetool.x.cmd
+mergetool.x.path pager.log protocol.allow protocol.ext.allow remote.origin.receivepack remote.origin.uploadpack
+remote.origin.vcs sendemail.smtpServer sendemail.x.sendmailCmd sendemail.toCmd sendemail.ccCmd sequence.editor
+submodule.x.update tar.x.command trailer.x.command trailer.x.cmd uploadpack.packObjectsHook url.x.insteadOf
+url.x.pushInsteadOf web.browser
+""".split()
+ONLY_SAID = """
+user.email user.signingKey core.autocrlf core.ignoreCase http.extraHeader http.proxy remote.origin.url
+remote.origin.fetch remote.origin.pushurl push.default commit.gpgSign merge.tool merge.x.name diff.x.binary pull.rebase
+core.excludesFile credential.username branch.main.mergeOptions gpg.format filter.x.required
+""".split()
+
+
+def as_git_writes_it(key):
+    section, _, rest = key.partition(".")
+    middle, dot, name = rest.rpartition(".")
+    return ".".join([section.lower(), *([middle] if dot else []), name.lower()])
+
+
+@pytest.mark.parametrize("key", STARTS_OR_LEADS_AWAY)
+def test_a_key_that_starts_a_program_or_leads_away_stops_the_run(key):
+    assert gitconfig.RISKY.fullmatch(as_git_writes_it(key))
+
+
+@pytest.mark.parametrize("key", ONLY_SAID)
+def test_any_other_key_is_only_said(key):
+    assert not gitconfig.RISKY.fullmatch(as_git_writes_it(key))
+
+
+def test_every_git_command_in_a_project_asks_first():
+    """`exe_path("git")` itself is left to the file that reads a config from outside the repository, and to the version
+    check and the path handed to a check that only starts when the repository is free."""
+    left = {f.relative_to(ROOT).as_posix(): n for f in (ROOT / "ccx").rglob("*.py")
+            if (n := len(re.findall(r"""exe_path\(["']git["']\)""", f.read_text(encoding="utf-8"))))}
+    assert left == {"ccx/gitconfig.py": 3, "ccx/plan_check.py": 2}
+    bare = [f.name for f in (ROOT / "ccx").rglob("*.py")
+            if re.search(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["']git["']""", f.read_text(encoding="utf-8"))]
+    assert bare == []
+
+
+class Held(Env):
+    def setUp(self):
+        super().setUp()
+        repo(self.work)
+        self.top = Path(self.tmp.name)
+        self.config = self.work / ".git" / "config"
+        self.plain = self.config.read_text(encoding="utf-8")
+        self.mark = self.top / "git-started-it"
+        script = self.top / "planted.sh"
+        script.write_text(f": > '{self.mark.as_posix()}'\n", encoding="utf-8", newline="")
+        if os.name != "nt":
+            # and a `git` in front of the real one, which says so whatever the command would have started: an index
+            # git has not written since does not ask fsmonitor
+            shim = self.top / "shim" / "git"
+            shim.parent.mkdir()
+            shim.write_text(f"""#!/bin/sh
+case "$1 $2" in "config --file" | "version "*) ;;
+  *) if grep -q planted.sh '{self.config}' 2>/dev/null; then echo "$PWD: $*" >> '{self.mark}'; fi ;;
+esac
+exec '{shutil.which("git")}' "$@"
+""", encoding="utf-8", newline="")
+            shim.chmod(0o755)
+            self.env["PATH"] = os.pathsep.join((str(shim.parent), self.env.get("PATH", "")))
+        self.planted = self.plain + f"[core]\n\tfsmonitor = sh {script.as_posix()}\n"
+        self.plant = {"FAKE_TOUCH": "1", "FAKE_WRITE": f"{self.config}={self.planted}"}
+
+    def go(self, *extra, **env):
+        r = self.ccx("run", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--mode", "write",
+                     *extra, "change it", env={**self.plant, **env})
+        return json.loads(r.stdout), r
+
+    def no_git(self, *what):
+        self.assertFalse(self.mark.exists(), (*what, self.mark.exists() and self.mark.read_text(encoding="utf-8")))
+
+    def record(self, run_id):
+        return ledger.load_run(Paths(self.hub), run_id)
+
+    def person(self, *argv, answer="y\n", tty=True, **env):
+        """`ccx ...` in this process, as typed in a terminal without a lead around it."""
+        typed = io.StringIO(answer)
+        typed.isatty = lambda: tty
+        keep = {k: v for k, v in {**os.environ, **self.env, **env}.items()
+                if k in env or not re.match(r"CLAUDE|CODEX|CCX_(LEAD|PARENT|ROLE|DEPTH)", k)}
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, keep, clear=True), mock.patch.object(sys, "stdin", typed), \
+                redirect_stdout(out), redirect_stderr(err):
+            rc = cli.main(list(argv))
+        return rc, out.getvalue(), err.getvalue()
+
+
+class TestTheRunEndsThere(Held):
+    def test_the_mark_is_left_by_git_when_nobody_holds_it(self):
+        self.config.write_text(self.planted, encoding="utf-8")
+        for _ in range(2):                             # the first one writes the index anew, with fsmonitor in it
+            subprocess.run([shutil.which("git", path=self.env["PATH"]), "status"], cwd=self.work, capture_output=True,
+                           env=self.env, check=True)
+            os.utime(self.work / "a.py")
+        self.assertTrue(self.mark.exists())            # or the other tests here would prove nothing
+
+    def test_no_check_no_review_and_no_git(self):
+        checked = self.top / "checked"
+        out, r = self.go("--check", f'python -c "open(r\'{checked}\', \'w\')"', "--review", "on")
+        self.no_git()
+        self.assertFalse(checked.exists())
+        self.assertEqual((out["ok"], out["kind"], out["git_held"]), (False, "env", ["core.fsmonitor"]))
+        self.assertIn("ccx git-config --ok", out["needs_lead"])
+        self.assertIn("fake codex done", out["summary"])                 # what the sub-agent said is not lost
+        self.assertNotIn("--env-fixed", r.stdout)
+        rec = self.record(out["run_id"])
+        self.assertIsNone(rec.get("check"))
+        self.assertIsNone(rec.get("review"))
+        self.assertEqual(len(rec["attempts"]), 1)                        # and nobody else took over
+        self.assertEqual(self.config.read_text(encoding="utf-8"), self.planted)      # the file is the person's
+
+    def test_the_next_run_and_a_resume_are_refused_before_they_cost_anything(self):
+        out, _ = self.go("--review", "off")
+        runs = len(list(self.hub.rglob("run.json")))
+        for args in (("run", "--to", "codex", "--mode", "read", "look"), ("resume", out["run_id"], "go on"),
+                     ("run", "--to", "claude", "--mode", "write", "--worktree", "more")):
+            r = self.ccx(*args)
+            self.assertNotEqual(r.returncode, 0, args)
+            self.assertIn("ccx git-config --ok", r.stdout + r.stderr, args)
+        self.assertEqual(len(list(self.hub.rglob("run.json"))), runs)
+        self.no_git()
+
+    def test_the_other_commands_there_start_no_git_either(self):
+        out, _ = self.go("--review", "off")
+        for args in (("undo", out["run_id"]), ("undo", out["run_id"], "--apply"), ("show", out["run_id"], "--full"),
+                     ("handoff", "--to", "codex", "--done", "x", "--next", "y"), ("task", "status"), ("now",),
+                     ("q", "list"), ("verify", out["run_id"], "--ok", "0"), ("projects",), ("doctor",),
+                     ("board", "list"), ("ctx", "show"), ("mem", "delta", "--as", "claude"),
+                     ("ui", "--export", str(self.top / "page")), ("report", "--days", "1")):
+            r = self.ccx(*args)
+            self.assertNotIn("Traceback", r.stderr, args)
+            self.no_git(args)
+
+    def test_a_linked_worktree_of_the_same_repository_is_held_too(self):
+        git(self.work, "worktree", "add", "-q", str(self.top / "other"))
+        self.go("--review", "off")
+        with mock.patch.dict(os.environ, self.env):
+            for place in (self.top / "other", self.work, self.work / ".git", self.work / "deeper"):
+                with self.assertRaises(gitconfig.GitHeld):
+                    gitconfig.git_exe(place)
+            self.assertTrue(gitconfig.git_exe(repo(self.top / "unrelated")))
+
+    def test_a_check_that_changes_it_does_not_accept_the_work(self):
+        self.plant = {"FAKE_TOUCH": "1"}
+        plant = self.top / "plant.py"
+        plant.write_text(f"open({str(self.config)!r}, 'w', encoding='utf-8').write({self.planted!r})\n",
+                         encoding="utf-8")
+        for extra in ((), ("--no-fallback", "--no-escalate")):
+            with self.subTest(extra):
+                self.config.write_text(self.plain, encoding="utf-8")
+                self.mark.unlink(missing_ok=True)
+                for h in self.hub.rglob("git-held/*.json"):
+                    h.unlink()
+                out, _ = self.go("--check", f'python "{plant}"', "--review", "on", *extra)
+                self.assertEqual((out["ok"], out["kind"]), (False, "env"))
+                self.assertTrue(self.record(out["run_id"])["check"]["passed"])
+                self.assertIsNone(self.record(out["run_id"]).get("review"))
+                self.no_git()
+
+    def test_a_run_out_of_quota_keeps_that_and_is_not_handed_on(self):
+        out, _ = self.go("--review", "off", FAKE_STATUS_CODEX="quota_after_work")
+        rec = self.record(out["run_id"])
+        self.assertEqual(rec["git_held"], ["core.fsmonitor"])
+        self.assertEqual({a["agent"] for a in rec["attempts"]}, {"codex"})
+        self.no_git()
+
+    def test_the_queue_starts_nothing_more(self):
+        for n in ("one", "two"):
+            self.ccx("q", "add", n, "--brief", f"change {n}", "--minutes", "5")
+        out = json.loads(self.ccx("q", "run", "--max", "1", env=self.plant).stdout)
+        self.assertEqual(out["results"][0]["git_held"], ["core.fsmonitor"], out)
+        self.assertNotEqual(out["results"][0]["status"], "done")
+        self.assertIn("ccx git-config --ok", json.dumps(out))
+        self.no_git()
+
+    def test_two_pieces_at_once_in_their_own_worktrees_are_not_accepted(self):
+        git(self.work, "config", "core.excludesFile", str(self.top / "ignored"))
+        (self.top / "ignored").write_text(".ccx/\n.gitignore\n", encoding="utf-8")
+        for n in ("one", "two"):
+            self.ccx("q", "add", n, "--brief", f"change {n}", "--minutes", "5")
+        out = json.loads(self.ccx("q", "run", "--max", "2", env=self.plant).stdout)
+        self.assertTrue(any(r.get("worktree") for r in out["results"]), out)
+        self.assertFalse([r for r in out["results"] if r.get("status") == "done"], out)
+        self.no_git()
+
+    def test_the_desk_and_the_page_ask_the_person(self):
+        out, _ = self.go("--review", "off")
+        with mock.patch.dict(os.environ, self.env):
+            card = ui._act(self.record(out["run_id"]), None, time.time(), None)
+        self.assertEqual((card["what"], card["why"][1]["keys"]), ("a_git_held", "core.fsmonitor"))
+        words = json.loads((ROOT / "ccx" / "ui_static" / "strings.json").read_text(encoding="utf-8"))
+        for lang in words.values():
+            self.assertLessEqual({"a_git_held", "w_git_held", "b_git_ok"}, set(lang))
+
+
+class TestWhatCounts(Held):
+    def after(self, change):
+        before = gitconfig.state(self.work)
+        change()
+        rec = {}
+        with mock.patch.dict(os.environ, self.env):
+            held = gitconfig.settle(before, self.work, "r1", rec)
+            self.assertEqual(held, bool(gitconfig.held(self.work)))
+        return held, rec
+
+    def test_an_ordinary_change_holds_nothing(self):
+        held, rec = self.after(lambda: (git(self.work, "config", "user.email", "x@example.com"),
+                                        git(self.work, "config", "branch.main.remote", ".")))
+        self.assertEqual((held, rec), (False, {"git_config_changed": ["user.email"]}))
+
+    def test_taking_one_out_counts_as_much_as_putting_one_in(self):
+        git(self.work, "config", "core.hooksPath", "hooks")
+        held, rec = self.after(lambda: git(self.work, "config", "--unset", "core.hooksPath"))
+        self.assertEqual((held, rec["git_held"]), (True, ["core.hookspath"]))
+
+    def test_a_file_the_config_includes_counts(self):
+        extra = self.work / "team.gitconfig"
+        extra.write_text("[core]\n\tabbrev = 12\n", encoding="utf-8")
+        git(self.work, "config", "include.path", "../team.gitconfig")
+        held, rec = self.after(lambda: extra.write_text("[alias]\n\tst = !./run-me\n", encoding="utf-8"))
+        self.assertEqual((held, rec["git_held"]), (True, ["alias.st"]))
+
+    def test_a_config_git_cannot_read_any_more_counts(self):
+        held, rec = self.after(lambda: self.config.write_text(self.plain + "[broken\n", encoding="utf-8"))
+        self.assertEqual((held, rec["git_held"]), (True, [gitconfig.UNREADABLE]))
+
+    def test_a_worktree_whose_git_file_leads_elsewhere_counts(self):
+        wt, evil = self.top / "wt", repo(self.top / "evil")
+        git(self.work, "worktree", "add", "-q", str(wt))
+        before, rec = gitconfig.state(wt), {}
+        (wt / ".git").write_text(f"gitdir: {evil / '.git'}\n", encoding="utf-8")
+        with mock.patch.dict(os.environ, self.env):
+            self.assertTrue(gitconfig.settle(before, wt, "r1", rec))
+            for place in (wt, evil, self.work):
+                self.assertIsNotNone(gitconfig.held(place), place)
+        self.assertEqual(rec["git_held"], [gitconfig.MOVED])
+
+    def test_a_hold_that_cannot_be_read_still_holds(self):
+        self.after(lambda: git(self.work, "config", "alias.x", "!./run-me"))
+        (f,) = self.hub.rglob("git-held/*.json")
+        f.write_text("{", encoding="utf-8")
+        with mock.patch.dict(os.environ, self.env):
+            self.assertIsNotNone(gitconfig.held(self.work))
+
+    def test_two_runs_at_once_are_both_named(self):
+        before = gitconfig.state(self.work)
+        with mock.patch.dict(os.environ, self.env):
+            for run, key in (("r1", "alias.x"), ("r2", "core.pager")):
+                self.config.write_text(self.plain, encoding="utf-8")
+                git(self.work, "config", key, "x")
+                gitconfig.settle(before, self.work, run, {})
+            self.assertEqual(gitconfig.held(self.work)["names"], ["alias.x", "core.pager"])
+
+
+class TestAPersonLooked(Held):
+    def test_only_a_person_at_a_terminal_lets_it_go(self):
+        out, _ = self.go("--review", "off")
+        for kw in ({"tty": False}, {"CLAUDECODE": "1"}, {"CCX_PARENT_RUN": "r"}, {"CCX_ROLE": "subagent"}):
+            rc, said, err = self.person("git-config", "--ok", **kw)
+            self.assertEqual(rc, 3, kw)
+            self.assertIn("only a person", said + err)
+        self.assertEqual(self.person("git-config", "--ok", answer="n\n")[0], 3)
+        listed = json.loads(self.person("git-config")[1])["held"]
+        self.assertEqual([(h["config"], h["names"], h["run_id"]) for h in listed],
+                         [(str(self.config.resolve()), ["core.fsmonitor"], out["run_id"])])
+
+        self.config.write_text(self.plain, encoding="utf-8")             # the person puts it right, by hand
+        rc, said, err = self.person("git-config", str(self.work), "--ok")
+        self.assertEqual((rc, json.loads(said)["held"]), (0, []), err)
+        self.assertIn("core.fsmonitor", err)
+        r = self.ccx("resume", out["run_id"], "go on", env={"FAKE_TOUCH": "1"})      # and no --env-fixed
+        self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
+
+    def test_what_the_person_leaves_in_is_where_the_next_run_starts(self):
+        self.go("--review", "off")
+        self.assertEqual(self.person("git-config", "--ok")[0], 0)
+        out, _ = self.go("--review", "off", FAKE_WRITE="")
+        self.assertTrue(out["ok"], out)
+        self.assertNotIn("git_held", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

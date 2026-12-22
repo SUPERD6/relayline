@@ -153,9 +153,9 @@ class TestRun(Env):
 
     def test_a_fix_round_is_compared_with_the_state_before_the_first_run(self):
         out, _ = self.go("--review", "on", FAKE_REVIEW="issues,pass", FAKE_TOUCH="1",
-                         FAKE_WRITE=self.write("[core]\n\tfsmonitor = ./run-me\n"))
+                         FAKE_WRITE=self.write("[user]\n\temail = x@example.com\n"))
         self.assertIn("fixed_after_review_of", out)
-        self.assertEqual(out["git_config_changed"], ["core.fsmonitor"])
+        self.assertEqual(out["git_config_changed"], ["user.email"])
 
     def test_a_queue_piece_says_it(self):
         self.ccx("q", "add", "piece", "--brief", "change it", "--minutes", "5")
@@ -179,27 +179,27 @@ class TestRun(Env):
 class TestPipeline(Base):
     def test_a_stage_says_it(self):
         config = self.work / ".git" / "config"
-        text = config.read_text(encoding="utf-8") + "[core]\n\tfsmonitor = ./run-me\n"
+        text = config.read_text(encoding="utf-8") + "[user]\n\temail = x@example.com\n"
         self.env["FAKE_WRITE_CODEX"] += f";{config}={text}"
         out = self.go("change x to 2")
         said = {s["stage"]: s.get("git_config_changed") for s in out["stages"]}
-        self.assertIn(["core.fsmonitor"], said.values(), out)
+        self.assertIn(["user.email"], said.values(), out)
 
     def test_a_way_without_a_preset_says_it_too(self):
         config = self.work / ".git" / "config"
-        text = config.read_text(encoding="utf-8") + "[core]\n\tfsmonitor = ./run-me\n"
+        text = config.read_text(encoding="utf-8") + "[user]\n\temail = x@example.com\n"
         self.env["FAKE_WRITE_CODEX"] += f";{config}={text}"
         out = self.way("--with", "codex,claude", "change x to 2")
-        self.assertEqual(out["steps"][0]["git_config_changed"], ["core.fsmonitor"], out)
+        self.assertEqual(out["steps"][0]["git_config_changed"], ["user.email"], out)
 
 
 def test_a_merged_run_says_what_its_follow_up_changed(monkeypatch):
     fake = _Fake(monkeypatch, [True, False, True, True, True], [(None, "")])
     ran = fake._run
-    monkeypatch.setattr(delegate, "run", lambda r, p: {**ran(r, p), "git_config_changed": ["core.fsmonitor"]})
+    monkeypatch.setattr(delegate, "run", lambda r, p: {**ran(r, p), "git_config_changed": ["user.email"]})
     out = merge.finish({**rec("M", None, "[a] done: x"), "git_config_changed": ["alias.x"]},
                        [req("a", check="c"), req("b", check="c")], [{}, {}], Path("."), CFG)
-    assert [r["git_config_changed"] for r in out["results"]] == [["alias.x", "core.fsmonitor"]] * 2
+    assert [r["git_config_changed"] for r in out["results"]] == [["alias.x", "user.email"]] * 2
 
 
 if __name__ == "__main__":

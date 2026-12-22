@@ -94,7 +94,8 @@ from .config import Paths, claude_home, codex_home, current_snapshot, display_sn
 from .ledger import is_eval
 from .usage import _ts
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
-from .runners import exe_path, real_objects
+from .gitconfig import git_exe
+from .runners import real_objects
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
 INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
@@ -714,6 +715,10 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         # the fix (delegate.env_hint's, in the page's language) says what to do, doctor checks the setup (copy only,
         # not run from the page), and ccx resume continues once it is fixed
         agent = rec.get("to") or ""
+        if rec.get("git_held"):                      # #1656: not the machine; only a person at a terminal can say ok
+            return {"kind": "decide", "what": "a_git_held",
+                    "why": ["w_git_held", {"keys": ", ".join(rec["git_held"][:10]), "rid": rid}],
+                    "buttons": [show, _btn("b_git_ok", "ccx git-config --ok", "primary")]}
         err = rec.get("env_error") or ""
         if not err:                                  # no reason kept: the exit code, else no empty brackets
             ex = ((rec.get("attempts") or [{}])[-1]).get("exit")
@@ -2448,7 +2453,7 @@ def _git_read(repo: str, args: list[str], cap: int) -> tuple[bytes, bool, bool]:
                         "PAGER": "cat"})
     flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        proc = subprocess.Popen([exe_path("git"), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
+        proc = subprocess.Popen([git_exe(repo), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env=env, **flags)
     except OSError:

@@ -8,7 +8,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import agents, board, ledger, ui
+from . import agents, board, gitconfig, ledger, ui
 
 
 def _decision(entry, summary):
@@ -81,6 +81,8 @@ def _state(p, entry, now):
     if (item.get("status") in ("unverified", "needs_write") or item.get("needs_approval") is True
             or item.get("status") == "done" and item.get("worktree") and not item.get("merged")):
         return _decision(entry, "队列中的任务等你决定")
+    if status != "accepted" and rec.get("git_held") and gitconfig.held(rec.get("cwd")):            # #1656
+        return _decision(entry, "这次运行改了会让 git 自己跑程序的设置，ccx 在这个仓库停手了，等你看过放行")
     if status != "accepted" and _needs_lead(rec, facts):
         return _decision(entry, "审查发现问题，等你决定" if facts.get("review") == "issues" else "任务需要你核实或决定")
     if item.get("status") == "failed":

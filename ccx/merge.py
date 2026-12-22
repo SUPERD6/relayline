@@ -316,7 +316,7 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                           progress=reqs[0].progress, merge_of=first, finish_note=FINISH), p)
         fix_id = fix["run_id"]
         if names := fix.get("git_config_changed"):       # #1656: `base` was made before the follow-up ran
-            gitconfig.note(base, sorted({*names, *(base.get("git_config_changed") or [])}))
+            gitconfig.note(base, sorted({*names, *(base.get("git_config_changed") or [])}), fix.get("git_held"))
         fix_runs = list(dict.fromkeys([fix.get("review_of") or fix_id, fix_id]))
         fkind = fix.get("kind")
         if fkind in STOPPED or fix.get("result") is None:

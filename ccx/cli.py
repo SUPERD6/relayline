@@ -25,7 +25,7 @@ GROUPS = (
     ("Accounting and reports", ("stats", "report", "quota", "lead")),
     ("Between agents", ("peek", "board", "say", "reply")),
     ("Advanced", ("q", "init", "projects", "where", "intake", "sync", "config", "uninstall", "repair", "agents",
-                  "ability", "roles", "relay", "notify", "ask", "now")),
+                  "ability", "roles", "relay", "notify", "ask", "now", "git-config")),
     ("Maintenance", ("task", "send", "plan", "batch", "route", "propose", "way", "discuss", "turn", "sum", "archive",
                      "autonomy", "selftest")),
     ("Developer", ("trial", "ab", "bench", "improve", "namecheck")),

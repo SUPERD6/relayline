@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from . import allowlist, fence, learn
 from .runners import real_objects, without_launcher_vars
-from .runners import exe_path
+from .gitconfig import git_exe
 
 if TYPE_CHECKING:
     from .config import Paths
@@ -126,7 +126,7 @@ def _told(failed: list[str] | None, args: tuple, why: str) -> None:
 def _git(cwd: Path, *args: str, attrs: str | None = None, failed: list[str] | None = None) -> str:
     """What git prints; "" on any failure, and then `failed` gets why."""
     try:
-        r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, timeout=30,
+        r = subprocess.run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
                            env=real_objects(without_launcher_vars(os.environ), attrs))
         if r.returncode == 0:
@@ -165,7 +165,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     def listed(*args: str, failed: list[str] | None) -> list[str]:
         """Names git lists with -z: the same 30 s limit, launcher variables and "no names on any failure" as _git."""
         try:
-            r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd,
+            r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd,
                                capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
                                env=real_objects(without_launcher_vars(os.environ)))
         except (OSError, subprocess.TimeoutExpired) as e:

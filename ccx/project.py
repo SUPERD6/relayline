@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import memory
-from .runners import exe_path
+from .gitconfig import git_exe
 
 CONTEXT_TEMPLATE = """# 项目上下文 / Project context
 
@@ -73,7 +73,7 @@ def find_root(start: Path | None = None) -> Path | None:
     """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees)."""
     cwd = (start or Path.cwd()).resolve()
     try:
-        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
+        r = subprocess.run([git_exe(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            stdin=subprocess.DEVNULL, timeout=20)
         common = Path(r.stdout.strip()) if r.returncode == 0 else None
@@ -97,7 +97,7 @@ def _git_ignores(root: Path, pattern: str) -> bool:
     """True if git already ignores what the pattern covers (e.g. the whole `.ccx/` is ignored)."""
     probe = pattern.replace("*", "x") + ("x" if pattern.endswith("/") else "")
     try:
-        r = subprocess.run([exe_path("git"), "check-ignore", "-q", probe], cwd=root, capture_output=True,
+        r = subprocess.run([git_exe(root), "check-ignore", "-q", probe], cwd=root, capture_output=True,
                            stdin=subprocess.DEVNULL, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return False

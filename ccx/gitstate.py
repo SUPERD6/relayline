@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
-from .runners import exe_path
+from .gitconfig import git_exe
 
 # what `ccx q run` and `ccx batch` print (under "shared_folder") when they kept writers in the project folder
 SHARED_WHY = ("the project has uncommitted changes, which a worktree (made from the last commit) would not see: "
@@ -23,14 +23,14 @@ BASE_NOTE = "base: HEAD, uncommitted changes not included: commit first"
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
+    return subprocess.run([git_exe(root), *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", stdin=subprocess.DEVNULL)
 
 
 def _git_z(root: Path, *args: str) -> subprocess.CompletedProcess:
     """Like `_git` for a `-z` command: stdout stays bytes. Text mode would turn a CR inside a name into LF
     (#1018, like #1007); `workspace.z_names` does the same split, kept out of here so a hook does not load it."""
-    return subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL)
+    return subprocess.run([git_exe(root), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL)
 
 
 def in_git(root: Path) -> bool:

@@ -23,7 +23,7 @@ from ..stop import DispatchStopped, queue_runner
 from ..verdicts import receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve
-from ..runners import exe_path
+from ..gitconfig import git_exe, held, said_held
 
 
 def _root(a) -> Path:
@@ -562,7 +562,7 @@ def _by_start(recs: list[dict]) -> list[dict]:
 
 @functools.lru_cache(maxsize=64)
 def _top(root: str) -> str | None:
-    r = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
+    r = subprocess.run([git_exe(root), "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
@@ -598,6 +598,8 @@ def _tree_fields(rec: dict) -> tuple[dict, str | None]:
     cwd = str(canonical(cwd))
     from ..lanes import commit_block
     from ..workspace import _git
+    if held(cwd):                              # #1656: no git there now; the work is not accepted either
+        return {"worktree": cwd, "branch": None, "verdict": None}, None
     sha = commit_block(rec)
     _, branch = _git(Path(cwd), "rev-parse", "--abbrev-ref", "HEAD")
     return {"worktree": cwd, "branch": branch or None, "verdict": None}, sha
@@ -719,7 +721,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
             out = {"id": it["id"], "split_into": kids}
-            gitconfig.note(out, rec.get("git_config_changed"))
+            gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
             return out
         attempt, why = _settle(rec)
         fields.update(wq.outcome(it, attempt, cfg))
@@ -731,7 +733,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(fields, cfg)}
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
-        gitconfig.note(out, rec.get("git_config_changed"))
+        gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
         if unknown or it.get("cost_unknown"):
             out["cost_unknown"] = True
         if why:
@@ -837,6 +839,8 @@ def _budget_stop(q, batch):
 
 def _backpressure(kind: str, rec: dict | None) -> dict:
     rid = (rec or {}).get("run_id")
+    if (rec or {}).get("git_held"):
+        return {"stopped": "backpressure", "kind": kind, "run": rid, "ask": said_held(rec["git_held"])}
     if kind == "env":
         return {"stopped": "backpressure", "kind": kind, "run": rid,
                 "ask": "a run's sub-agent could not start a process on this machine (an environment problem, see "

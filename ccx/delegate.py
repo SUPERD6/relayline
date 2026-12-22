@@ -325,6 +325,19 @@ def _mark_stopped(oc: Outcome, record: dict) -> Outcome:
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "user_stopped", "error": record["error"]})
 
 
+def _git_stop(oc: Outcome, record: dict) -> Outcome:
+    """#1656: the repository is held (gitconfig.settle). The work is neither accepted nor refused: like a machine
+    that has to be put right first (kind env), nothing more starts until a person has looked. A run that stopped for
+    a reason of its own (quota, `ccx stop`, a timeout) keeps that kind, so it goes on the same way afterwards."""
+    if oc.kind not in ("ok", "error"):
+        return oc
+    record.update(ok=False, kind="env", error=gitconfig.said_held(record["git_held"]))
+    record["env_error"] = record["error"]
+    if record.get("attempts"):
+        record["attempts"][-1]["kind"] = "env"
+    return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": record["error"]})
+
+
 def _start_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, result: dict | None) -> dict:
     """Start the independent review in a thread while ccx runs the check. It works on a copy of the record whose
     check is the command as if it passed (what the review is told when its verdict counts at all), so the check's
@@ -1293,6 +1306,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
+    gitconfig.git_free(req.cwd)      # #1656: held until a person has looked: no sub-agent there either
     if req.before_start:
         req.before_start(req, prev, not_held)
         req.before_start = None
@@ -1577,9 +1591,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if req.task and req.step:
         learn.checkpoint(p, cwd, "start", req.task, str(req.step), "--agent", plan[0]["agent"])
 
-    def note_git_config() -> None:
-        if names := gitconfig.changed(git_config):
-            record["git_config_changed"] = names
+    def look_at_git_config() -> bool:
+        """After anything that could have written it, and before ccx's own next git command there."""
+        return gitconfig.settle(git_config, cwd, run_id, record)
+
+    def check_and_look(*args, **kwargs) -> dict:
+        out = run_check(*args, **kwargs)
+        look_at_git_config()
+        return out
 
     def on_session(sid: str) -> None:
         record["session_id"] = sid
@@ -1597,7 +1616,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if cheap_dispatch:
         record["dispatch"] = {"cheap_first": True, "first_rung": plan[0]["rung"], "requested_rung": requested["rung"]}
     stop_file = run_dir / "stop.request"         # written by `ccx stop <run_id>`
-    checks = Checks(dispatch.check_config(cfg, cheap_dispatch), cwd, run_dir, record, run_check,
+    checks = Checks(dispatch.check_config(cfg, cheap_dispatch), cwd, run_dir, record, check_and_look,
                     enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))),
                     stop_file=stop_file,
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None)
@@ -1927,7 +1946,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
             try:
-                note_git_config()           # a resume starts from the config as it is then: said now or never
+                look_at_git_config()        # a resume starts from the config as it is then: said now or never
                 _write_record(run_dir, record)
                 recover.close_dead(p, run_id, "killed", "interrupted",
                                    f"ccx itself was interrupted; continue with `ccx resume {run_id}`", "run")
@@ -1938,6 +1957,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         finally:
             hb.close()
             events.close()
+        git_held = look_at_git_config()
         if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
             return _closed_by_another(p, run_id, run_dir)
         ended = (record.get("pid"), record.get("pid_start"))        # for what it may have left running (takeover_run)
@@ -2070,6 +2090,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record.update(agent=to, model=spec["model"], effort=spec["effort"])
         record["actual_first_rung"] = actual_first_rung(record["attempts"])
         _write_record(run_dir, record)
+        if git_held:
+            oc = _git_stop(oc, record)
+            _write_record(run_dir, record)
+            break
         if oc.kind == "stale_receipt":
             break
         if oc.kind == "quota":
@@ -2228,7 +2252,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                    or checks(req.check, **({"tail_chars": CHECK_TAIL_CHARS} if focused else {})))
             _time_check(record["attempts"][-1], chk, chk_started)
             early_check = (len(record["attempts"]), chk, left)
-            if chk.get("stopped"):       # #828: `ccx stop` ended the check: no verdict, so no retry, no next rung
+            # #828: `ccx stop` ended the check: no verdict, so no retry, no next rung. Nor when the check changed git's
+            # settings (#1656)
+            if chk.get("stopped") or record.get("git_held"):
                 break
             insensitive_retry = (dispatch.sensitivity_retry(cfg, chk, cheap_dispatch, dispatch_phase)
                                  and spec["rung"] != requested["rung"])
@@ -2415,7 +2441,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #828: `ccx stop` came after the sub-agent ended. A check still running was ended (no verdict); one that had
         # finished keeps its result. Start nothing more: no review, no fix round; the run ends as stopped
         oc, check_passed = _mark_stopped(oc, record), None
-    no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped")
+    if record.get("git_held") and oc.ok:          # the check did it
+        oc, check_passed = _git_stop(oc, record), None
+    no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped", "env")
     if (run_dir / "final.lock").exists():
         if bg_review is not None:
             _finish_review(bg_review, record, p, keep=False)
@@ -2484,6 +2512,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         except Exception:  # noqa: BLE001 — learning is best effort
             pass
     if req.mode == "write":
+        if look_at_git_config() and oc.ok:         # during the review, or by something the sub-agent left running
+            oc = _git_stop(oc, record)
         snap = None
         try:                               # what changed, so the lead needs no `git diff --stat` of its own
             snap = run_snapshot(p, record)
@@ -2498,7 +2528,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             cs = None
         if cs and (cs["uncommitted"] or cs["committed"]):
             record["commit_state"] = cs
-        note_git_config()
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
@@ -2752,6 +2781,10 @@ def stop_note(record: dict) -> str:
 
 def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
+    if record.get("git_held"):
+        return ("the sub-agent's own answer is in the summary, its work is where it left it and nothing checked it; "
+                f"once a person has looked at .git/config and typed `ccx git-config --ok`: `ccx resume {rid}` goes on and "
+                f"checks it, or `ccx verify {rid} --ok 1|0` says what came of it")
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
     if disk_full(why):
@@ -2788,7 +2821,7 @@ def env_refusal(prev: dict) -> dict | None:
     """`ccx resume` of a run that stopped on an environment failure (kind env), without --env-fixed: what it prints
     instead of paying for another attempt that meets the same wall (2026-10-31 eval pg1: the lead resumed twice on
     "the shell failure may be transient. Retry."). None for any other run."""
-    if prev.get("kind") != "env":
+    if prev.get("kind") != "env" or prev.get("git_held"):       # #1656: gitconfig.git_free is what refuses that one
         return None
     rid = prev["run_id"]
     cause = env_cause(prev.get("env_error"), prev.get("to")) or "the sub-agent could not start a process here"
@@ -3067,9 +3100,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["hint"] = env_hint(record)
             # the lead's cue to stop (2026-10-31 eval pg1: the lead resumed "the shell failure may be transient"
             # twice, each meeting the same wall): the person fixes the machine first
-            out["needs_lead"] = ("env: " + (env_cause(record.get("env_error"), record.get("to")) or "the sub-agent "
-                                 "could not start a process here") + "; tell the person, and only after they fixed it "
-                                 f"`ccx resume {record['run_id']} --env-fixed`")
+            if not record.get("git_held"):           # that one is said below, by gitconfig.note
+                out["needs_lead"] = ("env: " + (env_cause(record.get("env_error"), record.get("to")) or "the sub-agent "
+                                     "could not start a process here") + "; tell the person, and only after they "
+                                     f"fixed it `ccx resume {record['run_id']} --env-fixed`")
         if record["kind"] in ("quota", "capacity", "timeout", "user_stopped", "interrupted"):
             why = ("ccx stop" if record["kind"] == "user_stopped" else
                    "stall detection (no event for run.stall_minutes)" if record.get("stalled") else record["kind"])
@@ -3191,7 +3225,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
-    gitconfig.note(out, record.get("git_config_changed"))       # #1656
+    gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):
@@ -3304,6 +3338,8 @@ def _next(record: dict) -> str:
     and then a resume after an environment failure, else `ccx show`."""
     if record.get("auth_problem"):
         return f"run `{record.get('to')} login` (see hint)"
+    if record.get("git_held"):
+        return "a person looks at .git/config, then types ccx git-config --ok (see hint)"
     if record.get("kind") == "env":
         return f"tell the person to fix the environment (see hint); after their fix ccx resume {record['run_id']} --env-fixed"
     return f"ccx show {record['run_id']}"

@@ -7,7 +7,7 @@ import sys
 
 from pathlib import Path
 
-from .. import hooktimeout, leadmodel, learn, memory
+from .. import gitconfig, hooktimeout, leadmodel, learn, memory
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads
 from .common import _caller, _out, hook_text, read_user_text
@@ -610,6 +610,7 @@ def _unfinished_tasks() -> str:
         spec = importlib.util.spec_from_file_location("ccx_checkpoint", script)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        mod.subprocess = gitconfig.AsksFirst()              # #1656
         import io
         import contextlib
         buf = io.StringIO()

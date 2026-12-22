@@ -21,7 +21,7 @@ from pathlib import Path
 from . import readscope
 from .config import Paths, data_dir
 from .runners import cli_version
-from .runners import exe_path
+from .gitconfig import AsksFirst, git_exe, held, repo_root
 from .rungs import split_rung
 
 REPO_SKILLS = data_dir("skills")
@@ -49,6 +49,8 @@ def _load(path: str, hub: str):
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
+    if hasattr(mod, "subprocess"):
+        mod.subprocess = AsksFirst()         # #1656
     return mod
 
 
@@ -731,7 +733,9 @@ def checkpoint(p: Paths, cwd: Path, *args: str) -> None:
 
 def cp_root(cwd: Path) -> Path:
     import subprocess
-    r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
+    if held(cwd):
+        return repo_root(cwd)
+    r = subprocess.run([git_exe(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     if r.returncode == 0 and r.stdout.strip():
         return Path(r.stdout.strip()).parent

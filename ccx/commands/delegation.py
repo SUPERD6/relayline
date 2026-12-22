@@ -18,7 +18,8 @@ from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
-from ..runners import exe_path, find_bin
+from ..gitconfig import git_exe
+from ..runners import find_bin
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
@@ -397,7 +398,7 @@ def _git_tops(start: Path) -> list[Path]:
     """The top folder of the working tree `start` is in and, for a linked worktree, its main checkout (one git call);
     [] outside git. Each may hold the project's own .ccx/autonomy.toml; the main checkout is also the catalog entry."""
     try:
-        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--show-toplevel",
+        r = subprocess.run([git_exe(start), "rev-parse", "--path-format=absolute", "--show-toplevel",
                             "--git-common-dir"], cwd=start, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, timeout=20)
     except (OSError, subprocess.TimeoutExpired):

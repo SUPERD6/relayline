@@ -452,7 +452,7 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
                                   "headline": receipt_headline(compact(rec, cfg)), "ok": False,
                                   "status": rec.get("status"), "usd": round(usd, 6), "cut_off": True,
                                   **({"missing_cost_n": unknown} if unknown else {})})
-            gitconfig.note(out["stages"][-1], rec.get("git_config_changed"))
+            gitconfig.note(out["stages"][-1], rec.get("git_config_changed"), rec.get("git_held"))
     runs = rs["docs"]["runs"]
     if runs and runs[-1][1] is None and rs["runs"].get("docs") and "docs" not in rs["done"]:
         runs[-1][1] = full_tree(cwd)
