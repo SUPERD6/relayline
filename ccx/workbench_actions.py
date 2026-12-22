@@ -332,8 +332,7 @@ class Clerk:
                                       code="queue_not_updated", queue_id=item["id"], run_id=rid, changed=changed,
                                       gone=not now, status=now.get("status"),
                                       bound=workbench._bound_run(now) or None)
-                fields = {"status": "done" if ok else "failed", "verdict": ok, **({"why": None} if now.get("why") else {})}
-                queue._append(root, {"ev": "update", "id": item["id"], **fields})
+                queue._append(root, {"ev": "update", "id": item["id"], **queue.verdict_fields(now, ok)})
             out["closed_parents"] = queue.close_parents(root)
             out.update({k: v for k, v in queue.propagate(root).items() if v})
         ability.after_verdict(self.p)

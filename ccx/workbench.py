@@ -297,6 +297,16 @@ class Entry:
     messages: list | None = None
     parent: dict | None = None
 
+    def _to_land(self) -> str | None:
+        """The command that merges a finished piece whose files are still only on its own branch, as far as the queue
+        knows. Accepting such a piece here would release what waits on it without those files, so the page names what
+        is missing. None: nothing to land."""
+        it = self.item or {}
+        if (self.row["status"] not in ("blocked", "unverified") or self.row["facts"]["delivery"] != "done"
+                or it.get("status") not in ("done", "unverified") or not it.get("worktree") or it.get("merged")):
+            return None
+        return f"ccx q accept {ui._q(str(it['id']))} --cwd {ui._q(str(self.root))}"
+
     def detail(self, rd: ui.Reader, entries: dict) -> dict:
         if self.parent:
             # Keep the parent and its last direct human receipt together, even on a long thread.
@@ -331,6 +341,7 @@ class Entry:
                 "receipts": self.receipts, "undo": self.undo,
                 "side_step": bool(self.row.get("side_step") or workbench_history.is_side(rec)),
                 "queue": {k: item.get(k) for k in ("status", "deps", "parent", "blocked_by", "worktree", "merged")},
+                "to_land": self._to_land(),
                 "checked_tree": rec.get("checked_tree"), "end_tree": self.end, "related": related,
                 "tracked_tree": (self.after or {}).get("tree"),
                 "handoffs": ui.handoff_history(rd, self.root)[-5:],

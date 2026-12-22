@@ -1472,3 +1472,25 @@ def test_workbench_in_browser_replies_accepts_and_returns_only_on_confirm(tmp_pa
             b.close()
         srv.stop()
         thread.join(5)
+
+
+def _unverified(desk, root):
+    """A read-only piece whose result nobody checked: the page offers to accept it."""
+    _run(desk.p, root, "receipt", label="q:q1")
+    queue.add(root, "piece", "brief")
+    queue.update(root, "q1", status="unverified", run="receipt")
+    return _find(desk, run_id="receipt")
+
+
+@pytest.mark.parametrize("where", ["page", "terminal"])
+def test_an_accept_taken_back_by_ccx_verify_reads_the_same_wherever_it_was_given(tmp_path, desk, clerk, monkeypatch, where):
+    root = tmp_path / "work"
+    row = _unverified(desk, root)
+    if where == "page":
+        clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
+    else:
+        assert cli.main(["q", "done", "q1", "--ok", "1", "--note", "read the result", "--cwd", str(root)]) == 0
+    monkeypatch.chdir(root)
+    assert cli.main(["verify", "receipt", "--ok", "0", "--note", "the totals are wrong after all"]) == 0
+    item = queue.load(root)["items"]["q1"]
+    assert (item["verdict"], _find(desk, run_id="receipt")["status"]) == (False, "rejected")
