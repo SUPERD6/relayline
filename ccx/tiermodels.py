@@ -72,3 +72,15 @@ def _rung_of(agent: str, model: str, ladder: dict | None = None) -> str | None:
     hits = [r for r in (ladder or LADDER).get(agent, [])
             if r.lower() in m or r.lower().replace(".", "-") in m]
     return max(hits, key=len) if hits else None
+
+
+def by_name(model: str) -> str | None:
+    """Whose model a name in no table is, guessed from how it starts."""
+    m = model.lower()
+    if m.startswith(("gpt", "o3", "o4", "codex")):
+        return "codex"
+    if m.startswith(("claude", "haiku", "sonnet", "opus")):
+        return "claude"
+    if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
+        return "gemini"
+    return None

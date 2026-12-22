@@ -126,6 +126,8 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return f"it is {st}, not done"
     if it.get("merged"):
         there = already_in(root, q, it) if it.get("rejected") else ""
+        if wq.repair_to_judge(it):
+            return f"its first work is merged already, and you rejected that: {wq.repair_next(it)}"
         return "already accepted (merged)" + (f", but {it['rejected']}; {there}" if there else "")
     if it.get("rejected"):
         there = already_in(root, q, it)
@@ -1071,14 +1073,13 @@ def _dependency_error(q, deps, known) -> str | None:
         if decision.error:
             return decision.error
         it = q["items"].get(i, {})
-        if it.get("verdict") is True and decision.target != it.get("run"):
+        if it.get("verdict") is not None and decision.target != it.get("run"):
             verdict = decision.verdict
             # The queue may still say yes to the original, and the repair may have an older,
             # independent yes. Only an approval of this exact repair joins the two.
             if (it.get("verdict_run") != decision.target or not isinstance(verdict, dict)
                     or verdict.get("ok") is not True or verdict.get("soft")):
-                return (f"it waits on {i}: check the repair {decision.target} and confirm it "
-                        f"with `ccx q done {i} --ok 1` if it is right")
+                return f"it waits on {i}: {wq.repair_next(it, decision.target)}"
     return None
 
 
