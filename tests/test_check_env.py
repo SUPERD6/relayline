@@ -68,7 +68,7 @@ def test_child_env_strips_launcher_controls_and_keeps_subagent_identity(monkeypa
 def test_review_git_does_not_inherit_launcher_controls(tmp_path, monkeypatch):
     for key, value in LAUNCHER_ENV.items():
         monkeypatch.setenv(key, value)
-    with mock.patch("ccx.review.subprocess.run") as run:
+    with mock.patch("ccx.changed.subprocess.run") as run:
         run.return_value.returncode = 0
         run.return_value.stdout = "diff text"
         assert review._git(canonical(tmp_path), "diff") == "diff text"

@@ -17,7 +17,7 @@ import review_replay  # noqa: E402
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
 from test_autonomy_merge_commits import edit_record  # noqa: E402
 
-from ccx import automerge, autonomy, delegate, namecheck, review, ways  # noqa: E402
+from ccx import automerge, autonomy, changed, delegate, namecheck, review, ways  # noqa: E402
 from ccx.cli import main as ccx_main  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
@@ -180,7 +180,7 @@ def git_fails(monkeypatch, word, how):
                 raise subprocess.TimeoutExpired(argv, 30)
             return subprocess.CompletedProcess(argv, 128, *(("", "fatal: no") if k.get("text") else (b"", b"fatal: no")))
         return real(argv, *a, **k)
-    monkeypatch.setattr(review.subprocess, "run", run)
+    monkeypatch.setattr(changed.subprocess, "run", run)
 
 
 @pytest.mark.parametrize("mode", ["on", "auto"])
@@ -264,7 +264,7 @@ def test_control_characters_in_the_reason_become_spaces(tmp_path, monkeypatch, c
         if "diff" in argv and "--name-only" not in argv:
             return subprocess.CompletedProcess(argv, 128, "", f"fatal:{odd}[31m no")
         return real(argv, *a, **k)
-    monkeypatch.setattr(review.subprocess, "run", run)
+    monkeypatch.setattr(changed.subprocess, "run", run)
     assert ccx_main(["namecheck", "--run", run_id]) == 0
     out = capsys.readouterr().out
     assert out == "namecheck: not checked: the change could not be read: git diff: fatal: [31m no\n", repr(out)
