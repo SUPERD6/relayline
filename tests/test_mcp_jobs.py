@@ -3,7 +3,6 @@ import json
 import os
 import queue
 import shlex
-import shutil
 import socket
 import sqlite3
 import subprocess
@@ -527,7 +526,7 @@ class TestJobs(AdapterEnv):
         self.assertEqual((out["state"], out["review"], out["findings"]), ("review found problems", "issues", ["half.py: x is wrong"]), out)
 
     def test_a_second_writer_without_git_is_told_to_wait(self):
-        shutil.rmtree(self.repo / ".git")
+        (self.repo / ".git").rename(self.top / "was.git")                  # Windows: git's files are read-only, so not removed
         c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="15")
         first = c.call("run", task="add half.py", to="codex")
         self.assertIn(first["id"] + " is changing files", c.call("run", True, task="add other.py", to="codex")["error"])
