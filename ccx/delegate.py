@@ -42,11 +42,11 @@ from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other  # noqa: F401
-from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
-                      with_project_notes,
-                      is_policy_line, read_permission, review_permission)
+                      for_antigravity_read, with_project_notes,
+                      is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
 from .merge import REVIEW_LINE
@@ -1292,16 +1292,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     git_before = git_pending.inspect(cwd, scratch=git_scratch)
     branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
     ctx = _project_context(cwd)
-    # the CLI the run is on (a provider agent runs on another one's): its tools decide the wording
-    pv = provider_of(cfg, req.provider or req.to)
-    on_cli = pv.get("agent", "claude") if pv else req.to
     # "read-only" alone made gpt-6-luna/low answer once that it had no tool to read files (E8 run, 2026-10-24)
-    mode_text = (f"{read_permission(on_cli)} If finishing really needs edits, do not make them: stop "
+    mode_text = (f"{READ_PERMISSION}. If finishing really needs edits, do not make them: stop "
                  f"with status blocked and start the summary with {NEEDS_WRITE}: what you would change and why"
                  if req.mode == "read" else "you may edit files in the workspace; keep changes minimal and on-task")
     reviewer = req.caller == REVIEW_CALLER and req.mode == "read"   # ccx's reviewer: reads, runs no tests
     if reviewer:
-        mode_text = review_permission(on_cli)
+        # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
+        pv = provider_of(cfg, req.provider or req.to)
+        mode_text = review_permission(pv.get("agent", "claude") if pv else req.to)
     # on whenever the config switch `read_guard` is on, on purpose not whether the hook runs: with the hook off for an
     # old Claude Code, the model writing the options itself is the only protection left. Built once, from the first
     # target: a fall back from Codex to Claude later does not get it (the hook then refuses once and says why)
@@ -1758,8 +1757,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # not ccx's reviewer, switch on. A fallback or capacity switch to Codex gets the fresh prompt without it.
         if cli == "claude" and not extra and req.mode == "read" and not reviewer and read_project_notes(cfg):
             sent = with_project_notes(prompt, slim)
-            if sent != prompt and prompt is first_prompt and not record["attempts"]:
-                (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
+        elif cli == "antigravity" and req.mode == "read":     # per attempt too: whichever way a run changes agent
+            sent = for_antigravity_read(prompt)
+        if sent != prompt and prompt is first_prompt and not record["attempts"]:
+            (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
                            prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
