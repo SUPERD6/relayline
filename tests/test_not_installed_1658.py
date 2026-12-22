@@ -141,5 +141,5 @@ def test_one_sentence_for_every_caller(monkeypatch):
     with pytest.raises(FileNotFoundError) as e:
         runners.bin_argv("gemini")
     assert said == str(e.value) and "CCX_GEMINI_BIN" in said
-    monkeypatch.setenv("CCX_GEMINI_BIN", os.devnull)
+    monkeypatch.setenv("CCX_GEMINI_BIN", sys.executable)
     assert runners.missing("gemini") is None
