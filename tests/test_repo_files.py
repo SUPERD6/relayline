@@ -183,6 +183,19 @@ def test_the_question_is_about_what_is_there_now_in_the_folder_named(repo, monke
         m.setattr(held, "say", lambda key, **k: (key == "look_confirm" and write(repo, ".claude/settings.json", CLAUDE + " "), key)[1])
         assert yes(repo, "--kind", "claude") == 2 and holds.holds("claude")      # changed while they were asked
     (repo / ".claude" / "settings.json").unlink()
+    # a new worktree brings them, the main folder does not have them (yet)
+    elsewhere = repo.parent / "wt2"
+    git(repo, "worktree", "add", "-q", str(elsewhere))
+    write(elsewhere, ".claude/settings.json", CLAUDE)
+    assert f'ccx held "{elsewhere.resolve()}"' in delegate.compact(go(monkeypatch, "claude", "write", elsewhere)[0])["for_the_person"]
+    asked = io.StringIO()
+    assert yes(repo, "--kind", "claude", answer="n\n", err=asked) == 3
+    assert "may have been merged elsewhere" in asked.getvalue() and "is left here" not in asked.getvalue()
+
+
+def test_settings_the_person_took_out_are_said_to_be_gone(repo, monkeypatch):
+    go(monkeypatch, "codex", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE))
+    (repo / ".claude" / "settings.json").unlink()
     asked = io.StringIO()
     assert yes(repo, "--kind", "claude", err=asked) == 0 and "nothing that Claude Code loads is left here" in asked.getvalue()
 

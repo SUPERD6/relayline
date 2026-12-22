@@ -473,7 +473,9 @@ def for_the_person(kind: str, cwd: Path, stop: Stop, lang: str, first: bool = Tr
     attempt of this run was made before."""
     if not stop.cause:
         return None
-    label, folder = agents.get(kind).label, str(worktree_repo(cwd) or Path(cwd).resolve())
+    label, main = agents.get(kind).label, worktree_repo(cwd)
+    # the main folder when it has the same files (a worktree may be gone by then), so that these are what is asked about
+    folder = str(main if main and fingerprint(kind, main) == fingerprint(kind, cwd) else Path(cwd).resolve())
     tell = partial(say, lang=lang)
     # one spelling that cmd, PowerShell and a POSIX shell take alike; a folder with other characters is gone to first
     plain = re.fullmatch(r"[\w :\\/.,()+@~-]+", folder) and not folder.startswith("\\\\") and not folder.endswith("\\") \
