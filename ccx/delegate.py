@@ -3218,6 +3218,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             why = ("ccx stop" if record["kind"] == "user_stopped" else
                    "stall detection (no event for run.stall_minutes)" if record.get("stalled") else record["kind"])
             out["hint"] = (stopped_hint(record) if record["kind"] == "user_stopped" else
+                           env_hint(record) if gitconfig.not_kept(record) else       # #1656: that resume is refused
                            f"stopped by {why}; continue later with `ccx resume {record['run_id']}`")
             ra = last.get("retry_after")
             if ra:

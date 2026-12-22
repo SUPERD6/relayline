@@ -213,7 +213,8 @@ class TestTheRunEndsThere(Held):
             self.assertIsNone(holds.held(self.work, "git"))
         with mock.patch.dict(os.environ, self.env):                             # room again: written by the next look
             [data] = holds._unwritten.values()
-            holds.hold("git", self.work, repo=self.work / ".git", **{k: data[k] for k in ("look_at", "names", "why", "run_id")})
+            same = {k: data[k] for k in ("look_at", "names", "why", "run_id")}
+            holds.hold("git", self.work, repo=self.work / ".git", **same)
             self.assertEqual((holds._unwritten, len(holds.held_all(self.work, "git"))), ({}, 1))
             self.assertEqual(self.person("held", "--kind", "git", "--ok")[0], 0)
             self.assertIsNone(holds.held(self.work, "git"))
@@ -237,6 +238,7 @@ class TestTheRunEndsThere(Held):
         out = json.loads(said)
         rec = self.record(out["run_id"])
         self.assertEqual((rec["kind"], rec["git_held"][0], full.called), ("quota", gitconfig.NOT_KEPT, True), err)
+        self.assertIn(f"ccx resume {rec['run_id']} --env-fixed", out["hint"])
         page = ui._act(rec, None, 0, None)
         self.assertEqual((page["what"], page["why"][0]), ("a_git_held", "w_git_held_unkept"))
         r = self.ccx("resume", out["run_id"])
