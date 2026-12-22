@@ -34,7 +34,9 @@ SKIP_DIRS = {"node_modules", "venv", "env", "__pycache__", "site-packages", "dis
              "archives", "archive", "topics", "docs", "tests", "test", "src", "lib", "outputs", "data", "scripts",
              "assets", "vendor", "backups", "backup", "third_party", "bin", "obj", "out", "logs", "tmp", "temp", "cache"}
 # temp folder names: pytest-of-<user>, and "tmp" + exactly 8 of [a-z0-9_] with a digit among them (what Python's
-# mkdtemp makes, nearly always). So tmpl_engine, tmpfile_ops, tmpwatch and tmp_scripts are ordinary folders.
+# mkdtemp makes). So tmpl_engine, tmpfile_ops, tmpwatch and tmp_scripts are ordinary folders. The cost: about 8% of
+# mkdtemp names hold no digit and pass, and so do the folders of a `pytest --basetemp` directory (any name):
+# outside the system temp folder those need projects.exclude.
 TEMP_NAME = re.compile(r"pytest-of-.*|tmp(?=[a-z_]*[0-9])[a-z0-9_]{8}", re.I)
 STATE_FILES = ("docs/STATUS.md", "STATUS.md", ".ccx/handoff.md", ".ccx/context.md", "HANDOFF.md", "TODO.md")
 MAX_DEPTH = 5
@@ -336,7 +338,8 @@ def describe(d: Path, files: set[str], dirs: list[str], inherited: list[str], ki
     last = max(last, _mtime(d, files))
     topics = []
     if "topics" in dirs:
-        topics = _names(d / "topics")[1][:40]
+        topics = [n for n in _names(d / "topics")[1]
+                  if not (TEMP_NAME.fullmatch(n) or (left_out and left_out(str(d / "topics" / n))))][:40]
     return {
         "name": d.name,
         "path": str(d),

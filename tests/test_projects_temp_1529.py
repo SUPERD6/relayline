@@ -100,13 +100,16 @@ def test_an_excluded_subfolder_says_nothing_about_its_parent(tmp_path):
     repo(root / "group" / "other")
     repo(root / "group" / "secret")
     host = repo(root / "host")
+    for n in ("shown", "secret-topic"):
+        (host / "topics" / n).mkdir(parents=True)
     for d in (root / "group" / "secret", host / "secret", host / "tmp1234abcd"):
         d.mkdir(exist_ok=True)
         (d / "README.md").write_text("# Hidden Thing\n\nhidden words\n", encoding="utf-8")
-    cat = projects.scan([str(root)], exclude=[str(root / "group" / "secret"), str(host / "secret")])
+    cat = projects.scan([str(root)], exclude=[str(root / "group" / "secret"), str(host / "secret"),
+                                                str(host / "topics" / "secret-topic")])
     assert names(cat) == {"other", "host"}
     entry = next(e for e in cat["projects"] if e["name"] == "host")
-    assert entry["keywords"] == [] and entry["summary"] == ""
+    assert entry["keywords"] == [] and entry["summary"] == "" and entry["topics"] == ["shown"]
 
 
 def test_a_relative_exclude_is_refused_or_ignored_and_said(tmp_path, monkeypatch):
