@@ -118,6 +118,14 @@ def _session(pid: int) -> int | None:
         return None
 
 
+def _own_proc() -> bool:
+    """Linux: does /proc count processes as this one does (not that of another container)?"""
+    try:
+        return os.readlink("/proc/self") == str(os.getpid())
+    except OSError:
+        return False
+
+
 def _adopter() -> int | None:
     """Linux: which process above this one is given the children of those that end (tried out; None: not known)"""
     code = ("import os, time\nme = os.getpid()\nif os.fork() == 0:\n    while os.getppid() == me: time.sleep(.002)\n"
@@ -144,33 +152,42 @@ def _unclear(rec: dict) -> bool:
     it? Not when this one, or a process that surely started it, was there before the job or is in a session that was."""
     by = rec.get("started_by") if isinstance(rec.get("started_by"), dict) else {}
     began = rec.get("ccx_start") or by.get("start") or rec.get("pid_start")
-    then, table, start = by.get("clock"), _parents(), runners.proc_start
-    if table is None or os.getpid() not in table:
+    me, table, then = os.getpid(), _parents(), by.get("clock")
+    if table is None or me not in table or LINUX and not _own_proc():
         return True
-    back = max(0.0, then - runners.clock_base()) if type(then) in (int, float) and then == then else 0.0
-    line = _line(table, os.getpid())
+    back = float("inf")                                     # how far the clock may have been set back since: not known
+    if type(then) in (int, float) and then == then:
+        back = then - (min(runners.clock_base(), runners.CLOCK_BASE_AT_START) if WINDOWS else runners.clock_base())
+        back = back if back > 1 else 0.0                    # (elsewhere the base also moves when the machine sleeps)
+    line = _line(table, me)
     if WINDOWS:
+        all_ = runners.win_starts()
         for n in line:
-            up = table[n]
-            if _before(start(n), began, back):
+            start, up = all_.get(n) or runners.proc_start(n), table[n]
+            if _before(start, began, back):
                 return False
-            if up not in table or _began_after(start(up), start(n), 0):
-                break                                       # the parent of this one has ended
-            if not start(n):                                # `up` may have begun after this one: then it proves the
-                return not _before(start(up), began, back)  # same for this one, but nothing above it does
+            above = all_.get(up) or runners.proc_start(up)
+            if up not in table or not start or not above or _began_after(above, start, -back):
+                return True                                 # this one's parent has ended, or that cannot be ruled out
         return True
-    job = {n for key in ("pid", "ccx_pid") for n in _line(table, rec.get(key))} | set(_line(table, by.get("pid")))
-    if line[0] in job:
+    job: set[int] = set()
+    for pid, start in ((rec.get("pid"), rec.get("pid_start")), (rec.get("ccx_pid"), rec.get("ccx_start")),
+                       (by.get("pid"), by.get("start"))):
+        if type(pid) is int and runners.same_process(pid, start):
+            job.update(_line(table, pid))
+    if me in job:
         return False                                        # the job was started from here
     top = next((i for i, n in enumerate(line) if n == 1 or n in job), len(line))    # from here on: above the job too
     if not top or top == len(line) and table[line[-1]] <= 0:
         return False                                        # process 1 itself, or let in from outside this container
-    last = line[top - 1]                                    # started by the next one, or given to it later
-    if any(_before(start(n), began, back) for n in (last, _session(last))):
-        return False
-    if top == len(line) or line[top] == 1:
+    for n in line[:top]:                                    # these are in the job together or not at all
+        session = _session(n)                               # 0, 1: the machine's own; a sub-agent begins another
+        if session in (0, 1) or _before(runners.proc_start(n), began, back) \
+                or _before(runners.proc_start(session), began, back):
+            return False
+    if top == len(line) or line[top] == 1:                  # line[top] started the last of them, or was given it later
         return True
-    return LINUX and _adopter() not in line[top + 1:]        # elsewhere only 1 is given any
+    return LINUX and _adopter() not in line[top + 1:]       # elsewhere only 1 is given any
 
 
 def look(p) -> tuple[list[dict], list[str]]:
@@ -283,8 +300,9 @@ def inside_job(p, *, lasting: bool = False) -> str | None:
         if at_work and not (lasting or unclear) and _unclear(rec):
             unclear = rec.get("run_id")
     if unclear:
-        return (f"ccx cannot tell here whether this AI is itself doing the ccx job {unclear} (this program was started "
-                "after it, and ccx cannot see by what); ask again when that job is over")
+        return (f"ccx cannot tell here whether this AI is itself doing the ccx job {unclear} (it cannot see "
+                f"whether that job started this program); ask again when that job is over, or the person ends it: "
+                f"ccx stop {unclear}")
     if unread and not lasting:
         return (f"ccx cannot tell here whether this AI is itself doing a ccx job ({unread[0]} cannot be read just now; "
                 "ask again in a few minutes)")

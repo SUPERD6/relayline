@@ -1027,6 +1027,39 @@ def _win_start(pid: int) -> str | None:
         k.CloseHandle(h)
 
 
+def win_starts() -> dict[int, str]:
+    """Windows: {process number: its start, as proc_start gives it} for every process, also those this account may not
+    open, from one NtQuerySystemInformation list (kind 5). {} elsewhere and when it cannot be read."""
+    if os.name != "nt":
+        return {}
+    try:
+        import ctypes
+        import struct
+        ask = ctypes.WinDLL("ntdll").NtQuerySystemInformation
+        ask.argtypes = (ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong))
+        size, need = 1 << 20, ctypes.c_ulong()
+        for _ in range(8):
+            buf = ctypes.create_string_buffer(size)
+            status = ask(5, buf, size, ctypes.byref(need)) & 0xffffffff
+            if status != 0xc0000004:                        # STATUS_INFO_LENGTH_MISMATCH: more processes than room
+                break
+            size = max(size * 2, need.value + 65536)
+        if status:
+            return {}
+        # each entry: how far the next one is at 0, CreateTime at 32, UniqueProcessId at 80 (68 in a 32-bit Python)
+        number, out, at = (("=Q", 80) if ctypes.sizeof(ctypes.c_void_p) == 8 else ("=I", 68)), {}, 0
+        while True:
+            began, = struct.unpack_from("=Q", buf, at + 32)
+            if began:
+                out[struct.unpack_from(number[0], buf, at + number[1])[0]] = f"nt:{began}"
+            step, = struct.unpack_from("=I", buf, at)
+            if not step:
+                return out
+            at += step
+    except Exception:  # noqa: BLE001 — not known, as in proc_start
+        return {}
+
+
 def _linux_start(pid: int) -> str | None:
     """Linux: `linux:<boot id>:<pid namespace>:<time namespace>:<start ticks>`. The start is in clock ticks after
     boot, not converted to wall-clock time (that moves when the clock is set); the boot id tells a reboot; the pid
