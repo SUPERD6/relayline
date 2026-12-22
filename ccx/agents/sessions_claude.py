@@ -65,6 +65,25 @@ def _skill_loads(home, since):
     return claude_loads(home, since)
 
 
+def _live_tokens(state, line):
+    """Every request's four buckets, each message id once (its lines repeat the same usage)."""
+    import json
+    if '"assistant"' in line and '"usage"' in line:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            return state
+        m = e.get("message") or {}
+        u = m.get("usage") or {}
+        seen = state.setdefault("ids", set())
+        if e.get("type") == "assistant" and u and m.get("id") not in seen:
+            seen.add(m.get("id"))
+            state["tokens"] += sum(int(u.get(k, 0) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
+                                                                    "cache_read_input_tokens", "output_tokens"))
+    return state
+
+
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,
                     latest_user=_latest_user, session_id=lambda f: f.stem, stream_floor=_stream_floor,
-                    has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads)
+                    has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads,
+                    live_tokens=_live_tokens)

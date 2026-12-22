@@ -72,5 +72,20 @@ def _skill_loads(home, since):
     return codex_loads(home, since)
 
 
+def _live_tokens(state, line):
+    """A rollout's newest token_count line: the session's running total."""
+    import json
+    if '"token_count"' in line:
+        try:
+            info = ((json.loads(line).get("payload") or {}).get("info") or {})
+        except ValueError:
+            return state
+        tot = info.get("total_token_usage")
+        if tot:
+            state = {**state, "tokens": int(tot.get("input_tokens", 0) or 0) + int(tot.get("output_tokens", 0) or 0)}
+    return state
+
+
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_id=_session_id, has_session=_has_session,
-                    turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads)
+                    turn_parts=True, live_file=_live_file, recent=_recent, skill_loads=_skill_loads,
+                    live_tokens=_live_tokens)

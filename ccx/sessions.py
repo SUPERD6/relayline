@@ -36,6 +36,9 @@ class Sessions:
         `since` (not ccx sub-runs, not its own sub-agents), for what setup reads on a new hub; None = not listed.
     live_file(session, home=None) -> Path | None: the file of a conversation still being written, by its id, for the
         page's live view of a run; None = `session_file` is used.
+    live_tokens(state, line) -> state: folds one line of that conversation's file into state["tokens"], the tokens so
+        far, for the page's live view of a run (it starts from {"tokens": 0}; other keys are the reader's own); None =
+        the page says live tokens are not supported for this tool.
     skill_loads(home, since) -> [(skill name, time)]: each time a shared skill was loaded in its conversations
         (`ccx skills stats`); None = ccx cannot count them for this tool."""
     find: Callable
@@ -51,6 +54,7 @@ class Sessions:
     recent: Callable | None = None
     skill_loads: Callable | None = None
     live_file: Callable | None = None
+    live_tokens: Callable | None = None
 
 
 def _load(ref: str | None):
