@@ -998,6 +998,15 @@ def check_listed(req: Request, p: Paths, cfg: dict) -> None:
             raise
 
 
+def _not_installed(cfg: dict, agent: str) -> str | None:
+    """runners.missing for the program this agent runs on (a provider runs on another agent's); a name no adapter has
+    is left to the checks that know it."""
+    from .runners import missing
+    pv = provider_of(cfg, agent)
+    cli = pv.get("agent", "claude") if pv else agent
+    return missing(cli) if cli in agents.NAMES else None
+
+
 def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
              before_budget: list[dict] | None = None) -> dict:
     """The planned first rung (routing's pick, before the strict floor, cheap-first, a model swap or the budget), the
@@ -1263,6 +1272,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
+    not_there = _not_installed(cfg, req.provider or req.to)
+    if not_there:                # #1658: later, it would leave a record that says `running` with nobody working
+        raise FileNotFoundError(not_there)
     if req.before_start:
         req.before_start(req, prev, not_held)
         req.before_start = None
@@ -1412,6 +1424,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         (run_dir / "brief.md").write_text(restart_brief or req.brief, encoding="utf-8")
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
+    # #1658: a rung of ccx's own choosing on a program that is not here is passed over; the one asked for is
+    gone = [x["rung"] for x in plan if _not_installed(cfg, x["agent"])]
+    plan = [x for x in plan if x["rung"] not in gone] or plan
     from . import quota
     quota.maybe_refresh(p, cfg, [req.to], (req.route or {}).get("quota"))
     if req.route and req.route.get("role_effort_auto"):
@@ -1424,6 +1439,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "task_id": task_id, "dispatch_id": run_id,
         "requested_agent": requested["agent"], "requested_model": requested["model"],
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
+        **({"rungs_not_installed": gone} if gone else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev else None,

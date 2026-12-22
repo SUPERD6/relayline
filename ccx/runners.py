@@ -203,12 +203,19 @@ def find_bin(agent: str) -> str | None:
     return ad.locate() if ad and ad.locate else None
 
 
+def missing(agent: str) -> str | None:
+    """What to tell the person when this agent's program is not on this machine, else None. Every way of handing out
+    work asks here before it writes or starts anything (#1658)."""
+    if find_bin(agent):
+        return None
+    return f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN."
+
+
 def bin_argv(agent: str) -> list[str]:
     """argv prefix for the agent. Overrides may be 'python path/to/fake.py'."""
     b = find_bin(agent)
     if not b:
-        raise FileNotFoundError(
-            f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN.")
+        raise FileNotFoundError(missing(agent))
     if b.endswith(".py"):
         import sys
         return [sys.executable, b]
