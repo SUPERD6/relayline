@@ -155,7 +155,11 @@ class TestSideBySide(Loops):
     def test_a_budget_set_to_0_while_a_piece_runs_starts_no_other(self, how):
         self.add(3, 3)
         wq.set_budget(self.root, 4)
-        threading.Timer(0.1, lambda: wq.set_budget(self.root, 0)).start()
+
+        def one(*a, **kw):
+            wq.set_budget(self.root, 0)
+            return self.one(*a, **kw)
+        workqueue._one = one
         stop, _ = self.run_queue(how)
         self.assertEqual((stop["stopped"], len(self.started)), ("budget reached", 1))
 
