@@ -458,8 +458,7 @@ def cmd_mem(a) -> int:
         if root:
             handoff = project.pending_handoff(root, a.as_, advance=not a.peek, defer=True)
             parts.append(handoff)
-            hints(parts, a.as_)
-            project.commit_handoff()               # #1502: only once the handoff is in the saved output
+            hints(parts, a.as_, on_saved=project.commit_handoff)   # #1509: marked shown once it is saved output
             parts.append(project.delta_text(root, a.as_, advance=not a.peek))
             hints(parts, a.as_)
         from .. import takeover                    # #1201: the other tool stopped mid-task in this folder

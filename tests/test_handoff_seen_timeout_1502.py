@@ -97,3 +97,35 @@ def test_busy_lock_leaves_the_receipt_delivered_not_read(tmp_path):
     st = _ccx("handoff", "--cwd", str(repo), "--receipt-status", "--handoff-id", "baton-busy", cwd=repo)
     assert st.returncode == 0, st.stderr
     assert json.loads(st.stdout)["item"]["state"] == "delivered"     # not claimed as read when it could not be
+
+
+def _start_cut_off(repo, monkeypatch, *, saved: bool):
+    """Run the start hook in this process; it is cut off at the step that would save the handoff text, before the
+    text is saved (`saved=False`) or right after it (`saved=True`), as `hookbudget.checkpoint` orders them."""
+    from ccx import hookbudget
+    from ccx.cli import main
+    real = hookbudget.hints
+
+    def hints(parts, agent, on_saved=None):
+        if any(TEXT in x for x in parts if x):
+            if saved and on_saved:
+                on_saved()
+            raise hookbudget.Exhausted()
+        return real(parts, agent, on_saved)
+    monkeypatch.setattr(hookbudget, "hints", hints)
+    monkeypatch.chdir(repo)
+    try:
+        main(["mem", "delta", "--as", "claude"])
+    except hookbudget.Exhausted:
+        pass
+
+
+def test_start_cut_off_before_the_handoff_is_saved_leaves_it_unseen(tmp_path, monkeypatch):
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    r = _ccx("handoff", "--cwd", str(repo), "--by", "codex", "--to", "claude", f"## Next\n- {TEXT}\n", cwd=repo)
+    assert r.returncode == 0, r.stderr
+    _start_cut_off(repo, monkeypatch, saved=False)
+    assert _seen(repo) == []                     # not printed, so not marked: the next start shows it
+    _start_cut_off(repo, monkeypatch, saved=True)
+    assert len(_seen(repo)) == 1                 # printed by the cut-off hook, so marked once (shown once)

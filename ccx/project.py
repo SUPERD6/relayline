@@ -346,8 +346,9 @@ def _run_commits(later: list) -> None:
     for step in later:
         try:
             step()
-        except Exception:  # noqa: BLE001 — marking as shown is best effort; never break session start
-            pass
+        except Exception as e:  # noqa: BLE001 — marking as shown is best effort; never break session start
+            from . import hooktimeout
+            hooktimeout.note(e, "handoff mark shown")      # one line in hook-errors.jsonl (#971)
 
 
 def _mark_seen(root: Path, me: str, todo: list) -> None:
