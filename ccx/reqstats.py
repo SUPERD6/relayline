@@ -24,6 +24,9 @@ Which number to compare (review of 2026-10-30): the per-request inputs grow thro
 one before), so their median moves with the number of rounds, the very confounder m1h2 hit. The ruler is therefore
 `first_input` (the first request of a fresh session: system prompt + tools + instructions + the task, what a leaner
 start has to lower), `requests`, and the mean input per request; the median is kept per attempt for the record.
+
+What was wasted: `repaid_tokens` (sent before, not read back from the cache: see `repaid`) and `first_cached` (how much
+of `first_input` the cache already held).
 """
 from __future__ import annotations
 
@@ -303,8 +306,9 @@ def _attempt_pairs(cli: str, stdout: str, sid: str | None, since: float, home: P
 def repaid(pairs: list[tuple[int, int]]) -> int:
     """Tokens this attempt paid for in full although it had already sent them: for each request after the first, what
     the one before had sent and this one did not read back from the cache (see REPAID_MIN). A request smaller than the
-    one before it is a shortened history (compaction), other text, and not counted. A lower bound: small losses, and
-    whatever the first request of a resumed session or of a new attempt lost, are left out."""
+    one before it is a shortened history (compaction), other text, and not counted. An estimate, usually low: small
+    losses, and whatever the first request of a resumed session or of a new attempt lost, are left out. Too high when
+    old text was dropped and more new text added in one step, or when a provider reports no cache reads at all."""
     total = 0
     for (before, _), (now, cached) in zip(pairs, pairs[1:]):
         lost = before - cached

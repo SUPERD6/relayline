@@ -126,7 +126,7 @@ def _request_stats(rows: list[tuple]) -> dict:
             "prefix_median": int(statistics.median(pre)) if pre else None,
             "first_input_median": int(statistics.median(first)) if first else None,
             # of the runs that recorded it only: tokens paid in full a second time, and their share of what was sent
-            "repaid_tokens": sum(a for _, a in paid) if paid else None,
+            "repaid_runs": len(paid), "repaid_tokens": sum(a for _, a in paid) if paid else None,
             "repaid_share": round(sum(a for _, a in paid) / sent, 4) if sent else None}
 
 

@@ -137,7 +137,7 @@ class TestLedgerAndPage(Env):
         cx = d["totals"]["by_agent"]["codex"]
         # over the codex runs that recorded it: (4 + 2) / 2 requests a run; the median of the runs' means
         assert (cx["measured_runs"], cx["requests_per_run"], cx["prefix_median"]) == (2, 3.0, 19350)
-        assert (cx["repaid_tokens"], cx["repaid_share"]) == (10000, 0.25)       # of rTwo's 40,000, the one that knows
+        assert (cx["repaid_runs"], cx["repaid_tokens"], cx["repaid_share"]) == (1, 10000, 0.25)       # of rTwo's 40,000, the one that knows
         assert d["totals"]["by_agent"]["claude"]["repaid_share"] is None
         assert "requests_per_run" not in d["totals"]["by_agent"].get("?", {})
         assert (d["totals"]["measured_runs"], d["totals"]["requests_per_run"]) == (3, 3.7)
@@ -147,7 +147,7 @@ class TestLedgerAndPage(Env):
         for lg in ("zh", "en"):
             assert "{n}" in s[lg]["tok_req"] and "{f}" in s[lg]["tok_req_first"] and "{k}" in s[lg]["tok_req_each"]
             assert all(x in s[lg]["tok_req_avg"] for x in ("{n}", "{m}"))
-            assert "{k}" in s[lg]["tok_req_repaid"] and all(x in s[lg]["tok_req_repaid_all"] for x in ("{k}", "{p}"))
+            assert "{k}" in s[lg]["tok_req_repaid"] and all(x in s[lg]["tok_req_repaid_all"] for x in ("{k}", "{p}", "{m}"))
             assert "{f}" in s[lg]["tok_req_first_med"] and "{k}" in s[lg]["tok_req_each_med"]
         assert "{n}" not in s["en"]["tok_req_1"]
 
