@@ -56,7 +56,8 @@ odds, and `say`.
   files, check the result as on a yes below and have it reviewed independently. Still in force: a project's autonomy
   level (L0/L1) may still stop the run before edits (then ask as that output says); with `routing.mode off` don't add
   `--force`; work that costs money or a large share of quota is still asked first. "One offer per piece" is about
-  proposals only. Other people's, team and research projects follow their own rules.
+  proposals only. Other people's, team and research projects follow their own rules. If the person has said no in this
+  conversation to this piece or this kind of work, the no holds over the standing rule: their latest word counts.
 - yes → `ccx run --proposal <id> --minutes <n> [--check "CMD"] "brief"`, **without `--no-ab`** (that flag marks an
   evaluation run, which no statistic counts; a running `ccx trial` may hand the task back to you: then do it and
   close it with `ccx ab done`). Check it (section 4) and always give `ccx verify <run_id> --ok 1|0`.
