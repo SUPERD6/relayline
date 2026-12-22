@@ -217,6 +217,21 @@ def test_without_os_locks_the_block_runs_and_says_so(tmp_path, capsys):
     note.assert_called_once_with("Unlockable", "the test state lock")
 
 
+def test_a_lock_file_that_cannot_be_opened_runs_the_block_without_a_lock(tmp_path, capsys):
+    """The real way take() fails (open raises OSError: a read-only folder, a private path): Unlockable, so hold() runs
+    the block without the lock and says so; a memory write still goes through."""
+    def refused(*a, **k):
+        raise PermissionError(13, "Permission denied")
+
+    p = paths()
+    with mock.patch("ccx.oslock.open", refused, create=True):
+        with oslock.hold(tmp_path / "x.os.lock", 1.0, "the test state"):
+            pass
+        memory.add(p, "written without a lock", by="codex")
+    assert "no lock here (PermissionError" in capsys.readouterr().err
+    assert "written without a lock" in memory._journal(p).read_text(encoding="utf-8")
+
+
 def test_a_board_an_older_ccx_started_gets_its_lock_file_ignored(tmp_path):
     """A project that only uses say/reply on a board an older ccx started: the new lock file stays out of git."""
     root = tmp_path / "proj"
