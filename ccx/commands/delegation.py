@@ -944,12 +944,14 @@ def cmd_ask(a) -> int:
     else:
         if a.effort:
             print(EFFORT_ALONE_NOTE, file=sys.stderr, flush=True)
-        spec = tier_spec_safe(cfg, "T2", to)
+        from ..agents import model_hint, own_model
+        row = tier_spec_safe(cfg, "T2", to)
+        spec = row or own_model(to)
         if not spec:
-            from ..agents import model_hint
             raise ValueError(f"no T2 model configured for {to}{model_hint(to)}")
         model = spec["model"]
-        effort = default_effort(cfg, to, "low")      # takes no effort setting: said by its tier table (#1199)
+        # takes no effort setting: said by its tier table (#1199); the account's own model keeps the account's effort
+        effort = default_effort(cfg, to, "low") if row else spec["effort"]
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=model, effort=effort, ephemeral=True,
                   # #1329: pinned = one rung as named, no model swap, no other vendor (the same switch `way` stages use)
