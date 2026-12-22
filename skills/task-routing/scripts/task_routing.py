@@ -285,7 +285,9 @@ def _published(path: Path, *_stamp) -> dict[str, dict]:
 
 def family(pri: dict, agent: str, model: str) -> str | None:
     """The name in the priors a full name belongs to and is priced by: "opus" for claude-opus-5-5."""
-    return next((r["model"] for r in pri["rungs"] if r["agent"] == agent and f"-{r['model']}-" in f"{model}-"), None)
+    name = re.sub(r"\[[^\]]*\]$", "", model)                     # "opus[1m]": the same model with a longer context
+    return next((r["model"] for r in pri["rungs"] if r["agent"] == agent
+                 and (f"-{r['model']}-" in f"{name}-" or r["model"] == name != model)), None)
 
 
 def with_replacements(pri: dict, table: dict) -> dict:
@@ -293,12 +295,12 @@ def with_replacements(pri: dict, table: dict) -> dict:
     guess of the model it replaces (`guess_of`), as a new rung with nothing learned yet, and with public benchmarks that
     carry its name. The old rungs stay (a lead on that model, or past runs, are still priced by them) with
     `replaced_by`: picks use those only while the new model cannot be used.
-    Every model ever put in use has an entry in [model_prices]: its published price, or None, not known; the pick then
-    estimates with the old model's (`price_assumed`)."""
+    Every model ever put in use has an entry in "agent_prices" {agent: {model: ...}}: its published price, or None, not
+    known; the pick then estimates with the old model's (`price_assumed`)."""
     if not table:
         return pri
     rungs, prices, aliases = [dict(r) for r in pri["rungs"]], dict(pri["prices"]), dict(pri.get("aliases") or {})
-    model_prices = dict(pri.get("model_prices") or {})
+    model_prices, agent_prices = pri.get("model_prices") or {}, {}
     rated = {(r["agent"], r["model"]): r["price"] for r in rungs}
     unpriced = [(a, model, old) for a, olds in table["seen"].items() for model, old in olds.items()
                 if (a, model) not in rated and model not in model_prices]
@@ -307,14 +309,15 @@ def with_replacements(pri: dict, table: dict) -> dict:
         own = rated.get((agent, family(pri, agent, model)))          # its family's price, long prompts and all
         if model in published:                           # what a maker charges for cache writes: as for the old one
             like = prices.get(own or rated.get((agent, old), model_prices.get(old)), {})
-            prices[model] = {k: v for k, v in like.items() if own or k.startswith("cache_write")} | published[model]
-            model_prices[model] = model
+            key = f"{agent}:{model}"
+            prices[key] = {k: v for k, v in like.items() if own or k.startswith("cache_write")} | published[model]
         else:
-            model_prices[model] = own
+            key = own
+        agent_prices.setdefault(agent, {})[model] = key
     for agent, olds in table["use"].items():
         for old, new in reversed(olds.items()):          # two models replaced by one: it starts from the later
             own = {r["effort"]: r for r in rungs if r["agent"] == agent and r["model"] == new}
-            known = rated.get((agent, new), model_prices.get(new))
+            known = rated.get((agent, new)) or agent_prices.get(agent, {}).get(new, model_prices.get(new))
             for r in [r for r in rungs if r["agent"] == agent and r["model"] == old]:
                 r["replaced_by"] = new
                 if r["effort"] in own:                   # the priors rate the new one themselves
@@ -324,7 +327,7 @@ def with_replacements(pri: dict, table: dict) -> dict:
                 rungs.append({k: v for k, v in r.items() if k not in ("replaced_by", "unmeasured")}
                              | {"model": new, "guess_of": old} | ({"price": known} if known else {"price_assumed": True}))
             aliases.setdefault(new, [[re.escape(re.sub(r"[^a-z0-9]", "", new.lower())), 1]])
-    return {**pri, "rungs": rungs, "prices": prices, "model_prices": model_prices, "aliases": aliases}
+    return {**pri, "rungs": rungs, "prices": prices, "agent_prices": agent_prices, "aliases": aliases}
 
 
 def rung_key(r: dict) -> str:

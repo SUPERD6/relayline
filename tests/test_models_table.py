@@ -238,6 +238,39 @@ def test_a_tool_paid_per_token_is_picked_on_the_old_model_until_the_new_ones_pri
     assert "deepseek-v5" in picked(p, 3, ["deepseek"])[0]
 
 
+OWN = '[providers.%s]\nagent = "claude"\nmodels = ["m"]\nprices."%s" = { input = 7.0, cached = 0.7, output = 9.0 }\n'
+
+
+def test_a_price_the_person_wrote_counts_for_the_pick_and_before_the_published_one(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[providers.deepseek]\nprices."deepseek-v5" = { input = 0.1, cached = 0.01, output = 0.2 }\n',
+                            encoding="utf-8")
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+    assert "deepseek-v5" in picked(p, 3, ["deepseek"])[0]
+    mine = learn.price_usd(p, "deepseek", "deepseek-v5", USAGE)
+    publish(p, **{"deepseek/deepseek-v5": 50})
+    assert mine and learn.price_usd(p, "deepseek", "deepseek-v5", USAGE) == mine
+
+
+def test_another_tools_price_for_the_same_name_is_its_own(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text(OWN % ("gw", "claude-opus-5-5"), encoding="utf-8")
+    assert learn.price_usd(p, "gw", "claude-opus-5-5", USAGE) == 7.0
+    publish(p, **{"anthropic/claude-opus-5-5": 5})
+    use(p, "claude-opus-5-5", "opus", "claude")
+    assert learn.price_usd(p, "gw", "claude-opus-5-5", USAGE) == 7.0
+    assert learn.price_usd(p, "claude", "claude-opus-5-5", USAGE) == 5
+    assert learn.price_usd(p, "kimi", "claude-opus-5-5", USAGE) is None                # still refused there
+
+
+def test_the_long_context_name_keeps_its_models_price(p):
+    was = learn.price_usd(p, "claude", "opus[1m]", USAGE)
+    use(p, "opus[1m]", "opus", "claude")
+    assert was and learn.price_usd(p, "claude", "opus[1m]", USAGE) == was
+    back(p)
+    assert learn.price_usd(p, "claude", "opus[1m]", USAGE) == was
+
+
 @pytest.mark.parametrize("new,old", [(NEW, SOL), ("gpt-6.3-astra", "gpt-6-astra")])    # its own are copies
 def test_a_copied_ability_moves_no_other_model(p, new, old):
     tr = learn.module(p, "routing")

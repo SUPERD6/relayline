@@ -110,7 +110,7 @@ class TestReplacedModel(DeepSeekEnv):
                      env={"DEEPSEEK_API_KEY": "dk", "FAKE_UNSUPPORTED_CLAUDE": "deepseek-flash"})
         rec = self.rec(json.loads(r.stdout)["run_id"])
         self.assertIn("model not found", rec["error"])
-        self.assertNotIn("no rating", rec["error"])
+        self.assertIn("did not swap in deepseek-v5: deepseek: no price for model", rec["error"])
         attempts = rec["attempts"]
         self.assertEqual([(a["model"], a["kind"]) for a in attempts], [("deepseek-flash", "model")])
 

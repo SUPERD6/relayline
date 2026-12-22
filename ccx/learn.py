@@ -94,6 +94,28 @@ def tier_plan(p: Paths, tradeoff, brief: str = "", minutes: float | None = None,
     return tr.tier_plan(tradeoff, brief, minutes, files, lead_ctx, policy)
 
 
+def _priors(p: Paths, tr) -> dict:
+    """The price table, with the price a person wrote ([providers.<name>] prices) for a model `ccx models use` put in use:
+    it comes before the published one, and a model with one is no longer estimated."""
+    pri = tr.load_priors()
+    put_in_use = pri.get("agent_prices")
+    if not put_in_use:
+        return pri
+    from .config import load_config
+    cfg = readscope.held(("config", str(p.hub), str(p.settings), str(p.user_tiers)), lambda: load_config(p))
+    for agent, models in put_in_use.items():
+        own = ((cfg.get("providers") or {}).get(agent) or {}).get("prices") or {}
+        for model in models:
+            if {"input", "cached", "output"} <= set(own.get(model) or ()):
+                key = models[model] = f"{agent}:{model}"
+                pri["prices"][key] = own[model]
+                for r in pri["rungs"]:
+                    if (r["agent"], r["model"]) == (agent, model):
+                        r.pop("price_assumed", None)
+                        r["price"] = key
+    return pri
+
+
 def _listed(pri: dict, allow, keep: str | None = None) -> dict:
     """The price rows routing may choose from. `allow` (security.allowed_models, #1059): a function (agent, model) ->
     bool; only the rungs it accepts stay, so a pick and its ladder never name a model the list does not allow (not a
@@ -111,7 +133,7 @@ def pick(p: Paths, b: float, agents: list[str], tradeoff: str, verifiable: bool 
     """-> {rung, agent, model, effort, ladder:[rung...], p, advice, b}. With `allow`, raises ValueError when no
     allowed rung is left for `agents`."""
     tr = module(p, "routing")
-    pri, st = _listed(tr.load_priors(), allow), tr.load_state()
+    pri, st = _listed(_priors(p, tr), allow), tr.load_state()
     kw = dict(tradeoff=model_tradeoff(tradeoff), verifiable=verifiable, max_escalations=max_escalations)
     try:
         res = tr.route(b, pri, st, agents, mode=mode, kind=kind or task_kind(mode), quota=known_quota(quota, p),
@@ -172,7 +194,7 @@ def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tok
         return None                                      # an older installed skill copy
     q = known_quota(quota, p)
     tradeoff = model_tradeoff(tradeoff)
-    pri, st = _listed(tr.load_priors(), allow, lead), tr.load_state()
+    pri, st = _listed(_priors(p, tr), allow, lead), tr.load_state()
     try:
         out = tr.three_way(b, pri, st, lead, delegate_agents, ctx_tokens, remaining_turns, tradeoff=tradeoff,
                            needs=tuple(needs), quota=q, kind=kind, risk=risk, lead_ctx=lead_ctx)
@@ -478,12 +500,13 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     try:
         tr = module(p, "routing")
         # a report call reads the price table once (readscope: in memory, that call only); only read below
-        pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), tr.load_priors)
+        pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), lambda: _priors(p, tr))
     except Exception:  # noqa: BLE001
         return None
     mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
-    # price_assumed: a replacement (`ccx models use`) with an estimate for the pick; [model_prices] says what is known
-    rs, named = [r for r in pri["rungs"] if r["agent"] == agent], pri.get("model_prices") or {}
+    # price_assumed: a replacement (`ccx models use`) with an estimate for the pick; "agent_prices" says what is known
+    rs = [r for r in pri["rungs"] if r["agent"] == agent]
+    named = {**(pri.get("model_prices") or {}), **((pri.get("agent_prices") or {}).get(agent) or {})}
     r = next((r for r in rs if r["model"] == model and not r.get("price_assumed")), None)
     if not r and (model or "") not in named:
         r = next((r for r in rs if r["model"] in (model or "")            # "claude-opus-5-5" -> opus

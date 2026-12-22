@@ -57,8 +57,8 @@ def in_use(p) -> dict:
 
 
 def apply(cfg: dict, use: dict) -> dict:
-    """`cfg` with every replaced model in [tiers], [review] also and [providers.*] models written as the one that
-    runs. A new dict."""
+    """`cfg` with every replaced model in [tiers], [review] by and also, and [providers.*] models written as the
+    one that runs. A new dict."""
     if not use:
         return cfg
 
@@ -148,7 +148,7 @@ def _notes(p, cfg: dict, agent: str, new: str) -> list[str]:
         out.append("no price known yet, looked up again when the published list is refreshed: until then " + (
             "ccx refuses to run it, as this tool is paid per token" if paid else
             "what its runs cost shows as unknown"))
-    elif family and new not in tr.published_prices():
+    elif family and new not in tr.published_prices() and agent not in (cfg.get("providers") or {}):
         out.append(f"no price of its own published yet: priced as {family}")
     if new not in (tr.listed_models(agent) or {new}):
         out.append(f"{agent}'s own list on this computer does not have {new}: a pick by difficulty stays on the old model "
