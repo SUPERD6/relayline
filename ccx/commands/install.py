@@ -22,7 +22,8 @@ def cmd_selftest(a) -> int:
     p = paths()
     cfg = load_config(p)
     agents = [x.strip() for x in a.agents.split(",")] if a.agents else auto_agents(cfg, installed_agents(), tier="T1")
-    cheapest = {ag: tier_spec_safe(cfg, "T1", ag) for ag in agents}
+    from ..agents import own_model
+    cheapest = {ag: tier_spec_safe(cfg, "T1", ag) or own_model(ag) for ag in agents}
     jobs = [(ag, cheapest[ag], None) for ag in agents]
     if a.provider:              # every model of that provider, through its agent CLI, instead of the agents' own
         pv = (cfg.get("providers") or {}).get(a.provider) or {}

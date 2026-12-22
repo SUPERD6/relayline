@@ -555,7 +555,7 @@ def kind_history(state: dict, agents: list[str], kind: str | None) -> dict | Non
 
 # attempt failures that say nothing about the model's ability: record_outcomes skips them, and so does the backfill
 NOT_ABILITY = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
-               "user_stopped", "killed", "interrupted")
+               "user_stopped", "killed", "interrupted", "refused")      # refused: the settings stopped it
 
 
 # when kind recording shipped (#437, the commit time, not when a person installed it: runs between the two are
