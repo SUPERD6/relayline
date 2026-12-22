@@ -153,7 +153,7 @@ def test_a_file_that_cannot_be_opened_is_counted(p, work):
     assert ui.board_entries(page, work) == ui.board_entries(desk, work) != []
     f.unlink()
     f.mkdir()
-    assert [e["id"] for e in ui.board_entries(page, work)] == [1] and ui.board_entries(desk, work) == []
+    assert [e["id"] for e in ui.board_entries(page, work)] == [1] and len(ui.board_entries(desk, work)) == 1
     assert page.skipped[f] == desk.skipped[f] == 1
     f.rmdir()
     assert ui.board_entries(page, work) == [] and page.skipped[f] == 0       # no board is not a damaged one
@@ -182,7 +182,7 @@ def test_a_file_that_stays_shut_keeps_showing_what_was_read(p, work, locked):
     locked.add(f)
     for _ in range(3):
         assert [e["id"] for e in ui.board_entries(page, work)] == [1, 2] and page.skipped[f] == 2
-        assert ui.board_entries(desk, work) == [] and desk.skipped[f] == 1
+        assert [e["id"] for e in ui.board_entries(desk, work)] == [1, 2] and desk.skipped[f] == 2
     locked.clear()
     for rd in (page, desk):
         assert [e["id"] for e in ui.board_entries(rd, work)] == [1, 2, 3] and rd.skipped[f] == 1
@@ -263,6 +263,53 @@ def test_a_refused_queue_is_named(tmp_path, desk, clerk):  # noqa: F811
     with pytest.raises(Refused, match="queue_unreadable"):
         clerk.prepare(_job(row))
     assert "queue_unreadable:[" in (STATIC / "workbench.js").read_text(encoding="utf-8")
+
+
+class Held:
+    """Refuses to open `f` the first `times` times."""
+    def __init__(self, monkeypatch, f, times):
+        self.f, self.left, self.slept = f, times, 0
+        monkeypatch.setattr(ui, "open", self.open, raising=False)
+        monkeypatch.setattr(ui.time, "sleep", self.sleep)
+
+    def open(self, f, *a, **kw):
+        if f == self.f and self.left > 0:
+            self.left -= 1
+            raise PermissionError(13, "held by another program")
+        return open(f, *a, **kw)
+
+    def sleep(self, seconds):
+        self.slept += seconds
+
+
+def test_a_queue_held_for_a_moment_does_not_stop_a_verdict(tmp_path, desk, clerk, monkeypatch):  # noqa: F811
+    work = tmp_path / "work"
+    row = _piece(desk, work)
+    Held(monkeypatch, queue.journal(work), 3)
+    preview = clerk.prepare(_job(row))
+    Held(monkeypatch, queue.journal(work), 3)
+    clerk.confirm({"nonce": preview["nonce"]})
+    assert queue.load(work)["items"]["q1"]["verdict"] is True
+
+
+def test_a_queue_that_stays_held_is_the_reason_given(tmp_path, desk, clerk, monkeypatch):  # noqa: F811
+    work = tmp_path / "work"
+    row = _piece(desk, work)
+    before = _records(desk.p, work)
+    held = Held(monkeypatch, queue.journal(work), 10 ** 6)
+    with pytest.raises(Refused, match="queue_unreadable"):
+        clerk.prepare(_job(row))
+    assert 0 < held.slept < 4 and _records(desk.p, work) == before
+
+
+def test_the_workbench_list_keeps_a_queue_it_cannot_open_just_now(tmp_path, desk, monkeypatch):  # noqa: F811
+    work = tmp_path / "work"
+    _piece(desk, work)
+    queue.add(work, "Two", "b")
+    held = Held(monkeypatch, queue.journal(work), 1)
+    index = desk.snapshot()
+    assert [t["status"] for t in index["tasks"]] == ["review"] and index["incomplete"] == 1 and not held.slept
+    assert len(desk.snapshot()["tasks"]) == 2
 
 
 def test_a_line_queue_commands_skip_does_not_stop_a_verdict(tmp_path, desk, clerk):  # noqa: F811

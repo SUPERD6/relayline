@@ -146,9 +146,15 @@ class Clerk:
         self.pending: dict[str, dict] = {}
 
     def _find(self, key: str, revision: str, action: str):
-        """The item as the records say now: a fresh read, never a cached last-good copy."""
-        index, entries = workbench.collect(ui.Reader(self.p, keep_last=False), self.project, self.days)
+        """The item as the records say now: a fresh read, never a cached last-good copy. A file another program holds
+        for a moment is asked for again, as `queue.load` does (#1580)."""
+        rd = ui.Reader(self.p, keep_last=False, wait=3)
+        index, entries = workbench.collect(rd, self.project, self.days)
         entry = entries.get(key)
+        # Without its queue a piece is not listed, or its run stands alone: "changed" would be the wrong reason.
+        held = {f for f in rd.shut if f == queue.journal(f.parents[2])}
+        if action != "reply" and (queue.journal(entry.root) in held if entry else held):
+            raise Refused("queue_unreadable")
         if entry is None:
             raise Refused("changed", now=None)
         if action != "reply" and entry.item:

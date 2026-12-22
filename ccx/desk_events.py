@@ -152,7 +152,7 @@ def _scratch_roots(p):
 def collect(p, project, days):
     """Decorate just the command's rows. The page's three fingerprints and its write rules stay untouched."""
     from . import workbench
-    index, entries = workbench.collect(ui.Reader(p, keep_last=False), project, days, scratch=_scratch_roots(p))
+    index, entries = workbench.collect(ui.Reader(p, keep_last=False, wait=3), project, days, scratch=_scratch_roots(p))
     for entry in entries.values():
         entry.row["event"] = _event(p, entry, index["generated"])
     return index

@@ -113,11 +113,12 @@ class Reader:
     """Keeps what it read between polls: a file is parsed again only when its mtime or size changed, and the
     ledger and live session files are read from where the last read stopped."""
 
-    def __init__(self, p: Paths, *, keep_last: bool = True):
+    def __init__(self, p: Paths, *, keep_last: bool = True, wait: float = 0):
         self.p = p
         self.config = console.DisplayConfig()
         self.codex_source = {}
         self.keep_last = keep_last                  # False: a half-written file reads as None, not the last copy
+        self.patience = round(wait / 0.05)          # how often `records` may ask again for files that are held, in all
         self._json: dict[Path, tuple] = {}
         self._tail: dict[tuple, dict] = {}
         self.skipped: dict[Path, int] = {}          # journal -> its lines `records` could not read
@@ -208,23 +209,31 @@ class Reader:
     def records(self, f: Path, read_line) -> list[dict]:
         """Every record of a ledger, board or queue file, reading only what was added since the last call. The file's
         owner says what a line is: `read_line(line)` -> a record, or None when it cannot be read. Those lines are
-        counted in `skipped`, and so is a file that cannot be opened (meanwhile it gives what was read before with
-        `keep_last`, else nothing). A last line without its newline is a record once it is whole, as in the owner's own
+        counted in `skipped`, and so is a file that cannot be opened (named in `shut`; meanwhile it gives what was read
+        before). A last line without its newline is a record once it is whole, as in the owner's own
         reading; half of one is still being written: no record, not counted."""
         key = (f, _fold_record.__name__)                # one state per file: it has one owner
         last = self._tail.get(key)
         self.shut.discard(f)
-        try:
-            self.lines(f, _fold_record, {"read": read_line, "rows": [], "bad": 0}, strict=True)
-        except (FileNotFoundError, NotADirectoryError):
-            self.skipped[f] = 0
-            return []
-        except OSError:
-            self.shut.add(f)
-            if not (last and self.keep_last):
-                self.skipped[f] = 1
+        while True:
+            try:
+                self.lines(f, _fold_record, {"read": read_line, "rows": [], "bad": 0}, strict=True)
+                break
+            except (FileNotFoundError, NotADirectoryError):
+                self.skipped[f] = 0
                 return []
-            self._tail[key] = last                      # `lines` dropped it: the next failed read needs it too
+            except OSError as exc:
+                if last:
+                    self._tail[key] = last              # `lines` dropped it: the next failed read needs it too
+                if isinstance(exc, PermissionError) and self.patience > 0:
+                    self.patience -= 1
+                    time.sleep(0.05)
+                    continue
+                self.shut.add(f)
+                if not last:
+                    self.skipped[f] = 1
+                    return []
+                break
         t = self._tail[key]
         self.skipped[f] = t["state"]["bad"] + (f in self.shut)
         rest = t["rest"].decode("utf-8", errors="surrogateescape")
