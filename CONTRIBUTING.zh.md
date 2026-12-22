@@ -65,7 +65,7 @@ Linux 还会运行 `cargo deny check`。使用 Python 包无需安装 Rust。
    `CCX_WRITE_VENDOR_BASELINE=1 python -m pytest -q tests/test_vendor_combos.py::test_both_installed_matches_the_baseline tests/test_vendor_install.py::test_both_installed_matches_the_install_baseline`。
 7. 对真的命令行跑一次，在 PR 里写清楚（版本、跑了什么、得到了什么）。
 8. 可选：适配器里的 `sessions` 指向一个 `ccx.sessions.Sessions`（写 `"module:NAME"`，例子见 `ccx/agents/sessions_codex.py`）：ccx 怎么找、怎么读这家自己的会话和用量。填了以后，交接（`ccx handoff --from-transcript`）、记忆建议、主导的用量和最近会话列表都能读到它，通用代码不用改（`tests/test_read_sessions_1199.py` 用一个编出来的格式演示）。没填时 ccx 如实说还读不了这家的会话，也不给它记任何数。
-9. 可选：适配器里的 `takeover` 指向它会话记录的读取器，这样它断在半路时，下一家主导会被告知（`ccx/takeover.py`；例子见 `ccx/agents/takeover_codex.py`）。没填就跳过。读进度的命令（`ccx handoff --from-transcript`）填了第 8 步的 `sessions` 就能读它。
+9. 可选：适配器里的 `takeover` 指向它会话记录的读取器，这样它断在半路时，下一家主导会被告知（`ccx/takeover.py`；例子见 `ccx/agents/takeover_codex.py`）。没填就跳过。读进度的命令（`ccx handoff --from-transcript`）填了第 8 步的 `sessions` 就能读它；用量还读不了时，也可以只填 `handoff`（一个带 `find` / `read` 的对象，例子见 `ccx/agents/agy_transcript.py`）。
 
 ## 提交 PR
 

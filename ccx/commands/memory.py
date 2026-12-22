@@ -216,6 +216,11 @@ def _readable() -> list[str]:
     return sorted({*sessions.readable(), *(a.name for a in all_adapters() if a.handoff)})
 
 
+def _sessions_readable() -> tuple[str, ...]:
+    from .. import sessions
+    return sessions.readable()
+
+
 def _installed_readable() -> list[str]:
     from ..runners import find_bin
     return [a for a in _readable() if find_bin(a)]
@@ -812,7 +817,7 @@ def register(sub) -> None:
     mr.add_argument("--json", action="store_true")
     sg =msub.add_parser("suggest", help="gather notes worth keeping from a lead session (the person's preferences, "
                          "decisions, pitfalls); nothing is written until you accept")
-    sg.add_argument("--from-transcript", choices=_readable())
+    sg.add_argument("--from-transcript", choices=sorted(_sessions_readable()))      # usage read: not antigravity
     sg.add_argument("--session", help="a session id instead of the newest here")
     sg.add_argument("--max", type=int, default=6)
     sgs = msub.add_parser("suggestions", help="suggested notes waiting for your yes or no (the first 3; --all)")

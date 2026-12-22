@@ -124,7 +124,8 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    cannot read that tool's sessions yet and counts nothing for it.
 9. Optional: `takeover` in the adapter names a reader of its session files, so the next lead (another tool) is told
    when it stopped mid-task (`ccx/takeover.py`; `ccx/agents/takeover_codex.py` is an example). Without one the tool
-   is skipped. Its read command (`ccx handoff --from-transcript`) reads the tool once `sessions` (step 8) is filled in.
+   is skipped. Its read command (`ccx handoff --from-transcript`) reads the tool once `sessions` (step 8) is filled in, or
+   `handoff` alone (an object with `find` / `read`, for a tool whose usage is not read yet; `ccx/agents/agy_transcript.py`).
 
 ## Pull requests
 

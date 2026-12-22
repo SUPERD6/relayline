@@ -935,9 +935,12 @@ plugin's hook or `ccx sync`; Codex from `ccx sync` (Codex can carry plugin hooks
 the plugin leaves Codex's hooks to `ccx sync`); without a hook, the task-checkpoint skill tells the model to run the
 same command when the person says "continue". Two layers: the rules above live once in `ccx/takeover.py`; each tool
 only says where its sessions for a folder are and where the last turn stands (a reader named by `takeover` in its
-adapter, see `ccx/agents/_template.py`). Claude Code and Codex have readers; a tool without one is skipped, and a new
-tool needs only its reader (a test registers a made-up third tool that way). `ccx handoff --from-transcript` still
-reads only Claude Code and Codex, so for a new tool the notice comes but its read command does not work until #1220. The stop marks follow real files: on 2026-12-16 the local
+adapter, see `ccx/agents/_template.py`). Claude Code, Codex and Antigravity have readers; a tool without one is skipped, and a
+new tool needs only its reader (a test registers a made-up third tool that way). The read command reads a tool whose
+adapter names `sessions`, or `handoff` alone (Antigravity: its usage is not read). Antigravity's reader cannot yet
+tell a turn waiting on the person's approval, or one the person cancelled, from an unfinished one, and no stop record
+has been seen, so it only ever gives the read-only "may still be running, ask first" notice; on one machine's 51
+logs (2026-12-22, numbers only) nothing the person started was offered. The stop marks follow real files: on 2026-12-16 the local
 sessions of one machine were read without changing them (numbers only): Codex Desktop ends a usage-limit stop with
 `task_complete` carrying `error.codex_error_info = "usage_limit_exceeded"` (7 such stops in 26 sessions), and Claude
 Code's API-error record carries `error: "rate_limit"`. Run over that machine's main sessions of the last 14 days:

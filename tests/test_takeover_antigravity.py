@@ -91,16 +91,41 @@ class TestNotice(Base):
         self.assertIn(f"--from-transcript antigravity --session {CID} --to claude --print", out)
         self.assertNotIn("antigravity's session", self.delta())                 # once
 
-    def test_an_error_after_work_is_a_stop(self):
-        self.conversation(user(ASK), step(EDIT), result(), step(RUN, i=3), result(i=4, error="model unavailable"))
-        self.assertIn(STOPPED, self.delta())
+    def test_a_tool_error_is_never_taken_as_a_stop(self):
+        # the model usually goes on after a failed tool; with no finish mark it may still be running: ask first
+        self.conversation(user(ASK), step(EDIT), result(), step(RUN, i=3), result(i=4, error="exit 1: 2 failed"))
+        out = self.delta()
+        self.assertIn(OPEN, out)
+        self.assertNotIn(STOPPED, out)
 
-    def test_a_usage_limit_error_is_a_quota_stop(self):
+    def test_an_error_reading_like_a_usage_limit_is_said(self):
         self.conversation(user(ASK), step(EDIT), result(), step(RUN, i=3),
                           result(i=4, error="You have reached your usage limit."))
         out = self.delta()
-        self.assertIn(STOPPED, out)
-        self.assertIn("usage limit", out)
+        self.assertIn(OPEN, out)
+        self.assertIn("usage limit was full", out)
+
+    def test_a_new_request_is_offered_again_and_a_new_one_with_no_work_is_not(self):
+        log = self.conversation(user(ASK), step(EDIT), result())
+        self.assertIn(OPEN, self.delta())
+        with open(log, "a", encoding="utf-8", newline="") as fh:
+            fh.write(json.dumps(step(text="Done.", i=3)) + "\n" + json.dumps(user("now the docs", i=4)) + "\n")
+        self.assertNotIn("antigravity", self.delta())                            # asked, nothing done yet
+        with open(log, "a", encoding="utf-8", newline="") as fh:
+            fh.write(json.dumps(step(EDIT, i=5)) + "\n" + json.dumps(result(i=6)) + "\n")
+        out = self.delta()
+        self.assertIn(OPEN, out)
+        self.assertIn("now the docs", out)
+
+    def test_a_request_far_back_with_work_before_the_tail(self):
+        from ccx import takeover as tk
+        reads = [step(READ, i=10 + n) for n in range(4)]
+        pad = {**step(READ, i=1), "content": "y" * (tk.WINDOW + 4096)}            # the edit: past the request's window
+        big = {**result(i=99), "content": "x" * (tk.TAIL + 4096)}                 # and before the tail
+        self.conversation(user(ASK), pad, step(EDIT, i=2), big, *reads)
+        out = self.delta()
+        self.assertIn(OPEN, out)
+        self.assertIn(ASK, out)
 
     def test_a_finished_answer_is_not_offered(self):
         self.conversation(user(ASK), step(EDIT), result(), step(text="Done: delimiter added, tests pass.", i=3))
@@ -155,6 +180,19 @@ class TestHandoff(Base):
         r = self.handoff("--session", "no-such-conversation")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no antigravity session file found", r.stdout)
+
+    def test_a_failure_is_tied_only_to_the_command_just_before_it(self):
+        self.conversation(user(ASK), step(RUN), result(), step(READ, i=3), result(i=4, error="no such file"),
+                          step(RUN, READ, i=5), result(i=6, error="exit 1"))
+        r = self.handoff()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("no such file", r.stdout)
+        self.assertNotIn("exit 1", r.stdout)
+
+    def test_mem_suggest_does_not_offer_it(self):
+        r = self.ccx("mem", "suggest", "--from-transcript", "antigravity")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("invalid choice", r.stderr)
 
     def test_listed_among_the_readable_tools_but_its_usage_is_still_not_read(self):
         from ccx import sessions

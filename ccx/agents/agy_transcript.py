@@ -13,9 +13,15 @@ object a line with `type`, `status`, `source`, `step_index`, `created_at` (ISO, 
   PLANNER_RESPONSE  the model's step: `content` (its words, may be absent) and `tool_calls` [{name, args}];
   GENERIC           a tool's result; `status` ERROR with `error` (a string) when it failed;
   SYSTEM_MESSAGE / CHECKPOINT: not the conversation itself.
-Tools that change things: `edit_file` / `write_file` (args `Path`), `run_command` (`CommandLine`). Not known: what
-the last record of a conversation killed mid-step looks like (a step still `RUNNING` is taken as unfinished), and the
-words of a usage-limit stop (quota is judged from the error's own text, as for the other tools)."""
+Tools that change things: `edit_file` / `write_file` (args `Path`), `run_command` (`CommandLine`).
+
+What it can tell: a turn whose last step is the model's words with no tool call is finished; any other turn that did
+work has no finish mark, so the notice is the read-only "may still be running, ask first" one, never "stopped" (no stop
+record has been seen). Not told apart yet: a turn waiting on the person's approval, and one the person cancelled; both
+read as unfinished. Not known: the variables Antigravity sets for a command it runs (no `parent_env`), and the words
+of a usage-limit stop (an error reading like one is said). Checked read-only on that machine's 51 logs (2026-12-22,
+counts only): 42 were judged finished (33) or without work (9), so nothing is said; the 9 judged unfinished were all
+ccx's own runs, which `find` leaves out."""
 from __future__ import annotations
 
 import json
@@ -69,12 +75,12 @@ def conversations(folders, since: float) -> list[tuple[float, int, Path, str]]:
         for cid, uris, parent in rows:
             if parent or not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", cid):
                 continue
-            if not any(ns._here(f, here) for f in ns._agy_folders(uris)):
-                continue
-            f = _log(store, cid)
-            try:
+            try:                                        # one damaged row hides only itself
+                if not any(ns._here(f, here) for f in ns._agy_folders(uris)):
+                    continue
+                f = _log(store, cid)
                 st = f.stat()
-            except OSError:
+            except (OSError, ValueError, TypeError, RuntimeError):
                 continue
             if st.st_mtime >= since:
                 out.append((st.st_mtime, st.st_size, f, cid))
@@ -130,18 +136,24 @@ def state(lines: list[str], st: dict | None = None) -> dict:
                 st["turn"] = "open"
             elif e.get("status") == "DONE" and str(e.get("content") or "").strip():
                 st["turn"] = "done"
-        elif kind == "GENERIC" and st["turn"] in ("open", "stopped"):
+        elif kind == "GENERIC" and st["turn"] == "open":
+            # a tool came back; the agent goes on, or was cut off. A tool's error is not a stop (the model usually
+            # goes on), so no turn here is ever taken as stopped: with no finish mark it may still be running, and the
+            # notice says so. An error that reads like a usage limit is said ("its usage limit was full").
             if e.get("status") == "ERROR":
                 err = e.get("error") if isinstance(e.get("error"), str) else json.dumps(e.get("error"))
-                st.update(turn="stopped", why="quota" if tk.looks_like_quota(err) else "error")
-            else:
-                st["turn"] = "open"                     # a tool came back; the agent goes on (or was cut off)
+                st["why"] = "quota" if tk.looks_like_quota(err) else st["why"]
     return st
 
 
 def _prompt(line: bytes) -> bool:
     e = tk.parse_line(line.decode("utf-8", "replace"))
     return isinstance(e, dict) and e.get("type") == "USER_INPUT" and bool(request(e.get("content")))
+
+
+def _work_line(line: bytes) -> bool:
+    e = tk.parse_line(line.decode("utf-8", "replace"))
+    return isinstance(e, dict) and e.get("type") == "PLANNER_RESPONSE" and any(c in WORK for c in _calls(e))
 
 
 def read(f: Path, size: int, deadline: float) -> dict:
@@ -153,10 +165,14 @@ def read(f: Path, size: int, deadline: float) -> dict:
         if start and not st["ask"] and st["turn"] in (None, "open", "stopped"):
             at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
             if at is not None:
-                first = state(tk.lines_between(fh, at, start, True))
+                end = min(at + tk.WINDOW, start)
+                first = state(tk.lines_between(fh, at, end, True))
                 if first["ask"]:
                     st = state(lines, first) if st["turn"] is None else st
                     st.update(ask=first["ask"], key=first["key"], work=st["work"] or first["work"])
+                    if not st["work"] and st["turn"] == "open" and end < start:
+                        st["work"] = tk.rfind_back(fh, start, deadline, (b'"PLANNER_RESPONSE"',), _work_line,
+                                                   floor=at) is not None
         return st
 
 
@@ -193,16 +209,17 @@ def read_handoff(path: Path) -> dict:
             if text:
                 d["final"] = text
                 d["texts"].append(text)
-            for c in e.get("tool_calls") or []:
-                if not isinstance(c, dict) or not isinstance(c.get("args"), dict):
-                    continue
-                last = ""
+            calls = [c for c in e.get("tool_calls") or [] if isinstance(c, dict) and isinstance(c.get("args"), dict)]
+            last = ""                                   # a failure is a command's only when it is the step's one call
+            for c in calls:
                 if c.get("name") in FILES and isinstance(c["args"].get("Path"), str):
                     d["files"].append(c["args"]["Path"])
-                elif c.get("name") == "run_command" and isinstance(c["args"].get("CommandLine"), str):
+                elif c.get("name") == "run_command" and isinstance(c["args"].get("CommandLine"), str) \
+                        and len(calls) == 1:
                     last = c["args"]["CommandLine"]
-        elif kind == "GENERIC" and e.get("status") == "ERROR" and last:
-            d["failed"].append({"cmd": last, "exit": "error", "out": redact(str(e.get("error") or ""))[-300:]})
+        elif kind == "GENERIC":                         # the result of the step just before
+            if e.get("status") == "ERROR" and last:
+                d["failed"].append({"cmd": last, "exit": "error", "out": redact(str(e.get("error") or ""))[-300:]})
             last = ""
     d["files"] = list(dict.fromkeys(d["files"]))
     return d

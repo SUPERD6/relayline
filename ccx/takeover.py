@@ -6,7 +6,7 @@ showing a stop once (`commit`), what the new lead is told (`notice`), and when t
 Each tool brings only its own `Reader` (named by `takeover` in its adapter, `ccx/agents/<name>.py`): where its
 sessions for a folder are, where the last turn of one stands, and which variables show it started this process. A
 tool whose adapter names no reader is skipped quietly. Adding a tool = adding its reader; nothing here changes.
-Readers today: `ccx/agents/takeover_claude.py`, `ccx/agents/takeover_codex.py`.
+Readers today: `ccx/agents/takeover_claude.py`, `ccx/agents/takeover_codex.py`, `ccx/agents/agy_transcript.py`.
 
 `ccx mem delta --as <tool>` (the session-start hook) calls `start_line`. When the newest main session of another tool
 in this folder has a last turn that changed files or ran commands and then either ended on a usage limit or an

@@ -451,9 +451,11 @@ git 状态；什么都不写，也不起模型）。同一轮只提示一次，�
 技能仍会让模型跑读进度的命令。Claude Code 靠插件自带的钩子或 `ccx sync`；Codex 靠
 `ccx sync`（Codex 插件里的钩子要用户手动信任才会跑，所以插件不带 Codex 钩子）；没有钩子时，task-checkpoint 技能让模型在
 用户说「继续」时跑同一条命令。分两层：上面这些规则在 `ccx/takeover.py` 里只写一份；每一家只说明自己在这个文件夹的会话记录在哪、
-最后一轮停在哪（适配器里的 `takeover` 指向它的读取器，见 `ccx/agents/_template.py`）。现在 Claude Code 和 Codex 有读取器；
-没有读取器的一家直接跳过，接新的一家只加它的读取器（有测试注册一个编出来的第三家来验证）。`ccx handoff --from-transcript`
-仍只读 Claude Code 和 Codex，所以新的一家提示会出来，但提示里的读进度命令要等 #1220 才能用。收尾标记按真实记录认：2026-12-16 在一台机器上只读地查过本机会话（只数数，不改文件）：Codex Desktop 额度停写的是带
+最后一轮停在哪（适配器里的 `takeover` 指向它的读取器，见 `ccx/agents/_template.py`）。现在 Claude Code、Codex 和 Antigravity 有读取器；
+没有读取器的一家直接跳过，接新的一家只加它的读取器（有测试注册一个编出来的第三家来验证）。读进度的命令能读适配器里填了
+`sessions` 的一家，或只填了 `handoff` 的一家（Antigravity：它的用量还不读）。Antigravity 的读取器还分不出「在等用户批准」
+「用户自己取消了」和「没做完」，也没见过真的停下的记录，所以它只给「可能还在跑，先问」那种只读提示；在一台机器的 51 段记录上
+只读地数过（2026-12-22，只数数），用户自己开的对话一段都没被提示。收尾标记按真实记录认：2026-12-16 在一台机器上只读地查过本机会话（只数数，不改文件）：Codex Desktop 额度停写的是带
 `error.codex_error_info = "usage_limit_exceeded"` 的 `task_complete`（26 个会话里 7 次），Claude Code 的接口出错记录带
 `error: "rate_limit"`。在这台机器最近 14 天的主会话上跑一遍：Codex 10 个，判成断在半路 1 个（它的收尾正是那次额度停），
 正常做完 9 个；Claude Code 563 个，断在半路 0 个，没有收尾标记 1 个（超过 72 小时，不会提示），正常做完 527 个，其余是没动手

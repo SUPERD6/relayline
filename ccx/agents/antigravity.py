@@ -234,7 +234,7 @@ ADAPTER = Adapter(
     # modelProvider in settings.json too, so a variable alone proves nothing (login_env=()).
     login_argv=("login", "--status"), asks_since=(1, 6, 1), login_how=("agy login",),
     home=antigravity_home,
-    session_files="not read by ccx yet (experimental adapter, #612)",
+    session_files="brain/<id>/.system_generated/logs/transcript.jsonl: read for takeover and handoff only (#1220); usage not read (#612)",
     takeover="ccx.agents.agy_transcript:READER", handoff="ccx.agents.agy_transcript:HANDOFF",
     context_file="AGENTS.md", start_hook=None,
     permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity]); over ACP every "
@@ -245,5 +245,5 @@ ADAPTER = Adapter(
     command="agy", needs_tier_model=True, account_model=True, over_acp=True,
     used_model=acp.model_of,                # its own flags report none
     model_aliases=(("default", ""),),       # the account's own model: nothing to compare with
-    label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; sessions are #612
+    label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; usage reading is #612
 )
