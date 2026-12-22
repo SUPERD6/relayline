@@ -107,10 +107,27 @@ _OUT_OF_SCOPE = re.compile(r"^\s*\[must\][\s:—–-]*[(\[]?\s*(out[- ]of[- ]sco
 UNTRACKED_READ_CHARS = 4000     # changes() puts at most this much of a new untracked file into the diff
 
 
-def cut_note(total: int, shown: int) -> str:
+# Stands for the old text of a file git did not track before the run. In a source file it is a removed line that names
+# an assert, so that an existing test counts as edited and as the sub-agent's own yardstick (edited_tests,
+# coverage.rewritten_tests); in any other (a cache, a log under tests/) a note, which counts as no change to a test.
+OLD_TEXT_UNKNOWN = ("(ccx: git did not track this file before the run, so its old text, any assert in it included, is "
+                    "not known; lines marked + are the whole file as it is now)")
+
+
+def _old_unknown(name: str) -> str:
+    return ("-" if name.lower().endswith(CODE_SUFFIXES) else "\\ ") + OLD_TEXT_UNKNOWN + "\n"
+
+
+def old_text_unknown(name: str, diff: str) -> bool:
+    """Whether changes() says of this file that its text before the run is not known."""
+    return f"\n+++ b/{name}\n{_old_unknown(name)}" in diff
+
+
+def cut_note(total: int, shown: int, unit: str = "characters") -> str:
     """The line after a text of `total` characters of which the first `shown` are given; "" when that is all of it.
     It starts with a backslash, like git's own "\\ No newline at end of file": no line of the change itself does."""
-    return (f"\\ ccx: only the first {shown} of {total} characters are shown here; open the file for the rest\n"
+    first = f"{shown} of" if unit == "characters" else f"{shown} characters of"
+    return (f"\\ ccx: only the first {first} {total} {unit} are shown here; open the file for the rest\n"
             if total > shown else "")
 
 
@@ -148,10 +165,11 @@ def diff_base(cwd: Path, snap: dict) -> str:
 
 def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
             names_only: bool = False) -> tuple[list[str], str]:
-    """(changed paths, diff text) since the undo snapshot: tracked edits plus files that are new since then. The
+    """(changed paths, diff text) since the undo snapshot: tracked edits, files that are new since then, and files git
+    did not track before the run that are not as they were (#1558; their old text is not known). The
     diff goes by the .gitattributes of the snapshot. What git could not give is missing from both, and `failed` gets
     why: a caller that must tell "not read" from "nothing changed" passes a list. `names_only`: no diff is made and no
-    new file is read; the text is ""."""
+    file is read for its text (a marked one still is, to see whether it changed); the text is ""."""
     if not snap:
         return [], ""
     base = diff_base(cwd, snap)
@@ -159,7 +177,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     # on (git's default) a non-ASCII name came back as "sub/ä..." and matched no file
     # (#979, #980) names are read with -z, so none is trimmed or cut at a U+2028 / U+0085, and compared with the
     # snapshot's list by their real names: an older snapshot holds non-ASCII ones C-quoted
-    from .workspace import _known, z_names
+    from .workspace import _behind_link, _known, untracked_changed, z_names
 
     def listed(*args: str, failed: list[str] | None) -> list[str]:
         """Names git lists with -z: the same 30 s limit, launcher variables and "no names on any failure" as _git."""
@@ -178,18 +196,44 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     names = [n for n in listed("diff", "--name-only", base, failed=failed) if not n.startswith(".ccx/")]
     diff = "" if names_only else _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx", attrs=base, failed=failed)
     before = _known(snap.get("untracked"))
+
+    def text_now(n: str) -> str:
+        f, note = Path(snap["repo"]) / n, ""
+        try:
+            if _behind_link(Path(snap["repo"]), [n]):       # git lists files behind a Windows junction
+                return "\\ ccx: its folder is a link, so its text is not given here\n"
+            if f.is_symlink():                     # what git would show; never the text of a file outside
+                return f"+{os.readlink(f)}\n"
+            if f.exists() and not f.is_file():     # a pipe in a file's place: opening it would wait for a writer
+                return "\\ ccx: not a regular file now, so its text is not given here\n"
+            with open(f, encoding="utf-8", errors="replace") as h:
+                body = h.read(UNTRACKED_READ_CHARS + 1)
+                if len(body) > UNTRACKED_READ_CHARS:
+                    size = os.fstat(h.fileno()).st_size
+                    note = (cut_note(size, UNTRACKED_READ_CHARS, "bytes") if size > 1 << 20 else
+                            cut_note(len(body) + len(h.read()), UNTRACKED_READ_CHARS))
+        except OSError:
+            body = ""
+        return "".join(f"+{ln}\n" for ln in body[:UNTRACKED_READ_CHARS].splitlines()) + note
+
     for n in listed("ls-files", "--others", "--exclude-standard", "--full-name", failed=failed):
         if n not in before and not n.startswith(".ccx/"):
             names.append(n)
-            if names_only:
-                continue
-            try:
-                body = (Path(snap["repo"]) / n).read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                body = ""
-            diff += (f"\n--- /dev/null\n+++ b/{n}\n"
-                     + "".join(f"+{ln}\n" for ln in body[:UNTRACKED_READ_CHARS].splitlines())
-                     + cut_note(len(body), UNTRACKED_READ_CHARS))
+            if not names_only:
+                diff += f"\n--- /dev/null\n+++ b/{n}\n" + text_now(n)
+    if old := untracked_changed(snap):
+        # as with new files, only those in the run's folder: another one may be someone else's work, unrelated
+        inside = _git(cwd, "rev-parse", "--show-prefix", failed=(unsure := [])).rstrip("\n")
+        if unsure:
+            old = {}
+            if failed is not None:
+                failed += unsure
+        for n, how in old.items():
+            if n.startswith(inside):
+                names.append(n)
+                if not names_only:
+                    diff += (f"\n--- a/{n}\n+++ {'/dev/null' if how == 'gone' else 'b/' + n}\n" + _old_unknown(n)
+                             + ("" if how == "gone" else text_now(n)))
     return names, diff
 
 
@@ -1296,6 +1340,12 @@ def verdict(result: dict | None) -> dict:
     return out
 
 
+NO_CHANGE_SEEN = ("ccx saw no change to review (it does not see files that .gitignore leaves out, untracked ones "
+                  "outside the run's folder, or anything outside the repository or in one nested in it): if the task "
+                  "changed something, check it yourself")
+NO_GIT = "ccx cannot see what changed here (no git repository, or no snapshot of the start): check the change yourself"
+
+
 def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, cancel=None) -> None:
     """F1: maybe have another vendor's cheap model review this write run's diff; sets record["review"]. When the
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
@@ -1318,6 +1368,16 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     actual, diff = rv.changes(cwd, snap, failed := [])
     if failed and mode != "off" and review_tests.mode(rc) != "tests":       # "tests" is not given the diff
         record["review"] = {"verdict": "not-run", "reason": "the change could not be read", "error": failed[0]}
+        return
+    if not actual and (mode == "on" or mode != "off" and req.risk in ("visible", "critical")):
+        # #1558: a review that was asked for never drops out without a word
+        asked = "asked" if mode == "on" else f"risk {req.risk}"
+        cause = failed[0] if failed else NO_CHANGE_SEEN if snap else NO_GIT
+        if review_tests.mode(rc) == "tests":
+            record["review_test_mode"] = "tests"
+            record["review"] = review_tests.unknown(cause, reason=asked)
+        else:
+            record["review"] = {"verdict": "not-run", "reason": asked, "error": cause}
         return
     res = record.get("result") or {}
     edited = rv.edited_tests(diff)
@@ -1546,7 +1606,8 @@ def changed_lines(diff: str) -> int:
 
 def name_status(cwd: Path, snap: dict | None, actual: list[str]) -> list[tuple[str, str]] | None:
     """[(status letter, path)] of every file changed since the snapshot, renames split into a delete of the old name
-    and an add of the new one (--no-renames), new untracked files as "A". None when git cannot say."""
+    and an add of the new one (--no-renames), new untracked files as "A", files that were untracked before the run
+    as "?". None when git cannot say."""
     if not snap or not snap.get("base"):
         return None
     base = diff_base(cwd, snap)
@@ -1560,7 +1621,9 @@ def name_status(cwd: Path, snap: dict | None, actual: list[str]) -> list[tuple[s
     tracked = set(_git(cwd, "-c", "core.quotepath=off", "diff", "--name-only", base).splitlines())
     if tracked - seen:                # the two git answers disagree: not shown clean
         return None
-    rows += [("A", n) for n in actual if n not in seen]
+    from .workspace import _known
+    before = _known(snap.get("untracked"))
+    rows += [("?" if n in before else "A", n) for n in actual if n not in seen]
     return rows
 
 
@@ -1574,7 +1637,9 @@ def off_whitelist(status: list[tuple[str, str]]) -> list[str]:
         n = _norm(path)
         parts = n.split("/")
         name = parts[-1]
-        if code not in ("M", "A"):
+        if code == "?":
+            out.append(f"{path} (not tracked before the run: what changed in it is not known)")
+        elif code not in ("M", "A"):
             out.append(f"{path} (deleted or renamed)")
         elif any(d in NOT_SOURCE_DIRS for d in parts[:-1]):
             out.append(f"{path} (test data or snapshot)")
@@ -1588,9 +1653,13 @@ def off_whitelist(status: list[tuple[str, str]]) -> list[str]:
 def unreadable(repo, actual: list[str], diff: str) -> list[str]:
     """Changed files whose lines the diff does not count in full: binary ones, and new untracked ones longer than
     the part changes() puts into the diff."""
-    out = []
+    from .workspace import _behind_link
+    outside = _behind_link(Path(repo), actual) if repo else set()
+    out = [n for n in actual if n in outside]
     tracked = {ln.rsplit(" b/", 1)[-1] for ln in diff.splitlines() if ln.startswith("diff --git ")}
     for n in actual:
+        if n in outside:
+            continue
         try:
             data = (Path(repo) / n).read_bytes() if repo else b""
         except OSError:
