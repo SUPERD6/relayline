@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import context, memory, oslock, tailread
+from ccx import context, hooktimeout, learn, memory, oslock, project, tailread
 from ccx.config import Paths
 from test_context import transcript
 
@@ -112,6 +112,43 @@ def refuse(times, real, error=PermissionError("in use")):
     return call
 
 
+def fails(f, error, use):
+    if f.name == "cursors.json" and isinstance(error, PermissionError):
+        return use()            # in use: not worth losing the notes that are about to be shown
+    with pytest.raises(type(error)):
+        use()
+
+
+def test_notes_are_shown_while_the_cursor_file_is_in_use(hub, monkeypatch):
+    memory.add(hub, "use tabs", by="codex")
+    with monkeypatch.context() as m:
+        m.setattr(time, "sleep", lambda s: None)
+        m.setattr(os, "replace", refuse(99, None))
+        assert [e["text"] for e in memory.delta(hub, "claude")] == ["use tabs"]
+    assert [e["text"] for e in memory.delta(hub, "claude")] == ["use tabs"]       # not counted, so once more
+    assert memory.delta(hub, "claude") == []
+
+
+def test_doctor_hears_of_a_file_damaged_in_a_hook(hub):
+    f, use, _ = _cursors(hub)
+    f.write_text(BAD, encoding="utf-8")
+    hooktimeout.run("mem delta", lambda: use() and 0, hub, 5)
+    assert [(e["type"], e["step"]) for e in hooktimeout.recent_errors(hub)] == [("Damaged", "cursors.json kept aside")]
+
+
+def test_a_project_ignores_what_was_kept_aside(tmp_path):
+    project.init(tmp_path)
+    assert ".ccx/cursors.json.*" in (tmp_path / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+
+@pytest.mark.parametrize("bad", [BAD, "[1, 2]"])
+def test_the_kind_backfill_says_that_the_file_is_damaged(hub, bad):
+    f = hub.state / "routing-state.json"
+    f.write_text(bad, encoding="utf-8")
+    assert learn.backfill_kinds(hub).get("bad_state")
+    assert f.read_text(encoding="utf-8") == bad
+
+
 @pytest.mark.parametrize("error", [OSError("disk full"), PermissionError("in use")])
 def test_a_write_that_fails_says_so_and_leaves_the_old_file(place, monkeypatch, error):
     """A hint that could not be counted is not shown either: it would come back every turn."""
@@ -121,8 +158,7 @@ def test_a_write_that_fails_says_so_and_leaves_the_old_file(place, monkeypatch, 
     with monkeypatch.context() as m:
         m.setattr(time, "sleep", lambda s: None)
         m.setattr(module.os, "replace", refuse(99, None, error))
-        with pytest.raises(OSError):
-            use()
+        fails(f, error, use)
     assert f.read_bytes() == before and not leftovers(f) and not aside(f)
 
 
@@ -145,8 +181,7 @@ def test_a_damaged_file_that_cannot_be_moved_is_not_written_over(place, monkeypa
     with monkeypatch.context() as m:
         m.setattr(time, "sleep", lambda s: None)
         m.setattr(module.os, "rename", refuse(99, None))
-        with pytest.raises(PermissionError):
-            use()
+        fails(f, PermissionError(), use)
     assert f.read_text(encoding="utf-8") == BAD and not aside(f) and not leftovers(f)
 
 

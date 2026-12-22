@@ -303,7 +303,10 @@ def load_cursors(p: Paths) -> dict:
 
 
 def _save_cursors(p: Paths, c: dict) -> None:
-    tailread.save_json(_cursors(p), c)
+    try:
+        tailread.save_json(_cursors(p), c)
+    except PermissionError as e:      # in use (Windows): better the same notes once more than a note or a start lost
+        hooktimeout.note(e, "memory cursor")
 
 
 STALE_DAYS = 30

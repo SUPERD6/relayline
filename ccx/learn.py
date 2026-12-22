@@ -18,7 +18,7 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from . import readscope
+from . import readscope, tailread
 from .config import Paths, data_dir
 from .runners import cli_version
 from .runners import exe_path
@@ -604,8 +604,8 @@ def backfill_kinds(p: Paths) -> dict:
         if isinstance(rec, dict) and isinstance(rec.get("route"), dict) and isinstance(rec.get("attempts"), list):
             records.append(rec)
     with tr._Lock(tr.state_path()):
-        st = tr.load_state()
-        if not isinstance(st, dict):
+        st = tr.load_state()                 # the defaults when the file is damaged
+        if tailread.damage(tr.state_path()):
             return {"done": False, "already": False, "added": 0, "skipped": 0, "runs": 0, "bad_state": True}
         if st.get("kind_backfill"):
             return {"done": False, "already": True, **st["kind_backfill"]}

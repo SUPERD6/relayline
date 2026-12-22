@@ -166,14 +166,17 @@ def save_state(s: dict, p: Path | None = None) -> None:
 
 def _keep_bad(path: Path) -> None:
     """Move `path` aside when it is not a JSON object."""
-    try:
-        if isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+    for i in range(2):                # looked at twice, as in load_state
+        if i:
+            time.sleep(0.05)
+        try:
+            if isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+                return
+            why = "not a JSON object"
+        except FileNotFoundError:
             return
-        why = "not a JSON object"
-    except FileNotFoundError:
-        return
-    except (ValueError, RecursionError) as e:
-        why = type(e).__name__
+        except (ValueError, RecursionError) as e:
+            why = type(e).__name__
     name, n = f"{path.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
     kept = path.with_name(name)
     while kept.exists():

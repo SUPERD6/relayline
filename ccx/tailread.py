@@ -189,16 +189,28 @@ def save_json(path: Path, obj: dict) -> None:
             pass                      # the next save sweeps it
 
 
+def damage(path: Path) -> str:
+    """Why `path` is not a JSON object; '' when it is one, or is not there. OSError when it cannot be read."""
+    why = ""
+    for i in range(2):                # looked at twice: an older ccx may be in the middle of writing it
+        if i:
+            time.sleep(0.05)
+        try:
+            if isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+                return ""
+            why = "not a JSON object"
+        except FileNotFoundError:
+            return ""
+        except (ValueError, RecursionError) as e:
+            why = type(e).__name__
+    return why
+
+
 def _keep_bad(path: Path) -> None:
-    """Move `path` aside when it is not a JSON object."""
-    try:
-        if isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
-            return
-        why = "not a JSON object"
-    except FileNotFoundError:
+    """Move `path` aside when it is damaged."""
+    why = damage(path)
+    if not why:
         return
-    except (ValueError, RecursionError) as e:
-        why = type(e).__name__
     name, n = f"{path.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
     kept = path.with_name(name)
     while kept.exists():
