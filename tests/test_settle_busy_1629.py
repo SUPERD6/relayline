@@ -9,7 +9,8 @@ from ccx import cli, grant_dispatch
 from ccx import queue as wq
 from test_verdict_interrupted_1623 import VerdictEnv
 
-ERRORS = (PermissionError("queue lock still busy"), RuntimeError("queue lock still busy"))      # Windows; elsewhere
+ERRORS = (PermissionError("queue lock still busy"), RuntimeError("queue lock still busy"),      # Windows; elsewhere
+          wq.QueueUnreadable("queue file still busy"))      # Windows: another program has the queue file itself open
 
 
 class TestSettleBusy(VerdictEnv):

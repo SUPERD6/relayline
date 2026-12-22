@@ -146,8 +146,9 @@ def cmd_q(a) -> int:
                 return _refused_batch(a, root, refusal, os.environ.get(BG))
         if info:
             q = wq.load(root)
+            view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))    # as the run sees it
             ready = [{"id": x["id"], "title": x.get("title"), **({"to": x["to"]} if x.get("to") else {})}
-                     for x in wq.ready(wq.with_parents_closed(q), bool(getattr(a, "gate", False)))]
+                     for x in wq.ready(view, bool(getattr(a, "gate", False)))]
             plan = {"queue": str(root), "ready": ready}
             if a.q_cmd == "resume":            # what `resume` would continue first: pieces left "doing"
                 plan["resume"] = [i for i, it in q["items"].items() if it.get("status") == "doing"]

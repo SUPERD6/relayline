@@ -788,7 +788,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             out.setdefault("dirty_after", []).append({"id": i, "files": dirty})
     if out["accepted"]:
         out.update({k: v for k, v in wq.settle(root).items() if k in ("unblocked", "not_updated")})
-        if wq.ready(wq.judged(p, wq.load(root))):
+        if "not_updated" not in out and wq.ready(wq.judged(p, wq.load(root))):
             out["next"] = "ccx q run: pieces that waited on these can start now"
     if out.get("conflict"):
         out["conflict_next"] = ("the other pieces were not touched; for each conflict, merge the project's branch "

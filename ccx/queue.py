@@ -1129,7 +1129,7 @@ def settle(root: Path) -> dict:
     try:
         close_parents(root, closed=out["closed_parents"])
         out.update({k: v for k, v in propagate(root).items() if v})
-    except (OSError, RuntimeError) as e:            # what _lock and the write raise
+    except (OSError, RuntimeError, QueueUnreadable) as e:            # what _lock, the write and load raise
         out["not_updated"] = {"why": str(e), "next": "this command did what it was asked and wrote it down; only "
                               "split parents and the pieces that wait on these are not up to date yet: the next "
                               "`ccx q run` does that, do not run this command again for it"}
