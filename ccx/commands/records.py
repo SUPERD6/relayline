@@ -494,7 +494,7 @@ def cmd_agents(a) -> int:
         got = available.survey(paths(), cfg, ask=True, refresh=a.refresh)
         choice = available.pick(paths(), cfg, rows_=got["agents"])
         if a.json:
-            _out({"agents": got["agents"], "pick": choice, **({"refreshed": got["refreshed"]} if a.refresh else {})})
+            _out({"agents": got["agents"], "pick": choice, **({"refreshed": got["refreshed"], "requests": got["requests"]} if a.refresh else {})})
         else:
             print(available.text(got, choice, current(paths())))
         return 0

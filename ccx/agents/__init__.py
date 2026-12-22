@@ -190,7 +190,9 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
         cached = data.get(agent)
         cached = cached if isinstance(cached, dict) else {}
         try:
-            fresh = 0 <= now - float(cached.get("ts", 0)) < interval
+            # "logged out" goes stale when the person logs in. With a login file that shows; without one it holds briefly
+            told_no = cached.get("logged_in") is False and ad is not None and not ad.login_files
+            fresh = 0 <= now - float(cached.get("ts", 0)) < (min(interval, 300) if told_no else interval)
         except (TypeError, ValueError):
             fresh = False
         login_mtime = None

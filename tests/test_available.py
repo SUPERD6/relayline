@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import agents, available, ledger, quota
+from ccx import agents, available, doctor, ledger, quota      # doctor now: imported later it would keep a fake find_bin
 from ccx.config import claude_home, codex_home, load_config, paths
 from test_ccx import FAKES, Env
 from vendor_combo import installed
@@ -279,7 +279,8 @@ def test_the_tools_own_answer_counts_with_automatic_refresh_off(monkeypatch, ask
     for _ in range(2):
         r = available.rows(paths(), cfg, ["codex"], ask=True)[0]
         assert (r["login"]["state"], r["usable"]) == ("no", "no")
-    assert len(seen) == 2                                                  # and it is kept
+    assert len(seen) == 4                                                  # a "no" is asked again: they may have
+    assert available.rows(paths(), cfg, ["codex"])[0]["usable"] == "no"    # logged in; on record it is kept
 
 
 def test_a_new_login_file_beats_an_older_login_error(monkeypatch):
@@ -429,8 +430,7 @@ def real_start(monkeypatch, asks):
 
 
 def _doctor_run(argv):
-    from ccx.doctor import _run
-    return _run(argv, 20)
+    return doctor._run(argv, 20)
 
 
 def own(p):
@@ -466,6 +466,7 @@ def test_antigravity_says_its_login_quota_and_models(monkeypatch, real_start, tm
     assert [(q["group"], q["window"], q["used"], q["source"]) for q in r["quota"]] == [
         ("3p", "seven_day", 0.0, "official_cli"), ("gemini", "seven_day", 0.6, "official_cli")]
     assert r["usable"] == "yes" and "Gemini models weekly quota 60% used" in r["why"]
+    assert abs(r["models"].pop("at") - time.time()) < 60                   # when its own list was read
     assert r["models"] == {"list": ["gemini-x-high"], "source": "config", "verified": True}
     assert (got["refreshed"], got["requests"]) == ({"antigravity": "ok"}, [])
     assert asked()[1:] and sorted(asked()[1:]) == ["models", "usage --output-format json"]
@@ -497,10 +498,67 @@ def test_an_answer_without_the_share_left_is_unknown(monkeypatch, real_start, tm
     """`remaining_fraction` missing may well mean 0: never quota left."""
     now, _ = agy(monkeypatch, tmp_path, usage=usage)
     r, got = now()
-    assert r["usable"] == "unknown" and r["why"] == "quota unknown"
+    assert r["usable"] == "unknown" and r["why"] == "Gemini models quota unknown"
     assert "nobody@" not in json.dumps(got) + own(paths())
     if usage == "bad":
         assert got["refreshed"] == {"antigravity": "no quota in the answer of `agy usage`"}
+
+
+def test_one_quota_left_out_is_not_covered_up_by_another(monkeypatch, real_start, tmp_path):
+    usage = {"gemini-weekly": [None, SOON], "3p-weekly": [1, None]}
+    now, _ = agy(monkeypatch, tmp_path, usage=usage, models=("gemini-x-high", "claude-y-low"))
+    r, _ = now()
+    assert r["usable"] == "unknown" and r["why"] == "Gemini models quota unknown"
+
+
+def test_logging_in_shows_at_once(monkeypatch, real_start, tmp_path):
+    now, asked = agy(monkeypatch, tmp_path)
+    monkeypatch.setenv("FAKE_AGY_LOGIN", "out")
+    assert now(refresh=False)[0]["login"]["state"] == "no"
+    monkeypatch.setenv("FAKE_AGY_LOGIN", "")
+    assert now()[0]["usable"] == "yes"
+
+
+def test_logged_out_without_a_login_file_holds_only_briefly_for_the_other_commands(monkeypatch):
+    installed(monkeypatch, ("antigravity",))
+    p, cfg = paths(), load_config(paths())
+    agents.cache_login(p, "antigravity", False)
+    assert agents.readiness(p, cfg, ["antigravity"])["antigravity"]["logged_in"] is False
+    f = p.state / "agent-readiness.json"
+    saved = json.loads(f.read_text(encoding="utf-8"))
+    saved["antigravity"].update(ts=time.time() - 400, source="doctor")
+    f.write_text(json.dumps(saved), encoding="utf-8")
+    assert agents.readiness(p, cfg, ["antigravity"])["antigravity"]["logged_in"] is None
+
+
+def test_an_orphan_that_holds_the_output_open_does_not_hold_up_the_caller(monkeypatch, asks):
+    """The started program ends at once and leaves one behind (a .cmd shim, a background helper)."""
+    import sys
+    from ccx import runners
+    monkeypatch.setattr(runners, "kill_tree", lambda pid: False)           # as on Windows: the orphan is not found
+    child = "import time; time.sleep(8)"
+    code = f"import subprocess, sys; subprocess.Popen([sys.executable, '-c', {child!r}]); print('hello', flush=True)"
+    began = time.time()
+    with pytest.raises(TimeoutError):
+        runners.converse([sys.executable, "-c", code], [], lambda line: False, env=dict(os.environ), timeout=2)
+    assert time.time() - began < 7
+
+
+def test_an_answer_that_cannot_be_kept_is_said(monkeypatch, real_start, tmp_path):
+    now, _ = agy(monkeypatch, tmp_path)
+    monkeypatch.setattr(available, "_asked_file", lambda p: tmp_path)      # a folder: cannot be written
+    r, got = now()
+    assert "could not be kept" in got["refreshed"]["antigravity"] and r["usable"] == "unknown"
+
+
+def test_pick_ranks_by_the_quota_the_models_use(monkeypatch):
+    installed(monkeypatch, ())
+
+    def r(agent, quota_, models):
+        return {"agent": agent, "installed": {"ok": True}, "models": {"list": models}, "quota": quota_, "usable": "yes", "why": agent}
+    rows_ = [r("gemini", [{"used": 0.5}], ["m"]),
+             r("antigravity", [{"used": 0.1, "group": "gemini"}, {"used": 1.0, "group": "3p"}], ["gemini-x-high"])]
+    assert available.pick(paths(), load_config(paths()), rows_=rows_)["agent"] == "antigravity"
 
 
 def test_a_question_that_takes_too_long_is_ended(monkeypatch, real_start, tmp_path):
@@ -578,6 +636,10 @@ def test_the_account_is_never_shown():
     assert available.login_answer(0, "Signed in as notme@example.com (Google OAuth).") == (
         True, "Signed in as <account> (Google OAuth).")
     assert available.login_answer(1, "Not signed in.") == (False, "Not signed in.")
+    assert available.login_answer(3, "keyring locked for a@b.co") == (None, "keyring locked for <account>")
+    for indent in (None, 2):                                               # JSON is read first, whatever else it names
+        out = json.dumps({"loggedIn": True, "authMethod": "claude.ai", "email": "a@b.co", "orgName": "x"}, indent=indent)
+        assert available.login_answer(0, out) == (True, "claude.ai")
 
 
 # ---------------------------------------------------------------- the command
@@ -597,12 +659,13 @@ class TestCommand(Env):
         self.assertEqual(got["pick"]["agent"], "codex")
 
     def test_doctor_and_now_share_what_the_tools_said(self):
-        self.ccx("doctor", env={"FAKE_CLAUDE_AUTH": '{"loggedIn": false}'})
+        self.ccx("doctor")
         saved = json.loads((Path(self.hub) / "ccx" / "agent-readiness.json").read_text(encoding="utf-8"))
         self.assertEqual(saved["claude"]["cli"]["version"], "2.1.316")
-        got = json.loads(self.ccx("agents", "--now", "--json").stdout)["agents"]
+        out = {"FAKE_CLAUDE_AUTH": '{"loggedIn": false}'}                    # not asked again: doctor's answer is current
+        got = json.loads(self.ccx("agents", "--now", "--json", env=out).stdout)["agents"]
         claude = next(r for r in got if r["agent"] == "claude")
-        self.assertEqual((claude["login"]["state"], claude["login"]["source"]), ("no", "official_cli"))
+        self.assertEqual((claude["login"]["state"], claude["login"]["source"]), ("yes", "official_cli"))
 
     def test_chinese(self):
         self.ccx("config", "set", "ui.lang", "zh")

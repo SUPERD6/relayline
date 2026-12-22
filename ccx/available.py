@@ -47,23 +47,27 @@ def login_line(out: str) -> str:
     return lines[0] if lines else ""
 
 
+def no_account(text: str) -> str:
+    """Some tools name the account they are logged in with: its address is never shown and never kept."""
+    return re.sub(r"[^\s<>()\"']+@[^\s<>()\"']+", "<account>", text)
+
+
 def login_answer(rc: int, out: str) -> tuple[bool | None, str]:
-    """(logged in, what the tool said) from its login-status command. None: a timeout, a launch error or words ccx
-    does not know are not a negative answer."""
-    out = re.sub(r"[^\s<>()]+@[^\s<>()]+", "<account>", out)      # some name the account: never shown, never kept
+    """(logged in, what the tool said) from its login-status command. Exit code 1 is the tools' own "no". None: a
+    timeout, a launch error, another exit code or words ccx does not know are not a negative answer."""
     if rc == -1:
-        return None, out[:90]
+        return None, no_account(out)[:90]
     try:                                   # claude auth status prints JSON
         js = json.loads(out)
         if isinstance(js, dict) and "loggedIn" in js:
             return bool(js["loggedIn"]), (js.get("authMethod") or "") if js["loggedIn"] else "not logged in"
     except ValueError:
         pass
-    line = login_line(out)
+    line = no_account(login_line(out))
     low = line.lower()
     if rc == 0 and "not" not in low:
         return True, line[:90]
-    if rc != 0 or "not logged" in low or "logged out" in low:
+    if rc == 1 or "not logged" in low or "logged out" in low:
         return False, line[:90]
     return None, line[:90]
 
@@ -113,9 +117,11 @@ def _asked(p, agent: str, days: float = 8) -> dict:
             continue
         if not isinstance(r, dict) or r.get("agent") != agent or not quota._unix_seconds(r.get("ts")):
             continue
+        if r["ts"] < time.time() - days * 86400:
+            continue
         if isinstance(r.get("models"), list):
             out["models"] = r
-        elif isinstance(r.get("quota"), list) and r["ts"] >= time.time() - days * 86400:
+        elif isinstance(r.get("quota"), list):
             out["at"] = r["ts"]
             out["quota"] += [{**w, "ts": r["ts"], "agent": agent} for w in r["quota"] if isinstance(w, dict)]
     return out
@@ -139,7 +145,7 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
                 raise ValueError("no quota ccx can read in its answer")
             got["quota"] = rows_
         except (OSError, ValueError) as e:
-            got.update(quota=[], error=(login_answer(-1, " ".join(str(e).split()))[1] or type(e).__name__))
+            got.update(quota=[], error=no_account(" ".join(str(e).split()))[:120] or type(e).__name__)
     return got
 
 
@@ -166,14 +172,19 @@ def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age:
         return {}
     with ThreadPoolExecutor(max_workers=len(due)) as ex:
         answers = dict(zip(due, ex.map(lambda a: _ask_official(p, cfg, a, due[a][0]), due)))
-    p.state.mkdir(parents=True, exist_ok=True)
-    with open(_asked_file(p), "a", encoding="utf-8") as fh:
-        for a, got in answers.items():
-            head = {"ts": time.time(), "agent": a}
-            if got.get("models"):
-                fh.write(json.dumps({**head, "models": got["models"], "version": due[a][1]}) + "\n")
-            if "quota" in got:             # an empty one too: when it was asked for, so that it is not asked at every call
-                fh.write(json.dumps({**head, "quota": got["quota"]}) + "\n")
+    kept = []
+    for a, got in answers.items():
+        head = {"ts": time.time(), "agent": a}
+        if got.get("models"):
+            kept.append({**head, "models": got["models"], "version": due[a][1]})
+        if "quota" in got:                 # an empty one too: when it was asked for, so that it is not asked at every call
+            kept.append({**head, "quota": got["quota"]})
+    try:
+        p.state.mkdir(parents=True, exist_ok=True)
+        with open(_asked_file(p), "a", encoding="utf-8") as fh:
+            fh.write("".join(json.dumps(r) + "\n" for r in kept))
+    except OSError as e:                   # the rows come from this file
+        return {a: f"its answer could not be kept: {type(e).__name__}" for a in answers}
     return {a: got.get("error") or "ok" for a, got in answers.items() if "quota" in got}
 
 
@@ -327,15 +338,18 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     models = row["models"]["list"] = _models(cfg, agent)
     offered = _asked(p, agent)["models"]
     row["models"]["verified"] = bool(models) and set(models) <= ran["models"] | set(offered["models"] if offered else ())
+    if offered:                            # when that list was read
+        row["models"]["at"] = round(offered["ts"])
     if offered and not models and not _models(cfg, agent, limited=False):       # nothing chosen yet: what there is
         from . import allowlist
         allowed = allowlist.predicate(cfg)
         row["models"] = {"list": [m for m in offered["models"] if allowed is None or allowed(agent, m)],
                          "source": "official_cli", "verified": True, "at": round(offered["ts"])}
     row["quota"], wins = _quota(p, agent)
-    if ad and ad.quota_group and models:   # only the quotas its configured models use count
-        mine = {ad.quota_group(m) for m in models}
+    mine = _groups(agent, models)
+    if mine:                               # only the quotas its configured models use count
         wins = {key: w for key, w in wins.items() if key[0] in mine}
+    mine = mine or {None}
     known = {name: w for name, w in wins.items() if w["used"] is not None}
     limit = float((cfg.get("quota") or {}).get("avoid_above", 0.8))
     if any(quota.is_tight(w, limit) for w in known.values()):
@@ -355,7 +369,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     spent = [(n, w) for n, w in known.items() if w["used"] >= 1 and (w["resets_at"] or n not in old)]
     # one of several quotas used up: the models of the others still run (and `tight` puts it last)
     out_of = {n[0] for n, _ in spent}
-    if spent and out_of < {n[0] for n in wins}:
+    if spent and mine - out_of:
         known, old, wins = ({n: w for n, w in part.items() if n[0] not in out_of} for part in (known, old, wins))
     elif spent:
         return end("no", "avail_why_spent", **window(*max(spent, key=lambda x: x[1]["resets_at"] or 0)))
@@ -368,8 +382,10 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         return end("unknown", "avail_why_not_offered")
     if pv is not None or (ad and ad.pay_per_token):
         return end("yes", "avail_why_paid")
-    if not known:
-        return end("unknown", "avail_why_reset" if wins else "avail_why_noquota")
+    for g in sorted(mine - out_of, key=str):       # a quota nobody could read is not quota left, whatever another has
+        if not any(n[0] == g for n in known):
+            what = "avail_why_reset" if any(n[0] == g for n in wins) else "avail_why_noquota"
+            return end("unknown", what + "_of" if g else what, group=_group_label(g, words))
     name, w = max((old or known).items(), key=lambda x: (quota.is_tight(x[1], limit), x[1]["used"]))
     if old:
         return end("unknown", "avail_why_stale", **window(name, w))
@@ -378,11 +394,19 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
                **window(name, w))
 
 
+def _groups(agent: str, models: list[str]) -> set:
+    """The quotas these models use, for a tool with more than one; else empty."""
+    of = agents.get(agent).quota_group if agent in agents.NAMES else None
+    return {of(m) for m in models} if of else set()
+
+
+def _group_label(group, words) -> str:
+    return (words(f"avail_group_{group}") if group in GROUPS else str(group or "")) + (" " if group else "")
+
+
 def _window_label(group, name, words) -> str:
     label = words(f"avail_{name}") if name in WINDOWS.values() else words("avail_window", name=name or "?")
-    if group:
-        label = (words(f"avail_group_{group}") if group in GROUPS else group) + " " + label
-    return label
+    return _group_label(group, words) + label
 
 
 def _max_age(cfg: dict) -> float:
@@ -444,12 +468,14 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
 
 
 def _should_ask(p, agent: str, state: dict, ran: dict) -> bool:
-    """No version on record for this program, no current answer about the login, or a run refused since."""
+    """No version on record for this program, no current answer about the login, a run refused since, or the answer
+    was "logged out": the person may just have logged in."""
     if agents.cached_version(p, agent, _binary(agent)) is None:
         return True
     if not agents.can_ask(agent, agents.cached_version(p, agent, _binary(agent))["version"]):
         return False
-    return bool(agents.get(agent).login_argv) and (state["source"] != "doctor" or ran["auth"] > state["ts"])
+    return bool(agents.get(agent).login_argv) and (
+        state["source"] != "doctor" or state["logged_in"] is not True or ran["auth"] > state["ts"])
 
 
 def rows(p, cfg: dict, names=None, **how) -> list[dict]:
@@ -479,7 +505,8 @@ def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bo
         none = say("avail_pick_none", lang=lang if lang in ("zh", "en") else "en")
         return {"agent": None, "usable": "no", "why": "; ".join([none, *(f"{r['agent']}: {r['why']}" for r in cannot)])[:240]}
     best = min(can, key=lambda r: (bool(r.get("tight")), r["usable"] != "yes", agents.get(r["agent"]).support != "official",
-                                   max((q["used"] for q in r["quota"] if q["used"] is not None), default=1),
+                                   max((q["used"] for q in r["quota"] if q["used"] is not None and (
+                                       not (mine := _groups(r["agent"], r["models"]["list"])) or q.get("group") in mine)), default=1),
                                    agents.NAMES.index(r["agent"])))
     return {"agent": best["agent"], "usable": best["usable"], "why": best["why"]}
 

@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -329,22 +330,28 @@ ASK_TIMEOUT = 15                # seconds for one such question (seen: 2 to 4.3)
 def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: float) -> list[str]:
     """Start a program that answers without a model, write `send` to it (one JSON object a line), and return its
     output lines up to the first one `done` accepts, or all of them. It runs in an empty folder and is ended, with what
-    it started, after `timeout` seconds (TimeoutError)."""
+    it started, when it is done or after `timeout` seconds (TimeoutError)."""
+    import queue
     import tempfile
     import threading
-    late = threading.Event()
+    lines: queue.Queue = queue.Queue()
+
+    def read():
+        # in a thread: a program it left behind can hold the output open after it has ended (Windows cannot find such
+        # an orphan by its parent), and the caller must not wait for that one
+        try:
+            for line in proc.stdout:
+                lines.put(line.rstrip("\r\n"))
+        except (OSError, ValueError):
+            pass
+        lines.put(None)
     with tempfile.TemporaryDirectory(prefix="ccx-ask-", ignore_cleanup_errors=True) as tmp:
+        until = time.monotonic() + timeout
         proc = subprocess.Popen(argv, cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", **group_flags())
-
-        def end():
-            late.set()
-            if not kill_tree(proc.pid):
-                proc.kill()
-        timer = threading.Timer(timeout, end)
-        timer.daemon = True
-        timer.start()
-        out = []
+        reader = threading.Thread(target=read, daemon=True)
+        reader.start()
+        out: list[str] = []
         try:
             try:
                 for message in send:
@@ -355,16 +362,18 @@ def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: flo
                     proc.stdin.close()
             except OSError:                # it ended at once: what it printed says why
                 pass
-            for line in proc.stdout:
-                out.append(line.rstrip("\r\n"))
-                if done(out[-1]):
-                    break
-            else:
-                if late.is_set():
-                    raise TimeoutError(f"no answer within {timeout:g} s")
-            return out
+            while True:
+                try:
+                    line = lines.get(timeout=max(0.0, until - time.monotonic()))
+                except queue.Empty:
+                    kill_tree(proc.pid)
+                    raise TimeoutError(f"no answer within {timeout:g} s") from None
+                if line is None:
+                    return out
+                out.append(line)
+                if done(line):
+                    return out
         finally:
-            timer.cancel()
             try:
                 proc.stdin.close()         # the end of its input is its sign to stop
             except OSError:
@@ -374,8 +383,13 @@ def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: flo
             except subprocess.TimeoutExpired:
                 if not kill_tree(proc.pid):
                     proc.kill()
-                proc.wait(5)
-            proc.stdout.close()
+                try:
+                    proc.wait(5)
+                except subprocess.TimeoutExpired:
+                    pass
+            reader.join(1)
+            if not reader.is_alive():
+                proc.stdout.close()
 
 
 def kill_tree(pid: int | None) -> bool:

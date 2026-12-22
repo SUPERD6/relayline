@@ -1,5 +1,6 @@
-"""Antigravity CLI (Google, `agy`). EXPERIMENTAL: written from the official pages and tested with a stand-in only,
-never run with a real `agy` (the real-machine check is issue #613). Checked on 2026-12-16 against
+"""Antigravity CLI (Google, `agy`). EXPERIMENTAL: written from the official pages; handing it work is tested with a
+stand-in only, never run with a real `agy` (the real-machine check is issue #613). The questions at the end of this file
+(login, quota, models) were seen from a real 1.6.2. Checked on 2026-12-16 against
 antigravity.google/docs/{cli/headless, cli/reference, cli/modes, permissions, install, getting-started, changelog}
 (latest CLI in the changelog: 1.5.31, 2026-12-15):
 
