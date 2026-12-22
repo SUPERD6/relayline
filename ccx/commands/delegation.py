@@ -732,6 +732,9 @@ def _run_task(a, admission, held) -> int:
                     a.provider or (a.to if a.to != "auto" else None), a.reviewer, a.review)
     if a.bg and not auto and a.grant is None:
         _user_task(a)                            # a file that is not there fails here, not in the detached child (#1670)
+        if a.user_words_file:
+            from ..user_words import look
+            look(a.user_words_file)
         if a.proposal:
             # refuse a used-up, smaller or lapsed pre-authorisation here, before detaching: the detached child's
             # refusal would leave `ccx show <id> --wait` waiting (it checks again, and records a refusal, below)
