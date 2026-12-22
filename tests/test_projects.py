@@ -578,6 +578,7 @@ def test_one_result_keeps_its_old_shape(tmp_path):
     assert set(out["candidates"][0]) == {"name", "path", "score", "confidence", "why", "summary"}
 
 
+@pytest.mark.serial
 def test_many_projects_fold_quickly(tmp_path):
     root = tmp_path / "ws"
     for i in range(60):
