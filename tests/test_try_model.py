@@ -160,6 +160,25 @@ def test_a_longer_name_is_not_silently_priced_as_the_one_in_it(trial):
     assert trial.cost(p, a, a.old, {"input_tokens": 1})[1] == ""
 
 
+def test_a_price_the_person_wrote_comes_first(trial):
+    a, p = SimpleNamespace(to="deepseek", model="deepseek-flash-2", old="deepseek-flash"), paths()
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[providers.deepseek]\nprices."deepseek-flash-2" = { input = 77, cached = 1, output = 1}\n',
+                            encoding="utf-8")
+    assert trial.cost(p, a, a.model, {"input_tokens": 1_000_000}) == (77, "at the price in tiers.toml")
+
+
+def test_a_model_put_in_use_still_goes_by_the_old_ones_price(trial):
+    from ccx import modeltable
+    a, p = SimpleNamespace(to="claude", model="claude-opus-6", old="opus"), paths()
+    modeltable.use(p, trial.load_config(p), "claude-opus-6", "opus")
+    assert "similar name" in trial.cost(p, a, a.model, {"input_tokens": 1})[1]
+    modeltable.back(p, trial.load_config(p))
+    assert "similar name" in trial.cost(p, a, a.model, {"input_tokens": 1})[1]
+    modeltable.use(p, trial.load_config(p), "gpt-6.3-astra", "gpt-6-luna")          # ccx has a price of its own for it
+    assert trial.cost(p, SimpleNamespace(to="codex"), "gpt-6.3-astra", {"input_tokens": 1})[1] == ""
+
+
 def test_a_routing_skill_from_before_ccx_models_is_named(trial, capsys, monkeypatch):
     monkeypatch.setattr(learn, "module", lambda p, name: SimpleNamespace())
     assert trial.main([*BOTH, "--budget", "5"]) == 1
@@ -171,6 +190,10 @@ def test_the_advice_names_what_ccx_really_runs(trial):
     a = SimpleNamespace(model="claude-opus-6", old="claude-opus-5-5", to="claude")
     assert "ccx models use claude-opus-5-5 --for opus --agent claude" in trial.advice(rows, a, "opus")
     assert "ccx models use" not in trial.advice(rows, a, "claude-opus-5-5")
+    assert "to stay" in trial.advice([{**r, "ok": r["ok"] and r["model"] == a.old} for r in rows], a, "opus")
+    old = SimpleNamespace(model="claude-opus-6", old="opus[1m]", to="claude")
+    assert "to stay" not in trial.advice([{**r, "model": {a.old: old.old}.get(r["model"], r["model"])} for r in rows],
+                                         old, "opus")
     for r in rows:
         r["ok"] = True
     assert "did no worse" in trial.advice(rows, a, None) and "ccx models" not in trial.advice(rows, a, None)
@@ -184,6 +207,8 @@ def test_what_the_plan_says_about_the_names(trial, capsys):
     assert (use, notes) == ("opus", [])                        # the name `ccx models use` knows it by
     use, notes = trial.names(p, cfg, SimpleNamespace(to="claude", model="claude-opus-6", old="opus"))
     assert use == "opus" and "both may be one model" in notes[0]
+    use, notes = trial.names(p, cfg, SimpleNamespace(to="claude", model="opus", old="claude-opus-5-5"))
+    assert use is None and "already name opus" in notes[0]
     assert trial.main(["--to", "codex", "--model", "gpt-7-sol", "--for", "gpt-6-lunna", "--budget", "1"]) == 1
     trial.main(["--to", "codex", "--model", "gpt-6-luna", "--for", "gpt-6-lunna"])
     assert "note: no table of ccx names gpt-6-lunna for codex" in capsys.readouterr().out and trial.ran == []
