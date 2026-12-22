@@ -101,11 +101,41 @@ class TestCopiedArchive(ArchiveEnv):
             self.saved.write_bytes(other)
             result = archive.restore(self.p, "run")
             assert result["failed"] and not result["restored"]
-            assert "copy it to its original path yourself" in result["failed"][0]["action"]
+            assert "copy it to its original path and use --restore" in result["failed"][0]["action"]
             assert not self.live.exists() and self.saved.read_bytes() == other
             self.saved.unlink()
         aside.rename(self.saved)
         self.comes_back(data)
+
+    def test_a_file_cut_off_or_overwritten_in_place_is_refused(self):
+        """It keeps its file id, which alone does not make it the archived transcript."""
+        self.archived()
+        for device in ("same", "another"):
+            for other in (TEXT[:-1], b"x" * len(TEXT), b""):
+                ino = self.saved.stat().st_ino
+                self.saved.write_bytes(other)
+                assert self.saved.stat().st_ino == ino
+                result = archive.restore(self.p, "run")
+                assert result["failed"] and not result["restored"], (device, other)
+                assert not self.live.exists() and self.saved.read_bytes() == other
+            self.saved.write_bytes(TEXT)
+            self.other_device()
+        self.comes_back()
+
+    def test_a_copy_that_is_not_known_is_settled_once_it_is_at_the_live_path(self):
+        """What the refusal says to do for a journal without marks whose archive had already been copied."""
+        self.archived()
+        self.without_marks()
+        copied(self.saved)
+        refused = archive.restore(self.p, "run")
+        assert "copy it to its original path and use --restore" in refused["failed"][0]["action"]
+        self.live.write_bytes(b"something else")
+        assert archive.restore(self.p, "run")["failed"]                # only the same bytes settle it
+        shutil.copyfile(self.saved, self.live)
+        self.comes_back()
+        assert [f.read_bytes() for f in self.saved.parent.glob("*.bak")] == [TEXT]
+        assert archive.archived_ids(self.p) == set()
+        assert archive.archive(self.p, ["run"], apply=True)["archived"] == 1      # and it can be archived again
 
     def test_another_device_number_is_no_other_file(self):
         self.archived()
@@ -142,4 +172,6 @@ class TestCopiedArchive(ArchiveEnv):
     def test_a_bad_mark_is_ignored(self):
         self.archived()
         self.rewrite(lambda row: row.update(file_marks=[["claude", "sid", -1, "x"], ["claude", "sid", True, "x"], 7]))
+        archive.archive(self.p, None, apply=True)                   # noted again, as if there had been none
+        assert self.rows()[-1]["file_marks"][0][2] == len(TEXT)
         self.comes_back()

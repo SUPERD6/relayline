@@ -527,10 +527,14 @@ def _saved_stamp(path: Path, files: dict, key: tuple) -> _Stamp:
         now = _saved_as(path, stamp)
         if stamp[1] and (known is None or now.digest):
             files[key] = now
-    elif stamp[1] != known.ino and not (
-            known.digest and stamp[2] >= known.size and _digest(path, stamp, known.size) == known.digest):
+        return stamp
+    if known.digest:              # a file cut off or overwritten in place keeps its id: the content decides
+        same = stamp[2] >= known.size and _digest(path, stamp, known.size) == known.digest
+    else:
+        same = stamp[1] == known.ino
+    if not same:
         raise OSError(f"archive file changed at {path}. Keep it, put the archived file back and retry. If this is the "
-                      "right transcript and the only one left, copy it to its original path yourself")
+                      "right transcript and the only one left, copy it to its original path and use --restore")
     return stamp
 
 
@@ -674,7 +678,13 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool, files: dict, key: t
     conflict = f"failed: conflict at {dst}, not overwritten. Move it aside and retry {retry}"
     try:
         # A restore notes the file even if the live path blocks it.
-        source = _saved_stamp(src, files, key) if restore else _transcript_stamp(src)
+        try:
+            source = _saved_stamp(src, files, key) if restore else _transcript_stamp(src)
+        except OSError:
+            # Not known as the archived file, but the same bytes are at the live path: nothing is left to decide.
+            if not (restore and dst.is_file() and _same_transcript(src, dst)):
+                raise
+            source = _transcript_stamp(src)
         existing = dst.is_file()
         if existing:
             target = _transcript_stamp(dst)
