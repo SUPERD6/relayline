@@ -19,7 +19,7 @@ def matches(record: dict, project: str | None, state: str | None) -> bool:
         if not cwd:
             return False
         try:
-            from .ui import project_root
+            from .runroot import project_root
             root = project_root(str(Path(cwd).resolve()))
             if root is None:
                 return False
