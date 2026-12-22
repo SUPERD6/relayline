@@ -102,18 +102,20 @@ class TestJobs(AdapterEnv):
         while (left := self._going()) and time.time() < until:
             for rid in left:
                 self.ccx("stop", rid, "--wait", "5")
+            time.sleep(0.02)
         left = self._going()
         super().tearDown()
         self.assertEqual(left, [], "still running after ccx stop")
 
     def _going(self):
-        """The jobs a test really started (the made-up records have no bg.pid) and left behind."""
+        """The jobs a test really started (the made-up records have no bg.pid) and left behind. One whose record has
+        ended still writes for a moment (its ledger line, its log): it is gone when its process is."""
         out = []
         for d in Paths(self.hub).runs.glob("*/bg.pid"):
             f = d.parent / "run.json"
             pid = int(d.read_text(encoding="utf-8"))
-            if (ledger.read_record(f).get("state") == "running" if f.exists() else
-                    runners.pid_alive(pid) and not runners.unreaped(pid)):
+            if (runners.pid_alive(pid) and not runners.unreaped(pid)
+                    or f.exists() and ledger.read_record(f).get("state") == "running"):
                 out.append(d.parent.name)
         return out
 
@@ -152,6 +154,28 @@ class TestJobs(AdapterEnv):
         self.assertEqual(self.done(c, got["id"])["views"], ["claude: accept looks right"])
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
+
+    def test_the_one_who_asked_is_told_of_the_cost_cap(self):
+        for name in ("gemini", "antigravity"):
+            self.env[f"CCX_{name.upper()}_BIN"] = str(Path(__file__).parent / "fakes" / f"fake_{name}.py")
+        c = self.client("write", "--max-usd", "0.0001", FAKE_STATUS="hang", FAKE_HANG_S="60")
+        plan = c.call("run", task="look at half.py", to="gemini:flash", mode="read", plan_only=True)
+        self.assertEqual(plan["cost_cap"], "gemini cannot be stopped by it while it works", plan)
+        self.assertNotIn("cost_cap", c.call("run", task="add half.py", to="codex", plan_only=True))
+        free = c.call("run", task="look at a", to="antigravity:gemini-4-hydrogen-medium", mode="read")
+        self.assertEqual(free["cost_cap"], "it leaves out what has no known price", free)
+        self.done(c, free["id"])
+        more = c.call("run", task="go on", after=free["id"], mode="read", plan_only=True)
+        self.assertIn("in the session of", more["by"])
+        self.assertEqual(more["cost_cap"], free["cost_cap"], more)
+        early = self._record_of(state="finished", ok=False, kind="error", session_id="s",
+                                mode="read", first_rung="codex:gpt-6-luna:low")
+        more = c.call("run", task="go on", after=early, mode="read", plan_only=True)     # stopped before an attempt
+        self.assertIn("in the session of", more["by"])
+        self.assertNotIn("cost_cap", more)
+        out = self.done(c, c.call("run", task="add half.py", to="codex:gpt-6-luna:low")["id"])
+        self.assertEqual(out["state"], "stopped at its cost cap", out)
+        self.assertRegex(out["cost_cap"], r"^reached: about \$\d+\.\d\d of \$0.0001, the rest of the attempt did not run$")
 
     def test_what_the_tools_cost_the_one_who_reads_them(self):
         c = self.client("write", "--check", "small=true")
@@ -423,6 +447,24 @@ class TestJobs(AdapterEnv):
         out = c.call("show", id=rid)
         self.assertEqual((out["files"], out.get("files_from")), (["half.py"], None))
         self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
+
+    def test_a_file_git_did_not_track_before_the_job_is_told_apart_too(self):
+        """#1558: in the diff when the job changed it; not when only the person did, after the job."""
+        (self.repo / "notes.txt").write_text("before\n", encoding="utf-8")
+        (self.repo / "half.py").write_text("x = 0  # half\n", encoding="utf-8")
+        c = self.client()
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        self.assertEqual(self.done(c, rid)["files"], ["half.py"])
+        said = c.call("show", id=rid, part="diff")["diff"]
+        self.assertIn("half.py", said)
+        self.assertNotIn("edited after", said)
+        (self.repo / "notes.txt").write_text("a private line of mine\n", encoding="utf-8")
+        said = c.call("show", id=rid, part="diff")["diff"]
+        self.assertNotIn("private", said)
+        self.assertNotIn("notes.txt", said)
+        (self.repo / "half.py").write_text("x = 3  # by hand\n", encoding="utf-8")
+        self.assertIn("edited after this job", c.call("show", id=rid, part="diff")["diff"])
+        self.assertEqual(c.call("show", id=rid)["files"], ["half.py"])
 
     def test_a_job_whose_copy_was_removed_can_still_be_looked_at(self):
         slow = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="6")

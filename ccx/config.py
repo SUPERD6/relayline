@@ -283,7 +283,8 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
             if documents is not None:
                 documents[f] = over
             cfg = _deep_merge(cfg, over)
-    return cfg
+    from . import modeltable
+    return modeltable.apply(cfg, modeltable.in_use(p))      # `ccx models use`
 
 
 def notify_settings(cfg: dict) -> dict:
@@ -631,6 +632,7 @@ SETTINGS = {
     "lead.route_map": (_bool, "experimental: inject the trade-off map's split rule (v0: do everything yourself; "
                               "proven cells empty until #544) (default false)"),
     "lead.slim_context": (_bool, "experimental: minimal managed context and on-demand hook details (default false)"),
+    "lead.now_inject": (_bool, "experimental: offline ccx now at start and changes each turn (default false)"),
     "prompt.slim": (_bool, "true | false: a run given --mode write and no --check is not told what to do when the "
                            "task only asks for an answer (that sentence is left out); false = the text as before "
                            "(default true)"),

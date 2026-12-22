@@ -405,6 +405,7 @@ def cmd_mem(a) -> int:
         check()
         if os.environ.get("CCX_ROLE") == "subagent":
             return 0          # sub-agents get the notes their task is about in the brief (I6), not memory deltas
+        from .. import now_hook
         from ..lead_slim import minimal_context_on
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
@@ -413,15 +414,17 @@ def cmd_mem(a) -> int:
             relay = pending_line(Path.cwd(), a.as_, p)
             slim = [minimal_memory_block() if p.snapshot_external else "", relay]
             hints(slim, a.as_)
-            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay)))
+            hook = now_hook.start_input(p)
+            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hook))
             hints(slim, a.as_)             # saved before the notice is marked shown, as on the full path
             if not a.peek:
                 takeover.commit(p)
-            if any(slim):
-                print(hook_text("\n\n".join(x for x in slim if x), a.as_))
-            if not a.peek:
                 from ..startup_maintenance import maintain
                 maintain(p)
+            if hook is not None:
+                now_hook.append(slim, p, a.as_, hook, start=True, slim=True, peek=a.peek)
+            if any(slim):
+                print(hook_text("\n\n".join(x for x in slim if x), a.as_))
             return 0          # don't consume cursors or mark unseen context as read
         from .. import project
         root = project.find_root()
@@ -454,19 +457,27 @@ def cmd_mem(a) -> int:
             hooktimeout.note(e, "memory suggestions")
         hints(parts, a.as_)
         root = project.find_root()
-        handoff = ""
+        from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
+        hook = now_hook.start_input(p)             # None: the card is off, and the input is read only when needed
+        hook_in: dict = {} if hook is None else {"in": hook}      # stdin can be read only once
+
+        def new_conversation() -> bool:            # #1519: my own handoffs to others only when it starts afresh
+            if "in" not in hook_in:
+                hook_in["in"] = takeover._hook_input()
+            return str(hook_in["in"].get("source") or "") not in takeover.NOT_NEW
+        for_me = False
         if root:
-            handoff = project.pending_handoff(root, a.as_, advance=not a.peek, defer=True)
+            handoff = project.pending_handoff(root, a.as_, advance=not a.peek, defer=True, own=new_conversation)
+            for_me = project.handoff_for_me
             parts.append(handoff)
             hints(parts, a.as_, on_saved=project.commit_handoff)   # #1509: marked shown once it is saved output
             parts.append(project.delta_text(root, a.as_, advance=not a.peek))
             hints(parts, a.as_)
-        from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
         from ..relay_hint import pending_line      # #523: an unfinished relay packet waits (relay.enabled only)
         relay = pending_line(Path.cwd(), a.as_, p)
         parts.append(relay)
         hints(parts, a.as_)
-        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(handoff or relay)))
+        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in.get("in")))
         hints(parts, a.as_)
         if not a.peek:
             takeover.commit(p)                     # only once the notice is in the saved output
@@ -512,13 +523,15 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "presets")
         hints(parts, a.as_)
+        if not a.peek:
+            from ..startup_maintenance import maintain
+            maintain(p)
+        if hook is not None:
+            now_hook.append(parts, p, a.as_, hook, start=True, peek=a.peek)
         out = "\n\n".join(x for x in parts if x)
         hints(parts, a.as_)
         if out:
             print(hook_text(out, a.as_))
-        if not a.peek:
-            from ..startup_maintenance import maintain
-            maintain(p)
     elif a.mem_cmd == "show":
         print(p.memory_index.read_text(encoding="utf-8") if p.memory_index.exists() else "(empty)")
         es = memory.readable(memory.entries(p))
