@@ -1,12 +1,12 @@
 """Separate saved user wording from the assigned task in experimental test review."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 import re
 
 
 def assigned_task(p, req, record: dict) -> tuple[str, str]:
+    from . import ledger
     from .review import task_for_review
     for text, source in ((record.get("user_task"), "user_task (run.json)"),
                          (getattr(req, "user_task", None), "user_task (Request)")):
@@ -16,7 +16,7 @@ def assigned_task(p, req, record: dict) -> tuple[str, str]:
     while rid and rid not in seen:
         seen.add(rid)
         try:
-            prev = json.loads((p.runs / rid / "run.json").read_text(encoding="utf-8"))
+            prev = ledger.read_record(p.runs / rid / "run.json")
             if isinstance(prev.get("user_task"), str) and prev["user_task"].strip():
                 return prev["user_task"], "user_task (resumed run.json)"
             rid = prev.get("resumed_from")

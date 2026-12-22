@@ -2731,7 +2731,7 @@ def _json_or_none(f: Path):
     """A run's own record as a dict-or-whatever, or None when it is missing or cannot be read (also a damaged, very
     deeply nested one): the running check below never fails because of a record it cannot read."""
     try:
-        return json.loads(f.read_text(encoding="utf-8"))
+        return ledger.read_record(f)
     except (OSError, ValueError, RecursionError):
         return None
 

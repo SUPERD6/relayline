@@ -145,7 +145,7 @@ class Reader:
         if hit and hit[0] == key:
             return hit[1]
         try:
-            val = json.loads(f.read_text(encoding="utf-8"))
+            val = ledger.read_record(f, ledger.GLANCE)       # also for its other small files: replaced the same way
         except (OSError, ValueError):
             return hit[1] if hit and self.keep_last else None  # half-written: the last good copy, if kept
         self._json[f] = (key, val)
@@ -2386,7 +2386,7 @@ def check_view(c: dict | None) -> dict | None:
 
 def _read_json(f: Path):
     try:
-        return json.loads(f.read_text(encoding="utf-8"))
+        return ledger.read_record(f)
     except (OSError, ValueError):
         return None
 

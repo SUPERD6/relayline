@@ -31,6 +31,7 @@ import statistics
 import time
 from pathlib import Path
 
+from . import ledger
 from .config import Paths
 from .rungs import model_of
 
@@ -343,7 +344,7 @@ class Flow:
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", rid):
             return {}
         try:
-            rec = json.loads((self.p.runs / rid / "run.json").read_text(encoding="utf-8"))
+            rec = ledger.read_record(self.p.runs / rid / "run.json", ledger.GLANCE)
         except (OSError, ValueError):
             return {}
         return rec if isinstance(rec, dict) else {}
@@ -362,7 +363,7 @@ class Flow:
         f = self.p.runs / rid / "run.json"
         try:
             st = f.stat()
-            rec = json.loads(f.read_text(encoding="utf-8"))
+            rec = ledger.read_record(f, ledger.GLANCE)
         except (OSError, ValueError):
             return []
         if not isinstance(rec, dict):

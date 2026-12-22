@@ -8,6 +8,7 @@ import time
 import uuid
 
 from .config import paths
+from .ledger import read_record
 from .runners import pid_alive
 
 
@@ -16,7 +17,7 @@ def known_writers(cwd: Path) -> dict:
     live, unreadable = [], 0
     for path in paths().runs.glob("*/run.json"):
         try:
-            rec = json.loads(path.read_text(encoding="utf-8"))
+            rec = read_record(path)
             place = Path(rec.get("cwd") or "").resolve()
             workspace = cwd.resolve()
             # ccx may start inside a repository subdirectory. Stop at another worktree/repo boundary.

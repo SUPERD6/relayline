@@ -447,6 +447,9 @@ def chain_cost(p: Paths, run_ids: list[str]) -> dict:
             "quota_units": round(sum(row_quota(r) for r in mine), 6)}
 
 
+GLANCE = 5      # read_record's tries where a file that stays refused must not hold up a whole page: 0.2 s, not 3
+
+
 def load_run(p: Paths, run_id: str) -> dict:
     f = p.runs / run_id / "run.json"
     if not f.exists():
@@ -454,14 +457,16 @@ def load_run(p: Paths, run_id: str) -> dict:
     return read_record(f)
 
 
-def read_record(f: Path) -> dict:
+def read_record(f: Path, tries: int = 60) -> dict:
     """run.json, read while its run may be replacing it: on Windows the open is refused for that moment (the read
-    side of write_record's retry; seen in CI on a test polling a live run)."""
-    for i in range(60):
+    side of write_record's retry; seen in CI on a test polling a live run). The one way to read a run's record
+    (tests/test_run_record_reads.py): a plain read takes that moment for "no record". `tries`: 50 ms apart, so up
+    to 3 s; `tries=GLANCE` for a page that reads every run and asks again by itself."""
+    for i in range(tries):
         try:
             return json.loads(f.read_text(encoding="utf-8"))
         except PermissionError:
-            if i == 59:
+            if i == tries - 1:
                 raise
             time.sleep(0.05)
     return {}
@@ -784,7 +789,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
     recs, skipped = [], 0
     for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
         try:
-            rec = json.loads(f.read_text(encoding="utf-8"))
+            rec = read_record(f)
         except (OSError, ValueError, RecursionError):    # ValueError: bad JSON, an over-long integer (#1087), bytes that
             continue                                    # are not UTF-8; RecursionError: nested too deeply (#1111)
         if not _repairable(rec):    # not an object (#1082) or fields the loop below cannot read (#1102): left alone

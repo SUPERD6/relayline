@@ -69,6 +69,7 @@ and `[take] ...` for anything worth taking over from the other version (at most 
 # ------------------------------------------------------------------ H9: who is good at what
 
 def _records(p: Paths, since: float) -> list[dict]:
+    from . import ledger
     out = []
     if p.runs.exists():
         for d in p.runs.iterdir():
@@ -76,7 +77,7 @@ def _records(p: Paths, since: float) -> list[dict]:
             try:
                 if f.stat().st_mtime < since:
                     continue
-                r = json.loads(f.read_text(encoding="utf-8"))
+                r = ledger.read_record(f)
             except (OSError, ValueError):
                 continue
             if isinstance(r, dict) and r.get("run_id") and r.get("state") != "running":

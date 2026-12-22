@@ -1597,6 +1597,7 @@ def fix_rounds(rc: dict) -> int:
 def task_for_review(p: Paths, req: Request) -> str:
     """The task a review judges against. A fix round's own brief is the list of review issues; judging the fix
     against that list would make every issue a requirement, so its review gets the first run's task instead."""
+    from . import ledger
     rid = req.resume_run if (req.review_round and not req.continued) else None
     for _ in range(5):                       # the reviewed run may itself be a resume: walk back to the run with a task
         if not rid:
@@ -1608,7 +1609,7 @@ def task_for_review(p: Paths, req: Request) -> str:
         except OSError:
             pass
         try:
-            prev = json.loads((p.runs / rid / "run.json").read_text(encoding="utf-8"))
+            prev = ledger.read_record(p.runs / rid / "run.json")
         except (OSError, ValueError):
             break
         rid = None if prev.get("continued") else prev.get("resumed_from")

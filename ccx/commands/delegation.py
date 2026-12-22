@@ -958,7 +958,7 @@ def cmd_ask(a) -> int:
 def _run_records(p):
     for f in p.runs.glob("*/run.json") if p.runs.exists() else []:
         try:
-            yield json.loads(f.read_text(encoding="utf-8"))
+            yield ledger.read_record(f)
         except (OSError, json.JSONDecodeError):
             continue
 
