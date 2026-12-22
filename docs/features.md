@@ -1041,7 +1041,7 @@ Four commands read them into their numbers, when the machine can decode zstd (Py
   counted in `codex_format_unread` by the same reports: what could be read is used, and the rest is said to be missing,
   not counted as 0. A run with such usage is of unknown cost. When only a sub-agent of the run's own cannot be read, the
   attempt keeps the known part, marked `usage_partial`, and the caps count that part; `subagents_unread` in the run's
-  record, and a line on stderr while it runs, say that the `[subagents] max_usd` cap does not see such a session.
+  record, and a line on stderr while it runs, say that no spending cap counts such a session.
 
 These outputs say how many compressed files they did not read in full (`codex_compressed_unread`):
 

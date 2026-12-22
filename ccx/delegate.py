@@ -2013,7 +2013,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             lambda text, _s=resume_id, _f=forking, _b=seen.get(resume_id): livecap.so_far(
                 cli, livecap.session_now(record, _s, _f), text, cwd, t0, _b,
                 Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0,
-            unread=lambda _s=resume_id, _f=forking: recover.unread(cli, livecap.session_now(record, _s, _f), t0))
+            unread=lambda text, _s=resume_id, _f=forking: not livecap.over(cli, text) and recover.unread(
+                cli, livecap.session_now(record, _s, _f), t0))
         late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60)
         if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
             print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)

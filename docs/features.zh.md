@@ -533,7 +533,7 @@ Electron），四条命令会把它们算进数字里：
 - 没压缩的会话文件，如果用量的写法这个版本的 ccx 不认识（比如新版 Codex 给字段改了名，#1564），上面这几个报告把它记在
   `codex_format_unread` 里：读得懂的部分照用，其余说明缺了，不当成 0。运行的用量读不懂时，这次运行的费用记为未知。
   如果只是这次运行自己开的子智能体读不懂，这次尝试保留已知部分、标 `usage_partial`，花费上限按已知部分算；运行记录里的
-  `subagents_unread` 和运行中 stderr 的一行会说明 `[subagents] max_usd` 上限看不到这些会话。
+  `subagents_unread` 和运行中 stderr 的一行会说明哪个花费上限都没算进这些会话。
 
 下面这些输出会说有几个压缩文件没有完整读到（`codex_compressed_unread`）：
 

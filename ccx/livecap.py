@@ -28,6 +28,12 @@ def readable(cli: str) -> bool:
     return cli in NAMES and bool(get(cli).usage_live)
 
 
+def over(cli: str, stdout: str) -> bool:
+    """Has it done its work and is only slow to go?"""
+    from .agents import get
+    return bool(get(cli).ended and get(cli).ended(stdout))
+
+
 def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, before: dict | None = None,
            home: Path | None = None, kids: dict | None = None) -> list[tuple]:
     """What this attempt's finished requests used, as (model or None for the attempt's own, usage, the usage of each
@@ -36,7 +42,7 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     from .agents import get
     from .recover import partial_usage, stream_floor
     # nothing left to stop. Not taken from the parsed result: what a CLI at work says can hold JSON that looks like one
-    if get(cli).ended and get(cli).ended(stdout):
+    if over(cli, stdout):
         return []
     if get(cli).usage_live == "stream":
         usage = get(cli).parse(stdout, "", 0, None).usage
@@ -92,7 +98,7 @@ def session_now(record: dict, resumed: str | None, forking: bool) -> str | None:
 
 class Cap:
     """The cap of one attempt. `spent`: what the delegation had cost before it; `usage(text)`: so_far; `price(part)`:
-    its USD. `unread()`: whether it has used something that cannot be read. watch() is `runners.execute`'s, called in another
+    its USD. `unread(text)`: whether it has used something that cannot be read. watch() is `runners.execute`'s, called in another
     thread than add()."""
 
     def __init__(self, cap: float, spent: float, price, usage, unread=None):
@@ -104,8 +110,9 @@ class Cap:
         self.lines.append(line)
 
     def watch(self):
-        usd = [x for x in map(self.price, self.usage("".join(self.lines))) if x is not None]
-        if not usd and self.unread and self.unread():
+        text = "".join(self.lines)
+        usd = [x for x in map(self.price, self.usage(text)) if x is not None]
+        if not usd and self.unread and self.unread(text):
             self.unread = None         # said once; what can be read later still counts
             print(BLIND_NOTE, file=sys.stderr, flush=True)
         if not usd or self.spent + sum(usd) < self.cap:

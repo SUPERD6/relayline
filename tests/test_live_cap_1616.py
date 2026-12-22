@@ -187,6 +187,20 @@ class TestCount(unittest.TestCase):
             u, usd = livecap.with_children("codex", own, "s", Path.cwd(), 0.0, None, kids, lambda part: 0.25)
             self.assertEqual((u["output_tokens"], usd, list(kids)), (51, 0.25, ["kid"]))
 
+    def test_blindness_is_said_once_and_only_while_it_works(self):
+        import contextlib
+        import io
+        asked = []
+        cap = livecap.Cap(1.0, 0.0, lambda part: None, lambda text: [], lambda text: asked.append(text) or "end" not in text)
+        for lines, said in ((["end\n"], 0), (["work\n"], 1), (["work\n"], 0)):
+            cap.lines, err = lines, io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertIsNone(cap.watch())
+            self.assertEqual(err.getvalue().count("cannot stop it"), said)
+        self.assertEqual(len(asked), 2)                                  # not looked for again
+        self.assertTrue(livecap.over("codex", '{"type": "turn.completed"}\n'))
+        self.assertFalse(livecap.over("codex", '{"type": "item.completed"}\n'))
+
     def test_a_fork_never_reads_the_leads_own_session(self):
         self.assertIsNone(livecap.session_now({}, "lead", True))
         self.assertEqual(livecap.session_now({"session_id": "new"}, "lead", True), "new")
