@@ -4,6 +4,10 @@
 FAKE_STATUS: done | blocked | blocked_then_done | quota | real_quota | hang | vanish (exits mid-run, no result event) |
              trickle | gone (a resume finds no conversation)
 FAKE_TRANSCRIPT_OUT (hang / vanish): also write the transcript, whose final row has this output count.
+FAKE_HANG_WRITE (hang / vanish): "path=content", a file it writes before that.
+FAKE_FIRST_TURN (hang / vanish): it does so in a second turn: a `result` with this output count came before.
+FAKE_CHILD_OUT (hang / vanish): one request of a sub-agent of its own, with this output count, in the child's own file
+(FAKE_CHILD_MODEL: its model).
 real_quota replays the scrubbed Claude Code 2.1.316 refusal, then exits normally (code 0).
 """
 import json
@@ -58,6 +62,8 @@ if argv[:2] == ["mcp", "add-json"]:
     sys.exit(0)
 
 mode = os.environ.get("FAKE_STATUS_CLAUDE") or os.environ.get("FAKE_STATUS", "done")
+if "--model" in argv and argv[argv.index("--model") + 1] in os.environ.get("FAKE_QUOTA_MODELS", "").split(","):
+    mode = "quota"
 resuming = "--resume" in argv
 sid = argv[argv.index("--resume") + 1] if resuming else str(uuid.uuid4())
 stream = "stream-json" in argv
@@ -79,7 +85,15 @@ if mode == "real_quota":
             print(line, flush=True)
     sys.exit(0)
 if mode in ("hang", "vanish"):
+    if os.environ.get("FAKE_HANG_WRITE"):
+        name, _, content = os.environ["FAKE_HANG_WRITE"].partition("=")
+        Path(name).write_text(content, encoding="utf-8", newline="")
     usage = {"input_tokens": 10, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 5000, "output_tokens": 300}
+    if stream and os.environ.get("FAKE_FIRST_TURN"):
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "",
+                          "total_cost_usd": 0.001, "usage": {"input_tokens": 1, "output_tokens": int(
+                              os.environ["FAKE_FIRST_TURN"])}}), flush=True)
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
     if stream:   # one request already answered (as stream-json prints it, twice for one message) before it hangs
         msg = {"type": "assistant", "session_id": sid, "message": {"id": "msg_1", "model": "claude-sonnet", "usage": usage}}
         print(json.dumps(msg), flush=True)
@@ -96,6 +110,15 @@ if mode in ("hang", "vanish"):
                 fh.write(json.dumps({"type": "assistant", "sessionId": sid, "timestamp": datetime.now(
                     timezone.utc).isoformat().replace("+00:00", "Z"), "message": {
                     "id": "msg_1", "model": "claude-sonnet", "usage": {**usage, "output_tokens": out}}}) + "\n")
+    if os.environ.get("FAKE_CHILD_OUT") and os.environ.get("CLAUDE_CONFIG_DIR"):
+        import re
+        from datetime import datetime, timezone
+        kid = (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(Path.cwd().resolve()))
+               / sid / "subagents" / "agent-1.jsonl")
+        kid.parent.mkdir(parents=True, exist_ok=True)
+        kid.write_text(json.dumps({"type": "assistant", "sessionId": sid, "timestamp": datetime.now(
+            timezone.utc).isoformat().replace("+00:00", "Z"), "message": {"id": "kid_1", "model": os.environ.get("FAKE_CHILD_MODEL") or "claude-sonnet", "usage": {
+                **usage, "output_tokens": int(os.environ["FAKE_CHILD_OUT"])}}}) + "\n", encoding="utf-8", newline="")
     if mode == "vanish":    # ended from outside mid-run (#1214)
         sys.stdout.flush()
         os._exit(137)

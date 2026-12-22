@@ -546,8 +546,8 @@ class TestOneAtATime(Base):
         self.assertEqual([(a["agent"], a["kind"]) for a in rec["attempts"]], [("codex", "quota"), ("claude", "ok")])
         self.assertTrue(out["ok"], out)
         self.assertIsNone(sessionguard.held_elsewhere(self.p, sid))           # let go after the run
-        # an explicit resume does not hand over on a quota stop (as before); it still lets go of the session
-        r = self.ccx("resume", first["run_id"], "z", "--review", "off", env={"FAKE_STATUS_CODEX": "quota"})
+        # a resume that may not hand over lets go of the session as well
+        r = self.ccx("resume", first["run_id"], "z", "--no-fallback", "--review", "off", env={"FAKE_STATUS_CODEX": "quota"})
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIsNone(sessionguard.held_elsewhere(self.p, sid))
         self.assertEqual(self.j("resume", first["run_id"], "z", "--review", "off")["ok"], True)

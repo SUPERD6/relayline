@@ -191,6 +191,7 @@ require_ready = true      # prefer installed + login evidence; false restores or
 small_self = false        # ccx config set routing.small_self on
 small_self_run = false    # experimental: lead does small tasks itself; --force bypasses
 strict_escalate = false   # experimental: unchecked writes / strict interfaces skip cheapest rung
+find_models = false       # experimental: once a day ask the tools' own programs for new models; ccx models / 实验性：每天问一次官方工具有没有新型号
 cold_start = false        # experimental (#426): no learned history -> first tier from [cold_start]; see below / 实验性：无历史时首档查起步表
 small_self_by = "files"   # files（#200 的规则，默认）| cost（实验：自己做贵不贵）
 small_self_overhead_usd = 0.035
@@ -230,6 +231,7 @@ read = { T1 = 4.0, T2 = 6.0, T3 = 8.0 }      # reading edits nothing: one band c
 slim_small = false        # experimental: skip routing call/brief for clearly small tasks; see docs/lead-slim.md
 route_map = false         # experimental: split rule v0 in the lead's context (do it yourself; no proven cells yet); see docs/lead-slim.md
 slim_context = false      # experimental: minimal lead context, details on demand; see docs/lead-slim.md
+now_inject = false        # experimental: offline ccx now at session start, changes on each turn
 claude = "opus"
 codex = "gpt-6.1-sol"
 model_by_task = false     # 按任务选主导模型（默认关）：ccx 新开/推荐一个新的主对话时按难度选，见 [lead_by_task]
@@ -437,8 +439,9 @@ slim = false
 slim = true
 [run]
 # 一次派活（含升级重试、审查、修复轮）累计花到这么多（API 等价美元）就停，收据写"budget cap reached"；0 = 不限（默认）。
-# 每次可用 ccx run/resume --max-usd 覆盖（run/resume 读它；ccx way --preset 也读，管整条流水线，每段开始前看，可用它自己的 --max-usd 覆盖）。正在跑的那一步不会被中途掐断：在两步之间检查，
-# 所以最多超出一步（一趟尝试，或一次审查）。
+# 每次可用 ccx run/resume --max-usd 覆盖（run/resume 读它；ccx way --preset 也读，管整条流水线，每段开始前看，可用它自己的 --max-usd 覆盖）。两步之间检查，
+# 一趟尝试干活途中也每 5 秒看一次，到数就停（改过的文件留着，ccx resume 接着做）；正在跑的审查会跑完（ccx way --preset 的审查段除外，它也会停）。
+# 只在结束时报用量的（Gemini CLI）和没有价格的型号途中管不住，开工前会说明，靠时间上限 defaults.timeout_sec 兜底。
 max_usd = 0
 # Experimental: stop an attempt whose CLI printed no event (stdout line) for this many minutes; 0 = off (default).
 # 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；
@@ -523,12 +526,17 @@ protected = ["main", "master", "trunk", "release/*"]
 # 开局 hook（ccx mem delta）和每轮 hook（ccx turn）最多跑这么多秒；超时保留完整提示、退出码 0，
 # 在 hub 的 ccx/hook-timeouts.jsonl 记一行（命令、用时、在哪一步），ccx doctor 显示最近次数。0 = 不限。
 timeout_s = 2.0
-# 实验性（#1201，ccx/takeover.py，只在假会话记录上验过）：开局时看另一家（Claude Code / Codex）在这个文件夹里最新的会话是不是
+# 实验性（#1201，ccx/takeover.py，只在假会话记录上验过）：开局时看另一家（Claude Code / Codex / Antigravity）在这个文件夹里最新的会话
+# （也看这一家自己的上一段对话，#1693）是不是
 # 断在半路（额度用完、出错、崩溃或关了窗口），是就提示一次怎么读进度、接着做。只读本机会话记录的末尾，不起模型；会把那边用户
 # 最后一句话（去敏后）交给这一家的模型。维护者要求装好就有，所以默认开（见 changes 里的决定）。false = 关掉。和 [relay] 无关。
-# Experimental (#1201, synthetic files only): at session start, say once when the other tool's newest session in this
-# folder stopped mid-task. It passes the person's last request there (redacted) to this tool's model. false = off.
+# Experimental (#1201, synthetic files only): at session start, say once when another tool's newest session in this
+# folder, or this tool's own earlier conversation (#1693), stopped mid-task. It passes the person's last request there (redacted) to this tool's model. false = off.
 takeover = true
+# 实验性（#610，没在真的 Antigravity 上跑过）：true 后 `ccx sync --apply` 往 ~/.gemini/config/hooks.json 加 ccx 自己的
+# ccx-takeover 组，Antigravity 新开对话时被告知哪里的活停在半路；false 再同步或 ccx uninstall 就拿掉。用户决定，默认关。
+# Experimental (#610): true + `ccx sync --apply` adds ccx's SessionStart group to Antigravity's hooks.json. Default off.
+antigravity_start = false
 
 [escalate]
 # P0-8：ccx 的 check 通过了，但它跑的测试文件全是子智能体这次新写或改过的（收据里 kind = ok_self_checked，标“检查依据由子智能体自写，

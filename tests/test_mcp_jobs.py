@@ -102,18 +102,20 @@ class TestJobs(AdapterEnv):
         while (left := self._going()) and time.time() < until:
             for rid in left:
                 self.ccx("stop", rid, "--wait", "5")
+            time.sleep(0.02)
         left = self._going()
         super().tearDown()
         self.assertEqual(left, [], "still running after ccx stop")
 
     def _going(self):
-        """The jobs a test really started (the made-up records have no bg.pid) and left behind."""
+        """The jobs a test really started (the made-up records have no bg.pid) and left behind. One whose record has
+        ended still writes for a moment (its ledger line, its log): it is gone when its process is."""
         out = []
         for d in Paths(self.hub).runs.glob("*/bg.pid"):
             f = d.parent / "run.json"
             pid = int(d.read_text(encoding="utf-8"))
-            if (ledger.read_record(f).get("state") == "running" if f.exists() else
-                    runners.pid_alive(pid) and not runners.unreaped(pid)):
+            if (runners.pid_alive(pid) and not runners.unreaped(pid)
+                    or f.exists() and ledger.read_record(f).get("state") == "running"):
                 out.append(d.parent.name)
         return out
 
@@ -152,6 +154,37 @@ class TestJobs(AdapterEnv):
         self.assertEqual(self.done(c, got["id"])["views"], ["claude: accept looks right"])
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
+
+    def test_who_went_on_after_a_quota_stop_or_why_nobody_did(self):
+        long = "Compare how the three parsers treat broken input and list each difference"
+        c = self.client("read", FAKE_STATUS_CLAUDE="quota", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="claude")["id"])
+        self.assertEqual((out["state"], out["moved"], "not_moved" in out), ("done", "claude -> codex", False), out)
+        c = self.client("read", FAKE_STATUS="quota", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="claude")["id"])
+        self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
+
+    def test_the_one_who_asked_is_told_of_the_cost_cap(self):
+        for name in ("gemini", "antigravity"):
+            self.env[f"CCX_{name.upper()}_BIN"] = str(Path(__file__).parent / "fakes" / f"fake_{name}.py")
+        c = self.client("write", "--max-usd", "0.0001", FAKE_STATUS="hang", FAKE_HANG_S="60")
+        plan = c.call("run", task="look at half.py", to="gemini:flash", mode="read", plan_only=True)
+        self.assertEqual(plan["cost_cap"], "gemini cannot be stopped by it while it works", plan)
+        self.assertNotIn("cost_cap", c.call("run", task="add half.py", to="codex", plan_only=True))
+        free = c.call("run", task="look at a", to="antigravity:gemini-4-hydrogen-medium", mode="read")
+        self.assertEqual(free["cost_cap"], "it leaves out what has no known price", free)
+        self.done(c, free["id"])
+        more = c.call("run", task="go on", after=free["id"], mode="read", plan_only=True)
+        self.assertIn("in the session of", more["by"])
+        self.assertEqual(more["cost_cap"], free["cost_cap"], more)
+        early = self._record_of(state="finished", ok=False, kind="error", session_id="s",
+                                mode="read", first_rung="codex:gpt-6-luna:low")
+        more = c.call("run", task="go on", after=early, mode="read", plan_only=True)     # stopped before an attempt
+        self.assertIn("in the session of", more["by"])
+        self.assertNotIn("cost_cap", more)
+        out = self.done(c, c.call("run", task="add half.py", to="codex:gpt-6-luna:low")["id"])
+        self.assertEqual(out["state"], "stopped at its cost cap", out)
+        self.assertRegex(out["cost_cap"], r"^reached: about \$\d+\.\d\d of \$0.0001, the rest of the attempt did not run$")
 
     def test_what_the_tools_cost_the_one_who_reads_them(self):
         c = self.client("write", "--check", "small=true")
@@ -630,17 +663,66 @@ class TestJobs(AdapterEnv):
         gone = c.begin("run", task="add half.py", to="codex", request_id="r")
         time.sleep(0.3)
         c.send(method="notifications/cancelled", params={"requestId": gone})
-        until = time.time() + 30
-        while time.time() < until:
-            again = c.end(c.begin("show"))
-            db = sqlite3.connect(self.state / "receipts.sqlite3")
-            rows = db.execute("SELECT * FROM jobs").fetchall()
-            db.close()
-            if not rows:
-                break
+        until, again = time.time() + 90, {}
+        while time.time() < until and not again.get("id"):
             time.sleep(0.3)
-        self.assertEqual(rows, [], again)
-        self.assertEqual([r for r in nested.look(Paths(self.hub))[0]], [])
+            reply = c.answer(c.begin("run", task="add half.py", to="codex", request_id="r"))["result"]
+            again = json.loads(reply["content"][0]["text"])
+            if reply["isError"]:
+                self.assertIn("being stopped", again["error"])
+        self.assertEqual(again["state"], "running", again)
+        while time.time() < until and not (at := [r["run_id"] for r in nested.look(Paths(self.hub))[0]]):
+            time.sleep(0.3)                                                # it may answer before it has a record
+        self.assertEqual(at, [again["id"]])                                # the new one alone
+        c.call("decide", id=again["id"], decision="stop")
+
+    def test_the_request_id_of_a_cancelled_start_is_free_once_its_job_has_stopped(self):
+        """`ccx stop` may answer before the run has ended (still preparing, or a slow machine), or not at all."""
+        jobs, real, a = self._jobs(), mcp_jobs.Jobs._ccx, {"task": "add half.py", "to": "codex"}
+        for ends in ("hang", "done"):
+            gone, a["request_id"], asked = threading.Event(), ends, []
+
+            def ccx(this, *argv, rid=None):
+                if argv[0] == "stop":
+                    asked.append(argv)
+                    raise subprocess.TimeoutExpired("ccx", 90)
+                out = real(this, *argv, rid=rid)
+                gone.set()                                                 # cancelled while it starts
+                return out
+            with mock.patch.dict(os.environ, self.env | {"FAKE_STATUS_CODEX": ends, "FAKE_HANG_S": "60"}, clear=True):
+                with mock.patch.object(mcp_jobs.Jobs, "_ccx", ccx), self.assertRaises(subprocess.TimeoutExpired):
+                    jobs.run(a, gone)
+                rid = asked[0][1]
+                if ends == "hang":
+                    with self.assertRaisesRegex(Rejected, "being stopped"):
+                        jobs.run(a, threading.Event())
+                    real(jobs, *asked[0])
+                until = time.time() + 60
+                while jobs._live(rid) and time.time() < until:
+                    time.sleep(0.2)
+                again = jobs.run(a, threading.Event())
+                if ends == "hang":
+                    self.assertEqual(again["state"], "running", again)
+                    self.assertNotEqual(again["id"], rid)
+                    real(jobs, "stop", again["id"], "--wait", "10")
+                else:                                                      # its work is there: not done a second time
+                    self.assertEqual((again["id"], again["state"]), (rid, "already started"))
+
+    def test_a_row_is_not_forgotten_for_another_job(self):
+        jobs, a = self._jobs(), {"task": "x", "request_id": "r"}
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            seq, first, _ = jobs._reserve(a, "f", False)
+            jobs._forget(seq, first)
+            seq, second, _ = jobs._reserve(a, "f", False)                  # sqlite gives the number again
+            jobs._forget(seq, first)
+            self.assertTrue(jobs._started_here(second))
+
+    def test_a_stopped_job_is_listed_as_stopped(self):
+        c = self.client(FAKE_STATUS_CODEX="hang", FAKE_HANG_S="60")
+        rid = c.call("run", task="add half.py", to="codex")["id"]
+        c.call("decide", id=rid, decision="stop")
+        self.assertEqual(self.done(c, rid)["state"], "stopped")
+        self.assertIn(f"{rid} stopped", c.call("show")["jobs"][0])
 
     def test_a_client_that_leaves_does_not_lose_the_job_it_asked_for(self):
         c = self.client()
