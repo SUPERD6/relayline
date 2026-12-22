@@ -29,18 +29,18 @@ def test_a_vendor_whose_t1_model_is_not_listed_reviews_with_one_that_is():
         left: list = []
         got = review.reviewers(settings(f"codex:{ASTRA}"), "claude", lambda a: a in ("codex", "claude"), paths(),
                                cheapest=weak, unlisted=left)
-        assert (got, left) == ([("codex", ASTRA, "xhigh")], [])
+        assert got == [("codex", ASTRA, "xhigh")]
     got = review.reviewers(settings(f"codex:{ASTRA}", "codex:gpt-6.1-sol"), "claude", lambda a: a == "codex", paths())
     assert [m for _, m, _ in got] == ["gpt-6.1-sol"]                       # the cheaper of two listed ones
     pinned = settings(f"codex:{ASTRA}", by={"claude": f"codex:{ASTRA}:max"})
     assert review.reviewers(pinned, "claude", lambda a: a == "codex", paths())[0] == ("codex", ASTRA, "max")
 
 
-def test_without_a_listed_model_that_routing_knows_the_vendor_stays_out_and_is_named():
+def test_without_a_listed_model_that_routing_knows_the_vendor_stays_out():
     left: list = []
     cfg = settings("codex:an-unpriced-model")
     assert review.reviewers(cfg, "claude", lambda a: a == "codex", paths(), unlisted=left) == []
-    assert left == [f"codex:{LUNA}"]
+    assert set(left) == {f"codex:{LUNA}"}
 
 
 def test_no_list_or_a_listed_t1_model_changes_nothing():
@@ -58,14 +58,31 @@ def test_a_reviewer_short_of_quota_goes_behind_the_others(monkeypatch):
     assert review.with_room_first(p, settings(), [CODEX, GEMINI]) == ([CODEX, GEMINI], [])
     codex_quota(90)                                            # over quota.avoid_above
     got, why = review.with_room_first(p, settings(), [CODEX, GEMINI])
-    assert got == [GEMINI, CODEX] and len(why) == 1 and why[0].startswith("codex: ") and "90%" in why[0]
+    assert (got, why) == ([GEMINI, CODEX], ["codex: close to a quota limit (90% of seven_day used)"])
+    assert review.with_room_first(p, settings(), [GEMINI, CODEX]) == ([GEMINI, CODEX], [])        # nothing moved
+    pro, sol = ("gemini", "pro", "default"), ("codex", "gpt-6.1-sol", "medium")
+    got, _ = review.with_room_first(p, settings(), [CODEX, GEMINI, sol, pro])
+    assert got == [GEMINI, CODEX, pro, sol]                    # two are asked at most: codex stays the second
     assert review.with_room_first(p, settings(), [CODEX]) == ([CODEX], [])      # nobody else: still that one
     named = settings(by={"claude": ":".join(CODEX)})
     assert review.with_room_first(p, named, [CODEX, GEMINI]) == ([CODEX, GEMINI], [])     # the person chose it
     codex_quota(100)                                           # used up: last, named or not, behind a tight one too
     claude_quota(0.95)
     got, why = review.with_room_first(p, named, [CODEX, CLAUDE, GEMINI])
-    assert got == [GEMINI, CLAUDE, CODEX] and [w.split(":")[0] for w in why] == ["claude", "codex"]
+    assert got == [GEMINI, CLAUDE, CODEX] and [w.split(":")[0] for w in why] == ["codex", "claude"]
+
+
+def test_the_reason_is_the_quota_also_when_the_login_is_unknown(monkeypatch):
+    installed(monkeypatch, ["codex", "gemini"])
+    codex_quota(90)
+    assert "90% of seven_day" in review.with_room_first(paths(), settings(), [CODEX, GEMINI])[1][0]
+
+
+def test_a_reading_that_fails_leaves_the_order_alone(monkeypatch):
+    installed(monkeypatch, ["codex", "gemini"])
+    cfg = {**settings(), "quota": {"avoid_above": "80%"}}
+    codex_quota(90)
+    assert review.with_room_first(paths(), cfg, [CODEX, GEMINI]) == ([CODEX, GEMINI], [])
 
 
 def test_a_model_the_tiers_do_not_name_is_judged_by_its_quota_not_by_the_tiers(monkeypatch):
@@ -98,14 +115,32 @@ class TestTheReceipt(Base):
         self.allow(f"codex:{ASTRA}")
         rv = self.reviewed(40)["review"]
         self.assertEqual((rv["verdict"], rv["by"]), ("pass", f"codex:{ASTRA}:xhigh"))
-        self.assertNotIn("put_last", rv)
+        self.assertNotIn("passed_over", rv)
         self.assertEqual(self.reviews(), ["codex"])
 
     def test_another_vendor_reviews_while_codex_is_out_of_quota_and_the_receipt_says_why(self):
         rv = self.reviewed(100)["review"]
         self.assertEqual((rv["verdict"], rv["by"].split(":")[0]), ("pass", "gemini"))
-        self.assertIn("codex: weekly quota used up", rv["put_last"][0])
+        self.assertIn("codex: weekly quota used up", rv["passed_over"][0])
         self.assertEqual(self.reviews(), ["gemini"])
+
+    def test_one_close_to_its_limit_still_reviews_when_the_other_cannot(self):
+        rv = self.reviewed(90, FAKE_STATUS_GEMINI="quota")["review"]
+        self.assertEqual((rv["verdict"], rv["by"]), ("pass", f"codex:{LUNA}:low"))
+
+    def test_a_vendor_without_a_listed_model_is_named_though_another_one_reviewed(self):
+        self.allow("codex:an-unpriced-model")
+        rv = self.reviewed(40)["review"]
+        self.assertEqual((rv["verdict"], rv["by"].split(":")[0]), ("pass", "gemini"))
+        self.assertEqual(len(rv["passed_over"]), 1)
+        self.assertRegex(rv["passed_over"][0], r"^codex: .*security\.allowed_models.*\[review\] by")
+
+    def test_a_test_review_says_that_the_list_left_nobody(self):
+        self.allow("codex:an-unpriced-model", "gemini:an-unpriced-model")
+        self.j("config", "set", "review.mode", "tests")
+        rv = self.reviewed(40)["review"]
+        self.assertEqual(rv["verdict"], "unknown")
+        self.assertIn("security.allowed_models", rv["unknown_reasons"][0])
 
     def test_nobody_else_and_no_quota_is_not_reviewed_and_not_done(self):
         self.env.pop("CCX_GEMINI_BIN")

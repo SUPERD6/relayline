@@ -864,8 +864,9 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
         t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
         if isinstance(t1, dict) and t1.get("model"):
-            swap = p is not None and allow is not None and not allow(agent, t1["model"])
-            rungs += swap and routed(agent) or [f"{agent}:{t1['model']}:{t1.get('effort', 'low')}"]
+            if p is not None and allow is not None and not allow(agent, t1["model"]):
+                rungs += routed(agent)
+            rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
     if p is not None and not cheapest:
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
             rungs += routed(agent)
@@ -885,19 +886,36 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
 
 def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, list[str]]:
     """(`cands` in the order to ask them now, why some were put behind others). Those with quota left keep their order;
-    then the ones with little left, unless [review] by names them; last the ones that cannot run (quota used up, logged
+    then the ones close to a limit, unless [review] by names them; last the ones that cannot run (quota used up, logged
     out). Still asked when nobody else is there: what is on record can be old, and the tool's refusal then says why
     nobody reviewed. Nobody is asked for a reading here (`ccx agents --now` without --refresh)."""
     from . import available
     named = set(filter(None, ((cfg.get("review") or {}).get("by") or {}).values()))
-    rows = []
-    for c in cands:
-        agent, model, effort = c             # judged for this model, not for those of the tiers
-        row = available.rows(p, {**cfg, "tiers": {"T1": {agent: {"model": model}}}}, [agent])[0]
-        tight = bool(row.get("tight")) and f"{agent}:{model}:{effort}" not in named
-        rows.append((2 if row["usable"] == "no" else int(tight), c, f"{agent}: {row['why']}"))
-    rows.sort(key=lambda r: r[0])
-    return [c for _, c, _ in rows], list(dict.fromkeys(why for rank, _, why in rows if rank > rows[0][0]))
+    seen: dict = {}
+
+    def rank(c) -> tuple[int, str]:
+        agent, model, effort = c
+        groups = available._groups(agent, [model])       # judged for the quota this model uses, not the tiers' models
+        row = seen.get(key := (agent, *sorted(groups, key=str)))
+        if row is None:
+            row = seen[key] = available.rows(p, {**cfg, "tiers": {"T1": {agent: {"model": model}}}}, [agent])[0]
+        if row["usable"] == "no":
+            return 2, f"{agent}: {row['why']}"
+        if not row.get("tight") or f"{agent}:{model}:{effort}" in named:
+            return 0, ""
+        used = max((q for q in row["quota"] if q["used"] is not None and (not groups or q.get("group") in groups)),
+                   key=lambda q: q["used"])
+        return 1, f"{agent}: close to a quota limit ({used['used']:.0%} of {used['window']} used)"
+    try:
+        ranks = [rank(c) for c in cands]
+    except Exception:  # noqa: BLE001 — a setting or file it cannot read: the order stays, the review goes on
+        return cands, []
+    moved = [why for i, (n, why) in enumerate(ranks) if any(m < n for m, _ in ranks[i + 1:])]
+    order = sorted(range(len(cands)), key=lambda i: ranks[i][0])
+    if moved:       # two are asked at most: the second is another tool that can run, not the first one's next model
+        other = next((i for i in order if cands[i][0] != cands[order[0]][0] and ranks[i][0] < 2), order[0])
+        order = list(dict.fromkeys([order[0], other, *order]))
+    return [cands[i] for i in order], list(dict.fromkeys(moved))
 
 
 def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: list | None = None,
@@ -1341,13 +1359,20 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     writers = implementation_writers(req, record, cfg)
     worker = writers[0]
     cands = rv.reviewers(cfg, worker, find_bin, p, cheapest=weak, unlisted=unlisted, coauthors=writers[1:])
-    put_last: list[str] = []
+    passed_over: list[str] = []          # who was put behind others or left out, and why: said in the receipt
     if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):         # a named test reviewer stays that one
-        cands, put_last = with_room_first(p, cfg, cands)
+        cands, passed_over = with_room_first(p, cfg, cands)
+    passed_over += [f"{a}: ccx knows no review model that security.allowed_models lists; [review] by can name one"
+                    for a in dict.fromkeys(x.split(":")[0] for x in unlisted) if a not in {c[0] for c in cands}]
+    nobody = "no reviewer from another vendor installed" if not unlisted else (
+        f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
+        "nothing was started; list a model of another vendor, or review it yourself")
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
-        if put_last:
-            record["review"]["put_last"] = put_last
+        if passed_over:
+            record["review"]["passed_over"] = passed_over
+        if not cands and unlisted:
+            record["review"]["unknown_reasons"] = [nobody]
         return
     if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
         for writer in writers:
@@ -1358,10 +1383,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             if cands:
                 break
     if not cands:
-        record["review"] = {"verdict": "not-run", "reason": why, "error": (
-            "no reviewer from another vendor installed" if not unlisted else
-            f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
-            "nothing was started; list a model of another vendor, or review it yourself")}
+        record["review"] = {"verdict": "not-run", "reason": why, "error": nobody}
         if edited:
             record["review"]["edited_tests"] = edited
         return
@@ -1465,8 +1487,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         record["review"].update(first_run_id=rev["run_id"], **{f"first_{k}": value for k, value in first.items()})
     if len(tried) > 1:
         record["review"]["tried"] = tried
-    if put_last:
-        record["review"]["put_last"] = put_last
+    if passed_over:
+        record["review"]["passed_over"] = passed_over
     if focus:
         record["review"]["rereview"] = "focus"
     if edited:

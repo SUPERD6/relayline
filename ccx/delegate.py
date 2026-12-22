@@ -3070,7 +3070,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("review"):
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
-                                            "error", "edited_tests", "downgraded", "skipped", "put_last") if rv.get(k)}
+                                            "error", "edited_tests", "downgraded", "skipped", "passed_over") if rv.get(k)}
         if rv.get("independent") is False and rv.get("note"):     # #1315: not a cross-vendor review, and why
             out["review"].update(independent=False, note=rv.get("note"))
         if rv.get("verdict") == "not-run" and (rv.get("same_vendor") or rv.get("independent") is False
