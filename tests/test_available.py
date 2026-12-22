@@ -209,15 +209,21 @@ def test_tight_is_the_line_route_uses(monkeypatch):
     assert row("codex")["usable"] == "yes"
 
 
-def answered(*lines, age_min=1.0, name="s"):
-    """A Claude Code conversation of the person's own whose last lines are `lines` (model, or None for a refusal)."""
+def answered(*lines, age_min=1.0, name="s", said="secret", error=None):
+    """A Claude Code conversation of the person's own whose last lines are `lines`: a model, None for a refusal that
+    says `said` and carries `error`, or (said, error) of another one."""
+    lines = [(said, error) if m is None else m for m in lines]
     f = claude_home() / "projects" / "x" / f"{name}.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)
     at = time.time() - age_min * 60
-    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
-    f.write_text("cut line\n" + "".join(json.dumps({"type": "assistant", "timestamp": stamp, **(
-        {"isApiErrorMessage": True} if m is None else {}), "message": {"model": m or "<synthetic>", "content": "secret"}}) + "\n"
-        for m in lines) + '{"type": "user"}\n', encoding="utf-8")
+
+    def stamp(i):                          # a second apart, the last one at `age_min`
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at - len(lines) + 1 + i))
+    f.write_text("cut line\n" + "".join(json.dumps({"type": "assistant", "timestamp": stamp(i), **(
+        {"isApiErrorMessage": True, "error": m[1]} if type(m) is tuple else {}), "message": {
+            "model": "<synthetic>" if type(m) is tuple else m,
+            "content": [{"type": "text", "text": m[0] if type(m) is tuple else "secret"}]}}) + "\n"
+        for i, m in enumerate(lines)) + '{"type": "user"}\n', encoding="utf-8")
     os.utime(f, (at, at))
 
 
@@ -292,6 +298,118 @@ def test_a_long_run_counts_from_its_end(monkeypatch):
     assert row("claude")["usable"] == "yes"
 
 
+LIMIT = "You've hit your session limit · resets 3:45pm"
+
+
+@pytest.mark.parametrize("lines, said, error, usable", [
+    (("claude-x", None), LIMIT, "rate_limit", "no"),
+    ((None,), LIMIT, None, "no"),                                          # refused at the first request
+    (("claude-x", None), "words ccx does not know", "rate_limit", "unknown"),
+    (("claude-x", None, ("API Error: 500", "server_error")), LIMIT, "rate_limit", "no"),           # says nothing newer
+    (("claude-x", None, ("API Error: Request rejected (429)", "rate_limit")), LIMIT, "rate_limit", "no"),
+    (("claude-x", None), "You've hit your 5-hour limit · resets 1am (America/New_York)", "rate_limit", "no"),
+    (("claude-x", None), "Claude AI usage limit reached|1766400000", "rate_limit", "no"),
+    (("claude-x", None), "Opus weekly limit reached", "rate_limit", "yes"),
+    (("claude-x", None), "You've hit your weekly Opus limit", "rate_limit", "yes"),
+    (("claude-x", None), "Context limit reached", None, "yes"),
+    ((None,), "words ccx does not know", "rate_limit", "yes"),             # may be another vendor's 429
+    (("deepseek-x", None), LIMIT, "rate_limit", "yes"),
+    (("claude-x", None), "You've hit your Opus limit · resets 3:45pm", "rate_limit", "yes"),       # the others still run
+    (("claude-x", None), "API Error: Server is temporarily limiting requests", "rate_limit", "yes"),
+    (("claude-x", None), "API Error: Request rejected (429)", "rate_limit", "yes"),
+    (("claude-x", None), "API Error: 500", "server_error", "yes"),
+    (("claude-x", None, "claude-x"), LIMIT, "rate_limit", "yes")])         # it answers again
+def test_a_limit_reached_in_the_persons_own_conversation(monkeypatch, lines, said, error, usable):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    claude_quota(0.6, age_min=30)
+    answered(*lines, said=said, error=error)
+    r = row("claude")
+    assert r["usable"] == usable and "hit your" not in json.dumps(r)
+    if usable == "no":
+        # the window it names resets when the reading before it said
+        assert r["why"].startswith("quota used up, back " if "session" in said or "5-hour" in said else "just stopped by its quota")
+
+
+def test_another_conversations_error_does_not_hide_the_limit(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    claude_quota(0.6, age_min=30)
+    answered("claude-x", None, age_min=10, said=LIMIT)
+    answered(None, age_min=5, name="b", said="API Error: 500", error="server_error")
+    assert row("claude")["usable"] == "no"
+    answered("claude-x", age_min=1, name="c")
+    assert row("claude")["usable"] == "yes"
+
+
+def test_a_login_refused_in_the_persons_own_conversation(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    claude_quota(0.2)
+    answered("claude-x", ("Please run /login", "authentication_failed"))
+    r = row("claude")                                                      # not "logged in, it answered before"
+    assert (r["login"]["state"], r["login"]["source"], r["usable"]) == ("no", "last_run", "no")
+    answered(("Please run /login", "authentication_failed"))               # may be another vendor's key
+    assert row("claude")["login"]["state"] == "unknown"
+
+
+def test_the_weekly_limit_ends_when_the_weekly_reading_says(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    p = paths()
+    p.state.mkdir(parents=True, exist_ok=True)
+    (p.state / "quota.jsonl").write_text(json.dumps({
+        "ts": time.time() - 9000, "agent": "claude", "window": "seven_day", "used": 0.9,
+        "resets_at": time.time() + 86400, "window_minutes": WEEK}) + "\n", encoding="utf-8")
+    answered("claude-x", None, "deepseek-x", age_min=120, said="You've hit your weekly limit")     # longer ago than an hour
+    r = row("claude")
+    assert r["usable"] == "no" and r["why"].startswith("quota used up, back ")
+
+
+def test_a_five_hour_limit_never_holds_longer_than_that(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    cfg = load_config(paths())
+    cfg["quota"]["auto_refresh_min"] = 600
+    for age, usable in ((290, "no"), (310, "unknown")):
+        answered("claude-x", None, age_min=age, said=LIMIT)
+        assert available.rows(paths(), cfg, ["claude"])[0]["usable"] == usable
+
+
+@pytest.mark.parametrize("said, usable", [("session", "unknown"), ("weekly", "no")])
+def test_a_limit_is_over_when_the_window_it_names_has_reset(monkeypatch, said, usable):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    claude_quota(0.6, age_min=30, resets_in_h=-0.1)
+    answered("claude-x", None, age_min=20, said=f"You've hit your {said} limit", error="rate_limit")
+    assert row("claude")["usable"] == usable
+
+
+def test_a_limit_reached_gives_way_to_newer_news_and_to_another_tool(monkeypatch):
+    installed(monkeypatch, ("claude", "codex"))
+    logged_in("claude", "codex")
+    claude_quota(0.6, age_min=30)
+    codex_quota(70)
+    answered("claude-x", None, age_min=20, said=LIMIT)
+    assert available.pick(paths(), load_config(paths()))["agent"] == "codex"
+    ran("claude", True, age_min=10)
+    assert row("claude")["usable"] == "yes"
+    answered("claude-x", None, age_min=5, said=LIMIT)
+    assert row("claude")["usable"] == "no"
+    claude_quota(0.1)
+    assert row("claude")["usable"] == "yes"
+
+
+def test_an_old_limit_does_not_bring_back_an_older_reading(monkeypatch):
+    """A stop holds at least as long as a reading counts."""
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    cfg = load_config(paths())
+    cfg["quota"]["auto_refresh_min"] = 180
+    claude_quota(0.6, age_min=100)
+    answered("claude-x", None, age_min=90, said="You've hit your weekly limit")
+    assert available.rows(paths(), cfg, ["claude"])[0]["usable"] == "no"
+
+
 @pytest.mark.parametrize("old", [False, True])
 def test_a_known_quota_comes_before_an_unknown_one(monkeypatch, old):
     installed(monkeypatch, ("codex", "claude"))
@@ -344,7 +462,7 @@ def test_a_login_error_stops_counting_when_nobody_can_ask_the_tool_again(monkeyp
     installed(monkeypatch, ("claude",))
     ran("claude", False, kind="auth", age_min=30)
     assert row("claude")["login"]["state"] == "no"
-    monkeypatch.setattr(available, "_last_runs", lambda p: {"claude": {"ok": 0, "auth": time.time() - 7200, "models": set()}})
+    monkeypatch.setattr(available, "_last_runs", lambda p: {"claude": {**available._no_runs(), "auth": time.time() - 7200}})
     assert row("claude")["login"]["state"] == "unknown" and row("claude")["usable"] == "unknown"
 
 

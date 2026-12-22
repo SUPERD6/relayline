@@ -493,7 +493,7 @@ def test_a_named_model_leaves_the_next_agent_its_own_and_one_filled_tier_is_enou
 
 def test_a_tool_with_one_filled_tier_is_not_started_when_its_quota_just_stopped_it(tmp_path, monkeypatch):
     from ccx import available
-    monkeypatch.setattr(available, "_stopped", lambda p, agent, since, now: {"reset": time.time() + 7200})
+    monkeypatch.setattr(available, "_stopped", lambda *a: {"reset": time.time() + 7200, "model": None})
     got, _, (p, cfg) = target(tmp_path, monkeypatch, tool="antigravity", tiers={"T2": GEM})
     assert got is None and "quota used up" in takeover_run.why_not(p, cfg, "claude")
 
