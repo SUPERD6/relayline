@@ -5,6 +5,7 @@ FAKE_STATUS: done | blocked | blocked_then_done | quota | real_quota | hang | va
              trickle | gone (a resume finds no conversation)
 FAKE_TRANSCRIPT_OUT (hang / vanish): also write the transcript, whose final row has this output count.
 FAKE_HANG_WRITE (hang / vanish): "path=content", a file it writes before that.
+FAKE_CHILD_OUT (hang / vanish): one request of a sub-agent of its own, with this output count, in the child's own file.
 real_quota replays the scrubbed Claude Code 2.1.316 refusal, then exits normally (code 0).
 """
 import json
@@ -100,6 +101,15 @@ if mode in ("hang", "vanish"):
                 fh.write(json.dumps({"type": "assistant", "sessionId": sid, "timestamp": datetime.now(
                     timezone.utc).isoformat().replace("+00:00", "Z"), "message": {
                     "id": "msg_1", "model": "claude-sonnet", "usage": {**usage, "output_tokens": out}}}) + "\n")
+    if os.environ.get("FAKE_CHILD_OUT") and os.environ.get("CLAUDE_CONFIG_DIR"):
+        import re
+        from datetime import datetime, timezone
+        kid = (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(Path.cwd().resolve()))
+               / sid / "subagents" / "agent-1.jsonl")
+        kid.parent.mkdir(parents=True, exist_ok=True)
+        kid.write_text(json.dumps({"type": "assistant", "sessionId": sid, "timestamp": datetime.now(
+            timezone.utc).isoformat().replace("+00:00", "Z"), "message": {"id": "kid_1", "model": "claude-sonnet", "usage": {
+                **usage, "output_tokens": int(os.environ["FAKE_CHILD_OUT"])}}}) + "\n", encoding="utf-8", newline="")
     if mode == "vanish":    # ended from outside mid-run (#1214)
         sys.stdout.flush()
         os._exit(137)

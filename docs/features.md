@@ -711,7 +711,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      merge: you decide. It is checked between steps, and every 5 s while an attempt works (#1616): the attempt is stopped after
      the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
      undone, and `ccx resume` goes on in its session. So the total can go over by the requests that were under way. How the usage
-     of finished requests is read: Claude Code and Codex, their session files; Antigravity and `dsh`, their output. Gemini CLI
+     of finished requests is read: Claude Code and Codex, their session files, those of
+     their own sub-agents included; Antigravity and `dsh`, their output. Gemini CLI
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
      (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes. Cache reads count at their own lower

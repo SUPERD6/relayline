@@ -14,10 +14,17 @@ from ccx.config import Paths
 
 LONG = "60"                       # what the fakes would go on for; a stopped run ends long before
 CLI = {"claude": ("--to", "claude", "--model", "sonnet", "--effort", "low"),
-       "codex": ("--to", "codex", "--model", "gpt-6-luna", "--effort", "low")}
+       "codex": ("--to", "codex", "--model", "gpt-6-luna", "--effort", "low"),
+       "antigravity": ("--to", "antigravity", "--model", "gemini-4-argon"),
+       "dsh": ("--to", "dsh",)}
+OTHERS = {f"CCX_{n.upper()}_BIN": str(FAKES / f"fake_{n}.py") for n in ("gemini", "antigravity", "dsh")}
 
 
 class TestStopped(Env):
+    def setUp(self):
+        super().setUp()
+        self.env.update(OTHERS, DEEPSEEK_API_KEY="test-key")
+
     def go(self, who, cap, *extra, env=None, mode="read"):
         t0 = time.monotonic()
         r = self.ccx("run", "--from", "user", *CLI[who], "--mode", mode, "--force", *(("--max-usd", cap) if cap else ()), *extra,
@@ -30,9 +37,10 @@ class TestStopped(Env):
         return json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
 
     def test_it_is_stopped_after_the_request_that_reaches_the_cap(self):
-        for who, env in (("claude", {"FAKE_TRANSCRIPT_OUT": "900"}), ("codex", {})):
+        for who, env in (("claude", {"FAKE_TRANSCRIPT_OUT": "900"}), ("codex", {}), ("dsh", {}),
+                         ("antigravity", {"FAKE_STATUS_ANTIGRAVITY": "timeout"})):       # works on for two minutes
             with self.subTest(who):
-                out = self.go(who, "0.0001", "--review", "on", env=env)
+                out = self.go(who, "0.0001", "--review", "on", mode="write", env=env)
                 self.assertLess(self.took, 40)
                 self.assertEqual((out["ok"], out["kind"]), (False, "max_usd"))
                 self.assertEqual(out["max_usd"]["stopped_before"], "rest of the attempt")
@@ -43,6 +51,20 @@ class TestStopped(Env):
                 self.assertEqual(len(rec["attempts"]), 1)               # no other rung, no other vendor
                 self.assertGreater(rec["attempts"][0]["ae_usd"], 0)
                 self.assertNotIn("verdict", rec.get("review") or {})
+                self.assertFalse([c for c in self.calls() if "[ccx review" in str(c)])
+
+    def test_claudes_own_sub_agents_count_and_are_on_the_receipt(self):
+        # its own request is far below the cap, its sub-agent's is over it
+        out = self.go("claude", "0.05", mode="write", env={"FAKE_TRANSCRIPT_OUT": "900", "FAKE_CHILD_OUT": "9000"})
+        self.assertEqual(out["kind"], "max_usd")
+        self.assertLess(self.took, 40)
+        a = self.record(out)["attempts"][0]
+        self.assertEqual(a["usage"]["output_tokens"], 9900)
+        self.assertGreater(a["ae_usd"], 0.05)
+
+    def test_it_is_not_learned_as_the_models_failure(self):
+        from ccx.learn import NOT_ABILITY
+        self.assertIn("max_usd", NOT_ABILITY)
 
     def test_what_it_changed_stays_and_a_resume_goes_on_in_its_session(self):
         out = self.go("claude", "0.0001", mode="write", env={"FAKE_TRANSCRIPT_OUT": "900", "FAKE_HANG_WRITE": "half.py=x = 1\n"})
@@ -67,7 +89,44 @@ class TestCount(unittest.TestCase):
     """What each CLI's output or session file says so far."""
 
     def usage(self, cli, text):
-        return livecap.so_far(cli, None, text, Path.cwd(), 0.0)
+        parts = livecap.so_far(cli, None, text, Path.cwd(), 0.0)
+        return parts[0][1] if parts else {}
+
+    def test_codex_sub_agents_count(self):
+        own = {"input_tokens": 10, "cached_input_tokens": 5, "output_tokens": 1}
+        kid = {"kid": {"input": 1000, "cached": 400, "output": 50}}
+        with mock.patch("ccx.recover.partial_usage", lambda *a, **k: (own, None)), \
+                mock.patch("ccx.usage.codex_children", lambda *a: kid):
+            kids = {}
+            parts = livecap.so_far("codex", "s", "", Path.cwd(), 0.0, kids=kids)
+            self.assertEqual([p[1]["output_tokens"] for p in parts], [1, 50])
+            self.assertEqual(kids, {})                                   # a look counts nothing as counted
+            self.assertEqual(len(livecap.so_far("codex", "s", "", Path.cwd(), 0.0)), 1)      # it may have none
+            u = livecap.with_children("codex", own, "s", Path.cwd(), 0.0, None, kids)
+            self.assertEqual((u["output_tokens"], list(kids)), (51, ["kid"]))
+
+    def test_each_part_has_its_own_model_and_long_prompts_their_price(self):
+        seen = []
+        with mock.patch("ccx.learn.price_usd", lambda p, agent, model, u, ts=None, requests=None: seen.append(
+                (model, ts, requests)) or 0.1):
+            cap = livecap.for_attempt(None, 1.0, 0.0, "claude", "claude", "haiku",
+                                      lambda text: [(None, {"a": 1}, ["r"]), ("sonnet", {"a": 2}, ["k"])], since=7.0)
+            self.assertIsNone(cap.watch())
+        self.assertEqual(seen[1:], [("haiku", 7.0, ["r"]), ("sonnet", 7.0, ["k"])])
+
+    def test_one_that_finishes_as_the_cap_is_reached_keeps_its_result(self):
+        import os
+        import sys
+        import tempfile
+
+        from ccx.runners import Invocation, execute
+        with tempfile.TemporaryDirectory() as d, mock.patch("ccx.runners.kill_tree", lambda pid: True):   # it was just gone
+            env = {**os.environ, "FAKE_STATUS": "hang", "FAKE_HANG_S": "1", "CODEX_HOME": d}
+            inv = Invocation(argv=[sys.executable, str(FAKES / "fake_codex.py"), "exec"], stdin="x", cwd=Path(d))
+            said = []
+            oc, _, _ = execute("codex", inv, 60, env, watch=lambda: said.append(1) or ("max_usd", "reached"), watch_every=0.1)
+        self.assertEqual((said, oc.ok), ([1], True), oc)
+        self.assertNotEqual(oc.kind, "max_usd")
 
     def test_antigravity_counts_each_finished_request(self):
         # the numbers of a real run (agy 1.6.2, 2026-12-22): cache reads are not in its own total_tokens
@@ -93,7 +152,7 @@ class TestCount(unittest.TestCase):
                          {"claude": "session", "codex": "session", "gemini": "", "dsh": "stream", "antigravity": "stream"})
 
     def test_the_cap_counts_what_was_spent_before(self):
-        cap = livecap.Cap(1.0, 0.7, lambda u: u, lambda text: 0.1 * text.count("x"))
+        cap = livecap.Cap(1.0, 0.7, lambda u: u, lambda text: [0.1 * text.count("x")])
         cap.add("xx")
         self.assertIsNone(cap.watch())
         cap.add("x")
@@ -101,7 +160,7 @@ class TestCount(unittest.TestCase):
         self.assertEqual(cap.total, 1.0)
 
     def test_the_sub_agents_own_cap_is_looked_at_as_often_as_before(self):
-        cap, now, seen = livecap.Cap(1.0, 0.0, lambda u: 0.0, lambda text: {}), [0.0], []
+        cap, now, seen = livecap.Cap(1.0, 0.0, lambda u: 1 / 0, lambda text: [1]), [0.0], []       # a look that fails, too
         with mock.patch("time.monotonic", lambda: now[0]):
             watch, every = livecap.together(cap, lambda: seen.append(now[0]), 20.0)
             for _ in range(9):
@@ -114,7 +173,7 @@ class TestCount(unittest.TestCase):
 class TestSaidBefore(Env):
     def setUp(self):
         super().setUp()
-        self.env.update({f"CCX_{n.upper()}_BIN": str(FAKES / f"fake_{n}.py") for n in ("gemini", "antigravity")})
+        self.env.update(OTHERS)
 
     def test_a_cli_that_reports_only_at_its_end(self):
         args = ("--from", "user", "--to", "gemini", "--model", "flash", "--mode", "read", "--force", "--max-usd", "1", "look at a.py")

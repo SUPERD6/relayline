@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 
-from . import agents, allowlist, ledger, roles
+from . import agents, allowlist, ledger, livecap, roles
 from .config import Paths, provider_env, provider_of
 from .rungs import split_rung
 
@@ -1070,8 +1070,9 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             m = rec.get("max_usd") if isinstance(rec.get("max_usd"), dict) else {}
             cap = max_usd or (m["cap"] if isinstance(m.get("cap"), (int, float)) else 0)   # its own, when none now
             return end("stopped", name, f"budget cap: max_usd ${cap:g} was reached during this stage "
-                                        f"(${m.get('spent', spent['usd']):.4f} spent; its next {m.get('stopped_before', 'step')} "
-                                        "did not start)")
+                                        f"(${m.get('spent', spent['usd']):.4f} spent; "
+                                        + ("it was stopped while it worked)" if m.get("stopped_before") == livecap.REST
+                                           else f"its next {m.get('stopped_before', 'step')} did not start)"))
         if nothing:
             say_nothing(name)
             passed(name)                                  # (#917 §6)

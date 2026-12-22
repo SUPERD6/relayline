@@ -11,6 +11,8 @@ from . import learn
 
 EVERY = 5.0          # seconds between two looks
 
+REST = "rest of the attempt"          # record["max_usd"]["stopped_before"] of an attempt stopped while it worked
+
 LATE_NOTE = ("--max-usd cannot stop {who} while it works: its usage is known only when it ends. The cap is looked at "
              "after each step; a long attempt is ended by its time limit ({minutes:g} min) / "
              "{who} 只在结束时报用量，--max-usd 不能中途停它，只在每一步之后检查；单次尝试最长由时间上限（{minutes:g} 分钟）结束")
@@ -22,22 +24,57 @@ def readable(cli: str) -> bool:
 
 
 def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, before: dict | None = None,
-           home: Path | None = None, kids: dict | None = None) -> dict:
-    """The usage of this attempt's finished requests; {} when nothing can be read yet. `kids`: Codex's own sub-agents
-    counted so far, None when it may have none (their session files are then not looked for)."""
+           home: Path | None = None, kids: dict | None = None) -> list[tuple]:
+    """What this attempt's finished requests used, as (model or None for the attempt's own, usage, the usage of each
+    request or None); [] when nothing can be read yet. `kids`: Codex's own sub-agents counted so far; None when the
+    attempt may have none, of either CLI (their files are then not looked for)."""
     from .agents import get
     from .recover import partial_usage, stream_floor
     if get(cli).usage_live == "stream":
-        return get(cli).parse(stdout, "", 0, None).usage or {}
-    usage = partial_usage(cli, session, stdout, cwd, since=since, before=before, home=home)[0]
-    if usage and cli == "codex" and session and kids is not None:
+        usage = get(cli).parse(stdout, "", 0, None).usage
+        return [(None, usage, None)] if usage else []
+    if cli == "claude" and session:
+        from .recover import _claude_partial
+        from .reqstats import claude_request_usages
+        usage, lines = _claude_partial(session, cwd, since, home)
+        own = [(None, usage, claude_request_usages(lines))] if any(usage.values()) else []
+    else:
+        usage = partial_usage(cli, session, stdout, cwd, since=since, before=before, home=home)[0]
+        own = [(None, usage, None)] if usage else []
+    if not own:                                   # no transcript (an ephemeral run): what its stream surely shows
+        floor = stream_floor(cli, stdout)
+        own = [(None, floor, None)] if floor else []
+    return own + (children(cli, session, cwd, since, home, kids) if session and kids is not None else [])
+
+
+def children(cli: str, session: str, cwd: Path, since: float, home: Path | None = None, kids: dict | None = None) -> list[tuple]:
+    """The same for the attempt's own sub-agents, whose requests are in files of their own."""
+    if cli == "claude":
+        from .subagents import claude_children
+        return [(c["model"] or None, c["usage"], [c["usage"]]) for c in claude_children(session, cwd, home, since)]
+    if cli == "codex":
         from .agents.codex import _add_children
-        usage = _add_children(usage, session, since, dict(kids))
-    return usage or stream_floor(cli, stdout)     # no transcript (an ephemeral run): what its stream surely shows
+        usage = _add_children({}, session, since, dict(kids or {}))
+        return [(None, usage, None)] if any(usage.values()) else []
+    return []
+
+
+def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: float, home: Path | None, kids: dict) -> dict:
+    """The usage read back for an attempt the cap stopped, its own sub-agents' included: the cap counted them, so the
+    receipt and the ledger do. Marks Codex's as counted in `kids`."""
+    if cli == "codex" and session:
+        from .agents.codex import _add_children
+        return _add_children(usage, session, since, kids)
+    out = dict(usage)
+    for _model, u, _requests in children(cli, session, cwd, since, home) if session else []:
+        for k, v in u.items():
+            out[k] = (out.get(k) or 0) + v
+    return out
 
 
 class Cap:
-    """The cap of one attempt. `spent`: what the delegation had cost before it. watch() is `runners.execute`'s."""
+    """The cap of one attempt. `spent`: what the delegation had cost before it; `usage(text)`: so_far; `price(part)`:
+    its USD. watch() is `runners.execute`'s, called in another thread than add()."""
 
     def __init__(self, cap: float, spent: float, price, usage):
         self.cap, self.spent, self.price, self.usage = cap, spent, price, usage
@@ -48,19 +85,23 @@ class Cap:
         self.lines.append(line)
 
     def watch(self):
-        usd = self.price(self.usage("".join(self.lines)))
-        if usd is None or self.spent + usd < self.cap:
+        usd = [x for x in map(self.price, self.usage("".join(self.lines))) if x is not None]
+        if not usd or self.spent + sum(usd) < self.cap:
             return None
-        self.total = round(self.spent + usd, 4)
+        self.total = round(self.spent + sum(usd), 4)
         return "max_usd", (f"budget cap reached while it worked: about ${self.total:.4f} of ${self.cap:g} (--max-usd); "
                            "what it changed is kept")
 
 
-def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model: str, usage) -> Cap | None:
+def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model: str, usage, since: float | None = None) -> Cap | None:
     """None: no cap, a CLI that reports only at its end, or a model without a price (the receipt says both)."""
     if cap is None or not readable(cli) or learn.price_usd(p, agent, model, {"output_tokens": 1}) is None:
         return None
-    return Cap(cap, spent, lambda u: learn.price_usd(p, agent, model, u) if u else None, usage)
+
+    def price(part):                              # as the attempt is priced at its end: Haiku's long prompts, off-peak hours
+        its_model, used, requests = part
+        return learn.price_usd(p, agent, its_model or model, used, ts=since, requests=requests)
+    return Cap(cap, spent, price, usage)
 
 
 def together(cap: Cap | None, other, every: float):
@@ -74,7 +115,10 @@ def together(cap: Cap | None, other, every: float):
     due = [monotonic() + every]
 
     def both():
-        why = cap.watch()
+        try:
+            why = cap.watch()
+        except Exception:  # noqa: BLE001 — a look that fails must not keep the other one from being made
+            why = None
         if not why and monotonic() >= due[0]:
             due[0] = monotonic() + every
             why = other()
@@ -88,7 +132,7 @@ def late(cap: float | None, plan: list[dict], clis: dict, minutes: float) -> dic
     return {"cap": cap, "agents": who, "note": LATE_NOTE.format(who=", ".join(who), minutes=minutes)} if who else None
 
 
-def unpriced(p, cap: float | None, plan: list[dict]) -> dict | None:
+def unpriced(p, cap: float | None, plan: list[dict], minutes: float) -> dict | None:
     """#1060: with --max-usd set, the rungs of the plan that have no price: their cost is unknown, so the cap holds
     for the priced part only (the run is not stopped because of it). None without a cap or without such a rung."""
     bad = [] if cap is None else [f"{x['agent']}:{x.get('model') or '(default)'}" for x in plan
@@ -97,5 +141,6 @@ def unpriced(p, cap: float | None, plan: list[dict]) -> dict | None:
         return None
     return {"cap": cap, "unpriced": bad,
             "note": (f"--max-usd counts only priced attempts; no price for {', '.join(bad)}, so if a run reaches them "
-                     "their cost may be unknown and the cap may not fully hold / "
-                     "走到这些型号时费用可能未知，上限可能只按已知部分计算")}
+                     "their cost may be unknown and the cap may not fully hold; a long attempt of theirs is ended by its "
+                     f"time limit ({minutes:g} min) / 走到这些型号时费用可能未知，上限可能只按已知部分计算；"
+                     f"它们的单次尝试最长由时间上限（{minutes:g} 分钟）结束")}

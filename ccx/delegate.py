@@ -1442,7 +1442,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
     late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60)
-    for said in (late_cap, livecap.unpriced(p, req.max_usd, plan)):      # #1616: before anything is spent, too
+    for said in (late_cap, livecap.unpriced(p, req.max_usd, plan, timeout / 60)):      # #1616: before anything is spent, too
         if said:
             print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
     from . import quota
@@ -1918,7 +1918,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             p, req.max_usd, req.chain_usd + _spent(record), to, cli, spec["model"],
             lambda text, _s=resume_id, _b=seen.get(resume_id): livecap.so_far(
                 cli, record.get("session_id") or _s, text, cwd, t0, _b,
-                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None))
+                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0)
+        late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60)
+        if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
+            print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)
+            record["max_usd_late"] = late_now
         watch, watch_every = livecap.together(
             cap, _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None,
             float((cfg.get("subagents") or {}).get("watch_every_sec", 20)))
@@ -1980,6 +1984,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             recovered = recover.partial_usage(cli, sid, so, cwd, since=t0, before=seen.get(sid),
                                               home=Path(ch).expanduser() if ch else None)
             oc.usage = recovered[0] or oc.usage
+            if oc.kind == "max_usd":
+                oc.usage = livecap.with_children(cli, oc.usage or {}, sid, cwd, t0, Path(ch).expanduser() if ch else None, kids)
             # #1214, #818: it reached its session and nothing could be read back: what it spent is unknown, not 0. Not
             # for a failure the CLI itself explained (an API 400 at once): that one spent nothing, as before. What its
             # stream surely shows (Claude's input and cache counts, not the placeholder output) is a known lower bound
@@ -2081,7 +2087,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if oc.kind == "max_usd":                 # #1616: stopped while it worked; what follows is the lead's to decide
             spent = req.chain_usd + _spent(record)
             record["max_usd"] = {"cap": req.max_usd, "spent": round(max(spent, cap.total or 0), 4),
-                                 "stopped_before": "rest of the attempt"}
+                                 "stopped_before": livecap.REST}
             break
         if oc.kind == "quota":
             try:                       # H2: what made this a quota stop, kept to check the call later
