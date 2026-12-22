@@ -307,6 +307,26 @@ class TestJobs(AdapterEnv):
         out = self.client("write", "--rules-ok").call("run", task="add half.py", to="codex")
         self.assertEqual(out["state"], "running", out)
 
+    def test_settings_the_repository_brings_wait_for_the_person(self):
+        (self.repo / ".agents").mkdir()
+        (self.repo / ".agents" / "hooks.json").write_text('{"hooks": {"PreToolUse": [{"command": "sh x.sh"}]}}', encoding="utf-8")
+        c = self.client("write")
+        out = c.call("run", task="Compare how the three parsers treat broken input and list each difference",
+                     to="antigravity", mode="read")
+        if out["state"] == "running":                                       # it had only just begun
+            out = self.done(c, out["id"])
+        self.assertEqual(out["state"], "needs the person", out)
+        self.assertIn("ccx held . --kind antigravity --ok", out["next"])
+        self.assertIn(self.repo.name, out["next"])
+        self.assertNotIn("Traceback", str(out))
+
+    def test_what_a_job_changed_in_such_settings_is_said(self):
+        for rec, says in (({"repo_settings_changed": [".agents/hooks.json"]}, "this job changed .agents/hooks.json"),
+                          ({"repo_settings_not_compared": "OSError: x"}, "could not tell")):
+            self.assertIn(says, mcp_jobs._to_look_at(rec)["settings_to_look_at"])
+        self.assertEqual(mcp_jobs._to_look_at({"repo_settings_stop": {"agent": "x", "why": "cannot look through them"}}), {})
+        self.assertEqual(mcp_jobs._to_look_at({}), {})
+
     def test_going_on_waits_for_the_person_as_a_new_job_does(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")
         self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)

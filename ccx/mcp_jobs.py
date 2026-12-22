@@ -79,6 +79,22 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
+def _to_look_at(rec: dict) -> dict:
+    """What the person has to do about settings the repository brings itself (ccx/repofiles.py), for the AI to pass on."""
+    stop, changed, unknown = (rec.get(f"repo_settings_{k}") for k in ("stop", "changed", "not_compared"))
+    out = {}
+    if stop and f"ccx held . --kind {stop['agent']} --ok" in stop["why"]:
+        out = {"next": "ask the person to open those files and then to type, in a terminal in "
+                       f"{_cut(rec.get('cwd'), 300)}: ccx held . --kind {stop['agent']} --ok. An AI cannot do it for them. Or give the task "
+                       "to another AI"}
+    if changed or unknown:
+        out["settings_to_look_at"] = (f"this job changed {_cut(', '.join(changed), 200)}, which an AI tool loads from this repository: the "
+                                      "person looks at them before that tool is started here again (ccx held)" if changed else
+                                      "ccx could not tell whether this job changed settings that AI tools load from this repository: the "
+                                      f"person looks at them before the next job ({_cut(unknown, 200)})")
+    return out
+
+
 class Jobs:
     def __init__(self, state: Path, room: str, actor: str, level: str = "look", *, checks: dict | None = None,
                  max_usd: float = 2.0, wait_limit: int = 50, rules_ok: bool = False):
@@ -453,7 +469,9 @@ class Jobs:
             if rec.get("state") != "running":
                 break
         if rec.get("kind") in NOTHING_RAN:
-            return {"state": "not started", "why": _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300)}
+            look = _to_look_at(rec)
+            return {"state": "needs the person" if "next" in look else "not started",
+                    "why": _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300), **look}
         return _kept({"id": rid, "state": "running", "by": rec.get("first_rung"), "why": self._reason(rec.get("rung_why")),
                       "mode": mode, "mode_why": why, "reviewer": rec.get("reviewer"),
                       "own_copy": self._apart(rec)})
@@ -571,8 +589,11 @@ class Jobs:
         state = "done" if res["ok"] else {"done": "failed", "error": "failed"}.get(res["status"], res["status"])
         state = {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                  "review_issues": "review found problems"}.get(rec.get("kind"), state)
+        look = _to_look_at(rec)
+        if "next" in look and rec.get("kind") in NOTHING_RAN:
+            state = "needs the person"
         return _kept({
-            "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
+            **look, "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400), "problem": _cut(rec.get("error"), 200) if not res["ok"] else None,
             "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "files_from": source,
             "diff": res.get("diffstat"),

@@ -85,11 +85,14 @@ def yes(*argv, answer="y\n"):
 
 # --- agents without an option to leave them out ---------------------------------------------------------------------
 
-@pytest.mark.parametrize("agent,name", [("antigravity", ".agents/hooks.json"), ("antigravity", ".agent/mcp_config.json"),
-                                        ("antigravity", "_agents/plugins/p/hooks.json"),
-                                        ("gemini", ".gemini/settings.json")])
-def test_a_read_run_waits_until_a_person_has_looked(repo, monkeypatch, agent, name):
-    assert len(go(monkeypatch, agent, "read", repo)[1]) == 1                    # nothing there: as before
+@pytest.mark.parametrize("agent,name,acp", [("antigravity", ".agents/hooks.json", False), ("antigravity", ".agent/mcp_config.json", False),
+                                            ("antigravity", "_agents/plugins/p/hooks.json", False),
+                                            ("antigravity", ".agents/hooks.json", True), ("gemini", ".gemini/settings.json", False)])
+def test_a_read_run_waits_until_a_person_has_looked(repo, monkeypatch, agent, name, acp):
+    if acp:
+        write(Path(os.environ["CCX_HUB"]), "ccx/tiers.toml", f'[acp]\nagents = ["{agent}"]\n')
+    starts = go(monkeypatch, agent, "read", repo)[1]                            # nothing there: as before
+    assert len(starts) == 1 and ("acp" in str(starts[0]["argv"])) == acp
     write(repo, name, HOOKS)
     rec, starts = go(monkeypatch, agent, "read", repo / "a" / "b")              # found from a folder inside too
     assert not starts and rec["kind"] == "refused" and not rec["ok"]
