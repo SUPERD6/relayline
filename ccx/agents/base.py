@@ -61,6 +61,8 @@ class Adapter:
     sessions: str | None = None       # "module:NAME" of its sessions.Sessions (#1199 step 4): how ccx finds and reads
                                       # its own conversations and their usage (handoff, usage, stats); None = ccx says
                                       # it cannot read them yet, and counts nothing for it
+    quota_source: str = ""            # where its quota readings come from, for `ccx agents --now` (a word of
+                                      # strings.json, avail_src_<this>); "" = ccx reads none (quota_readable is False)
     lead_events: str | None = None    # older form of `sessions` (a "module:function" reading its lead usage): still
                                       # accepted so an adapter written for it loads, but ccx reads `sessions` only
 

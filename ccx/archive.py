@@ -22,6 +22,7 @@ after_run and hours modes; `ccx archive` does it on demand.
 from __future__ import annotations
 
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -32,6 +33,7 @@ import tempfile
 import time
 from contextlib import suppress
 from pathlib import Path
+from typing import NamedTuple
 
 from . import ledger
 from .config import Paths, claude_home, load_config
@@ -68,7 +70,7 @@ class _ArchiveState:
     def __init__(self, p: Paths):
         self.runs = {}
         self.sessions = {}
-        self.files = {}          # (tool, session) -> last confirmed (device, file id) until restored
+        self.files = {}          # (tool, session) -> the _Saved file first confirmed, until restored
         self.restoring = {}      # failed session -> sessions in the same restore request
         self.pending_batches = {}  # failed session -> runs with a pending full restore
         self.attempted = set()
@@ -77,7 +79,7 @@ class _ArchiveState:
         self.problems = {}       # a failed file check applies to this whole batch
         for e in _entries(p):
             if isinstance(e, dict) and "observed_file_ids" in e:
-                self._remember_files(e.get("observed_file_ids"))
+                self._remember_files(e.get("observed_file_ids"), e.get("file_marks"))
                 continue
             if not isinstance(e, dict) or not isinstance(e.get("run_id"), str):
                 continue
@@ -128,32 +130,47 @@ class _ArchiveState:
                 # Only a restore releases them. Keep the association without clearing archive_failed.
                 sessions = sessions + [s for s in self.active(previous) if (s[0], s[1]) not in recorded]
             # Failed reuse and restore attempts can be the first observation in an older journal.
-            self._remember_files(e.get("file_ids"))
+            self._remember_files(e.get("file_ids"), e.get("file_marks"))
             self.runs[rid] = {**e, "sessions": sessions}
 
-        self.recorded_files = set(self.files)
+        self.recorded_files = dict(self.files)
 
-    def _remember_files(self, identities) -> None:
+    def _remember_files(self, identities, marks) -> None:
+        """Keep the first file seen. A later row can only add the mark an older version did not write for it."""
+        noted = {tuple(m[:2]): (m[2], m[3]) for m in marks if isinstance(m, list) and len(m) == 4
+                 and all(isinstance(x, str) for x in (*m[:2], m[3])) and type(m[2]) is int and m[2] > 0
+                 } if isinstance(marks, list) else {}
         if isinstance(identities, list):
             for row in identities:
                 if (isinstance(row, list) and len(row) == 4 and all(isinstance(x, str) for x in row[:2])
                         and all(type(x) is int for x in row[2:]) and row[3] and tuple(row[:2]) in self.sessions):
-                    self.files.setdefault(tuple(row[:2]), tuple(row[2:]))
+                    key = tuple(row[:2])
+                    first = self.files.get(key)
+                    if first is None or (not first.digest and first.ino == row[3]):
+                        self.files[key] = _Saved(*row[2:], *noted.get(key, ()))
+
+    def file_rows(self, keys) -> dict:
+        """The journal fields for these sessions. Marks are apart, so an older ccx still reads the ids."""
+        known = [(key, self.files[key]) for key in keys if key in self.files]
+        marks = [[*key, f.size, f.digest] for key, f in known if f.digest]
+        return {**({"file_ids": [[*key, f.dev, f.ino] for key, f in known]} if known else {}),
+                **({"file_marks": marks} if marks else {})}
 
     def pin_observed(self, p: Paths) -> None:
-        """An already archived session can gain a file ID without changing the owner or the retry state."""
-        new = self.files.keys() - self.recorded_files
+        """An already archived session can gain a file ID or mark without changing the owner or the retry state."""
+        new = {key for key, saved in self.files.items() if self.recorded_files.get(key) != saved}
         owners = {}
         for key in sorted(new):
             owner, _ = self.sessions[key]
-            owners.setdefault(owner, []).append([*key, *self.files[key]])
+            owners.setdefault(owner, []).append(key)
         for rid, observed in owners.items():
             # Old readers require run_id and restore the last session list. Repeat the owner's
             # current list for them. New readers apply only the file IDs, without moving ownership.
             previous = self.runs[rid]
+            rows = self.file_rows(observed)
             _record(p, {"run_id": rid, "sessions": self.active(previous), "why": previous.get("why", ""),
-                        "observed_file_ids": observed})
-        self.recorded_files.update(new)
+                        "observed_file_ids": rows.pop("file_ids"), **rows})
+        self.recorded_files.update((key, self.files[key]) for key in new)
 
     def problem(self, key, original) -> str:
         if key not in self.problems:
@@ -285,10 +302,8 @@ def _transcript_problem(agent: str, sid: str, original: str | None, files: dict)
         live = Path(original)
         saved = _archive_path(live)
         try:
-            stamp = _saved_stamp(saved, files.get((agent, sid)))
             # Older journals only recorded the name. Pin the observed file before opening it.
-            if stamp[1]:
-                files[agent, sid] = stamp[:2]
+            stamp = _saved_stamp(saved, files, (agent, sid))
             _check_move(live, saved, stamp)
         except FileNotFoundError:
             return f"no transcript at {saved}. Put the archive back and retry --apply"
@@ -475,10 +490,51 @@ def _transcript_stamp(path: Path) -> _Stamp:
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
-def _saved_stamp(path: Path, expected: tuple | None) -> _Stamp:
-    stamp = _transcript_stamp(path)
-    if expected is not None and stamp[:2] != expected:
-        raise OSError(f"archive file changed at {path}. Keep both files and put the original back before retrying")
+class _Saved(NamedTuple):
+    """What the journal keeps to recognise an archived transcript. The file id alone does not outlive a copy, a restored
+    backup or another disk, so the size and a digest of the content at that time are kept with it. The device number
+    is written for older versions only: a remount or another Python version can change it for the same file."""
+    dev: int
+    ino: int
+    size: int = 0
+    digest: str = ""          # empty: noted by a version without marks, or the file could not be read
+
+
+MARK_BYTES = 64 * 1024        # read at each end: a clean-up at session start may have to check every archive
+
+
+def _digest(path: Path, stamp: _Stamp, size: int) -> str:
+    """Of the first `size` bytes, which later appends to a transcript leave as they were."""
+    with path.open("rb") as f:
+        if os.fstat(f.fileno()).st_ino != stamp[1]:
+            raise OSError(f"{path} changed while it was read")
+        head = f.read(min(size, MARK_BYTES))
+        f.seek(max(0, size - MARK_BYTES))
+        return hashlib.sha256(head + f.read(min(size, MARK_BYTES))).hexdigest()
+
+
+def _saved_as(path: Path, stamp: _Stamp) -> _Saved:
+    if stamp[2]:
+        with suppress(OSError):
+            return _Saved(*stamp[:3], _digest(path, stamp, stamp[2]))
+    return _Saved(*stamp[:2])
+
+
+def _saved_stamp(path: Path, files: dict, key: tuple) -> _Stamp:
+    """The archive as it is now, once it is known to be the archived transcript or, if none was noted, noted as it."""
+    stamp, known = _transcript_stamp(path), files.get(key)
+    if known is None or (stamp[1] == known.ino and not known.digest):
+        now = _saved_as(path, stamp)
+        if stamp[1] and (known is None or now.digest):
+            files[key] = now
+        return stamp
+    if known.digest:              # a file cut off or overwritten in place keeps its id: the content decides
+        same = stamp[2] >= known.size and _digest(path, stamp, known.size) == known.digest
+    else:
+        same = stamp[1] == known.ino
+    if not same:
+        raise OSError(f"archive file changed at {path}. Keep it, put the archived file back and retry. If this is the "
+                      "right transcript and nothing is at its original path, copy it there and use --restore")
     return stamp
 
 
@@ -614,16 +670,25 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool, files: dict, key: t
     """Archive and restore both refuse conflicting files, even if one appears during the move."""
     def confirmed(stamp: _Stamp, action: str) -> tuple[bool, str]:
         if not restore and stamp[1]:
-            files[key] = stamp[:2]
+            files[key] = _saved_as(dst, stamp)
         return True, action
 
     retry = "--restore" if restore else "--apply"
     moved = f"moved back to {dst}" if restore else f"move {src} -> {dst}"
     conflict = f"failed: conflict at {dst}, not overwritten. Move it aside and retry {retry}"
     try:
-        source = _saved_stamp(src, files.get(key) if restore else None)
-        if restore and source[1]:
-            files[key] = source[:2]  # remember even if the live path blocks the first restore
+        # A restore notes the file even if the live path blocks it.
+        try:
+            source = _saved_stamp(src, files, key) if restore else _transcript_stamp(src)
+        except OSError:
+            # Not known as the archived file, but the same bytes are at the live path: nothing is left to decide.
+            if not (restore and dst.is_file()):
+                raise
+            if not _same_transcript(src, dst):        # the live one may be newer: never copy over it
+                return False, (f"failed: {src} is not the file ccx archived, and {dst} is a different one that may be "
+                               "newer. Both were left as they are. Compare them, keep a copy of the other one elsewhere, "
+                               f"put the right one at both paths and retry {retry}")
+            source = _transcript_stamp(src)
         existing = dst.is_file()
         if existing:
             target = _transcript_stamp(dst)
@@ -776,9 +841,7 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
             entry = {"run_id": run_id, "sessions": done}
             if why:
                 entry["why"] = why
-            identities = [[*key, *state.files[key]] for key in sessions if key in state.files]
-            if identities:
-                entry["file_ids"] = identities
+            entry.update(state.file_rows(sessions))
             if reconfirmed:
                 entry["reconfirmed"] = reconfirmed
             if deferred:
@@ -797,7 +860,7 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
             elif not deferred:
                 archived += bool(done)
             _record(p, entry)
-            state.recorded_files.update(key for key in sessions if key in state.files)
+            state.recorded_files.update((key, state.files[key]) for key in sessions if key in state.files)
     return {"applied": apply, "runs": len(run_ids), "sessions": rows, "failed": failed, "archived": archived,
             "note": "" if apply else "dry run: add --apply"}
 
@@ -838,7 +901,9 @@ def _restore(p: Paths, state: _ArchiveState, run_id: str, only: tuple[str, str] 
             remaining.append([agent, sid, original])
     if remaining:
         entry = {**last, "sessions": remaining, "restore_failed": bool(failed)}
-        entry["file_ids"] = [[a, sid, *state.files[a, sid]] for a, sid, _ in remaining if (a, sid) in state.files]
+        for name in ("file_ids", "file_marks"):
+            entry.pop(name, None)
+        entry.update(state.file_rows([(a, sid) for a, sid, _ in remaining]))
         if only:
             entry["restore_session"] = list(only)
         else:
