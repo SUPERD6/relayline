@@ -1242,6 +1242,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 req.review = "on"         # named now: it wins over an `off` of the earlier run
             if not req.reviewer and prev.get("reviewer"):
                 req.reviewer, req.reviewer_kept = prev["reviewer"], True
+                if req.review == "auto":
+                    req.review = "on"     # as a name always does
         if req.review is None:
             req.review = prev.get("review_mode") or "auto"
         req.pinned = req.pinned or bool(prev.get("pinned"))

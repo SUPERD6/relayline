@@ -185,6 +185,19 @@ class TestReviewerRun(AdapterEnv):
         self.assertEqual(rec["review"]["verdict"], "not-run")
         self.assertIn("no such tool", rec["review"]["error"])
 
+    def test_a_resume_goes_on_without_one_that_is_no_longer_allowed_and_says_so(self):
+        first = json.loads(self.write("--reviewer", "claude:opus:high").stdout)["run_id"]
+        self.assertEqual(self.rec(first)["review"]["by"], "claude:opus:high")
+        self.assertEqual(self.ccx("config", "set", "security.allowed_models",
+                                  f"codex:{self.rec(first)['attempts'][-1]['model']};claude:haiku").returncode, 0)
+        for more in ((), ("--review", "auto")):
+            self.env["FAKE_WRITE"] = f"half.py=x = {len(more) + 7}"
+            r = self.ccx("resume", first, *more, "and the other half")
+            rec = self.rec(json.loads(r.stdout)["run_id"])
+            self.assertTrue(rec["ok"], rec)
+            self.assertEqual((rec["review_mode"], rec["review"]["verdict"]), ("on", "not-run"))
+            self.assertIn("allowed_models", rec["review"]["error"])
+
     def test_pieces_with_different_reviewers_do_not_share_a_run(self):
         a, b = (Request(to="codex", brief="x", cwd=self.repo, mode="write", reviewer=who) for who in ("claude", "codex"))
         self.assertNotEqual(merge.key(a, {}), merge.key(b, {}))
