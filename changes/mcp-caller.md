@@ -8,3 +8,4 @@
   (it was shown as `done`), and `not started` for a job that ended before it began. The list of `ccx_show` uses them too.
 - `ccx_show` takes `request_id`: what became of a call whose answer was lost, without sending the task again. The same
   call sent twice now answers with the job as it stands (`repeated`).
+- The person is not asked about a job that ccx would turn down anyway; the answer says why at once.

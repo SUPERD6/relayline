@@ -207,7 +207,7 @@ class TestJobs(AdapterEnv):
         self.assertEqual((again["state"], again["repeated"]), ("done", True))                      # its result at once
         self.assertEqual(c2.call("show", request_id="r1")["id"], again["id"])                      # and without sending it
         self.assertEqual(c2.call("show", request_id="r2"),
-                         {"state": "not started", "why": "you have sent no job under this request_id"})
+                         {"state": "not started", "why": "nothing runs or has ended under this request_id; the same call may be sent again"})
         self.assertEqual(self.client(actor="codex").call("show", request_id="r1")["state"], "not started")     # another's ids
         self.assertIn("not both", c2.call("show", True, request_id="r1", id=again["id"])["error"])
         self.assertIn("another call", c.call("run", True, task="other", to="codex", request_id="r1")["error"])
@@ -525,6 +525,25 @@ class TestJobs(AdapterEnv):
         for rid in (first, fix):                                           # its own id may be known from the list
             said = jobs._part(rid, rec, "review")
             self.assertTrue("x is wrong" in said and f"{fix}: pass" in said, said)
+        with mock.patch.dict(os.environ, self.env, clear=True):            # one job in the list, under the id it began with
+            self.assertEqual([x.split()[0] for x in jobs.call("ccx_show", {})["jobs"]], [first])
+        rec["takeover"] = {"not_switched": "nobody took over: no quota"}
+        rec["quota_fallback"] = {"from": "codex", "to": "claude"}          # it had moved before
+        out = jobs._short(first, rec | {"state": "finished", "ok": False, "kind": "error", "agent": "claude", "model": "x"}, False)
+        self.assertEqual((out["moved"], out["not_moved"]), ("codex -> claude", "nobody took over: no quota"))
+
+    def test_a_damaged_record_hides_no_other_job(self):
+        jobs, good = self._jobs(), self._record_of(state="finished", ok=True, kind="ok")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            for bad in ("[" * 200_000, "[]", "{", '{"state": "finished"}'):
+                rid = self._record_of(state="running", ccx_pid=os.getpid(), host=socket.gethostname())
+                (jobs.p.runs / rid / "run.json").write_text(bad, encoding="utf-8")
+                with self.subTest(bad=bad[:30]):
+                    self.assertIn(good, str(jobs.call("ccx_show", {})["jobs"]))
+                    self.assertIn("upto", jobs.call("ccx_show", {"since": "0.0"}))
+                    with mock.patch.object(jobs, "_started_here", return_value=True), self.assertRaisesRegex(Rejected, "just now"):
+                        jobs.call("ccx_show", {"id": rid})
+                shutil.rmtree(jobs.p.runs / rid)
 
     def test_a_wait_for_news_ends_when_it_is_cancelled_or_the_server_closes(self):
         for how in ("cancel", "closing"):
@@ -704,6 +723,21 @@ class TestJobs(AdapterEnv):
         self.assertEqual(c.call("show", id=rid), out)                      # and not: send the same call again
         self.assertEqual(self.ccx("config", "set", "routing.mode", "auto").returncode, 0)
         self.assertEqual((c.call("run", **ask)["id"], self.done(c, rid)["state"]), (rid, "done"))
+
+    def test_a_waiting_job_that_would_by_now_be_turned_down_says_so_everywhere(self):
+        self._waits_for_the_person()
+        c = self.client()
+        ask = dict(task="add half.py", to="codex", request_id="r")
+        rid = c.call("run", **ask)["id"]
+        self.assertEqual(self.ccx("config", "set", "routing.mode", "off").returncode, 0)
+        out = c.call("run", **ask)
+        self.assertEqual((out["id"], out["state"]), (rid, "not started"), out)
+        self.assertEqual(c.call("show", id=rid)["why"], out["why"])
+        self.assertIn(f"{rid} not started", str(c.call("show")["jobs"]))
+        self.assertEqual(self.ccx("config", "set", "routing.mode", "auto").returncode, 0)
+        out = c.call("run", **ask)
+        self.assertEqual((out["id"], out["state"]), (rid, "needs the person"))
+        self.assertEqual(c.call("show", id=rid)["state"], "needs the person")
 
     def test_a_job_that_waits_for_the_person_can_be_withdrawn(self):
         self._waits_for_the_person()

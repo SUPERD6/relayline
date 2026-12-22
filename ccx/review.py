@@ -1470,7 +1470,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 crev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
                                    allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
-                          label=f"review:{record['run_id']}"), p)
+                                   label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(crev)
                 usd += sum(a.get("ae_usd") or 0 for a in attempts)
                 unknown += sum(1 for a in attempts if learn.cost_unknown(a))

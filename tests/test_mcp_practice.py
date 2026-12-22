@@ -117,7 +117,7 @@ class TestPractice(unittest.TestCase):
         c.send(method="notifications/cancelled", params={"requestId": sent})
         while (out := c.call("show", id=rid))["state"] == "running" and time.time() < until:
             time.sleep(0.3)
-        if "usd" not in out and out["state"] != "stopped":                 # it was cancelled before anything ran
+        if not record.with_name("run.json").exists():                      # it was cancelled before anything ran
             self.assertEqual(out["state"], "not started", out)
             return
         self.assertEqual(out["state"], "stopped", out)

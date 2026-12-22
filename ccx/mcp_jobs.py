@@ -28,6 +28,7 @@ TASK = 24000                # characters of a task: a line of the protocol is at
 LIVE = 4                    # jobs of one room at the same time
 STARTING = 120              # seconds a start may take before it leaves a trace (`ccx run --bg` itself is given 90)
 NOTHING_RAN = ("refused", "not_delegated", "never_began")
+DAMAGED = (*nested.UNREADABLE, KeyError, TypeError, AttributeError)             # also a record without what a record has
 STATES = ("running", "needs the person", "done", "partial", "blocked", "failed", "check failed", "review found problems",
           "stopped", "interrupted", "not started")         # of a job; docs/mcp-jobs.md says what each means. Add, never rename
 ENDED = STATES[2:10]                                        # these do not change any more
@@ -78,6 +79,19 @@ def check_args(schema: dict, args) -> None:
 def _cut(value, size: int) -> str:
     text = " ".join(str(value or "").split())
     return text if len(text) <= size else text[:size - 1] + "…"
+
+
+class Unreadable(Rejected):
+    """The record of a job that was started here cannot be read just now."""
+
+
+def _again(job) -> dict:
+    return {"id": job["run_id"], "state": "running", "repeated": True, "next": "ccx_show"}
+
+
+def _moved(rec: dict) -> dict:
+    """{"from", "to"} of the last change to another AI, when somebody did take over."""
+    return next((m for k in ("takeover", "quota_fallback") if (m := rec.get(k) or {}).get("to")), {})
 
 
 def _kept(d: dict) -> dict:
@@ -195,8 +209,8 @@ class Jobs:
                 plan |= {"needs the person": refusal["why"], **{k: refusal[k] for k in ("decide", "only_the_person")}}
             return plan
         if refusal:                                        # not asked about a job ccx would turn down after the yes
-            turned_down = self._plan(a, mode, why, last)
-            return turned_down if turned_down["state"] == "not started" else self._put_off(a, mode, refusal)
+            plan = self._plan(a, mode, why, last)
+            return self._turned_down(a, plan) if plan["state"] == "not started" else self._put_off(a, mode, refusal)
         folder = str(Path(last["cwd"]) if last else self.project)
         seq, rid, known = self._reserve(a, folder, mode == "write")
         if known:
@@ -280,7 +294,7 @@ class Jobs:
                     raise Rejected("this request_id was used for another call; use a new one")
                 if old:
                     if not self._nothing_ran(old["run_id"]):
-                        return 0, "", {"id": old["run_id"], "state": "running", "repeated": True, "next": "ccx_show"}
+                        return 0, "", _again(old)
                     db.execute("DELETE FROM jobs WHERE seq=?", (old["seq"],))
                     self._saw(db, old["run_id"], "not started")            # its id is given up: a new one follows
                 if gone := self._withdrawn(db, rid):       # while this call was on its way
@@ -294,7 +308,7 @@ class Jobs:
                     before = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND request_id=?",
                                         (self.room, self.actor, rid)).fetchone()
                     if before and not self._nothing_ran(before["run_id"]):         # it was only slow, not dead
-                        return 0, "", {"id": before["run_id"], "state": "running", "repeated": True, "next": "ccx_show"}
+                        return 0, "", _again(before)
                     if before and before["run_id"] != job:
                         self._saw(db, before["run_id"], "not started")
                     (self.p.runs / job).mkdir(exist_ok=True)
@@ -357,7 +371,7 @@ class Jobs:
                 other = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND request_id=?",
                                    (self.room, self.actor, request)).fetchone()
                 if other and not self._nothing_ran(other["run_id"]):       # started by a second call, let through meanwhile
-                    return {"id": other["run_id"], "state": "running", "repeated": True, "next": "ccx_show"}
+                    return _again(other)
                 if gone := self._withdrawn(db, request):
                     return gone
                 job = self._held_id(db, a, digest)
@@ -376,6 +390,23 @@ class Jobs:
             db.close()
         return {"id": job} | refusal
 
+    def _turned_down(self, a: dict, why: dict) -> dict:
+        """The person is not asked, or no longer: a job that waited for the person keeps its id and says why."""
+        db = self._db()
+        try:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if job := self._held_id(db, a, self._digest(a)):
+                    self._refuse(db, job, why)
+        finally:
+            db.close()
+        return _kept({"id": job}) | why
+
+    def _refuse(self, db, rid: str, why: dict) -> None:
+        db.execute("UPDATE waiting SET refused=? WHERE run_id=?",
+                   (json.dumps({k: why[k] for k in ("why", "next") if why.get(k)}), rid))
+        self._saw(db, rid, "not started")
+
     def _held_id(self, db, a: dict, digest: str) -> str | None:
         """The id this call already waits under, when it was put off before."""
         by, value = ("request_id", a["request_id"]) if a.get("request_id") else ("digest", digest)
@@ -392,6 +423,8 @@ class Jobs:
         out = {"id": row["run_id"]}
         if row["withdrawn"]:
             return out | {"state": "stopped"}
+        if row["refused"]:                                 # until the same call is sent again
+            return out | {"state": "not started"} | json.loads(row["refused"])
         last = None
         if row["after"]:
             try:
@@ -400,8 +433,8 @@ class Jobs:
                 pass
             if not (last or {}).get("cwd"):
                 return out | {"state": "not started", "why": f"the job it was to go on from, {row['after']}, is gone"}
-        return out | (self._consent(row["mode"], last) or {"state": "not started"} | json.loads(
-            row["refused"] or '{"why": "nothing is in its way any more", "next": "send the same call again"}'))
+        return out | (self._consent(row["mode"], last) or {
+            "state": "not started", "why": "nothing is in its way any more", "next": "send the same call again"})
 
     def _forget(self, seq: int, rid: str, state: str = "not started", why: dict | None = None) -> None:
         """Its place is free again. One that had waited for the person keeps `why` ccx did not start it after all; one
@@ -414,8 +447,7 @@ class Jobs:
                 if state == "stopped":
                     db.execute("DELETE FROM waiting WHERE run_id=?", (rid,))
                 elif why:
-                    db.execute("UPDATE waiting SET refused=? WHERE run_id=?",
-                               (json.dumps({k: why[k] for k in ("why", "next") if why.get(k)}), rid))
+                    self._refuse(db, rid, why)
                 self._saw(db, rid, state)
         finally:
             db.close()
@@ -668,14 +700,14 @@ class Jobs:
         for rid, title in look.items():
             try:
                 if row := waiting.get(rid):
-                    same = row["withdrawn"], row["mode"], row["after"]            # asking reads the settings: once for all alike
+                    same = row["withdrawn"], row["mode"], row["after"], row["refused"]            # asking reads the settings: once for all alike
                     if same not in asked:
                         asked[same] = self._still_waiting(row)["state"]
                     state = asked[same]
                 else:
                     rec, running = self._follow(rid)
                     state = self._state(rec or {}, running)
-            except (OSError, ValueError, KeyError, TypeError, AttributeError):    # its record cannot be read just now
+            except DAMAGED:                                # its record cannot be read just now
                 continue
             if state != seen.get(rid):
                 news.append((rid, state, title, seen.get(rid, "")))
@@ -744,7 +776,7 @@ class Jobs:
         for _ in range(5):
             try:
                 rec = ledger.load_run(self.p, rid)
-            except (OSError, ValueError):
+            except DAMAGED:
                 break
             if not (rec.get("review_round") and rec.get("resumed_from")):
                 break
@@ -789,9 +821,9 @@ class Jobs:
             if not self._ours(rid):
                 raise ValueError
             rec, running = self._follow(rid)
-        except (OSError, ValueError):
+        except DAMAGED:
             if (self.p.runs / rid / "run.json").exists() and self._started_here(rid):
-                raise Rejected(f"the record of {rid} cannot be read just now; ask again in a moment") from None
+                raise Unreadable(f"the record of {rid} cannot be read just now; ask again in a moment") from None
             raise Rejected(f"no job {rid} in this project") from None
         return rec or {"run_id": rid, "state": "running"}, running
 
@@ -821,7 +853,7 @@ class Jobs:
             row = (job if job and not self._nothing_ran(job["run_id"]) else
                    self._row("waiting", "sender=? AND request_id=?", self.actor, a["request_id"]) or job)
             if not row:
-                return {"state": "not started", "why": "you have sent no job under this request_id"}
+                return {"state": "not started", "why": "nothing runs or has ended under this request_id; the same call may be sent again"}
             a = {**a, "id": row["run_id"]}
         if not a.get("id"):
             if a.get("part"):
@@ -839,8 +871,10 @@ class Jobs:
                 return out
         try:
             rec, running = self._record(a["id"])
-        except Rejected as exc:
-            if (row := self._told(a["id"])) and not a.get("part") and "just now" not in str(exc):
+        except Unreadable:
+            raise
+        except Rejected:
+            if (row := self._told(a["id"])) and not a.get("part"):
                 return row
             raise
         while running and time.monotonic() < until and not self.closing.is_set() and not cancel.wait(min(1.0, max(0.0, until - time.monotonic()))):
@@ -855,7 +889,7 @@ class Jobs:
     def _step(self, rec: dict) -> str:
         """In one sentence what is being done now, and the last thing the AI at work was seen to do."""
         doing = rec.get("current") or {}
-        who, moved = doing.get("agent"), rec.get("takeover") or rec.get("quota_fallback") or {}
+        who, moved = doing.get("agent"), _moved(rec)
         reviewer = next((r for r in nested.look(self.p)[0] if r.get("label") == f"review:{rec.get('run_id')}"), None)
         if reviewer:
             return f"{reviewer.get('to')} is reviewing the change"
@@ -910,11 +944,11 @@ class Jobs:
             chain = (rec.get("max_usd_chain") or [0])[0]                       # of the job and review before a fix round
             usd, unknown = round(chain + self._usd(rec), 4), self._no_price(rec)
             now = rec.get("current") or {}                 # after a takeover: who is at work, not who began
-            moved = rec.get("takeover") or rec.get("quota_fallback") or {}
+            moved = _moved(rec)
             by = now.get("rung") if moved.get("to") == now.get("agent") else None
             return _kept({"id": rid, "state": state, "by": by or rec.get("actual_first_rung") or rec.get("first_rung"),
                           "seconds": int(time.time() - began) if began else None, "step": self._step(rec) if began else None,
-                          "moved": f"{moved.get('from')} -> {moved['to']}" if moved.get("to") else None,
+                          "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
                           "usd_so_far": usd if usd or ledger.attempts_of(rec) and not unknown else None,
                           "steps_without_price": unknown, "usd_cap": rec.get("max_usd_cap")})
         if state == "not started":
@@ -924,7 +958,7 @@ class Jobs:
         res = compact(rec)
         review, check = res.get("review") or {}, res.get("check") or {}
         files, source = self._files(rec)
-        moved = res.get("takeover") or res.get("quota_fallback") or {}
+        moved = _moved(res)
         return _kept({
             "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400), "problem": _cut(rec.get("error"), 200) if not res["ok"] else None,
@@ -937,9 +971,8 @@ class Jobs:
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
-            "moved": f"{moved.get('from')} -> {moved['to']}" if moved.get("to") else None,
-            "not_moved": _cut((rec.get("takeover") or {}).get("not_switched") or (rec.get("quota_no_switch") or {}).get("why"), 300)
-            if not moved.get("to") else None,
+            "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,
+            "not_moved": _cut((rec.get("takeover") or {}).get("not_switched") or (rec.get("quota_no_switch") or {}).get("why"), 300),
             "usd": round(self._usd(rec), 4), "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
             "cap_reached": f"the {rec['max_usd'].get('stopped_before')} did not run" if rec.get("max_usd") else None, "views": self._views(rec)})
 
@@ -1046,15 +1079,18 @@ class Jobs:
         held = [f"{r['run_id']} {self._still_waiting(r)['state']}: {r['title']}" for r in put_off[:5]]
         if len(put_off) > 5:
             held.append(f"and {len(put_off) - 5} more that were put off")
-        for i in items[:10]:
+        jobs = {}
+        for i in items:
+            jobs.setdefault(self._first(i["run_id"]), i)   # a fix round is told under the id of its job
+        for rid, i in list(jobs.items())[:10]:
             try:
-                state = self._state(*self._record(i["run_id"]))
-            except (Rejected, ValueError, KeyError, TypeError, AttributeError):       # one damaged record hides no other job
+                state = self._state(*self._record(rid))
+            except DAMAGED:                                # one damaged record hides no other job
                 state = "(record cannot be read)"
-            held.append(f"{i['run_id']} {state} {i.get('worker') or ''}: {titles.get(i['run_id']) or _cut(i['title'], 70)}")
+            held.append(f"{rid} {state} {i.get('worker') or ''}: {titles.get(rid) or _cut(i['title'], 70)}")
         lines = held
-        if len(items) > 10:
-            lines.append(f"and {len(items) - 10} more")
+        if len(jobs) > 10:
+            lines.append(f"and {len(jobs) - 10} more")
         notes = [f"{r['sender']}: {_cut(r['message'], 240)}" for r in rows[:5]]
         return {"jobs": lines, "notes": notes + ([f"and {len(rows) - 5} older ones"] if len(rows) > 5 else [])}
 

@@ -84,6 +84,7 @@ pytest -q", "claude is reviewing the change"). It is put together from the recor
 left out where the AI's own output does not show it. `usd_so_far` is what the finished steps cost, by ccx's estimate, and `usd_cap` the
 spending cap. What a step costs is known only when it ends, so `usd_so_far` is missing during the first one.
 `steps_without_price` counts steps whose cost is not known; they are not in the sum.
+When another AI took over, `moved` says from whom to whom; `not_moved` says why nobody did.
 
 To follow all jobs at once, ask for what is new. An answer of `ccx_show` without an id has an `upto`; send it back as
 `since` and you get only the jobs of this project whose state changed after that (`jobs`, oldest first; also those

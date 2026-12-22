@@ -536,7 +536,9 @@ def sweep(p: Paths, now: float | None = None) -> list[str]:
             continue
         try:
             rec = ledger.read_record(d / "run.json")
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
+            continue
+        if not isinstance(rec, dict):
             continue
         try:
             if rec.get("state") != "running":
