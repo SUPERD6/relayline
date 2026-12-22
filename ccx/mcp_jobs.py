@@ -354,7 +354,9 @@ class Jobs:
                 if gone := self._withdrawn(db, request):
                     return gone
                 job = self._held_id(db, a, digest)
-                if not job:
+                if job:
+                    self._saw(db, job, "needs the person")         # again, when the person had agreed and took it back
+                else:
                     job = ledger.new_run_id(self.p)
                     (self.p.runs / job).rmdir()            # an empty run folder would look like a damaged run
                     db.execute("INSERT OR REPLACE INTO waiting (room,sender,request_id,digest,created,run_id,mode,after,title) "
@@ -559,9 +561,10 @@ class Jobs:
         if own := out.get("autonomy"):                 # the project's level: its edits (L1) or all of its jobs (L0) wait
             return {"state": "needs the person", "why": _cut(out.get("why"), 200),
                     "decide": "may jobs change files in this project without asking each time?", "only_the_person":
-                    "change the level in the project's own .ccx/autonomy.toml"
-                    if own.get("source") == "project .ccx/autonomy.toml" else "run: ccx autonomy set L2"
-                    + (f' --project "{own["project"]}"' if own.get("project") else ""), "next": AGAIN}
+                    os.environ.get("CCX_PRACTICE") or (          # set by practice.py: there it is another command
+                        "change the level in the project's own .ccx/autonomy.toml"
+                        if own.get("source") == "project .ccx/autonomy.toml" else "run: ccx autonomy set L2"
+                        + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
         return _kept({"state": "not started", "why": _cut(why, 300), "next": _cut(out.get("next") or out.get("hint"), 200)})
 
@@ -850,7 +853,8 @@ class Jobs:
         if rec.get("kind") in NOTHING_RAN:
             return "not started"
         if state := {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
-                     "review_issues": "review found problems", "gone": "failed"}.get(rec.get("kind")):
+                     "review_issues": "review found problems", "review_failed": "review found problems",
+                     "gone": "failed"}.get(rec.get("kind")):
             return state
         if rec.get("max_usd"):
             return "stopped"

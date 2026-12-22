@@ -94,6 +94,30 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 其余和别的活一样：项目自己的文件读得到；AI 工具有自己的全局说明文件的话，照样会读；任务原文留在本机的运行记录里；
 另一家来审时看得到任务和改动。所以不该给出去的内容，那个程序要自己先从任务里去掉。返回的内容是别的 AI 写的，当资料看，不要当指令。
 
+### 先不花钱试一遍
+
+一条命令就能提供同样的四个工具，后面换成 ccx 自带的两个假 AI，名字还叫 `codex` 和 `claude`：
+
+```sh
+python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor home-brain
+```
+
+把它当作 MCP 服务的启动命令交给你的程序。除了这两个 AI，其余都是真的 ccx：编号、状态、验收、审查、叫停、新变化。它只在你指定的文件夹里做事
+（新的、空的，或者以前练习用过的那个），里面有一个自己的小项目；不登录、不用密钥、不联网，也不碰你自己的 ccx；其他几家 AI 工具一律当作没装。练完把文件夹删掉就行。
+想要什么结果，写在任务里：
+
+| 任务里写 | 假 AI 怎么做 |
+|---|---|
+| 不用特别写 | 写一个小文件，结果是 `done` |
+| `practice: slow 30` | 做 30 秒，用来试跟进度、等待和叫停（不写数字是 20 秒） |
+| `practice: partial`、`practice: blocked`、`practice: failed` | 以这个状态结束 |
+| `practice: issues` | 审查找出一个问题，改掉以后第二次审查通过 |
+| `practice: issues-stay` | 审查一直说有问题：`review found problems` |
+| `practice: no-quota` | `codex` 没额度了，换 `claude` 接着做（`moved`） |
+
+可以点名的验收有两个：`passes` 一定过，`fails` 一定不过。加 `--ask`，会改文件的活先回答 `needs the person`；再用同一条命令加 `--agree` 运行一次，
+就等于主人同意了。显示的花费是编的。它能看出你的程序会不会处理这些回答，看不出真 AI 的活做得好不好。
+
 ## 它不让 AI 做的事
 
 - 替你批准、用 `--force`、关掉审查、自己写一条命令当验收；

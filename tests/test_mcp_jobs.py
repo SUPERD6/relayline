@@ -373,6 +373,15 @@ class TestJobs(AdapterEnv):
         self._in_env(jobs.call, "ccx_decide", {"id": rid, "decision": "stop"})
         self.assertEqual(self._told(other), [(rid, "stopped")])            # told to all, also when the one that asked looks no more
 
+    def test_consent_that_was_taken_back_and_given_again_is_told_again(self):
+        jobs, ask = self._jobs(), {"task": "add half.py", "to": "codex"}
+        rid = jobs._put_off(ask, "write", {})["id"]
+        for upto in ("0.0", "2.0"):
+            with mock.patch.object(jobs, "_consent", return_value=None):
+                self.assertEqual(self._told(jobs, upto), [(rid, "not started")])
+            self.assertEqual(jobs._put_off(ask, "write", {})["id"], rid)   # the same call, and the level was set back
+            self.assertEqual([j["state"] for j in jobs._news(upto)["jobs"]], ["needs the person"])
+
     def test_an_id_that_was_told_stays_known_when_its_record_is_gone(self):
         jobs, rid = self._jobs(), self._record_of(state="finished", ok=True, kind="ok")       # as `ccx run` leaves it
         self.assertEqual(self._told(jobs), [(rid, "done")])
@@ -750,6 +759,7 @@ class TestJobs(AdapterEnv):
         for more, want in (
                 ({}, "done"), ({"result": {"status": "partial"}}, "partial"), ({"result": {"status": "blocked"}}, "blocked"),
                 ({"review": {"verdict": "not-run", "error": "no reviewer"}}, "done"), ({"max_usd": {"cap": 1}}, "stopped"),
+                ({"kind": "review_failed", "review_round": 1, "review": {"verdict": "issues"}}, "review found problems"),
                 ({"ok": False, "kind": "error", "result": None}, "failed"), ({"ok": False, "kind": "check_failed"}, "check failed"),
                 ({"ok": False, "kind": "error", "result": {"status": "a new word"}}, "failed"),
                 ({"ok": False, "kind": "user_stopped"}, "stopped"), ({"kind": "refused", "ok": False}, "not started")):

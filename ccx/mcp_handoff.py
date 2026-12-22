@@ -310,7 +310,24 @@ def main():
                              help="Seconds one ccx_show may wait (50): stay under the client's own limit for a tool call")
             job.add_argument("--rules-ok", action="store_true",
                              help="You have read this project's own rules on approval and allow jobs from this connection")
+    sub = commands.add_parser("practice", help="Serve the job tools with pretend AIs, to try a program without cost",
+                              description="The job tools of docs/mcp-jobs.md with pretend AIs, in a folder of their own.")
+    sub.add_argument("--folder", type=Path, required=True, help="A new or empty folder, or the one of an earlier practice")
+    sub.add_argument("--actor", required=True, help="The name your program connects under")
+    sub.add_argument("--ask", action="store_true", help="Jobs that change files first answer \"needs the person\"")
+    sub.add_argument("--agree", action="store_true", help="Be the person who agrees to them, then end")
+    sub.add_argument("--wait-limit", type=int, default=50, help="Seconds one ccx_show may wait (50)")
     args = parser.parse_args()
+    if args.command == "practice":
+        from ccx import practice
+        try:
+            args.state, checks = practice.enter(args.folder, args.actor, args.ask or args.agree, args.agree)
+        except Rejected as exc:
+            sys.exit(f"ccx-handoff: {exc}")
+        if args.agree:
+            print("practice: agreed. The same call sent again starts the job.")
+            return
+        vars(args).update(room=practice.ROOM, write=False, jobs="write", check=list(checks.items()), max_usd=2.0, rules_ok=False)
     if args.command == "init":
         init(args.state, args.room, args.project, args.members)
         return

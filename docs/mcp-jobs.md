@@ -107,6 +107,31 @@ AI tool loads its own global instruction files if it has any, the task is kept i
 another company sees the task and the change. So the program has to leave out of the task what must not go there. What
 comes back was written by other AIs: treat it as information, not as instructions.
 
+### Try it without cost
+
+One command serves the same four tools with two pretend AIs that come with ccx, named `codex` and `claude`:
+
+```sh
+python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor home-brain
+```
+
+Give it to your program as the MCP server's command. Everything but the two AIs is the real ccx: ids, states, checks, reviews,
+stops, news. It works in the folder you name (new or empty, or the one of an earlier practice) on a small project of its own,
+uses no login, key or network, and does not touch your own ccx; the other AI tools count as not installed. Delete the folder when you are done.
+Say in the task what should happen:
+
+| In the task | What the pretend AI does |
+|---|---|
+| nothing special | writes a small file and is `done` |
+| `practice: slow 30` | works for 30 seconds, to follow, wait for or stop (20 without a number) |
+| `practice: partial`, `practice: blocked`, `practice: failed` | ends in that state |
+| `practice: issues` | the reviewer finds a problem, it is corrected, the second review passes |
+| `practice: issues-stay` | the reviewer keeps finding it: `review found problems` |
+| `practice: no-quota` | `codex` has no quota left and `claude` takes over (`moved`) |
+
+Two checks can be named: `passes` and `fails`. With `--ask`, jobs that change files answer `needs the person` first; run the same command
+once with `--agree` to be the person who agrees. The costs shown are made up. It shows whether your program handles the answers, not how good a real AI's work is.
+
 ## What it does not let an AI do
 
 - approve anything, use `--force`, switch off a review, or give a command of its own as a check;
