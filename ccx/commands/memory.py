@@ -198,10 +198,22 @@ class _StartHooked(tuple):
 SHOWN_AT_START = _StartHooked()
 
 
-def _readable() -> list[str]:
-    """The tools whose sessions ccx reads, for --from-transcript (sorted, as the help has always shown them)."""
+def handoff_only(agent: str):
+    """The reader a tool names for `--from-transcript` alone (#1220: its usage is not read), or None."""
     from .. import sessions
-    return sorted(sessions.readable())
+    from ..agents import NAMES, all_adapters
+    if agent not in NAMES or sessions.of(agent):
+        return None
+    ref = next((a.handoff for a in all_adapters() if a.name == agent), None)
+    return sessions._load(ref)
+
+
+def _readable() -> list[str]:
+    """The tools whose sessions ccx reads, for --from-transcript (sorted, as the help has always shown them), and
+    those whose conversations are read for a handoff alone (#1220)."""
+    from .. import sessions
+    from ..agents import all_adapters
+    return sorted({*sessions.readable(), *(a.name for a in all_adapters() if a.handoff)})
 
 
 def _installed_readable() -> list[str]:
@@ -290,12 +302,14 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
                 unread.clear()                          # the second folder's search sees the same files again
             # a person waits for these (handoff, fresh): compressed and archived Codex sessions count too (#904, #961)
             f = transcript.find_session(agent, here, mine, session, unread=unread, compressed=unread is not None)
+            if f is None and handoff_only(agent):
+                f = handoff_only(agent).find(here, mine, session)
             if f:
                 break
         if f is None:
             return None
         from .. import sessions
-        d = sessions.read(agent, f)
+        d = sessions.read(agent, f) if sessions.of(agent) else handoff_only(agent).read(f)
     finally:
         transcript.end_decoding()                       # nothing decoded is kept past this handoff
     if d.get("not_read_in_full"):

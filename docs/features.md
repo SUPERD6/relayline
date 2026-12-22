@@ -911,8 +911,9 @@ check with `python scripts/benchmark_hook_report.py`; see [the results](research
 a task in a folder (usage limit, an error, a crash, a closed window) and the person opens Claude Code in the same
 folder, or the other way round, the session-start hook says so once, without the person naming ccx. It reads only the
 end of the other tool's newest main session file for this workspace (Codex `sessions/` from the last 30 days by start
-date; Claude Code `projects/<folder>/`; never a ccx-run or other delegated session; not when this tool was started by
-the other one). This workspace is the folder itself and, inside a repository, the top of this working tree: never the
+date; Claude Code `projects/<folder>/`; Antigravity's `brain/<conversation>/.system_generated/logs/transcript.jsonl`,
+found through its summary index, which says which folder a conversation belongs to (#1220, written from record shapes,
+not yet seen on a real stop); never a ccx-run or other delegated session; not when this tool was started by the other one). This workspace is the folder itself and, inside a repository, the top of this working tree: never the
 main checkout of a worktree, another worktree, a repository further up, or the home folder; a session counts only
 when it began in exactly one of those folders (its recorded `cwd`). The deciding part at
 most 0.5 s and 16 MB, no model, no network. It speaks only when that session's last turn changed files or ran

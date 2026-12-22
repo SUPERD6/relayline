@@ -106,6 +106,7 @@ tools = [
     "agents.sessions_claude",
     "agents.sessions_codex",
     "agents.takeover_claude",
+    "agents.agy_transcript",
     "agents.takeover_codex",
     "childenv",
     "credential_guard",

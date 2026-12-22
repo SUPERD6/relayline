@@ -37,6 +37,9 @@ class Adapter:
     takeover: str | None = None       # "module:NAME" of its takeover Reader (ccx/takeover.py, #1201): how ccx finds
                                       # its sessions for a folder and where the last turn stands, so the next lead
                                       # (another tool) is told it stopped mid-task; None = skipped quietly
+    handoff: str | None = None        # "module:NAME" of an object with find(root, exclude, session) and read(path) for
+                                      # `ccx handoff --from-transcript` alone (#1220), for a tool whose `sessions` (usage
+                                      # included) are not read; None = `sessions` does it, or the tool is not read
     command: str = ""                  # the program's name when it is not `name` (PATH lookup, messages)
     needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
                                       # gives it one (agents.has_model); naming it still tries it

@@ -1,0 +1,164 @@
+"""#1220: Antigravity's own conversation logs feed the takeover notice and `ccx handoff --from-transcript
+antigravity`. Synthetic logs in the record shapes counted read-only on a real machine (no content); an isolated
+CCX_AGY_HOME, hub and tool homes; no real CLI is started."""
+import json
+import os
+import sqlite3
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from test_ccx import Env
+
+CID = "aaaa1111-2222-4333-8444-555566667777"
+ASK = "add a custom delimiter to loader.py and tests"
+STOPPED = "antigravity's session in this folder stopped mid-task"
+OPEN = "antigravity's session in this folder is mid-task with no finish mark"
+COLS = ("conversation_id TEXT, title TEXT, last_modified_time TEXT, workspace_uris TEXT, killed INTEGER, "
+        "not_fully_idle INTEGER, parent_conversation_id TEXT")
+
+
+def iso(ago=60):
+    return datetime.fromtimestamp(time.time() - ago, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def user(text, i=0):
+    return {"type": "USER_INPUT", "status": "DONE", "source": "USER_EXPLICIT", "step_index": i, "created_at": iso(),
+            "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n"
+                       "</ADDITIONAL_METADATA>"}
+
+
+def step(*calls, text="", i=1, status="DONE"):
+    e = {"type": "PLANNER_RESPONSE", "status": status, "source": "MODEL", "step_index": i, "created_at": iso(),
+         "model": "m", "input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0}
+    if calls:
+        e["tool_calls"] = [{"name": n, "args": a} for n, a in calls]
+    if text:
+        e["content"] = text
+    return e
+
+
+def result(i=2, error=None, status=None):
+    e = {"type": "GENERIC", "status": status or ("ERROR" if error else "DONE"), "source": "MODEL", "step_index": i,
+         "created_at": iso(), "content": "tool output"}
+    if error:
+        e["error"] = error
+    return e
+
+
+EDIT = ("edit_file", {"Path": "loader.py", "Target": "a", "Replacement": "b"})
+RUN = ("run_command", {"CommandLine": "python -m pytest -q", "WaitMsBeforeAsync": 0, "toolSummary": "tests"})
+READ = ("read_file", {"Path": "loader.py"})
+
+
+class Base(Env):
+    def setUp(self):
+        super().setUp()
+        self.agy = Path(self.tmp.name) / "agy"
+        self.env["CCX_AGY_HOME"] = str(self.agy)
+        os.environ["CCX_AGY_HOME"] = str(self.agy)
+
+    def conversation(self, *records, cid=CID, folder=None, parent="", store="antigravity-cli", age=60):
+        d = self.agy / store
+        d.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(d / "conversation_summaries.db")
+        con.execute(f"CREATE TABLE IF NOT EXISTS conversation_summaries ({COLS})")
+        uri = f'["file:///{Path(folder or self.work).resolve().as_posix().lstrip("/")}"]'
+        con.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)",
+                    (cid, "", "2026-12-22 08:00:00.0000000+00:00", uri, 0, 1, parent))
+        con.commit()
+        con.close()
+        log = d / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8", newline="")
+        t = time.time() - age
+        os.utime(log, (t, t))
+        return log
+
+    def delta(self, as_="claude", source="startup"):
+        r = self.ccx("mem", "delta", "--as", as_,
+                     stdin=json.dumps({"hook_event_name": "SessionStart", "source": source, "session_id": "s-new"}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+
+class TestNotice(Base):
+    def test_cut_off_after_an_edit_is_offered_with_the_read_command(self):
+        self.conversation(user(ASK), step(EDIT), result(), step(RUN, i=3))
+        out = self.delta()
+        self.assertIn(OPEN, out)
+        self.assertIn(ASK, out)
+        self.assertIn(f"--from-transcript antigravity --session {CID} --to claude --print", out)
+        self.assertNotIn("antigravity's session", self.delta())                 # once
+
+    def test_an_error_after_work_is_a_stop(self):
+        self.conversation(user(ASK), step(EDIT), result(), step(RUN, i=3), result(i=4, error="model unavailable"))
+        self.assertIn(STOPPED, self.delta())
+
+    def test_a_usage_limit_error_is_a_quota_stop(self):
+        self.conversation(user(ASK), step(EDIT), result(), step(RUN, i=3),
+                          result(i=4, error="You have reached your usage limit."))
+        out = self.delta()
+        self.assertIn(STOPPED, out)
+        self.assertIn("usage limit", out)
+
+    def test_a_finished_answer_is_not_offered(self):
+        self.conversation(user(ASK), step(EDIT), result(), step(text="Done: delimiter added, tests pass.", i=3))
+        self.assertNotIn("antigravity", self.delta())
+
+    def test_reading_only_is_not_offered(self):
+        self.conversation(user(ASK), step(READ), result())
+        self.assertNotIn("antigravity", self.delta())
+
+    def test_resume_shows_nothing(self):
+        self.conversation(user(ASK), step(EDIT), result())
+        self.assertNotIn("antigravity", self.delta(source="resume"))
+        self.assertIn(OPEN, self.delta())                                         # still offered later
+
+    def test_other_folders_sub_conversations_and_ccx_runs_are_not_offered(self):
+        other = Path(self.tmp.name) / "elsewhere"
+        other.mkdir()
+        self.conversation(user(ASK), step(EDIT), result(), folder=other)
+        self.conversation(user(ASK), step(EDIT), result(), cid="kid-0001", parent=CID)
+        self.conversation(user("[ccx sub-task] fix it"), step(EDIT), result(), cid="ccxrun-0001")
+        self.assertNotIn("antigravity", self.delta())
+
+    def test_damaged_index_or_log_leaves_the_start_alone(self):
+        (self.agy / "antigravity-cli").mkdir(parents=True)
+        (self.agy / "antigravity-cli" / "conversation_summaries.db").write_bytes(b"not a database")
+        self.assertNotIn("antigravity", self.delta())
+        log = self.conversation(user(ASK), step(EDIT), result(), store="antigravity")
+        log.write_bytes(b"\x00garbage\n{not json\n")
+        self.assertNotIn("antigravity", self.delta())
+
+
+class TestHandoff(Base):
+    def handoff(self, *extra):
+        return self.ccx("handoff", "--from-transcript", "antigravity", "--to", "claude", "--print", *extra)
+
+    def test_print_gives_goal_last_words_files_and_failures(self):
+        self.conversation(user(ASK), step(EDIT, text="Changing loader.py first."), result(),
+                          step(RUN, i=3), result(i=4, error="exit 1: 2 failed"),
+                          step(("write_file", {"Path": "test_loader.py", "Content": "x"}), text="Writing tests.", i=5))
+        r = self.handoff()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(ASK, r.stdout)
+        self.assertIn("Writing tests.", r.stdout)
+        self.assertIn("loader.py", r.stdout)
+        self.assertIn("test_loader.py", r.stdout)
+        self.assertIn("python -m pytest -q", r.stdout)
+        self.assertNotIn("ADDITIONAL_METADATA", r.stdout)
+
+    def test_session_by_id_and_none_found(self):
+        self.conversation(user(ASK), step(EDIT), result())
+        self.assertEqual(self.handoff("--session", CID).returncode, 0)
+        r = self.handoff("--session", "no-such-conversation")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no antigravity session file found", r.stdout)
+
+    def test_listed_among_the_readable_tools_but_its_usage_is_still_not_read(self):
+        from ccx import sessions
+        from ccx.commands.memory import _readable
+        self.assertIn("antigravity", _readable())
+        self.assertNotIn("antigravity", sessions.readable())      # spend and stats: still said to be unread
+        self.assertIsNone(sessions.of("antigravity"))

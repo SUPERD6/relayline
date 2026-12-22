@@ -1,0 +1,216 @@
+"""Antigravity's own conversation logs, read only (#1220): for the takeover notice (#1201) and for
+`ccx handoff --from-transcript antigravity`. EXPERIMENTAL: written from record shapes, never from a real stop.
+
+Where: every hook's input carries `transcriptPath`, `<app data>/brain/<conversationId>/.system_generated/logs/
+transcript.jsonl`, which Antigravity's hooks page calls the conversation's persistent log (antigravity.google/docs/
+hooks, checked 2026-12-22; app data is `~/.gemini/antigravity` for the app, `antigravity-cli` for the CLI). Which
+conversation belongs to which folder comes from the same summary index the `ccx now` card reads
+(`conversation_summaries.db`, `workspace_uris`); the logs themselves name no folder.
+
+Shape (counted read-only on one machine's logs, 2026-12-22: types, keys and tool names, no content kept): one JSON
+object a line with `type`, `status`, `source`, `step_index`, `created_at` (ISO, Z) and, by type,
+  USER_INPUT        `content`: the person's message inside `<USER_REQUEST>...</USER_REQUEST>`, then metadata blocks;
+  PLANNER_RESPONSE  the model's step: `content` (its words, may be absent) and `tool_calls` [{name, args}];
+  GENERIC           a tool's result; `status` ERROR with `error` (a string) when it failed;
+  SYSTEM_MESSAGE / CHECKPOINT: not the conversation itself.
+Tools that change things: `edit_file` / `write_file` (args `Path`), `run_command` (`CommandLine`). Not known: what
+the last record of a conversation killed mid-step looks like (a step still `RUNNING` is taken as unfinished), and the
+words of a usage-limit stop (quota is judged from the error's own text, as for the other tools)."""
+from __future__ import annotations
+
+import json
+import re
+import time
+from pathlib import Path
+
+from .. import takeover as tk
+from . import now_sessions as ns
+
+MAX_ROWS = 20                       # conversations of this folder looked at, newest first
+HEAD = 64 * 1024                    # bytes of a log's start read to tell a conversation ccx started
+WORK = {"edit_file", "write_file", "run_command", "invoke_subagent"}
+FILES = {"edit_file", "write_file"}
+_REQUEST = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
+_BLOCK = re.compile(r"<([A-Z_]+)>[\s\S]*?</\1>")
+
+
+def request(content) -> str:
+    """The person's own words in a USER_INPUT record: the USER_REQUEST block, else the text without the tagged
+    blocks Antigravity adds (settings changes, metadata)."""
+    if not isinstance(content, str):
+        return ""
+    m = _REQUEST.search(content)
+    return (m.group(1) if m else _BLOCK.sub("", content)).strip()
+
+
+def _log(store: str, cid: str) -> Path:
+    return ns._agy_home() / store / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
+
+
+def conversations(folders, since: float) -> list[tuple[float, int, Path, str]]:
+    """(mtime, size, log, conversation id) of the main conversations opened in these folders whose log changed
+    since `since`, newest first. Sub-conversations (a parent id) are left out; an index that cannot be read hides
+    only itself."""
+    here = {Path(x).resolve() for x in folders}
+    out = []
+    for store in ns.AGY_STORES:
+        db = ns._agy_home() / store / "conversation_summaries.db"
+        if not db.is_file():
+            continue
+        try:
+            con = ns._agy_open(db)
+            try:
+                rows = con.execute("SELECT conversation_id, workspace_uris, parent_conversation_id "
+                                   "FROM conversation_summaries").fetchall()
+            finally:
+                con.close()
+        except Exception:  # noqa: BLE001 — a damaged or changed index hides only itself
+            continue
+        for cid, uris, parent in rows:
+            if parent or not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", cid):
+                continue
+            if not any(ns._here(f, here) for f in ns._agy_folders(uris)):
+                continue
+            f = _log(store, cid)
+            try:
+                st = f.stat()
+            except OSError:
+                continue
+            if st.st_mtime >= since:
+                out.append((st.st_mtime, st.st_size, f, cid))
+    return sorted(out, key=lambda x: x[0], reverse=True)
+
+
+def _records(text: str) -> list[dict]:
+    return [e for e in (tk.parse_line(x) for x in tk.split_lines(text)) if isinstance(e, dict)]
+
+
+def _started_by_ccx(f: Path) -> bool:
+    """Its first request is a task brief: a conversation ccx (or another agent) started, not the person's."""
+    from ..transcript import _TASK_BRIEF
+    try:
+        with open(f, "rb") as fh:
+            head = fh.read(HEAD).decode("utf-8", "replace")
+    except OSError:
+        return True
+    for e in _records(head):
+        if e.get("type") == "USER_INPUT":
+            return bool(_TASK_BRIEF.search(request(e.get("content"))))
+    return False
+
+
+def find(folders: list[Path], deadline: float) -> tuple[Path, str, float, int] | None:
+    for mtime, size, f, cid in conversations(folders, time.time() - tk.MAX_AGE_S)[:MAX_ROWS]:
+        tk.check(deadline)
+        if not _started_by_ccx(f):
+            return f, cid, mtime, size
+    return None
+
+
+def _calls(e: dict) -> list[str]:
+    return [str(c.get("name") or "") for c in e.get("tool_calls") or [] if isinstance(c, dict)]
+
+
+def state(lines: list[str], st: dict | None = None) -> dict:
+    st = st or tk.blank()
+    for e in _records("\n".join(lines)):
+        kind, at = e.get("type"), e.get("created_at")
+        if isinstance(at, str) and at:
+            st["at"] = at
+        if kind == "USER_INPUT":
+            ask = request(e.get("content"))
+            if ask:
+                st.update(turn="open", work=False, ask=ask, why="",
+                          key=f"{e.get('step_index')}|{e.get('created_at') or ''}")
+        elif kind == "PLANNER_RESPONSE":
+            st["marks"] = True
+            calls = _calls(e)
+            if calls:
+                st["work"] = st["work"] or any(c in WORK for c in calls)
+                st["turn"] = "open"
+            elif e.get("status") == "DONE" and str(e.get("content") or "").strip():
+                st["turn"] = "done"
+        elif kind == "GENERIC" and st["turn"] in ("open", "stopped"):
+            if e.get("status") == "ERROR":
+                err = e.get("error") if isinstance(e.get("error"), str) else json.dumps(e.get("error"))
+                st.update(turn="stopped", why="quota" if tk.looks_like_quota(err) else "error")
+            else:
+                st["turn"] = "open"                     # a tool came back; the agent goes on (or was cut off)
+    return st
+
+
+def _prompt(line: bytes) -> bool:
+    e = tk.parse_line(line.decode("utf-8", "replace"))
+    return isinstance(e, dict) and e.get("type") == "USER_INPUT" and bool(request(e.get("content")))
+
+
+def read(f: Path, size: int, deadline: float) -> dict:
+    """The log's last TAIL bytes; with no request in them and the turn not settled, the last request further back
+    (at most SCAN) for the quote and the turn's key, and whether work was done in between."""
+    with open(f, "rb") as fh:
+        start, lines = tk.tail(fh, size)
+        st = state(lines)
+        if start and not st["ask"] and st["turn"] in (None, "open", "stopped"):
+            at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
+            if at is not None:
+                first = state(tk.lines_between(fh, at, start, True))
+                if first["ask"]:
+                    st = state(lines, first) if st["turn"] is None else st
+                    st.update(ask=first["ask"], key=first["key"], work=st["work"] or first["work"])
+        return st
+
+
+READER = tk.Reader(find=find, read=read)
+
+
+# ------------------------------------------------------------------ `ccx handoff --from-transcript antigravity`
+def find_session(root: Path, exclude: set[str], session: str | None = None, **_) -> Path | None:
+    """The newest main conversation in this folder, or the one named `session` (any age)."""
+    for _, _, f, cid in conversations([root], 0 if session else time.time() - 30 * 86400):
+        if session and cid != session:
+            continue
+        if cid in exclude or (not session and _started_by_ccx(f)):
+            continue
+        return f
+    return None
+
+
+def read_handoff(path: Path) -> dict:
+    """The conversation in transcript.read_claude's shape: the person's messages, the model's last words, the files
+    it wrote, commands that failed."""
+    from ..transcript import redact
+    d = {"agent": "antigravity", "users": [], "final": "", "plan": [], "files": [], "failed": [], "texts": [],
+         "session": path.parent.parent.parent.name, "preference_users": []}
+    last = ""                                           # the command of the latest tool call, if it ran one
+    for e in _records(path.read_text(encoding="utf-8", errors="replace")):
+        kind = e.get("type")
+        if kind == "USER_INPUT":
+            t = request(e.get("content"))
+            if t:
+                d["users"].append(t)
+        elif kind == "PLANNER_RESPONSE":
+            text = str(e.get("content") or "").strip()
+            if text:
+                d["final"] = text
+                d["texts"].append(text)
+            for c in e.get("tool_calls") or []:
+                if not isinstance(c, dict) or not isinstance(c.get("args"), dict):
+                    continue
+                last = ""
+                if c.get("name") in FILES and isinstance(c["args"].get("Path"), str):
+                    d["files"].append(c["args"]["Path"])
+                elif c.get("name") == "run_command" and isinstance(c["args"].get("CommandLine"), str):
+                    last = c["args"]["CommandLine"]
+        elif kind == "GENERIC" and e.get("status") == "ERROR" and last:
+            d["failed"].append({"cmd": last, "exit": "error", "out": redact(str(e.get("error") or ""))[-300:]})
+            last = ""
+    d["files"] = list(dict.fromkeys(d["files"]))
+    return d
+
+
+class _Handoff:
+    find = staticmethod(find_session)
+    read = staticmethod(read_handoff)
+
+
+HANDOFF = _Handoff()

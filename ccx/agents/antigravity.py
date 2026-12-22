@@ -235,6 +235,7 @@ ADAPTER = Adapter(
     login_argv=("login", "--status"), asks_since=(1, 6, 1), login_how=("agy login",),
     home=antigravity_home,
     session_files="not read by ccx yet (experimental adapter, #612)",
+    takeover="ccx.agents.agy_transcript:READER", handoff="ccx.agents.agy_transcript:HANDOFF",
     context_file="AGENTS.md", start_hook=None,
     permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity]); over ACP every "
                 "request the mode leaves open is refused",
