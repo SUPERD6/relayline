@@ -19,9 +19,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import memory
+from . import memory, oslock, tailread
 from .handoff_files import HANDOFF_BULLET, HANDOFF_KEEP, _HEAD, _order, _seen, is_first_heading
-from .jsonfile import atomic_json
 from .osproc import git_exe
 
 CONTEXT_TEMPLATE = """# 项目上下文 / Project context
@@ -298,14 +297,18 @@ def _adopt_legacy_latest(root: Path, hist: Path) -> None:
         name += _EDITED
     dest = hist / (re.sub(r"[^\w.-]", "-", name) + ".md")
     dest.write_bytes(raw)
-    seen = _seen(root)                 # one that cannot be read now changes nothing, so it is not written over
-    changed = False
-    for names in seen.values():
-        if isinstance(names, list) and f.name in names and dest.name not in names:
-            names.append(dest.name)
-            changed = True
-    if changed:
-        atomic_json(root / ".ccx" / "handoff.seen.json", seen)
+    try:
+        with _seen_lock(root):
+            seen = _seen(root)         # one that cannot be read now changes nothing, so it is not written over
+            changed = False
+            for names in seen.values():
+                if isinstance(names, list) and f.name in names and dest.name not in names:
+                    names.append(dest.name)
+                    changed = True
+            if changed:
+                _write_seen(root, seen)
+    except OSError:                    # busy, or held by another program
+        pass      # the copy may be listed once more; failing here would stop the handoff being written
 
 
 _EDITED = "-edited"
@@ -404,6 +407,11 @@ def _seen_in(val, name: str, ts: str) -> bool:
     return isinstance(val, str) and ts <= val        # old format: the last timestamp shown
 
 
+def _seen_lock(root: Path):
+    """Held over every read-change-write of handoff.seen.json: several sessions start at once."""
+    return oslock.hold(root / ".ccx" / "handoff.seen.json.os.lock", 10.0, "the handoffs-shown list")
+
+
 _handoff_commit = None      # what `commit_handoff` still has to mark as shown (#1502)
 handoff_for_me = False      # the last `pending_handoff` had one to me (not only ones to others): #1201's notice yields
 
@@ -466,11 +474,17 @@ def _said(seen: dict, me: str) -> list:
 
 
 def _write_seen(root: Path, seen: dict) -> None:
-    """For a session start: a file another program holds open is given up on soon, and what was shown is shown again."""
-    atomic_json(root / ".ccx" / "handoff.seen.json", seen, until=time.monotonic() + 0.2)
+    """Under `_seen_lock`. A file another program holds open is given up on soon (this runs at a session start), and
+    what was shown is shown again; a damaged one is kept beside the new one."""
+    tailread.save_json(root / ".ccx" / "handoff.seen.json", seen)
 
 
 def _mark_said(root: Path, me: str, todo: list) -> None:
+    with _seen_lock(root):
+        _add_said(root, me, todo)
+
+
+def _add_said(root: Path, me: str, todo: list) -> None:
     seen, hdir = _seen(root, strict=True), root / ".ccx" / "handoffs"
     names = dict.fromkeys((*_said(seen, me), *(f.name for f, _, _ in todo)))
     said = seen["said"] if isinstance(seen.get("said"), dict) else {}
@@ -495,6 +509,11 @@ def _run_commits(later: list) -> None:
 
 
 def _mark_seen(root: Path, me: str, todo: list) -> None:
+    with _seen_lock(root):
+        _add_seen(root, me, todo)
+
+
+def _add_seen(root: Path, me: str, todo: list) -> None:
     seen = _seen(root, strict=True)
     old = seen.get(me)
     names = [n for n in old if isinstance(n, str)] if isinstance(old, list) else []

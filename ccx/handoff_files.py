@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 
 _HEAD = re.compile(r"<!-- ccx:handoff from=(\S+) to=(\S+) ts=(\S+) -->")
@@ -29,17 +30,23 @@ def _order(f: Path) -> tuple[str, int]:
 
 def _seen(root: Path, strict: bool = False) -> dict:
     """What each tool was shown: {tool: [file names]}. A damaged file, or one that cannot be read now, counts as nothing
-    shown (said again, never lost). `strict`, for writing it back: raise on the latter, whose content is still good."""
+    shown (said again, never lost). `strict`, for writing it back: raise on the latter, whose content is still good (a
+    damaged one is kept beside the new one, tailread.save_json)."""
     f = root / ".ccx" / "handoff.seen.json"
-    try:
-        d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
-    except ValueError:
-        return {}
-    except OSError:
-        if strict:
-            raise
-        return {}
-    return d if isinstance(d, dict) else {}
+    for i in range(3):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+            return d if isinstance(d, dict) else {}
+        except (ValueError, RecursionError):
+            return {}
+        except OSError as e:
+            if isinstance(e, PermissionError) and i < 2:      # Windows, while another session replaces it
+                time.sleep(0.05)
+                continue
+            if strict:
+                raise
+            return {}
+    return {}
 
 
 def is_first_heading(heading: str) -> bool:

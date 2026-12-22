@@ -336,4 +336,5 @@ class TestTheRecordHeldByAnotherProgram(Handoffs):
             t0 = time.monotonic()
             project.commit_handoff()
         self.assertLess(time.monotonic() - t0, 1.5)
-        self.assertEqual([x.name for x in (self.work / ".ccx").glob("handoff.seen.json*")], [])
+        self.assertEqual([x.name for x in (self.work / ".ccx").glob("handoff.seen.json*")],
+                         ["handoff.seen.json.os.lock"])                      # no half-written copy; the lock file stays

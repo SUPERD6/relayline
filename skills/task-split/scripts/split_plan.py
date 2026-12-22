@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import math
 import sys
@@ -56,10 +57,86 @@ def state_path() -> Path:
 
 def load_state() -> dict:
     f = state_path()
-    try:
-        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"ln_h50": {}, "n": {}}
-    except json.JSONDecodeError:
-        return {"ln_h50": {}, "n": {}}
+    for i in range(6):
+        try:
+            return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"ln_h50": {}, "n": {}}
+        except json.JSONDecodeError:
+            return {"ln_h50": {}, "n": {}}
+        except PermissionError:       # Windows, while another process replaces it
+            if i == 5:
+                raise
+            time.sleep(0.05)
+
+
+class LockBusy(RuntimeError):
+    """Another process held the state lock for the whole wait; nothing was written."""
+
+
+class _Lock:
+    """An OS lock on byte 0 of `<state file>.os.lock`, the same file taken the same way as ccx (learn.state_lock) and
+    task_routing._Lock (#1526): the system lets go of it when its holder dies, so it is never deleted or taken away.
+    LockBusy after `wait` seconds; a file system that refuses locks is said on stderr and the block runs without."""
+    HELD = {e for e in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getattr(errno, "EDEADLK", None),
+                        getattr(errno, "EDEADLOCK", None)) if e is not None}
+
+    def __init__(self, target: Path, wait: float = 10.0):
+        self.path = target.with_name(target.name + ".os.lock")
+        self.wait = wait
+        self.f = None
+
+    @staticmethod
+    def _step(f, unlock: bool = False) -> None:
+        f.seek(0)
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_UN if unlock else fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def __enter__(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            f = open(self.path, "a+b")
+        except OSError as e:
+            print(f"task-split: no lock at {self.path} ({type(e).__name__}); going on without it", file=sys.stderr)
+            return self
+        end = time.monotonic() + self.wait
+        while True:
+            try:
+                self._step(f)
+                break
+            except OSError as e:
+                if e.errno not in self.HELD:
+                    f.close()
+                    print(f"task-split: this file system refuses locks ({type(e).__name__}); going on without one",
+                          file=sys.stderr)
+                    return self
+                if time.monotonic() >= end:
+                    f.close()
+                    raise LockBusy(f"the learned state {self.path.name} is busy: another process held it for "
+                                   f"{self.wait:g}s; nothing was written, try again") from None
+                time.sleep(0.02)
+        try:                    # a byte to lock, written only once the lock is held (#1503)
+            f.seek(0, os.SEEK_END)
+            if f.tell() == 0:
+                f.write(b"0")
+                f.flush()
+        except OSError:
+            pass
+        self.f = f
+        return self
+
+    def __exit__(self, *exc):
+        f, self.f = self.f, None
+        if f is None:
+            return
+        try:
+            self._step(f, unlock=True)
+        except OSError:
+            pass                # closing the file lets go of it as well
+        finally:
+            f.close()
 
 
 STATE = load_state()
@@ -87,7 +164,7 @@ def horizon(rung: str, strict: bool = True) -> float | None:
 def record(rung: str, minutes: float, ok: bool) -> dict:
     """One verified piece outcome -> nudge this rung's horizon (fit p(t) to reality)."""
     global STATE
-    STATE = load_state()        # re-read: the other agent may have recorded since this process started
+    STATE = load_state()        # re-read: the other agent may have recorded (the caller holds the state lock)
     h = horizon(rung)
     p = p_success(minutes, h)
     ln_h = math.log(h) + LEARN_RATE * CFG["beta"] * ((1.0 if ok else 0.0) - p)
@@ -95,9 +172,22 @@ def record(rung: str, minutes: float, ok: bool) -> dict:
     STATE.setdefault("n", {})[rung] = STATE.get("n", {}).get(rung, 0) + 1
     f = state_path()
     f.parent.mkdir(parents=True, exist_ok=True)
-    tmp = f.with_suffix(".tmp")
-    tmp.write_text(json.dumps(STATE, indent=1), encoding="utf-8")
-    os.replace(tmp, f)
+    tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(STATE, indent=1), encoding="utf-8")
+        for i in range(6):            # Windows does not replace a file while someone reads it: wait up to 0.5 s
+            try:
+                os.replace(tmp, f)
+                break
+            except PermissionError:
+                if i == 5:
+                    raise
+                time.sleep(0.1)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
     return {"rung": rung, "predicted_p": round(p, 3), "outcome": ok, "h50_minutes_now": round(math.exp(ln_h), 1),
             "n": STATE["n"][rung]}
 
@@ -406,7 +496,13 @@ def main(argv=None) -> int:
     if a.cmd == "template":
         print(json.dumps(TEMPLATE, indent=2))
     elif a.cmd == "record":
-        print(json.dumps(record(a.rung, a.minutes, bool(a.ok))))
+        try:        # locked here, not in record(): ccx calls record() already holding this lock (learn.state_lock)
+            with _Lock(state_path()):
+                out = record(a.rung, a.minutes, bool(a.ok))
+            print(json.dumps(out))
+        except LockBusy as e:
+            print(json.dumps({"ok": False, "error": str(e)}))
+            return 3
     elif a.cmd == "show":
         print(json.dumps({"state_file": str(state_path()),
                           "h50_minutes": {k: round(math.exp(v), 1) for k, v in STATE.get("ln_h50", {}).items()},
