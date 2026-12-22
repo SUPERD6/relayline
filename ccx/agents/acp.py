@@ -92,7 +92,7 @@ def model_of(stdout: str) -> str | None:
 
 
 def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
-    out, end, text, usage, asked = Outcome(ok=False), None, [], {}, False
+    out, end, text, usage, asked, worked = Outcome(ok=False), None, [], {}, False, False
     refused: list[dict] = []
     for e in events(stdout):
         kind = e["type"]
@@ -103,6 +103,8 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
             refused.append(e)
         elif kind == "acp.session":            # the last thing before the task is sent
             asked = True
+        elif kind == "acp.tool":
+            worked = True
         elif kind == "acp.usage":
             usage = e
         elif kind == "acp.result":
@@ -111,6 +113,7 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
                            cached=usage.get("cached", 0), out=usage.get("output", 0))
     if asked and not any(out.usage.values()):
         out.usage = {}                    # it had the task and never said: not known, which is not nothing spent
+        out.usage_unsaid = worked         # also when it is out of quota later on (learn.cost_unknown takes that for 0)
     out.permission_denials = len(refused)
     if end is None:
         # killed, or gone without a word: never a result, whatever its last text looked like
@@ -143,7 +146,7 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
             out.error += ": " + stderr.strip()[-600:]
     elif failed:
         out.error, out.kind = answer.strip()[:600], classify(answer)
-    elif stop != "end_turn":
+    elif stop != "end_turn" and not (stop == "cancelled" and refused and out.result is None):
         out.error = f"the agent stopped early: {stop}"
     elif refused and out.result is None:
         what = "; ".join(dict.fromkeys(f"{r.get('tool')} ({r.get('title')})" for r in refused))

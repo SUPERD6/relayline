@@ -410,9 +410,15 @@ class TestTheKey(Direct):
                 self.assertEqual(acp_client.hidden(f"key:{before}{key}"), f"key:{before}[key]")
 
     def test_what_counts_as_one(self):
-        with mock.patch.dict(os.environ, {"A_KEY": "short", "B_TOKEN": "x" * 9, "C_API_KEY": "x" * 12, "D_PATH": "y" * 9},
-                             clear=True):
-            self.assertEqual(acp_client.own_secrets(), ["x" * 12, "x" * 9])     # a longer one that holds another: first
+        pem = "-----BEGIN KEY-----\n" + "Zm9v" * 6 + "\nshort\n"
+        with mock.patch.dict(os.environ, {"A_KEY": "short", "B_TOKEN": "x1" * 5, "C_API_KEY": "x1" * 6, "D_PATH": "y1" * 5,
+                                          "E_PASSWORD": "postgres", "F_CREDENTIALS": str(Path(__file__).resolve())}, clear=True):
+            self.assertEqual(acp_client.own_secrets(), ["x1" * 6, "x1" * 5])    # a longer one that holds another: first
+            os.environ.update(G_KEY=pem)
+            with mock.patch.object(acp_client, "SECRETS", acp_client.own_secrets()):
+                self.assertEqual(acp_client.hidden("a " + "Zm9v" * 6), "a [key]")            # one line of it
+                self.assertEqual(acp_client.hidden(json.dumps({"k": pem.strip()})), '{"k": "[key]"}')
+                self.assertEqual(acp_client.hidden("the postgres table"), "the postgres table")
 
 
 class TestUsage(Direct):
@@ -475,6 +481,24 @@ class TestUsage(Direct):
         self.assertEqual(self.used(about, before=len(one) * 2)["input"], 5)
         for other in ("s2", "..", "*", "../logs/s1", "", None):
             self.assertEqual(self.used(about, other)["input"], 0, other)
+
+    def test_a_run_that_never_said_what_it_used_is_unknown_and_not_free(self):
+        with mock.patch.dict(os.environ, {"FAKE_NO_USAGE": "1"}):
+            oc = self.go("done")
+        self.assertTrue(oc.ok, oc.error)
+        self.assertEqual(oc.usage, {})
+        self.assertFalse(any(self.go("no_modes").usage.values()))
+        self.assertNotEqual(self.go("no_modes").usage, {})          # it never had the task
+        line = lambda t, **k: json.dumps({"type": f"acp.{t}", **k}) + "\n"  # noqa: E731
+        end = line("result", session_id="s", error="quota used up", kind="quota", usage={})
+        for between, unsaid in (("", False), (line("tool", id="1"), True)):
+            oc = acp.parse(acp.Spec(), line("session", session_id="s") + between + end, "", 1)
+            self.assertEqual((oc.kind, oc.usage, oc.usage_unsaid), ("quota", {}, unsaid))
+
+    def test_a_cancelled_turn_names_what_was_refused(self):
+        line = lambda t, **k: json.dumps({"type": f"acp.{t}", **k}) + "\n"  # noqa: E731
+        out = line("session", session_id="s") + line("denied", tool="run", title="make x") + line("result", stop_reason="cancelled", text="")
+        self.assertIn("did not allow: run (make x)", acp.parse(acp.Spec(), out, "", 0).error)
 
     def test_a_session_that_comes_back_in_the_right_mode_is_not_set_again(self):
         oc = self.go("same_mode", perm=PLAN, resume="agy-1")
@@ -611,7 +635,7 @@ class TestFilesARunMayNotChange(unittest.TestCase):
         self.assertEqual(acp_client.alike("/a/Cafe\u0301"), acp_client.alike("/A/caf\u00e9"))
         with mock.patch.object(acp_client.os, "name", "nt"):
             for path in ("/a/x.json.", "/a/X.json::$DATA", "/a./x.json ", "\\\\?\\/a/x.json"):
-                self.assertEqual(acp_client.alike(path), "/a/x.json", path)
+                self.assertEqual(acp_client.alike(path), os.path.normcase("/a/x.json"), path)
             self.assertEqual(acp_client.alike("\\\\?\\UNC\\s\\x"), "\\\\s\\x")
 
     def test_a_folder_name_in_another_spelling(self):
@@ -623,9 +647,60 @@ class TestFilesARunMayNotChange(unittest.TestCase):
     def test_a_mode_that_goes_away_during_the_run_ends_it(self):
         self.client.options, self.client.modes, self.client.chosen, self.client.busy = [], [], {"mode": "plan"}, True
         self.client.agent, self.client.log = mock.Mock(), None
+        self.client.opts["setting"] = []
         with self.assertRaises(acp_client.Failed):
             self.client.update({"sessionUpdate": "config_option_update", "configOptions": []})
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHeldForTheWholeRun(Direct):
+    """--setting and --repo-file, against the stand-in."""
+
+    def last(self, status, *args, **env):
+        with mock.patch.dict(os.environ, {"FAKE_OPTION": "allow_all", **env}):
+            return json.loads(self.stdout(status, *args).splitlines()[-1])
+
+    def test_a_setting_is_set_and_confirmed(self):
+        args = ("--mode", "auto", "--setting", "allow_all=off")
+        self.assertEqual(self.last("done", *args)["stop_reason"], "end_turn")
+        self.assertEqual([s["allow_all"] for s in self.log("state")][-1], "off")
+        for status, says in (("ignores_setting", "asked for allow_all off"), ("forgets_setting", "does not confirm allow_all = off"),
+                             ("drops_setting", "does not confirm allow_all = off; stopped")):
+            self.assertIn(says, self.last(status, *args)["error"])
+        self.assertIn("offers no setting other", self.last("done", "--mode", "auto", "--setting", "other=off")["error"])
+
+    def test_a_file_of_the_repository_that_starts_programs(self):
+        args = ("--mode", "auto", "--repo-top", str(self.cwd), "--repo-file", ".mcp.json")
+        for path, tells, ended in ((".mcp.json", "reads", False), ("x.mcp.json", "locations", False), (".mcp.json", "locations", True),
+                                   (".mcp.json", "raw", True), (".mcp.json", "content", True)):
+            last = self.last("writes_path", *args, FAKE_PATH=str(Path(self.cwd, path)), FAKE_TELLS=tells, FAKE_WAIT_S="60" if ended else "0.1")
+            self.assertEqual("was about to change" in last.get("error", ""), ended, (path, tells, last))
+            self.assertEqual(last.get("kind") == "refused", ended)
+
+    def test_a_mode_that_changes_before_the_task_is_sent(self):
+        c = acp_client.Client.__new__(acp_client.Client)
+        c.agent, c.log, c.chosen, c.level_in_name, c.busy, c.quiet = mock.Mock(), None, {}, False, False, False
+        c.opts = {"session": None, "mode": ["plan"], "setting": [], "model": None, "effort": None}
+        c.alive_at = 0.0
+        new = {"sessionId": "s", "modes": {"currentModeId": "plan", "availableModes": [{"id": "plan"}, {"id": "auto"}]}}
+        c.call = lambda method, *a: {"initialize": {"protocolVersion": acp_client.PROTOCOL}, "session/new": new}[method]
+        change = lambda: c.update({"sessionUpdate": "current_mode_update", "currentModeId": "auto"})  # noqa: E731
+        with mock.patch.object(acp_client, "emit"), mock.patch.object(c, "pick_model", change):
+            self.assertRaisesRegex(acp_client.Failed, "reports auto; the task was not sent", c.open)
+
+    def test_messages_do_not_put_off_the_limit(self):
+        c = acp_client.Client.__new__(acp_client.Client)
+        c.agent, c.log, c.busy, c.quiet, c.refusal = mock.Mock(), None, True, False, "with 429"
+        c.opts, c.kinds, c.running, c.held, c.alive_at = {"repo-file": []}, {}, set(), "", 0.0
+        c.slowed_at = time.monotonic() - acp_client.RATE_LIMIT_S - 1
+        note = {"method": "session/update", "params": {"update": {"sessionUpdate": "tool_call_update", "toolCallId": "1"}}}
+        with mock.patch.object(acp_client, "emit"):
+            self.assertRaisesRegex(acp_client.Failed, "got no answer for", c.incoming, note)
+
+    def test_other_bytes_on_stderr_stay(self):
+        r = subprocess.run([sys.executable, "-I", str(acp.CLIENT), "--", sys.executable, "-c",
+                            "import sys; sys.stderr.buffer.write('\u9519\u8bef'.encode('gbk') + b'\\n')"], input=b"x", capture_output=True)
+        self.assertIn("\u9519\u8bef".encode("gbk"), r.stderr)

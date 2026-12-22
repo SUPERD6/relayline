@@ -29,8 +29,9 @@ kept because it does better on the comparison below, not because it is a public 
 | A request agy asks permission for | refused by agy itself, which then ends the turn with status `SUCCESS` and an empty answer | refused by ccx, which then tells the agent what was refused and asks it to finish without it (twice at most) |
 | What was refused | only named at the end (`denied_actions`) | named as it happens |
 | The model | `--model`, checked by agy | set for the session and read back; a name it does not offer stops before anything is sent, and so does a named model that changes during the run (without `--model` a change is not noticed) |
-| The mode (`plan`, `accept-edits`, `auto`) | `auto` falls back to the default mode with a warning | `auto`, or `accept-edits` where the account is not offered `auto`; with neither, nothing is started |
+| The mode (`plan`, `accept-edits`, `auto`) | `auto` falls back to the default mode with a warning | `auto`, or `accept-edits` where the account is not offered `auto`; with neither, nothing is started; a mode that changes, or is no longer reported, ends the run |
 | Result format | `--json-schema` | asked for in the task's text |
+| A key a service repeats in an error | kept in the run's log as the program wrote it | replaced by `[key]` when ccx was given it or it looks like one |
 
 **Permission requests are never approved.** The answer is the one-time "reject" the agent offers, or "cancelled" when it
 offers none; never an "allow", never "always". A question for the person is cancelled, and a flag that approves everything

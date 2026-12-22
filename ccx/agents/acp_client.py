@@ -2,6 +2,8 @@
 itself and an agent CLI that speaks it (`agy acp`, ...). Standard library only; nothing here is about one vendor.
 
     python -I acp_client.py [--session ID] [--model M] [--effort E] [--mode A [--mode B]] [--quota NAME]
+                            [--usage-log JSON] [--setting NAME=VALUE ...]
+                            [--repo-top DIR --repo-file NAME ... --repo-own FILE ...]
                             -- <agent argv...>
 
 stdin: the task as text, then end of file. stdout: one JSON object per line, for ccx/agents/acp.py to read:
@@ -48,7 +50,7 @@ HANDSHAKE_S = 90.0           # each answer before the task is sent; the task its
 FOLLOW_UPS = 2
 ONLY_LOOKS = ("read", "search", "fetch", "think", "switch_mode")      # kinds of tool calls that change no file
 PATH_KEY = re.compile(r"(?!.*(text|content))(.*(path|file|uri|dest|target))", re.IGNORECASE)      # `file_text` is what goes in
-PATCHED = re.compile(r"^(?:\*\*\* (?:Add|Update|Delete) File: |\*\*\* Move to: |(?:---|\+\+\+) (?:[ab]/)?|(?:rename|copy) to )(\S.*?)(?:\t.*|\s*)$",
+PATCHED = re.compile(r"^(?:\*\*\* (?:Add|Update|Delete) File: |\*\*\* Move to: |(?:---|\+\+\+) (?:[ab]/)?|(?:rename|copy) to )([^\s][^\t\n]*)",
                      re.MULTILINE)
 EXIT_GRACE_S = 5.0
 ALIVE_EVERY_S = 5.0
@@ -63,9 +65,9 @@ SPEED = re.compile(r"per[ -]?(second|minute)|/ ?min\b|rate.?limit|too many reque
                    r"slow down|concurren|allocated quota", re.IGNORECASE)      # the last: Alibaba's words for tokens a minute
 # keys by their looks (ccx/transcript.py has the longer list, for whole conversations; this file runs without ccx)
 # where one starts: not inside a word, but also right after a line's end written as \n (JSON) and after a colour code
-KEY_LIKE = re.compile(r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})|(?<=\[[mK])|(?<=\dm))(?:(?:sk|xai|gsk)[-_](?=[\w-]*\d)[\w-]{16,}|"
+KEY_LIKE = re.compile(r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})|(?<=\[[mK])|(?<=\dm))(?:(?:sk|xai|gsk)[-_](?=[\w-]{0,300}\d)[\w-]{16,}|"
                       r"[prs]k_(?:live|test)_\w{10,}|AIza[\w-]{30,}|gh[opusr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|"
-                      r"AKIA[0-9A-Z]{16}\b|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)|(?<=[Bb]earer )[\w.~+/=-]{16,}")
+                      r"AKIA[0-9A-Z]{16}\b|eyJ[\w-]{8,2000}\.[\w-]{8,}\.[\w-]*)|(?<=[Bb]earer )[\w.~+/=-]{16,}")
 SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS)$", re.IGNORECASE)
 LINE_ENDS = "\x85\u2028\u2029"          # what JSON leaves as it is and str.splitlines takes for a line's end
 FOLLOW_UP = ("ccx (the program running you) did not allow: {what}. Nobody can approve a request or answer a question "
@@ -89,8 +91,16 @@ class Failed(Exception):
 
 def own_secrets() -> list[str]:
     """The values of the keys this run was given, longest first: some services repeat the key in an error message, and what
-    is written here and on stderr is kept in ccx's records."""
-    return sorted({v for k, v in os.environ.items() if SECRET_NAME.search(k) and len(v) >= 8}, key=len, reverse=True)
+    is written here and on stderr is kept in ccx's records. A long part of one that holds spaces or line ends counts too:
+    what is passed on comes a line at a time. Not a plain word (POSTGRES_PASSWORD=postgres) and not the place of a key
+    file: those would be cut out of ordinary answers."""
+    out = set()
+    for v in (v for k, v in os.environ.items() if SECRET_NAME.search(k)):
+        whole = v.strip()
+        if len(whole) >= 8 and not (len(whole) < 20 and whole.isalpha() and (whole.islower() or whole.isupper())) \
+                and not (re.match(r"[~/\\]|[A-Za-z]:[\\/]", whole) and os.path.exists(os.path.expanduser(whole))):
+            out |= {whole, json.dumps(whole)[1:-1], *(p for p in whole.split() if len(p) >= 16)}
+    return sorted(out, key=len, reverse=True)
 
 
 def hidden(v):
@@ -123,7 +133,7 @@ def _list(v) -> list:
 
 
 def _short(v, n: int = 300) -> str:
-    text = hidden(" ".join(str(v or "").split()))       # before the cut: half a key is not recognised any more
+    text = hidden(" ".join(hidden(str(v or "")).split()))       # before the cut: half a key is not recognised any more
     return text if len(text) <= n else text[:n] + "..."
 
 
@@ -142,7 +152,7 @@ def paths_in(given, key: str = "", deep: int = 0) -> list[str]:
     if isinstance(given, str):
         if PATH_KEY.match(key) and "\n" not in given:
             return [given]
-        return PATCHED.findall(given) if not deep or re.search("patch|diff|input", key, re.IGNORECASE) else []
+        return [p.rstrip() for p in PATCHED.findall(given)] if not deep or re.search("patch|diff|input", key, re.IGNORECASE) else []
     if deep > 5 or not isinstance(given, (dict, list)):
         return []
     pairs = given.items() if isinstance(given, dict) else ((key, v) for v in given)
@@ -234,7 +244,8 @@ class Agent:
         """Its stderr, on to ccx's own reader, without the key."""
         try:
             for raw in self.proc.stderr:
-                sys.stderr.buffer.write(hidden(raw.decode("utf-8", "replace")).encode("utf-8", "replace"))
+                # other bytes stay as they are: ccx's reader knows the code page of a Windows console
+                sys.stderr.buffer.write(hidden(raw.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape"))
                 sys.stderr.buffer.flush()
         except (OSError, ValueError):
             pass
@@ -493,12 +504,14 @@ class Client:
                 self.update(_dict(params.get("update")))
             else:
                 self.notice(params)
+            self.slowed()
             return
         if method == "session/request_permission":
             answer, refused = deny(params)
             self.agent.send({"id": msg["id"], "result": answer})
             self.refused.append(refused)
             self.said.append("")             # what it said before asking is not its answer
+            self.say("", True)
             emit("denied", **refused)
             return
         self.agent.send({"id": msg["id"], "error": {"code": -32601, "message": f"ccx does not offer {method}"}})
@@ -514,20 +527,21 @@ class Client:
         if kind == "config_option_update":
             if isinstance(u.get("configOptions"), list):
                 self.options = [o for o in u["configOptions"] if isinstance(o, dict)]
+            if self.busy:
+                self.check_settings("stopped")
             for category in {"model", "mode", *self.chosen}:
                 o = self.option(category)
                 if o:
                     self.saw(category, o.get("currentValue"))
                 elif category == "mode" and category in self.chosen and not self.modes:
                     self.saw(category, "none any more")
-            if self.busy:
-                self.check_settings("stopped")
         elif kind == "current_mode_update":
-            self.saw("mode", u.get("currentModeId"))
+            self.mode_now = u.get("currentModeId")
+            self.saw("mode", self.mode_now)
         if self.quiet:
             return
-        if kind in ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update"):
-            self.slowed_at = None                            # the model answers
+        if kind in ("agent_message_chunk", "agent_thought_chunk", "tool_call"):
+            self.slowed_at = None                            # the model answers; an update may be about a tool that still runs
         if kind == "agent_message_chunk":
             one = _dict(u.get("_meta")).get("usage")         # Qwen Code: an empty chunk after each request
             if isinstance(one, dict):
@@ -709,6 +723,8 @@ class Client:
             now = self.current(category)
             if now != want and (now is not None or category == "mode" and not self.modes):
                 raise Failed(f"asked for {category} {want}, but {self.agent.name} reports {now or 'none any more'}; the task was not sent")
+        if self.modes and self.chosen.get("mode") not in (None, self.mode_now):
+            raise Failed(f"asked for mode {self.chosen['mode']}, but {self.agent.name} reports {self.mode_now}; the task was not sent")
         self.check_settings("the task was not sent")
         emit("session", session_id=self.session, agent=_short(f"{info.get('name') or ''} {info.get('version') or ''}", 120),
              model=self.model_name(), effort=self.current("thought_level"), mode=self.chosen.get("mode"))
@@ -728,10 +744,12 @@ class Client:
                          f"{', '.join(offered) or 'none'}); nothing was started", "refused")
         self.chosen["mode"] = mode
         if self.modes:
-            if mode != self.mode_now:        # Kimi Code answers "Already in plan mode" with an error
+            said = self.current("mode")      # reported there too, by some
+            if mode != self.mode_now or said not in (None, mode):      # Kimi Code answers "Already in plan mode" with an error
                 self.call("session/set_mode", {"sessionId": self.session, "modeId": mode})
-            if option:                       # reported there too: that report is from before
-                option["currentValue"] = mode
+                self.mode_now = mode
+                if option := self.option("mode"):                # that report is from before
+                    option["currentValue"] = mode
         else:
             self.set("mode", mode)
 
@@ -857,14 +875,17 @@ def main(argv: list[str], own_group: bool = False) -> int:
     except (Failed, OSError, ValueError) as e:
         if client:
             client.say("", True)
-        if agent:                            # first: the last line of its own record is written on the way out
-            if client and client.busy:
-                agent.send({"method": "session/cancel", "params": {"sessionId": client.session}})
+        if agent and client and client.busy:
+            agent.send({"method": "session/cancel", "params": {"sessionId": client.session}})
+        own_log = agent and client and client.log
+        if own_log:                          # first: the last line of its own record is written on the way out
             agent.abort()
         emit("result", session_id=client.session if client else None, stop_reason=None, text="",
              error=str(e) if isinstance(e, Failed) else f"could not start the agent: {e}",
              kind=getattr(e, "kind", "error"), resets_at=getattr(e, "resets_at", None), usage=client.used() if client else {},
              denied=len(client.refused) if client else 0, model=client.model_name() if client else None)
+        if agent and not own_log:
+            agent.abort()
         return 1
     finally:
         if agent:
