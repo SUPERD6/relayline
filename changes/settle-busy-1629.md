@@ -1,4 +1,4 @@
 - A verdict or a merge that is written but whose split parents and waiting pieces cannot be brought up to date right then (the queue is locked by something else) no longer ends as an error with exit 3: `ccx q done`, `ccx verify`, `ccx q accept` and the workbench report what they did, with or without `--grant`, and `not_updated` says what is left and that the next `ccx q run` does it (#1629).
 - `ccx q run` closes a split piece whose parts are all done even when nothing else is ready, and fails one with a failed part; until now such a piece stayed open and what waits on it never started or never said why (#1629).
 - `ccx verify <a repair> --ok 1` on a piece that was accepted and then rejected says so in `not_updated` when a run between the two cannot be read; until now the piece stayed rejected without a word (#1629).
-- The dashboard shows what a command it ran says is still to do (`not_updated`, `not_merged`) beside "Done" (#1629).
+- The dashboard shows what `ccx verify` and `ccx q done` say is still to do (`not_updated`, `not_merged`) beside "Done"; for `ccx q accept`, which runs in the background there, it is in the log (#1629).

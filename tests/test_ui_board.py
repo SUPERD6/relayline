@@ -52,7 +52,7 @@ class TestButtons(Env):
         self.p.state.mkdir(parents=True, exist_ok=True)
         late = {"ok": True, "not_updated": {"why": "queue lock still busy", "next": "the next ccx q run does it"},
                 "not_merged": {"ids": ["q1"], "next": "land it"}, "pad": "x" * 2000}
-        for text, left in ((json.dumps(late), "queue lock still busy. the next ccx q run does it\nland it"),
+        for text, left in ((json.dumps(late), "queue lock still busy. the next ccx q run does it. land it."),
                            ('{"ok": true}', None), ("[1]", None), ("plain words", None), ("", None)):
             done = types.SimpleNamespace(returncode=0, stdout=text, stderr="")
             with mock.patch("subprocess.run", return_value=done):

@@ -2824,7 +2824,7 @@ def _left_over(stdout: str) -> str:
     except (ValueError, RecursionError):
         return ""
     late = [got.get(k) for k in ("not_updated", "not_merged")] if isinstance(got, dict) else []
-    return "\n".join(". ".join(str(x[k]) for k in ("why", "next") if x.get(k)) for x in late if isinstance(x, dict))
+    return " ".join(str(x[k]).rstrip(".") + "." for x in late if isinstance(x, dict) for k in ("why", "next") if x.get(k))
 
 
 def execute(p: Paths, argv: list[str], background: bool) -> dict:
