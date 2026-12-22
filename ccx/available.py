@@ -9,6 +9,7 @@ every fact with its source and the time it was read. What could not be found out
                    is older than quota.auto_refresh_min)
           yes      installed, logged in, and a fresh reading with quota left, or, without one, it answered within
                    quota.auto_refresh_min: `why` then says that nobody knows how much is left (or billed per token)
+  by_name no model is configured, but named it runs on the account's own (Antigravity); `pick` never takes it
   tight   a window is above quota.avoid_above or on course to run out: still usable, but `pick` takes it last
 
 Only what is already on this machine is read. `ask=True` also starts the tool's own `--version` and login-status
@@ -329,14 +330,14 @@ def _quota(p, agent: str) -> tuple[list[dict], dict]:
 
 def _stopped(p, agent: str, since: float, now: float) -> dict | None:
     """The last quota stop of this agent when nothing newer (a reading, a run that worked) has replaced it and its
-    window has not reset: {"reset": epoch or None}."""
+    window has not reset: {"reset": epoch or None, "model": the one it was stopped on}."""
     row = next((r for r in reversed(quota.recent_stops(p, 50)) if isinstance(r, dict) and r.get("agent") == agent), None)
     if not row or not quota._unix_seconds(row.get("ts")) or row["ts"] <= since:
         return None
     reset = row.get("retry_after")
     if quota._unix_seconds(reset) and reset:
-        return {"reset": reset} if reset > now else None
-    return {"reset": None} if now - row["ts"] < 3600 else None
+        return {"reset": reset, "model": row.get("model")} if reset > now else None
+    return {"reset": None, "model": row.get("model")} if now - row["ts"] < 3600 else None
 
 
 def _clock(ts) -> str:
@@ -413,8 +414,8 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     elif spent:
         return end("no", "avail_why_spent", **window(*max(spent, key=lambda x: x[1]["resets_at"] or 0)))
     stop = _stopped(p, agent, max(newest, ran["ok"]), now)
-    if stop:
-        return end("no", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
+    if stop:                               # stopped on a model by name: the account's own may be on the other quota
+        return end("unknown" if by_name and stop["model"] != by_name["model"] else "no", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
     if row["login"]["state"] == "unknown":
         return end("unknown", "avail_why_login_unknown")
     if offered and models and not set(models) & (set(offered["models"]) | ran["models"]):

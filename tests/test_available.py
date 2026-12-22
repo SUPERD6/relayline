@@ -615,6 +615,15 @@ def test_without_a_model_it_can_be_named_but_is_never_picked(monkeypatch, real_s
     assert available.pick(paths(), load_config(paths()), rows_=[r])["agent"] is None
 
 
+def test_without_a_model_a_stop_on_a_named_one_says_nothing_sure(monkeypatch, real_start, tmp_path):
+    now, _ = agy(monkeypatch, tmp_path, models=(), usage={"gemini-weekly": [0.4, SOON], "3p-weekly": [1, SOON]})
+    now()
+    for model, usable in (("gemini-x-high", "unknown"), ("default", "no")):
+        time.sleep(0.05)
+        quota.log_stop(paths(), "r", {"agent": "antigravity", "model": model, "retry_after": time.time() + 3600}, {})
+        assert now(ask=False, refresh=False)[0]["usable"] == usable
+
+
 def test_without_a_model_the_list_of_allowed_models_still_holds(monkeypatch, real_start, tmp_path):
     installed(monkeypatch, ("antigravity",))
     monkeypatch.setenv("FAKE_AGY_VERSION", "1.6.2")

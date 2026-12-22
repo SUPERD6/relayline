@@ -333,7 +333,8 @@ def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: flo
     """Start a program that answers without a model, write `send` to it (one JSON object a line), and return its
     output lines up to the first one `done` accepts, or all of them; TimeoutError after `timeout` seconds. It runs in an
     empty folder. Its input is closed when it is done; if it does not end by that, or is late, it is killed with what it
-    started (on Windows not what outlives a parent that has already ended)."""
+    started (on Windows not what outlives a parent that has already ended; without a group of its own, on POSIX, only
+    the program itself: the rest goes with the caller's group)."""
     import queue
     import tempfile
     import threading

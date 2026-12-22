@@ -1585,7 +1585,8 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
   you configure one or name one with `--model`. Antigravity without one can still be named: it then runs on the account's own model
   (`by_name` in the rows; the last line never names it). Which of its two quotas that model uses is not known beforehand, so it
-  is `yes` only when both have some left, and `no` when both are used up.
+  is `yes` only when both have some left, and `no` when both are used up, or
+  when `security.allowed_models` does not list `antigravity:default`.
 
 ### Real-use extras in the daily page (`ccx report --daily --real-use`, #541)
 

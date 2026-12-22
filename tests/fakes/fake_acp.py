@@ -149,6 +149,7 @@ def prompt(rid, text):
         call = tool("run_command", "execute", "make")
         update(sessionUpdate="tool_call_update", **{**call, "status": "completed"})
         update(sessionUpdate="tool_call_update", toolCallId=call["toolCallId"], content=[])
+        update(sessionUpdate="tool_call_update", toolCallId=["not", "text"], status="completed")
     if status in ("silent_forever", "tool_then_silent"):
         children()
         time.sleep(120)
