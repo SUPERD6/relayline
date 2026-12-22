@@ -188,6 +188,7 @@ class TestJobs(AdapterEnv):
         small = read.call("run", task="review half.py", to="codex")            # ccx: cheaper to do it yourself
         self.assertEqual(small["state"], "not started", small)
         self.assertIn("costs more than the task", small["why"])
+        self.assertEqual(small.get("next", "do it yourself"), "do it yourself")          # and not: add --force
         self.assertNotIn("id", small)
         got = read.call("run", task="Compare how the three parsers treat broken input and list each difference", to="codex")
         self.assertEqual(got["state"], "running", got)

@@ -4,4 +4,5 @@
 - A job whose correction the reviewer turned down again is `review found problems` in the MCP job tools, no longer `failed`.
 - The MCP job tools refuse an AI that is not installed at once (`ccx_run` with `to`; before, the job looked `running`, #1658),
   and say why a job ended before it began instead of the last line of its log.
+- The answer of the MCP job tools no longer advises `--force`, which they do not offer (#1662).
 - `CCX_<AGENT>_BIN=none` makes ccx treat that AI tool as not installed.

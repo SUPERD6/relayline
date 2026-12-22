@@ -576,7 +576,8 @@ class Jobs:
                         if own.get("source") == "project .ccx/autonomy.toml" else "run: ccx autonomy set L2"
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
-        return _kept({"state": "not started", "why": _cut(why, 300), "next": _cut(out.get("next") or out.get("hint"), 200)})
+        hint = re.sub(r"(^|[;,]\s*)(or )?(add )?--force\b.*", "", str(out.get("next") or out.get("hint") or ""))     # not offered here
+        return _kept({"state": "not started", "why": _cut(why, 300), "next": _cut(hint, 200)})
 
     def _started(self, rid: str, mode: str, why: str) -> dict:
         rec, until = {}, time.time() + 4
