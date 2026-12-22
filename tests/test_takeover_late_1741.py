@@ -12,11 +12,14 @@ from pathlib import Path
 
 from test_takeover import Base as ClaudeCodexBase, ROOT, WORK, QUOTA_CODEX, QUOTA_CLAUDE, TOOL, claude_lines, codex_lines
 import test_start_notice_610 as sn
+from test_ccx import Env
 
 LATE = "this start did not finish checking"
 
 
 class Late(ClaudeCodexBase):
+    ccx_entrypoint = Env.ccx_entrypoint                 # the usual start: this file sets its own step limit (#1749
+                                                        # gives test_takeover a start that fixes it at 30 s)
     def patched(self, code):
         import hashlib                                  # one folder per patch: a cached .pyc of the same size and
         support = Path(self.tmp.name) / ("late-" + hashlib.sha1(code.encode()).hexdigest()[:8])   # second is reused
@@ -120,3 +123,5 @@ class TestAntigravity(Late, sn.Base):
         text = self.told(r.stdout)
         self.assertIn(LATE, text)
         self.assertIn("--to antigravity --print", text)
+        self.assertIn("`ccx handoff --from-transcript antigravity --skip-session conv-late --to antigravity --print`",
+                      text)                                             # its own earlier one, past this conversation
