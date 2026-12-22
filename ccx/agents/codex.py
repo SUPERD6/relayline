@@ -254,7 +254,7 @@ ADAPTER = Adapter(
     context_file="AGENTS.md", start_hook="config.toml [hooks] SessionStart (trust once in /hooks)",
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
-    live_cost=True, turn_hook=False, model_args=MODEL_ARGS,
+    live_cost=True, usage_live="session", turn_hook=False, model_args=MODEL_ARGS,
     label="Codex", login_files=("auth.json",), login_how=("codex login",),
     lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
 )

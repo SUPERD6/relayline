@@ -63,6 +63,9 @@ class Adapter:
                                       # it cannot read them yet, and counts nothing for it
     quota_source: str = ""            # where its quota readings come from, for `ccx agents --now` (a word of
                                       # strings.json, avail_src_<this>); "" = ccx reads none (quota_readable is False)
+    usage_live: str = ""              # #1616: where the usage of its finished requests can be read while it works:
+                                      # "session" = its session file (recover.partial_usage), "stream" = `parse` counts
+                                      # it in the output so far; "" = only at its end (--max-usd then cannot stop it)
     lead_events: str | None = None    # older form of `sessions` (a "module:function" reading its lead usage): still
                                       # accepted so an adapter written for it loads, but ccx reads `sessions` only
 

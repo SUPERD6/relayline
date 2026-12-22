@@ -85,7 +85,7 @@ ADAPTER = Adapter(
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
     # with quota_readable=True also quota_source="<word>": `ccx agents --now` says where the reading came from
     # (strings.json, avail_src_<word>) and shows no quota without it
-    live_cost=False, turn_hook=False,
+    live_cost=False, turn_hook=False,          # usage_live="stream" once `parse` counts usage from unfinished output
     sessions=None,                        # "ccx.agents.sessions_<name>:SESSIONS" (a ccx.sessions.Sessions) once ccx
                                           # can find and read its conversations and usage; None: said to be unread
     takeover=None,                        # "ccx.agents.takeover_<name>:READER" once ccx can read its sessions: a

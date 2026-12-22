@@ -708,8 +708,14 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      (API-equivalent $, as on the receipt): the next rung, a review that was due or the fix round does not start,
      and the result says `max_usd: {cap, spent, stopped_before, note: "budget cap reached"}` with a `needs_lead`
      (`needs_lead=max_usd` in the recap). Such a run gets no automatic "probably right" and is no evidence for an L2
-     merge: you decide. It is checked between steps, so a running step finishes and the total can go over by one
-     step (an attempt, or one review with its reviewers). `ccx run` / `ccx resume` read it, and `ccx way --preset`
+     merge: you decide. It is checked between steps, and every 5 s while an attempt works (#1616): the attempt is stopped after
+     the request that reaches the cap (kind `max_usd`, `stopped_before: "rest of the attempt"`), nothing it changed is
+     undone, and `ccx resume` goes on in its session. So the total can go over by the requests that were under way. How the usage
+     of finished requests is read: Claude Code and Codex, their session files; Antigravity and `dsh`, their output. Gemini CLI
+     reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
+     before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
+     (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes. Cache reads count at their own lower
+     price. `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - How to use a preset, step by step: [pipeline](pipeline.md).

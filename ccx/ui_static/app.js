@@ -1281,7 +1281,8 @@
     const before = r.max_usd && r.max_usd.stopped_before;
     let status = r.max_usd ? t(before && before !== "review" ? "runs_budget_step" : "runs_budget_stop", {
       u: typeof cap === "number" ? usd(cap) : t("runs_unknown"),
-      step: before === "attempt" ? t("runs_next_attempt") : before === "fix round" ? t("runs_fix_round") : before})
+      step: before === "attempt" ? t("runs_next_attempt") : before === "fix round" ? t("runs_fix_round")
+        : before === "rest of the attempt" ? t("runs_rest_attempt") : before})
       : r.review_error ? t("runs_review_error", {e: r.review_error}) : esc(r.status);
     if (r.headline) status = `${esc(r.headline)}<br>${t("receipt_execution")}: ${status}`;
     if (r.max_usd && r.review_error) status += `<br>${t("runs_review_error", {e: r.review_error})}`;

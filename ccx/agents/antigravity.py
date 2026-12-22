@@ -166,7 +166,7 @@ ADAPTER = Adapter(
     context_file="AGENTS.md", start_hook=None,
     permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
-    live_cost=False, turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
+    live_cost=False, usage_live="stream", turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
     command="agy", needs_tier_model=True,
     label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; sessions are #612
 )

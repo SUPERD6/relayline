@@ -305,7 +305,7 @@ ADAPTER = Adapter(
     context_file="CLAUDE.md", start_hook="settings.json hooks SessionStart (+ UserPromptSubmit for `ccx lead --hint`)",
     permissions="--permission-mode / --allowedTools (config [permissions.claude])",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="claude_runs",
-    live_cost=True, turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
+    live_cost=True, usage_live="session", turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS,
     label="Claude Code", login_files=(".credentials.json",), login_how=("claude", "/login"),
     lead_env=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),     # set for the commands its Bash tool runs

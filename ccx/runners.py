@@ -1041,7 +1041,8 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             watch_every: float = 20.0, on_start=None, stop_file: Path | None = None,
             stall_sec: float = 0, on_line=None) -> tuple[Outcome, str, str]:
     """Run the sub-agent, streaming stdout so the session id is persisted the moment it appears. `watch()` is
-    asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap).
+    asked every `watch_every` seconds while it runs; a reason it returns stops the run (e.g. a spending cap): a text,
+    or (kind, text) for another kind than over_budget.
     `on_line(line)` gets each stdout line as it arrives.
     `on_start(pid)` gets the child's pid at once; `stop_file` appearing (`ccx stop`) stops the run the same way.
     `stall_sec` > 0 (experimental, run.stall_minutes): no stdout line for that long stops the tree too, as a
@@ -1125,7 +1126,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
             except Exception:  # noqa: BLE001 — a failing check never stops the run
                 why = None
             if why:
-                stopped.append(("over_budget", why))
+                stopped.append(why if isinstance(why, tuple) else ("over_budget", why))
                 _stop()
                 return
     if watch or stop_file:
@@ -1186,7 +1187,7 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
         oc.error, oc.kind = f"timed out after {timeout}s", "timeout"
     if not stopped and stop_file and stop_file.exists() and not oc.ok:
         stopped.append(("user_stopped", "stopped by `ccx stop`"))   # `ccx stop` killed the tree itself
-    if stopped and not (stopped[0][0] in ("user_stopped", "stalled") and oc.ok):
+    if stopped and not (stopped[0][0] in ("user_stopped", "stalled", "max_usd") and oc.ok):
         # a stop that came as the sub-agent finished keeps its finished result: nothing done is thrown away
         oc.ok, oc.kind, oc.error = False, *stopped[0]
         if oc.kind == "stalled":
