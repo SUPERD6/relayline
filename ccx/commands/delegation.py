@@ -710,6 +710,8 @@ def _cmd_run(a, admission=None) -> int:
         print(f"ccx: {route['cheaper_self']}", file=sys.stderr, flush=True)
     if route.get("auto_note"):                   # #1199: how to name an installed agent --to auto leaves out
         print(f"ccx: {route['auto_note']}", file=sys.stderr, flush=True)
+    for line in _not_considered(route):
+        print(f"ccx: {line}", file=sys.stderr, flush=True)
     if mode["mode"] == "write" and not a.check:  # stderr only: stdout (the JSON a lead reads) stays as it was
         print(NO_CHECK_NUDGE, file=sys.stderr, flush=True)
     if auto and not dry_run:
@@ -814,7 +816,13 @@ def _cmd_run(a, admission=None) -> int:
 
 ROUTE_KEYS = ("source", "b", "rung", "p", "chain_p", "tier", "stale", "mode", "trial", "cheaper_self", "role",
               "role_effort_auto", "role_fallback", "why", "rubric", "difficulty", "role_effort_reason",
-              "strict_escalate", "self_first", "cold_start")
+              "strict_escalate", "self_first", "cold_start", "not_considered")
+
+
+def _not_considered(route: dict) -> list[str]:
+    """What an older installed task-routing copy could not take into account, one line per question asked (#1565)."""
+    said = [(x or {}).get("not_considered") for x in (route, route.get("choice"), route.get("self_vs_delegate"))]
+    return list(dict.fromkeys(filter(None, said)))
 
 
 def _shown_route(route: dict) -> dict:
@@ -1430,6 +1438,9 @@ def cmd_batch(a) -> int:
     ignored = [t.get("id") or f"#{i}" for i, t in enumerate(tasks) if t.get("deps") or t.get("depends_on")]
     if ignored:                                  # said, not refused: whether to refuse is a separate decision (#928)
         extra["deps_ignored"] = {"ids": ignored, "why": DEPS_IGNORED_WHY}
+    older = dict.fromkeys(line for r in reqs for line in _not_considered(r.route or {}))
+    if older:
+        extra["not_considered"] = list(older)
     threads = int(cfg["defaults"].get("max_parallel", 3))
     n = lanes.width(getattr(a, "lanes", None), cfg)
     use_merge, why = merge.choose(getattr(a, "merge", None), getattr(a, "lanes", None), cfg)
@@ -1582,6 +1593,7 @@ def _route_summary(out: dict) -> list[str]:
             lines.append(out["quota_note"])
         if out.get("auto_note"):
             lines.append(out["auto_note"])
+        lines += _not_considered(out)
         if out.get("advice"):
             lines.append(f"Advice: {out['advice']}")
         if do_self:
@@ -1941,6 +1953,8 @@ def cmd_propose(a) -> int:
             out["builtin_model"] = route["builtin_model"]
     out.update(self_usd=row["self_usd"], delegate_usd=row["delegate_usd"], p=row["p"],
                lead_ctx_tokens=row["lead_ctx_tokens"], ctx_source=c.get("ctx_source"))
+    if _not_considered(route):
+        out["not_considered"] = _not_considered(route)
     if route.get("small_self"):
         out["small_self"] = route["small_self"]
     if route.get("self_first"):

@@ -581,8 +581,9 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
         if cold:
             for key in ("p", "chain_p", "expected_usd"):          # task-routing's odds were for another rung
                 route.pop(key, None)
-        if pk.get("stale"):
-            route["stale"] = pk["stale"]
+        for key in ("stale", "not_considered"):
+            if pk.get(key):
+                route[key] = pk[key]
         if pk.get("advice") and not spec.get("force") and spec.get("person_to") \
                 and pk["advice"].startswith("do-it-yourself"):
             route["cheaper_self"] = PERSON_TO_NOTE

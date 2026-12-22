@@ -728,6 +728,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(fields, cfg)}
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
+        if route.get("not_considered"):                  # an older installed task-routing copy (#1565)
+            out["not_considered"] = route["not_considered"]
         if unknown or it.get("cost_unknown"):
             out["cost_unknown"] = True
         if why:
