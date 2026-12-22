@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from unittest import mock
 
 import pytest
+from _own_procs import noted
 from test_ccx import Env, FAKES
 from ccx import quota, ui
 from ccx.config import Paths, load_config
@@ -793,5 +794,5 @@ class TestQuotaRouting(Env):
                 time.sleep(0.02)
             self.assertFalse(pid_alive(pid), f"quota child {pid} survived timeout: {result.stderr}")
         finally:
-            if pid_alive(pid):
-                kill_tree(pid)
+            for left in noted(pid_file):
+                kill_tree(left)
