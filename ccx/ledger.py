@@ -504,6 +504,12 @@ def look_record(f: Path, wait: float = 3.0, patience: Patience | None = None) ->
     return (rec, None) if isinstance(rec, dict) else (None, DAMAGED)
 
 
+def record_files(p: Paths) -> list[Path]:
+    """The run.json of every run folder, for look_record: also one that is not there (MISSING), and one in a folder
+    closed to this user, which `glob("*/run.json")` may leave out as if there were no such run (#1640)."""
+    return [d / "run.json" for d in sorted(p.runs.iterdir())] if p.runs.exists() else []
+
+
 def cannot_read(run_id: str) -> str:
     """The words for a record that is there but gives no answer; the same wherever it is said."""
     return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is locked, damaged or closed to this user)"
@@ -824,10 +830,10 @@ def repair(p: Paths, apply: bool = False) -> dict:
     from . import learn
     from .agents.codex import _codex_growth, _session_total
     recs, skipped, patience, unread, refused = [], 0, Patience(), [], False
-    for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
+    for f in record_files(p):
         try:
             rec = read_record(f, patience=patience)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
         except (OSError, ValueError, RecursionError) as e:    # ValueError: bad JSON, an over-long integer (#1087), bytes
             unread.append(f.parent.name)                # that are not UTF-8; RecursionError: nested too deeply (#1111)
@@ -906,16 +912,19 @@ def repair(p: Paths, apply: bool = False) -> dict:
         out["skipped_runs"] = skipped
     if unread:                        # a later run of the same session would be charged for these too (#1566)
         out["unreadable_runs"] = unread
-    if refused and apply and fixed:   # a damaged record stays damaged, so it does not stop the repair of the others
-        out.update(applied=False, locked=True, note="a run record is locked or closed to this user, so what later runs "
-                   "of its session used cannot be told; nothing was rewritten", next="run `ccx repair --apply` again")
-        return out
-    if not apply or not fixed:
+    stopped = refused and apply       # a damaged record stays damaged, so it does not stop the repair of the others
+    if stopped or not apply or not fixed:
         try:
             out["unreadable_lines"] = unreadable_lines(p)
-        except OSError:     # these two paths never read the ledger before the count was added: stay at 0, don't fail
+        except OSError:     # these paths never read the ledger before the count was added: stay at 0, don't fail
             pass
-        out["note"] = "dry run: add --apply" if not apply else "nothing to fix"
+        if stopped:
+            out.update(applied=False, locked=True, note="a run record is locked or closed to this user, so what later "
+                       "runs of its session used cannot be told; nothing was rewritten",
+                       next="run `ccx repair --apply` again")
+        else:
+            out["note"] = ("dry run: add --apply" if not apply else
+                           "nothing to fix" + (" in the records that can be read" if unread else ""))
         return out
     # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
     # `repair --apply` again recomputes and fixes the same rows (the other order would say "nothing to fix").

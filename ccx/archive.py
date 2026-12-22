@@ -274,10 +274,19 @@ def _finished_runs(p, older_than_h, done):
             and (r.get("ts") or 0) <= cutoff and (r.get("sessions") or r.get("session_id"))]
 
 
+class Unreadable(Exception):
+    """A run's record is there and cannot be read: which sessions it used is not known."""
+
+
 def _sessions(p: Paths, run_id: str) -> list[tuple[str, str]]:
-    rec = ledger.load_run(p, run_id)
+    """The sessions of a run's attempts. FileNotFoundError: no such run; Unreadable: its record cannot be read."""
+    rec, why = ledger.look_record(p.runs / run_id / "run.json")
+    if why == ledger.MISSING:
+        raise FileNotFoundError(run_id)
+    if why:
+        raise Unreadable(ledger.cannot_read(run_id))
     seen, out = set(), []
-    for a in rec.get("attempts", []):
+    for a in ledger.attempts_of(rec):
         sid = a.get("session_id")
         if sid and sid not in seen:
             seen.add(sid)
@@ -768,11 +777,14 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
     protected = set().union(*state.restoring.values()) if startup else set()
     # Keep the original path for restore even when a retry skips a successful move.
     handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items() if key not in retry}
-    busy = running_sessions(p)
+    busy, unread = running_sessions(p)
     for run_id in dict.fromkeys(run_ids):
         try:
             sessions = _sessions(p, run_id)
         except FileNotFoundError:
+            continue
+        except Unreadable as e:
+            rows.append({"run_id": run_id, "action": f"{e}: left alone"})
             continue
         deferred = [list(key) for key in sessions if key in protected]
         if deferred:
@@ -782,6 +794,11 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
         if any(sid in busy for _, sid in sessions):
             rows.extend({"run_id": run_id, "agent": agent, "session": sid,
                          "action": "session is running: left alone"} for agent, sid in sessions)
+            continue
+        if unread:                               # #1634: that run may be working in one of these; next time
+            rows.extend({"run_id": run_id, "agent": agent, "session": sid,
+                         "action": f"{ledger.cannot_read(unread[0])}, so whether it works in this session is not known: "
+                                   "left alone"} for agent, sid in sessions)
             continue
         previous = state.runs.get(run_id, {})
         done, errors, reconfirmed = [], {}, []
