@@ -9,7 +9,7 @@ cordis.patch.yml; read 2026-10-24), not yet a real run:
   mode in DSH_PERMISSION_MODE (read-only | workspace-write). Pay per token with DEEPSEEK_API_KEY.
 Source of 0.3.0-rc.4 read 2026-12-22, not run: all of the above still holds. New since 0.2.2: --permission-mode,
   --approval-policy and --add-dir (not used: 0.2.1 refuses them). `reason` is an object, {kind: completed | aborted |
-  error | ...}, in both. It needs Node 24.22.3 or later."""
+  error | ...}, in both. It needs Node ^24.22.3 or >=26.13.1."""
 from __future__ import annotations
 
 import json
@@ -30,8 +30,9 @@ def _patch(model: str, effort: str) -> str:
     """The run's overlay: which model; no session-log upload (base dsh sends the session log along with DeepSeek requests
     by default; a sub-agent's run is the user's code, so ccx turns that off); and the permission presets without a
     default: one the person saved ("Full access") would win over DSH_PERMISSION_MODE in a new session, in a read-only
-    run too (dsh-permission-presets, pinInitialPermission; without one it goes by the variable). Not covered: a
-    `sandbox-policy` or `permissionMode` row the person wrote by hand into their own cordis.patch.yml."""
+    run too (dsh-permission-presets, pinInitialPermission; without one it goes by the variable). Not covered: what
+    the person wrote by hand into their own cordis.patch.yml as a `sandbox-policy` row or as `permissionMode` on the
+    `headless-runner` row; and an `approval` row there that fits none of the presets, with which dsh does not start."""
     sel = {"provider": "deepseek-official", "model": model}
     if effort and effort != "default":
         sel["reasoningEffort"] = effort

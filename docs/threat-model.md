@@ -343,7 +343,7 @@ programs and a stand-in model; each place held a command that only writes a mark
 | Codex 0.179.0 | nothing in a folder you never trusted; in one you trusted, MCP servers started and the repository's command rules let a command out of the sandbox | nothing: where the repository has a `.codex` folder it starts as in a folder marked untrusted, and `~/.codex/config.toml` stays yours |
 | Antigravity 1.6.2 | hooks, MCP servers and plugins under `.agents/`, `.agent/` and `_agents/` started, trusted folder or not | not started until you have looked |
 | Gemini CLI 0.65.0 | not run; by its documentation it loads `.gemini/settings.json` and extensions | not started until you have looked |
-| DeepSeek Harness 0.3.0-rc.4 | not run; by its source it takes instructions, skills (text) and a `.env` from the repository, no hooks or tool servers; it does not start when that `.env` names another DeepSeek address or a proxy, and hands its other variables to the commands it runs | as before |
+| DeepSeek Harness 0.3.0-rc.4 | not run; by its source it takes instructions, skills (text) and a `.env` from the repository, no hooks or tool servers; it does not start when that `.env` names another DeepSeek address or a proxy, and hands most of its other variables to the commands it runs | as before |
 
 **Allowing it.** The refusal names the files and what they start, and ends the run before anything starts, with
 `kind: refused`. Open the files, then type `ccx held . --kind antigravity --ok` in a terminal in that folder. Only a
