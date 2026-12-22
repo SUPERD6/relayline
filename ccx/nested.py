@@ -131,7 +131,7 @@ def _adopter() -> int | None:
     code = ("import os, time\nme = os.getpid()\nif os.fork() == 0:\n    while os.getppid() == me: time.sleep(.002)\n"
             "    print(os.getppid(), flush=True)\n    os._exit(0)")
     try:
-        r = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True, timeout=10,
+        r = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, timeout=10,
                            stdin=subprocess.DEVNULL)
         return int(r.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
