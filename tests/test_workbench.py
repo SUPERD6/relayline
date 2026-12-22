@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import board, cli, demo, ledger, projects, queue, ui, verdicts, workbench_actions, workspace
+from ccx import board, cli, demo, ledger, projects, queue, ui, verdicts, viewdata, workbench_actions, workspace
 from ccx.config import Paths
 from ccx.workbench import Desk
 from ccx.workbench_actions import Clerk, Invalid, Refused, Unconfirmed
@@ -258,7 +258,7 @@ def test_recent_heartbeat_keeps_an_old_run_visible_without_claiming_progress(tmp
 def test_direct_reply_receipt_survives_a_long_thread(tmp_path, desk, monkeypatch):
     root = tmp_path / "work"
     _run(desk.p, root)
-    monkeypatch.setattr(ui, "CONV_MSGS_MAX", 2)
+    monkeypatch.setattr(viewdata, "CONV_MSGS_MAX", 2)
     prompt = board.post(root, "codex:one", "all", "@person date?", "thread")
     answer = board.post(root, "user", "codex:one", "Friday", reply_to=prompt["id"])
     for i in range(4):

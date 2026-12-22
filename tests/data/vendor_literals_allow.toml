@@ -447,6 +447,12 @@ why = "the wording of Codex's Windows sandbox error, its quota readings, and the
 count = 5
 
 [[allow]]
+file = "ccx/viewdata.py"
+code = '''cli in ('codex', 'claude')'''
+kind = "own"
+why = "a run's own activity is read from these two logs' lines (reqstats.activity_event); another tool's file is found through its adapter but not parsed here, so its run shows the stream ccx kept"
+
+[[allow]]
 file = "ccx/wake.py"
 code = '''c == 'codex''''
 kind = "own"
@@ -713,8 +719,7 @@ why = "the page folds each tool's own log into live tokens (_fold_claude, _fold_
 file = "ccx/ui.py"
 code = '''cli in ('codex', 'claude')'''
 kind = "own"
-why = "the live tokens and the run's own activity are read from these two logs' lines (_fold_*, reqstats.activity_event); another tool's file is found through its adapter but not parsed here, so its run shows the stream ccx kept"
-count = 2
+why = "the live tokens are read from these two logs' lines (_fold_*); another tool's file is found through its adapter but not parsed here"
 
 [[allow]]
 file = "ccx/ui.py"

@@ -34,16 +34,12 @@ from pathlib import Path
 
 from .config import Paths, load_config, set_setting, worktree_location
 from .runners import exe_path
+from .viewdata import DEMO_MARK, is_demo
 
-DEMO_MARK = "ccx-demo.json"
 DEMO_DIRS = ("hub", "projects", "homes")          # all build() writes under its folder
 SEED = 7
 LEAD_SESSION = "0d3m0c1a-0000-4000-8000-00000000c1a0"     # the demo's Claude lead conversation (fake)
 SHOP, DOCS, QUIET = "shop-api", "docs-site", "mobile-app"
-
-
-def is_demo(p: Paths) -> bool:
-    return (p.hub / DEMO_MARK).is_file()
 
 
 def env(base: Path) -> dict[str, str]:

@@ -18,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import ability, archive, board, ledger, queue, ui, uiactions, verdicts, workbench, workspace
+from . import ability, archive, board, ledger, queue, ui, uiactions, verdicts, viewdata, workbench, workspace
 
 ACTIONS = ("reply", "accept", "reject")
 PENDING_MAX = 20
@@ -99,10 +99,10 @@ def _command(entry: workbench.Entry, action: str, reason: str) -> str:
     """The command that writes the same kind of record, shown in the preview (not run); the note goes in --note."""
     row = entry.row
     if action == "reply":
-        return f"ccx reply {row['message_id']} --cwd {ui._q(str(entry.root))}"
+        return f"ccx reply {row['message_id']} --cwd {viewdata._q(str(entry.root))}"
     ok = "1" if action == "accept" else "0"
     if entry.item:
-        return f"ccx q done {ui._q(str(row['queue_id']))} --ok {ok} --cwd {ui._q(str(entry.root))}"
+        return f"ccx q done {viewdata._q(str(row['queue_id']))} --ok {ok} --cwd {viewdata._q(str(entry.root))}"
     return f"ccx verify {row['run_id']} --ok {ok}" + (f" --reason {reason}" if reason else "")
 
 
@@ -270,7 +270,7 @@ class Clerk:
                 raise Refused("changed", now=None)
 
         sent = board.post(entry.root, "user", row["to"], job["text"], thread=row["thread"],
-                          reply_to=row["message_id"], via="ui", max_machine=ui._max_machine(ui.Reader(self.p).cfg()),
+                          reply_to=row["message_id"], via="ui", max_machine=viewdata._max_machine(ui.Reader(self.p).cfg()),
                           guard=guard)
         try:
             back = [e for e in board.entries(entry.root) if e.get("id") == sent["id"]]

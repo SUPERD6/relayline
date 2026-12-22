@@ -14,9 +14,7 @@ known = [
     "queue -> accept",
     "queue -> autonomy",
     "queue -> verdicts",
-    "tokenflow -> ui",
     "user_words -> context_share",
-    "workbench -> demo",
     "workbench -> ui",
     "zstdlines -> context_share",
 ]
@@ -212,6 +210,7 @@ views = [
     "relay_hint",
     "report",
     "tokenflow",
+    "viewdata",
     "workbench",
     "workbench_history",
     "workbench_stream",

@@ -7,7 +7,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import ledger, printed, queue, ui, workbench
+from . import ledger, printed, queue, runroot, ui, viewdata, workbench
 from .agents import now_github, now_sessions
 from .config import data_dir
 
@@ -159,7 +159,7 @@ def _work(entries):
         if isinstance(blocked, list) and blocked:
             out["blocked_by"] = blocked
         if hint := next_step or item.get("why") or rec.get("error"):
-            out["next"] = ui._short(str(hint))
+            out["next"] = viewdata._short(str(hint))
         yield dict(out, group=group)
 
 
@@ -209,7 +209,7 @@ def _checkpoints(root, items, reader):
             current = current or next((s for s in steps if s["status"] == "todo"), {})
             group = {"running": "running", "ready-to-finish": "delivered" if steps else "queued",
                      "paused": "queued" if not done else "stuck"}.get(state, "stuck")
-            yield {"source": "checkpoint", "task": folder.name, "title": ui._short(plan["title"]),
+            yield {"source": "checkpoint", "task": folder.name, "title": viewdata._short(plan["title"]),
                    "group": group, "status": state, "done": done, "total": len(steps),
                    "worker": current.get("agent") or plan.get("agent"),
                    "next": current.get("reason") or current.get("title"),
@@ -220,11 +220,11 @@ def _checkpoints(root, items, reader):
 
 
 def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
-    root = ui.project_root(str(cwd))
+    root = runroot.project_root(str(cwd))
     reader = _Reader(p)
     index, entries = workbench.collect(reader, root, days=None, load_queue=reader.load_queue)
     items = list(_work(entries))
-    project = ui.shown_project(root)
+    project = viewdata.shown_project(root)
     items.extend(_checkpoints(project, items, reader))
     prs, github, merged_capped = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
     items.extend(prs)

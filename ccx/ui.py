@@ -70,7 +70,6 @@ separate from spending rows; the demo confirms spending actions without executin
 """
 from __future__ import annotations
 
-import functools
 import hashlib
 import hmac
 import importlib
@@ -92,21 +91,23 @@ from . import agents, board, console, grants, leadview, ledger, personcheck, pri
 from . import queue as wq
 from .config import Paths, claude_home, codex_home, current_snapshot, display_snapshot, load_config
 from .ledger import is_eval
-from .usage import _ts
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import exe_path, real_objects
 from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
 from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
+from .viewdata import (
+    CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, STALE_MIN, UNDO_LIST_MAX, _activity_ts,
+    _board_ts, _brief_of, _catalog, check_view, cli_of, _clip, _field, handoff_history, is_scratch, _max_machine,
+    _pid, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file, _short, shown_project,
+    shown_root, ui_lang, _undo_state, _waits,
+)
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
-INTERNAL = ("review:", "quota-probe", "selftest", "handoff-from-transcript")
-STALE_MIN = 10                # a running run with no write for this long may be stuck
 LEAD_MIN = 15                 # a lead conversation counts as current when written to this recently
 POLL_S, BEAT_S, IDLE_S, FIRST_BEAT_S = 3, 10, 60, 120
 HIDDEN_IDLE_S = 300           # a page that said it is hidden (browsers beat ~1/min there): idle this long, then exit
 QUOTA_EVERY_S, LEADS_EVERY_S, MONTH_EVERY_S = 60, 15, 300
 ACT_TTL_S = 120               # a prepared action must be confirmed within this long, once
-TITLE_MAX = 90
 VERDICTS_TO_KNOW = 30         # verdicts before "how much was saved" is worth a number
 
 
@@ -244,19 +245,6 @@ def _log_failure(path: str) -> None:
         pass
 
 
-def shown_project(home: Path) -> Path:
-    """The project a folder of records (`project_root`) is shown and counted under: a `git worktree add` folder counts
-    as its repository, by the workbench's rule (#1174). For showing only: queues, boards and commands stay in the
-    folder itself."""
-    from .workbench import _group
-    return _group(home)
-
-
-def shown_root(cwd: str | None) -> Path | None:
-    home = project_root(cwd)
-    return home and shown_project(home)
-
-
 def _has_linked_worktrees(root: Path) -> bool:
     """A main checkout with `git worktree add` folders that still exist (ccx's own write worktrees do not count).
     Reads git's list under .git/worktrees; no git process."""
@@ -274,80 +262,13 @@ def _has_linked_worktrees(root: Path) -> bool:
     return False
 
 
-def scratch_roots(p: Paths) -> list[Path]:
-    """Where tests and evaluations work: the system's temporary folder. None when the hub itself is in it (a
-    throwaway hub, e.g. an A/B round's: there everything is scratch, so nothing is set apart)."""
-    import tempfile
-    try:
-        tmp = Path(tempfile.gettempdir()).resolve()
-        hub = p.hub.resolve()
-    except OSError:
-        return []
-    return [] if hub == tmp or tmp in hub.parents else [tmp]
-
-
-def is_scratch(path: str | Path | None, roots: list[Path]) -> bool:
-    """A folder in the temporary folder, or inside a project's .ccx folder (ccx's own trials): not real work. A ccx
-    worktree is judged by its repository instead, so the .ccx/worktrees layout alone does not make it one."""
-    if not path:
-        return False
-    c = _work_folder(str(path))
-    return ".ccx" in c.parts or any(c == _resolved(str(r)) or _resolved(str(r)) in c.parents for r in roots)
-
-
-@functools.lru_cache(maxsize=4096)
-def _resolved(path: str) -> Path:                   # the page asks every 3 s about the same few hundred folders
-    try:
-        return Path(path).resolve()
-    except OSError:
-        return Path(path)
-
-
-@functools.lru_cache(maxsize=4096)
-def _work_folder(path: str) -> Path:
-    """`path` resolved; a ccx worktree counts as its repository: with worktree.location = inside it is under
-    <repo>/.ccx too (#1198)."""
-    c = _resolved(path)
-    if ".ccx" in c.parts:                           # only then: this runs for every record at session start
-        from .workspace import worktree_repo
-        c = worktree_repo(c) or c
-    return c
-
-
 def is_test(rec: dict, roots: list[Path]) -> bool:
     """A run that was a test, an evaluation, a probe or a dismissed leftover: nobody waits on it."""
     return bool(is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}) or is_scratch(rec.get("cwd"), roots))
 
 
-def _pid(root: Path) -> str:
-    return "p" + hashlib.sha1(str(_resolved(str(root))).lower().encode("utf-8")).hexdigest()[:10]
-
-
 def _sid(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", text)[:64]
-
-
-def _brief_of(run_dir: Path, rd: Reader | None = None) -> str:
-    f = run_dir / "prompt.md"
-    try:
-        st = f.stat()
-        key = st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
-        hit = rd._briefs.get(f) if rd else None
-        if hit and hit[0] == key:
-            return hit[1]
-        text = f.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return ""
-    m = re.search(r"## Task\n(.*?)(?:\n## Finish|\Z)", text, re.S)
-    brief = m.group(1).strip() if m else "\n".join(text.splitlines()[1:]).strip()
-    if rd:
-        rd._briefs[f] = key, brief
-    return brief
-
-
-def _short(text: str) -> str:
-    line = next((x.strip() for x in (text or "").splitlines() if x.strip()), "")
-    return line if len(line) <= TITLE_MAX else line[:TITLE_MAX - 1] + "…"
 
 
 # ------------------------------------------------------------------ live usage from the sub-agent's session file
@@ -377,23 +298,6 @@ def _fold_claude(state: dict, line: str) -> dict:
                                                                     "cache_read_input_tokens", "output_tokens"))
             state["model"] = m.get("model") or state.get("model")
     return state
-
-
-def _session_file(rd: Reader, agent: str, sid: str) -> Path | None:
-    """The session file of `sid` under the agent's own folder (its adapter's home), found by the reader its adapter
-    names (`live_file`, else `session_file`); None for a tool whose reader does not find a file by its id (#1199)."""
-    def search():
-        s = sessions.of(agent)
-        home = agents.get(agent).home() if agent in agents.NAMES and agents.get(agent).home else None
-        find = s and (s.live_file or s.session_file)
-        return find(sid, home) if find and home is not None else None
-    return rd.find(f"{agent}:{sid}", search)
-
-
-def cli_of(name: str | None, cfg: dict) -> str | None:
-    """The CLI an agent name runs on: itself, or for a provider (e.g. deepseek) the CLI it is configured on."""
-    pv = (cfg.get("providers") or {}).get(name or "")
-    return str(pv.get("agent", "claude")) if pv is not None else name
 
 
 def live(rd: Reader, rec: dict) -> dict:
@@ -476,17 +380,6 @@ def _preview_argument(value: str) -> str:
     """Quote an argument for display and keep literal escapes distinct from invisible characters."""
     quoted = json.dumps(value, ensure_ascii=False)
     return "".join(c if c.isprintable() else json.dumps(c)[1:-1] for c in quoted)
-
-
-def _q(s: str) -> str:
-    """One argument of the copied command line, for bash, PowerShell and cmd: in double quotes when a shell would not
-    keep it whole, with look-alikes for what is not kept between quotes (printed.inside_quotes). Only the copied text:
-    a button runs its argv."""
-    s = printed.inside_quotes(str(s))
-    if s and not re.search(r"\s|[&|<>^;'(){},*?\[\]\\" + printed.SINGLE_MARKS + r"]|^[#~@=]|^-.*\.", s):
-        return s
-    tail = len(s) - len(s.rstrip("\\"))             # a \ just before the closing quote would take it along
-    return '"' + s + "\\" * tail + '"'
 
 
 def _action_preview(argv: list[str]) -> str:
@@ -768,40 +661,6 @@ def _who_rung(rung: str | None) -> str:
 
 
 STEP = {"sent": 0, "working": 1, "self": 2, "check": 3, "review": 4, "verdict": 5, "done": 6}
-
-
-def _undo_state(rd: Reader, rec: dict) -> tuple[bool, dict]:
-    """(can be undone, what the card says about an undo): a finished write run with ccx's undo snapshot (undo.json)
-    can be put back from the page (`ccx undo <id> --apply`) until there is an undone.json. `undone`: when;
-    `undo_left` (#892, #969): what that record says is still there, so the page does not call it undone as a whole;
-    `undo_unreadable`: there is a record but it cannot be read, so neither can be said. File reads only, no git."""
-    if rec.get("state") == "running" or rec.get("mode") != "write":
-        return False, {}
-    run_dir = rd.p.runs / str(rec["run_id"])
-    f = run_dir / "undone.json"
-    if not f.exists():
-        return (run_dir / "undo.json").is_file(), {}
-    try:
-        done = rd.json_file(f)
-    except RecursionError:                          # a damaged record: deeply nested
-        done = None
-    ts = done.get("ts") if isinstance(done, dict) else None
-    lists = {k: done[k] for k in UNDO_LISTS if k in done} if isinstance(done, dict) else {}
-    if (type(ts) not in (int, float) or not 0 < ts < 1e12            # NaN and Infinity fail the range too
-            or not all(isinstance(v, list) and all(isinstance(n, str) for n in v) for v in lists.values())):
-        return False, {"undo_unreadable": True}
-    left: dict = {}
-    for k, v in lists.items():
-        if v:                                       # a hand-made name may hold a lone surrogate: still sendable
-            left[k] = [n.encode("utf-8", "replace").decode("utf-8") for n in v[:UNDO_LIST_MAX]]
-            left[f"{k}_n"] = len(v)
-    if left and done.get("lists_scope") == "group":                 # #890: the lists of all runs undone together
-        left["group"] = True
-    return False, {"undone": float(ts), **({"undo_left": left} if left else {})}
-
-
-UNDO_LISTS = ("not_undone", "not_moved", "not_restored", "new_left", "left_untracked", "left_ignored")    # what undone.json says was not taken back
-UNDO_LIST_MAX = 30                 # files named in the page's undo confirm box and partial-undo note
 
 
 def _record_unreadable(run_id: str) -> str:
@@ -1291,11 +1150,6 @@ def _later(rd: Reader, key: str, seconds: float, make, wait: bool, empty, on_err
 
 
 # ------------------------------------------------------------------ K6: across projects, this month
-def _catalog(rd: Reader) -> dict[Path, dict]:
-    """The `ccx projects` catalog by resolved folder (read again only when the file changes)."""
-    from . import projects
-    cat = rd.json_file(projects.store(rd.p)) or {}
-    return {_resolved(str(e["path"])): e for e in cat.get("projects") or [] if isinstance(e, dict) and e.get("path")}
 
 
 def _rules(rd: Reader, e: dict) -> list[dict]:
@@ -1361,7 +1215,6 @@ def month_view(rd: Reader, wait: bool = True) -> dict | None:
 
 
 # ------------------------------------------------------------------ U7: who leads a project, and switching
-HANDOFFS_MAX = 50
 
 
 def _can_lead(name) -> bool:
@@ -1373,46 +1226,6 @@ def _lead_names() -> tuple[str, ...]:
     """`ccx handoff --to` choices that can sit in the lead's chair: the adapters that can lead (#1199), by name (the
     page always listed claude, codex, dsh in that order)."""
     return tuple(sorted(agents.leads()))
-
-
-def handoff_history(rd: Reader, root: Path) -> list[dict]:
-    """The project's handoffs between leads, oldest first, from the header ccx writes on each file in
-    .ccx/handoffs/ (project.handoff): {ts, from, to, file}. Read only; each file's first line only."""
-    from .project import _HEAD, _order
-
-    def look():
-        d = root / ".ccx" / "handoffs"
-        try:
-            files = sorted(d.glob("*.md"), key=_order)[-HANDOFFS_MAX:] if d.is_dir() else []
-        except OSError:
-            return []
-        out = []
-        for f in files:
-            try:
-                with open(f, encoding="utf-8", errors="replace") as fh:
-                    m = _HEAD.match(fh.readline())
-            except OSError:
-                continue
-            if not m:
-                continue
-            try:
-                ts = time.mktime(time.strptime(m.group(3)[:19], "%Y-%m-%dT%H:%M:%S"))
-            except (ValueError, OverflowError):
-                continue
-            out.append({"ts": ts, "from": _field(m.group(1)), "to": _field(m.group(2)),
-                        "file": f.relative_to(root).as_posix()})
-        return sorted(out, key=lambda h: h["ts"])
-    d = root / ".ccx" / "handoffs"
-    try:                                          # read again only when a handoff was added or removed
-        key = ("handoffs", d.stat().st_mtime_ns)
-    except OSError:
-        return []
-    hit = rd._json.get(d)
-    if hit and hit[0] == key:
-        return hit[1]
-    val = look()
-    rd._json[d] = (key, val)
-    return val
 
 
 def lead_switch(rd: Reader, root: Path, tasks: list[dict]) -> dict:
@@ -2092,11 +1905,6 @@ def _walk(pieces: list[dict]):
         yield from _walk(pc.get("children") or [])
 
 
-def ui_lang(cfg: dict) -> str | None:
-    v = (cfg.get("ui") or {}).get("lang")
-    return v if v in ("zh", "en") else None
-
-
 def run_detail(p: Paths, run_id: str) -> dict:
     """One run for the side panel's 'details': compact facts, no logs."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
@@ -2121,14 +1929,10 @@ def run_detail(p: Paths, run_id: str) -> dict:
 
 
 # ------------------------------------------------------------------ P2-12: full run pages (separate from the compact side panel)
-RUN_TEXT_MAX, RUN_EVENTS_MAX = 120_000, 1200
+RUN_TEXT_MAX = 120_000
 CHAT_TTL_S = 60
 CHAT_COMMANDS = ("run", "say", "review", "discuss", "show")
 CHAT_COPY_COMMANDS = ("run", "say", "discuss")
-
-
-def _activity_ts(value) -> float | None:
-    return float(value) if isinstance(value, (int, float)) else _ts(value) if isinstance(value, str) else None
 
 
 def _run_record(rd: Reader, rid: str) -> tuple[Path, dict]:
@@ -2276,60 +2080,6 @@ def runs_view(rd: Reader, project: str = "", status: str = "", date: str = "", u
             "projects": [{"id": k, "name": v} for k, v in projects.items() if k], "poll_s": 5}
 
 
-def _activity_lines(state: dict, line: str) -> dict:
-    from .reqstats import activity_event
-    try:
-        e = json.loads(line)
-        if isinstance(e, dict):
-            added = activity_event(e, state["tools"])
-            for item in added:
-                item["seq"] = state["count"]
-                state["count"] += 1
-            state["events"].extend(added)
-            state["events"] = state["events"][-RUN_EVENTS_MAX:]
-    except (ValueError, TypeError, AttributeError, RecursionError):
-        pass                                  # incomplete / non-JSON stderr is not an invented event
-    return state
-
-
-def run_activity(rd: Reader, d: Path, rec: dict, after: int = 0, source: str = "") -> dict:
-    files = sorted({*d.glob("events.*.log"), *d.glob("stream*.jsonl"), *d.glob("stderr.*.log")})
-    files = [f for f in files if f.resolve().parent == d.resolve()]
-    # While it runs, the tool's own session is the source: unlike exec stdout it dates every event.
-    session_source = False
-    if rec.get("state") == "running" and rec.get("session_id"):
-        cli = cli_of(rec.get("to"), rd.cfg())
-        sid = str(rec["session_id"])
-        if cli in ("codex", "claude") and re.fullmatch(r"[A-Za-z0-9_-]{1,100}", sid):
-            f = _session_file(rd, cli, sid)
-            if f:
-                files = [f]
-                session_source = True
-    events = []
-    generations = []
-    for f in files:
-        st = rd.lines(f, _activity_lines, {"events": [], "tools": {}, "count": 0})
-        generations.append([str(f), (rd._tail.get((f, _activity_lines.__name__)) or {}).get("source")])
-        for e in st["events"]:
-            if session_source:
-                event_time, since = _activity_ts(e.get("ts")), _activity_ts(rec.get("ts"))
-                if event_time is not None and since is not None and event_time < since:
-                    continue
-                if event_time is None and (rec.get("resumed_from") or rec.get("continued")):
-                    continue                    # an undated historical session row cannot be assigned to this run
-            events.append({**e, "id": f"{f.name}:{e['seq']}", "source": f.name})
-    # Timestamps are absent in some exec versions. Keep source order there and say unknown in the page.
-    if events and all(_activity_ts(e.get("ts")) is not None for e in events):
-        events.sort(key=lambda e: _activity_ts(e["ts"]))
-    events = events[-RUN_EVENTS_MAX:]
-    key = hashlib.sha1(json.dumps([generations, rec.get("ts") if session_source else None]).encode()).hexdigest()[:16]
-    # Include the first retained id so a capped/replaced file resets a client's cursor instead of losing rows.
-    key += ":" + (events[0]["id"] if events else "empty")
-    reset = source != key or after < 0 or after > len(events)
-    return {"events": events[0 if reset else after:], "cursor": len(events), "source": key, "reset": reset,
-            "limit": RUN_EVENTS_MAX}
-
-
 def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
     from .reqstats import run_fields
     d, rec = _run_record(rd, rid)
@@ -2389,29 +2139,10 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
 
 # ------------------------------------------------------------------ U1: is the sub-agent's work right? (the card)
 JUDGE_DIFF_MAX = 60_000       # bytes of diff the card gets; beyond, it says "truncated"
-JUDGE_FILES_MAX = 300         # file names on either side
 JUDGE_TEXT_MAX = 2000         # the agent's own verification text
-TAIL_MAX = 800                # the check's last output (run_check keeps the same)
 JUDGE_EXCLUDE_MAX = 200       # pre-existing untracked files left out of the diff by name
 GIT_TIMEOUT_S = 20
 _OID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-
-
-def _clip(s, n: int) -> str:
-    s = str(s or "")
-    return s if len(s) <= n else s[:n] + "…"
-
-
-def check_view(c: dict | None) -> dict | None:
-    """What ccx ran after the sub-agent said it was done: the command, its exit, the last output, and ccx's notes on
-    it (broken, weak, ran on an unchanged tree). Plain data; the page escapes it."""
-    if not c:
-        return None
-    return {"cmd": c.get("cmd"), "passed": c.get("passed"), "exit": c.get("exit"),
-            "tail": str(c.get("tail") or "")[-TAIL_MAX:], "broken": c.get("broken") or None,
-            "weak": c.get("weak") or None, "unchanged_tree": bool(c.get("unchanged_tree")),
-            "reason": c.get("reason") or None,
-            **{k: c[k] for k in ("stopped", "started") if k in c}}
 
 
 def _read_json(f: Path):
@@ -2582,10 +2313,7 @@ SAY_BODY_MAX = 64_000         # bytes of the JSON body that carries it (escapes 
 CONV_PROJECTS_MAX = 30        # projects with a board in /api/data
 CONV_TODOS_MAX = 40           # to-dos of one project in /api/data
 CONV_THREADS_MAX = 40         # threads in /api/conv, newest first
-CONV_MSGS_MAX = 80            # the latest messages of one thread
-CONV_MSG_CHARS = 6000         # one message's text on the page; longer is cut there and marked (the board keeps it)
 CONV_TOTAL_CHARS = 400_000    # all the text of one /api/conv answer
-CONV_FIELD = 120              # from / to / via / thread names as shown (a thread's exact name goes as `key`)
 _PID = re.compile(r"p[0-9a-f]{10}")
 
 
@@ -2619,30 +2347,6 @@ def board_entries(rd: Reader, root: Path) -> list[dict]:
     return rd.lines(f, _fold_board, []) if f.exists() else []
 
 
-def _humans(rd: Reader, root: Path) -> dict:
-    h = rd.json_file(root / ".ccx" / "board.humans.json")
-    return {k: v for k, v in h.items() if isinstance(v, int)} if isinstance(h, dict) else {}
-
-
-def _max_machine(cfg: dict) -> int:
-    try:
-        return int((cfg.get("board") or {}).get("max_machine_turns", board.MAX_MACHINE))
-    except (TypeError, ValueError):
-        return board.MAX_MACHINE
-
-
-def _board_ts(s) -> float | None:
-    """board.jsonl's `ts` (local time, %Y-%m-%dT%H:%M:%S) as seconds."""
-    try:
-        return time.mktime(time.strptime(str(s)[:19], "%Y-%m-%dT%H:%M:%S"))
-    except (TypeError, ValueError, OverflowError):
-        return None
-
-
-def _field(v) -> str:
-    return _clip(v if isinstance(v, str) else "" if v is None else str(v), CONV_FIELD)
-
-
 def board_roots(rd: Reader, roots: list[Path], proj: Path | None) -> dict[str, Path]:
     """The projects whose board the page reads: the ones it shows and the `ccx projects` catalog (with --project only
     that one and its linked worktrees shown), each with a board file. Nothing else is ever opened."""
@@ -2651,13 +2355,6 @@ def board_roots(rd: Reader, roots: list[Path], proj: Path | None) -> dict[str, P
         if r is not None and _board_file(r).exists():
             out.setdefault(_pid(r), r)
     return out
-
-
-def _waits(rd: Reader, root: Path, es: list[dict], cfg: dict) -> list[dict]:
-    try:
-        return board.waiting_on_person(es, _humans(rd, root), _max_machine(cfg))
-    except Exception:  # noqa: BLE001 — an odd line never breaks the page
-        return []
 
 
 def conv_summary(rd: Reader, root: Path, since: float, cfg: dict, entry: dict | None,
@@ -2682,12 +2379,6 @@ def conv_summary(rd: Reader, root: Path, since: float, cfg: dict, entry: dict | 
             "threads": len({str(e.get("thread")) for e in es}), "messages": len(es),
             "last": _board_ts(es[-1].get("ts")), "todos": todos[:CONV_TODOS_MAX],
             "test": is_scratch(root, scratch)}
-
-
-def _reply_address(parent: dict) -> str:
-    """Whom a reply to `parent` goes to: its writer, or everyone when the person wrote it (as `ccx reply`)."""
-    frm = str(parent.get("from") or "")
-    return frm if board.vendor_of(frm) != "user" else "all"
 
 
 def conversation(rd: Reader, root: Path, cfg: dict, pid: str, name: str) -> dict:

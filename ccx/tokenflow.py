@@ -196,7 +196,7 @@ class Flow:
     def tokens(self, rows: list[dict], period: str = "7d", project: str | None = None, tests: bool = False,
                now: float | None = None) -> dict:
         from . import ledger
-        from .ui import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
+        from .viewdata import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
         now = now or time.time()
         period = period if period in PERIODS else "7d"
         since = since_of(period, now)

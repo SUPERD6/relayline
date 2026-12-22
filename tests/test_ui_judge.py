@@ -17,7 +17,7 @@ from _argv_names import bare
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ccx import queue as wq  # noqa: E402
-from ccx import ui, workspace  # noqa: E402
+from ccx import ui, viewdata, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
 from test_ui import get, pieces, put_run  # noqa: E402
@@ -233,7 +233,7 @@ class TestJudge(RepoEnv):
         long = "x" * 5000
         put_run(self.hub, "r9", self.work, check={"cmd": "c", "exit": 1, "passed": False, "tail": long})
         by = {p["run_id"]: p for p in pieces(ui.collect(self.p, quota_wait=False))}
-        self.assertEqual(len(by["r9"]["check"]["tail"]), ui.TAIL_MAX)
+        self.assertEqual(len(by["r9"]["check"]["tail"]), viewdata.TAIL_MAX)
 
 
 class TestJudgeEndpoint(RepoEnv):
