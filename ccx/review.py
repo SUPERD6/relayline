@@ -886,6 +886,66 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     return out
 
 
+def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
+    """(agent, model, effort) for a reviewer the person named for one run: `agent[:model[:effort]]`. What the text leaves
+    out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also), those outside
+    security.allowed_models left out. ValueError, in words for the person, when it cannot be used."""
+    from .agents import NAMES
+    from .rungs import EFFORT_NAMES, split_rung, split_spec
+    say = f"reviewer {spec!r}: "
+    agent, model, effort = split_spec(str(spec).strip())
+    if agent not in NAMES:
+        raise ValueError(f"{say}no such tool; one of {', '.join(NAMES)}, optionally AGENT:MODEL[:EFFORT]")
+    if not installed(agent):
+        raise ValueError(f"{say}{agent} is not installed here")
+    rc = cfg.get("review") or {}
+    t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
+    known = [split_rung(x) for x in (rc.get("by") or {}).values() if x and x.startswith(f"{agent}:")]
+    if isinstance(t1, dict) and t1.get("model"):
+        known.append((agent, t1["model"], t1.get("effort") or "low"))
+    known += [split_rung(x) for x in (rc.get("also") or []) if x and x.startswith(f"{agent}:")]
+    # a mistyped effort ends up in the model (`claude:opus:hihg`): seen when the rest is a model of the settings
+    parts, tiers = (model or "").split(":"), [t.get(agent) for t in (cfg.get("tiers") or {}).values() if isinstance(t, dict)]
+    models = {k[1] for k in known} | {t.get("model") for t in tiers if isinstance(t, dict)}
+    if ":" in str(spec) and (not all(parts) or effort is None and (
+            EFFORT_NAMES.intersection(parts) or len(parts) > 1 and model.rsplit(":", 1)[0] in models)):
+        raise ValueError(f"{say}write AGENT:MODEL:EFFORT, the effort one of {', '.join(sorted(EFFORT_NAMES))}")
+    if model:
+        verdict = allowlist.verdict(cfg, agent, model)
+        if not verdict["allowed"]:
+            raise ValueError(f"{say}{agent}:{model} is not in security.allowed_models "
+                             f"({agent} allows: {', '.join(verdict['allowed_models'])})")
+    else:
+        if not known:
+            raise ValueError(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL")
+        known = [k for k in known if allowlist.verdict(cfg, agent, k[1])["allowed"]]
+        if not known:
+            raise ValueError(f"{say}none of the models ccx would pick for {agent} is in security.allowed_models; "
+                             f"name one that is: {agent}:MODEL")
+        model = known[0][1]
+    default = next((k[2] for k in known if k[1] == model), known[0][2] if known else "default")
+    return agent, model, effort or default
+
+
+def check_reviewer(cfg: dict, req) -> str:
+    """--reviewer before anything starts: turns the review on and returns the rung that will be asked. ValueError when
+    it cannot be used."""
+    from . import agents, review_tests
+    from .runners import find_bin
+    if req.mode != "write" or req.ephemeral:
+        raise ValueError("--reviewer needs a write run: a read-only run changes nothing to review")
+    if req.review == "off":
+        raise ValueError("--reviewer and --review off contradict each other")
+    agent, model, effort = named_reviewer(cfg, req.reviewer, find_bin)
+    writer = req.provider or req.to
+    if (review_tests.mode(cfg.get("review") or {}) == "tests" and writer in agents.NAMES
+            and agents.same_vendor(agent, writer, cfg)):
+        raise ValueError(f"reviewer {req.reviewer!r}: {agent} is of the same vendor as {writer}, which does the work, and "
+                         "reviews that write tests ([review] mode = \"tests\") need another vendor")
+    req.review = "on"
+    return f"{agent}:{model}:{effort}"
+
+
 def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: list | None = None,
                           worker_model: str | None = None) -> list[tuple[str, str, str]]:
     """(#1315) The fall-back when `reviewers` finds nobody: fresh read-only sessions of the worker's own vendor,
@@ -1326,8 +1386,16 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     unlisted: list[str] = []
     writers = implementation_writers(req, record, cfg)
     worker = writers[0]
-    cands = rv.reviewers(cfg, worker, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted,
-                         coauthors=writers[1:])
+    if req.reviewer:                  # named for this run: that one or none, also when it is of the writer's own vendor
+        try:
+            cands = [rv.named_reviewer(cfg, req.reviewer, find_bin)]
+        except ValueError as e:       # it was usable when the run began
+            record["review"] = {"verdict": "not-run", "reason": why, "error": str(e)}
+            return
+        cfg = {**cfg, "review": {**rc, "tests_model": "", "tests_effort": ""}}
+    else:
+        cands = rv.reviewers(cfg, worker, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted,
+                             coauthors=writers[1:])
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
         return
@@ -1380,7 +1448,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
         rev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
-                          ephemeral=True, label=f"review:{record['run_id']}"), p)
+                          pinned=bool(req.reviewer), ephemeral=True, label=f"review:{record['run_id']}"), p)
         attempts = attempts_of(rev)
         usd += sum(a.get("ae_usd") or 0 for a in attempts)
         unknown += sum(1 for a in attempts if learn.cost_unknown(a))
@@ -1399,7 +1467,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             # every [must] lacks a repro: the next stronger reviewer settles them once (not after a downgrade)
             # a stronger reviewer: one of [review] also (the costlier fall-backs), never one already asked
             also = {str(x) for x in (rc.get("also") or [])}
-            more = [c for c in rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
+            more = [] if req.reviewer else [c for c in rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
                     if f"{c[0]}:{c[1]}:{c[2]}" not in tried and f"{c[0]}:{c[1]}:{c[2]}" in also]
             if more and not (cancel is not None and cancel.is_set()):
                 agent, model, effort = more[0]
