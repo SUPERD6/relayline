@@ -31,6 +31,7 @@ import statistics
 import time
 from pathlib import Path
 
+from . import ledger
 from .config import Paths
 from .rungs import model_of
 
@@ -195,7 +196,6 @@ class Flow:
     # ---- /api/tokens
     def tokens(self, rows: list[dict], period: str = "7d", project: str | None = None, tests: bool = False,
                now: float | None = None) -> dict:
-        from . import ledger
         from .ui import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
         now = now or time.time()
         period = period if period in PERIODS else "7d"
@@ -338,38 +338,40 @@ class Flow:
             out["cut"]["usd"] = round(out["cut"]["usd"] + dropped["usd"], 4)
         return out
 
-    def record(self, run_id) -> dict:
+    def record(self, run_id) -> tuple[dict, bool]:
+        """(the run's record or {}, whether it is there but cannot be read: what it says is unknown then, not 0)."""
         rid = str(run_id or "")
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", rid):
-            return {}
-        try:
-            rec = json.loads((self.p.runs / rid / "run.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return rec if isinstance(rec, dict) else {}
+            return {}, False
+        rec, why = ledger.look_record(self.p.runs / rid / "run.json", ledger.SHOW_WAIT)
+        return rec or {}, why in (ledger.REFUSED, ledger.DAMAGED)
 
     def resumed_from(self, r: dict) -> str | None:
         """The run this one went on from (run.json `resumed_from`); read only for rows that say they follow one."""
         if not (r.get("resume_chain") or r.get("continue_depth")):
             return None
-        prev = self.record(r.get("run_id")).get("resumed_from")
+        prev = self.record(r.get("run_id"))[0].get("resumed_from")
         return str(prev) if prev else None
 
-    def kids(self, r: dict, starts: dict[str, list[float]]) -> list[dict]:
+    def kids(self, r: dict, starts: dict[str, list[float]]) -> list[dict] | None:
+        """The run's child sessions; None when a record they are counted from cannot be read (#1566)."""
         rid = str(r.get("run_id"))
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", rid):
             return []
         f = self.p.runs / rid / "run.json"
         try:
             st = f.stat()
-            rec = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError:
             return []
-        if not isinstance(rec, dict):
-            return []
+        rec, unread = self.record(rid)
+        if not rec:
+            return None if unread else []
         # Codex: the record carries the totals of the run it went on from; take those off (that run's own record,
         # whether or not it is in this answer's filter or group)
-        before = self.record(rec["resumed_from"]).get("codex_children") if rec.get("resumed_from") else None
+        before, unread = self.record(rec["resumed_from"]) if rec.get("resumed_from") else ({}, False)
+        if unread and rec.get("codex_children"):
+            return None                       # without that run's totals, all of them would be counted here again
+        before = before.get("codex_children")
         out = codex_kids(rec, before if isinstance(before, dict) else None)
         # Claude: each session once, only the helper turns from this run's start to the next run on that session
         since = float(rec.get("ts") or r.get("ts") or 0.0)
@@ -394,8 +396,9 @@ class Flow:
                 self._kids[rid] = (key, claude)
         return out + claude
 
-    def run_item(self, r: dict, kids: list[dict]) -> dict:
+    def run_item(self, r: dict, kids: list[dict] | None) -> dict:
         from . import learn
+        unknown, kids = kids is None, kids or []
         t = tokens_of(r)
         model = _model(r)
         ct = _zero()
@@ -416,6 +419,7 @@ class Flow:
                 "prefix_tokens": int(r["prefix_tokens"]) if r.get("prefix_tokens") else None,
                 "first_input": int(r["first_input"]) if r.get("first_input") else None,
                 "usd": None if r.get("ae_usd") is None else round(float(r["ae_usd"]), 5),
+                "children_unknown": unknown,
                 "children": shown, "children_more": max(0, len(kids) - KIDS_MAX), "children_tokens": ct,
                 # not capped: above 1 the counts disagree, and the page says so
                 "children_share": round(ct["total"] / t["total"], 3) if t["total"] and kids else None}
