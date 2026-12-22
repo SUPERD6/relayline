@@ -157,7 +157,7 @@ def _shop(p: Paths, root: Path, now: float, notes: list[dict]) -> dict:
         run_dir = p.runs / "demo-r-ok"
         snap = workspace.undo_snapshot(root)
         if snap:
-            _write(run_dir / "undo.json", json.dumps(snap))
+            workspace.keep_snapshot(run_dir, snap)
             _write(root / "health.py", "VERSION = '0.3.1'\n\n\ndef health():\n"
                    "    return {'status': 'ok', 'version': VERSION}\n")
             _write(root / "tests" / "test_health.py", "from health import VERSION, health\n\n\n"
@@ -240,7 +240,7 @@ def _shop(p: Paths, root: Path, now: float, notes: list[dict]) -> dict:
         run_dir = p.runs / rid
         snap = workspace.undo_snapshot(root)
         if snap:
-            _write(run_dir / "undo.json", json.dumps(snap))
+            workspace.keep_snapshot(run_dir, snap)
             _write(root / "orders.py", "from discounts import apply\n\n\ndef total(items, code=None):\n"
                    "    return apply(sum(i['price'] for i in items), code)\n")
             _write(root / "discounts.py", "import datetime\n\nCODES = {'SAVE10': 0.10}\n\n\ndef is_expired(code):\n"
