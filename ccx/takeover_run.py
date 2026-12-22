@@ -6,6 +6,7 @@ from __future__ import annotations
 import time
 
 PROMPT = "prompt-takeover.md"
+MOVED = "it has already moved to another vendor once"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
 
 
@@ -64,9 +65,35 @@ def reviewers(prev: dict | None) -> tuple[str, ...]:
     return tuple(found)
 
 
+def stays(req, prev: dict | None, cfg: dict) -> str | None:
+    """Why this job may not go to another vendor at all, whoever is free; None when it may."""
+    if req.side_message:
+        return "a message answered in an open session stays in that session"
+    if not req.fallback:
+        return req.stays or "it was started to stay with this agent (--no-fallback, or a step of ccx that keeps its agent)"
+    if req.review_round and prev and not req.continued:
+        if switched_before(prev):
+            return MOVED
+        if not enabled(cfg):
+            return "a review's fix round moves to another vendor only with defaults.crash_fallback on"
+    return None
+
+
+def inherit(req, prev: dict) -> None:
+    """A resume may go to another vendor only when the run it goes on from says that it might have (#917: `--no-fallback`
+    is the word of whoever gave the task). A record from before that was written down does not say: it stays."""
+    if req.fallback and prev.get("no_fallback") is not False:
+        req.fallback = False
+        req.stays = ("the run it goes on from was started to stay with this agent (--no-fallback)" if prev.get("no_fallback")
+                     else "the run it goes on from is older than this rule and does not say whether another vendor may take over")
+
+
 def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: dict | None = None, no_task: bool = False,
-            tried: tuple[str, ...] = (), reviewed: tuple[str, ...] = ()) -> str:
-    """Why nobody went on. `listed`: what security.allowed_models said about the one that would have."""
+            tried: tuple[str, ...] = (), reviewed: tuple[str, ...] = (), unfit: dict[str, str] | None = None,
+            takeover: bool = True) -> str:
+    """Why nobody went on. `listed`: what security.allowed_models said about the one that would have; `unfit`: agents that
+    could work but have no model fit for the job, and why; `takeover`: any agent was asked, not only those a quota stop
+    may switch between."""
     if left:
         return f"{', '.join(left)} still runs and may edit the files"
     if listed:
@@ -74,7 +101,7 @@ def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: 
     if no_task:
         return "the task as first given could not be read"
     from .plan import no_switch_reason
-    if why := no_switch_reason(p, cfg, agent, tried + reviewed, True):
+    if why := no_switch_reason(p, cfg, agent, tried + reviewed, takeover, unfit):
         return why + (f"; {', '.join(reviewed)} reviewed this job" if reviewed else "")
     return (
         f"no other tool is set up and allowed, besides {', '.join(reviewed)} which reviewed this job" if reviewed

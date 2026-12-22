@@ -98,6 +98,8 @@ def receipt_notes(res: dict) -> list[str]:
             notes.append(f"reassigned {before}→{after} (model)")
     if (res.get("takeover") or {}).get("not_switched"):
         notes.append(f"{res['takeover']['from']} stopped midway; {res['takeover']['not_switched']}")
+    if (res.get("quota_no_switch") or {}).get("why"):
+        notes.append(f"{res['quota_no_switch']['from']} out of quota, nobody went on: {res['quota_no_switch']['why']}")
     review = res.get("review") or {}
     cap = res.get("max_usd") or {}
     if cap:
@@ -237,7 +239,7 @@ def line(res: dict) -> dict:
     out = {"run_id": res["run_id"], "agent": res.get("agent"), "model": res.get("model"), "ok": bool(res.get("ok")),
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
     for k in ("effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
-              "continued_from", "chain", "escalated", "quota_fallback", "takeover", "capacity_recovery", "role", "role_receipt",
+              "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "namecheck_not_checked"):
         if res.get(k):
             out[k] = res[k]

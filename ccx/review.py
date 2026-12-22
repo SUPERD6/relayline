@@ -878,6 +878,13 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     return out
 
 
+def _same_quota(cfg: dict, agent: str, model: str, other: str, other_model: str) -> bool:
+    """Do the two draw on one quota? One vendor's models do, unless its tool says which of several each model uses."""
+    from .agents import NAMES, get, same_vendor
+    group = get(agent).quota_group if agent == other and agent in NAMES else None
+    return group(model) == group(other_model) if group else same_vendor(agent, other, cfg)
+
+
 def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     """(agent, model, effort) for a reviewer the person named for one run: `agent[:model[:effort]]`. What the text leaves
     out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also), those outside
@@ -1435,9 +1442,14 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     rubric=coverage_rubric(rc), self_checked=selfc,
                     covers=covers or _covers(chk or None, cwd, snap, edited, diff))
     usd, tried, unknown = 0.0, [], 0          # unknown (#1060, #1124): attempts with no price, learn.cost_unknown
-    for agent, model, effort in cands[:2]:
+    spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
+    for agent, model, effort in cands:
+        if len(tried) == 2:
+            break
         if cancel is not None and cancel.is_set():
             return
+        if any(_same_quota(cfg, agent, model, *x) for x in spent):
+            continue                  # another model on the quota that just ran out would stop the same way
         rev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
                           pinned=bool(req.reviewer), ephemeral=True, label=f"review:{record['run_id']}"), p)
@@ -1450,6 +1462,11 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                                                  "error": (rev.get("error") or "all reviewers failed")[:300]}
         if v["verdict"] != "not-run":
             break
+        if rev.get("kind") == "quota":
+            spent.append((agent, model))
+    if spent and v["verdict"] == "not-run":
+        v["error"] = (f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
+                      + ("" if len(tried) == 2 else " and no reviewer on another quota is set up") + f" ({v['error']})")[:300]
     repro_note, adopted = None, None
     first = reviewer_receipt(tried[-1], rev)
     reviewer, reviewed = agent, rev

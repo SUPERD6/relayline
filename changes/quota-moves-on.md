@@ -1,0 +1,12 @@
+- A job whose model you named now goes on with another vendor's agent when its quota runs out: before, `--model` without a
+  difficulty never moved and never said why. Whoever goes on is at least as able as the named model and thinks at least as
+  hard (task-routing's values; for an agent they do not rate, the tier that holds the named model or a stronger one), also
+  after a sudden stop (`defaults.crash_fallback`), where a short task could end up on the cheapest model.
+- `ccx resume` goes on elsewhere as well when the quota runs out, with the first task, the follow-ups since and the last
+  report. `--no-fallback` is now written into the record and holds for every later resume; older records, which do not
+  say, stay with their agent. New: `ccx resume --no-fallback`.
+- When nobody goes on after a quota stop, `quota_no_switch` always says why, in the record, the receipt and the answer of
+  the MCP job tools (`not_moved`), each agent with its own reason.
+- With `defaults.crash_fallback` on, a quota stop asks every agent that can take work now, not only Claude and Codex.
+- An automatic review whose reviewer is out of quota asks the next vendor's reviewer instead of another model on the same
+  quota; without one it is `not-run` and says so.

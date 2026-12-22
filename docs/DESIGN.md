@@ -30,7 +30,8 @@ mechanism; the content stays on their own machine.
    The sub-agent must answer in a JSON schema. The lead reads only that compact result; the full log stays on disk.
    - The session id is saved the moment it appears, so a crash or timeout can be continued with `ccx resume`.
    - Failures are classified ok / quota / auth / timeout / error:
-     - quota or rate limit: one retry on the other agent;
+     - quota or rate limit: one retry on the other agent, never on a weaker model than the job had, a resume included;
+       when nobody goes on, `quota_no_switch` says why;
      - with `[defaults] crash_fallback` on (off by default until it has been tried with the real CLIs): the program ended
        with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
        agent goes on once from the files as they are (`takeover` in the result), picked among those that can take work now

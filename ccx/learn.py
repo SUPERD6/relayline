@@ -368,6 +368,38 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tup
     return None
 
 
+EFFORT_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5, "ultra": 6}
+
+
+def as_able(p: Paths, agent: str, model: str, effort: str, to: str, allow=None) -> list[tuple[str, str]] | None:
+    """The rungs of `to` in the price table that are at least as able as agent:model:effort and think at least as hard,
+    the least able first: who may go on with a job whose model somebody named. None = the table does not rate one of
+    the two agents' models, so they cannot be compared. An effort between two rated ones is placed between them; one
+    above or below all of them counts as the nearest. `allow`: a function model -> bool (security.allowed_models)."""
+    try:
+        tr = module(p, "routing")
+        pri, st = tr.load_priors(), tr.load_state()
+        rows, mine = _rated_rungs(pri, to), _rated_rungs(pri, agent)
+    except Exception:  # noqa: BLE001 — no routing skill, or a broken copy: nothing is rated
+        return None
+    # a full name counts as the family the table rates ("claude-opus-5-5" -> opus), as price_usd reads it
+    names = sorted((m for m in {r["model"] for r in mine} if m in model), key=len)
+    if not rows or not names:
+        return None
+    rated = sorted((EFFORT_RANK.get(r["effort"], 0), r["theta"]) for r in mine if r["model"] == names[-1])
+    need = EFFORT_RANK.get(effort)
+    below = [x for x in rated if need is None or x[0] <= need] or rated[:1]
+    above = [x for x in rated if need is not None and x[0] >= need] or below[-1:]
+    (r0, t0), (r1, t1) = below[-1], above[0]
+    base = t0 if r1 <= r0 else t0 + (t1 - t0) * (need - r0) / (r1 - r0)
+
+    def fresh(r):                                   # #1313: an unmeasured rung with no outcome is a last resort
+        return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
+    good = [r for r in rows if r["theta"] >= base and not tr.unavailable(st, to, r["model"])
+            and EFFORT_RANK.get(r["effort"], 9) >= (need or 0) and (allow is None or allow(r["model"]))]
+    return [(r["model"], r["effort"]) for r in sorted(good, key=lambda r: not fresh(r))]
+
+
 def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = None, *,
                     pinned: bool = False, ask: bool = False) -> str | None:
     """What to say when this account can't use a model `substitute` knows no ability for, ending with the CLI's own
