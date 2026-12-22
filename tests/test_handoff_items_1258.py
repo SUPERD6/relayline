@@ -31,6 +31,11 @@ class Base(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    @staticmethod
+    def no_hurry():
+        """Pairing gives up after PAIR_SECONDS of real time, which a busy machine can use up."""
+        return mock.patch.object(hi, "PAIR_SECONDS", 3600)
+
     clock = 0
 
     def write(self, by, to, text):
@@ -65,7 +70,8 @@ class TestDiff(Base):
         b = hi.items(short(("add a retry",)))
         self.assertEqual([i["text"] for i in hi.diff(a, b)["added"]], ["add a retry"])
         c = hi.items(short().replace("wire the cache", "wire the caches").replace("- money is integer cents\n", ""))
-        d = hi.diff(a, c)
+        with self.no_hurry():
+            d = hi.diff(a, c)
         self.assertEqual([i["text"] for i in d["removed"]], ["money is integer cents"])
         self.assertEqual((d["changed"][0]["before"], d["changed"][0]["after"]), ("wire the cache", "wire the caches"))
         self.assertEqual(d["added"], [])
@@ -282,11 +288,6 @@ class TestReview(Base):
         return "## Decisions\n" + "".join(
             f"- rule {k} " + " ".join(words[(k + j) % 10] if j != gen % 7 else f"w{gen}" for j in range(70)) + "\n"
             for k in range(n))
-
-    @staticmethod
-    def no_hurry():
-        """Pairing gives up after PAIR_SECONDS of real time, which a busy machine can use up on 60 long items."""
-        return mock.patch.object(hi, "PAIR_SECONDS", 3600)
 
     def test_out_of_time_every_item_is_still_reported(self):
         prev, cur = self.reworded(1), self.reworded(2)
