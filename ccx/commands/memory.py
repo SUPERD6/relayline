@@ -803,7 +803,7 @@ def register(sub) -> None:
     m.set_defaults(fn=cmd_mem)
     c = sub.add_parser("ctx", help="per-project context file read by every sub-agent")
     csub = c.add_subparsers(dest="ctx_cmd", required=True)
-    hlp = "create the project layer (.ccx/); same as `ccx project init`, the usual way"
+    hlp = "not recommended (use `ccx project init`): create the project layer (.ccx/), the same thing"
     csub.add_parser("init", help=hlp, description=hlp)
     csub.add_parser("show")
     cadd = csub.add_parser("add")
@@ -825,7 +825,9 @@ def register(sub) -> None:
     pp.add_argument("--cwd", default=argparse.SUPPRESS, help="project directory")
     pj.add_argument("--cwd")
     pj.set_defaults(fn=cmd_project)
-    ib = sub.add_parser("inbox", help="keep a file/email the user gave you in .ccx/inbox + one journal line")
+    hlp = ("not recommended (give the session the file's path instead): keep a file/email the user gave you in "
+           ".ccx/inbox + one journal line")
+    ib = sub.add_parser("inbox", help=hlp, description=hlp)
     ib.add_argument("note", nargs="+", help="one line: what it is and what it asks for")
     ib.add_argument("--file", help="file to keep (omit to read text from stdin, e.g. an email body)")
     ib.add_argument("--name", help="name for the kept copy")
