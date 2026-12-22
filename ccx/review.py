@@ -885,37 +885,35 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
 
 
 def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, list[str]]:
-    """(`cands` in the order to ask them now, why some were put behind others). Those with quota left keep their order;
-    then the ones close to a limit, unless [review] by names them; last the ones that cannot run (quota used up, logged
-    out). Still asked when nobody else is there: what is on record can be old, and the tool's refusal then says why
-    nobody reviewed. Nobody is asked for a reading here (`ccx agents --now` without --refresh)."""
+    """(`cands` in the order to ask them now, why the first two of them lost their place). Those with quota left keep
+    their order; then the ones close to a limit, unless [review] by names them; last the ones that cannot run (quota
+    used up, logged out). Still asked when nobody else is there: what is on record can be old, and the tool's refusal
+    then says why nobody reviewed. Nobody is asked for a reading here (`ccx agents --now` without --refresh)."""
     from . import available
+    from .agents import vendor
     named = set(filter(None, ((cfg.get("review") or {}).get("by") or {}).values()))
     seen: dict = {}
 
-    def rank(c) -> tuple[int, str]:
-        agent, model, effort = c
-        groups = available._groups(agent, [model])       # judged for the quota this model uses, not the tiers' models
-        row = seen.get(key := (agent, *sorted(groups, key=str)))
-        if row is None:
-            row = seen[key] = available.rows(p, {**cfg, "tiers": {"T1": {agent: {"model": model}}}}, [agent])[0]
-        if row["usable"] == "no":
-            return 2, f"{agent}: {row['why']}"
-        if not row.get("tight") or f"{agent}:{model}:{effort}" in named:
+    def rank(agent: str, model: str, effort: str) -> tuple[int, str]:
+        key = (agent, *available._groups(agent, [model]))    # judged for the quota this model uses, not the tiers'
+        if key not in seen:
+            seen[key] = available.rows(p, {**cfg, "tiers": {"T1": {agent: {"model": model}}}}, [agent])[0]
+        if seen[key]["usable"] == "no":
+            return 2, seen[key]["why"]
+        if not seen[key].get("tight") or f"{agent}:{model}:{effort}" in named:
             return 0, ""
-        used = max((q for q in row["quota"] if q["used"] is not None and (not groups or q.get("group") in groups)),
-                   key=lambda q: q["used"])
-        return 1, f"{agent}: close to a quota limit ({used['used']:.0%} of {used['window']} used)"
+        return 1, available.why_tight(p, cfg, agent, model)
     try:
-        ranks = [rank(c) for c in cands]
+        ranks = [rank(*c) for c in cands]
+        vendors = [vendor(c[0], cfg) for c in cands]
     except Exception:  # noqa: BLE001 — a setting or file it cannot read: the order stays, the review goes on
         return cands, []
-    moved = [why for i, (n, why) in enumerate(ranks) if any(m < n for m, _ in ranks[i + 1:])]
     order = sorted(range(len(cands)), key=lambda i: ranks[i][0])
-    if moved:       # two are asked at most: the second is another tool that can run, not the first one's next model
-        other = next((i for i in order if cands[i][0] != cands[order[0]][0] and ranks[i][0] < 2), order[0])
-        order = list(dict.fromkeys([order[0], other, *order]))
-    return [cands[i] for i in order], list(dict.fromkeys(moved))
+    if order[:2] != [0, 1][:len(cands)]:       # two are asked at most: the second is of another vendor that can run
+        other = [i for i in order if vendors[i] != vendors[order[0]] and ranks[i][0] < 2][:1]
+        order = list(dict.fromkeys([order[0], *other, *order]))
+    return [cands[i] for i in order], [f"{cands[i][0]}:{cands[i][1]}: {ranks[i][1]}" for i in range(min(2, len(cands)))
+                                       if ranks[i][1] and order.index(i) > i]
 
 
 def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: list | None = None,
@@ -1362,8 +1360,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     passed_over: list[str] = []          # who was put behind others or left out, and why: said in the receipt
     if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):         # a named test reviewer stays that one
         cands, passed_over = with_room_first(p, cfg, cands)
-    passed_over += [f"{a}: ccx knows no review model that security.allowed_models lists; [review] by can name one"
-                    for a in dict.fromkeys(x.split(":")[0] for x in unlisted) if a not in {c[0] for c in cands}]
+        passed_over += [f"{a}: ccx knows no review model that security.allowed_models lists; [review] by can name one"
+                        for a in dict.fromkeys(x.split(":")[0] for x in unlisted) if a not in {c[0] for c in cands}]
     nobody = "no reviewer from another vendor installed" if not unlisted else (
         f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
         "nothing was started; list a model of another vendor, or review it yourself")
@@ -1372,7 +1370,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         if passed_over:
             record["review"]["passed_over"] = passed_over
         if not cands and unlisted:
-            record["review"]["unknown_reasons"] = [nobody]
+            record["review"]["unknown_reasons"][0] = nobody
         return
     if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
         for writer in writers:

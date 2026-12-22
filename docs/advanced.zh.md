@@ -245,7 +245,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 | 键（默认） | 作用 | 标签 |
 |---|---|---|
-| `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅；环境变量 `CCX_NO_QUOTA_PROBE=1` | 实验性（额度排序与重分配：只有假 CLI 和重放样本，没证明过真实重分配） |
+| `quota.routing`（`on`）、`quota.avoid_above`（0.8）、`quota.auto_refresh_min`（60）、`quota.probe_timeout`（15） | 优先还有余量的订阅，独立审查也一样：额度紧的（超过 `avoid_above`，或照这速度撑不到重置）排到别家后面，`[review] by` 写明的除外；额度用完或没登录的排最后；回执的 `review.passed_over` 写明是谁、为什么（`review.tests_model` 点名的照点名的审）；环境变量 `CCX_NO_QUOTA_PROBE=1` | 实验性（额度排序与重分配：只有假 CLI 和重放样本，没证明过真实重分配） |
 | `billing.mode`（`api`） | `subscription` 先显示额度单位；路由和美元上限不变 | 普通功能 |
 | `report.publish_dir`（空） | 你私有仓库的本地克隆，给 `ccx report --publish` | 普通功能 |
 | `ui.lang`（未设） | `ccx ui` 和 ccx 写进对话的那些行用 `zh` 还是 `en` | 普通功能 |

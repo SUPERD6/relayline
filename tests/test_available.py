@@ -29,12 +29,12 @@ def codex_quota(used, *, age_min=1.0, resets_in_h=72.0, minutes=WEEK, name="a", 
     os.utime(f, (at, at))
 
 
-def claude_quota(used, *, age_min=1.0, resets_in_h=3.0):
+def claude_quota(used, *, age_min=1.0, resets_in_h=3.0, window="five_hour", minutes=300):
     p = paths()
     p.state.mkdir(parents=True, exist_ok=True)
     with open(p.state / "quota.jsonl", "a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"ts": time.time() - age_min * 60, "agent": "claude", "window": "five_hour", "used": used,
-                             "resets_at": time.time() + resets_in_h * 3600, "window_minutes": 300}) + "\n")
+        fh.write(json.dumps({"ts": time.time() - age_min * 60, "agent": "claude", "window": window, "used": used,
+                             "resets_at": time.time() + resets_in_h * 3600, "window_minutes": minutes}) + "\n")
 
 
 def ran(agent, ok, *, kind=None, age_min=1.0, model="m", first=(), **more):

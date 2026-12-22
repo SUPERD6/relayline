@@ -58,7 +58,8 @@ def test_a_reviewer_short_of_quota_goes_behind_the_others(monkeypatch):
     assert review.with_room_first(p, settings(), [CODEX, GEMINI]) == ([CODEX, GEMINI], [])
     codex_quota(90)                                            # over quota.avoid_above
     got, why = review.with_room_first(p, settings(), [CODEX, GEMINI])
-    assert (got, why) == ([GEMINI, CODEX], ["codex: close to a quota limit (90% of seven_day used)"])
+    assert got == [GEMINI, CODEX]
+    assert len(why) == 1 and why[0].startswith(f"codex:{LUNA}: weekly quota 90% used")
     assert review.with_room_first(p, settings(), [GEMINI, CODEX]) == ([GEMINI, CODEX], [])        # nothing moved
     pro, sol = ("gemini", "pro", "default"), ("codex", "gpt-6.1-sol", "medium")
     got, _ = review.with_room_first(p, settings(), [CODEX, GEMINI, sol, pro])
@@ -69,13 +70,41 @@ def test_a_reviewer_short_of_quota_goes_behind_the_others(monkeypatch):
     codex_quota(100)                                           # used up: last, named or not, behind a tight one too
     claude_quota(0.95)
     got, why = review.with_room_first(p, named, [CODEX, CLAUDE, GEMINI])
-    assert got == [GEMINI, CLAUDE, CODEX] and [w.split(":")[0] for w in why] == ["codex", "claude"]
+    assert got == [GEMINI, CLAUDE, CODEX] and [w.split(":")[0] for w in why] == ["codex"]      # claude stays second
 
 
 def test_the_reason_is_the_quota_also_when_the_login_is_unknown(monkeypatch):
     installed(monkeypatch, ["codex", "gemini"])
     codex_quota(90)
-    assert "90% of seven_day" in review.with_room_first(paths(), settings(), [CODEX, GEMINI])[1][0]
+    assert "weekly quota 90% used" in review.with_room_first(paths(), settings(), [CODEX, GEMINI])[1][0]
+
+
+def test_the_reason_is_the_window_that_runs_out(monkeypatch):
+    installed(monkeypatch, ["claude", "gemini"])
+    logged_in("claude")
+    claude_quota(0.7)                                          # the fuller window, with room
+    for used, age in ((0.2, 600), (0.5, 1)):
+        claude_quota(used, age_min=age, resets_in_h=100, window="seven_day", minutes=10080)
+    why = review.with_room_first(paths(), settings(), [CLAUDE, GEMINI])[1]
+    assert len(why) == 1 and why[0].startswith("claude:haiku: weekly quota 50% used, too fast to last until")
+
+
+def test_two_tools_of_one_vendor_do_not_take_both_tries(monkeypatch):
+    installed(monkeypatch, ["codex", "gemini", "antigravity"])
+    logged_in("codex")
+    codex_quota(90)
+    other = ("antigravity", "gemini-flash", "default")
+    assert review.with_room_first(paths(), settings(), [CODEX, GEMINI, other])[0] == [GEMINI, CODEX, other]
+
+
+def test_no_reason_when_the_two_to_ask_stay_the_same(monkeypatch):
+    installed(monkeypatch, ["codex", "claude"])
+    logged_in("codex", "claude")
+    codex_quota(20)
+    claude_quota(0.9)
+    five = [CODEX, CLAUDE, ("codex", "gpt-6.1-sol", "medium"), ("claude", "sonnet", "medium")]
+    got, why = review.with_room_first(paths(), settings(), five)
+    assert (got[:2], why) == (five[:2], [])
 
 
 def test_a_reading_that_fails_leaves_the_order_alone(monkeypatch):
@@ -121,7 +150,7 @@ class TestTheReceipt(Base):
     def test_another_vendor_reviews_while_codex_is_out_of_quota_and_the_receipt_says_why(self):
         rv = self.reviewed(100)["review"]
         self.assertEqual((rv["verdict"], rv["by"].split(":")[0]), ("pass", "gemini"))
-        self.assertIn("codex: weekly quota used up", rv["passed_over"][0])
+        self.assertIn(f"codex:{LUNA}: weekly quota used up", rv["passed_over"][0])
         self.assertEqual(self.reviews(), ["gemini"])
 
     def test_one_close_to_its_limit_still_reviews_when_the_other_cannot(self):

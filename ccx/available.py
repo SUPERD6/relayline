@@ -384,10 +384,6 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if any(quota.is_tight(w, limit) for w in known.values()):
         row["tight"] = True
 
-    def window(key, w, **more) -> dict:
-        label = _window_label(*key, words)
-        return {"window": label, "used": f"{w['used']:.0%}", "at": _clock(w["at"]),
-                "reset": _clock(w["resets_at"]) if w["resets_at"] else "?", **more}
     if row["login"]["state"] == "no":
         return end("no", "avail_why_login", cmd=ad.login_hint() if ad else cli)
     if not models:
@@ -401,7 +397,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     if spent and mine - out_of:
         known, old, wins = ({n: w for n, w in part.items() if n[0] not in out_of} for part in (known, old, wins))
     elif spent:
-        return end("no", "avail_why_spent", **window(*max(spent, key=lambda x: x[1]["resets_at"] or 0)))
+        return end("no", "avail_why_spent", **_window(*max(spent, key=lambda x: x[1]["resets_at"] or 0), words))
     stop = _stopped(p, agent, max(newest, ran["ok"]), now)
     if stop:
         return end("no", "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
@@ -422,10 +418,33 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
             return end("unknown", what + "_of" if g else what, group=_group_label(g, words))
     name, w = max((old or known).items(), key=lambda x: (quota.is_tight(x[1], limit), x[1]["used"]))
     if old:
-        return end("unknown", "avail_why_stale", **window(name, w))
-    # "on course to run out" is the reason only when the share used is not already over the line
-    return end("yes", "avail_why_pace" if quota.is_tight(w, limit) and w["used"] <= limit else "avail_why_used",
-               **window(name, w))
+        return end("unknown", "avail_why_stale", **_window(name, w, words))
+    return end("yes", _used_key(w, limit), **_window(name, w, words))
+
+
+def _used_key(w: dict, limit: float) -> str:
+    """"On course to run out" is the reason only when the share used is not already over the line."""
+    return "avail_why_pace" if quota.is_tight(w, limit) and w["used"] <= limit else "avail_why_used"
+
+
+def _window(key: tuple, w: dict, words) -> dict:
+    return {"window": _window_label(*key, words), "used": f"{w['used']:.0%}", "at": _clock(w["at"]),
+            "reset": _clock(w["resets_at"]) if w["resets_at"] else "?"}
+
+
+def why_tight(p, cfg: dict, agent: str, model: str) -> str:
+    """The quota window that makes this tool `tight` for this model, in the words `why` has for one (`why` itself can be
+    about something else, such as a login nobody knows of)."""
+    limit, mine, words = float((cfg.get("quota") or {}).get("avoid_above", 0.8)), _groups(agent, [model]), _words(cfg)
+    wins = [(key, w) for key, w in _quota(p, agent)[1].items()
+            if w["used"] is not None and (not mine or key[0] in mine) and quota.is_tight(w, limit)]
+    key, w = max(wins, key=lambda x: x[1]["used"])
+    return words(_used_key(w, limit), **_window(key, w, words))
+
+
+def _words(cfg: dict):
+    lang = (cfg.get("ui") or {}).get("lang")
+    return lambda key, **kw: say(key, lang=lang if lang in ("zh", "en") else "en", **kw)
 
 
 def _groups(agent: str, models: list[str]) -> set:
@@ -499,9 +518,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
         got = (quota.maybe_refresh(p, cfg, can) if refresh == "stale" else quota.refresh(p, can)) if can else {}
         requests = [a for a, r in got.items() if r.get("source") == "probe" and not r.get("skipped")]
         refreshed.update({a: str(r.get("error") or r.get("skipped") or "ok")[:160] for a, r in got.items()})
-    lang = (cfg.get("ui") or {}).get("lang")
-    lang = lang if lang in ("zh", "en") else "en"
-    out = [_row(p, cfg, a, states[a], ran.get(a, none), lambda key, **kw: say(key, lang=lang, **kw)) for a in names]
+    out = [_row(p, cfg, a, states[a], ran.get(a, none), _words(cfg)) for a in names]
     return {"agents": out, "refreshed": refreshed, "requests": requests}
 
 
@@ -539,8 +556,7 @@ def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bo
             continue
         (cannot if r["usable"] == "no" else can).append(r)
     if not can:
-        lang = (cfg.get("ui") or {}).get("lang")
-        none = say("avail_pick_none", lang=lang if lang in ("zh", "en") else "en")
+        none = _words(cfg)("avail_pick_none")
         return {"agent": None, "usable": "no", "why": "; ".join([none, *(f"{r['agent']}: {r['why']}" for r in cannot)])[:240]}
     now, max_age = time.time(), _max_age(cfg) * 60
 
