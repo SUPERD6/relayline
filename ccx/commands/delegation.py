@@ -17,7 +17,7 @@ from pathlib import Path
 from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
-from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
+from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import exe_path, find_bin
 from ..rungs import split_rung
@@ -743,8 +743,10 @@ def _run_task(a, admission, held) -> int:
     user_task = _user_task(a, text)
     caller = _caller(a.caller)
     spec = _run_spec(a, text)
-    if person_named_to(caller, a.to, a.force) and not a.proposal and not (proj or a.autonomy):
-        spec["person_to"] = True
+    if person_named_to(caller, a.to, a.force) and not a.proposal:
+        # with --project or --autonomy it is a manager's dispatch, which keeps small work like a lead's (#172): the
+        # refusal then says so, as the same words outside a listed project do start (#1662)
+        spec["managed_to" if proj or a.autonomy else "person_to"] = True
     if dry_run:
         spec["no_ab"] = True                     # a dry run opens no A/B self-run sample
     # what the person named on the command line: the rung reasons say so (#379); it changes no choice
@@ -1249,10 +1251,11 @@ def _cmd_verify(a) -> int:
         return 0
     if not a.run_id:
         raise ValueError("give a run id, or --builtin <rung> --b <b> for work your own sub-agent did")
-    from .. import queue
+    from .. import queue, verdicts
     p = paths()
-    result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-    waits = queue.record_run_verdict(ledger.load_run(p, a.run_id))
+    with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
+        result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
+        waits = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p)
     _out({**result, "not_merged": waits} if waits else result)
     return 0
 
