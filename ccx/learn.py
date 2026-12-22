@@ -110,7 +110,7 @@ def _skill_path(fn) -> str:
 
 
 # What the shipped script does when nothing is said (its defaults; a mode other than "read" changes nothing in it).
-_NOT_SAID = {"kind": "code", "risk": "low", "mode": "write", "lead_ctx": 0}
+_NOT_SAID = {"kind": "code", "risk": "low", "mode": "write", "lead_ctx": 0, "needs": (), "verifiable": True}
 
 
 def _call(fn, *args, **kw) -> tuple:

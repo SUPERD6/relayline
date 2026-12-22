@@ -963,8 +963,12 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         req.to = req.provider                  # a provider is its own agent: own rungs, prices and learning
     elif provider_of(cfg, req.to):
         req.provider = req.to
-    if (req.route or {}).get("routing_error"):       # #1565: an earlier run's; a resume shares its route
-        req.route = {k: v for k, v in req.route.items() if k != "routing_error"}
+    old = req.route or {}                  # #1565: what broke in an earlier run is not this one's; a resume shares its route
+    back = old.get("fallback") if isinstance(old.get("fallback"), dict) else {}
+    if old.get("routing_error") or "routing_error" in back or "not_considered" in back:
+        req.route = {k: v for k, v in old.items() if k not in ("routing_error", "fallback")}
+        if back := {k: v for k, v in back.items() if k not in ("routing_error", "not_considered")}:
+            req.route["fallback"] = back
     plan = _plan(req, p, cfg, max_esc)
     requested = plan[0]
     note = None

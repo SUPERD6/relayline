@@ -220,11 +220,12 @@ class TestModelNotAvailable(SkillCopy):
 
     def test_a_later_run_does_not_carry_the_error_on(self):
         """A resume shares the route of the run it goes on from; that run's record keeps its own."""
-        old = {"b": 4.0, "routing_error": "old"}
+        old = {"b": 4.0, "routing_error": "old", "fallback": {"routing_error": "old", "not_considered": "old", "x": 1}}
         req = delegate.Request(brief="x", to="codex", model=LUNA, effort="low", mode="read", cwd=self.work, route=old)
         delegate.first_plan(req, self.p, load_config(self.p), 1)
         self.assertNotIn("routing_error", req.route)
-        self.assertEqual(old["routing_error"], "old")
+        self.assertEqual(req.route["fallback"], {"x": 1})
+        self.assertEqual((old["routing_error"], old["fallback"]["routing_error"]), ("old", "old"))
 
 
 class TestCommandsWithABrokenSkill(SkillCopy):
@@ -294,6 +295,12 @@ class TestOlderCopy(SkillCopy):
             self.assertNotIn("not_considered", learn.three_way(self.p, 4, LEAD, ["codex"], 0, 10))
             got = learn.pick(self.p, 4, ["codex"], "save", mode="read")
         self.assertIn("did not consider: mode, kind (", got["not_considered"])
+
+    def test_a_copy_without_needs_or_verifiable_names_them_only_when_asked(self):
+        def tool(b):
+            return b
+        self.assertEqual(learn._call(tool, 4, needs=(), verifiable=True), (4, []))
+        self.assertEqual(learn._call(tool, 4, needs=("web",), verifiable=False), (4, ["needs", "verifiable"]))
 
     def test_the_tradeoff_of_the_lead_comparison(self):
         self.install(SHIPPED + """
