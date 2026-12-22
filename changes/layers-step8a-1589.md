@@ -3,4 +3,4 @@
   check of variable names (`childenv`) to `config`; which repository a linked worktree belongs to (`workbench`,
   `workbench_history`) to `gitpaths`; `exit_ok` (`delegate`) to `assessment`; the last reading of an approved piece
   before it lands (`grant_actions`) to the new `ccx/grantcheck.py`; and the checkpoint counts of `ccx_progress`
-  (`handoff_store`) to `mcp_handoff`. Wrong-way imports: 30 → 23 (#1589).
+  (`handoff_store`) to `mcp_handoff`. Seven wrong-way imports fewer (#1589).
