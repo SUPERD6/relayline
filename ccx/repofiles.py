@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from . import agents, holds
+from . import agents, holds, ledger
 from .config import Paths, hub_dir
 from .transcript import redact
 
@@ -364,9 +364,9 @@ def hold_changed(was: Seen | None, cwd: Path, record: dict) -> None:
 
 def _changed_by(h: dict, its: list[Item], cwd: Path) -> list[Item]:
     """The files of `its` that the run of hold `h` changed and that are not as they were before it. All of them when the
-    run's record is gone or says nothing."""
+    run's record is gone, cannot be read or says nothing."""
     try:
-        rec = json.loads((Paths(hub_dir()).runs / h["run_id"] / "run.json").read_text(encoding="utf-8"))
+        rec = ledger.load_run(Paths(hub_dir()), h["run_id"])          # asks again while another program holds it
         marks = {n: m for n, m in rec["repo_settings_marks"][h["kind"]].items() if shown(n, 200) in h["names"]}
         root = Path(ast.literal_eval(rec["repo_settings_root"]))
     except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RecursionError, SyntaxError):
