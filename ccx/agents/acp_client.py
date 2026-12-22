@@ -2,6 +2,8 @@
 itself and an agent CLI that speaks it (`agy acp`, ...). Standard library only; nothing here is about one vendor.
 
     python -I acp_client.py [--session ID] [--model M] [--effort E] [--mode A [--mode B]] [--quota NAME]
+                            [--usage-log JSON] [--setting NAME=VALUE ...]
+                            [--repo-top DIR --repo-file NAME ... --repo-own FILE ...]
                             -- <agent argv...>
 
 stdin: the task as text, then end of file. stdout: one JSON object per line, for ccx/agents/acp.py to read:
@@ -26,7 +28,8 @@ Out of quota it can go on retrying without a word for minutes. With --quota NAME
 quota, no model asked: Adapter.ask_quota) a silent run asks for it, and ends as "quota" only when the answer says the
 model's quota is used up, twice, SILENT_S apart, with nothing heard since and no tool running. Silence alone, an answer
 that cannot be read or quota that is left never ends a run: while there is some, a model may think for as long as it
-likes."""
+likes. An agent that says while it retries that the service refused (Qwen Code does) needs no question: see
+Client.notice."""
 from __future__ import annotations
 
 import json
@@ -38,11 +41,17 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
+from urllib.parse import unquote
 
 PROTOCOL = 1
 HANDSHAKE_S = 90.0           # each answer before the task is sent; the task itself is timed by ccx (run timeout, stall)
 FOLLOW_UPS = 2
+ONLY_LOOKS = ("read", "search", "fetch", "think", "switch_mode")      # kinds of tool calls that change no file
+PATH_KEY = re.compile(r"(?!.*(text|content))(.*(path|file|uri|dest|target))", re.IGNORECASE)      # `file_text` is what goes in
+PATCHED = re.compile(r"^(?:\*\*\* (?:Add|Update|Delete) File: |\*\*\* Move to: |(?:---|\+\+\+) (?:[ab]/)?|(?:rename|copy) to )([^\s][^\t\n]*)",
+                     re.MULTILINE)
 EXIT_GRACE_S = 5.0
 ALIVE_EVERY_S = 5.0
 SILENT_S = 60.0              # nothing heard for this long: ask whether the quota is used up; then at twice the time, ...
@@ -50,6 +59,16 @@ POLL_S, DRAIN_S = 0.5, 1.0   # how often to look whether the agent is still ther
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 APPROVE_ALL = ("--dangerously-skip-permissions", "--yolo", "--approve-all", "--allow-all")   # never through ccx
 AUTH_REQUIRED = -32000
+RATE_LIMIT_S = 90.0          # a 429 that is about speed passes within a minute or so: so long it may go on trying
+SPENT = re.compile(r"quota|balance|insufficient|billing|credit|payment|arrear", re.IGNORECASE)
+SPEED = re.compile(r"per[ -]?(second|minute)|/ ?min\b|rate.?limit|too many requests|\b[rt]pm\b|(try|retry).{0,20}\b(in|after)\b|"
+                   r"slow down|concurren|allocated quota", re.IGNORECASE)      # the last: Alibaba's words for tokens a minute
+# keys by their looks (ccx/transcript.py has the longer list, for whole conversations; this file runs without ccx)
+# where one starts: not inside a word, but also right after a line's end written as \n (JSON) and after a colour code
+KEY_LIKE = re.compile(r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])|(?<=\\u[0-9a-fA-F]{4})|(?<=\[[mK])|(?<=\dm))(?:(?:sk|xai|gsk)[-_](?=[\w-]{0,300}\d)[\w-]{16,}|"
+                      r"[prs]k_(?:live|test)_\w{10,}|AIza[\w-]{30,}|gh[opusr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|"
+                      r"AKIA[0-9A-Z]{16}\b|eyJ[\w-]{8,2000}\.[\w-]{8,}\.[\w-]*)|(?<=[Bb]earer )[\w.~+/=-]{16,}")
+SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS)$", re.IGNORECASE)
 LINE_ENDS = "\x85\u2028\u2029"          # what JSON leaves as it is and str.splitlines takes for a line's end
 FOLLOW_UP = ("ccx (the program running you) did not allow: {what}. Nobody can approve a request or answer a question "
              "during this run, and it stays refused: do not try to reach the same thing another way. Do what is left of "
@@ -57,18 +76,48 @@ FOLLOW_UP = ("ccx (the program running you) did not allow: {what}. Nobody can ap
              "not do under open_questions.")
 
 
+SECRETS: list[str] = []      # own_secrets(), filled by main
+
+
 class Failed(Exception):
     """The run cannot go on. `kind`: error | auth | model (this account cannot use the model that was asked for) |
-    refused | quota (`resets_at`, epoch seconds, when known) | rpc (the agent's own error answer, in its words) | gone (it ended by itself, stderr may say why); acp.py
-    reads what the last two are about."""
+    refused | quota (`resets_at`, epoch seconds, when known) | rpc (the agent's own error answer, in its words) |
+    gone (it ended by itself, stderr may say why); acp.py reads what the last two are about."""
 
     def __init__(self, text: str, kind: str = "error", resets_at: float | None = None):
         super().__init__(text)
         self.kind, self.resets_at = kind, resets_at
 
 
+def own_secrets() -> list[str]:
+    """The values of the keys this run was given, longest first: some services repeat the key in an error message, and what
+    is written here and on stderr is kept in ccx's records. A long part of one that holds spaces or line ends counts too:
+    what is passed on comes a line at a time. Not a plain word (POSTGRES_PASSWORD=postgres) and not the place of a key
+    file: those would be cut out of ordinary answers."""
+    out = set()
+    for v in (v for k, v in os.environ.items() if SECRET_NAME.search(k)):
+        whole = v.strip()
+        if len(whole) >= 8 and not (len(whole) < 16 and whole.isalpha() and (whole.islower() or whole.isupper())) \
+                and not (re.match(r"[~/\\]|[A-Za-z]:[\\/]", whole) and os.path.exists(os.path.expanduser(whole))):
+            out |= {whole, json.dumps(whole)[1:-1]}
+            out |= {p for p in re.split(r"\s+|\\n", whole) if len(p) >= 16 and "://" not in p and re.search(r"\d|[a-z][A-Z]", p)}
+    return sorted(out, key=len, reverse=True)
+
+
+def hidden(v):
+    """Text (also inside lists and dicts) without a key: those this run was given, and whatever looks like one, because a
+    program that signed in by itself keeps its key where ccx does not look."""
+    if isinstance(v, str):
+        for key in SECRETS:
+            v = v.replace(key, "[key]")
+        return KEY_LIKE.sub("[key]", v)
+    if isinstance(v, dict):
+        return {k: hidden(x) for k, x in v.items()}
+    return [hidden(x) for x in v] if isinstance(v, list) else v
+
+
 def emit(event: str, **fields) -> None:
-    line = json.dumps({"type": f"acp.{event}", **fields}, ensure_ascii=False)
+    line = json.dumps({"type": f"acp.{event}", **hidden(fields)}, ensure_ascii=False)
     for c in LINE_ENDS:                   # str.splitlines (acp.py, the logs' readers) would cut the line there
         line = line.replace(c, f"\\u{ord(c):04x}")
     # a lone surrogate from the agent must not end the run
@@ -85,7 +134,7 @@ def _list(v) -> list:
 
 
 def _short(v, n: int = 300) -> str:
-    text = " ".join(str(v or "").split())
+    text = hidden(" ".join(hidden(str(v or "")).split()))       # before the cut: half a key is not recognised any more
     return text if len(text) <= n else text[:n] + "..."
 
 
@@ -97,6 +146,28 @@ def has_json_object(text: str) -> bool:
         return isinstance(json.loads(text[a:b + 1]), dict)
     except (ValueError, RecursionError):
         return False
+
+
+def paths_in(given, key: str = "", deep: int = 0) -> list[str]:
+    """The files the input of a tool call names, whatever that tool calls them; also in the head lines of a patch."""
+    if isinstance(given, str):
+        if PATH_KEY.match(key) and "\n" not in given:
+            return [given]
+        return [p.rstrip() for p in PATCHED.findall(given)] if not deep or re.search("patch|diff|input", key, re.IGNORECASE) else []
+    if deep > 5 or not isinstance(given, (dict, list)):
+        return []
+    pairs = given.items() if isinstance(given, dict) else ((key, v) for v in given)
+    keys = [k for k, v in given.items() if isinstance(v, dict) or re.search(r"[./\\]", str(k))] if isinstance(given, dict) else []      # {"changes": {"a.txt": ...}}
+    return keys + [p for k, v in pairs for p in paths_in(v, str(k), deep + 1)]
+
+
+def alike(path: str) -> str:
+    """One spelling for a file: Windows and macOS take other letters' case, macOS an accent as a letter of its own, Windows
+    also `a.json.` and `a.json::$DATA`."""
+    if os.name == "nt":
+        drive, rest = os.path.splitdrive(re.sub(r"^\\\\\?\\(UNC\\)?", lambda m: "\\\\" if m[1] else "", path))
+        path = drive + re.sub(r"(:[^\\/]*|[. ]+)(?=[\\/]|$)", "", rest)
+    return unicodedata.normalize("NFC", os.path.normcase(path)).casefold()
 
 
 def values_of(option: dict) -> list[str]:
@@ -161,12 +232,24 @@ class Agent:
             from ccx.semantic_cli import launch_argv
             argv = launch_argv(argv)            # a batch shim never gets an argument cmd.exe would re-interpret
         self.name = Path(argv[0]).name
-        # same process group and console as this program: ccx's kill_tree reaches both. stderr goes to ccx's own reader
-        self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        # same process group and console as this program: ccx's kill_tree reaches both
+        self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.lines: queue.Queue = queue.Queue()
         self.noise = ""                   # the last line that was not a protocol message
         self.next_id = 0
         threading.Thread(target=self._read, daemon=True).start()
+        self.errors = threading.Thread(target=self._pass_on, daemon=True)
+        self.errors.start()
+
+    def _pass_on(self) -> None:
+        """Its stderr, on to ccx's own reader, without the key."""
+        try:
+            for raw in self.proc.stderr:
+                # other bytes stay as they are: ccx's reader knows the code page of a Windows console
+                sys.stderr.buffer.write(hidden(raw.decode("utf-8", "surrogateescape")).encode("utf-8", "surrogateescape"))
+                sys.stderr.buffer.flush()
+        except (OSError, ValueError):
+            pass
 
     def _read(self) -> None:
         try:
@@ -231,7 +314,10 @@ class Agent:
             self._taskkill()
         elif self.own_group:
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            os.killpg(os.getpgrp(), signal.SIGTERM)
+            try:
+                os.killpg(os.getpgrp(), signal.SIGTERM)
+            except OSError:                  # the result is still to be told
+                pass
         self.close(0.5)
 
     def _taskkill(self) -> None:
@@ -264,17 +350,80 @@ class Agent:
                 continue
 
 
+def counts(t: dict) -> dict:
+    """One usage report in ccx's four numbers. `input` is what was not cached: an agent whose total is input + output
+    counts the cached part inside its input (Qwen Code), one whose total also adds the cached part does not (agy)."""
+    def n(key: str) -> int:
+        v = t.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
+    fresh, cached, out = n("inputTokens"), n("cachedReadTokens"), n("outputTokens")
+    total, thought = n("totalTokens"), n("thoughtTokens")
+    if cached <= fresh and total in (fresh + out, fresh + out + thought):
+        fresh -= cached
+        out = total - fresh - cached         # with its thinking, where that is counted beside the answer
+    return {"input": fresh, "cached": cached, "cache_write": n("cachedWriteTokens"), "output": out}
+
+
+class UsageLog:
+    """The program's own record of its requests, for one that keeps it and says less over ACP: nothing (Kimi Code
+    2.10.2), or not the requests it makes for itself (Qwen Code 0.30.9). `about` says
+    which JSON lines files, which of their lines are this session's requests, and how a line names
+    the numbers. Only what came after `start` counts."""
+    KEYS = {"input": "inputTokens", "cached": "cachedReadTokens", "cache_write": "cachedWriteTokens",
+            "output": "outputTokens", "thinking": "thoughtTokens", "total": "totalTokens"}
+
+    def __init__(self, about: dict):
+        self.about, self.before = about, {}
+
+    def files(self, session: str | None) -> list[Path]:
+        if not session or not re.fullmatch(r"[\w-][\w.-]*", session):        # it becomes part of a path
+            return []
+        return [f for f in Path.home().glob(self.about["files"].removeprefix("~/").replace("{session}", session))
+                if f.is_file()]
+
+    def start(self, session: str | None) -> None:
+        self.before = {f: f.stat().st_size for f in self.files(session)}
+
+    def read(self, session: str | None) -> dict:
+        out, about = counts({}), self.about
+        for f in self.files(session):
+            with open(f, "rb") as h:
+                h.seek(self.before.get(f, 0))
+                for raw in h:
+                    try:
+                        line = _dict(json.loads(raw))
+                    except (ValueError, RecursionError):
+                        continue
+                    if about.get("line_type") and line.get("type") != about["line_type"]:
+                        continue
+                    if about.get("session") and line.get(about["session"]) != session:
+                        continue
+                    seen = _dict(line.get(about["object"])) if about.get("object") else line
+                    one = counts({theirs: seen.get(about[ours]) for ours, theirs in self.KEYS.items() if about.get(ours)})
+                    out = {k: v + one[k] for k, v in out.items()}
+        return out
+
+
 class Client:
     def __init__(self, agent: Agent, opts: dict):
         self.agent, self.opts = agent, opts
         self.session: str | None = None
         self.options: list[dict] = []        # the session's configOptions, as last reported
         self.modes: list[str] = []
+        self.kinds: dict[str, str | None] = {}         # tool call -> what kind it was said to be
         self.chosen: dict[str, str] = {}     # category -> the value this run was given
         self.level_in_name = False           # the model was asked for as <model>-<level>
         self.busy = False                    # the task is running (a change of model or mode now is the agent's own)
         self.quiet = False                   # session/load replays the old conversation: not this run's output
-        self.usage = dict.fromkeys(("input", "cached", "cache_write", "output"), 0)
+        self.usage = counts({})
+        self.log = UsageLog(json.loads(opts["usage-log"])) if opts["usage-log"] else None
+        self.logged_at = 0.0                 # when that was last read while it works
+        self.last_told = counts({})
+        self.mode_now: str | None = None     # as the session said when it was opened
+        self.slowed_at: float | None = None  # refused for speed since then, and nothing got through
+        self.refusal = ""
+        self.held = ""                       # text not passed on yet: say()
+        self.requests = counts({})           # this turn, for an agent that reports each request by itself
         self.turn_usage: dict | None = None
         self.refused: list[dict] = []
         self.said: list[str] = []            # the messages of this turn; the last one is the answer
@@ -301,7 +450,7 @@ class Client:
                 if "error" in msg:
                     e = _dict(msg["error"])
                     text = _short(e.get("message") or msg["error"], 600)
-                    data = _short(json.dumps(e["data"], ensure_ascii=False), 300) if e.get("data") else ""
+                    data = _short(json.dumps(hidden(e["data"]), ensure_ascii=False), 300) if e.get("data") else ""
                     raise Failed(f"{method}: {text}{' ' + data if data else ''}",
                                  "auth" if e.get("code") == AUTH_REQUIRED else "rpc")
                 if not isinstance(msg.get("result"), dict):
@@ -313,6 +462,7 @@ class Client:
         self.heard_at, self.ask_at, self.spent = time.monotonic(), SILENT_S, False
 
     def idle(self) -> None:
+        self.slowed()
         silent = time.monotonic() - self.heard_at
         if not self.opts["quota"] or self.running or silent < self.ask_at:
             return
@@ -327,17 +477,42 @@ class Client:
             raise Failed(f"quota used up: {self.agent.name} says so when asked, and has been silent for {silent:.0f}s",
                          "quota", got["resets_at"])
 
+    def notice(self, params: dict) -> None:
+        """A notification of the agent's own (Qwen Code 0.30.9: qwen/notify/session/retry-status). Whatever its name, one
+        with a `statusCode` says that the model's service refused and that the agent goes on trying: Qwen does for minutes
+        when the quota is used up. Then the run ends here, so that another agent can take over. A refusal that is about
+        speed (or does not say) may pass: that one ends the run only when nothing got through for RATE_LIMIT_S."""
+        code, words = params.get("statusCode"), params.get("errorMessage")
+        words = words if isinstance(words, str) else ""
+        if params.get("active") is False:
+            self.slowed_at = None
+        if params.get("active") is False or not self.busy or code not in (402, 429):
+            return
+        self.refusal = f"with {code}" + (f": {_short(words, 300)}" if words else "")
+        if code == 402 or SPENT.search(words) and not SPEED.search(words):
+            raise Failed(f"quota used up: {self.agent.name} was refused {self.refusal}", "quota")
+        self.slowed_at = self.slowed_at or time.monotonic()
+
+    def slowed(self) -> None:
+        if self.slowed_at and time.monotonic() - self.slowed_at > RATE_LIMIT_S:
+            raise Failed(f"quota used up or rate limited: {self.agent.name} has got no answer for {RATE_LIMIT_S:.0f}s, "
+                         f"refused {self.refusal}", "quota")
+
     def incoming(self, msg: dict) -> None:
         method, params = msg.get("method"), _dict(msg.get("params"))
         if "id" not in msg:
             if method == "session/update":
                 self.update(_dict(params.get("update")))
+            else:
+                self.notice(params)
+            self.slowed()
             return
         if method == "session/request_permission":
             answer, refused = deny(params)
             self.agent.send({"id": msg["id"], "result": answer})
             self.refused.append(refused)
             self.said.append("")             # what it said before asking is not its answer
+            self.say("", True)
             emit("denied", **refused)
             return
         self.agent.send({"id": msg["id"], "error": {"code": -32601, "message": f"ccx does not offer {method}"}})
@@ -345,25 +520,46 @@ class Client:
     # --- what the agent reports ---------------------------------------------------------------------------------
     def update(self, u: dict) -> None:
         kind = u.get("sessionUpdate")
+        if self.log and self.busy and time.monotonic() - self.logged_at >= ALIVE_EVERY_S:      # for --max-usd (ccx/livecap.py)
+            self.logged_at = time.monotonic()
+            if (now := self.used()) != self.last_told:
+                self.last_told = now
+                emit("usage", **now)
         if kind == "config_option_update":
-            self.options = [o for o in _list(u.get("configOptions")) if isinstance(o, dict)] or self.options
-            for category in ("model", "mode"):
+            if isinstance(u.get("configOptions"), list):
+                self.options = [o for o in u["configOptions"] if isinstance(o, dict)]
+            if self.busy:
+                self.check_settings("stopped")
+            for category in {"model", "mode", *self.chosen}:
                 o = self.option(category)
                 if o:
                     self.saw(category, o.get("currentValue"))
+                elif category == "mode" and category in self.chosen and not self.modes:
+                    self.saw(category, "none any more")
         elif kind == "current_mode_update":
-            self.saw("mode", u.get("currentModeId"))
+            self.mode_now = u.get("currentModeId")
+            self.saw("mode", self.mode_now)
         if self.quiet:
             return
+        if kind in ("agent_message_chunk", "agent_thought_chunk", "tool_call"):
+            self.slowed_at = None                            # the model answers; an update may be about a tool that still runs
         if kind == "agent_message_chunk":
+            one = _dict(u.get("_meta")).get("usage")         # Qwen Code: an empty chunk after each request
+            if isinstance(one, dict):
+                self.requests = {k: v + self.requests[k] for k, v in counts(one).items()}
+                if not self.log:
+                    emit("usage", **self.total())
             text = _dict(u.get("content")).get("text")
             if isinstance(text, str) and text:
                 if not self.said or u.get("messageId") != self.message_id:
                     self.said.append("")
+                    self.say("", True)
                 self.message_id = u.get("messageId")
                 self.said[-1] += text
-                emit("text", text=text)
+                self.say(text)
         elif kind in ("tool_call", "tool_call_update"):
+            self.check_paths(u)
+            self.say("", True)
             if kind == "tool_call":
                 self.said.append("")         # what it says after a tool call is a new message, ids or not
                 if u.get("name") == "ask_question":       # nobody is there to answer; it ends the turn like a refusal
@@ -388,6 +584,22 @@ class Client:
             self.alive_at = time.monotonic()
             emit("alive", what=_short(kind, 80))
 
+    def say(self, text: str, all_of_it: bool = False) -> None:
+        """Pass its words on a line at a time, a long line up to its last word (and the "Bearer" before it): a key
+        in two pieces would not be recognised in either. A run killed from outside loses what is still held here."""
+        self.held += text
+        cut = len(self.held) if all_of_it else self.held.rfind("\n") + 1
+        if not cut and len(self.held) > 2000:
+            cut = self.held.rfind(" ") + 1
+            if self.held[:cut].endswith("earer "):
+                cut = self.held.rfind(" ", 0, cut - 1) + 1
+        if cut:
+            emit("text", text=self.held[:cut])
+            self.held = self.held[cut:]
+        elif text and time.monotonic() - self.alive_at >= ALIVE_EVERY_S:
+            self.alive_at = time.monotonic()
+            emit("alive", what="text")
+
     def saw(self, category: str, value) -> None:
         """A report of the current model or mode: a run does not go on with one it was not given. Before the task is
         sent the reports are the settings' own way to the chosen value."""
@@ -396,15 +608,60 @@ class Client:
             raise Failed(f"{self.agent.name} changed its {category} from {want} to {_short(value, 80)} during the run; "
                          "stopped")
 
-    def total(self) -> dict:
-        t = _dict(self.turn_usage)
+    def check_paths(self, u: dict) -> None:
+        """A program that loads settings of the repository may do so the moment they are written (Kimi Code 2.10.2 started
+        a tool server from `.mcp.json` in the same run): it is ended when it says that it changes one. It does not wait for
+        an answer, so the file may be there by then; the next run asks the person about it."""
+        if not self.opts["repo-file"]:
+            return
+        call = str(u.get("toolCallId"))
+        before = self.kinds.get(call) if u.get("sessionUpdate") == "tool_call_update" else None     # it may leave it out
+        kind = self.kinds[call] = u.get("kind") or before
+        if kind in ONLY_LOOKS:
+            return
+        named = [_dict(x).get("path") for x in (*_list(u.get("locations")), *_list(u.get("content")))]
+        for path in [*named, *paths_in(u.get("rawInput"))]:
+            if isinstance(path, str) and (hit := self.held_file(path)):
+                raise Failed(f"{self.agent.name} was about to change {hit}, a file it takes settings from or starts programs "
+                             "by; stopped. Look at that file; make the change yourself or give it to another AI", "refused")
 
-        def n(key: str) -> int:
-            v = t.get(key)
-            return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else 0
-        now = {"input": n("inputTokens"), "cached": n("cachedReadTokens"), "cache_write": n("cachedWriteTokens"),
-               "output": n("outputTokens")}
+    def held_file(self, path: str) -> str | None:
+        """Which of the files this run may not change `path` names, by its name and by where its links lead. Only below
+        the repository's top folder: what is outside is not the repository's."""
+        if path.lower().startswith("file://"):
+            path = unquote(path[7:].lstrip("/") if os.name == "nt" else path[7:])
+        if os.name == "nt":
+            path = re.sub(r"^/([A-Za-z])/", r"\1:/", path)          # as Git Bash writes it
+        try:
+            both = [os.path.join(os.getcwd(), p) for p in {path, os.path.expanduser(path)}]       # not every program knows `~`
+            places = {p for full in both for p in (os.path.normpath(full), os.path.realpath(full), os.path.join(
+                os.path.realpath(os.path.dirname(full)), os.path.basename(full)))}
+            top = os.path.realpath(self.opts["repo-top"] or os.getcwd())
+            base = alike(top).rstrip(os.sep) + os.sep
+            own = {alike(os.path.realpath(f)) for f in self.opts["repo-own"]}
+        except (OSError, ValueError):
+            return _short(path, 200)                     # a name nobody can make sense of: not one to let through
+        for place in places:
+            if alike(place) in own:
+                return os.path.relpath(place, top) if place.startswith(top) else os.path.basename(place)
+            if alike(place).startswith(base):
+                low = alike(place)[len(base) - 1:].replace("\\", "/") + "/"
+                if hit := next((f for f in self.opts["repo-file"] if f"/{alike(f)}/".replace("\\", "/") in low), None):
+                    return hit
+        return None
+
+    def total(self) -> dict:
+        now = counts(_dict(self.turn_usage)) if self.turn_usage is not None else self.requests
         return {k: self.usage[k] + now[k] for k in now}
+
+    def used(self) -> dict:
+        """The whole run's numbers, so far or at its end: what it wrote down or what it said, whichever is more. Either can
+        lack some: the requests it does not mention, or the lines it did not get to write."""
+        try:
+            wrote = self.log.read(self.session) if self.log else {}
+        except OSError:
+            wrote = {}
+        return max(wrote, self.total(), key=lambda t: sum(t.values()))
 
     # --- the session --------------------------------------------------------------------------------------------
     def option(self, category: str) -> dict | None:
@@ -416,7 +673,8 @@ class Client:
     def set(self, category: str, value: str) -> None:
         o = self.option(category)
         r = self.call("session/set_config_option", {"sessionId": self.session, "configId": o["id"], "value": value})
-        self.options = [x for x in _list(r.get("configOptions")) if isinstance(x, dict)] or self.options
+        if isinstance(r.get("configOptions"), list):
+            self.options = [x for x in r["configOptions"] if isinstance(x, dict)]
 
     def current(self, category: str) -> str | None:
         v = _dict(self.option(category)).get("currentValue")
@@ -451,17 +709,24 @@ class Client:
             self.session = asked
         if not isinstance(self.session, str) or not self.session:
             raise Failed(f"{self.agent.name} opened no session")
+        if self.log:                         # before anything can fail: an earlier session's requests are not this run's
+            self.log.start(self.session)
         self.version = str(_dict(init.get("agentInfo")).get("version") or "")
         self.options = [o for o in _list(r.get("configOptions")) if isinstance(o, dict)]
         self.modes = [m["id"] for m in _list(_dict(r.get("modes")).get("availableModes"))
                       if isinstance(_dict(m).get("id"), str)]
+        self.mode_now = _dict(r.get("modes")).get("currentModeId")
         self.pick_mode()
+        self.pick_settings()
         self.pick_model()
         info = _dict(init.get("agentInfo"))
         for category, want in self.chosen.items():       # as it stands now, after every setting
             now = self.current(category)
-            if now is not None and now != want:
-                raise Failed(f"asked for {category} {want}, but {self.agent.name} reports {now}; the task was not sent")
+            if now != want and (now is not None or category == "mode" and not self.modes):
+                raise Failed(f"asked for {category} {want}, but {self.agent.name} reports {now or 'none any more'}; the task was not sent")
+        if self.modes and self.chosen.get("mode") not in (None, self.mode_now):
+            raise Failed(f"asked for mode {self.chosen['mode']}, but {self.agent.name} reports {self.mode_now}; the task was not sent")
+        self.check_settings("the task was not sent")
         emit("session", session_id=self.session, agent=_short(f"{info.get('name') or ''} {info.get('version') or ''}", 120),
              model=self.model_name(), effort=self.current("thought_level"), mode=self.chosen.get("mode"))
 
@@ -480,11 +745,34 @@ class Client:
                          f"{', '.join(offered) or 'none'}); nothing was started", "refused")
         self.chosen["mode"] = mode
         if self.modes:
-            self.call("session/set_mode", {"sessionId": self.session, "modeId": mode})
-            if option:                       # reported there too: that report is from before
-                option["currentValue"] = mode
+            said = self.current("mode")      # reported there too, by some
+            if mode != self.mode_now or said not in (None, mode):      # Kimi Code answers "Already in plan mode" with an error
+                self.mode_now = None
+                self.call("session/set_mode", {"sessionId": self.session, "modeId": mode})
+                self.mode_now = self.mode_now or mode            # what it reported meanwhile counts
+                if (option := self.option("mode")) and option.get("currentValue") == said:        # that report is from before
+                    option["currentValue"] = mode
         else:
             self.set("mode", mode)
+
+    def pick_settings(self) -> None:
+        """The settings that keep this program from doing everything unasked, whatever the person has set for themselves.
+        One it does not offer stops the run: nobody knows then what goes without asking."""
+        for name, _, value in (s.partition("=") for s in self.opts["setting"]):
+            option = self.option(name)
+            if option and option.get("category") in ("mode", "model", "thought_level"):
+                raise Failed(f"the setting {name} is the session's {option['category']}; nothing was started", "refused")
+            if option is None or value not in values_of(option):
+                raise Failed(f"{self.agent.name} offers no setting {name} = {value}; nothing was started", "refused")
+            self.chosen[name] = value
+            if self.current(name) != value:
+                self.set(name, value)
+
+    def check_settings(self, so: str) -> None:
+        """Unlike a model or a mode, one the program no longer reports counts as lost: it holds the permissions."""
+        for name, _, value in (s.partition("=") for s in self.opts["setting"]):
+            if self.current(name) != value:
+                raise Failed(f"{self.agent.name} does not confirm {name} = {value}; {so}", "refused")
 
     def pick_model(self) -> None:
         """The model asked for, checked against what the session offers and read back; none asked for: the account's
@@ -518,13 +806,16 @@ class Client:
     def turn(self, text: str) -> tuple[str, str]:
         """One message to the agent: (why it stopped, what it said last). Said before its last tool call or request is
         not an answer, and may hold JSON of its own: then the answer is empty."""
-        self.said, self.message_id, self.turn_usage = [], None, None
+        self.said, self.message_id, self.turn_usage, self.requests = [], None, None, counts({})
         self.running.clear()
         r = self.call("session/prompt", {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]},
                       timed=False)
-        if isinstance(r.get("usage"), dict):
-            self.turn_usage = r["usage"]
-        self.usage, self.turn_usage = self.total(), None
+        self.say("", True)
+        self.slowed_at = None
+        whole = r.get("usage") or _dict(r.get("_meta")).get("usage")     # Grok 1.0.118: under _meta
+        if isinstance(whole, dict):
+            self.turn_usage = whole
+        self.usage, self.turn_usage, self.requests = self.total(), None, counts({})
         reason = r.get("stopReason")
         if not isinstance(reason, str):
             raise Failed(f"{self.agent.name} ended the turn without saying why")
@@ -539,23 +830,27 @@ class Client:
             reason, answer = self.turn(text)
             turns += 1
             new = self.refused[before:]
-            if reason != "end_turn" or not new or has_json_object(answer) or turns > FOLLOW_UPS:
+            # "cancelled": nobody here cancelled; Grok Build 1.0.118 calls it that when a request was refused
+            if reason not in ("end_turn", "cancelled") or not new or has_json_object(answer) or turns > FOLLOW_UPS:
                 break
             text = FOLLOW_UP.format(what="; ".join(dict.fromkeys(f"{r['tool']} ({r['title']})" for r in new))[:800])
         self.busy = False
-        emit("result", session_id=self.session, stop_reason=reason, text=answer, usage=self.usage, turns=turns,
+        if self.log:
+            self.agent.close()               # its last line is written on the way out
+        emit("result", session_id=self.session, stop_reason=reason, text=answer, usage=self.used(), turns=turns,
              denied=len(self.refused), model=self.model_name())
 
 
 def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
-    opts: dict = {"session": None, "model": None, "effort": None, "quota": None, "mode": []}
+    opts: dict = {"session": None, "model": None, "effort": None, "quota": None, "usage-log": None, "mode": [], "setting": [],
+                  "repo-top": None, "repo-file": [], "repo-own": []}
     i = 0
     while i < len(argv) and argv[i] != "--":
         key = argv[i][2:] if argv[i].startswith("--") else ""
         if key not in opts or i + 1 >= len(argv):
             raise SystemExit(f"acp_client: unexpected argument {argv[i]!r}")
-        if key == "mode":
-            opts["mode"].append(argv[i + 1])
+        if isinstance(opts[key], list):
+            opts[key].append(argv[i + 1])
         else:
             opts[key] = argv[i + 1]
         i += 2
@@ -566,6 +861,7 @@ def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
 
 def main(argv: list[str], own_group: bool = False) -> int:
     opts, command = parse_args(argv)
+    SECRETS[:] = own_secrets()
     emit("start")                         # from here on the stream is this program's: without acp.result it was cut off
     task = sys.stdin.buffer.read().decode("utf-8", "replace").replace("\r\n", "\n")
     agent = client = None
@@ -579,18 +875,24 @@ def main(argv: list[str], own_group: bool = False) -> int:
         client.run(task)
         return 0
     except (Failed, OSError, ValueError) as e:
+        if client:
+            client.say("", True)
+        if agent and client and client.busy:
+            agent.send({"method": "session/cancel", "params": {"sessionId": client.session}})
+        own_log = agent and client and client.log
+        if own_log:                          # first: the last line of its own record is written on the way out
+            agent.abort()
         emit("result", session_id=client.session if client else None, stop_reason=None, text="",
              error=str(e) if isinstance(e, Failed) else f"could not start the agent: {e}",
-             kind=getattr(e, "kind", "error"), resets_at=getattr(e, "resets_at", None), usage=client.total() if client else {},
+             kind=getattr(e, "kind", "error"), resets_at=getattr(e, "resets_at", None), usage=client.used() if client else {},
              denied=len(client.refused) if client else 0, model=client.model_name() if client else None)
-        if agent:
-            if client and client.busy:
-                agent.send({"method": "session/cancel", "params": {"sessionId": client.session}})
+        if agent and not own_log:
             agent.abort()
         return 1
     finally:
         if agent:
             agent.close()
+            agent.errors.join(DRAIN_S)       # its last words; a process it left may hold the pipe open
 
 
 if __name__ == "__main__":

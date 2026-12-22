@@ -105,6 +105,15 @@ def codex_hook_command(*args: str, windows: bool | None = None) -> str:
     return ("& " if windows else "") + ccx_command(*args)
 
 
+def agy_hook_command(*args: str, windows: bool | None = None) -> str:
+    """The command for Antigravity's hook. On Windows it runs through cmd.exe (its docs), which drops the first and the
+    last quote of a line that starts with one; `call ` in front means the line no longer starts with a quote, so it
+    stays as written whether cmd gets it as `/c LINE` or `/d /s /c "LINE"` (`call` doubles a `^` and expands a `%`
+    once more: a Python path with one would not run, and the hook only stays silent). Not yet run by a real Antigravity (#613)."""
+    windows = os.name == "nt" if windows is None else windows
+    return ("call " if windows else "") + ccx_command(*args)
+
+
 def codex_hook_needs_call_operator(config_text: str) -> bool:
     """A ccx hook block written before the fix: on Windows its commands start with a quoted path and fail."""
     m = re.search(re.escape(TOML_BEGIN) + r"(.*?)" + re.escape(TOML_END), config_text, re.S)
@@ -183,12 +192,15 @@ def claude_memory_block(p: Paths) -> str:
 
 def lead_memory_block(p: Paths, agent: str) -> str:
     """For a lead whose context file can't @import: the snapshot inlined, naming the hub original (I6)."""
+    from . import agents, now_hook
     from .lead_slim import minimal_context_on
+    now = ""
+    if agent in agents.NAMES and not agents.get(agent).start_hook and now_hook.enabled(p):
+        now = "\n- 会话开始时运行 `ccx now` 查看当前项目的未结事项。"
     if minimal_context_on(p):
-        return minimal_memory_block()
+        return minimal_memory_block() + now
     snap = p.memory_index.read_text(encoding="utf-8") if p.memory_index.exists() else ""
-    from .agents import auto_routed
-    if agent in auto_routed():          # name the installed tools it delegates to (#1199)
+    if agent in agents.auto_routed():   # name the installed tools it delegates to (#1199)
         names = partners(agent)
         other = "、".join(short_name(n) for n in names) or "其他工具"
         delegate = _delegate_line(names)
@@ -200,7 +212,7 @@ def lead_memory_block(p: Paths, agent: str) -> str:
             f"{p.memory_index.as_posix()}）\n"
             f"- ccx 命令：`{ccx_command()}`（下文简写 ccx）\n"
             f"- 学到长期有效、{other} 也该知道的事实/偏好：`ccx mem add \"一句话\" --by {agent}`\n"
-            + delegate + shared_line()
+            + delegate + shared_line() + now
             + ("\n" + slim if slim else "") + "\n\n" + _defang_block_markers(snap.strip(), "memory"))
 
 
@@ -404,6 +416,59 @@ def drop_claude_hooks(data: dict, *, include_relay: bool = True) -> list[str]:
     if changed and not data["hooks"]:
         del data["hooks"]
     return changed
+
+
+AGY_GROUP = "ccx-takeover"          # ccx's own group in Antigravity's hooks.json; other groups are never touched
+
+
+def _agy_hooks_file() -> Path:
+    from .agents.now_sessions import _agy_home
+    return _agy_home() / "config" / "hooks.json"
+
+
+def drop_antigravity_hook(plan: Plan, why: str) -> None:
+    """Take ccx's group out of Antigravity's hooks.json, when it is there; a file ccx cannot read is left alone
+    without a warning (ccx's group cannot be told apart in it, and the feature is off)."""
+    f = _agy_hooks_file()
+    try:
+        data = json.loads(f.read_text(encoding="utf-8") or "{}") if f.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        return
+    if isinstance(data, dict) and AGY_GROUP in data:
+        data.pop(AGY_GROUP)
+        text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        plan.do(f"remove ccx's {AGY_GROUP} group from {f} ({why})", lambda: _write(f, text))
+
+
+def sync_antigravity_hook(p: Paths, plan: Plan) -> None:
+    """#610, experimental: Antigravity's SessionStart runs `ccx mem delta --as antigravity` (the takeover notice, a
+    handoff to it, one line on a handoff to another tool; nothing otherwise). Only with `hooks.antigravity_start = true` (default false: the person decides);
+    false takes ccx's group out again. The file is `~/.gemini/config/hooks.json` (https://antigravity.google/docs/hooks,
+    read 2026-12-22); ccx writes only its own top-level group and keeps every other one as it is."""
+    from .config import load_config
+    want = (load_config(p).get("hooks") or {}).get("antigravity_start", False) is True
+    if not want:
+        drop_antigravity_hook(plan, "hooks.antigravity_start is false")
+        return
+    f = _agy_hooks_file()
+    try:
+        data = json.loads(f.read_text(encoding="utf-8") or "{}") if f.exists() else {}
+    except (OSError, json.JSONDecodeError):
+        plan.warnings.append(f"{f} is not valid JSON; skipped the Antigravity start hook")
+        return
+    if not isinstance(data, dict):
+        plan.warnings.append(f"{f} is not a JSON object; skipped the Antigravity start hook")
+        return
+    group = {"enabled": True,
+             "SessionStart": [{"type": "command", "command": agy_hook_command("mem", "delta", "--as", "antigravity"),
+                               "timeout": 10}]}
+    if data.get(AGY_GROUP) == group:
+        return
+    verb = "update" if AGY_GROUP in data else "add"
+    data[AGY_GROUP] = group
+    text = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    plan.do(f"{verb} ccx's {AGY_GROUP} SessionStart group in {f} (experimental: Antigravity is told where another "
+            "tool stopped)", lambda: _write(f, text))
 
 
 def sync_hooks(p: Paths, plan: Plan) -> None:
@@ -731,6 +796,7 @@ def sync_all(p: Paths, apply: bool, parts: list[str]) -> Plan:
         sync_memory(p, plan)
     if "hooks" in parts:
         sync_hooks(p, plan)
+        sync_antigravity_hook(p, plan)
     if "mcp" in parts:
         import_codex_mcp(p, plan, quiet_missing="hooks" in parts)
         if apply:
@@ -770,6 +836,7 @@ def uninstall(p: Paths, apply: bool) -> Plan:
                     _anchor_file(p).parent.mkdir(parents=True, exist_ok=True)
                     _anchor_file(p).write_text(after, encoding="utf-8")
             plan.do(f"remove ccx hook block from {ct}", remove)
+    drop_antigravity_hook(plan, "uninstall")
     for _agent, f in memory_targets(include_located=True):
         if f.exists():
             old = f.read_text(encoding="utf-8")

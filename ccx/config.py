@@ -572,6 +572,9 @@ SETTINGS = {
     "routing.require_ready": (_bool, "true | false: prefer installed CLIs with local login evidence (default true)"),
     "routing.small_self_run": (_bool, "true | false: experimental small-task run refusal for leads; --force bypasses (default false)"),
     "routing.strict_escalate": (_bool, "true | false: experimental cheapest-rung guard for unchecked writes or strict interfaces (default false)"),
+    "routing.find_models": (_bool, "true | false: experimental: once a day, at session start, ask each tool's own program "
+                                   "which models the account has (no model is asked); a new one is said once and shown "
+                                   "by `ccx models`, never used by itself (default false)"),
     "routing.cold_start": (_bool, "true | false: experimental: with no learned outcome yet for the candidate "
                                   "vendors, task-routing's first rung takes its tier from the [cold_start] table "
                                   "(kind, difficulty b); a person's --to/--model/--tier/--provider (--effort with "
@@ -632,6 +635,7 @@ SETTINGS = {
     "lead.route_map": (_bool, "experimental: inject the trade-off map's split rule (v0: do everything yourself; "
                               "proven cells empty until #544) (default false)"),
     "lead.slim_context": (_bool, "experimental: minimal managed context and on-demand hook details (default false)"),
+    "lead.now_inject": (_bool, "experimental: offline ccx now at start and changes each turn (default false)"),
     "prompt.slim": (_bool, "true | false: a run given --mode write and no --check is not told what to do when the "
                            "task only asks for an answer (that sentence is left out); false = the text as before "
                            "(default true)"),
@@ -697,8 +701,11 @@ SETTINGS = {
     "hooks.timeout_s": (float, "seconds a session hook (ccx mem delta / turn) may run before it keeps completed hints and "
                                "exits 0; logged, shown by `ccx doctor` (0 = no limit)"),
     "hooks.takeover": (_bool, "true | false: at session start, tell the lead once when the other tool's newest "
-                              "session in this folder stopped mid-task, with the read-only command to take it over "
-                              "(default true)"),
+                              "session in this folder, or its own earlier conversation, stopped mid-task, with the "
+                              "read-only command to take it over (default true)"),
+    "hooks.antigravity_start": (_bool, "true | false: `ccx sync` puts ccx's SessionStart group into Antigravity's "
+                                       "~/.gemini/config/hooks.json, so Antigravity is told where another tool "
+                                       "stopped mid-task (experimental, default false; false takes it out again)"),
     "ui.lang": Setting(str, "zh | en: language of `ccx ui` and of the lines ccx writes into conversations (unset: the "
                             "page follows the browser, the lines stay English)", choices=("zh", "en")),
     "ui.agent_friendly": (_bool, "on | off: experimental fixed-layout ccx ui for desktop agents (default off)"),
