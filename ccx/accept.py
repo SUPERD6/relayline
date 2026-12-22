@@ -1086,8 +1086,7 @@ def _dependency_error(q, deps, known) -> str | None:
             # independent yes. Only an approval of this exact repair joins the two.
             if (it.get("verdict_run") != decision.target or not isinstance(verdict, dict)
                     or verdict.get("ok") is not True or verdict.get("soft")):
-                return (f"it waits on {i}: check the repair {decision.target} and confirm it "
-                        f"with `ccx q done {i} --ok 1` if it is right")
+                return f"it waits on {i}: {wq.repair_next(it, decision.target)}"
     return None
 
 

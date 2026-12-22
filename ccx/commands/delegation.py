@@ -1122,7 +1122,7 @@ def _cmd_verify(a) -> int:
     p = paths()
     with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
         result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-        more = queue.record_run_verdict(ledger.load_run(p, a.run_id)) or {}
+        more = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p) or {}
     _out({**result, **more})
     return 0
 

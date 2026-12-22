@@ -432,7 +432,19 @@ def verdict_fields(it: dict, ok: bool) -> dict:
     return fields
 
 
-def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
+def _redo_of(p, record: dict, first: str | None) -> bool:
+    """Is this run a resume of `first`, directly or through other resumes (a fix round is one too)? Not one that only
+    goes on in the same session with a new piece (`continued`)."""
+    rec, up, left = _records(p) if p else None, record, 50
+    while first and up and not up.get("continued") and left:
+        parent, left = up.get("resumed_from"), left - 1
+        if not isinstance(parent, str) or parent == first:
+            return parent == first
+        up = rec(parent) if rec else None
+    return False
+
+
+def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict | None:
     """Persist an explicit verify on the piece of that run: one still unverified, or a later change of the verdict it
     was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
     accept said about its merge stays), or the first word on a resume of the run it was rejected with. The answer is
@@ -456,8 +468,7 @@ def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
         with _lock(root):
             it = load(root)["items"].get(item_id, {})
             settled = it.get("verdict_run") or it.get("run")          # an item of an older ccx may not name it
-            redo = (it.get("verdict") is False and not record.get("continued")
-                    and bool(settled) and record.get("resumed_from") == settled)
+            redo = it.get("verdict") is False and _redo_of(p, record, settled)
             if rid not in (it.get("run"), settled) and not redo:
                 continue
             done = it["status"] == "done"
@@ -507,8 +518,11 @@ def repair_to_judge(it: dict) -> str | None:
     return None
 
 
-def repair_next(it: dict) -> str:
-    return f"check the repair {repair_to_judge(it)} and confirm it with `ccx q done {it['id']} --ok 1` if it is right"
+def repair_next(it: dict, run: str | None = None) -> str:
+    """What to do about it. ccx merges a piece once: what the repair changed after that merge is for the lead to merge."""
+    branch = f", merge what is new on its branch {it['branch']}" if it.get("merged") and it.get("branch") else ""
+    return (f"check the repair {run or repair_to_judge(it)}{branch} and confirm it with `ccx q done {it['id']} --ok 1` "
+            "if it is right")
 
 
 def _unaccepted(it: dict, gate: bool, q: dict) -> list[dict]:
@@ -1231,7 +1245,8 @@ def tree(q: dict) -> list[str]:
             who += f"  (fix {', '.join(it['blocked_by'])} first)"
         elif it.get("rejected"):
             who += "  (judged wrong: see `ccx q ls`)"
-        elif it["status"] == "done" and it.get("worktree") and (it.get("verdict") is not True or awaiting_merge(it)):
+        elif (it["status"] == "done" and it.get("worktree") and not it.get("merged")
+              and (it.get("verdict") is not True or awaiting_merge(it))):
             who += f"  (unmerged: {it.get('branch') or it['worktree']})"
         lines.append(f"{'  ' * depth}{it['id']} {it['status']:<11} {it['title']}{deps}{who}")
         for k in children(q, i):

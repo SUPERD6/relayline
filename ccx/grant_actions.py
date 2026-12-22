@@ -405,7 +405,7 @@ def _consume(p, gid, op, act, *, prepared=None, check=None, blocked=None):
 def _verify(p, gid, op):
     def act(args, live):
         result = verdicts.verify_locked(p, **args)
-        return {**result, **(wq.record_run_verdict(ledger.load_run(p, args["run_id"]), granted=True) or {})}, 0
+        return {**result, **(wq.record_run_verdict(ledger.load_run(p, args["run_id"]), granted=True, p=p) or {})}, 0
 
     with verdicts.verdict_lock(p, op["payload"]["run_id"], required=True):
         result = _consume(p, gid, op, act)
