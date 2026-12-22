@@ -143,7 +143,7 @@ def _notes(p, cfg: dict, agent: str, new: str) -> list[str]:
                 "`ccx models` (`ccx skills install`), or TASK_ROUTING_HOME points elsewhere"]
     out, tr = [], learn.module(p, "routing")
     family = tr.family(tr.load_priors(), agent, new)
-    if not learn.price_usd(p, agent, new, {"input_tokens": 1_000_000}):
+    if learn.price_usd(p, agent, new, {"input_tokens": 1_000_000}) is None:
         paid = agent in (cfg.get("providers") or {}) or agent in (cfg.get("pay_per_token") or {})
         out.append("no price known yet, looked up again when the published list is refreshed: until then " + (
             "ccx refuses to run it, as this tool is paid per token" if paid else

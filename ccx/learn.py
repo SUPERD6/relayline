@@ -94,21 +94,24 @@ def tier_plan(p: Paths, tradeoff, brief: str = "", minutes: float | None = None,
     return tr.tier_plan(tradeoff, brief, minutes, files, lead_ctx, policy)
 
 
+def _own_price(p: Paths, agent: str, model: str) -> dict | None:
+    """The price a person wrote for it: [providers.<agent>] prices."<model>". Not all three numbers: none."""
+    from .config import load_config
+    cfg = readscope.held(("config", str(p.hub), str(p.settings), str(p.user_tiers)), lambda: load_config(p))
+    row = (((cfg.get("providers") or {}).get(agent) or {}).get("prices") or {}).get(model)
+    whole = isinstance(row, dict) and all(type(row.get(k)) in (int, float) for k in ("input", "cached", "output"))
+    return row if whole else None
+
+
 def _priors(p: Paths, tr) -> dict:
     """The price table, with the price a person wrote ([providers.<name>] prices) for a model `ccx models use` put in use:
     it comes before the published one, and a model with one is no longer estimated."""
     pri = tr.load_priors()
-    put_in_use = pri.get("agent_prices")
-    if not put_in_use:
-        return pri
-    from .config import load_config
-    cfg = readscope.held(("config", str(p.hub), str(p.settings), str(p.user_tiers)), lambda: load_config(p))
-    for agent, models in put_in_use.items():
-        own = ((cfg.get("providers") or {}).get(agent) or {}).get("prices") or {}
+    for agent, models in (pri.get("agent_prices") or {}).items():
         for model in models:
-            if {"input", "cached", "output"} <= set(own.get(model) or ()):
+            if own := _own_price(p, agent, model):
                 key = models[model] = f"{agent}:{model}"
-                pri["prices"][key] = own[model]
+                pri["prices"][key] = own
                 for r in pri["rungs"]:
                     if (r["agent"], r["model"]) == (agent, model):
                         r.pop("price_assumed", None)
@@ -173,7 +176,7 @@ def self_vs_delegate(p: Paths, b: float, lead: str, best_rung: str, ctx_tokens: 
     """Section 4.4 of the plan: what doing it yourself costs (context you'd carry for the rest of the session)
     vs delegating (brief + sub cost + read-back/review). Uses the routing skill's estimates."""
     tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    pri, st = _priors(p, tr), tr.load_state()
     agent = best_rung.split(":", 1)[0]
     tradeoff = model_tradeoff(tradeoff)
     res = tr.route(b, pri, st, [agent], tradeoff=tradeoff, ctx_tokens=0)
@@ -515,9 +518,7 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     if key and key in pri["prices"]:
         pr = pri["prices"][key]
     else:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
-        from .config import load_config
-        cfg = readscope.held(("config", str(p.hub), str(p.settings), str(p.user_tiers)), lambda: load_config(p))
-        pr = ((((cfg.get("providers") or {}).get(agent) or {}).get("prices") or {}).get(model or ""))
+        pr = _own_price(p, agent, model or "")
         if not pr:
             return None
 
@@ -702,7 +703,7 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
     if b is None:
         return out
     tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    pri, st = _priors(p, tr), tr.load_state()
     sp = None
     if route.get("minutes"):
         try:

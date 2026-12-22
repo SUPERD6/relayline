@@ -252,6 +252,47 @@ def test_a_price_the_person_wrote_counts_for_the_pick_and_before_the_published_o
     assert mine and learn.price_usd(p, "deepseek", "deepseek-v5", USAGE) == mine
 
 
+def own_price(p, row: str) -> None:
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text(f'[providers.deepseek]\nprices."deepseek-v5" = {row}\n', encoding="utf-8")
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+
+
+def test_learning_and_the_comparison_use_the_price_the_person_wrote(p):
+    own_price(p, "{ input = 0.02, cached = 0.002, output = 0.05 }")
+    tr = learn.module(p, "routing")
+    pri = learn._priors(p, tr)
+    rung = next(r for r in pri["rungs"] if r["model"] == "deepseek-v5")
+    as_estimated = tr.attempt_cost(rung, 3, tr.with_benchmarks(pri, "code"))["usd"]
+    learn.record_outcomes(p, {"route": {"b": 3}, "attempts": [
+        {"agent": "deepseek", "model": "deepseek-v5", "effort": rung["effort"], "ae_usd": as_estimated}]}, True)
+    assert tr.load_state()["cost_factor"][tr.rung_key(rung)] == 1.0
+
+    seen = []
+    whole, tr.self_vs_delegate = tr.self_vs_delegate, lambda b, pri, st, lead, best, *a: seen.append(best["rung"])
+    try:
+        learn.self_vs_delegate(p, 3, "claude", tr.rung_key(rung), 1000, 5)
+    finally:
+        tr.self_vs_delegate = whole
+    assert seen == [tr.rung_key(rung)]
+
+
+@pytest.mark.parametrize("row", ["0.3", "{ input = 0.1, output = 0.2 }", '{ input = "a", cached = 0, output = 1 }'])
+def test_a_price_row_that_is_not_whole_is_no_price_and_stops_nothing_else(p, row):
+    own_price(p, row)
+    assert learn.price_usd(p, "deepseek", "deepseek-v5", USAGE) is None
+    assert learn.price_usd(p, "claude", "opus", USAGE)
+    assert "deepseek-flash" in picked(p, 3, ["deepseek"])[0]
+
+
+def test_a_free_model_is_not_said_to_have_no_price(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[providers.deepseek]\nprices."deepseek-v5" = { input = 0, cached = 0, output = 0 }\n',
+                            encoding="utf-8")
+    said = modeltable.use(p, load_config(p), "deepseek-v5", "deepseek-flash", "deepseek")["notes"]
+    assert not [n for n in said if "no price" in n]
+
+
 def test_another_tools_price_for_the_same_name_is_its_own(p):
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
     p.user_tiers.write_text(OWN % ("gw", "claude-opus-5-5"), encoding="utf-8")
