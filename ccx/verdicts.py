@@ -180,7 +180,8 @@ def verify_builtin(p: Paths, rung: str, b: float, ok: bool, agent_id: str | None
         ids = {agent_id, f"agent-{agent_id}"}
         lead = rung.split(":", 1)[0].removesuffix("-builtin")           # "claude-builtin:haiku:low" -> claude
         events = sessions.events(lead, since, set())[0]                     # the lead's own reader (#1199 step 4)
-        mine = [e for e in events if e.get("role") == "builtin" and e.get("session") in ids]
+        mine = [e for e in events if e.get("role") == "builtin" and e.get("session") in ids
+                and any(e["usage"].values())]                     # a line without tokens (an API error) costs nothing
         if mine:
             agent = rung.split("-")[0]
             each = [learn.price_usd(p, agent, e["model"], e["usage"]) for e in mine]

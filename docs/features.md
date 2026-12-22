@@ -1292,10 +1292,9 @@ codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart
 - Its price comes from ccx's table; if that does not have it, from your own prices (`[providers.<name>] prices` for a
   provider such as `deepseek`, `[pay_per_token.dsh] prices` for `dsh`; the others have none), then from the published
   list task-routing already keeps (models.dev), looked up again each time that list is refreshed. Until one of them
-  has it, the cost of its runs shows as unknown and only the pick estimates with the old model's price; a cap on what
-  a sub-agent's own sub-agents spend counts with it too; a tool paid per token refuses to run it, and a pick by
-  difficulty stays on its old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then, as
-  before.
+  has it, the cost of its runs shows as unknown, and only two places estimate with the old model's price: the pick, and
+  the cap on what a sub-agent's own sub-agents spend. A tool paid per token refuses to run it, and a pick by difficulty
+  stays on its old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then, as before.
 - While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
   difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error). ccx
   does not check that the new model is any good.

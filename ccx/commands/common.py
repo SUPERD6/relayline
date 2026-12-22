@@ -144,6 +144,11 @@ def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
     named = tiermodels.agent_of(cfg or {}, model)
     if named:
         return named
+    from .. import modeltable                       # a name `ccx models use` replaced is still its tool's; as in
+    was = [a for a, olds in modeltable.in_use(paths()).items()                # agent_of, never a tool paid per token
+           if model in olds and a in tiermodels.named()]
+    if len(was) == 1:
+        return was[0]
     m = model.lower()
     if m.startswith(("gpt", "o3", "o4", "codex")):
         return "codex"
@@ -151,9 +156,7 @@ def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
         return "claude"
     if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
         return "gemini"
-    from .. import modeltable                       # a name of their own that `ccx models use` replaced in the tiers
-    was = [a for a, olds in modeltable.in_use(paths()).items() if model in olds]
-    return was[0] if len(was) == 1 else None
+    return None
 
 
 CONTINUE_WINDOW_SEC = 3600      # the prompt cache lives 1 h: older sessions would be re-read at full price

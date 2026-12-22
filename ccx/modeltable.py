@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 
 CHANGES_KEEP = 50
+NOT_FOLLOWED = ("it is older than `ccx models` (`ccx skills install --replace --apply`), or TASK_ROUTING_HOME points "
+                "elsewhere")
 
 
 def path(p) -> Path:
@@ -113,6 +115,15 @@ def not_followed(p, uses: dict) -> list[str]:
                    if r["model"] in uses.get(r["agent"], {}) and not r.get("replaced_by")})
 
 
+def followed(p) -> bool:
+    """Whether the routing table in use reads this hub's replacements. When it does not, it takes a new model for the
+    old one, price included, so a cap on spending would be counted wrong."""
+    from . import learn
+    tr = learn.module(p, "routing")
+    return (hasattr(tr, "with_replacements")
+            and tr.state_path().with_name("models.json").resolve() == path(p).resolve())
+
+
 def _change(p, edit) -> dict:
     """Read, `edit(table)`, save, under a lock: two sessions changing it at once do not lose one of the two."""
     from . import oslock
@@ -178,12 +189,9 @@ def use(p, cfg: dict, new: str, old: str, agent: str | None = None, now: float |
     if not allowlist.verdict(cfg, agent, new)["allowed"]:
         raise ValueError(f"{agent}:{new} is not in security.allowed_models, the list of models the person allows. "
                          "Only the person adds one to it; then run this again")
-    tr = learn.module(p, "routing")
-    if _paid(cfg, agent) and not (hasattr(tr, "with_replacements")
-                                  and tr.state_path().with_name("models.json") == path(p)):
-        raise ValueError(f"{agent} is paid per token, and the routing table in use would price {new} as {old}: it is "
-                         "older than `ccx models` (`ccx skills install --replace --apply`), or TASK_ROUTING_HOME points "
-                         "elsewhere")
+    if _paid(cfg, agent) and not followed(p):
+        raise ValueError(f"{agent} is paid per token, and the routing table in use would price {new} as {old}: "
+                         f"{NOT_FOLLOWED}")
 
     def edit(table: dict) -> dict:
         olds = table.setdefault("use", {}).setdefault(agent, {})
