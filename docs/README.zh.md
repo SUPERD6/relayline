@@ -42,6 +42,7 @@
 | [relay](relay.zh.md) | 实验性的额度接力：一边用完额度，换另一边接着做 |
 | [relay-demo](relay-demo.zh.md) | 手动触发的接力演示（不是真的撞到额度） |
 | [quota-event-log](quota-event-log.zh.md) | 记录一次真实额度事件的模板和步骤 |
+| [demo-script](assets/demo-script.zh.md) | 自己录一段真实派活用的 60 秒录屏脚本 |
 
 ## 三、内部记录和历史
 

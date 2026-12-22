@@ -43,6 +43,7 @@ Most of these switches are off by default; the [advanced](advanced.md) page says
 | [relay](relay.md) | The experimental quota relay: continue on the other agent when one hits its limit |
 | [relay-demo](relay-demo.md) | A manual-trigger relay demo (not a natural quota event) |
 | [quota-event-log](quota-event-log.md) | A template and steps for recording a real quota event |
+| [demo-script](assets/demo-script.md) | A 60-second video script for recording a real hand-off by hand |
 
 ## 3. Internal records and history
 
