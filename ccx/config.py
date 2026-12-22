@@ -370,6 +370,11 @@ def subagent_switches(cfg: dict) -> dict:
     return {k: (c[k] if isinstance(c.get(k), bool) else d) for k, d in SUBAGENT_SWITCHES.items()}
 
 
+def codex_repo_settings_off(cfg: dict) -> bool:
+    """Whether a read-mode Codex run leaves out the task repository's own `.codex/` (default on)."""
+    return (cfg.get("codex_subagent") or {}).get("read_ignore_repo_settings", True) is not False
+
+
 def path_list(raw: str) -> list[str]:
     """`ccx config set` value for a list of folders: separated by ';' (a ':' is part of a Windows path)."""
     return [x.strip() for x in raw.replace("\n", ";").split(";") if x.strip()]
@@ -420,6 +425,14 @@ def _allowed_models(raw: str) -> list[str]:
 
 
 _allowed_models.__name__ = "list of agent:model"
+
+
+def _acp_agents(raw: str) -> list[str]:
+    from .agents import acp
+    return acp.checked(path_list(raw))
+
+
+_acp_agents.__name__ = "list of agent names"
 
 
 ROLE_DEFAULTS = {"mode": ("read", "write"), "review": ("auto", "on", "off"),
@@ -504,6 +517,8 @@ SETTINGS = {
                                                  "model arguments written by hand in [permissions] and "
                                                  "[providers].args: an unlisted one means the attempt is not "
                                                  "started (#1081)"),
+    "acp.agents": (_acp_agents, "agents driven over ACP instead of their own headless flags, separated by ';' (only "
+                                "antigravity can be; experimental); empty = none (docs/acp.md)"),
     "dispatch.cheap_first": (_bool, "experimental: cheap first attempt with independent --check; default false"),
     "check.baseline": Setting(str, "off (default) | on_fail: experimental clean-dispatch-tree failure comparison",
                               choices=("off", "on_fail")),
