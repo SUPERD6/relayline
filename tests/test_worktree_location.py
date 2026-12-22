@@ -317,3 +317,16 @@ class TestWorktreeLocation(StopEnv):
         self.assertFalse(dry["merged"])
         self.assertFalse(any("not a --worktree" in why for why in dry["why_not"]))
         self.assertEqual(Path(rec["cwd"]), self.work / ".ccx" / "worktrees" / out["run_id"])
+
+    def test_a_run_says_and_records_the_ignored_files_it_brought(self):
+        for name, text in {".gitignore": ".ccx/\n*.local\n", ".worktreeinclude": "*.local\n", "s.local": "x\n",
+                           "secret.local": "x\n"}.items():
+            (self.work / name).write_text(text, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "more")
+        r = self.piece()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("copied 1 file(s) named in .worktreeinclude; left out secret.local", r.stderr)
+        rec = json.loads((self.hub / "ccx" / "runs" / json.loads(r.stdout)["run_id"] / "run.json").read_text("utf-8"))
+        self.assertEqual(rec["worktree_files"]["copied"], ["s.local"])
+        self.assertTrue((Path(rec["cwd"]) / "s.local").is_file())

@@ -219,7 +219,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `run.preflight_files`（`false`） | 简报或 `git diff -- 路径` 检查点名的文件不存在就在启动子 agent 前停下（额外的窄规则；关闭时与以前完全一样）；`--no-preflight-files` 跳过（[简报检查](brief-check.zh.md)） | 实验性 |
 | `run.max_usd`（0） | 默认的 `--max-usd`；0 = 不限 | 普通功能 |
 | `sessions.archive`（`after_run`）、`sessions.auto_archive_hours`（2） | 结束的子会话何时归档（`after_run`、`hours`、`off`）；环境变量 `CCX_NO_AUTO_ARCHIVE=1`、`CCX_NO_START_ARCHIVE=1` | 普通功能 |
-| `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`） | worktree 放哪、从哪开始 | 普通功能；`worktree.location = inside` 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |
+| `worktree.location`（`sibling`）、`worktree.fetch`（`true`）、`worktree.fetch_timeout`（15）、`worktree.base`（`head`）、`worktree.link`（无） | worktree 放哪、从哪开始、链接哪些依赖文件夹 | 普通功能；`worktree.location = inside` 实验性（只用假智能体 CLI 和 Git 验证，没用真实智能体 CLI，也没验证 Codex 项目信任继承） |
 | `lanes.default`（0）、`lanes.max_tokens`（200000）、`lanes.max_blocks`（5） | `batch` 和 `q run` 的热车道 | 已测不推荐当默认（比十次新运行便宜约 40%，是一次合并运行的 4–5 倍；[报告](research/2026-10-25-warm-lanes.zh.md)） |
 | `wake.enabled`（`true`）、`wake.trust_socket`（`true`） | `--bg` 运行结束时给主导一行 | 普通功能；Codex 桌面唤醒钩子实验性（没实际跑过） |
 | `handoff.auto_wake`（`false`） | `ccx handoff` 投递时写入目标端下一轮定向唤醒提示（默认关闭；拒绝广播 `--to any`、自唤醒与回执循环；#1499） | 实验性（仅自动化测试，真实两端会话实测待补） |

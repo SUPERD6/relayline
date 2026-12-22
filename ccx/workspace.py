@@ -18,8 +18,8 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import ledger, printed
-from .config import Paths, check_no_cwd_exe, load_config, worktree_location
+from . import ledger, printed, worktree_files
+from .config import Paths, check_no_cwd_exe, load_config, worktree_link, worktree_location
 from .verdicts import _hard_verdict, verify
 from .runners import exe_path, real_objects
 
@@ -235,7 +235,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
         raise RuntimeError("--worktree needs a git repository")
     root = canonical(top.stdout.strip())
     cfg = load_config()
-    location = worktree_location(cfg)
+    location, links = worktree_location(cfg), worktree_link(cfg)
     if base is None:
         base = worktree_base(cfg)
     elif base not in WORKTREE_BASES:
@@ -258,6 +258,11 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
             r = subprocess.run([exe_path("git"), "worktree", "add", *args], cwd=root, env=real_objects(),
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode == 0:
+                done = worktree_files.bring(root, wt, links)
+                if done:
+                    print(worktree_files.note(done), file=sys.stderr)
+                    if base_info is not None:
+                        base_info["worktree_files"] = done
                 return wt
             if n + 1 == tries or not _WT_RACE.search(r.stderr or ""):
                 break

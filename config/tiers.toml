@@ -115,6 +115,10 @@ fetch_timeout = 15        # seconds; a failed or timed-out fetch only warns (set
 # head = start from the local HEAD (unchanged default; warns before the sub-agent starts when HEAD trails the upstream);
 # upstream = start from the current branch's @{upstream} (no upstream or detached HEAD: HEAD, with a note). ccx run --base
 base = "head"
+# Dependency folders a new worktree gets as links to this checkout's, e.g. ["node_modules", ".venv"]; [] = none. Only
+# folders git ignores; one that leads back into this checkout (workspace, editable install) is left out and said.
+# Small ignored files come along by naming them in a .worktreeinclude file (.gitignore syntax) in the repository.
+link = []
 
 # 整个流程的档位（task-routing 的 tier_plan，docs/DECISIONS.md「档位」）：--tradeoff save|balanced|fast|cheapest
 # 不只选模型，还决定每块活谁做：self = 主导自己做；ccx2 = 交给 ccx、主导验收（模型按 save 选）；

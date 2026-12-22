@@ -1012,6 +1012,14 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   本地已和它分叉时，提示改为用 `git pull --rebase` 或 `git pull` 自己把 upstream 合进来），否则合并会把这些提交
   一起带进来，等于隐式 pull。续跑的运行沿用它所接续那次运行的起点；续跑链断了（记录缺失或读不了、成环、超过
   20 次续跑）时拒绝合并并说明 `cannot tell where this run started`，不退回 merge-base 算法。
+  新 worktree 里只有 git 跟踪的文件。有两种办法多带一点；带不了的只在 stderr 说一行（运行记录里是 `worktree_files`），不会让运行停下：
+  一是仓库根目录的 `.worktreeinclude`（写法同 .gitignore，Claude Code 给自己的 worktree 也读这个文件），里面点名的、被 git
+  忽略的小文件会复制过去，最多 500 个、共 50 MB；可能装着密钥的（`.env`、`*.pem`、名字带 secret 或 token、内容里认出密钥）
+  不带，只报名字，因为子智能体可能是另一家的。二是 `ccx config set worktree.link "node_modules;.venv"` 点名的依赖文件夹
+  （默认没有）：不复制，用链接。worktree 里建一个真文件夹，里面每一项是指向当前检出的符号链接，所以在那边装包或升级也会改到当前检出。
+  git 没忽略的文件夹不链接；会绕回当前检出的（npm / pnpm 工作区、可编辑方式安装的 Python 包）也不链接，否则测试跑的是
+  当前检出的代码，不是这次改动。Windows 上要打开「开发人员模式」；ccx 不建 junction，因为有人报告过 `git worktree remove`
+  会把 junction 指向的内容一起删掉。只用假智能体 CLI 和真 Git 测过。
   两种合并（不论 `--base head` 还是 upstream）都合运行 worktree 当前检出的分支，且只在它是这次运行或其续跑链上某次
   运行的 `ccx/<id>` 时才合；worktree 处于 detached HEAD 或被切到别的分支时拒绝（`the worktree is not on a branch`
   / `the worktree is on X, not ...`），不按队列在运行结束时记下的分支名去合；`ccx q accept` 会提示把 worktree
