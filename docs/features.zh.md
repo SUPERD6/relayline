@@ -508,6 +508,8 @@ Electron），四条命令会把它们算进数字里：
   照旧算进去，所以它和 `CCX_ZSTD_DECODER=none`（完全不读缓存）并不完全一样。
 - 没能完整读完的文件（损坏、被截断、超过上限、超时、没有解码器）记在 `codex_compressed_unread` 里；被截断的文件已读到
   的部分照用。`ccx trial report` 还把主导会话没读全的那次委派运行列在 `unmeasured` 里（那个文件同时也算进 `codex_compressed_unread`）。
+- 没压缩的会话文件，如果用量的写法这个版本的 ccx 不认识（比如新版 Codex 给字段改了名，#1564），上面这几个报告把它记在
+  `codex_format_unread` 里：读得懂的部分照用，其余说明缺了，不当成 0。运行的用量读不懂时，这次运行的费用记为未知。
 
 下面这些输出会说有几个压缩文件没有完整读到（`codex_compressed_unread`）：
 

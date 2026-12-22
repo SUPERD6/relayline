@@ -165,12 +165,14 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
     for r in rows:
         if r.get("type") == "selfrun" and r.get("trial") == t["id"]:
             u = r.get("usage4") or {}
+            from .agents.codex_log import UNKNOWN_FORM
             from .context import turn_tokens
             out.append({"arm": "self", "bucket": r.get("bucket") or bucket(r.get("kind"), r.get("b")),
                         "lead_tokens": turn_tokens(u) + int(u.get("output_tokens", 0) or 0),
                         "lead_usd": r.get("ae_usd") or 0.0, "sub_usd": 0.0,
                         "minutes": round((r.get("seconds") or 0) / 60, 1), "ok": bool(r.get("ok")),
-                        "judged": "lead", "agent": r.get("agent")})
+                        "judged": "lead", "agent": r.get("agent"),
+                        **({"unmeasured": UNKNOWN_FORM} if r.get("usage4") == {} else {})})
         elif not r.get("type") and r.get("trial") == t["id"]:
             end_ts = float(r["ts"]) + float(r.get("seconds") or 0) + TAIL_S
             lead = _lead(p, r.get("caller") or "claude", float(r["ts"]), min(end_ts, now),
@@ -276,8 +278,8 @@ def summarize(p: Paths, t: dict | None = None, compressed: bool = False) -> dict
     # Compressed Codex files not read in full, whichever run's window they fell in (one count per file, the same
     # file is in several runs' windows). Shown only when there are any, like `ccx report`'s field (#904).
     unread = {n for s in every for n in s.get("unread_files") or []}
-    if unread:
-        res["codex_compressed_unread"] = len(unread)
+    from .usage import unread_fields
+    res |= unread_fields(unread)
     if t.get("void"):                      # the numbers stay visible; no saving and no result are claimed
         return res | {"void": t["void"], "compare": {}, "saving_per_task_usd": None, "saving_ci95": None,
                       "enough": False, "note": f"void: {t['void']} — no result is claimed from this trial"}
@@ -361,6 +363,10 @@ def markdown(s: dict) -> str:
         missed = "could not be read in full" if rolloutcache.available() else "were not read"
         lines += ["", f"{n} compressed Codex session file(s) (.jsonl.zst) changed since the delegated runs started {missed}: "
                   "spend by other sessions in those windows may be missing from the numbers above."]
+    if n := s.get("codex_format_unread"):
+        from .agents.codex_log import UNKNOWN_FORM
+        lines += ["", f"{n} Codex session file(s) changed since the delegated runs started record {UNKNOWN_FORM}: spend by "
+                  "those sessions is missing from the numbers above."]
     for arm, label in (("delegated", "Delegated with ccx"), ("native", "Claude Code's own helpers / workflow")):
         c = (s.get("compare") or {}).get(arm)
         if not c or not s["arms"].get(arm, {}).get("n"):

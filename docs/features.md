@@ -981,6 +981,9 @@ Four commands read them into their numbers, when the machine can decode zstd (Py
 - A file that could not be read in full (damaged, cut off, over a limit, out of time, no decoder) is counted in
   `codex_compressed_unread`; what was read of a cut-off one is used. `ccx trial report` also lists a delegated run whose
   lead session was not read in full under `unmeasured` (that file is counted in `codex_compressed_unread` too).
+- A plain session file whose usage is in a form this ccx does not know (a newer Codex that renamed a field, #1564) is
+  counted in `codex_format_unread` by the same reports: what could be read is used, and the rest is said to be missing,
+  not counted as 0. A run with such usage is of unknown cost.
 
 These outputs say how many compressed files they did not read in full (`codex_compressed_unread`):
 
