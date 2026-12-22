@@ -40,6 +40,8 @@ def cmd_models(a) -> int:
                 print(f"{r['agent']}: " + (" · ".join(f"{t} {m}" for t, m in r["tiers"].items()) or "no tiers"))
                 for old, new in r["replaced"].items():
                     print(f"  {new} runs in place of {old} (ccx models back --agent {r['agent']})")
+                    if got := r["compared"].get(old):
+                        print(f"    {modeltable.said(got, r['agent'])}")
                 left = r["not_used"] or {}
                 for m, at in (left.get("new") or {}).items():
                     how = (f"Try it: ccx run --to {r['agent']} --model {m}; put it in use: ccx models use {m} --for OLD"

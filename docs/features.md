@@ -1271,8 +1271,14 @@ it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the prog
   estimates with the old model's price; a tool paid per token refuses to run it. A full Claude name
   (`claude-opus-5-5`) is priced as its alias until then, as before.
 - While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
-  difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error). ccx
-  does not check that the new model is any good.
+  difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error).
+- Whether it does worse than the old one is read from your judged runs: the share not right the first time since the
+  change, next to the old model's in the 90 days before it, over the kinds of work and efforts both did. ccx looks at
+  every tenth judged piece, needs 20 of the old model, and warns when equally good models would differ that much less
+  than one time in 20. `ccx models` shows the numbers; `ccx verify` says it once when it happens (`model_note`), and
+  again only when it got worse. ccx never goes back by itself: that is `ccx models back`. By chance alone, an equally
+  good model is called worse in up to about 1 change in 10; one that fails 30 % instead of 10 % is caught in about 6 of
+  10 cases (20 old pieces) to 8 of 10 (40), within 60 pieces.
 - A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
   that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.
 - Not followed: `[lead]` and `[lead_by_task]` (what your own conversation runs on) and task-split's time estimates per

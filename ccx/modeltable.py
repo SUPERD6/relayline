@@ -5,7 +5,7 @@ change back.
   {"v": 1,
    "use": {"codex": {"gpt-6.1-sol": "gpt-6.5-sol"}},
    "seen": {"codex": {"gpt-6.5-sol": "gpt-6.1-sol"}},
-   "changes": [{"at": 1766400000, "agent": "codex", "before": {}}]}
+   "changes": [{"at": 1766400000, "agent": "codex", "before": {}, "told": 0.5}]}
 
 `use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. `seen` keeps every model ever put in use, with
 the name in ccx's tables it ran for: `back` leaves it, so that what its runs cost can still be worked out. The tables that start a model follow it: [tiers],
@@ -22,6 +22,10 @@ from pathlib import Path
 CHANGES_KEEP = 50
 NEW_DAYS = 30          # how long a model that turned up in a tool's own list is shown as one to try
 CHECK_EVERY_S = 86400
+OLD_DAYS = 90          # how far back the replaced model's work is read
+LOOK_EVERY = 10        # judged pieces of the new model between two looks: a look at each one would warn by chance too often
+OLD_MIN = 20
+CHANCE = 0.05          # warn when equally good models would differ this much less often than this
 
 
 def path(p) -> Path:
@@ -268,8 +272,92 @@ def _touched(stamp: Path) -> float:
     return at if at < time.time() + 60 else 0
 
 
+def _since(table: dict, agent: str, old: str) -> tuple[dict, str] | None:
+    """The change that put the model in use that runs for `old` now, and the model that ran before it."""
+    after = table["use"].get(agent) or {}
+    for c in reversed(table["changes"]):
+        if c["agent"] == agent:
+            if c["before"].get(old, old) != after.get(old, old):
+                return c, c["before"].get(old, old)
+            after = c["before"]
+    return None                            # older than CHANGES_KEEP changes
+
+
+def _chance(bad: int, n: int, old_bad: int, old_n: int) -> float:
+    """How often `bad` or more of the `n` would be among the bad ones if both models were equally good (Fisher)."""
+    from math import comb
+    k = bad + old_bad
+    return sum(comb(n, x) * comb(old_n, k - x) for x in range(bad, min(n, k) + 1)) / comb(n + old_n, k)
+
+
+def compare(p, table: dict, agent: str, old: str, pieces: list[dict] | None = None) -> dict | None:
+    """How the model that runs for `old` has done since it was put in use, next to the one before it: judged pieces of
+    real work not right the first time, over the kinds of work and efforts both did. {"new", "before", "judged": pieces
+    of the new one so far, "bad", "n", "old_bad", "old_n", "worse"}: the counts are those of the last look (every
+    LOOK_EVERY pieces), "worse" None while there are too few."""
+    from . import ways
+    if not (found := _since(table, agent, old)):
+        return None
+    change, before = found
+    new, at = table["use"][agent][old], change["at"]
+    if pieces is None:
+        pieces = ways.pieces(p, days=(time.time() - at) / 86400 + OLD_DAYS)
+    done: dict[str, list] = {new: [], before: []}
+    for x in sorted(pieces, key=lambda x: x.get("ts") or 0):
+        model, effort = x.get("began") or (None, None)
+        ts = x.get("ts") or 0
+        if x["judged"] and x["agent"] == agent and (
+                model == new and ts >= at or model == before and at - OLD_DAYS * 86400 <= ts < at):
+            done[model].append(((x["kind"], effort),
+                                not x["first_right"] or x["opening_failed"] or x["attempt_failed"]))
+    had = {group for group, _ in done[before]}
+    mine = [x for x in done[new] if x[0] in had]
+    look = mine[:len(mine) // LOOK_EVERY * LOOK_EVERY]
+    did = {group for group, _ in look}
+    theirs = [x for x in done[before] if x[0] in did]
+    out = {"new": new, "before": before, "judged": len(mine), "n": len(look), "bad": sum(b for _, b in look),
+           "old_n": len(theirs), "old_bad": sum(b for _, b in theirs), "worse": None}
+    if look and len(theirs) >= OLD_MIN:
+        out["worse"] = out["bad"] / out["n"] > out["old_bad"] / out["old_n"] and _chance(
+            out["bad"], out["n"], out["old_bad"], out["old_n"]) <= CHANCE
+    return out
+
+
+def said(got: dict, agent: str) -> str:
+    """`compare` in words."""
+    if got["worse"] is None:
+        return (f"{got['judged']} judged pieces so far; compared with {got['before']} from {LOOK_EVERY} on"
+                + (f", which needs {OLD_MIN} of its own before the change ({got['old_n']})" if got["n"] else ""))
+    counts = (f"not right the first time: {got['bad']} of {got['n']} pieces, {got['before']} before it "
+              f"{got['old_bad']} of {got['old_n']}")
+    return (f"looks worse than {got['before']}. {counts[0].upper()}{counts[1:]}. Go back: ccx models back --agent {agent}"
+            if got["worse"] else counts)
+
+
+def after_verdict(p, record: dict) -> str | None:
+    """A verdict just came in: the line to show when it makes a model put in use look worse than the one before it, None
+    otherwise. Said once, and again only when the share that went wrong grew (`told` in that change)."""
+    uses, agent = in_use(p), record.get("provider") or record.get("to")
+    ran = {a.get("model") for a in record.get("attempts") or () if isinstance(a, dict)}
+    for old in [old for old, new in uses.get(agent, {}).items() if new in ran]:       # none: no run is read
+        got = compare(p, read(p), agent, old)
+        if not got or not got["worse"]:
+            continue
+
+        def edit(table: dict, share=got["bad"] / got["n"]) -> bool:
+            found = _since(table, agent, old) if table["use"].get(agent, {}).get(old) == got["new"] else None
+            if not found or share <= found[0].get("told", 0):
+                return False
+            found[0]["told"] = share
+            return True
+        if _change(p, edit):
+            return f"{got['new']} {said(got, agent)}"
+    return None
+
+
 def rows(p, cfg: dict) -> list[dict]:
-    """One row per tool: {"agent", "tiers": {tier: "model effort"}, "replaced": {old: new}, "not_used": see above}."""
+    """One row per tool: {"agent", "tiers": {tier: "model effort"}, "replaced": {old: new}, "compared": {old: see
+    `compare`}, "not_used": see above}."""
     uses, out = in_use(p), {}
     for name, tier in (cfg.get("tiers") or {}).items():
         for agent, row in tier.items() if isinstance(tier, dict) else ():
@@ -278,5 +366,11 @@ def rows(p, cfg: dict) -> list[dict]:
     from . import agents
     can_say = [a for a in agents.NAMES if agents.get(a).ask_models]
     out.update({a: {} for a in can_say if a not in out and not_used(p, cfg, a)})
+    table, pieces = read(p) if uses else {}, None
+    if uses:
+        from . import ways
+        first = min((c["at"] for c in table["changes"]), default=time.time())
+        pieces = ways.pieces(p, days=(time.time() - first) / 86400 + OLD_DAYS)
     return [{"agent": a, "tiers": out.get(a, {}), "replaced": uses.get(a, {}),
+             "compared": {old: got for old in uses.get(a, {}) if (got := compare(p, table, a, old, pieces))},
              "not_used": not_used(p, cfg, a) if a in can_say else None} for a in dict.fromkeys([*out, *uses])]

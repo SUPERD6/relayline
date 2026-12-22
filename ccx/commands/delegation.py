@@ -1121,8 +1121,14 @@ def _cmd_verify(a) -> int:
     from .. import queue
     p = paths()
     result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-    waits = queue.record_run_verdict(ledger.load_run(p, a.run_id))
-    _out({**result, "not_merged": waits} if waits else result)
+    record = ledger.load_run(p, a.run_id)
+    waits = queue.record_run_verdict(record)
+    try:
+        from .. import modeltable
+        worse = modeltable.after_verdict(p, record)
+    except Exception:  # noqa: BLE001 — a remark; the verdict is already recorded
+        worse = None
+    _out({**result, **({"not_merged": waits} if waits else {}), **({"model_note": worse} if worse else {})})
     return 0
 
 
