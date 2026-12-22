@@ -127,8 +127,9 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
      一句话建议，不自己去记；
    - 用户钉了型号（带不带推理强度都行）：写进这一块的 `"model"`（和 `"effort"`）。队列就用它跑，不让别的型号或别家顶上
      （#941、#1599）；用不了时这一块停下并说明，由你去问用户。他换了型号：`ccx q done <id> --ok 0`；
-     用 `ccx q add --plan` 重新加这一块（计划里只写它，保留 `depends_on`、`files`、`check`，换上新的 `model`）；新的验收后，
-     旧块有 worktree 就先删（`git worktree remove --force`），再 `ccx q done <旧 id> --ok 1 --note "由 <新 id> 完成"`，放行等
+     用 `ccx q add --plan` 重新加这一块（计划里只写它，保留 `files`、`check`，换上新的 `model`；`depends_on` 写队列编号，如
+     `q2`，就是 `ccx q ls --long` 里旧块的 `deps`）；新的验收后，旧块有 worktree、又没有别的未验收的块在用，就先删
+     （`git worktree remove --force`），再 `ccx q done <旧 id> --ok 1 --note "由 <新 id> 完成"`，放行等
      旧块的那些。不要对旧块 `q accept`，不管 `not_merged` 怎么提示：那会把旧块的半成品合到新块上面。（拆出来的子块：父块也要
      同样 `q done --ok 1`。）这里只写用户钉的，不写路由的预估（那个是 `rung`）。
      只钉推理强度、不钉型号做不到；

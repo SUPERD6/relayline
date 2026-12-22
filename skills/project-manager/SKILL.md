@@ -190,8 +190,9 @@ asking again; only step 2's one question and what step 7 lists stop you.
    - a model the person pinned (with or without an effort): write it into the piece as `"model"` (and `"effort"`). The
      queue runs exactly that and lets no other model or vendor take over (#941, #1599); when it cannot be used the
      piece stops and says so, and you ask the person. With their new choice: `ccx q done <id> --ok 0`; add the piece again
-     with `ccx q add --plan` (a plan of that one piece with its `depends_on`, `files` and `check`, and the new `model`);
-     once the new one is accepted, remove the old one's worktree if it has one (`git worktree remove --force`), then
+     with `ccx q add --plan` (a plan of that one piece with its `files` and `check`, its `depends_on` as queue ids such as
+     `q2`: the old piece's `deps` in `ccx q ls --long`, and the new `model`); once the new one is accepted, remove the
+     old one's worktree if it has one that no other unaccepted piece shares (`git worktree remove --force`), then
      `ccx q done <old id> --ok 1 --note "done as <new id>"` releases what waits for it. Never `q accept` the old one,
      whatever a `not_merged` hint says: it would merge its partial work over the new one's. (A part of a split piece:
      its parent needs the same `q done --ok 1`.) Only a pin goes there, never routing's estimate (that is `rung`).
