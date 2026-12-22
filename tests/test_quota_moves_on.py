@@ -360,6 +360,19 @@ class TestTheReviewer(Moves):
         fix, = [r for r in recs if r.get("review_round")]
         self.assertIn("does not say whether another vendor may take over", fix["stays"])
 
+    def test_a_providers_job_that_moved_is_followed_up_where_it_is_now(self):
+        """By the round that fixes what its review found, and by a resume: the model it has is not the provider's."""
+        self.env["DEEPSEEK_API_KEY"] = "fake-key"
+        out, rec = self.go("run", "--from", "user", "--provider", "deepseek", "--tier", "T2", "--mode", "write", "--no-worktree",
+                           "--review", "on", "write half.py",
+                           env={"FAKE_QUOTA_MODELS": "deepseek-flash", "FAKE_WRITE": "half.py=x = 1", "FAKE_REVIEW": "issues,pass"})
+        self.assertEqual([x.split(":")[0] for x in self.rungs(rec)], ["codex"], out)          # the round that fixed it
+        self.assertEqual((rec["review_round"], rec["review"]["verdict"]), (1, "pass"))
+        first = self.rec(rec["resumed_from"])
+        self.assertEqual([x.split(":")[0] for x in self.rungs(first)], ["deepseek", "codex"])
+        _, again = self.go("resume", first["run_id"], "--review", "off", "go on")
+        self.assertEqual(self.rungs(again), [first["attempts"][-1]["rung"]])
+
     def test_the_same_quota_is_not_tried_twice_and_nobody_else_is_said(self):
         out, review, asked = self.reviewed()
         self.assertEqual(len(asked), 1)

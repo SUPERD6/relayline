@@ -85,6 +85,11 @@ def stays(req, prev: dict | None, cfg: dict) -> str | None:
     return None
 
 
+def provider(prev: dict) -> str | None:
+    """The provider an earlier run is with now: none any more when it went on with another vendor's agent."""
+    return prev.get("provider") if prev.get("provider") == prev.get("to") else None
+
+
 def inherit(req, prev: dict) -> None:
     """A resume may go to another vendor only when the run it goes on from says that it might have (#917: `--no-fallback`
     is the word of whoever gave the task). A record from before that was written down does not say: it stays."""

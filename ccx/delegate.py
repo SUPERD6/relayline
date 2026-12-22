@@ -1292,7 +1292,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         named_now = bool(req.model) if req.route is None else _model_named(req)      # the queue picks a model by its own route
         req.route = req.route or prev.get("route")
         req.task, req.step = req.task or prev.get("task"), req.step or prev.get("step")
-        req.provider = req.provider or prev.get("provider")
+        from . import takeover_run
+        req.provider = req.provider or takeover_run.provider(prev)
         if req.user_task is None:
             req.user_task = prev.get("user_task")
         # the same task: a lead's `ccx resume` keeps its label (the queue finds a piece's runs by `q:<id>`), its
@@ -1323,8 +1324,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.pinned = req.pinned or bool(prev.get("pinned"))
         req.pipeline = req.pipeline or prev.get("pipeline")
         if not req.review_round:                   # a fix round is told by the run it belongs to
-            from .takeover_run import inherit
-            inherit(req, prev)
+            takeover_run.inherit(req, prev)
         req.model_named = named_now or bool(prev.get("model_named"))
         last = (prev.get("attempts") or [{}])[-1]
         if req.pinned and not req.effort:          # `resume --model` on a pinned run keeps its effort
