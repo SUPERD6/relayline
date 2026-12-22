@@ -38,7 +38,8 @@ def trial(monkeypatch, tmp_path):
     monkeypatch.setattr(mod.subprocess, "run", lambda argv, **kw: mod.commits if argv[:2] == ["git", "cat-file"]
                         else real_run(argv, **kw))
     mod.commits = SimpleNamespace(returncode=0)
-    monkeypatch.setattr(r5, "score", lambda repo, task, work: {"ok": mod.right(ran[-1][1])})
+    monkeypatch.setattr(r5, "score", lambda repo, task, work: {
+        "ok": mod.right(ran[-1][1]) and [x.name for x in work.iterdir()] == [repo.name]})       # no earlier answer near
     monkeypatch.setattr(mod, "OUT", tmp_path / "runs")
     mod.ran = ran
     return mod
@@ -70,10 +71,17 @@ def test_both_do_every_task_and_the_new_one_is_offered(trial, capsys, tmp_path):
 
 
 def test_a_worse_one_is_not_offered(trial, capsys):
-    trial.right = lambda model: model != "gpt-7-sol"
+    trial.right = lambda model: model != "gpt-7-sol" or len(trial.ran) == 1
     trial.main([*BOTH, "--budget", "1000"])
     out = capsys.readouterr().out
     assert "gpt-7-sol got fewer right: stay with gpt-6-luna" in out and "ccx models use" not in out
+
+
+def test_none_right_on_either_side_is_no_reason_to_change(trial, capsys):
+    trial.right = lambda model: False
+    trial.main([*BOTH, "--budget", "1000"])
+    out = capsys.readouterr().out
+    assert out.count("| 0/5 |") == 2 and "got none right" in out and "ccx models use" not in out
 
 
 @pytest.mark.parametrize("fake,status", [("quota", "quota"), ("auth", "auth"), ("api_error", "error"),
@@ -97,7 +105,7 @@ def test_another_model_that_stood_in_does_not_count_for_the_named_one(trial, cap
 def test_no_task_starts_once_the_budget_is_spent(trial, capsys):
     trial.main([*BOTH, "--budget", "0.0002"])                          # a fake run on gpt-6-luna is $0.000123
     out = capsys.readouterr().out
-    assert [m for _, m in trial.ran].count("gpt-6-luna") == 2 and "stopped: $0.00 spent" in out
+    assert [m for _, m in trial.ran].count("gpt-6-luna") == 2 and "stopped: $0.000246 spent" in out
     assert "ccx models use" not in out
 
 

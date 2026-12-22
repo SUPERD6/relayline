@@ -12,7 +12,9 @@ repository, so the clone needs its full history."""
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,6 +45,8 @@ def unfit(p, cfg: dict, a, r5) -> str | None:
     for m in (a.model, a.old):
         if not (v := allowlist.verdict(cfg, a.to, m))["allowed"]:
             return f"{a.to}:{m} is not in security.allowed_models: {v['why']}"
+    if not importlib.util.find_spec("pytest"):
+        return f"the tests that decide need pytest: {sys.executable} -m pip install pytest"
     gone = [n for n in TASKS if subprocess.run(["git", "cat-file", "-e", r5.by_id(n)["commit"] + "^"], cwd=ROOT,
                                                capture_output=True).returncode]
     return f"this clone lacks the commits of {', '.join(gone)}: git fetch --unshallow" if gone else None
@@ -71,7 +75,7 @@ def attempt(p, r5, a, model: str, task: dict, repo: Path) -> dict:
     row.update(run_id=rec.get("run_id"), usd=sum(u for u in usd if u) if any(u is not None for u in usd) else None)
     others = {f"{t['model']} {t['effort']}" for t in tries
               if t["model"] != model or t.get("effort") not in (None, "", "default", a.effort)}
-    bad = [t.get("kind") for t in tries if t.get("kind") != "ok"]
+    bad = [t.get("kind") for t in tries[-1:] if t.get("kind") != "ok"]       # ccx itself may have tried once more
     if not tries or others or bad:
         said = got.get("error") or got.get("why") or out.stderr.strip()[-300:] or f"ccx run ended with {out.returncode}"
         return {**row, "why": f"ran on {', '.join(sorted(others))}" if others else bad[0] if bad else said}
@@ -82,6 +86,8 @@ def advice(rows: list[dict], a) -> str:
     right = {m: sum(r["ok"] is True for r in rows if r["model"] == m) for m in (a.model, a.old)}
     if sum(r["ok"] is not None for r in rows) < 2 * len(TASKS):
         return "Not every task was done by both, so this says nothing about which is better."
+    if not right[a.model]:
+        return f"{a.model} got none right: nothing speaks for using it."
     if right[a.model] < right[a.old]:
         return f"{a.model} got fewer right: stay with {a.old}."
     return (f"{a.model} did no worse on these five (they are few and small: this finds a model that does not work, not "
@@ -121,9 +127,10 @@ def main(argv=None) -> int:
         for name, m in [(n, m) for i, n in enumerate(TASKS) for m in ((a.old, a.model) if i % 2 else (a.model, a.old))]:
             spent = sum(r.get("usd") or 0 for r in rows)
             if spent >= a.budget:
-                print(f"stopped: ${spent:.2f} spent")
+                print(f"stopped: ${spent:.4g} spent")
                 break
             r = attempt(p, r5, a, m, r5.by_id(name), Path(tmp) / str(len(rows)))
+            shutil.rmtree(Path(tmp) / str(len(rows)), ignore_errors=True)       # the next one must not find this answer
             rows.append(r)
             with open(out, "a", encoding="utf-8", newline="") as fh:
                 fh.write(json.dumps(r) + "\n")
