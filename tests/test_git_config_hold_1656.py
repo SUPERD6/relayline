@@ -211,6 +211,12 @@ class TestTheRunEndsThere(Held):
             self.no_git("the next run in this process")
         with mock.patch.dict(os.environ, {**self.env, "CCX_HUB": str(self.top / "other-hub")}):
             self.assertIsNone(holds.held(self.work, "git"))
+        with mock.patch.dict(os.environ, self.env):                             # room again: written by the next look
+            [data] = holds._unwritten.values()
+            holds.hold("git", self.work, repo=self.work / ".git", **{k: data[k] for k in ("look_at", "names", "why", "run_id")})
+            self.assertEqual((holds._unwritten, len(holds.held_all(self.work, "git"))), ({}, 1))
+            self.assertEqual(self.person("held", "--kind", "git", "--ok")[0], 0)
+            self.assertIsNone(holds.held(self.work, "git"))
         r = self.ccx("resume", out["run_id"], "go on")                          # in a process of its own
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("could not write down", json.loads(r.stdout)["needs_lead"])
@@ -218,6 +224,25 @@ class TestTheRunEndsThere(Held):
         self.config.write_text(self.plain, encoding="utf-8")
         r = self.ccx("resume", out["run_id"], "--env-fixed", "go on", env={"FAKE_TOUCH": "1"})
         self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
+
+    def test_a_run_that_also_met_its_quota_is_refused_the_same_way(self):
+        """It keeps its own kind (quota), and the log ccx says it in can be full as well."""
+        self.addCleanup(holds._unwritten.clear)
+        nowhere = [self.hub / "ccx" / x for x in holds.FOLDERS]
+        full = mock.Mock(side_effect=OSError(28, "No space left on device"))
+        with mock.patch.object(os, "replace", self.replace_but_in(*nowhere)), contextlib.chdir(self.work), \
+                mock.patch.object(gitconfig, "print", full, create=True):
+            _, said, err = self.person("run", "--to", "codex", "--mode", "write", "--review", "off", "change it",
+                                       **self.plant, FAKE_STATUS_CODEX="quota_after_work")
+        out = json.loads(said)
+        rec = self.record(out["run_id"])
+        self.assertEqual((rec["kind"], rec["git_held"][0], full.called), ("quota", gitconfig.NOT_KEPT, True), err)
+        page = ui._act(rec, None, 0, None)
+        self.assertEqual((page["what"], page["why"][0]), ("a_git_held", "w_git_held_unkept"))
+        r = self.ccx("resume", out["run_id"])
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("could not write down", json.loads(r.stdout)["needs_lead"])
+        self.no_git("the resume")
 
     def test_what_to_do_about_it_is_the_same_everywhere(self):
         words = json.loads((ROOT / "ccx" / "ui_static" / "strings.json").read_text(encoding="utf-8"))

@@ -639,6 +639,17 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         return None
     if verdict is not None or (rec.get("verdict") or {}).get("ok") is not None or rec.get("dismissed"):
         return None                                  # judged (by the person, the lead or ccx's soft verdict), dismissed
+    from . import gitconfig
+    unkept = gitconfig.not_kept(rec)                 # there is no hold to let go
+    if rec.get("git_held") and (kind == "env" or unkept):       # #1656: only a person at a terminal can say ok
+        ok = _btn("b_git_ok", "ccx held --kind git --ok", "primary")
+        if rec["git_held"][:1] == [gitconfig.NOT_READ]:
+            return {"kind": "decide", "what": "a_git_held_unread", "why": ["w_git_held_unread", {"rid": rid}],
+                    "buttons": [show, _btn("b_git_which", "ccx held"), ok]}
+        keys = rec["git_held"][1:] if unkept else rec["git_held"]
+        return {"kind": "decide", "what": "a_git_held",
+                "why": ["w_git_held_unkept" if unkept else "w_git_held", {"keys": ", ".join(keys[:10]), "rid": rid}],
+                "buttons": [show] if unkept else [show, ok]}
     if kind == "needs_write":
         return {"kind": "decide", "what": "a_needs_write", "why": ["w_needs_write", {}],
                 "buttons": [show, _btn("b_allow_write",
@@ -696,18 +707,6 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         # the fix (delegate.env_hint's, in the page's language) says what to do, doctor checks the setup (copy only,
         # not run from the page), and ccx resume continues once it is fixed
         agent = rec.get("to") or ""
-        if rec.get("git_held"):                      # #1656: not the machine; only a person at a terminal can say ok
-            from . import gitconfig
-            ok = _btn("b_git_ok", "ccx held --kind git --ok", "primary")
-            if rec["git_held"][:1] == [gitconfig.NOT_READ]:
-                return {"kind": "decide", "what": "a_git_held_unread", "why": ["w_git_held_unread", {"rid": rid}],
-                        "buttons": [show, _btn("b_git_which", "ccx held"), ok]}
-            unkept = gitconfig.not_kept(rec)         # there is no hold to let go
-            keys = rec["git_held"][1:] if unkept else rec["git_held"]
-            return {"kind": "decide", "what": "a_git_held",
-                    "why": ["w_git_held_unkept" if unkept else "w_git_held",
-                            {"keys": ", ".join(keys[:10]), "rid": rid}],
-                    "buttons": [show] if unkept else [show, ok]}
         err = rec.get("env_error") or ""
         if not err:                                  # no reason kept: the exit code, else no empty brackets
             ex = ((rec.get("attempts") or [{}])[-1]).get("exit")

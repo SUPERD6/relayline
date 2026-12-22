@@ -171,9 +171,12 @@ def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], w
     for folder in FOLDERS:
         f = _record(folder, json.dumps(data, sort_keys=True))
         try:
-            return _write(f, data)
+            _write(f, data)
         except OSError as e:
             failed = e
+        else:
+            _unwritten.pop(f.parent.with_name(FOLDERS[-1]) / f.name, None)      # an earlier look could write nowhere
+            return
     _unwritten[f] = data
     raise failed
 
@@ -249,7 +252,8 @@ def said(h: dict, kind: str | None = None) -> str:
     names = f" ({listed(h['names'])})" if h["names"] else ""
     where = f' "{plain(h["cwd"])}"' if h["cwd"] else ""
     of = f" --kind {plain(kind)}" if (kind := h["kind"] or kind) else ""
-    say = (f"see to it that ccx can write to {plain(str(h['file'].parent))}, where it could not say that it stopped"
+    say = (f"see to it that ccx can write to {plain(str(h['file'].parent))}, where it could not say that it stopped, "
+           "and then start ccx again"
            if h.get("unwritten") else f"type `ccx held{where}{of} --ok` in a terminal")
     return (f"held: {plain(h['why'])}{names}; a person has to look at {plain(h['look_at'])} first, put right what is "
             f"not wanted, and {say}")

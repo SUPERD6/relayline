@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 from . import holds
@@ -161,7 +162,8 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
                            "read from another place")
         except OSError:                          # the hub cannot be written: this one ends all the same, and says so
             record["git_held"] = [NOT_KEPT, *record["git_held"]][:KEPT]
-            print(f"ccx: {said_held(record['git_held'])}", file=sys.stderr, flush=True)    # there may be no receipt
+            with suppress(OSError, ValueError):      # at once: there may be no receipt. That log can be full as well
+                print(f"ccx: {said_held(record['git_held'])}", file=sys.stderr, flush=True)
     elif other := holds.held(cwd, "git"):
         record["git_held"] = [NOT_READ] if other["kind"] is None else (other["names"] or [UNREADABLE])[:KEPT]
         if other.get("unwritten"):
