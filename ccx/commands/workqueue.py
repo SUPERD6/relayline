@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
 from ..assessment import assess
+from ..budget_hold import Holds
 from ..config import load_config, paths
 from ..delegate import Request, compact, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
@@ -822,8 +823,16 @@ def _over_budget(root: Path, batch=None) -> dict | None:
     return _budget_stop(wq.load(root), batch)
 
 
+def _limit(q, batch=None) -> float | None:
+    return batch.budget(q) if batch else q["budget_usd"]
+
+
+def _holds(p, batch) -> Holds:
+    return Holds(p, lambda q: _limit(q, batch), lambda it: _mode(it)["mode"])
+
+
 def _budget_stop(q, batch):
-    limit = batch.budget(q) if batch else q["budget_usd"]
+    limit = _limit(q, batch)
     if limit is not None and wq.spent(q) >= float(limit):
         return {"stopped": "budget reached", "spent_usd": wq.spent(q), "budget_usd": limit,
                 "ask": "approve a new batch with a sufficient budget" if batch else
@@ -955,6 +964,7 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
     hit: dict = {}
     approved = getattr(a, "approved_batch", None)
     report = report or resources.Report("ccx q run")
+    holds = _holds(p, approved)
     while True:
         wq.propagate(root, wq.failure_limit(cfg))
         stop = _queue_stop(a) or _over_budget(root, approved)
@@ -985,6 +995,13 @@ def _waves(a, root: Path, caller: str, p, cfg, width: int, n: int, done: list,
         tree = _place(root, [it["id"] for it in batch if _writer(it)], {}, st)
 
         def step(it, warm):
+            holds.wait(lambda: wq.load(root), it, lambda: bool(hit) or _queue_stop(a))
+            try:
+                return start(it, warm)
+            finally:
+                holds.give(it["id"])
+
+        def start(it, warm):
             if not hit and (requested := _queue_stop(a) or _over_budget(root, approved)):
                 hit.setdefault("stop", requested)
             if hit:
@@ -1029,6 +1046,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
     first = True
     approved = getattr(a, "approved_batch", None)
     report = report or resources.Report("ccx q run")
+    holds = _holds(p, approved)
     with ThreadPoolExecutor(max_workers=max(1, width)) as ex:
         live: dict = {}                 # future -> (item, got, in a worktree)
         while True:
@@ -1052,10 +1070,14 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                         # held_by sees a run as `doing` only once its thread wrote that: check the runs in flight
                         if any(wq.clash(it, o, root) for o in running + new):
                             continue
+                        if not holds.take(q, it):
+                            continue
                         asked.add(it["id"])
                         go, claims[it["id"]] = _may_start(p, root, it, report, held, not a.once)
                         if go:
                             new.append(it)
+                        else:
+                            holds.give(it["id"])
                     for it in ready:                # not asked about this time: no place in the line meanwhile
                         if it.get("uses") and it["id"] not in asked and it["id"] not in started:
                             resources.withdraw(p, root, it["id"])
@@ -1087,7 +1109,8 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
                 started.update(held)
                 resources.drop_waiting(p)
             for fu in fin:
-                _, got, _ = live.pop(fu)
+                it, got, _ = live.pop(fu)
+                holds.give(it["id"])
                 done.append(fu.result())
                 stop = stop or got.get("stop")
                 kind = _pressure(got.get("rec"))
