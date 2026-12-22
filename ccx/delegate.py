@@ -1466,8 +1466,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     for said in (late_cap, no_price):             # #1616: before anything is spent, too
         if said:
             print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
-    from . import quota
-    quota.maybe_refresh(p, cfg, [req.to], (req.route or {}).get("quota"))
+    from . import quota, quotaprobe
+    quotaprobe.maybe_refresh(p, cfg, [req.to], (req.route or {}).get("quota"))
     if req.route and req.route.get("role_effort_auto"):
         from .roles import effort_receipt
         req.route["role_effort_reason"] = effort_receipt(req.route)

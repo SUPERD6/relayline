@@ -12,7 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import context, lang, quota, ui  # noqa: E402
+from ccx import context, lang, quotaprobe, ui  # noqa: E402
 from ccx import queue as wq  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.workspace import worktree_path  # noqa: E402
@@ -168,7 +168,7 @@ class TestData(Env):
     def test_never_calls_a_model_or_the_quota_probe(self):
         put_run(self.hub, "r1", self.work)
         boom = mock.Mock(side_effect=AssertionError("must not run"))
-        with mock.patch.object(quota, "probe", boom), mock.patch("ccx.delegate.run", boom), \
+        with mock.patch.object(quotaprobe, "probe", boom), mock.patch("ccx.delegate.run", boom), \
                 mock.patch("ccx.runners.execute", boom), mock.patch("subprocess.Popen", boom), \
                 mock.patch("subprocess.run", boom):
             ui.collect(self.p)
