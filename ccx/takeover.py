@@ -352,7 +352,10 @@ def took_over_from(p, agent: str, session: str) -> dict | None:
 # ------------------------------------------------------------------ the notice
 def _hook_input() -> dict:
     """The hook's JSON on stdin ({"source", "session_id", ...}); {} when there is none within a moment."""
-    if sys.stdin is None or sys.stdin.isatty():
+    try:
+        if sys.stdin is None or sys.stdin.isatty():
+            return {}
+    except (ValueError, OSError):                       # a closed stdin: no input, never a failed hook
         return {}
     box: list = []
 

@@ -16,7 +16,8 @@ LATE = "this start did not finish checking"
 
 class Late(ClaudeCodexBase):
     def patched(self, code):
-        support = Path(self.tmp.name) / "late-support"
+        import hashlib                                  # one folder per patch: a cached .pyc of the same size and
+        support = Path(self.tmp.name) / ("late-" + hashlib.sha1(code.encode()).hexdigest()[:8])   # second is reused
         support.mkdir(exist_ok=True)
         (support / "sitecustomize.py").write_text(f"import sys, time\nsys.path.insert(0, {str(ROOT)!r})\n" + code,
                                                   encoding="utf-8")
@@ -29,7 +30,7 @@ class Late(ClaudeCodexBase):
 
     def in_time(self):
         """Time enough even on a busy test machine (#1737), for the cases that must finish."""
-        return self.patched("import ccx.takeover as t\nt.STEP_S = 30.0\n")
+        return {**self.patched("import ccx.takeover as t\nt.STEP_S = 30.0\n"), "CCX_HOOK_TIMEOUT_S": "60"}
 
 
 class TestStepLimit(Late):
@@ -67,7 +68,7 @@ class TestStepLimit(Late):
 
 
 class TestHookLimit(Late):
-    def test_a_hook_cut_off_while_reading_still_says_it_did_not_finish(self):
+    def cut_off(self, stdin=""):
         env = self.patched(
             "import ccx.agents.takeover_codex as m\n"
             "m.READER = m.READER.__class__(find=m.READER.find, read=lambda *a: time.sleep(60),\n"
@@ -76,11 +77,17 @@ class TestHookLimit(Late):
         t0 = time.monotonic()
         r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "mem", "delta", "--as", "claude"],
                            cwd=self.work, env={**env, "CCX_HOOK_TIMEOUT_S": "5"}, capture_output=True, text=True,
-                           input="", encoding="utf-8", timeout=40)
+                           input=stdin, encoding="utf-8", timeout=40)
         self.assertLess(time.monotonic() - t0, 30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn(LATE, r.stdout)
         self.assertNotIn("codex's session", r.stdout)
+        return r.stdout
+
+    def test_a_hook_cut_off_while_reading_still_says_it_did_not_finish(self):
+        self.assertIn(LATE, self.cut_off())
+
+    def test_a_continuing_conversation_cut_off_says_nothing_late(self):
+        self.assertNotIn(LATE, self.cut_off(json.dumps({"source": "resume", "session_id": "s"})))
 
 
 class TestAntigravity(Late, sn.Base):
