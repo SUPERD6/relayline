@@ -44,7 +44,7 @@ def test_with_the_start_summary_process_the_hook_only_schedules(minimal, upkeep,
     from ccx import start_summary
     monkeypatch.delenv("CCX_NO_START_SUMMARY")
     scheduled = []
-    monkeypatch.setattr(start_summary, "schedule", lambda p, counts_only=False: scheduled.append((p, counts_only)) or True)
+    monkeypatch.setattr(start_summary, "schedule", lambda p, counts_only=False, s=None: scheduled.append((p, counts_only)) or True)
     p = Paths(Path(os.environ["CCX_HUB"]))
     set_setting(p, "lead.slim_context", str(minimal).lower())
     assert cmd_mem(SimpleNamespace(mem_cmd="delta", as_="claude", peek=False, full=False)) == 0

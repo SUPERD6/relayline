@@ -20,8 +20,8 @@ What the hook does (`busy`, `late`, `fresh`, `projects_count`):
   running;
 - the waiting count (missing one matters): the cache while the ledger did not change and it is younger than
   waitcount.WAITING_TTL_S (10 minutes), as in #1520; otherwise counted on the spot, in at most
-  waitcount.START_SHARE_S when a process started by this start or still running counts after it (#1746), else
-  in full;
+  waitcount.START_SHARE_S when a process started by this start, or one still running, will usually count after it
+  (#1746), else in full;
 - the project count: used while the summary is younger than STALE_S and the catalog file did not change;
   otherwise counted on the spot;
 - the upkeep: left to the process; done in the hook as before when the process cannot be started (or
@@ -94,13 +94,14 @@ def recent(s: dict) -> bool:
     return bool(s) and 0 <= time.time() - s["at"] < SCHEDULE_GAP_S
 
 
-def schedule(p, counts_only: bool = False) -> bool:
+def schedule(p, counts_only: bool = False, s: dict | None = None) -> bool:
     """Start the process, detached and windowless, unless it is switched off or the summary is a few seconds old
-    (`counts_only`: the hook did the upkeep). True when one was started (or need not be). Never raises."""
+    (`counts_only`: the hook did the upkeep). True when one was started (or need not be). `s`: the summary the caller
+    already read, so that it and `recent(s)` decide on the same one (#1746). Never raises."""
     if disabled():
         return False
     try:
-        if recent(load(p)):
+        if recent(load(p) if s is None else s):
             return True
         from .config import Paths
         from .winproc import BACKGROUND

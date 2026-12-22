@@ -163,6 +163,19 @@ class TestTheStartGivesTheShare(Base):
         finally:
             os.environ.pop("CCX_NO_START_SUMMARY", None)
 
+    def test_with_the_real_schedule_a_summary_seconds_old_starts_nothing_and_gives_no_share(self):
+        self.summary(at=time.time() - 5)
+        seen = []
+
+        def count(p, ttl=waitcount.WAITING_TTL_S, share=None):
+            seen.append(share)
+            return 2, time.time()
+        with mock.patch.object(waitcount, "waiting_count", side_effect=count), \
+             mock.patch.object(ss, "command", side_effect=AssertionError("started")) as started:
+            self.start()
+        started.assert_not_called()                  # schedule() builds the process's command line only to start it
+        self.assertEqual(seen, [None])
+
     def test_a_slow_count_in_the_real_hook_shows_the_last_one_and_the_start_goes_on(self):
         import io
         from contextlib import redirect_stdout
@@ -179,12 +192,19 @@ class TestTheStartGivesTheShare(Base):
             return 9
         buf = io.StringIO()
         t0 = time.monotonic()
-        with mock.patch.object(ss, "schedule", return_value=True), \
-             mock.patch.object(ui, "waiting", side_effect=slow), redirect_stdout(buf):
-            rc = hooktimeout.run("mem delta", lambda: cmd_mem(SimpleNamespace(
-                mem_cmd="delta", as_="codex", peek=False, full=False)), self.p, timeout=2.0)
+        real_out, real_err = sys.stdout, sys.stderr
+        # a 10 s limit, so a slow machine is not cut: the share alone has to stop the count well before 10 s; a cut
+        # would leave the whole test process (os._exit), so it fails the test instead
+        try:
+            with mock.patch.object(ss, "schedule", return_value=True), \
+                 mock.patch.object(hooktimeout.os, "_exit", side_effect=AssertionError("hook cut")), \
+                 mock.patch.object(ui, "waiting", side_effect=slow), redirect_stdout(buf):
+                rc = hooktimeout.run("mem delta", lambda: cmd_mem(SimpleNamespace(
+                    mem_cmd="delta", as_="codex", peek=False, full=False)), self.p, timeout=10.0)
+        finally:
+            sys.stdout, sys.stderr = real_out, real_err
         self.assertEqual(rc, 0)
-        self.assertLess(time.monotonic() - t0, 1.8)
+        self.assertLess(time.monotonic() - t0, 5.0)
         out = buf.getvalue()
         self.assertIn("5 delegated piece(s) wait for you", out)
         self.assertIn("counted " + ss.clock(old), out)

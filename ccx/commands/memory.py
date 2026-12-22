@@ -490,7 +490,7 @@ def cmd_mem(a) -> int:
             here = False
         else:                                 # late or stale: the upkeep here, the process only counts
             here = late is not None or stale
-            started = ss.schedule(p, counts_only=here)
+            started = ss.schedule(p, counts_only=here, s=summary)
             here = not started or here
             # no process for a summary seconds old, and one an earlier start began left without writing (#1746)
             counting = started and late is None and not ss.recent(summary)

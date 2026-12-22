@@ -193,7 +193,7 @@ class TestTheHook(Base):
             out = self.start()
         load.assert_called()
         verdicts.assert_called_once()                # the whole upkeep in the hook, as before #1689
-        sched.assert_called_once_with(self.p, counts_only=True)      # the process only counts: no upkeep twice
+        sched.assert_called_once_with(self.p, counts_only=True, s=mock.ANY)      # the process only counts: no upkeep twice
         self.assertNotIn("99 projects", out)
         self.assertIn("the background start count is from " + ss.clock(old) + ", over 6 hours old; this start "
                       "counted the projects itself]", out)       # the waiting count's cache was young: not counted
@@ -208,7 +208,7 @@ class TestTheHook(Base):
             startup_maintenance.stamp_file(self.p).unlink(missing_ok=True)
             out = self.start()
         verdicts.assert_called_once()                # done in the hook, as before #1689
-        sched.assert_called_once_with(self.p, counts_only=True)
+        sched.assert_called_once_with(self.p, counts_only=True, s=mock.ANY)
         self.assertIn("left without a result", out)
         self.assertNotIn("counted", out.split("background start count")[1])    # both numbers were young
 
@@ -348,7 +348,7 @@ class TestTheProcess(Base):
             startup_maintenance.stamp_file(self.p).unlink(missing_ok=True)
             out = self.start()
         verdicts.assert_called_once()
-        sched.assert_called_once_with(self.p, counts_only=True)
+        sched.assert_called_once_with(self.p, counts_only=True, s=mock.ANY)
         self.assertIn("left without a result", out)
 
     def test_a_young_summary_is_not_made_again(self):

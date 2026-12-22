@@ -921,8 +921,9 @@ and the start's two counts
 as the hook begins; the hook reads what it wrote (the waiting count's cache, `ccx/start-summary.json`) and each count
 says when it was taken ("counted 14:05"). So a count can be one start late. The waiting count is taken again on the
 spot, as in #1520, when the ledger changed since or it is over 10 minutes old (the process counts it again after
-every start, so it rarely is; since #1746 counting it on the spot may take 0.6 s of the 2 s, past which the start
-shows the last count with its time and the process writes the next one); the project count when the catalog changed or the summary is over 6 hours old (the
+every start, so it rarely is; since #1746, when a process counts after this start and there is an earlier count, counting it
+on the spot may take 0.6 s of the 2 s, past which the start shows the last count with its time and the process
+writes the next one; run on a copy of a real hub, 90 starts, no cut); the project count when the catalog changed or the summary is over 6 hours old (the
 start then does the upkeep itself). While the process is still running, the next start leaves it be. It gives up
 after 5 minutes; when the one an earlier start began left without writing, the hook does the upkeep itself, as
 before. In those three cases one line says why, and which numbers this start counted itself. The process's
