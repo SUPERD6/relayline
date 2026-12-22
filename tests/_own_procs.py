@@ -1,0 +1,41 @@
+"""Ending a process a test started, by its number, without ending someone else's.
+
+Windows gives the number of an ended process to a new one within moments, and test files run side by side: a clean-up
+that ends "number 1234" may end another test's process, which then exits with 1 and says nothing. So a number is only
+ended while it is provably still the process the test started; on Windows an unknown one is left alone."""
+import os
+from pathlib import Path
+
+from ccx.runners import kill_tree, pid_alive, proc_start, same_process
+
+
+def is_own(pid, start) -> bool:
+    """Is number `pid` still the process whose `start` (runners.proc_start; `pid_start` / `ccx_start` in a run record)
+    was noted? Off Windows a number that has ended says yes too: what is left of its process group still goes."""
+    if not pid:
+        return False
+    return bool(start) and proc_start(pid) == start if os.name == "nt" else same_process(pid, start)
+
+
+def end_own(pid, start) -> None:
+    """End the process with this start and what it started."""
+    if is_own(pid, start):
+        kill_tree(pid)
+
+
+def began_before(pid, when: float) -> bool:
+    """Did number `pid` begin before `when` (seconds since 1970)? Windows only; elsewhere always yes."""
+    if os.name != "nt":
+        return True
+    start = proc_start(pid)                              # "nt:<100 ns steps since 1601>"
+    return bool(start) and (int(start[3:]) - 116444736000000000) / 1e7 <= when
+
+
+def noted(file: Path) -> list[int]:
+    """The numbers written in `file` (by the processes themselves, or by what started them) that are still running and
+    began before it was last written: a process that took a number over began after its first owner had ended."""
+    try:
+        pids, when = [int(x) for x in file.read_text(encoding="utf-8").split()], file.stat().st_mtime
+    except (OSError, ValueError):
+        return []
+    return [p for p in pids if pid_alive(p) and began_before(p, when)]
