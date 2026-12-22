@@ -1606,7 +1606,8 @@ other agent with its own reason. The rules:
   reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
   record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.
   `ccx task resume` after a quota stop is a command to hand the step over: the other tool does it at T2, and `weaker` in
-  the answer says when that is less able than who had it. It keeps a step started with `--no-fallback` where it was.
+  the answer says when that is less able than who had it. Being your command, it does so for a step started with
+  `--no-fallback` too; `--same` keeps the agent.
 - With `defaults.crash_fallback` on, a resume goes on elsewhere after a sudden stop as well, and a quota stop asks every
   agent that can take work now, as a sudden stop does; off,
   only Claude and Codex.

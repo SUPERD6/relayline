@@ -10,7 +10,7 @@
   report. `--no-fallback` is now written into the record and holds for every later resume; older records, which do not
   say, stay with their agent. New: `ccx resume --no-fallback`.
 - `ccx task resume` after a quota stop: when the agent that takes the step is rated below the one that stopped, the answer
-  says so (`weaker`) and how to give the step to a stronger one; a step started with `--no-fallback` stays (#1709).
+  says so (`weaker`) and how to give the step to a stronger one (#1709).
 - A job of a provider's model that you named and no table rates needs that model in a tier of tiers.toml to go on elsewhere:
   otherwise nothing says how strong the next one has to be, and it stays, with that reason.
 - When nobody goes on after a quota stop, `quota_no_switch` always says why, in the record, the receipt and the answer of

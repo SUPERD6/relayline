@@ -289,13 +289,6 @@ class TestAResume(Moves):
             self.assertEqual("weaker" in out, weaker, (out, rec["attempts"]))
         self.assertNotIn("weaker", rec)
 
-    def test_a_step_started_with_no_fallback_stays_with_its_agent(self):
-        task = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "job", "--step", "part a"], cwd=self.work,
-                              env=self.env, check=True, capture_output=True, text=True).stdout.strip()
-        self.opus("--no-fallback", "--new", "--task", task, "--step", "1")
-        out, rec = self.go("task", "resume", task)
-        self.assertEqual((rec["agent"], "handoff" in out), ("claude", False), out)
-
     def test_no_fallback_of_the_first_run_holds_for_every_later_one(self):
         rid = self.go("resume", self.first("--no-fallback"), "go on")[1]["run_id"]
         self.not_moved(*self.go("resume", rid, "and on", env=OUT), "started to stay with this agent (--no-fallback")

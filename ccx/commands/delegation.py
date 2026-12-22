@@ -1126,13 +1126,6 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
     return 0 if rec["ok"] else 2
 
 
-def _no_fallback(p, last: dict) -> bool | None:
-    try:
-        return ledger.load_run(p, last["run_id"]).get("no_fallback")
-    except (OSError, ValueError, KeyError):
-        return last.get("no_fallback")
-
-
 def _weaker(p, last: dict, rec: dict, step: int) -> dict:
     """{"weaker": a sentence} when the agent a person's `ccx task resume` handed the step to is less able than the one
     that stopped, by the price table; a table that does not rate both says nothing."""
@@ -1189,8 +1182,7 @@ def cmd_task(a) -> int:
         return 0
     last = runs[-1]
     asked = _review_asked(p, last)
-    # #917: no other agent; the same for a step that was started with --no-fallback
-    quota_out = last.get("kind") == "quota" and not a.same and not last.get("pinned") and _no_fallback(p, last) is not True
+    quota_out = last.get("kind") == "quota" and not a.same and not last.get("pinned")    # #917: no other agent
     if quota_out:
         # the old session's agent is (probably) still out of quota: a fresh session on the other agent,
         # handed the checkpoint brief + the diff, instead of waiting

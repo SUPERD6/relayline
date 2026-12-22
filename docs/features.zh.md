@@ -976,7 +976,7 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
   （`capacity_recovery` 的 `why` 会写明）。
 - **`ccx resume` 续跑时也会换**，带上最初的任务、后来追加的要求和上一次的汇报。第一次运行写的 `--no-fallback` 会存下来
   （`run.json` 的 `no_fallback`），以后每次续跑都算数；早于这条规则的旧记录没写，就留在原来那家。`ccx resume --no-fallback` 从那次起不许换。
-  额度用完后的 `ccx task resume` 是你下令把这一步交出去：另一家按 T2 来做，比原来那家弱时，回答里的 `weaker` 会写明。用 `--no-fallback` 开始的步骤仍留在原来那家。
+  额度用完后的 `ccx task resume` 是你下令把这一步交出去：另一家按 T2 来做，比原来那家弱时，回答里的 `weaker` 会写明。因为是你下的令，用 `--no-fallback` 开始的步骤也会交出去；想留在原来那家用 `--same`。
 - 打开 `defaults.crash_fallback` 后，续跑突然断掉也会换；额度用完也像突然断掉一样，问每一家现在能接活的；关着时只在 Claude、Codex 之间换。
 - **自动审查**的审查者额度用完时，不再试共用同一份额度的另一个型号，直接问下一家的审查者；没有别家时审查记 `not-run` 并写明原因。
   （Antigravity 的两份额度算两份。）`[review] mode = "tests"` 时还没做到：那里只问第一个审查者。
