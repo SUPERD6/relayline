@@ -408,6 +408,7 @@ def _verify(p, gid, op):
         waits = wq.record_run_verdict(ledger.load_run(p, args["run_id"]), granted=True)
         return ({**result, "not_merged": waits} if waits else result), 0
 
+    wq.check_run_verdict(ledger.load_run(p, op["payload"]["run_id"]))
     with verdicts.verdict_lock(p, op["payload"]["run_id"], required=True):
         result = _consume(p, gid, op, act)
     from .ability import after_verdict

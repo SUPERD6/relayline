@@ -450,19 +450,30 @@ def verdict_fields(it: dict, ok: bool) -> dict:
     return fields
 
 
+def check_run_verdict(record: dict) -> None:
+    """Call before a verdict is written: raises when `record_run_verdict` could not read the queue it has to update."""
+    for root, item_id in _verdict_queues(record):
+        if load(root)["items"].get(item_id, {}).get("run") == record.get("run_id"):
+            return
+
+
+def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
+    """(folder, item id) of each queue that may hold the piece this run was started for."""
+    from .workspace import worktree_repo
+
+    label, cwd = record.get("label") or "", record.get("cwd")
+    if not isinstance(label, str) or not label.startswith("q:") or not cwd or not record.get("run_id"):
+        return []
+    repo = worktree_repo(cwd)
+    roots = dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None))
+    return [(root, label[2:]) for root in roots if root is not None and _file(root).is_file()]
+
+
 def record_run_verdict(record: dict, *, granted: bool = False) -> dict | None:
     """Persist an explicit verify on the exact unverified piece, including later changes of verdict. The answer is
     None, or what to do when a merge was left out because another one is running."""
-    from .workspace import worktree_repo
-
-    label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
-    if not isinstance(label, str) or not label.startswith("q:") or not cwd or not rid:
-        return None
-    item_id = label[2:]
-    repo = worktree_repo(cwd)
-    for root in dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None)):
-        if root is None or not _file(root).is_file():
-            continue
+    rid = record.get("run_id")
+    for root, item_id in _verdict_queues(record):
         from .accept import landed_head
         if granted:
             before = load(root)["items"].get(item_id, {})

@@ -368,6 +368,16 @@ def _bound_run(item):
     return item.get("live") if item.get("status") == "doing" else item.get("run")
 
 
+def _writable(rd, root, q):
+    """Whether queue commands read this queue as the page did. Only one with unreadable lines is read again:
+    `queue.load` skips a half-written line and refuses others; then a verdict would reach the run and not its queue
+    item, so none is offered."""
+    try:
+        return queue.journal(root) not in [f for f, n in rd.skipped.items() if n] or queue.load(root) == q
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *, scratch=None):
     """Return a small public index plus private lookup entries. No writes, polling agents or CLI calls."""
     from .demo import is_demo
@@ -426,11 +436,12 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
         rows = []
         try:
             q = queue.from_events(root, rd.records(queue.journal(root), queue.read_event))
+            held = not _writable(rd, root, q)
             items = queue.view(q, queue.failure_limit(cfg))["items"] if q["items"] else {}
             linked = Counter(_bound_run(it) for it in items.values() if _bound_run(it))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1
-            items, linked = {}, {}
+            items, linked, held = {}, {}, False
         for item in items.values():
             rid = _bound_run(item)
             try:
@@ -442,6 +453,8 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
                         rec = found[1]
                 rows.append(_run_entry(rd, root, rid, rec or {}, item, events.get(rid, {}), now,
                                        conflict=bool(rid and (not rec or linked[rid] != 1))))
+                if held:
+                    rows[-1].row["actions"] = []
             except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 incomplete += 1           # e.g. a deeply nested end.json or undo.json: this entry only
         for rid, rec in runs[root].items():

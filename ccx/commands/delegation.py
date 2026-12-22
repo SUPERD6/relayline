@@ -1120,6 +1120,7 @@ def _cmd_verify(a) -> int:
         raise ValueError("give a run id, or --builtin <rung> --b <b> for work your own sub-agent did")
     from .. import queue
     p = paths()
+    queue.check_run_verdict(ledger.load_run(p, a.run_id))
     result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "")
     waits = queue.record_run_verdict(ledger.load_run(p, a.run_id))
     _out({**result, "not_merged": waits} if waits else result)

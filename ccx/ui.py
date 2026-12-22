@@ -121,6 +121,7 @@ class Reader:
         self._json: dict[Path, tuple] = {}
         self._tail: dict[tuple, dict] = {}
         self.skipped: dict[Path, int] = {}          # journal -> its lines `records` could not read
+        self.shut: set[Path] = set()                # journals `records` could not open the last time
         self._busy: set[str] = set()
         self._found: dict[str, Path | None] = {}
         self._timed: dict[str, tuple[float, object]] = {}
@@ -207,23 +208,29 @@ class Reader:
     def records(self, f: Path, read_line) -> list[dict]:
         """Every record of a ledger, board or queue file, reading only what was added since the last call. The file's
         owner says what a line is: `read_line(line)` -> a record, or None when it cannot be read. Those lines are
-        counted in `skipped`, and so is a file that could not be opened (it gives what was read before with `keep_last`,
-        else nothing). A last line without its newline is a record once it is whole, as in the owner's own reading; half
-        of one is still being written: no record, not counted."""
+        counted in `skipped`, and so is a file that cannot be opened (meanwhile it gives what was read before with
+        `keep_last`, else nothing). A last line without its newline is a record once it is whole, as in the owner's own
+        reading; half of one is still being written: no record, not counted."""
         key = (f, _fold_record.__name__)                # one state per file: it has one owner
         last = self._tail.get(key)
+        self.shut.discard(f)
         try:
-            state = self.lines(f, _fold_record, {"read": read_line, "rows": [], "bad": 0}, strict=True)
-            rows, bad = state["rows"], state["bad"]
-            rest = self._tail[key]["rest"].decode("utf-8", errors="surrogateescape")
-            if rest.strip() and (row := read_line(rest)) is not None:
-                rows = [*rows, row]
+            self.lines(f, _fold_record, {"read": read_line, "rows": [], "bad": 0}, strict=True)
         except (FileNotFoundError, NotADirectoryError):
-            rows, bad = [], 0
+            self.skipped[f] = 0
+            return []
         except OSError:
-            rows, bad = (last["state"]["rows"], last["state"]["bad"] + 1) if last and self.keep_last else ([], 1)
-        self.skipped[f] = bad
-        return rows
+            self.shut.add(f)
+            if not (last and self.keep_last):
+                self.skipped[f] = 1
+                return []
+            self._tail[key] = last                      # `lines` dropped it: the next failed read needs it too
+        t = self._tail[key]
+        self.skipped[f] = t["state"]["bad"] + (f in self.shut)
+        rest = t["rest"].decode("utf-8", errors="surrogateescape")
+        if rest.strip() and (row := read_line(rest)) is not None:
+            return [*t["state"]["rows"], row]
+        return t["state"]["rows"]
 
     def cfg(self) -> dict:
         snapshot = current_snapshot(self.p)
@@ -4374,7 +4381,7 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     later, judged run of the same work replaced. Reads run records and the ledger; only where a waiting run is linked
     to a judged one does it also find their project roots and read `.git` files. Starts no git process."""
     now = time.time()
-    rd = rd or Reader(p)
+    once, rd = rd is None, rd or Reader(p)
     files, stamps = [], []
     for f in p.runs.glob("*/run.json"):
         try:
@@ -4392,7 +4399,7 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     key = (days, book, tuple(sorted(stamps)))
     if rd._waiting and rd._waiting[0] == key:
         return rd._waiting[1]
-    verdicts = ledger.last_verdicts(rd.records(p.ledger, ledger.read_row))
+    verdicts = ledger.read_verdicts(p) if once else ledger.last_verdicts(rd.records(p.ledger, ledger.read_row))
     scratch = scratch_roots(p)
     recs, open_ = {}, []
     for f in files:
@@ -4408,7 +4415,8 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
             open_.append(f.parent.name)
     gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
     n = sum(rid not in gone for rid in open_)
-    rd._waiting = (key, n)
+    if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
+        rd._waiting = (key, n)
     return n
 
 

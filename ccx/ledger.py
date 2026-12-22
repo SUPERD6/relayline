@@ -612,6 +612,17 @@ def last_verdicts(rows_: list[dict]) -> dict[str, dict]:
     return {r["run_id"]: r for r in rows_ if r.get("type") == "verify"}
 
 
+def read_verdicts(p: Paths) -> dict[str, dict]:
+    """`last_verdicts(rows(p))` without parsing the other rows: a session start waits for this. A file that cannot be
+    opened raises, so the caller shows no count instead of a wrong one."""
+    try:
+        with open(p.ledger, "rb") as f:
+            lines = [raw.decode("utf-8", errors="surrogateescape") for raw in f if b'"verify"' in raw]
+    except FileNotFoundError:
+        return {}
+    return last_verdicts([row for line in lines if (row := read_row(line)) is not None])
+
+
 def unreadable_lines(p: Paths) -> int:
     """Count skipped nonblank lines without exposing their contents or changing the file."""
     if not p.ledger.exists():
