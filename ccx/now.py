@@ -135,7 +135,7 @@ def _checkpoints(root, items, reader):
         try:
             if not folder.is_dir():
                 continue
-            for filename in ("plan.json", "lock.json"):
+            for filename in ("plan.json", "lock.json", "progress.jsonl"):
                 if not (folder / filename).resolve().is_relative_to(root):
                     raise ValueError
             task = cp["Task"](folder.name, root)
@@ -162,7 +162,8 @@ def _checkpoints(root, items, reader):
                    "group": group, "status": state, "done": done, "total": len(steps),
                    "worker": current.get("agent") or plan.get("agent"),
                    "next": current.get("reason") or current.get("title"),
-                   "facts": {"state": state, "step": current.get("n")}}
+                   "facts": {"state": state, "step": current.get("n")},
+                   "_saved": None if state == "running" else _saved_at(task, folder)}
         except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, SystemExit):
             reader.bad += 1
 
@@ -180,6 +181,7 @@ def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
     items.extend(prs)
     sessions, missing = now_sessions.collect(cwd, root, index["generated"], reader.sub_sessions)
     items.extend(sessions)
+    _mark_later(items)
     order = {name: n for n, name in enumerate(HEADINGS)}
     items.sort(key=lambda i: (order[i["group"]], -(i.get("at") or 0)))
     stamp = datetime.fromtimestamp(index["generated"], timezone.utc).isoformat(timespec="seconds")
@@ -187,6 +189,38 @@ def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
             "incomplete": index["incomplete"] + reader.bad + len(missing) + (github in now_github.INCOMPLETE),
             "incomplete_sessions": missing, "github": github, "github_merged_capped": merged_capped,
             "items": items, "notice": NOTICE}
+
+
+LATER_S = 600   # a run or PR updated this much after a checkpoint's last entry counts
+
+
+def _saved_at(task, folder) -> float | None:
+    """When the checkpoint last recorded progress: its last event's time (`progress.jsonl`). Reading the brief
+    rewrites plan.json without new progress, so its mtime is only the fallback when there is no event."""
+    try:
+        for e in reversed(task.events()):
+            if isinstance(ts := e.get("ts"), str):
+                return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    try:
+        return (folder / "plan.json").stat().st_mtime
+    except OSError:
+        return None
+
+
+def _mark_later(items):
+    """A checkpoint whose last progress came before runs or PRs updated since may no longer say where the work
+    stands (#1550): its row gets `later`, how many. Sessions do not count (the one asking is always newer), nor does
+    a running checkpoint (its heartbeat is not progress). Unrelated PRs updated since count too: the line says
+    "updated since", not "caused by"."""
+    work = [i.get("at") for i in items
+            if i["source"] in ("run", "github") or (i["source"] == "queue" and i.get("run_id"))]
+    for row in items:
+        saved = row.pop("_saved", None)
+        if row["source"] == "checkpoint" and isinstance(saved, (int, float)):
+            if n := sum(isinstance(at, (int, float)) and at > saved + LATER_S for at in work):
+                row["later"] = n
 
 
 def _short(value, size=60):
@@ -220,6 +254,9 @@ def _line(row):
             parts.append(f"{count} earlier attempt{'s' if count != 1 else ''}")
     if row.get("next"):
         parts.append("next: " + _short(row["next"]))
+    if n := row.get("later"):
+        parts.append(f"{n} run{'s' if n != 1 else ''} or PR{'s' if n != 1 else ''} updated since its last entry: "
+                     "may be out of date")
     return " · ".join(parts)
 
 
