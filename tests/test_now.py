@@ -367,6 +367,7 @@ def test_sessions_exclude_delegations_and_spawned_agents(project):
     _codex(project, "booked")
     _claude(project, "retry")
     _codex(project, "headless", originator="codex_exec")
+    _codex(project, "desktop-exec", originator="Codex Desktop", source="exec")      # #1537
     _codex(project, "child", source={"subagent": {"thread_spawn": {"parent_thread_id": "parent"}}})
     _claude(project, "delegated", ask="[ccx sub-task] private-brief")
     _claude(project, "main", {"type": "assistant", "isSidechain": True, "message": {"content": [

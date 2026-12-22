@@ -92,7 +92,7 @@ from . import agents, board, console, grants, leadview, ledger, personcheck, pri
 from . import queue as wq
 from .config import Paths, claude_home, codex_home, current_snapshot, display_snapshot, load_config
 from .ledger import is_eval
-from .usage import _ts
+from .usage import _ts, codex_headless
 from .workspace import UndoRecordError, _names_of
 from .runners import exe_path, real_objects
 
@@ -1056,7 +1056,7 @@ def _codex_leads(since: float, mine: set[str]) -> list[dict]:
             except (OSError, ValueError):
                 continue
             sid = meta.get("id") or f.stem
-            if mt < since or sid in mine or meta.get("originator") == "codex_exec":
+            if mt < since or sid in mine or codex_headless(meta):
                 continue
             src = meta.get("source")
             if isinstance(src, dict) and src.get("subagent"):

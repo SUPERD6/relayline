@@ -304,6 +304,13 @@ def session_files(session: str, home: Path | None = None, skipped: list | None =
     return out
 
 
+def codex_headless(meta: dict) -> bool:
+    """A `codex exec` run (ccx's own sub-agents among them), not a person's session. The header says
+    `originator: codex_exec`, unless the run was started from inside the Codex desktop app: it inherits the app's
+    originator ("Codex Desktop") and only `source: exec` tells it apart (#1537)."""
+    return meta.get("originator") == "codex_exec" or meta.get("source") == "exec"
+
+
 def codex_parent(meta: dict) -> str | None:
     """The thread that spawned this Codex session as a sub-agent (multi_agent), else None."""
     src = meta.get("source")
@@ -517,7 +524,7 @@ def codex_threads(hours: float = 48, limit: int = 15, home: Path | None = None,
                 meta = (loads_deep_safe(fh.readline()) or {}).get("payload") or {}
         except (OSError, ValueError):
             continue
-        if meta.get("originator") == "codex_exec":          # headless runs, e.g. ccx's own sub-agents
+        if codex_headless(meta):                            # headless runs, e.g. ccx's own sub-agents
             continue
         rows.append({"thread": meta.get("id") or f.stem[-36:], "cwd": meta.get("cwd"),
                      "app": meta.get("originator"), "last_active": time.strftime(

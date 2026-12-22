@@ -69,7 +69,7 @@ def _codex(path, f, folders, excluded):
     if header["type"] != "session_meta" or not _here(meta["cwd"], folders):
         return
     sid = meta.get("id") or meta.get("session_id")
-    if sid in excluded or meta.get("originator") == "codex_exec" or usage.codex_parent(meta):
+    if sid in excluded or usage.codex_headless(meta) or usage.codex_parent(meta):
         return
     for _, event in _records(f, b'"apply_patch"', b'"FileChange"'):
         payload = event.get("payload") or {}

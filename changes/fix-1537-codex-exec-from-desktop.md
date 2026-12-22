@@ -1,0 +1,1 @@
+- Codex runs started with `codex exec` from inside the Codex desktop app (ccx's own sub-agents among them) carry the app's originator; ccx now also goes by `source: exec`, so `ccx handoff --from-transcript codex`, the takeover notice at session start, `ccx now`, the usage view and `ccx ui` no longer take them for the person's main session. (#1537)
