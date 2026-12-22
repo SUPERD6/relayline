@@ -274,7 +274,8 @@ def test_last_writer_can_leave_content_only_in_the_index(checkout, tmp_path, mon
     base = git(checkout, "rev-parse", "HEAD")
     p = paths()
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
-    p.user_tiers.write_text('[providers.builder]\nagent = "codex"\nmodels = ["sample"]\nvendor = "openai"\n',
+    p.user_tiers.write_text('[providers.builder]\nagent = "codex"\nmodels = ["sample"]\nvendor = "openai"\n'
+                            '[tiers.T2.builder]\nmodel = "sample"\neffort = "medium"\n',      # so how strong it is, is known
                             encoding="utf-8")
     monkeypatch.setenv("FAKE_STATUS_CODEX", "quota_after_work")
     monkeypatch.setenv("FAKE_WRITE_CODEX", "part.py=y = 1\n")

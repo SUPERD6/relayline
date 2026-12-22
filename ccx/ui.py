@@ -116,14 +116,17 @@ class Reader:
     """Keeps what it read between polls: a file is parsed again only when its mtime or size changed, and the
     ledger and live session files are read from where the last read stopped."""
 
-    def __init__(self, p: Paths, *, keep_last: bool = True):
+    def __init__(self, p: Paths, *, keep_last: bool = True, wait: float = 0):
         self.p = p
         self.config = console.DisplayConfig()
         self.codex_source = {}
         self.keep_last = keep_last                  # False: a half-written file reads as None, not the last copy
+        self.patience = round(wait / 0.05)          # how often `records` may ask again for files that are held, in all
         self._json: dict[Path, tuple] = {}
         self._locked: dict[Path, tuple] = {}        # run.json -> its stamp when it stayed locked: waited for once
         self._tail: dict[tuple, dict] = {}
+        self.skipped: dict[Path, int] = {}          # journal -> its lines `records` could not read
+        self.shut: set[Path] = set()                # journals `records` could not open the last time
         self._busy: set[str] = set()
         self._found: dict[str, Path | None] = {}
         self._timed: dict[str, tuple[float, object]] = {}
@@ -216,6 +219,41 @@ class Reader:
                     t["state"] = fold(t["state"], line)
         return t["state"]
 
+    def records(self, f: Path, read_line) -> list[dict]:
+        """Every record of a ledger, board or queue file, reading only what was added since the last call. The file's
+        owner says what a line is: `read_line(line)` -> a record, or None when it cannot be read. Those lines are
+        counted in `skipped`, and so is a file that cannot be opened (named in `shut`; meanwhile it gives what was read
+        before). A last line without its newline is a record once it is whole, as in the owner's own
+        reading; half of one is still being written: no record, not counted."""
+        key = (f, _fold_record.__name__)                # one state per file: it has one owner
+        last = self._tail.get(key)
+        self.shut.discard(f)
+        while True:
+            try:
+                self.lines(f, _fold_record, {"read": read_line, "rows": [], "bad": 0}, strict=True)
+                break
+            except (FileNotFoundError, NotADirectoryError):
+                self.skipped[f] = 0
+                return []
+            except OSError as exc:
+                if last:
+                    self._tail[key] = last              # `lines` dropped it: the next failed read needs it too
+                if isinstance(exc, PermissionError) and self.patience > 0:
+                    self.patience -= 1
+                    time.sleep(0.05)
+                    continue
+                self.shut.add(f)
+                if not last:
+                    self.skipped[f] = 1
+                    return []
+                break
+        t = self._tail[key]
+        self.skipped[f] = t["state"]["bad"] + (f in self.shut)
+        rest = t["rest"].decode("utf-8", errors="surrogateescape")
+        if rest.strip() and (row := read_line(rest)) is not None:
+            return [*t["state"]["rows"], row]
+        return t["state"]["rows"]
+
     def cfg(self) -> dict:
         snapshot = current_snapshot(self.p)
         return snapshot if snapshot is not None else self.every("cfg", 30, lambda: load_config(self.p))
@@ -234,14 +272,12 @@ class Reader:
         return self._found[key]
 
 
-def _verdict_rows(state: dict, line: str) -> dict:
-    if '"verify"' in line:
-        try:
-            r = json.loads(line)
-        except ValueError:
-            return state
-        if isinstance(r, dict) and r.get("type") == "verify" and r.get("run_id"):
-            state[r["run_id"]] = r                  # the last one wins
+def _fold_record(state: dict, line: str) -> dict:
+    row = state["read"](line)
+    if row is None:
+        state["bad"] += 1
+    else:
+        state["rows"].append(row)
     return state
 
 
@@ -1630,9 +1666,10 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     cfg = load_config(p)
     from . import ledger
     billing = ledger.billing_config(cfg)
-    booked = {r.get("run_id"): r for r in rd.lines(p.ledger, _fold_rows, []) if not r.get("type")} \
-        if p.ledger.exists() else {}
-    verdicts = rd.lines(p.ledger, _verdict_rows, {}) if p.ledger.exists() else {}
+    rd.skipped.clear()                               # counted again below, for the files this page shows
+    rows = rd.records(p.ledger, ledger.read_row)
+    booked = {r.get("run_id"): r for r in rows if not r.get("type")}
+    verdicts = ledger.last_verdicts(rows)
     recs: dict[str, dict] = {}
     if p.runs.exists():
         for d in p.runs.iterdir():
@@ -1663,7 +1700,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
         roots.setdefault(root_of(r), {})
     catalog = _catalog(rd)                           # K6: every project `ccx projects` knows, by its folder
     for root in catalog:                             # ... a queue there shows even without a recent run here
-        if root not in roots and (wq.qdir(root) / "queue.jsonl").exists():
+        if root not in roots and wq.journal(root).exists():
             roots[root] = {}
     tops: dict[Path, Path] = {}                      # a folder of records -> the project it shows under (#1174)
 
@@ -1678,22 +1715,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     tasks_by_root: dict[Path, list[dict]] = {k: [] for k in roots}
     in_queue: set[str] = set()
     for root in roots:
-        qf = wq.qdir(root) / "queue.jsonl"
-        if not qf.exists():
-            continue
-        try:
-            st = qf.stat()
-            key = ("queue", st.st_mtime_ns, st.st_size)
-        except OSError:
-            continue
-        hit = rd._json.get(qf)
-        try:
-            q = hit[1] if hit and hit[0] == key else wq.load(root, wait=0)
-            rd._json[qf] = (key, q)
-        except wq.QueueUnreadable:                   # asked again at the next poll; the other projects still show
-            if not hit:
-                continue
-            q = hit[1]
+        q = wq.from_events(root, rd.records(wq.journal(root), wq.read_event))
         if not q["items"]:
             continue
         last = max(float(it.get("updated") or it.get("added") or 0) for it in q["items"].values())
@@ -1861,6 +1883,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
     from .demo import is_demo
     return {
         "v": 1, "generated": now, "lang": ui_lang(cfg), "poll_s": POLL_S, "beat_s": BEAT_S, "demo": is_demo(p),
+        "unreadable_lines": sum(rd.skipped.values()),
         "billing": {"mode": billing["mode"]},
         "start": start_hint(),                   # what an empty overview tells a new user to do first
         "projects": projects, "running": running, "quota": quota_view(rd, quota_wait), "leads": current,
@@ -2146,7 +2169,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
         vals = [a["quota_units"] for a in rec.get("attempts") or [] if a.get("quota_units") is not None]
         units = sum(vals) if vals and all(isinstance(x, (float, int)) for x in vals) else vals or None
     if units is None:
-        rows = rd.lines(rd.p.ledger, _fold_rows, [])
+        rows = rd.records(rd.p.ledger, ledger.read_row)
         units = next((r.get("quota_units") for r in reversed(rows) if r.get("run_id") == rid
                       and r.get("quota_units") is not None), None)
     return {**_run_row(rd, rec),
@@ -2166,7 +2189,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
                         **_run_notices(rec),
                         **run_fields(rec.get("attempts") or []), "usd": _usd(rec), "quota_units": units,
                         "kind": rec.get("kind"), "via": rec.get("via") or next((r.get("via") for r in reversed(
-                            rd.lines(rd.p.ledger, _fold_rows, [])) if r.get("run_id") == rid and r.get("type") == "ui_command"), None),
+                            rd.records(rd.p.ledger, ledger.read_row)) if r.get("run_id") == rid and r.get("type") == "ui_command"), None),
                         "seconds": _run_row(rd, rec)["seconds"],
                         "show": f"ccx show {rid}", "diff": f"/api/judge/{rid}", "undo": f"ccx undo {rid}"}}
 
@@ -2351,34 +2374,9 @@ CONV_TOTAL_CHARS = 400_000    # all the text of one /api/conv answer
 _PID = re.compile(r"p[0-9a-f]{10}")
 
 
-def _fold_board(state: list, line: str) -> list:
-    try:
-        e = json.loads(line)
-    except ValueError:
-        return state
-    if isinstance(e, dict) and isinstance(e.get("id"), int) and not isinstance(e.get("id"), bool):
-        state.append(e)
-    return state
-
-
-def _board_file(root: Path) -> Path:
-    return root / ".ccx" / "board.jsonl"
-
-
-def _fold_rows(state: list, line: str) -> list:
-    try:
-        row = json.loads(line)
-    except ValueError:
-        return state
-    if isinstance(row, dict):
-        state.append(row)
-    return state
-
-
 def board_entries(rd: Reader, root: Path) -> list[dict]:
     """The project's board, read from where the last read stopped (it is append-only). Never written here."""
-    f = _board_file(root)
-    return rd.lines(f, _fold_board, []) if f.exists() else []
+    return rd.records(board.journal(root), board.read_entry)
 
 
 def board_roots(rd: Reader, roots: list[Path], proj: Path | None) -> dict[str, Path]:
@@ -2386,7 +2384,7 @@ def board_roots(rd: Reader, roots: list[Path], proj: Path | None) -> dict[str, P
     that one and its linked worktrees shown), each with a board file. Nothing else is ever opened."""
     out: dict[str, Path] = {}
     for r in ([proj, *roots] if proj else [*roots, *_catalog(rd)]):
-        if r is not None and _board_file(r).exists():
+        if r is not None and board.journal(r).exists():
             out.setdefault(_pid(r), r)
     return out
 
@@ -3789,7 +3787,7 @@ class UI:
                 # Without a local context, ccx reply in a linked worktree can resolve to its main board.
                 if not (root / ".ccx" / "context.md").is_file() and shown_root(str(root)) != root:
                     return {}
-                board_file = _board_file(root)
+                board_file = board.journal(root)
                 if not board_file.is_file() or board_file.resolve(strict=True) != board_file:
                     return {}
                 message_id = int(reply)
@@ -3876,11 +3874,9 @@ class UI:
         return {"ok": True, "posted": {k: e[k] for k in ("id", "thread", "to", "reply_to", "via")}}
 
     def _ledger_rows(self) -> list[dict]:
-        """Every ledger row (read incrementally), dismissed runs marked as ledger.rows marks them."""
-        from .ledger import _mark_dismissed
+        """`ledger.rows`, read incrementally; copies, so marking them leaves what the reader keeps as it was read."""
         with self.lock:
-            got = self.reader.lines(self.p.ledger, _fold_rows, []) if self.p.ledger.exists() else []
-            return _mark_dismissed([dict(r) for r in got])
+            return ledger.finish_rows([dict(r) for r in self.reader.records(self.p.ledger, ledger.read_row)])
 
     def token_flow(self, period: str = "7d", project: str | None = None, tests: bool = False) -> dict:
         """/api/tokens: the "Measured & where tokens go" page (B1). No `project`: the ui's own project when it was
@@ -4096,7 +4092,7 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     later, judged run of the same work replaced. Reads run records and the ledger; only where a waiting run is linked
     to a judged one does it also find their project roots and read `.git` files. Starts no git process."""
     now = time.time()
-    rd = rd or Reader(p)
+    once, rd = rd is None, rd or Reader(p)
     files, stamps = [], []
     for f in p.runs.glob("*/run.json"):
         try:
@@ -4114,7 +4110,7 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     key = (days, book, tuple(sorted(stamps)))
     if rd._waiting and rd._waiting[0] == key:
         return rd._waiting[1]
-    verdicts = rd.lines(p.ledger, _verdict_rows, {}) if p.ledger.exists() else {}
+    verdicts = ledger.read_verdicts(p) if once else ledger.last_verdicts(rd.records(p.ledger, ledger.read_row))
     scratch = scratch_roots(p)
     recs, open_ = {}, []
     for f in files:
@@ -4130,7 +4126,8 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
             open_.append(f.parent.name)
     gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
     n = sum(rid not in gone for rid in open_)
-    rd._waiting = (key, n)
+    if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
+        rd._waiting = (key, n)
     return n
 
 

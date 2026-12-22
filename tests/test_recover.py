@@ -7,6 +7,7 @@ import sys
 import time
 
 import pytest
+from _own_procs import end_own
 from test_ccx import ROOT, Env
 from test_queue_pipeline import checked_output
 from test_stop import StopEnv, wait_for
@@ -120,17 +121,17 @@ class TestSweep(RecoverEnv):
         rec = wait_for(lambda: (x := self.record(run_id)).get("pid") and x.get("session_id") and x)
         self.assertTrue(rec)
         time.sleep(2.5)                                   # the fake's session file grows every 2 s
-        self.addCleanup(kill_tree, rec["pid"])           # the sub-agent was left running on purpose
+        self.addCleanup(end_own, rec["pid"], rec.get("pid_start"))     # the sub-agent was left running on purpose
         if os.name == "nt":
             k = subprocess.run(["taskkill", "/PID", str(rec["ccx_pid"]), "/F"], capture_output=True, timeout=10)
             # a sandbox (Codex's on Windows) may not let us kill the detached ccx: say so instead of timing out
             if k.returncode != 0 and pid_alive(rec["ccx_pid"]):
-                self.addCleanup(kill_tree, rec["ccx_pid"])
+                self.addCleanup(end_own, rec["ccx_pid"], rec.get("ccx_start"))
                 self.skipTest(f"cannot kill the --bg ccx process here (taskkill exit {k.returncode}; sandboxed?)")
         else:
             os.kill(rec["ccx_pid"], 9)
         if not wait_for(lambda: not pid_alive(rec["ccx_pid"]), 5):
-            self.addCleanup(kill_tree, rec["ccx_pid"])
+            self.addCleanup(end_own, rec["ccx_pid"], rec.get("ccx_start"))
             self.skipTest("the --bg ccx process survived the kill (sandboxed?); this test needs it gone")
         return run_id, rec
 
@@ -247,7 +248,7 @@ class TestKilledQueue(RecoverEnv):
         self.assertTrue(rec)
         time.sleep(2.5)                                   # the fake's session file grows every 2 s
         kill_tree(proc.pid)                               # Windows: the whole tree (taskkill /T)
-        kill_tree(rec["pid"])                             # POSIX: the sub-agent has a process group of its own
+        end_own(rec["pid"], rec.get("pid_start"))         # POSIX: the sub-agent has a process group of its own
         proc.wait(30)
         self.assertTrue(wait_for(lambda: not pid_alive(rec["ccx_pid"]) and not pid_alive(rec["pid"]), 10))
         return it, rec
