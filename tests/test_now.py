@@ -1567,3 +1567,19 @@ def test_now_hook_failure_keeps_existing_output(project, hook, tmp_path, slow):
         assert all(r["step"] == "now card" and r["type"] == "RuntimeError" for r in records)
         assert "private detail" not in hooktimeout.error_log(p).read_text(encoding="utf-8")
     assert not (p.state / "now-readers").exists()
+
+
+def test_now_hook_line_says_what_ccx_now_says_for_unread_edits_and_later_work():
+    # #1535 (Antigravity: edits unread, busy/idle) and #1550 (checkpoint may be out of date) reach the injected card.
+    from ccx import now_hook
+    agy = {"source": "session", "group": "active", "worker": "antigravity", "session_id": "ab12",
+           "status": "not linked, busy", "title": "antigravity session", "facts": {"edit_call": None}}
+    line = now_hook._line(agy)
+    assert "edits not read" in line and "no edit call seen" not in line and line.endswith("not linked, busy")
+    codex = dict(agy, worker="codex", status="not linked", facts={"edit_call": False})
+    assert now_hook._line(codex).endswith("no edit call seen · not linked")
+    task = {"source": "checkpoint", "group": "paused", "task": "t1", "title": "fix it", "status": "interrupted",
+            "worker": "claude", "next": "step 3"}
+    assert "may be out of date" not in now_hook._line(task)
+    assert now_hook._line(dict(task, later=2)).endswith(
+        "next: step 3 · 2 runs or PRs updated since its last entry: may be out of date")

@@ -86,14 +86,19 @@ def _line(row):
     from .now import _short
     label = f"{row['group']} · {_ref(row)}"
     if row["source"] == "session":
-        edits = "signs of file edits" if row["facts"]["edit_call"] else "no edit call seen"
-        return f"{label} · {edits} · not linked"
+        edit = row["facts"]["edit_call"]   # None: not read (Antigravity), never "no edit call seen"
+        edits = "edits not read" if edit is None else "signs of file edits" if edit else "no edit call seen"
+        return f"{label} · {edits} · {row['status']}"     # "not linked", or "not linked, busy" for Antigravity
     label += f" · {_short(row['title'])} · {row['status']}"
     if row["source"] == "github":
         return f"{label} · CI {row['facts']['ci']} · review {_short(row['facts']['review'] or 'none')}"
     blocked = ", ".join(map(str, row.get("blocked_by") or []))
-    return (f"{label} · worker {_short(row.get('worker') or 'unknown', 32)}"
+    line = (f"{label} · worker {_short(row.get('worker') or 'unknown', 32)}"
             f" · blocked by {_short(blocked or 'unknown')} · next: {_short(row.get('next') or 'unknown')}")
+    if n := row.get("later"):     # #1550: the same warning `ccx now` gives, so the line says why it changed
+        line += (f" · {n} run{'s' if n != 1 else ''} or PR{'s' if n != 1 else ''} updated since its last entry: "
+                 "may be out of date")
+    return line
 
 
 def _changes(items, old, session_keys):
