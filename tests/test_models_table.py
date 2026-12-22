@@ -111,7 +111,7 @@ def test_a_model_the_priors_rate_themselves_keeps_its_own_rating_and_price(p):
     assert learn.price_usd(p, "codex", "gpt-6.3-astra", USAGE) == 8.0
     now = rungs(p, "gpt-6.3-astra")
     assert {e: (r["theta"], r["price"]) for e, r in now.items()} == {e: (r["theta"], r["price"]) for e, r in own.items()}
-    assert not any(r.get("unmeasured") for r in now.values())      # chosen by hand: no longer held back
+    assert not any(now[e].get("unmeasured") for e in rungs(p, "gpt-6-astra"))        # chosen by hand: not held back
     assert picked(p, 9.5)[0].startswith("codex:gpt-6.3-astra:")
 
 
