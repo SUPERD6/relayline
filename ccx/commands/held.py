@@ -16,9 +16,13 @@ def _a_person() -> bool:
             and not int(env.get("CCX_DEPTH") or 0) and sys.stdin is not None and sys.stdin.isatty())
 
 
+def _clean(x):
+    return holds.plain(x) if isinstance(x, str) else [holds.plain(n) for n in x] if isinstance(x, list) else x
+
+
 def cmd_held(a) -> int:
     found = holds.held_all(a.path, a.kind) if a.path else holds.holds(a.kind)
-    shown = [{k: h.get(k) for k in ("kind", "cwd", "look_at", "names", "why", "run_id", "at")} for h in found]
+    shown = [{k: _clean(h.get(k)) for k in ("kind", "cwd", "look_at", "names", "why", "run_id", "at")} for h in found]
     if not a.ok or not found:
         _out({"held": shown, **({"next": "a person opens each `look_at` in an editor, puts right what is not wanted, "
                                          "then types `ccx held --ok` in a terminal (`ccx held FOLDER --ok`: only that "

@@ -18,6 +18,13 @@ from ccx import cli, holds  # noqa: E402
 MORE = {"look_at": "the/file", "names": ["core.pager"], "why": "a run changed it"}
 
 
+def git_folder(path):
+    """What git takes for one."""
+    for d in ("objects", "refs"):
+        (path / d).mkdir(parents=True)
+    (path / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
@@ -27,13 +34,12 @@ def repo(tmp_path, monkeypatch):
     (root / "deep" / "er").mkdir(parents=True)
     own = root / ".git" / "worktrees" / "wt"
     own.mkdir(parents=True)
-    (own / "HEAD").touch()
-    (root / ".git" / "HEAD").touch()
+    (own / "HEAD").write_text("0" * 40 + "\n", encoding="utf-8")
+    git_folder(root / ".git")
     (own / "commondir").write_text("../..\n", encoding="utf-8")
     (tmp_path / "wt").mkdir()
     (tmp_path / "wt" / ".git").write_text(f"gitdir: {own}\n", encoding="utf-8")
-    (tmp_path / "other" / ".git").mkdir(parents=True)
-    (tmp_path / "other" / ".git" / "HEAD").touch()
+    git_folder(tmp_path / "other" / ".git")
     return root
 
 
@@ -73,7 +79,8 @@ def test_a_worktree_led_elsewhere_is_held_with_the_repository_it_was_in(repo):
 
 def test_a_git_folder_that_is_no_repository_does_not_hide_the_held_one_around_it(repo):
     holds.hold("git", repo, **MORE)
-    (repo / "deep" / ".git").mkdir()                          # git passes over it
+    (repo / "deep" / ".git").mkdir()                          # git passes over it, also with a HEAD
+    (repo / "deep" / ".git" / "HEAD").touch()
     (repo / "deep" / "er" / ".git").write_bytes(b"\xff\xfe")
     assert holds.held(repo / "deep" / "er")
     holds.holds()[0]["file"].unlink()
@@ -106,8 +113,7 @@ def test_a_git_file_that_leads_nowhere_can_be_held_too(repo):
 
 def test_git_dir_in_the_environment_and_a_submodule_count(repo, monkeypatch):
     sub = repo / ".git" / "modules" / "lib"
-    sub.mkdir(parents=True)
-    (sub / "HEAD").touch()
+    git_folder(sub)
     (repo / "lib").mkdir()
     (repo / "lib" / ".git").write_text("gitdir: ../.git/modules/lib\n", encoding="utf-8")
     holds.hold("git", repo / "lib", **MORE)
@@ -115,6 +121,30 @@ def test_git_dir_in_the_environment_and_a_submodule_count(repo, monkeypatch):
     assert not holds.held(repo.parent / "other")
     monkeypatch.setenv("GIT_DIR", str(sub))
     assert holds.held(repo.parent / "other")
+    holds.holds()[0]["file"].unlink()
+    monkeypatch.setenv("GIT_DIR", str(repo.parent / "wt" / ".git"))
+    assert not holds.held(repo.parent / "other")
+    holds.hold("git", repo.parent, **MORE)                   # for the repository git takes by the variable
+    monkeypatch.delenv("GIT_DIR")
+    assert holds.held(repo)
+    monkeypatch.setenv("GIT_DIR", str(repo.parent / "wt" / ".git"))
+    assert holds.held(repo.parent.parent)
+
+
+def test_a_renamed_repository_stays_held(repo):
+    holds.hold("git", repo, **MORE)
+    repo.rename(repo.parent / "work-old")
+    assert holds.held(repo.parent / "work-old") and not holds.held(repo.parent / "other")
+
+
+@pytest.mark.skipif(os.name == "nt" or sys.platform == "darwin", reason="a name there is always text")
+def test_a_folder_name_that_is_no_text(repo):
+    odd = repo.parent / os.fsdecode(b"caf\xe9")
+    odd.mkdir()
+    holds.hold("git", odd, **MORE)
+    assert holds.held(odd)
+    assert json.loads(typed(str(odd))[1])["held"]
+    assert typed("--ok")[0] == 0 and not holds.holds()
 
 
 def test_a_second_one_replaces_nothing_of_the_first(repo):
@@ -138,12 +168,16 @@ def test_one_that_cannot_be_read_holds_everything_until_it_is_let_go(repo):
 def test_a_folder_or_a_record_ccx_cannot_make_sense_of_holds(repo):
     folder = Path(os.environ["CCX_HUB"]) / "ccx" / "held"
     folder.mkdir(parents=True)
-    good = {"kind": "git", "cwd": "x", "places": ["x"], "look_at": "x", "why": "x", "names": []}
+    good = {"kind": "git", "cwd": "x", "places": ["x"], "ids": [], "look_at": "x", "why": "x", "names": []}
     for bad in ({**good, "places": []}, {**good, "names": [1]}, {k: v for k, v in good.items() if k != "why"}, []):
         (folder / "a.json").write_text(json.dumps(bad), encoding="utf-8")
         with pytest.raises(holds.Held, match="cannot read"):
             holds.free(repo, "git")
     (folder / "a.json").unlink()
+    (folder / "a.json").mkdir()                              # nothing `--ok` can remove: it says so
+    rc, out, err = typed("--ok")
+    assert rc == 3 and "by hand" in out + err
+    (folder / "a.json").rmdir()
     folder.rmdir()
     folder.write_text("", encoding="utf-8")
     assert holds.held(repo)
@@ -169,6 +203,41 @@ def test_a_yes_is_for_the_content_as_it_was_when_asked(repo, tool):
     assert holds.looked("tool", repo) and not holds.looked("tool", repo.parent / "other")
 
 
+def test_a_file_that_is_gone_can_be_let_go_and_blocks_no_other(repo, tool):
+    holds.hold("tool", repo, **MORE)
+    holds.hold("git", repo, **MORE)
+    tool.unlink()                                            # one way to put it right
+    assert typed("--ok")[0] == 0 and not holds.holds()
+    tool.write_text("one", encoding="utf-8")
+    assert not holds.looked("tool", repo)
+
+
+def test_the_command_keeps_what_changed_during_the_question(repo, tool):
+    holds.hold("tool", repo, **MORE)
+    holds.hold("git", repo, **MORE)
+
+    class Late(io.StringIO):
+        def isatty(self):
+            return True
+
+        def readline(self, *_):
+            tool.write_text("two", encoding="utf-8")
+            return "y\n"
+    out = io.StringIO()
+    with mock.patch.object(sys, "stdin", Late()), redirect_stdout(out), redirect_stderr(io.StringIO()):
+        assert cli.main(["held", "--ok"]) == 2
+    said = json.loads(out.getvalue())
+    assert [h["kind"] for h in said["held"]] == ["tool"] and [h["kind"] for h in said["released"]] == ["git"]
+    assert [h["kind"] for h in holds.holds()] == ["tool"] and not holds.looked("tool", repo)
+
+
+def test_a_hold_written_again_during_the_question_stays(repo):
+    holds.hold("git", repo, **MORE)
+    (seen,) = holds.holds()
+    holds.hold("git", repo, **MORE)
+    assert not holds.let_go(seen) and holds.held(repo)
+
+
 def test_what_changes_while_the_person_is_asked_stays_held(repo, tool):
     holds.hold("tool", repo, **MORE)
     h, shown = holds.holds()[0], "one"
@@ -183,6 +252,8 @@ def test_a_name_cannot_rewrite_the_terminal(repo):
     holds.hold("git", repo, **{**MORE, "names": ["alias.x\x1b[2K\ry"]})
     _, _, err = typed("--ok", answer="n\n")
     assert "\x1b" not in err and "\r" not in err and "alias.x\\x1b" in err
+    holds.hold("git", repo, **{**MORE, "names": ["alias.\u202ex\x9b"]})
+    assert not {"\u202e", "\x9b"} & set(typed()[1])
     assert "\x1b" not in holds.said(holds.held(repo))
 
 
