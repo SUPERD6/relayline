@@ -32,7 +32,7 @@ AI that connects, by its name in ccx.
 | `--jobs write` | also start jobs that change files |
 | `--check NAME=COMMAND` | an acceptance check a job may name. Repeatable. The AI can only pick a name |
 | `--max-usd 2` | spending cap of one job |
-| `--wait-limit 50` | most seconds one `ccx_show` waits. Clients end a slow tool call after a limit of their own. Claude Code's is 30 minutes without an answer ([its docs](https://code.claude.com/docs/en/mcp), read 2026-12-22), so 600 should do there and saves calls (not tried); for others 50 is a cautious guess |
+| `--wait-limit 50` | most seconds one `ccx_show` waits. Clients end a slow tool call after a limit of their own. Claude Code's is 30 minutes without an answer ([its docs](https://code.claude.com/docs/en/mcp), read 2026-12-22), so 600 should do there and saves calls (not tried); Codex's documented default is 60 seconds (`tool_timeout_sec`) and Antigravity's 180 (`timeoutSeconds`), so 50 fits both |
 | `--rules-ok` | only you can add it. See below |
 
 ### What `--rules-ok` means

@@ -362,8 +362,12 @@ class TestJobs(AdapterEnv):
         self.assertEqual(self.ccx("projects", "scan", "--root", str(link)).returncode, 0)
         jobs = self._jobs()
         jobs.project = self.top / "side"                                   # a worktree of it, connected by itself
-        self.assertEqual(jobs._consent("read", None)["rules"], ["- Ask the owner for approval before any change."])
-        self.assertEqual(jobs._place(), ["--cwd", str(jobs.project)])
+        (jobs.project / "AGENTS.md").write_text("# Rules\n- This branch is frozen.\n", encoding="utf-8")
+        self.assertEqual(jobs._consent("read", None)["rules"], ["- This branch is frozen."])       # its own file, not the repository's
+        placed = jobs._place()
+        self.assertEqual((placed[0], Path(placed[1]).resolve()), ("--project", jobs.project))
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--mode", "read", "--tier", "T2", *placed, "look")
+        self.assertEqual(Path(self.rec(json.loads(r.stdout)["run_id"])["cwd"]).resolve(), jobs.project, r.stderr)
         out = self.client().call("run", task="add half.py", to="codex")
         self.assertEqual((out["state"], out.get("rules")),
                          ("needs the person", ["- Ask the owner for approval before any change."]), out)
@@ -385,7 +389,8 @@ class TestJobs(AdapterEnv):
             {"name": "bad", "path": "a\0b", "aliases": []}]}), encoding="utf-8")
         jobs = self._jobs()
         self.assertEqual(jobs._place(), ["--cwd", str(self.repo)])
-        self.assertEqual(list(jobs._catalog()), [os.path.normcase(old)])
+        self.assertIn(os.path.normcase(old), jobs._catalog())
+        self.assertNotIn(os.path.normcase(self.repo), jobs._catalog())
 
     def test_the_list_holds_only_what_can_be_looked_at(self):
         for name in ("app", "other"):
