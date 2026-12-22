@@ -597,6 +597,7 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
     """Hold the task of this run until it has ended (#1588) -> (False, the run id drawn for it, when one was); (True,
     None) after telling the lead that another run is doing this same task."""
     from .. import same_task
+    from ..stop import _ancestors
     child = os.environ.get("CCX_RUN_ID")         # the detached half of --bg has its id already
     name = same_task.key(a, _brief(a))
     try:
@@ -612,9 +613,9 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
         note(rid)
         return False, None if child else rid
     except same_task.Going as e:
-        if a.again:
-            return False, None
         first = e.run_id
+        if a.again or first and first in _ancestors(p, os.environ.get("CCX_PARENT_RUN")):
+            return False, None                   # a sub-agent of that run: waiting for it would never end; depth_guard's
         why = f"{e}; it was not given out a second time"
         nxt = f"ccx show {first} --wait" if first else "ccx now"       # it is listed there once it has started
         again = "to run it a second time all the same, add --again"
@@ -623,7 +624,9 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
         _bg_refused(p, a, _caller(a.caller), why, next_step=f"`{nxt}`; {again}")
         # as `--bg` answers for a run it started, so that whoever asked goes on with that one
         _out({**({"run_id": first, "state": "running", "same_task": first} if first else {}), "delegated": False,
-              "why": why, "again": again, "next": nxt})
+              "why": why, "again": again,
+              "note": "no message comes to you when it ends (that goes to whoever started it): wait with `next`",
+              "next": nxt})
         human_tail([f"Already being done: {why}", "Cost: $0 (nothing new ran)", f"Next: {nxt} ({again})"])
         return True, None
 
