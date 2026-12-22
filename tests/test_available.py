@@ -564,10 +564,13 @@ def test_one_that_never_stops_printing_is_ended(asks):
     import sys
     from ccx import runners
     began = time.time()
+
+    def never(line):
+        time.sleep(0.001)
+        assert time.time() - began < 8     # without the limit this fails instead of hanging
     with pytest.raises(TimeoutError):
-        runners.converse([sys.executable, "-c", "while True: print('x', flush=True)"], [],
-                         lambda line: time.sleep(0.001), env=dict(os.environ), timeout=1)
-    assert time.time() - began < 8
+        runners.converse([sys.executable, "-c", "while True: print('x', flush=True)"], [], never,
+                         env=dict(os.environ), timeout=1)
 
 
 @pytest.mark.parametrize("code, state, setup_says", [(1, "WARN", False), (3, "Unknown", None)])
@@ -669,7 +672,7 @@ def test_handing_out_work_asks_only_when_the_reading_is_old_and_once(monkeypatch
 def test_the_account_is_never_shown():
     assert available.login_answer(0, "Signed in as notme@example.com (Google OAuth).") == (
         True, "Signed in as <account> (Google OAuth).")
-    assert "brien" not in available.login_answer(0, "Signed in as o'brien@example.com")[1]
+    assert available.login_answer(0, "Signed in as o'brien@example.com") == (True, "Signed in as <account>")
     assert available.login_answer(1, "Not signed in.") == (False, "Not signed in.")
     assert available.login_answer(3, "keyring locked for a@b.co") == (None, "keyring locked for <account>")
     for indent in (None, 2):                                               # JSON is read first, whatever else it names
