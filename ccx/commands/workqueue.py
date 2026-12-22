@@ -644,8 +644,12 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if kw is None:
             wq.update(root, it["id"], summary=route.get("advice"))
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": route.get("advice")}
-        if warm and ledger.load_run(p, warm).get("to") != kw["to"]:
-            warm = None                                    # #1612: routed to another agent than the lane's session
+        resume = it.get("run") if it.get("resume") else None
+        if resume and (agent := ledger.load_run(p, resume).get("to")) and agent != kw["to"]:
+            kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's,
+            #                                       not the one routing just picked for another vendor
+        if warm and (resume or ledger.load_run(p, warm).get("to") != kw["to"]):
+            warm = None                    # it goes on in its own session, or (#1612) was routed to another agent
             if got is not None:
                 got["fresh"] = True
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
@@ -676,7 +680,6 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             _dropped_empty_run(p, live)
             return {"id": it["id"], "status": it["status"], "skipped": "waiting for an answer"}
         published = True
-        resume = it.get("run") if it.get("resume") else None
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
         brief = (RESUME_NOTE if resume else "") + spec["brief"] + decisions.answers(questions)
