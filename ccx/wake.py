@@ -260,11 +260,14 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
     if not rec or rec.get("state") == "running":
         why = f": {error!r}"[:300] if error is not None else ""
         return f"ccx run {run_id}: ended without a result{why}; see `ccx show {run_id} --full` and its bg.log"
-    try:
-        return recap(rec, compact(rec))
-    except Exception:  # noqa: BLE001 — a refusal / not-delegated record is not a run's: say what it says
-        said = " ".join(str(rec.get("error") or rec.get("summary") or rec.get("advice") or "").split())[:400]
-        return (f"ccx run {run_id}: ok={str(bool(rec.get('ok'))).lower()} {said}; next: ccx show {run_id}")
+    said = rec.get("error") if rec.get("kind") == "refused" else None        # #1613: its recap would give no reason
+    if not said:
+        try:
+            return recap(rec, compact(rec))
+        except Exception:  # noqa: BLE001 — a refusal / not-delegated record is not a run's: say what it says
+            said = rec.get("error") or rec.get("summary") or rec.get("advice") or ""
+    return (f"ccx run {run_id}: ok={str(bool(rec.get('ok'))).lower()} {' '.join(str(said).split())[:400]}; "
+            f"next: ccx show {run_id}")
 
 
 @contextmanager
