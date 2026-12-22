@@ -73,7 +73,7 @@ class TestRepairRerun(unittest.TestCase):
         p = Paths(Path(tempfile.mkdtemp()))
         self._run(p, "r1", 1, 100)
         second = self._run(p, "r2", 2, 300)
-        real = ledger_repair.replace
+        real = ledger.replace
 
         def boom(tmp, dst):
             if Path(dst) == p.ledger:
@@ -81,7 +81,7 @@ class TestRepairRerun(unittest.TestCase):
             return real(tmp, dst)
 
         before = p.ledger.read_text(encoding="utf-8")
-        with mock.patch.object(ledger_repair, "replace", boom), self.assertRaises(OSError):
+        with mock.patch.object(ledger, "replace", boom), self.assertRaises(OSError):
             ledger_repair.repair(p, apply=True)
         self.assertEqual(p.ledger.read_text(encoding="utf-8"), before)
         self.assertNotIn("codex_total", json.loads(second.read_text(encoding="utf-8"))["attempts"][0])
