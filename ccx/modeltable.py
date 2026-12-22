@@ -20,6 +20,8 @@ import time
 from pathlib import Path
 
 CHANGES_KEEP = 50
+NOT_FOLLOWED = ("it is older than `ccx models` (`ccx skills install --replace --apply`), or TASK_ROUTING_HOME points "
+                "elsewhere")
 
 
 def path(p) -> Path:
@@ -113,6 +115,15 @@ def not_followed(p, uses: dict) -> list[str]:
                    if r["model"] in uses.get(r["agent"], {}) and not r.get("replaced_by")})
 
 
+def followed(p) -> bool:
+    """Whether the routing table in use reads this hub's replacements. When it does not, it takes a new model for the
+    old one, price included, so a cap on spending would be counted wrong."""
+    from . import learn
+    tr = learn.module(p, "routing")
+    return (hasattr(tr, "with_replacements")
+            and tr.state_path().with_name("models.json").resolve() == path(p).resolve())
+
+
 def _change(p, edit) -> dict:
     """Read, `edit(table)`, save, under a lock: two sessions changing it at once do not lose one of the two."""
     from . import oslock
@@ -135,18 +146,21 @@ def _change(p, edit) -> dict:
             oslock.let_go(lock)
 
 
+def _paid(cfg: dict, agent: str) -> bool:
+    return agent in (cfg.get("providers") or {}) or agent in (cfg.get("pay_per_token") or {})
+
+
 def _notes(p, cfg: dict, agent: str, new: str) -> list[str]:
     """What the person should know right after `new` was put in use."""
     from . import learn
     if stale := not_followed(p, in_use(p)):
         return [f"a pick by difficulty does not follow this ({', '.join(stale)}): the hub's task-routing is older than "
-                "`ccx models` (`ccx skills install`), or TASK_ROUTING_HOME points elsewhere"]
+                "`ccx models` (`ccx skills install --replace --apply`), or TASK_ROUTING_HOME points elsewhere"]
     out, tr = [], learn.module(p, "routing")
     family = tr.family(tr.load_priors(), agent, new)
     if learn.price_usd(p, agent, new, {"input_tokens": 1_000_000}) is None:
-        paid = agent in (cfg.get("providers") or {}) or agent in (cfg.get("pay_per_token") or {})
         out.append("no price known yet, looked up again when the published list is refreshed: until then " + (
-            "ccx refuses to run it, as this tool is paid per token" if paid else
+            "ccx refuses to run it, as this tool is paid per token" if _paid(cfg, agent) else
             "what its runs cost shows as unknown"))
     elif family and new not in tr.published_prices() and agent not in (cfg.get("providers") or {}):
         out.append(f"no price of its own published yet: priced as {family}")
@@ -159,7 +173,7 @@ def _notes(p, cfg: dict, agent: str, new: str) -> list[str]:
 def use(p, cfg: dict, new: str, old: str, agent: str | None = None, now: float | None = None) -> dict:
     """From now on run `new` where ccx's tables say `old`. -> {"agent", "model", "for": [what it runs in place of],
     "notes"}."""
-    from . import allowlist
+    from . import allowlist, learn
     new, old = new.strip(), old.strip()
     named = _named(p, cfg)
     agents = [a for a in ([agent] if agent else named) if old in named.get(a, ())]
@@ -175,6 +189,9 @@ def use(p, cfg: dict, new: str, old: str, agent: str | None = None, now: float |
     if not allowlist.verdict(cfg, agent, new)["allowed"]:
         raise ValueError(f"{agent}:{new} is not in security.allowed_models, the list of models the person allows. "
                          "Only the person adds one to it; then run this again")
+    if _paid(cfg, agent) and not followed(p):
+        raise ValueError(f"{agent} is paid per token, and the routing table in use would price {new} as {old}: "
+                         f"{NOT_FOLLOWED}")
 
     def edit(table: dict) -> dict:
         olds = table.setdefault("use", {}).setdefault(agent, {})
