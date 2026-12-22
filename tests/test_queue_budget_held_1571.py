@@ -144,6 +144,22 @@ class TestSideBySide(Loops):
         self.assertEqual((stop["stopped"], spent, self.peak), ("budget reached", 6, 1))
 
     @both
+    def test_a_budget_of_0_starts_nothing(self, how):
+        self.add(0.1, 2)
+        self.add(0.1, budget_usd=5)                        # its own cap does not open the queue's
+        wq.set_budget(self.root, 0)
+        stop, spent = self.run_queue(how)
+        self.assertEqual((stop["stopped"], self.started, spent), ("budget reached", [], 0))
+
+    @both
+    def test_a_budget_set_to_0_while_a_piece_runs_starts_no_other(self, how):
+        self.add(3, 3)
+        wq.set_budget(self.root, 4)
+        threading.Timer(0.1, lambda: wq.set_budget(self.root, 0)).start()
+        stop, _ = self.run_queue(how)
+        self.assertEqual((stop["stopped"], len(self.started)), ("budget reached", 1))
+
+    @both
     def test_a_stop_ends_the_wait(self, how):
         self.add(3, 3, budget_usd=3)
         wq.set_budget(self.root, 4)
