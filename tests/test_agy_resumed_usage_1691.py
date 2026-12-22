@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from ccx import learn  # noqa: E402
 from ccx.agents import antigravity  # noqa: E402
 from test_antigravity import AgyEnv  # noqa: E402
 from test_ccx import FAKES  # noqa: E402
@@ -39,9 +40,9 @@ class TestParse(unittest.TestCase):
             (step(12000, 100000, 7000), step(100, 58106, 31), result(56517, 336549, 16505))), "", 0)
         self.assertEqual((of(out.usage), of(out.own_usage)), ((56517, 336549, 16505), (12100, 158106, 7031)))
 
-    def test_without_counts_in_the_steps_the_total_is_all_there_is(self):
+    def test_without_counts_in_the_steps_nothing_is_known_of_this_process(self):
         out = antigravity.parse_antigravity(result(5, 6, 7), "", 0)
-        self.assertEqual((of(out.usage), out.own_usage), ((5, 6, 7), None))
+        self.assertEqual((of(out.usage), of(out.own_usage)), ((5, 6, 7), (0, 0, 0)))
 
 
 class TestRuns(AgyEnv):
@@ -59,11 +60,25 @@ class TestRuns(AgyEnv):
             self.assertEqual(again["attempts"][0]["session_id"], rec["session_id"])
             self.assertEqual(of(again["attempts"][0]["usage"]), ONE)
 
+    def test_a_resumed_round_that_gave_only_the_total_is_not_booked_with_it(self):
+        out, _ = self.delegate()
+        for error, unknown in (("internal error", True), ("RESOURCE_EXHAUSTED (code 429): quota exceeded", False)):
+            with self.subTest(error):
+                r = self.ccx("resume", out["run_id"], "one more thing",
+                             env={"FAKE_STATUS_ANTIGRAVITY": "silent_total", "FAKE_AGY_ERROR": error})
+                self.assertTrue(r.stdout, r.stderr)
+                a = self.record(json.loads(r.stdout)["run_id"])["attempts"][0]
+                self.assertEqual(of(a["usage"]), (0, 0, 0))
+                self.assertEqual(learn.cost_unknown(a), unknown, a)
+        _, rec = self.delegate(status="silent_total", code=2)
+        self.assertEqual(of(rec["attempts"][0]["usage"]), ONE)          # a first run: the total is its own
+
     def fix_round(self, *args):
         """Antigravity writes, Claude's review finds a problem, Antigravity fixes it in the same conversation."""
         r = self.ccx("run", "--from", "user", "--to", "antigravity", "--model", PRICED, "--mode", "write",
                      "--no-worktree", "--reviewer", "claude:haiku:low", "--no-fallback", "--no-ab", *args,
-                     "make agy.txt", env={"FAKE_REVIEW": "issues,pass,issues,pass", "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py")})
+                     "make agy.txt", env={"FAKE_REVIEW": "issues,pass,issues,pass",
+                                          "CCX_CLAUDE_BIN": str(FAKES / "fake_claude.py")})
         return json.loads(r.stdout), r
 
     def test_a_fix_round_does_not_count_the_first_run_again_nor_reach_the_cap_early(self):

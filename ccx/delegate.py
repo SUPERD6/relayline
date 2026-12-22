@@ -2020,7 +2020,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if grown:                  # #817: this attempt's own part of the session's running totals
                 oc.usage, oc.cost_usd = grown
         if resume_id and oc.own_usage and oc.session_id == resume_id and not recovered:
-            oc.usage = oc.own_usage        # #1691: Antigravity's result counts the conversation from its start
+            # #1691: Antigravity's result counts the conversation from its start. A total with no step that says what
+            # this process used: unknown, not the total (and nothing when the service refused it on the spot)
+            if any(oc.usage.values()) and not any(oc.own_usage.values()):
+                partial = oc.kind not in learn.REFUSED_ON_THE_SPOT
+            oc.usage = oc.own_usage
         req_usages = None
         if cli == "claude" and not extra and oc.usage:
             try:                       # a request over the model's long-prompt threshold is priced higher (#759)

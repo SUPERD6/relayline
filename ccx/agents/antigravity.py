@@ -25,11 +25,12 @@ honoured headless 1.1.12+, an unknown `--conversation` id fails instead of silen
 (1.5.31 is what this file assumes).
 
 Not verified (the pages do not say; #613): that --json-schema, --mode and --conversation behave the same with
-stream-json input; the text of the permission notice on stderr and of a quota error. Seen (1.6.2, Windows,
-#1691): the `result` of a resumed conversation counts it from its start, earlier processes included; the
-`step_update` counts are this process's own, and their sum is the first process's `result`. Token buckets are read from the pages' examples: input_tokens
-excludes cache_read_tokens (a later turn has 278 input, 30214 cache read) and output_tokens includes
-thinking_tokens (total = input + output).
+stream-json input; the text of the permission notice on stderr and of a quota error. Token buckets are read from the
+pages' examples: input_tokens excludes cache_read_tokens (a later turn has 278 input, 30214 cache read) and
+output_tokens includes thinking_tokens (total = input + output).
+
+Seen (1.6.2, Windows, #1691): the `result` of a resumed conversation counts it from its start, earlier processes
+included; the `step_update` counts are this process's own, and in a first process they add up to its `result`.
 
 Permissions (config [permissions.antigravity]): `--mode` is always passed, because without it the CLI follows the
 person's settings.json (since 1.5.7 that means auto). A tool call that needs approval is soft-denied headless:
@@ -142,8 +143,8 @@ def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = No
     usage = result.get("usage")
     fresh, cached, made = _usage(usage) if isinstance(usage, dict) else steps   # killed: what the steps reported
     out.usage = usage_dict(fresh=fresh, cached=cached, out=made)
-    if any(steps):                      # the result's counts are the conversation's: delegate takes these when it resumed
-        out.own_usage = usage_dict(fresh=steps[0], cached=steps[1], out=steps[2])
+    # the result's counts are the conversation's: delegate takes these when it resumed
+    out.own_usage = usage_dict(fresh=steps[0], cached=steps[1], out=steps[2])
     response = result.get("response")
     out.raw_text = response if isinstance(response, str) and response else "".join(text)
     structured = result.get("structured_output")
