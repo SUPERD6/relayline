@@ -588,6 +588,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             route["cheaper_self"] = PERSON_TO_NOTE
         elif pk.get("advice") and not spec.get("force"):
             route["advice"] = pk["advice"]
+            if pk["advice"].startswith("do-it-yourself") and spec.get("managed_to"):
+                route["advice"] += f"; {MANAGED_TO_NOTE}"
             return None, route
         from .. import trial
         rate = float(os.environ.get("CCX_AB_RATE") or cfg["defaults"].get("ab_self_rate", 0) or 0)
@@ -627,6 +629,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             route["cheaper_self"] = PERSON_TO_NOTE
         else:
             route["advice"] = "do-it-yourself: delegating costs more than the task"
+            if spec.get("managed_to"):
+                route["advice"] += f"; {MANAGED_TO_NOTE}"
             return None, route
     if tier == "T0":
         tier = "T1"
@@ -692,6 +696,8 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
 
 PERSON_TO_NOTE = ("small enough that doing it yourself would be cheaper; delegated anyway because you named --to "
                   "(a lead's call without --force is still refused)")
+MANAGED_TO_NOTE = ("naming the AI does not change that here: work handed into a listed project (--project) or with "
+                   "--autonomy counts as a manager's, and a manager keeps a task this small, as a lead does")
 
 
 def person_named_to(caller: str, to: str | None, force: bool = False) -> bool:

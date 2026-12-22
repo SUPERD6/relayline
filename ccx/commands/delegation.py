@@ -626,8 +626,10 @@ def _cmd_run(a, admission=None) -> int:
     user_task = _user_task(a, text)
     caller = _caller(a.caller)
     spec = _run_spec(a, text)
-    if person_named_to(caller, a.to, a.force) and not a.proposal and not (proj or a.autonomy):
-        spec["person_to"] = True
+    if person_named_to(caller, a.to, a.force) and not a.proposal:
+        # with --project or --autonomy it is a manager's dispatch, which keeps small work like a lead's (#172): the
+        # refusal then says so, as the same words outside a listed project do start (#1662)
+        spec["managed_to" if proj or a.autonomy else "person_to"] = True
     if dry_run:
         spec["no_ab"] = True                     # a dry run opens no A/B self-run sample
     # what the person named on the command line: the rung reasons say so (#379); it changes no choice

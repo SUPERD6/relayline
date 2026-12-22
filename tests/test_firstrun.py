@@ -52,6 +52,24 @@ class TestFirstDelegation(FirstEnv):
                      env={"CLAUDECODE": "1"})                  # detected, not named: the same
         self.assertFalse(out["delegated"])
 
+    def test_a_small_task_handed_into_a_listed_project_is_kept_and_says_why(self):
+        # #1662: the same words start outside the catalog, so the refusal says what is different here
+        root = Path(self.tmp.name) / "ws"
+        (root / "alpha" / ".git").mkdir(parents=True)
+        self.ccx("config", "set", "projects.roots", str(root))
+        self.j("projects", "scan")
+        small = ("run", "--from", "user", "--to", "codex", "--mode", "read", "Summarise README.md in three lines")
+        for more in (("--project", "alpha"), ("--autonomy", "L1")):
+            out = self.j(*small, *more)
+            self.assertFalse(out["delegated"], more)
+            self.assertIn("counts as a manager's", out["advice"])
+            self.assertIn("--force", out["hint"])
+        lead = self.j(*(x if x != "user" else "claude" for x in small), "--project", "alpha")
+        self.assertNotIn("manager", lead["advice"])           # a lead is refused either way: nothing to explain
+        self.assertEqual(self.calls(), [])
+        self.assertNotIn("delegated", self.j(*small, "--project", "alpha", "--force"))
+        self.assertEqual(len(self.calls()), 1)
+
     def test_the_cheaper_self_note_needs_a_person_and_a_very_small_task(self):
         # #741: README promises the stderr note only for a person at a terminal with a task that scores T0
         big = "Refactor the auth module across src/ to use the new token store, update all callers and add tests"
