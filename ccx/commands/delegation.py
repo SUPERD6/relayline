@@ -11,6 +11,7 @@ import sys
 import time
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, suppress
 from pathlib import Path
 
 from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, router, usage
@@ -308,8 +309,12 @@ def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str |
     is working in: write a finished record so `ccx show <id> --wait` ends at once instead of waiting out its
     timeout. Only for that detached process; a foreground refusal stays an error."""
     rid = os.environ.get("CCX_RUN_ID")
-    if not rid or not (p.runs / rid / "bg.log").exists() or (p.runs / rid / "run.json").exists():
-        return
+    if rid and (p.runs / rid / "bg.log").exists() and not (p.runs / rid / "run.json").exists():
+        _write_refused(p, a, rid, caller, error, cwd, to, next_step)
+
+
+def _write_refused(p, a, rid: str, caller: str, error: str, cwd: str | None = None, to: str | None = None,
+                   next_step: str | None = None) -> None:
     rec = {"run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "refused",
            "to": to or getattr(a, "to", None) or "-", "tier": getattr(a, "tier", None) or "-", "mode": None,
            "caller": caller, "route": {"proposal": getattr(a, "proposal", None)},
@@ -543,6 +548,65 @@ def _user_task(a, default=None):
 
 
 def _cmd_run(a, admission=None) -> int:
+    with ExitStack() as held:                    # what this run holds until it has ended (ccx/same_task.py)
+        return _run_task(a, admission, held)
+
+
+def _nothing_came(p, a, rid: str, error=None) -> None:
+    """A run id was drawn: when no run came of it, its folder goes if it is empty. Else (its first files are there, or
+    the mark of somebody who was told of it and waits, wake.waiting) a finished record says so: without one,
+    `ccx show ID --wait` waits out its whole time."""
+    folder = p.runs / rid
+    try:
+        folder.rmdir()                           # takes an empty one only
+    except FileNotFoundError:
+        pass
+    except OSError:
+        if not (folder / "run.json").exists():
+            with suppress(OSError):              # what ended the run is said by the run itself
+                _write_refused(p, a, rid, _caller(a.caller), str(error or "") or "it ended before a sub-agent was started",
+                               next_step="run the task again, after putting right what stopped it")
+
+
+def _still_going(p, a, held) -> tuple[bool, str | None]:
+    """Hold the task of this run until it has ended (#1588) -> (False, the run id drawn for it, when one was); (True,
+    None) after telling the lead that another run is doing this same task."""
+    from .. import same_task
+    from ..stop import _ancestors
+    child = os.environ.get("CCX_RUN_ID")         # the detached half of --bg has its id already
+    name = same_task.key(a, _brief(a))
+    try:
+        if a.bg:                                 # a look only: the detached child holds it
+            if not a.again:
+                with same_task.hold(p, name):
+                    pass
+            return False, None
+        note = held.enter_context(same_task.hold(p, name))
+        rid = child or ledger.new_run_id(p)      # drawn now, so that the next one is told whom to wait for
+        if not child:
+            held.push(lambda _type, error, _tb: _nothing_came(p, a, rid, error))
+        note(rid)
+        return False, None if child else rid
+    except same_task.Going as e:
+        first = e.run_id
+        if a.again or first and first in _ancestors(p, os.environ.get("CCX_PARENT_RUN")):
+            return False, None                   # a sub-agent of that run: waiting for it would never end; depth_guard's
+        why = f"{e}; it was not given out a second time"
+        nxt = f"ccx show {first} --wait" if first else "ccx now"       # it is listed there once it has started
+        again = "to run it a second time all the same, add --again"
+        if getattr(a, "grant", None) is not None:
+            again += " (a grant is for one exact command: ask for a new one that has it)"
+        _bg_refused(p, a, _caller(a.caller), why, next_step=f"`{nxt}`; {again}")
+        # as `--bg` answers for a run it started, so that whoever asked goes on with that one
+        _out({**({"run_id": first, "state": "running", "same_task": first} if first else {}), "delegated": False,
+              "why": why, "again": again,
+              "note": "no message comes to you when it ends (that goes to whoever started it): wait with `next`",
+              "next": nxt})
+        human_tail([f"Already being done: {why}", "Cost: $0 (nothing new ran)", f"Next: {nxt} ({again})"])
+        return True, None
+
+
+def _run_task(a, admission, held) -> int:
     p = paths()
     cfg = load_config(p)
     role = getattr(a, "role", None)
@@ -585,6 +649,11 @@ def _cmd_run(a, admission=None) -> int:
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
+    own_id = None
+    if not dry_run:
+        going, own_id = _still_going(p, a, held)
+        if going:
+            return 0
     if getattr(a, "base", None) and not os.environ.get("CCX_RUN_ID") and not (a.worktree and apply_mode(_run_spec(a, _brief(a)))["mode"] == "write"):
         print("ccx: note: --base only applies to a write run with --worktree; ignored", file=sys.stderr, flush=True)
     pre = getattr(a, "preflight_files", None)
@@ -786,6 +855,7 @@ def _cmd_run(a, admission=None) -> int:
             _bg_refused(p, a, caller, err)
             raise ValueError(err)
         proposals.answer(p, a.proposal, True, source="tier")
+    req.run_id = own_id
     try:
         rec = run(req, p)
     except DispatchStopped as e:
@@ -943,12 +1013,14 @@ def cmd_ask(a) -> int:
     else:
         if a.effort:
             print(EFFORT_ALONE_NOTE, file=sys.stderr, flush=True)
-        spec = tier_spec_safe(cfg, "T2", to)
+        from ..agents import model_hint, own_model
+        row = tier_spec_safe(cfg, "T2", to)
+        spec = row or own_model(to)
         if not spec:
-            from ..agents import model_hint
             raise ValueError(f"no T2 model configured for {to}{model_hint(to)}")
         model = spec["model"]
-        effort = default_effort(cfg, to, "low")      # takes no effort setting: said by its tier table (#1199)
+        # takes no effort setting: said by its tier table (#1199); the account's own model keeps the account's effort
+        effort = default_effort(cfg, to, "low") if row else spec["effort"]
     req = Request(to=to, brief=_brief(a), mode="read", cwd=Path(a.cwd or os.getcwd()), caller=caller,
                   escalate=False, label="ask", model=model, effort=effort, ephemeral=True,
                   # #1329: pinned = one rung as named, no model swap, no other vendor (the same switch `way` stages use)
@@ -2074,6 +2146,8 @@ def register(sub) -> None:
     adv.add_argument("--mcp", action="store_true", help="Claude sub-agent: also load MCP tools (bigger start-up)")
     adv.add_argument("--new", action="store_true", help="always a fresh sub-session (default: continue the last "
                    "one from this conversation, same folder and agent, if under 1 h old)")
+    adv.add_argument("--again", action="store_true", help="run it although a run of this same task is still going "
+                   "(default: nothing starts and that run is named)")
     adv.add_argument("--fork", action="store_true", help="Claude lead -> Claude sub only: start from a copy of "
                    "your whole conversation (full context, costs more per turn)")
     r.add_argument("--worktree", action="store_true", help="isolate write task in a git worktree")

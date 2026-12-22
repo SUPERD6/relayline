@@ -581,9 +581,10 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
     carries). The tier is the one the [cold_start] bands map `b` to; when tiers.toml gives the agent no model there
     (or security.allowed_models does not list it) the nearest tier that has a listed one, a higher one first. None
     (the tier then comes from the words of the task, as without --b) when there is no [cold_start] table or the agent
-    has no model in any tier: the run then says what to add (the hint of `plan.first_plan`). When every model it has
+    has no model in any tier: the run then uses the account's own model, or says what to add when the agent cannot
+    (the hint of `plan.first_plan`). When every model it has
     is left out by security.allowed_models: ModelNotAllowed, as for the agents task-routing ranks (#1059)."""
-    from ..agents import model_hint
+    from ..agents import model_hint, own_model
     from ..allowlist import ModelNotAllowed, predicate
     from ..plan import COLD_START_TIERS, tier_for_difficulty
     base = (f"task-routing has no price rows for {agent}: --to {agent} runs on the tier its difficulty b={b:g} maps "
@@ -594,6 +595,9 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
                       f"difficulty b={b:g} to a tier: --to {agent} picks a tier by the words of the task")
     configured = {t: (cfg.get("tiers", {}).get(t) or {}).get(agent) for t in COLD_START_TIERS}
     configured = {t: s["model"] for t, s in configured.items() if isinstance(s, dict) and s.get("model")}
+    if not configured and own_model(agent):
+        return None, (f"task-routing has no price rows for {agent}, and tiers.toml gives it no model in any tier: it "
+                      "runs on the account's own model")
     if not configured:
         return None, (f"task-routing has no price rows for {agent}, and tiers.toml gives it no model in any tier, so there "
                       f"is no tier to run it on{model_hint(agent)}")

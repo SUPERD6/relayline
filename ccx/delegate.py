@@ -1147,6 +1147,9 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
     as a queue's resume brief does). Raises NothingToResume, before anything is prepared, when another run already
     started it anew (that one is named: continue it) or when the task text cannot be read."""
     rid = prev.get("run_id")
+    if prev.get("kind") == "refused" and not prev.get("mode"):     # refused by the command: no settings to start with
+        raise NothingToResume(f"run {rid} was refused before it started ({prev.get('error')}): there is nothing to "
+                              "resume. Put that right, then send the task again with `ccx run`")
     again = _restarted_as(p, str(rid))
     if again:
         raise NothingToResume(
@@ -1528,9 +1531,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["requested_agent"] = prev.get("requested_agent") or first.get("agent") or requested["agent"]
         record["requested_model"] = prev.get("requested_model") or first.get("model") or requested["model"]
         if prev.get("quota_fallback"):
-            record["quota_fallback"] = dict(prev["quota_fallback"])
+            record["quota_fallback"] = {k: v for k, v in prev["quota_fallback"].items() if k != "prompt"}
         if (prev.get("takeover") or {}).get("to"):
-            record["takeover"] = dict(prev["takeover"])
+            record["takeover"] = {k: v for k, v in prev["takeover"].items() if k != "prompt"}     # that file is the earlier run's
     from .sessionguard import start
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -1614,6 +1617,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         fell_back = True                 # one switch a job, its fix round included; the setting off: none in a fix round
     reviewed_by = takeover.reviewers(prev) if fix_round else ()
     named = (req.reviewer.split(":", 1)[0],) if req.reviewer and not fix_round else ()     # stays free to review if it can
+    handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
     def takeover_prompt(oc: Outcome) -> str | None:
@@ -1840,8 +1844,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             sent = for_antigravity_read(prompt)
         if sent != prompt and prompt is first_prompt and not record["attempts"]:
             (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
+        text = deadline_prompt(user_words.attach(sent, words), cfg, timeout)
+        if handed is not None:            # kept to be read later: prompt.md is what the first agent was sent
+            handed["prompt"], handed = takeover.keep_prompt(run_dir, text), None
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
-                           prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
+                           prompt=text,
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         if cli == "claude" and req.mode == "read":
             from . import readmcp          # #778: judged on the final argv (lean runs add --strict-mcp-config late)
@@ -2166,6 +2173,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["quota_fallback"] = {"from": to, "to": fb["agent"], "resets_at": reset,
                     "message": (f"因 {to} 限额改派 {fb['agent']}，重置时间 {quota.reset_text(reset)}"
                                 f"（{to} -> {fb['agent']}）")}
+                handed = record["quota_fallback"]
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
                 # fresh session on the other agent, told how far it got; also what a later fresh start is sent
@@ -2344,7 +2352,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             listed = (req.allowlist_note or {}).pop("stopped", None)      # #1059: the one to go on is not in the list
             next_prompt = takeover_prompt(oc) if fb else None
             if next_prompt:
-                fell_back, moving = True, {**note, "to": fb["agent"]}
+                fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
+                handed = moving
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
                 prompt = first_prompt = fresh_prompt = next_prompt
