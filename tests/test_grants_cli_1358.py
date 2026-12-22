@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import pytest  # noqa: E402
 from test_projects import run_ccx, run_env  # noqa: E402
 
-from ccx import grants  # noqa: E402
+from ccx import grants, queue as wq  # noqa: E402
 from ccx.config import paths, set_setting  # noqa: E402
 
 RUN = ("run", "--from", "claude", "--to", "codex", "--tier", "T1", "--review", "off", "--mode", "read")
@@ -387,6 +387,14 @@ def test_a_grant_is_not_used_by_a_command_refused_before_it_starts(tmp_path):   
     assert rows()[gid]["state"] == "approved" and len(calls(tmp_path)) == 1
 
 
+def batch_ended_since(d, t):
+    """The queue's last batch ended after time t: `q run` writes last-run.json once it has released the runner."""
+    try:
+        return json.loads((wq.qdir(d) / "last-run.json").read_text(encoding="utf-8"))["ended"] >= t
+    except (OSError, ValueError, KeyError):
+        return False
+
+
 def wait_for(cond, seconds=90):
     end = time.time() + seconds
     while time.time() < end:
@@ -417,9 +425,13 @@ def test_q_run_bg_with_a_grant_uses_it_once(tmp_path):
     op = list(dispatch_rows().values())[0]["op"]
     gid = issue(op)
     queue_one(env, d, title="rename baz")
+    started = time.time()
     code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--grant", gid, "--bg", "--cwd", str(d))
     assert code == 0, out
     assert wait_for(lambda: rows()[gid]["state"] == "done" and len(calls(tmp_path)) == 2)
+    # #1506: a batch runs every ready piece until none is left, so a piece queued while it still runs joins it
+    # (a recorded grant binds the command, not the pieces). Queue the next one only after that batch has ended.
+    assert wait_for(lambda: batch_ended_since(d, started))
     queue_one(env, d, title="rename qux")
     code, out = run_ccx(env, "q", "run", "--max", "1", "--from", "claude", "--grant", gid, "--bg", "--cwd", str(d))
     refused(out, "used")                                     # refused in the foreground, nothing started
