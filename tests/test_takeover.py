@@ -963,10 +963,35 @@ class TestGoalPastContinue(Base):
         self.assertIn("## Goal (not in this session)", goal)
         self.assertIn(f"`ccx handoff --from-transcript codex --session {SID} --to any --print`", goal)
 
+    NEW2 = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+
+    def test_two_steps_back_the_first_goal_wins_over_a_small_ask_on_the_way(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=3 * HOUR)
+        self.delta("claude", hook={"source": "startup", "session_id": self.NEW})
+        self.claude(claude_lines(*TOOL, {"type": "user", "uuid": "u-2", "message": {
+            "role": "user", "content": "also run the tests"}}, *TOOL, QUOTA_CLAUDE, ask="接着做"), age=2 * HOUR,
+            sid=self.NEW)
+        self.assertIn("earlier claude conversation", self.delta("claude", hook={"source": "startup",
+                                                                                  "session_id": self.NEW2}))
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="好的，继续吧", uuid="u-9"), age=60, sid=self.NEW2)
+        goal = self.handoff("claude", self.NEW2)
+        self.assertIn(f"## Goal (from codex session {SID}, which this session continued)", goal)
+        self.assertIn("fix the parser and add tests", goal)
+
+    def test_an_earlier_session_that_only_said_continue_too_is_not_called_unreadable(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="continue"), age=2 * HOUR, sid=self.NEW)
+        self.assertIn("earlier claude conversation", self.delta("claude", hook={"source": "startup",
+                                                                                  "session_id": self.NEW2}))
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="接着做", uuid="u-9"), age=60, sid=self.NEW2)
+        goal = self.handoff("claude", self.NEW2)
+        self.assertIn("only asked to continue too", goal)
+        self.assertNotIn("could not read", goal)
+
     def test_what_counts_as_only_continue(self):
         from ccx.transcript import only_continue
         for yes in ("continue", "Continue.", "please continue", "接着做", "继续吧", "好的，继续", "ok, go on",
-                    "继续刚才的", "go ahead"):
+                    "继续刚才的", "go ahead", "好的，继续吧", "ok, continue please", "那继续吧", "请继续",
+                    "ok, please continue", "好，接着做一下"):
             self.assertTrue(only_continue(yes), yes)
         for no in ("继续做 parser 的测试", "continue the parser work", "continue, and add docs", "好的", "ok",
                    "fix the parser"):

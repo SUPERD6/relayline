@@ -344,34 +344,39 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
                                continued_from=earlier)
 
 
-def _earlier_goal(p, here: Path, agent: str, d: dict, hops: int = 3) -> tuple[str, str, str] | None:
+def _earlier_goal(p, here: Path, agent: str, d: dict, hops: int = 3) -> tuple[str, str, str, bool] | None:
     """#1694: a session whose first message only asks to continue was opened after a takeover notice (the hub records
-    which session that notice was about): (tool, session id, goal) of the first one up that chain with a real goal;
-    goal '' when the last one known could not be read (the handoff then points at it); None with no mark."""
+    which session that notice was about). Up that chain, (tool, session id, goal, read): the goal of the first one
+    whose first message says more; else the first request beyond "continue" seen on the way; else goal '' with
+    read=False when the last one known could not be read, read=True when it too only asked to continue. None: no
+    mark."""
     from .. import sessions, takeover, transcript
     sid = str(d.get("session") or "")
-    last = None
+    last = fallback = None
     for _ in range(hops):
         before = takeover.took_over_from(p, agent, sid) if sid else None
         if not (before and takeover.known(before.get("from"))
                 and takeover._SESSION_ID.fullmatch(str(before.get("session")))):
-            return last
+            break
         agent, sid = str(before["from"]), str(before["session"])
-        last = (agent, sid, "")
         try:
             f = transcript.find_session(agent, here, set(), sid)
             if f is None and handoff_only(agent):
                 f = handoff_only(agent).find(here, set(), sid)
-            if f is None:
-                return last
-            e = sessions.read(agent, f) if sessions.of(agent) else handoff_only(agent).read(f)
+            e = (sessions.read(agent, f) if sessions.of(agent) else handoff_only(agent).read(f)) if f else None
         except Exception:  # noqa: BLE001 — the earlier goal is a help, never a reason the handoff fails
-            return last
+            e = None
+        if e is None:
+            last = (agent, sid, "", False)
+            break
         users = e.get("users") or []
         at = transcript.goal_of(users)
-        if at is not None:
-            return agent, sid, users[at]
-    return last
+        if at == 0:
+            return agent, sid, users[0], True
+        if at is not None and fallback is None:
+            fallback = (agent, sid, users[at], True)     # a later request there; an earlier session may have the goal
+        last = (agent, sid, "", True)
+    return fallback or last
 
 
 def session_runs(p, session: str | None, limit: int = 5) -> str:
