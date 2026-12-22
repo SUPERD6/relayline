@@ -122,9 +122,10 @@ class Wizard:
 
 def _login_ok(agent: str) -> bool | None:
     import subprocess
-    from .agents import get
+    from .agents import can_ask, get
+    from .runners import cli_version
     cmd = get(agent).login_argv            # its login-status command; None: ccx can't tell
-    if not cmd:
+    if not cmd or not can_ask(agent, cli_version(agent) if get(agent).asks_since else None):
         return None
     try:
         r = subprocess.run([*bin_argv(agent), *cmd], capture_output=True, text=True, timeout=30,

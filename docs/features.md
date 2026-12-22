@@ -1546,13 +1546,21 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
   variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after
   `auto_refresh_min` unknown). When it is logged out, log in with the tool itself; ccx takes no password.
 - It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
-  missing, older than `auto_refresh_min`, about another program file, or followed by a login error. `--refresh`
-  also sends the tiny quota request described above to each logged-in subscription whose reading is missing or old.
+  missing, older than `auto_refresh_min`, about another program file, or followed by a login error.
+- `--refresh` reads the quota now. Codex (`codex app-server`) and Antigravity (`agy usage`, 1.6.1 or newer) say it
+  themselves, without a model, in 2 to 5 seconds; so does Antigravity its list of models (`agy models`, once a day).
+  Only where that is not possible (Claude), or failed for Codex, and the reading is missing or old, is the tiny quota
+  request described above sent; the output says to whom. The answers are kept in `<hub>/ccx/agents-asked.jsonl`,
+  without account, plan or address.
 - The last line says when the one it names is only worth a try (`pick.usable: unknown`). An unknown one comes before
   a tight one, as in routing.
 - `ccx route` and `ccx run` still choose as before: they share the "tight" line and the login answers, not `usable`.
-- Antigravity's and Gemini's login and quota cannot be read yet, so they stay `unknown`. The models come from your
-  settings; `verified` says only that all of them have worked on this computer.
+- Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
+  models in your settings count; when one of two is used up, it stays usable and `tight`. An Antigravity older than
+  1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
+- The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
+  computer. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
+  you configure one or name one with `--model`.
 
 ### Real-use extras in the daily page (`ccx report --daily --real-use`, #541)
 

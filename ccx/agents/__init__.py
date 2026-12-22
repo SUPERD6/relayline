@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import time
 
 from ..config import DELEGATE_AGENTS
@@ -31,6 +32,14 @@ def leads() -> tuple[str, ...]:
     """Agents that can sit in the lead's chair (`can_lead`: a start hook and memory wiring): the `--as` choices.
     A tool becomes a possible lead by saying so in its adapter, not by an edit to each command."""
     return tuple(a.name for a in all_adapters() if a.can_lead)
+
+
+def can_ask(name: str, version: str | None) -> bool:
+    """Its login, quota and model commands exist in this version (what `--version` printed). An older program can take
+    them for something else, e.g. a login-status question for a login."""
+    since = get(name).asks_since
+    m = re.search(r"\d+(?:\.\d+)+", version or "")
+    return not since or bool(m) and tuple(map(int, m.group(0).split("."))) >= since
 
 
 def quota_readers() -> tuple[str, ...]:

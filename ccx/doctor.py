@@ -498,7 +498,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         lay = None
         add("hub layout", "FAIL", str(e))
 
-    from .agents import all_adapters
+    from .agents import all_adapters, can_ask
     workers, unpicked = auto_takers(p)
     # ccx needs one installed tool `--to auto` can pick by itself (#1199; the same question auto_pool asks). With none,
     # each official one is a FAIL to install, as before, and a tool that is installed but not picked by itself says
@@ -524,7 +524,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
             add(f"{agent} version", *drift)
         if ad.locate and find_bin(agent) == ad.locate():        # not on PATH: say where ccx found it
             add(f"{agent} location", "ok", f"{find_bin(agent)} (found from the installed app, not on PATH)")
-        if not ad.login_argv:
+        if not ad.login_argv or not can_ask(agent, ver):
             add(f"{agent} login", "Unknown", "ccx can't check this tool's login; its first run will tell")
         elif got["logged_in"] is False:
             add(f"{agent} login", "FAIL", f"{got['said']} -> run {login_cmd(agent)}")

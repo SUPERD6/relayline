@@ -2,6 +2,7 @@
 command line, its output, where its files are, what it can do) lives in ccx/agents/<name>.py."""
 from __future__ import annotations
 
+import json
 import locale
 import os
 import shutil
@@ -320,6 +321,61 @@ def group_flags() -> dict:
     if os.name == "nt":
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     return {"start_new_session": True}
+
+
+ASK_TIMEOUT = 15                # seconds for one such question (seen: 2 to 4.3)
+
+
+def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: float) -> list[str]:
+    """Start a program that answers without a model, write `send` to it (one JSON object a line), and return its
+    output lines up to the first one `done` accepts, or all of them. It runs in an empty folder and is ended, with what
+    it started, after `timeout` seconds (TimeoutError)."""
+    import tempfile
+    import threading
+    late = threading.Event()
+    with tempfile.TemporaryDirectory(prefix="ccx-ask-", ignore_cleanup_errors=True) as tmp:
+        proc = subprocess.Popen(argv, cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", **group_flags())
+
+        def end():
+            late.set()
+            if not kill_tree(proc.pid):
+                proc.kill()
+        timer = threading.Timer(timeout, end)
+        timer.daemon = True
+        timer.start()
+        out = []
+        try:
+            try:
+                for message in send:
+                    proc.stdin.write(json.dumps(message) + "\n")
+                if send:
+                    proc.stdin.flush()
+                else:
+                    proc.stdin.close()
+            except OSError:                # it ended at once: what it printed says why
+                pass
+            for line in proc.stdout:
+                out.append(line.rstrip("\r\n"))
+                if done(out[-1]):
+                    break
+            else:
+                if late.is_set():
+                    raise TimeoutError(f"no answer within {timeout:g} s")
+            return out
+        finally:
+            timer.cancel()
+            try:
+                proc.stdin.close()         # the end of its input is its sign to stop
+            except OSError:
+                pass
+            try:
+                proc.wait(3)
+            except subprocess.TimeoutExpired:
+                if not kill_tree(proc.pid):
+                    proc.kill()
+                proc.wait(5)
+            proc.stdout.close()
 
 
 def kill_tree(pid: int | None) -> bool:
