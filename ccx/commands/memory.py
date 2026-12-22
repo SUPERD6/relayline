@@ -460,9 +460,9 @@ def cmd_mem(a) -> int:
         root = project.find_root()
         handoff = ""
         if root:
-            handoff = project.pending_handoff(root, a.as_, advance=not a.peek)
+            handoff = project.pending_handoff(root, a.as_, advance=not a.peek, defer=True)
             parts.append(handoff)
-            hints(parts, a.as_)
+            hints(parts, a.as_, on_saved=project.commit_handoff)   # #1509: marked shown once it is saved output
             parts.append(project.delta_text(root, a.as_, advance=not a.peek))
             hints(parts, a.as_)
         from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
@@ -485,8 +485,8 @@ def cmd_mem(a) -> int:
         try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
             hints(parts, a.as_)
             from ..lang import say
-            from ..ui import waiting
-            n = waiting(p)
+            from ..ui import waiting_hint
+            n = waiting_hint(p)                  # #1520: cached, not every run record at every start
             if n:
                 parts.append(say("hint_waiting", p, n=n))
         except Exception as e:  # noqa: BLE001 — never break session start

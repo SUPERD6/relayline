@@ -44,7 +44,10 @@ class Sessions:
         (`ccx skills stats`); None = ccx cannot count them for this tool.
     lost(start, end, exclude, session=None, compressed=False, memo=None) -> [file name]: files with usage between the
         two times that is there but in a form ccx does not know (#1564), only that conversation's and its own
-        sub-agents' when named: their sum is unknown. None = the tool's reader does not tell."""
+        sub-agents' when named: their sum is unknown. None = the tool's reader does not tell.
+    last_answer(since, home=None) -> (time, answered) | None: the newest word from the service in the person's own
+        conversations since `since`: an answer, or a refusal / error (`ccx agents --now`: after an answer it can be used,
+        although nobody knows how much quota is left)."""
     find: Callable
     read: Callable
     events: Callable
@@ -60,6 +63,7 @@ class Sessions:
     live_file: Callable | None = None
     live_tokens: Callable | None = None
     lost: Callable | None = None
+    last_answer: Callable | None = None
 
 
 def _load(ref: str | None):
@@ -85,6 +89,12 @@ def recent(agent: str, since: float, home: Path | None = None) -> list[tuple[flo
     """`agent`'s own recent conversations (any project), [] for a tool whose reader lists none."""
     s = of(agent)
     return list(s.recent(since, home)) if s and s.recent else []
+
+
+def last_answer(agent: str, since: float, home: Path | None = None) -> tuple[float, bool] | None:
+    """(when, whether it answered or refused): the service's last word to `agent` outside ccx, None = not known."""
+    s = of(agent)
+    return s.last_answer(since, home) if s and s.last_answer else None
 
 
 def not_read(agent: str) -> str:
