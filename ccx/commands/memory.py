@@ -374,8 +374,10 @@ def _earlier_goal(p, here: Path, agent: str, d: dict, hops: int = 3) -> tuple[st
         if at == 0:
             return agent, sid, users[0], True
         if at is not None and fallback is None:
-            fallback = (agent, sid, users[at], True)     # a later request there; an earlier session may have the goal
-        last = (agent, sid, "", True)
+            fallback = (agent, sid, f"(a later request there; ccx found no first goal before it) {users[at]}", True)
+        last = (agent, sid, "", bool(users))            # no message read out: not "it only asked to continue"
+        if not users:
+            break
     return fallback or last
 
 

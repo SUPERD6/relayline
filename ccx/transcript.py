@@ -513,7 +513,8 @@ _CONTINUE_WORDS = {"continue", "goon", "keepgoing", "resume", "carryon", "procee
                    "pickupwhereyouleftoff", "继续", "接着", "接着做", "继续做", "接着干", "继续干", "往下做", "继续往下做",
                    "接着往下做", "接着来", "继续下去", "接着上次", "接着上次的", "继续上次的", "continuewhereyouleftoff",
                    "goahead", "keepworking", "继续刚才的", "接着刚才的", "继续之前的", "接着之前的", "继续工作", "继续任务"}
-_CONTINUE_LEADS = ("please", "ok", "okay", "yes", "好的", "好", "嗯", "那", "行", "请")
+_CONTINUE_LEADS = tuple(sorted(("please", "ok", "okay", "yes", "好的", "好吧", "好啊", "好", "嗯", "那", "行", "请"),
+                               key=len, reverse=True))   # longest first: "okay" before "ok"
 
 
 def only_continue(text: str) -> bool:
@@ -549,7 +550,7 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         tool, sid, _, read = continued_from
         goal_head = "## Goal (not in this session)"
         why = ("whose file ccx could not read here" if not read
-               else "which only asked to continue too, and ccx knows of none before it")
+               else "which only asked to continue too; ccx found no goal before it")
         goal = (f"Its first message only asks to continue; it continued {tool} session {sid}, {why}: "
                 f"`ccx handoff --from-transcript {tool} --session {sid} --to any --print`"
                 + (f"\n\nThis session's own first request beyond \"continue\": {users[at][:600]}" if at else ""))
