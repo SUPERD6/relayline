@@ -51,9 +51,9 @@ class TestVerdictFollows(GrantEnv):
         wq.record_run_verdict({**rec, "run_id": self.item(i)["run"]})      # the run nobody counts any more
         self.assertIs(self.item(i)["verdict"], True)
 
-    def redone_after_the_merge(self, run):
+    def redone_after_the_merge(self, run, year="2099"):
         """The record `ccx resume run` leaves when its check passed."""
-        new = run.replace("2026", "2099")
+        new = year + run[4:]
         rec = {**ledger.load_run(self.p, run), "run_id": new, "resumed_from": run, "ts": time.time()}
         rec.pop("verdict", None)
         (self.p.runs / new).mkdir()
@@ -73,7 +73,10 @@ class TestVerdictFollows(GrantEnv):
                 self.assertEqual(self.ccx("q", "accept", other, "--cwd", str(self.work)).returncode, 0)
                 self.assertNotIn(i, [x["id"] for x in wq.unmerged(wq.judged(self.p, wq.load(self.work)))])
                 new = self.redone_after_the_merge(run)
-                say = f"check the repair {new} and confirm it with `ccx q done {i} --ok 1`"
+                say = (f"check the repair {new}, merge what is new on its branch {self.item(i)['branch']} and confirm "
+                       f"it with `ccx q done {i} --ok 1`")
+                self.assertNotIn("(unmerged", next(ln for ln in self.ccx("q", "tree", "--cwd", str(self.work)
+                                                                         ).stdout.splitlines() if ln.startswith(i)))
                 for piece in (i, wait):
                     out = json.loads(self.ccx("q", "accept", piece, "--cwd", str(self.work)).stdout)
                     self.assertIn(say, out["refused"][0]["why"])
@@ -85,6 +88,23 @@ class TestVerdictFollows(GrantEnv):
                 self.assertEqual((self.item(i)["verdict"], self.item(i)["verdict_run"]), (True, new))
                 self.assertEqual(self.ccx("q", "accept", wait, "--cwd", str(self.work)).returncode, 0)
 
+    def test_a_repair_of_a_repair(self):
+        """As the automatic fix round after a review leaves it."""
+        i, run, _ = self.accepted()
+        self.verify(run, "0")
+        last = self.redone_after_the_merge(self.redone_after_the_merge(run), "2100")
+        self.verify(last, "1")
+        self.assertEqual((self.item(i)["verdict"], self.item(i)["verdict_run"]), (True, last))
+
+    def test_a_run_that_only_went_on_in_the_session_is_no_repair(self):
+        i, run, _ = self.accepted()
+        self.verify(run, "0")
+        new = self.redone_after_the_merge(run)
+        f = self.p.runs / new / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "continued": True}), encoding="utf-8")
+        self.verify(new, "1")
+        self.assertIs(self.item(i)["verdict"], False)
+
     def test_q_run_says_what_holds_a_piece_back_after_a_repair(self):
         i = self.piece("one", {"one.txt": "a\n"})
         wq.add(self.work, "two", "goes on from one", deps=[i])
@@ -93,7 +113,7 @@ class TestVerdictFollows(GrantEnv):
         self.verify(run, "0")
         new = self.redone_after_the_merge(run)
         out = json.loads(self.ccx("q", "run", "--cwd", str(self.work)).stdout)
-        self.assertIn(f"{i}: check the repair {new} and confirm it", out["next"])
+        self.assertIn(f"{i}: check the repair {new}, merge what is new on", out["next"])
         self.assertNotIn("they wait for your verdict", out["next"])
 
     def test_an_item_that_does_not_name_the_run_its_verdict_is_about(self):
