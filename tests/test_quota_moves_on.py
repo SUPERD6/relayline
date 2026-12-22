@@ -84,6 +84,14 @@ class TestANamedModel(Moves):
         rec = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "xhigh", "--no-escalate",
                       "--mode", "read", "fix the typo", env=env)[1]
         self.assertEqual(self.rungs(rec), ["codex:gpt-6-astra:xhigh", "claude:opus:max"])
+        out = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "max", "--no-escalate",
+                      "--mode", "read", "fix the typo", env=env)[0]
+        self.assertIn("claude: no model of it is known to be as able", out["capacity_recovery"][-1]["why"])
+
+    def test_a_model_known_to_be_missing_is_not_replaced_by_a_weaker_one(self):
+        self.opus(env={**OUT, "FAKE_UNSUPPORTED": "gpt-6-astra"})
+        rec = self.go("run", "--from", "user", "--to", "claude", "--tier", "T4", "--mode", "read", "fix the typo", env=OUT)[1]
+        self.assertEqual(self.rungs(rec), ["claude:opus:max", "codex:gpt-6.3-astra:xhigh"])
 
     def test_a_job_that_climbed_does_not_go_back_to_where_it_began(self):
         first = self.go("run", "--from", "user", "--to", "claude", "--b", "2", "--mode", "read", "fix the typo",
@@ -118,9 +126,10 @@ class TestANamedModel(Moves):
 
     def test_one_that_began_below_its_pick_is_still_picked_by_its_difficulty(self):
         self.assertEqual(self.ccx("config", "set", "dispatch.cheap_first", "true").returncode, 0)
-        rec = self.go("run", "--from", "user", "--to", "claude", "--b", "7", "--mode", "write", "--no-worktree", "--review", "off",
-                      "--check", "python -m pytest -q x.py", "fix the typo", env=OUT)[1]
-        self.assertEqual(self.rungs(rec), ["claude:haiku:low", "codex:gpt-6.1-sol:high"])
+        for size, want in ((["--b", "7"], "codex:gpt-6.1-sol:high"), (["--tier", "T4"], "codex:gpt-6-astra:xhigh")):
+            rec = self.go("run", "--from", "user", "--to", "claude", *size, "--mode", "write", "--no-worktree", "--review", "off",
+                          "--check", "python -m pytest -q x.py", "fix the typo", env=OUT)[1]
+            self.assertEqual(self.rungs(rec), ["claude:haiku:low", want])
 
     def test_no_fallback_is_kept_and_said(self):
         self.not_moved(*self.opus("--no-fallback"), "--no-fallback")

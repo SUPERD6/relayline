@@ -1,5 +1,5 @@
 - A job whose model you named now goes on with another vendor's agent when its quota runs out: before, `--model` without a
-  difficulty never moved and never said why. Whoever goes on is at least as able as the named model and thinks at least as
+  difficulty never moved and never said why. Whoever goes on is at least as able as the named model (or the one that stood in for it) and thinks at least as
   hard (task-routing's values; for an agent they do not rate, the tier that holds the named model or a stronger one), also
   after a sudden stop (`defaults.crash_fallback`), where a short task could end up on the cheapest model, and when the
   model is at capacity, which now moves such a job too. A job given `--tier` goes on at that tier even when its size is

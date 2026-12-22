@@ -1288,6 +1288,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.to = prev["to"]
         req.cwd = Path(prev["cwd"])
         req.mode = prev["mode"]
+        named_now = bool(req.model) if req.route is None else _model_named(req)      # the queue picks a model by its own route
         req.route = req.route or prev.get("route")
         req.task, req.step = req.task or prev.get("task"), req.step or prev.get("step")
         req.provider = req.provider or prev.get("provider")
@@ -1323,7 +1324,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if not req.review_round:                   # a fix round is told by the run it belongs to
             from .takeover_run import inherit
             inherit(req, prev)
-        req.model_named = bool(req.model or prev.get("model_named"))
+        req.model_named = named_now or bool(prev.get("model_named"))
         last = (prev.get("attempts") or [{}])[-1]
         if req.pinned and not req.effort:          # `resume --model` on a pinned run keeps its effort
             # also when it was cut off before its first attempt was recorded: then first_rung has it, as its last part
@@ -2224,10 +2225,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 prompt = POLICY_RETRY.format(run_id=run_id, rejected="\n".join(rejected))
                 continue                          # same rung, same session
         if oc.kind == "capacity":
-            remaining, envs = [], None
+            remaining, envs, unfit = [], None, {}
             if not prev or cont:
                 remaining, envs, fell_back = capacity.next_plan(
-                    req, p, cfg, plan, i, record["attempts"], fell_back)
+                    req, p, cfg, plan, i, record["attempts"], fell_back, unfit)
+            else:
+                unfit[""] = "a resumed run stays with its agent when a model is at capacity"
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the target is not in the list
             if stopped and not remaining:
                 _stopped_by_list(record, {**stopped, "step": f"the capacity switch from {spec['rung']}"})
@@ -2235,6 +2238,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
                 "action": "switch" if target else "stop",
+                **({"why": "; ".join(f"{ag}: {w}" if ag else w for ag, w in unfit.items())} if unfit and not target else {}),
                 **capacity.transition(spec, remaining[0] if remaining else None, cfg)})
             _write_record(run_dir, record)
             if not remaining:

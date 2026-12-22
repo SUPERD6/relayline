@@ -1563,10 +1563,11 @@ other agent with its own reason. The rules:
   An agent those values do not rate (Antigravity) needs a model in the tier that holds the named one, or a stronger tier.
   Nobody able enough, or a model whose ability nothing says: no switch. What counts is the model that was at work when the
   quota ran out, also when it had climbed or stood in for one the account lacks. When the account turns out not to have
-  the next agent's model either, another one of it that is as able is used, or the run stops.
+  the next agent's model either, another one of it that is as able is used, or the run stops (a job picked by its difficulty
+  gets the best one left).
 - A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
   difficulty is picked by it again, unless it had climbed above that. `security.allowed_models` holds in every case. The
-  switch when a model is at capacity follows the same rules.
+  switch when a model is at capacity follows the same rules, but not in a resume (`why` in `capacity_recovery` says so).
 - **A `ccx resume` goes on elsewhere too**, with the task as first given, what was asked since and what the last run
   reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
   record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.

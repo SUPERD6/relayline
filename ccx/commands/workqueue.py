@@ -714,7 +714,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                           mode_why=spec["mode_why"], cwd=root, caller=caller, label=f"q:{it['id']}",
                           check=check, check_not_run=not_run, check_origin=origin,
                           check_spec=it.get("check") if origin == plan_check.PLAN else None,
-                          resume_run=resume or warm, continued=bool(warm and not resume),
+                          model_named=bool(spec.get("model")), resume_run=resume or warm, continued=bool(warm and not resume),
                           budget_usd=left, worktree=worktree, **kw), p)
         finished = True
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]

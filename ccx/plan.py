@@ -604,6 +604,8 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     there), else, a model somebody named included, by how able that model is (`_no_weaker`)."""
     route, work = req.route or {}, _working_tiers(cfg)
     b, tier = route.get("b"), failed.get("tier") if failed.get("tier") in cfg["tiers"] else None
+    if tier:                    # not the lower one of a cheap first attempt (dispatch.cheap_first)
+        tier = max((t for t in (tier, req.tier, route.get("tier")) if t in cfg["tiers"]), key=list(cfg["tiers"]).index)
     named = _model_named(req)
     if (b is not None and not named and route.get("source") != "tier"
             and not learn.stronger(p, failed["agent"], failed.get("model"), failed.get("effort"), route.get("rung"))):
@@ -611,7 +613,7 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
             pk = learn.pick(p, float(b), candidates, route.get("tradeoff", "save"), mode=req.mode, allow=allow)
             return _rung_spec(pk["rung"]), None
         except Exception:  # noqa: BLE001
-            tier = tier or tier_for_difficulty(cfg, learn.task_kind(req.mode), b)
+            tier = tier_for_difficulty(cfg, learn.task_kind(req.mode), b) or tier
     if tier and tier not in work:
         tier = work[0] if work else None            # T0, "do it yourself": the lightest that delegates
     named = named or tier is None                   # a resumed run has the model it had got to, no tier of its own
@@ -625,7 +627,13 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
             why[to] = f"no model is set up for it at {tier}{' or above' if takeover else ''}"
         for spec in rungs:
             if allow is None or allow(to, spec["model"]):
-                return {**spec, "floor": failed}, None
+                spec = {**spec, "floor": failed if named else spec}
+                if not named and learn.is_unavailable(p, to, spec["model"]):      # known: what would be swapped in later
+                    spec = swap_no_weaker(p, cfg, spec, allow)
+                    if spec is None:
+                        why[to] = "this account lacks its model for the job, and no other of it is known to be as able"
+                        continue
+                return spec, None
             left_out = left_out or {"agent": to, "model": spec["model"]}
     return None, left_out
 
