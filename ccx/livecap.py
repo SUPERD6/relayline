@@ -37,7 +37,7 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     if get(cli).usage_live == "stream":
         got = get(cli).parse(stdout, "", 0, None)
         # a resumed conversation's result counts it from its start: what this process used is `own_usage` (#1691)
-        usage = got.own_usage if any((got.own_usage or {}).values()) else got.usage
+        usage = got.usage if got.own_usage is None else got.own_usage
         return [(None, usage, None)] if usage else []
     by_request = getattr(sessions.of(cli), "by_request", None)
     if by_request and session:

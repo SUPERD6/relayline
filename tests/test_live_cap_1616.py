@@ -190,6 +190,7 @@ class TestCount(unittest.TestCase):
         out = "".join(json.dumps(x) + "\n" for x in (step, end, {"event": "bye"}))
         u = self.usage("antigravity", out)
         self.assertEqual((u["input_tokens"], u["cached_input_tokens"], u["output_tokens"]), (100, 50, 7))
+        self.assertEqual(sum(self.usage("antigravity", json.dumps(end) + "\n{}\n").values()), 0)       # no step says it
 
     def test_antigravity_counts_each_finished_request(self):
         # the numbers of a real run (agy 1.6.2, 2026-12-22): cache reads are not in its own total_tokens
