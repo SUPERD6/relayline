@@ -58,7 +58,7 @@ from ..config import RESULT_SCHEMA, loads_deep_safe
 from ..runners import (ASK_TIMEOUT, Invocation, Outcome, _json_from_text, bin_argv, classify, converse, usage_dict,
                        which)
 from . import acp
-from .base import Adapter
+from .base import Adapter, ends_with
 from .modelargs import finder
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -247,7 +247,8 @@ ADAPTER = Adapter(
                 "request the mode leaves open is refused",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
     ask_quota=ask_quota, quota_group=quota_group, ask_models=ask_models,     # for `ccx agents --now`; --to auto reads no quota here
-    live_cost=False, turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
+    live_cost=False, usage_live="stream", ended=ends_with("result", "acp.result"),
+    turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
     command="agy", needs_tier_model=True, account_model=True, over_acp=True,
     used_model=acp.model_of,                # its own flags report none
     model_aliases=(("default", ""),),       # the account's own model: nothing to compare with

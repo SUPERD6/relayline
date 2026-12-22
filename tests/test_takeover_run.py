@@ -236,12 +236,20 @@ class TestRun(AdapterEnv):
             f'[tiers.{t}]\nantigravity = {{ model = "demo-model", effort = "default" }}\n' for t in ("T1", "T2", "T3", "T4")),
             encoding="utf-8")
 
-    def fix_round(self):
+    def test_the_cap_says_it_when_the_one_that_goes_on_has_no_price(self):
+        """The first plan named only models with a price, so nothing was said before the start (#1616)."""
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        r = self.fix_round("--max-usd", "5")
+        self.assertEqual(self.rec(json.loads(r.stdout)["run_id"])["takeover"]["to"], "antigravity", r.stderr)
+        self.assertEqual(r.stderr.count("no price for antigravity:demo-model"), 1, r.stderr)
+
+    def fix_round(self, *args):
         """codex writes, claude's review finds a problem, codex is cut off in the fix round."""
         self.crashing("codex", "fake_codex.py", tuple(range(2, 9)))
         self.crashing("claude", "fake_claude.py", ())
         env = {**self.env, "FAKE_REVIEW": "issues,pass"}
-        return self.write("--review", "on", env=env)
+        return self.write("--review", "on", *args, env=env)
 
     def quota_in_the_fix_round(self, third=True):
         if third:
