@@ -6,7 +6,9 @@ from __future__ import annotations
 import time
 
 PROMPT = "prompt-takeover.md"
+MOVED = "it has already moved to another vendor once"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
+NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (review.reviewer_receipt)
 
 
 def enabled(cfg: dict) -> bool:
@@ -53,28 +55,81 @@ def switched_before(prev: dict) -> bool:
 
 
 def reviewers(prev: dict | None) -> tuple[str, ...]:
-    """Agents that reviewed the earlier run: whoever takes its fix round over must be of another vendor."""
+    """Agents that reviewed the earlier run: whoever takes its fix round over must be of another vendor. NOT_KNOWN
+    among them: the receipt does not say who it was, so it may be anybody and nobody takes over (#1677)."""
     review = (prev or {}).get("review")
+    review = review if isinstance(review, dict) else {}
     found = []
     for key in ("by", "first_by"):            # "<agent>:<model>:<effort>"; first_by: a second look replaced it
-        rung = review.get(key) if isinstance(review, dict) else None
-        name = rung.split(":", 1)[0] if isinstance(rung, str) else ""
-        if name and name not in found:
+        rung = review.get(key)
+        if key == "first_by" and rung is None:
+            continue
+        name = rung.split(":", 1)[0].strip() if isinstance(rung, str) else ""
+        name = name or NOT_KNOWN
+        if name not in found:
             found.append(name)
     return tuple(found)
 
 
+def stays(req, prev: dict | None, cfg: dict) -> str | None:
+    """Why this job may not go to another vendor at all, whoever is free; None when it may."""
+    if req.side_message:
+        return "a message answered in an open session stays in that session"
+    if not req.fallback:
+        return req.stays or "it was started to stay with this agent (--no-fallback, or a step of ccx that keeps its agent)"
+    if req.review_round and prev and not req.continued:
+        if switched_before(prev):
+            return MOVED
+        if not enabled(cfg):
+            return "a review's fix round moves to another vendor only with defaults.crash_fallback on"
+    return None
+
+
+def provider(prev: dict, p=None, cfg: dict | None = None, model: str | None = None) -> str | None:
+    """The provider to go on with after an earlier run: none any more when that went on with another vendor's agent,
+    unless a model is named now that is the provider's, or in no list and not a subscription's by its name
+    (deepseek-v4-pro), and is not the one at work since. Without `p` and `cfg` there is no such model."""
+    from .modeltable import whose
+    name, used = prev.get("provider"), prev.get("attempts") or [{}]
+    if name == prev.get("to"):
+        return name
+    pv = ((cfg or {}).get("providers") or {}).get(name)
+    if not pv or not model or (used[-1].get("agent"), used[-1].get("model")) == (prev.get("to"), model):
+        return None
+    its = {*(pv.get("models") or []), *(pv.get("prices") or {}), *(a.get("model") for a in used if a.get("agent") == name)}
+    return name if model in its or not whose(p, cfg, model) else None
+
+
+def inherit(req, prev: dict) -> None:
+    """A resume may go to another vendor only when the run it goes on from says that it might have (#917: `--no-fallback`
+    is the word of whoever gave the task). A record from before that was written down does not say: it stays."""
+    if req.fallback and prev.get("no_fallback") is not False:
+        req.fallback = False
+        req.stays = prev.get("stays") or (
+                     "the run it goes on from was started to stay with this agent (--no-fallback, or a step of ccx that keeps "
+                     "its agent)" if prev.get("no_fallback")
+                     else "the run it goes on from is older than this rule and does not say whether another vendor may take over")
+
+
 def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: dict | None = None, no_task: bool = False,
-            tried: tuple[str, ...] = (), reviewed: tuple[str, ...] = ()) -> str:
-    """Why nobody went on. `listed`: what security.allowed_models said about the one that would have."""
+            tried: tuple[str, ...] = (), reviewed: tuple[str, ...] = (), unfit: dict[str, str] | None = None,
+            takeover: bool = True) -> str:
+    """Why nobody went on. `listed`: what security.allowed_models said about the one that would have; `unfit`: agents that
+    could work but have no model fit for the job, and why; `takeover`: any agent was asked, not only those a quota stop
+    may switch between."""
     if left:
         return f"{', '.join(left)} still runs and may edit the files"
-    if listed:
-        return f"{listed.get('agent') or 'the other tool'} {listed.get('why') or 'is not in security.allowed_models'}"
     if no_task:
         return "the task as first given could not be read"
+    if NOT_KNOWN in reviewed:
+        return "it is not known who reviewed this job, so it could be the one that would go on"
     from .plan import no_switch_reason
-    if why := no_switch_reason(p, cfg, agent, tried + reviewed, True):
+    off_list = f"{listed.get('wanted') or 'its model'} is not in security.allowed_models" if listed else ""
+    why = no_switch_reason(p, cfg, agent, tried + reviewed, takeover,
+                           {**(unfit or {}), **({listed["agent"]: off_list} if listed and listed.get("agent") else {})})
+    if off_list and off_list not in (why or ""):
+        why = "; ".join(x for x in (f"{listed.get('agent') or 'the other tool'}: {off_list}", why) if x)
+    if why:
         return why + (f"; {', '.join(reviewed)} reviewed this job" if reviewed else "")
     return (
         f"no other tool is set up and allowed, besides {', '.join(reviewed)} which reviewed this job" if reviewed

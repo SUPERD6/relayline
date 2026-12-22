@@ -273,7 +273,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     for i in q["order"]:
         it = q["items"][i]
         st = it["status"]
-        unm = (st == "done" and it.get("worktree") and it.get("verdict") is not True) or i in loose or wq.awaiting_merge(it)
+        unm = ((st == "done" and it.get("worktree") and not it.get("merged") and it.get("verdict") is not True)
+               or i in loose or wq.awaiting_merge(it))
         if st == "doing":
             secs = now - float(it.get("updated") or it.get("added") or now)
         else:
@@ -293,6 +294,8 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
             row += f" next: ccx q accept {i}"
         elif st == "todo" and i in on_rejected:
             row += f" blocked: {','.join(on_rejected[i])} judged wrong (see its line)"
+        elif wq.repair_to_judge(it):
+            row += f" next: {wq.repair_next(it)}"
         elif unm and it.get("verdict") is None and i not in loose:
             # one order, the same as ccx ui: your verdict first, then the merge
             row += f" next: ccx q done {i} --ok 1, then ccx q accept {i}"
@@ -631,7 +634,8 @@ def _tree_fields(rec: dict) -> tuple[dict, str | None]:
 
 def restored(old_run: str, rec: dict) -> str:
     """How an interrupted piece came back (OpenRig's taxonomy): resumed | fresh | decide | failed."""
-    if rec.get("kind") in ("quota", "capacity", "auth", "env", "needs_write", "over_budget", "user_stopped", "interrupted",
+    if rec.get("kind") in ("quota", "capacity", "auth", "env", "needs_write", "over_budget", "max_usd", "user_stopped",
+                               "interrupted",
                                "check_broken", "check_baseline_failed", "no_changes", "no_answer"):
         return "decide"                 # something only the user or the lead can settle
     if not rec.get("ok") or rec.get("kind") in ("check_failed", "timeout", "error"):
@@ -1338,7 +1342,10 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["waiting"] = waits
         part = list(dict.fromkeys(x for w in waits for x in w.get("partial", [])))
         steps = []
-        if any(x not in w.get("partial", []) and x not in no and x not in pending for w in waits for x in w["on"]):
+        repairs = {x: wq.repair_next(q["items"][x]) for w in waits for x in w["on"] if wq.repair_to_judge(q["items"][x])}
+        steps += [f"{x}: {say}" for x, say in repairs.items()]
+        if any(x not in w.get("partial", []) and x not in no and x not in pending and x not in repairs
+               for w in waits for x in w["on"]):
             steps.append("they wait for your verdict on what they depend on: a piece on a worktree branch lands with "
                          "`ccx q accept <id>` (merge + joint check), one in the project folder with "
                          "`ccx q done <id> --ok 1`")

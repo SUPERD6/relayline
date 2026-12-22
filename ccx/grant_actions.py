@@ -405,7 +405,7 @@ def _consume(p, gid, op, act, *, prepared=None, check=None, blocked=None):
 def _verify(p, gid, op):
     def act(args, live):
         result = verdicts.verify_locked(p, **args)
-        waits = wq.record_run_verdict(ledger.load_run(p, args["run_id"]), granted=True)
+        waits = wq.record_run_verdict(ledger.load_run(p, args["run_id"]), granted=True, p=p)
         return ({**result, "not_merged": waits} if waits else result), 0
 
     with verdicts.verdict_lock(p, op["payload"]["run_id"], required=True):
@@ -446,8 +446,7 @@ def _undo(p, gid, op):
             raise grants.Refused("lock")
         rid = op["payload"]["run_id"]
         if busy := workspace.undo_blocked_by(p, rid):
-            return {"run_id": rid, "applied": False, "running": busy[0],
-                    "refused": "not applied, nothing was changed: " + workspace._undo_running_text(rid, *busy)}
+            return workspace.undo_refused(rid, busy)
 
         prepared = _prepare(p, op)
 

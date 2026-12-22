@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import b3_capture as B  # noqa: E402
-from ccx import agents, cli, delegate, desk_events, holds, leadview, repofiles, ui  # noqa: E402
+from ccx import agents, cli, delegate, desk_events, holds, leadview, ledger, repofiles, ui  # noqa: E402
 from ccx.agents.codex import codex_invocation, without_repo_settings  # noqa: E402
 from ccx.commands import held  # noqa: E402
 from ccx.config import Paths  # noqa: E402
@@ -581,6 +581,25 @@ def test_a_record_that_cannot_be_read_still_holds(repo, monkeypatch):
     write(Path(os.environ["CCX_HUB"]), "ccx/held/x.json", "{")
     rec, starts = go(monkeypatch, "claude", "write", repo)
     assert not starts and "cannot read" in rec["error"]
+
+
+@pytest.mark.parametrize("times", [2, 10 ** 6], ids=["for a moment", "for good"])
+def test_the_run_record_another_program_holds_is_not_taken_for_unchanged(repo, monkeypatch, times):
+    write(repo, ".mcp.json", "{}")
+    go(monkeypatch, "codex", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE))
+    [hold], its = holds.held_all(repo, "claude"), repofiles.items("claude", repo)
+    assert {i.name for i in its} == {".mcp.json", ".claude/settings.json"}
+    real, left = Path.read_text, [times]
+
+    def read_text(f, *a, **kw):
+        if f.name == "run.json" and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "held by another program")
+        return real(f, *a, **kw)
+    monkeypatch.setattr(Path, "read_text", read_text)
+    monkeypatch.setattr(ledger.time, "sleep", lambda s: None)
+    names = {i.name for i in repofiles._changed_by(hold, its, repo)}
+    assert names == ({".claude/settings.json"} if times == 2 else {".mcp.json", ".claude/settings.json"})
 
 
 # --- Claude and Codex leave them out of a read run ------------------------------------------------------------------

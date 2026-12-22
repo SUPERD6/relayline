@@ -461,6 +461,10 @@ class TestOneAtATime(Base):
             "        raise OSError(errno.ENOSPC, 'no space left on device')\n"
             "    def __getattr__(self, name):\n"
             "        return getattr(self.f, name)\n"
+            "    def __enter__(self):\n"                   # a real file works in `with` (oslock.wait_lock, #1527)
+            "        return self\n"
+            "    def __exit__(self, *exc):\n"
+            "        return self.f.__exit__(*exc)\n"
             "def full_open(*a, **k):\n"
             "    return Full(builtins.open(*a, **k))\n"
             "oslock.open = full_open\n", encoding="utf-8")
@@ -479,6 +483,12 @@ class TestOneAtATime(Base):
 
             def __getattr__(self, name):
                 return getattr(self.f, name)
+
+            def __enter__(self):                    # like a real file: `with open(...)` works (#1527)
+                return self
+
+            def __exit__(self, *exc):
+                return self.f.__exit__(*exc)
         with mock.patch("ccx.oslock.open", lambda *a, **k: Full(real(*a, **k)), create=True):
             release = sessionguard.hold_session(self.p, "s-full", "test")
         self.assertIn("no space left on device", release.not_held)
@@ -536,8 +546,8 @@ class TestOneAtATime(Base):
         self.assertEqual([(a["agent"], a["kind"]) for a in rec["attempts"]], [("codex", "quota"), ("claude", "ok")])
         self.assertTrue(out["ok"], out)
         self.assertIsNone(sessionguard.held_elsewhere(self.p, sid))           # let go after the run
-        # an explicit resume does not hand over on a quota stop (as before); it still lets go of the session
-        r = self.ccx("resume", first["run_id"], "z", "--review", "off", env={"FAKE_STATUS_CODEX": "quota"})
+        # a resume that may not hand over lets go of the session as well
+        r = self.ccx("resume", first["run_id"], "z", "--no-fallback", "--review", "off", env={"FAKE_STATUS_CODEX": "quota"})
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIsNone(sessionguard.held_elsewhere(self.p, sid))
         self.assertEqual(self.j("resume", first["run_id"], "z", "--review", "off")["ok"], True)

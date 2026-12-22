@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import sys
 import time
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
@@ -94,6 +96,42 @@ def tier_plan(p: Paths, tradeoff, brief: str = "", minutes: float | None = None,
     return tr.tier_plan(tradeoff, brief, minutes, files, lead_ctx, policy)
 
 
+def _own_prices(p: Paths) -> Callable[[str, str], dict | None]:
+    """(agent, model) -> the price a person wrote for it: prices."<model>" in [providers.<agent>], or in
+    [pay_per_token.<agent>]. Not three usable numbers (input, cached, output): none."""
+    from .config import load_config
+    cfg = readscope.held(("config", str(p.hub), str(p.settings), str(p.user_tiers)), lambda: load_config(p))
+
+    def own(agent: str, model: str) -> dict | None:
+        entry = (cfg.get("providers") or {}).get(agent) or (cfg.get("pay_per_token") or {}).get(agent)
+        table = (entry or {}).get("prices")
+        row = table.get(model) if isinstance(table, dict) else None
+        whole = isinstance(row, dict) and all(
+            type(row.get(k)) in (int, float) and 0 <= row[k] < math.inf for k in ("input", "cached", "output"))
+        return row if whole else None
+    return own
+
+
+def _priors(p: Paths, tr) -> dict:
+    """The price table, with the price a person wrote ([providers.<name>] prices) for a model `ccx models use` put in use:
+    it comes before the published one, and a model with one is no longer estimated."""
+    pri = tr.load_priors()
+    put_in_use = pri.get("agent_prices")
+    if not put_in_use:
+        return pri
+    own = _own_prices(p)
+    for agent, models in put_in_use.items():
+        for model in models:
+            if row := own(agent, model):
+                key = models[model] = f"{agent}:{model}"
+                pri["prices"][key] = row
+                for r in pri["rungs"]:
+                    if (r["agent"], r["model"]) == (agent, model):
+                        r.pop("price_assumed", None)
+                        r["price"] = key
+    return pri
+
+
 def _listed(pri: dict, allow, keep: str | None = None) -> dict:
     """The price rows routing may choose from. `allow` (security.allowed_models, #1059): a function (agent, model) ->
     bool; only the rungs it accepts stay, so a pick and its ladder never name a model the list does not allow (not a
@@ -111,7 +149,7 @@ def pick(p: Paths, b: float, agents: list[str], tradeoff: str, verifiable: bool 
     """-> {rung, agent, model, effort, ladder:[rung...], p, advice, b}. With `allow`, raises ValueError when no
     allowed rung is left for `agents`."""
     tr = module(p, "routing")
-    pri, st = _listed(tr.load_priors(), allow), tr.load_state()
+    pri, st = _listed(_priors(p, tr), allow), tr.load_state()
     kw = dict(tradeoff=model_tradeoff(tradeoff), verifiable=verifiable, max_escalations=max_escalations)
     try:
         res = tr.route(b, pri, st, agents, mode=mode, kind=kind or task_kind(mode), quota=known_quota(quota, p),
@@ -151,7 +189,7 @@ def self_vs_delegate(p: Paths, b: float, lead: str, best_rung: str, ctx_tokens: 
     """Section 4.4 of the plan: what doing it yourself costs (context you'd carry for the rest of the session)
     vs delegating (brief + sub cost + read-back/review). Uses the routing skill's estimates."""
     tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    pri, st = _priors(p, tr), tr.load_state()
     agent = best_rung.split(":", 1)[0]
     tradeoff = model_tradeoff(tradeoff)
     res = tr.route(b, pri, st, [agent], tradeoff=tradeoff, ctx_tokens=0)
@@ -172,7 +210,7 @@ def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tok
         return None                                      # an older installed skill copy
     q = known_quota(quota, p)
     tradeoff = model_tradeoff(tradeoff)
-    pri, st = _listed(tr.load_priors(), allow, lead), tr.load_state()
+    pri, st = _listed(_priors(p, tr), allow, lead), tr.load_state()
     try:
         out = tr.three_way(b, pri, st, lead, delegate_agents, ctx_tokens, remaining_turns, tradeoff=tradeoff,
                            needs=tuple(needs), quota=q, kind=kind, risk=risk, lead_ctx=lead_ctx)
@@ -259,10 +297,12 @@ def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     start_model = rung.split(":")[1] if rung.count(":") >= 2 else ""
     held = lambda r: bool(r.get("unmeasured")) and r["model"] != start_model and not (  # noqa: E731
         st.get("counts") or {}).get(tr.rung_key(r))                  # #1313: no outcome yet, not an escalation step
-    rows = sorted((r for r in pri["rungs"] if r["agent"] == agent and not held(r)), key=th)
+    rows = sorted((r for r in pri["rungs"] if r["agent"] == agent and not held(r)
+                   and not (r.get("replaced_by") and r["model"] != start_model)), key=th)
     nxt = (pri.get("escalate_to") or {}).get(agent)
     if nxt and rows:
-        rows += sorted((r for r in pri["rungs"] if r["agent"] == nxt and th(r) > th(rows[-1]) and not held(r)), key=th)
+        rows += sorted((r for r in pri["rungs"] if r["agent"] == nxt and th(r) > th(rows[-1]) and not held(r)
+                        and not r.get("replaced_by")), key=th)
     keys = [tr.rung_key(r) for r in rows]
     if rung not in keys:
         return []
@@ -329,7 +369,10 @@ def _rated_rungs(pri: dict, agent: str) -> list[dict]:
     ones under its `rated_as` name (#885). What the table says about the ability of the agent itself is its own
     rungs only: the lookup for a model swap is all this serves."""
     own = [r for r in pri["rungs"] if r["agent"] == agent]
-    return sorted(own or [r for r in pri["rungs"] if r["agent"] == rated_as(agent)], key=lambda r: r["theta"])
+    if not own:                       # as shipped: a replacement (`ccx models use`) was chosen for that agent, not for this
+        own = [{k: v for k, v in r.items() if k != "replaced_by"} for r in pri["rungs"]
+               if r["agent"] == rated_as(agent) and not r.get("guess_of")]
+    return sorted(own, key=lambda r: r["theta"])
 
 
 def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tuple[str, str] | None:
@@ -349,9 +392,12 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tup
     def fresh(r):                                   # #1313: an unmeasured rung with no outcome is a last resort
         return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
 
-    def usable(r):
-        return (r["model"] != model and not tr.unavailable(st, agent, r["model"])
-                and (allow is None or allow(r["model"])))
+    def there(m):
+        return not tr.unavailable(st, agent, m) and (allow is None or allow(m))
+
+    def usable(r):                                  # a replaced model only where the one that runs instead cannot
+        new = r.get("replaced_by")
+        return r["model"] != model and there(r["model"]) and (new in (None, model) or not there(new))
 
     for r in rows:
         if usable(r) and r["theta"] >= base and fresh(r):
@@ -366,6 +412,61 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tup
         if usable(r):
             return r["model"], r["effort"]
     return None
+
+
+EFFORT_RANK = {"none": 0, "low": 1, "medium": 2, "high": 3, "xhigh": 4, "max": 5, "ultra": 6}
+
+
+def _ability(rows: list[dict], model: str, effort: str) -> float | None:
+    """How able `rows` rate the model at that effort; None for a model they do not have. An effort between two rated ones
+    is placed between them; one above or below all of them counts as the nearest."""
+    # a full name counts as the family the table rates ("claude-opus-5-5" -> opus), as price_usd reads it
+    # a replacement's name (`ccx models use`) is no such family
+    names = sorted({r["model"] for r in rows if r["model"] == model or r["model"] in model and not r.get("guess_of")}, key=len)
+    if not names:
+        return None
+    rated = sorted((EFFORT_RANK.get(r["effort"], 0), r["theta"]) for r in rows if r["model"] == names[-1])
+    need = EFFORT_RANK.get(effort)
+    below = [x for x in rated if need is None or x[0] <= need] or rated[:1]
+    above = [x for x in rated if need is not None and x[0] >= need] or below[-1:]
+    (r0, t0), (r1, t1) = below[-1], above[0]
+    return t0 if r1 <= r0 else t0 + (t1 - t0) * (need - r0) / (r1 - r0)
+
+
+def stronger(p: Paths, agent: str, model: str | None, effort: str | None, rung: str | None, *, or_equal: bool = False) -> bool:
+    """Is agent:model:effort above `rung` in the price table, a job that climbed (or_equal: or level with it)? False when
+    it does not say."""
+    try:
+        tr = module(p, "routing")
+        pri, (ag, m, e) = tr.load_priors(), split_rung(rung or "")
+        got, was = _ability(_rated_rungs(pri, agent), model or "", effort or ""), _ability(_rated_rungs(pri, ag), m, e)
+    except Exception:  # noqa: BLE001 — no rung, no routing skill or a broken copy
+        return False
+    return got is not None and was is not None and (got > was or or_equal and got == was)
+
+
+def as_able(p: Paths, agent: str, model: str, effort: str, to: str, allow=None) -> list[tuple[str, str]] | None:
+    """The rungs of `to` in the price table that are at least as able as agent:model:effort and think at least as hard,
+    the least able first: who may go on with a job without being weaker. None = the table does not rate one of the two
+    agents' models, so they cannot be compared. `allow`: a function model -> bool (security.allowed_models)."""
+    try:
+        tr = module(p, "routing")
+        pri, st = tr.load_priors(), tr.load_state()
+        rows, mine = _rated_rungs(pri, to), _rated_rungs(pri, agent)
+    except Exception:  # noqa: BLE001 — no routing skill, or a broken copy: nothing is rated
+        return None
+    base, need = _ability(mine, model, effort), EFFORT_RANK.get(effort)
+    if not rows or base is None:
+        return None
+
+    def fresh(r):                                   # #1313: an unmeasured rung with no outcome is a last resort
+        return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
+
+    def there(m):
+        return not tr.unavailable(st, to, m) and (allow is None or allow(m))
+    good = [r for r in rows if r["theta"] >= base and EFFORT_RANK.get(r["effort"], 9) >= (need or 0) and there(r["model"])
+            and not (r.get("replaced_by") and there(r["replaced_by"]))]      # what `ccx models use` put in its place runs
+    return [(r["model"], r["effort"]) for r in sorted(good, key=lambda r: not fresh(r))]
 
 
 def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = None, *,
@@ -389,10 +490,11 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
     try:
         tr = module(p, "routing")
         pri, st = tr.load_priors(), tr.load_state()
-        rated = [r["model"] for r in sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])]
-        if not rated or model in rated:
+        rated = sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])
+        if not rated or model in [r["model"] for r in rated]:
             return None
-        known = [m for m in dict.fromkeys(rated) if not tr.unavailable(st, agent, m)]
+        known = [m for m in dict.fromkeys(r["model"] for r in rated if not r.get("replaced_by"))
+                 if not tr.unavailable(st, agent, m)]
     except Exception:  # noqa: BLE001
         return None
     return (f"{agent}:{model} is not available on this account and has no rating in ccx's price table, so ccx did not "
@@ -457,9 +559,10 @@ def cost_unknown(attempt: object) -> bool:
 
 
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
-              requests: list[dict] | None = None) -> float | None:
+              requests: list[dict] | None = None, estimate: bool = False) -> float | None:
     """API-equivalent USD for one attempt from the routing price table (None if the model is unknown); `ts` (when
-    it ran) applies an off-peak discount where the priors have one.
+    it ran) applies an off-peak discount where the priors have one. `estimate`: a model `ccx models use` put in use
+    whose price is not known counts at the one's it replaced, for a cap that has to hold meanwhile.
 
     `requests` (optional) is the usage of each request the attempt's own conversation made. A price entry with
     `long_prompt_tokens` / `long_prompt_mult` (Haiku 5.5: a request whose prompt is over 100k tokens pays 5x on every
@@ -469,20 +572,22 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     try:
         tr = module(p, "routing")
         # a report call reads the price table once (readscope: in memory, that call only); only read below
-        pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), tr.load_priors)
+        pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), lambda: _priors(p, tr))
     except Exception:  # noqa: BLE001
         return None
     mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
+    # price_assumed: a replacement (`ccx models use`) with an estimate for the pick; "agent_prices" says what is known
     rs = [r for r in pri["rungs"] if r["agent"] == agent]
-    r = next((r for r in rs if r["model"] == model), None) or \
-        next((r for r in rs if r["model"] in (model or "")), None)     # "claude-opus-5-5" -> opus
-    key = r["price"] if r else (pri.get("model_prices") or {}).get(model or "")
+    named = {**(pri.get("model_prices") or {}), **((pri.get("agent_prices") or {}).get(agent) or {})}
+    r = next((r for r in rs if r["model"] == model and (estimate or not r.get("price_assumed"))), None)
+    if not r and (model or "") not in named:
+        r = next((r for r in rs if r["model"] in (model or "")            # "claude-opus-5-5" -> opus; a replacement's
+                  and not r.get("guess_of")), None)                       # name is no such family: NEW-pro is another
+    key = r["price"] if r else named.get(model or "")
     if key and key in pri["prices"]:
         pr = pri["prices"][key]
     else:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
-        from .config import load_config
-        cfg = readscope.held(("config", str(p.hub), str(p.settings), str(p.user_tiers)), lambda: load_config(p))
-        pr = ((((cfg.get("providers") or {}).get(agent) or {}).get("prices") or {}).get(model or ""))
+        pr = _own_prices(p)(agent, model or "")
         if not pr:
             return None
 
@@ -555,7 +660,7 @@ def kind_history(state: dict, agents: list[str], kind: str | None) -> dict | Non
 
 # attempt failures that say nothing about the model's ability: record_outcomes skips them, and so does the backfill
 NOT_ABILITY = ("quota", "capacity", "auth", "timeout", "model", "policy", "needs_write", "split", "over_budget",
-               "user_stopped", "killed", "interrupted", "refused")      # refused: the settings stopped it
+               "max_usd", "user_stopped", "killed", "interrupted", "refused")      # refused: the settings stopped it
 
 
 # when kind recording shipped (#437, the commit time, not when a person installed it: runs between the two are
@@ -597,21 +702,35 @@ def backfill_kinds(p: Paths) -> dict:
     kind_counts), so nothing counts twice. Never more per rung than the skill counted. Done once (`kind_backfill` marks it).
     Run records are read before the state lock is taken (a lock held over 10 s is taken for stale by other writers);
     inside it only load, count and save."""
+    from .ledger import Patience, read_record       # a function import: ledger imports this module
     tr = module(p, "routing")
-    records = []
-    for f in sorted(p.runs.glob("*/run.json")):
-        try:
-            rec = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(rec, dict) and isinstance(rec.get("route"), dict) and isinstance(rec.get("attempts"), list):
-            records.append(rec)
-    with tr._Lock(tr.state_path()):
-        st = tr.load_state()                 # the defaults when the file is damaged
+
+    def settled(st):
+        """The answer that needs no run record: the state is damaged, or it was done before."""
         if tailread.damage(tr.state_path()):
             return {"done": False, "already": False, "added": 0, "skipped": 0, "runs": 0, "bad_state": True}
         if st.get("kind_backfill"):
             return {"done": False, "already": True, **st["kind_backfill"]}
+        return None
+    if said := settled(tr.load_state()):       # first: a locked record does not matter to one that is done
+        return said
+    records, patience, unread = [], Patience(), []
+    for f in sorted(p.runs.glob("*/run.json")):
+        try:
+            rec = read_record(f, patience=patience)
+        except (FileNotFoundError, ValueError):       # ValueError: damaged, it will not be readable later either
+            continue
+        except OSError:
+            unread.append(f.parent.name)
+            continue
+        if isinstance(rec, dict) and isinstance(rec.get("route"), dict) and isinstance(rec.get("attempts"), list):
+            records.append(rec)
+    if unread:                            # it is done once: these runs would be left out for good (#1566)
+        return {"done": False, "already": False, "added": 0, "skipped": 0, "runs": 0, "unreadable_runs": unread}
+    with tr._Lock(tr.state_path()):
+        st = tr.load_state()                 # the defaults when the file is damaged
+        if said := settled(st):
+            return said
         counts = st.get("counts") if isinstance(st.get("counts"), dict) else {}
         counted = {k: _num(v) for k, v in counts.items()}
         have: dict[str, int] = {}
@@ -667,7 +786,7 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
     if b is None:
         return out
     tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    pri, st = _priors(p, tr), tr.load_state()
     sp = None
     if route.get("minutes"):
         try:

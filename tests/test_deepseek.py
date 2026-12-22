@@ -40,6 +40,9 @@ class TestDsh(DeepSeekEnv):
             "provider": "deepseek-official", "model": "deepseek-flash", "reasoningEffort": "high"}})
         self.assertIn({"id": "session-log-deepseek", "disabled": True}, c["patch"])   # no session-log upload
         self.assertEqual((c["permission"], c["telemetry"]), ("read-only", "DISABLED"))
+        [own] = [row["config"] for row in c["patch"] if row["id"] == "permission"]
+        self.assertNotIn("defaultPreset", own)         # the person's saved one would win over the variable: a row's config is replaced whole
+        self.assertEqual(own["presets"]["read-only"], {"sandbox": "read-only", "approval": "ask"})
         self.assertEqual(c["deepseek_key"], "sk-test")                     # its own key, from the environment
         self.assertIn("JSON schema", c["prompt"])
         rec = self.rec(out["run_id"])
@@ -59,6 +62,7 @@ class TestDsh(DeepSeekEnv):
         self.assertEqual(out["escalated"], "T2 -> T3")
         c = self.calls()[-1]
         self.assertEqual(c["permission"], "workspace-write")
+        self.assertIn("workspace-write", c["patch"][2]["config"]["presets"])
         self.assertEqual(c["patch"][0]["config"]["reasoningEffort"], "max")
 
     def test_quota_falls_back_to_a_subscription_agent(self):
@@ -81,6 +85,8 @@ class TestDsh(DeepSeekEnv):
         self.assertEqual((oc.session_id, oc.kind, oc.auth_problem), ("s1", "auth", True))
         self.assertIn("401", oc.error)
         self.assertEqual(oc.usage["input_tokens"], 10)
+        lines[2]["reason"] = {"kind": "aborted", "reason": "user"}
+        self.assertEqual(parse_dsh("\n".join(json.dumps(x) for x in lines), "", 1).error, "turn ended: aborted")
 
     def test_agents_lists_it_as_deepseek(self):
         rows = {r["agent"]: r for r in self.j("agents")["agents"]}
@@ -100,6 +106,19 @@ class TestDsh(DeepSeekEnv):
         from ccx import discuss                                       # nor a default discussion participant
         self.assertEqual(discuss.participants({}, None, lambda: ["codex", "claude", "dsh"]), ["codex", "claude"])
         self.assertEqual(discuss.participants({}, ["dsh", "codex"]), ["dsh", "codex"])   # named: allowed
+
+
+class TestReplacedModel(DeepSeekEnv):
+    """`ccx models use` on a tool paid per token, before anyone has published the new model's price."""
+    def test_a_swap_does_not_start_a_model_whose_cost_nobody_can_count(self):
+        self.j("models", "use", "deepseek-v5", "--for", "deepseek-flash", "--agent", "deepseek")
+        r = self.ccx("run", "--from", "codex", "--to", "deepseek", "--model", "deepseek-flash", "--no-fallback", "x",
+                     env={"DEEPSEEK_API_KEY": "dk", "FAKE_UNSUPPORTED_CLAUDE": "deepseek-flash"})
+        rec = self.rec(json.loads(r.stdout)["run_id"])
+        self.assertIn("model not found", rec["error"])
+        self.assertIn("did not swap in deepseek-v5: deepseek: no price for model", rec["error"])
+        attempts = rec["attempts"]
+        self.assertEqual([(a["model"], a["kind"]) for a in attempts], [("deepseek-flash", "model")])
 
 
 class TestDeepSeekThroughCodex(DeepSeekEnv):

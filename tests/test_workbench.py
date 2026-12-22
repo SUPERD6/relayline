@@ -1487,3 +1487,14 @@ def test_an_accept_taken_back_by_ccx_verify_reads_the_same_wherever_it_was_given
     assert cli.main(["verify", "receipt", "--ok", "0", "--note", "the totals are wrong after all"]) == 0
     item = queue.load(root)["items"]["q1"]
     assert (item["verdict"], _find(desk, run_id="receipt")["status"]) == (False, "rejected")
+
+
+def test_a_done_piece_accepted_in_the_terminal_and_taken_back_reads_rejected(tmp_path, desk, monkeypatch):
+    """#1626: not "contradicting records" with nothing to press."""
+    root = tmp_path / "work"
+    _unverified(desk, root)
+    queue.update(root, "q1", status="done")
+    assert cli.main(["q", "done", "q1", "--ok", "1", "--note", "read the result", "--cwd", str(root)]) == 0
+    monkeypatch.chdir(root)
+    assert cli.main(["verify", "receipt", "--ok", "0", "--note", "the totals are wrong after all"]) == 0
+    assert (queue.load(root)["items"]["q1"]["verdict"], _find(desk, run_id="receipt")["status"]) == (False, "rejected")

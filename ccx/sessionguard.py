@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from threading import local
 
 from . import oslock
-from .ability import _lock
+from .oslock import wait_lock as _lock  # not from ability: that would import it (and more) for one lock, #1527
 
 _held = local()
 
@@ -63,19 +63,25 @@ def start(p, record, publish):
         publish()
 
 
-def running_sessions(p):
+def running_sessions(p, patience=None):
+    """(the sessions running runs work in, the runs that may be at work and whose record cannot be read: which session
+    is theirs is not known, the other runs whose record cannot be read). #1634. Whether such a run may be at work is
+    judged as `ccx undo` does (_look_for_undo)."""
     from . import ledger
-    sessions = set()
-    for f in p.runs.glob("*/run.json"):
-        try:
-            record = ledger.read_record(f)
-        except (OSError, ValueError):
-            continue
-        if record.get("state") == "running":
-            if record.get("session_id"):
-                sessions.add(record["session_id"])
-            sessions.update(a["session_id"] for a in record.get("attempts", []) if a.get("session_id"))
-    return sessions
+    from .workspace import _look_for_undo
+    sessions, unsure, quiet, patience = set(), [], [], patience or ledger.Patience()
+    for f in ledger.record_files(p):
+        record, may_run = _look_for_undo(f.parent, patience)
+        if may_run:
+            unsure.append(f.parent.name)
+        elif record is None:
+            record, why = ledger.look_record(f, 0)
+            if why in (ledger.REFUSED, ledger.DAMAGED):
+                quiet.append(f.parent.name)
+        if record and record.get("state") == "running":
+            used = [record.get("session_id"), *(a.get("session_id") for a in ledger.attempts_of(record))]
+            sessions.update(sid for sid in used if sid and isinstance(sid, str))
+    return sessions, unsure, quiet
 
 
 # ---- #1216: one ccx at a time in a session, from before a run that continues it prepares until that run returns
