@@ -5,8 +5,7 @@ import hashlib
 import math
 from pathlib import Path
 
-from . import grants, ledger, project, queue as wq, recover, workspace
-from .commands import workqueue
+from . import grants, ledger, project, queue as wq, queuerules, recover, workspace
 from .config import load_config
 from .modes import resolve_mode
 
@@ -30,7 +29,7 @@ def operation(p, a, files=None) -> dict:
         payload["explicit"] = sorted(a._explicit - {"--grant", "--approved", "--bg", "--wait"})
     kind = "spend"
     if a.cmd == "q":
-        root = workqueue._root(a)
+        root = queuerules._root(a)
     else:
         if files is None:
             files = {}
@@ -105,13 +104,13 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
     retry = args.get("retry")
     spent = wq.spent(q)
     if not live:
-        workqueue._check_retry_options(retry, args.get("force"), args.get("reason"))
+        queuerules._check_retry_options(retry, args.get("force"), args.get("reason"))
         if spent >= limit:
             raise BatchNotReady("queue budget reached, review the limit with ccx q budget USD before approving")
         if retry is not None:
             view = wq.view(wq.judged(p, q), wq.failure_limit(load_config(p)))
             try:
-                workqueue._check_retry(view, wq.norm_id(retry, view["items"]), args.get("gate", False))
+                queuerules._check_retry(view, wq.norm_id(retry, view["items"]), args.get("gate", False))
             except ValueError as exc:
                 raise ValueError(f"{exc}. Check ccx q ls and retry only an eligible failed piece") from exc
     states = {"todo", "dep_blocked"}
@@ -126,7 +125,7 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
         elif it["status"] not in states:
             continue
         pieces[i] = dict(title=it.get("title"), to=it.get("to") or "auto", status=it["status"],
-                         mode=workqueue._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
+                         mode=queuerules._mode(it)["mode"], hash=grants.content_hash({}, it), work=fingerprint(it))
     if not live and not pieces:
         raise BatchNotReady("no pieces in this batch, check ccx q ls or add work with ccx q add")
     if not live:

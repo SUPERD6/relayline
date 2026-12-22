@@ -6,8 +6,8 @@ import math
 from contextlib import ExitStack
 from pathlib import Path
 
-from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq, unfinished,
-               verdicts, workspace)
+from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq,
+               queuerules, unfinished, verdicts, workspace)
 from .commands import workqueue
 from .commands.common import _out
 from .config import load_config
@@ -45,7 +45,7 @@ def _operation(p, a):
                 raise ValueError("the run has no project folder")
             root = workspace.worktree_repo(cwd) or project.find_root(Path(cwd)) or cwd
     else:
-        root = workqueue._root(a)
+        root = queuerules._root(a)
         if cmd == "q budget":
             if a.lower_only or not math.isfinite(a.usd):
                 raise ValueError("--grant requires a finite budget without --lower-only")
@@ -424,9 +424,9 @@ def _queue(p, gid, op):
     if ids:
         raw, items = _items(p, root, ids, False)
         runs = {i: items[i].get("latest_run") or items[i]["run"] for i in ids if items[i].get("run")}
-        notes = workqueue.done_notes(p, {"items": items}, ids, args["ok"], args["notes"])
+        notes = queuerules.done_notes(p, {"items": items}, ids, args["ok"], args["notes"])
         loose = []
-        updates = {i: workqueue.settlement(root, items[i], args["ok"], loose) for i in ids}
+        updates = {i: queuerules.settlement(root, items[i], args["ok"], loose) for i in ids}
         prepared = _prepare(p, op, (raw, items))
 
     with ExitStack() as judging, ExitStack() as held:
