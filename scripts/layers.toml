@@ -2,10 +2,9 @@
 # its own layer and earlier ones. A new module: add one line to a layer. A name with no file yet belongs to an open pull
 # request and is not an error.
 
-# Wrong-way imports that existed on 2026-12-22 (#1589). Delete a line when its import is gone; do not add one
-# (tests/test_layers.py counts them).
+# Wrong-way imports that existed on 2026-12-22 (#1589). Do not add one. Once an import is gone the check asks to delete
+# its line; lower the number in tests/test_layers.py by one with it.
 known = [
-    "ability -> ui",
     "accept -> grant_actions",
     "agents -> workspace",
     "agents.now_sessions -> context_share",
@@ -17,17 +16,13 @@ known = [
     "board -> sync",
     "childenv -> ledger",
     "config -> agents",
-    "config -> agents.acp",  # keep: comes with the open #1543
     "config -> childenv",
-    "config -> modeltable",  # keep: comes with the open #1597
     "context_share -> leadcost",
     "delegate -> commands.common",
-    "delegate -> ui",
     "desk_events -> ui",
     "gitstate -> runners",
     "handoff_store -> now",
     "hookbudget -> commands.common",
-    "hooktimeout -> ability",
     "hooktimeout -> memory",
     "ledger -> workspace",
     "now -> ui",
@@ -50,12 +45,21 @@ known = [
     "tokenflow -> ui",
     "usage -> ledger",
     "user_words -> context_share",
-    "verify_list -> ui",
     "wake -> commands.common",
     "wake -> commands.records",
     "workbench -> demo",
     "workbench -> ui",
     "zstdlines -> context_share",
+]
+
+# An open pull request adds or removes these. Once it is merged: delete the line, or move it to `known`.
+moving = [
+    "ability -> ui",  # removed by #1545
+    "config -> agents.acp",  # added by #1543
+    "config -> modeltable",  # added by #1597
+    "delegate -> ui",  # removed by #1545
+    "hooktimeout -> ability",  # removed by #1545
+    "verify_list -> ui",  # removed by #1545
 ]
 
 [layers]
@@ -228,7 +232,7 @@ views = [
     "workbench_history",
     "workbench_stream",
 ]
-# command line, web page, MCP, set-up, and the optional extras; no earlier layer should import these
+# command line, web page, MCP, hooks and set-up; no earlier layer should import these
 shells = [
     "__main__",
     "cli",
@@ -270,3 +274,6 @@ shells = [
     "ui_grants",
     "workbench_actions",
 ]
+# optional features that can be installed and removed: nothing in ccx may import them, so that a missing or broken one
+# never stops ccx; they are found by name at run time and use what the layers before offer
+extras = []

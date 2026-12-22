@@ -5,25 +5,30 @@ import sys
 import tempfile
 import tomllib
 import unittest
-import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import layers  # noqa: E402
 
-TABLE = {"layers": {"low": ["__init__", "a", "b"], "high": ["c", "d", "d.e", "not_here_yet"]}, "known": []}
+REAL = tomllib.loads((ROOT / "scripts" / "layers.toml").read_text(encoding="utf-8"))
+TABLE = {"layers": {"low": ["__init__", "a", "b"], "high": ["c", "d", "d.e", "not_here_yet"]},
+         "known": [], "moving": []}
 
 
 class TheRepository(unittest.TestCase):
     def test_no_new_wrong_way_import_and_every_module_has_a_layer(self):
-        table = tomllib.loads((ROOT / "scripts" / "layers.toml").read_text(encoding="utf-8"))
-        wrong, gone, _ = layers.check(*layers.imports(), table)
+        wrong, _ = layers.check(*layers.imports(), REAL)
         self.assertEqual(wrong, [], "\n".join(wrong))
-        self.assertLessEqual(len(table["known"]), 51, "`known` in scripts/layers.toml only gets shorter")
-        if gone:        # not a failure: two pull requests merged one after the other must not turn main red
-            warnings.warn("no longer needed under `known` in scripts/layers.toml (keep those that name an open pull "
-                          "request): " + ", ".join(gone))
+        self.assertLessEqual(len(REAL["known"]) + len(REAL["moving"]), 51,
+                             "the lists of old wrong-way imports in scripts/layers.toml only get shorter")
+
+    def test_the_command_line_may_not_import_an_optional_feature(self):
+        self.assertEqual(list(REAL["layers"])[-1], "extras")
+        table = {**REAL, "layers": {**REAL["layers"], "extras": ["addon"]}, "known": [], "moving": []}
+        wrong, _ = layers.check({"cli", "addon"}, {("cli", "addon"): "ccx/cli.py:1"}, table)
+        self.assertIn("cli (shells) imports addon (extras)", wrong[0])
+        self.assertEqual(layers.check({"cli", "addon"}, {("addon", "cli"): "ccx/addon.py:1"}, table)[0], [])
 
 
 class TheCheck(unittest.TestCase):
@@ -38,7 +43,7 @@ class TheCheck(unittest.TestCase):
             return layers.check(*layers.imports(Path(td)), table)
 
     def test_down_and_sideways_are_fine(self):
-        wrong, _, back = self.run_on({"c": "from .a import x\nfrom .d import e\n", "a": "from . import b\n",
+        wrong, back = self.run_on({"c": "from .a import x\nfrom .d import e\n", "a": "from . import b\n",
                                       "d/e": "from ..b import y\n"})
         self.assertEqual((wrong, back), ([], set()))
 
@@ -46,35 +51,41 @@ class TheCheck(unittest.TestCase):
         for text in ("from . import c", "from .c import x", "import ccx.c", "from ccx import c", "from ccx.c import x",
                      "def f():\n    from .c import x", "try:\n    from . import c\nexcept ImportError:\n    pass"):
             with self.subTest(text=text):
-                wrong, _, back = self.run_on({"a": text + "\n"})
+                wrong, back = self.run_on({"a": text + "\n"})
                 self.assertEqual(back, {("a", "c")})
                 self.assertIn("ccx/a.py:", wrong[0])
 
     def test_a_module_inside_a_package(self):
-        self.assertEqual(self.run_on({"a": "from .d import e\n"})[2], {("a", "d.e")})
-        self.assertEqual(self.run_on({"a": "from .d.e import x\n"})[2], {("a", "d.e")})
+        self.assertEqual(self.run_on({"a": "from .d import e\n"})[1], {("a", "d.e")})
+        self.assertEqual(self.run_on({"a": "from .d.e import x\n"})[1], {("a", "d.e")})
 
     def test_the_init_file_of_a_package_and_of_ccx_itself(self):
-        table = {"layers": {"low": ["__init__", "a", "b", "d"], "high": ["c", "d.e"]}, "known": []}
+        table = {"layers": {"low": ["__init__", "a", "b", "d"], "high": ["c", "d.e"]}, "known": [], "moving": []}
         text = "from ..c import x\nfrom . import e\nfrom .. import a\n"
-        self.assertEqual(self.run_on({"d/__init__": text}, table)[2], {("d", "c"), ("d", "d.e")})
-        self.assertEqual(self.run_on({"__init__": "from . import c\n"})[2], {("__init__", "c")})
+        self.assertEqual(self.run_on({"d/__init__": text}, table)[1], {("d", "c"), ("d", "d.e")})
+        self.assertEqual(self.run_on({"__init__": "from . import c\n"})[1], {("__init__", "c")})
 
     def test_an_import_for_the_type_checker_only_does_not_count(self):
         text = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .c import X\n"
         self.assertEqual(self.run_on({"a": text})[0], [])
-        self.assertEqual(self.run_on({"a": text.replace("if TYPE", "if not TYPE")})[2], {("a", "c")})
+        self.assertEqual(self.run_on({"a": text.replace("if TYPE", "if not TYPE")})[1], {("a", "c")})
 
-    def test_a_known_one_passes_and_is_named_once_it_is_gone(self):
+    def test_a_known_one_passes_and_its_line_must_go_once_it_is_gone(self):
         table = {**TABLE, "known": ["a -> c"]}
-        self.assertEqual(self.run_on({"a": "from . import c\n"}, table)[:2], ([], []))
-        self.assertEqual(self.run_on({}, table)[:2], ([], ["a -> c"]))
+        self.assertEqual(self.run_on({"a": "from . import c\n"}, table)[0], [])
+        self.assertIn("a -> c: this import is gone, delete its line", self.run_on({}, table)[0][0])
+
+    def test_one_that_an_open_pull_request_moves_may_be_there_or_not(self):
+        table = {**TABLE, "moving": ["a -> c"]}
+        self.assertEqual(self.run_on({"a": "from . import c\n"}, table)[0], [])
+        self.assertEqual(self.run_on({}, table)[0], [])
 
     def test_a_module_without_a_layer_or_with_two(self):
         said = self.run_on({"new": ""})[0][0]
         self.assertIn("ccx module new is in no layer: add the line `\"new\",`", said)
         self.assertIn("allow low or high", said)
         self.assertTrue(self.run_on({"new": "from . import c\n"})[0][0].endswith("allow high"))
+        self.assertTrue(self.run_on({"a": "from . import new\n", "new": ""})[0][0].endswith("allow low"))
         twice = {**TABLE, "layers": {"low": ["__init__", "a", "b"], "high": ["a", "c", "d", "d.e"]}}
         self.assertIn("a is in two layers", self.run_on({}, twice)[0][0])
 

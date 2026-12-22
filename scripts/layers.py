@@ -2,7 +2,8 @@
 
 scripts/layers.toml puts every module in one layer. A module may import its own layer and the ones before it, never a
 later one. Imports written inside a function count too: they only hide the direction. The wrong-way imports that existed
-when the check was added are listed there under `known`; the list is meant to get shorter, never longer.
+when the check was added are listed there under `known`; the list only gets shorter: a line whose import is gone is an
+error until it is deleted. `moving` holds the few an open pull request adds or removes: there or not, both are fine.
 
 Read from the source, nothing is imported or run; ccx/__init__.py goes by the name `__init__`. Not seen: a module
 loaded by a name in a string (importlib, an adapter's "module:NAME" fields), the skills' own scripts, and one more
@@ -53,8 +54,8 @@ def imports(root: Path = ROOT) -> tuple[set[str], dict[tuple[str, str], str]]:
     return {short(n) for n in files}, found
 
 
-def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], list[str], set[tuple[str, str]]]:
-    """(what is wrong, `known` lines no longer needed, every wrong-way import)."""
+def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], set[tuple[str, str]]]:
+    """(what is wrong, every wrong-way import)."""
     rank, wrong = {}, []
     for i, (layer, names) in enumerate(table["layers"].items()):
         for n in names:
@@ -64,15 +65,19 @@ def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], list[
     names = list(table["layers"])
     for n in sorted(modules - rank.keys()):
         first = max((rank[b][0] for a, b in found if a == n and b in rank), default=0)
+        last = min((rank[a][0] for a, b in found if b == n and a in rank), default=len(names) - 1)
         wrong.append(f"ccx module {n} is in no layer: add the line `\"{n}\",` to one list under [layers] in "
-                     f"scripts/layers.toml, by what it does; its own imports allow {' or '.join(names[first:])}")
+                     f"scripts/layers.toml, by what it does; what it imports and what imports it allow "
+                     f"{' or '.join(names[first:last + 1]) or 'none of them: one of those imports goes the wrong way'}")
     known = set(table["known"])
     back = {(a, b) for a, b in found if a in rank and b in rank and rank[a][0] < rank[b][0]}
     for a, b in sorted(back):
-        if f"{a} -> {b}" not in known:
+        if f"{a} -> {b}" not in known | set(table["moving"]):
             wrong.append(f"{found[a, b]}: {a} ({rank[a][1]}) imports {b} ({rank[b][1]}), a later layer. "
                          f"Move the shared part down, or have the caller pass it in")
-    return wrong, sorted(known - {f"{a} -> {b}" for a, b in back}), back
+    wrong += [f"{line}: this import is gone, delete its line under `known` in scripts/layers.toml"
+              for line in sorted(known - {f"{a} -> {b}" for a, b in back})]
+    return wrong, back
 
 
 def knots(found) -> list[int]:
@@ -104,15 +109,13 @@ def knots(found) -> list[int]:
 def main(argv: list[str]) -> int:
     modules, found = imports()
     table = tomllib.loads((ROOT / "scripts" / "layers.toml").read_text(encoding="utf-8"))
-    wrong, unused, back = check(modules, found, table)
+    wrong, back = check(modules, found, table)
     if "--stats" in argv:
         print(f"modules {len(modules)}, imports between them {len(found)}, wrong way {len(back)}, "
               f"pairs importing each other {sum((b, a) in found for a, b in found) // 2}, "
               f"groups that all reach each other {knots(found)}, "
               f"without the wrong-way ones {knots(found.keys() - back)}")
         print("in the table, no such file:", *sorted({n for v in table["layers"].values() for n in v} - modules))
-    for line in unused:
-        print(f"known in scripts/layers.toml, but no such import (any more): {line}")
     for line in wrong:
         print(line, file=sys.stderr)
     return 1 if wrong else 0

@@ -116,9 +116,10 @@ These supplement [CONTRIBUTING](../CONTRIBUTING.md), rather than replacing its w
 
 - Use only the standard library. Support Python 3.11+ on Windows, Linux and macOS.
 - Prefer small modules for new logic. Do not keep growing `ccx/delegate.py` or `ccx/ui.py`. Keep one theme per PR.
-- A module imports its own layer and earlier ones only: base, tools, records, work, views, shells. The table is
-  `scripts/layers.toml` (one line per module, a new module adds its own); `tests/test_layers.py` fails on a new
-  wrong-way import. The ones listed there under `known` are old; that list only gets shorter.
+- A module imports its own layer and earlier ones only: base, tools, records, work, views, shells, and last the optional
+  features (extras), which nothing in ccx imports. The table is `scripts/layers.toml` (one line per module, a new module
+  adds its own); `tests/test_layers.py` fails on a new wrong-way import. The ones listed there under `known` are old;
+  that list only gets shorter: remove the import and its line together.
 - Update `ccx/config.py`, `config/tiers.toml` and the documentation together when changing configuration keys.
 - Classify environment errors separately from task failures. Environment errors do not trigger a tier upgrade
   and do not count as the task being wrong. Keep them in the all-row record and cost accounting.
