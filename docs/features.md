@@ -1628,7 +1628,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     ones these commands, `git submodule` and editors write: it is in no diff, and `ccx undo` does not put it back. Names
     only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
     same minutes is named too. Not compared: `.git/hooks`, a submodule's own config, files the config includes, your
-    global git config, and a run whose ccx was killed or closed with `--abandon`.
+    global git config, and a run whose ccx was killed, closed with `--abandon`, or ended with Ctrl+C during its check or
+    review.
   - `--mode read` makes any of them analysis-only by request; Codex's is its read-only sandbox, Claude's is an allow-list with a pre-run command check (#706) and partial deny rules (#672), still not a write barrier (#650, #682); Gemini's plan mode and DeepSeek's read-only mode have not been tested as write barriers. Parallel writers go to separate git worktrees.
 - Worktree placement: `[worktree] location = "sibling"` keeps the existing default,
   `<repo parent>/.ccx-worktrees/<repo name>/<run_id>`. Set `ccx config set worktree.location inside` to put new

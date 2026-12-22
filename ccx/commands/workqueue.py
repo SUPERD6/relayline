@@ -718,7 +718,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
-            return {"id": it["id"], "split_into": kids}
+            out = {"id": it["id"], "split_into": kids}
+            gitconfig.note(out, rec.get("git_config_changed"))
+            return out
         attempt, why = _settle(rec)
         fields.update(wq.outcome(it, attempt, cfg))
         if why:

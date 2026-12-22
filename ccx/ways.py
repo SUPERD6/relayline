@@ -18,6 +18,8 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from . import gitconfig
+
 if TYPE_CHECKING:
     from .config import Paths
 
@@ -426,6 +428,7 @@ def run(p: Paths, brief: str, choice: dict, *, cwd: Path, check: str | None = No
                              "ok": rec.get("ok"), "status": (rec.get("result") or {}).get("status"),
                              "usd": round(_usd(rec), 6),
                              **_missing(_unknown_n(_attempts(rec)))})
+        gitconfig.note(out["steps"][-1], rec.get("git_config_changed"))
         return rec
 
     def stopped(name: str, rec: dict) -> bool:

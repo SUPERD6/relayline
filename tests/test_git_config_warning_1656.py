@@ -185,6 +185,13 @@ class TestPipeline(Base):
         said = {s["stage"]: s.get("git_config_changed") for s in out["stages"]}
         self.assertIn(["core.fsmonitor"], said.values(), out)
 
+    def test_a_way_without_a_preset_says_it_too(self):
+        config = self.work / ".git" / "config"
+        text = config.read_text(encoding="utf-8") + "[core]\n\tfsmonitor = ./run-me\n"
+        self.env["FAKE_WRITE_CODEX"] += f";{config}={text}"
+        out = self.way("--with", "codex,claude", "change x to 2")
+        self.assertEqual(out["steps"][0]["git_config_changed"], ["core.fsmonitor"], out)
+
 
 def test_a_merged_run_says_what_its_follow_up_changed(monkeypatch):
     fake = _Fake(monkeypatch, [True, False, True, True, True], [(None, "")])

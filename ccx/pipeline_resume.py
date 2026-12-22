@@ -11,7 +11,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import ledger, oslock
+from . import gitconfig, ledger, oslock
 from .config import Paths
 from .pipeline import (DOC_PATHS, STOP_FILE, _drive, _finish, _kind_of, _record, _save, _seat_doc, _seat_of,
                        _spent, changes, head_of, keep_listing, load, lost, resolve)
@@ -452,6 +452,7 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
                                   "headline": receipt_headline(compact(rec, cfg)), "ok": False,
                                   "status": rec.get("status"), "usd": round(usd, 6), "cut_off": True,
                                   **({"missing_cost_n": unknown} if unknown else {})})
+            gitconfig.note(out["stages"][-1], rec.get("git_config_changed"))
     runs = rs["docs"]["runs"]
     if runs and runs[-1][1] is None and rs["runs"].get("docs") and "docs" not in rs["done"]:
         runs[-1][1] = full_tree(cwd)
