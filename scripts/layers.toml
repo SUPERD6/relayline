@@ -179,6 +179,7 @@ work = [
     "merge",
     "namecheck",
     "nested",
+    "newmodels",
     "pipeline",
     "pipeline_resume",
     "plan",
