@@ -59,8 +59,8 @@ its reach.
   is itself doing a job that is not over yet, no job starts either: the answer names that job, and once it is over (or
   you ended it with `ccx stop ID`) jobs can start again; until then an accept or a reject is refused too, a stop of a
   job it started is not. That can happen to a client opened while a job runs, on macOS and Linux more often than on
-  Windows; one that was open before the job is not affected (on Windows it can be while a job that an older ccx started
-  is still running, or after the clock was set back a good deal). This stops an AI that uses its tools as offered. It is not
+  Windows; one that was open before the job is not affected (two rare exceptions on Windows and macOS: a job
+  that an older ccx started is still running, or the clock was set back a good deal). This stops an AI that uses its tools as offered. It is not
   a wall against a program that sets out to get around it: a sub-agent that may run commands is held by its sandbox;
 - see or stop jobs of another project, or stop jobs it did not start;
 - run more than four jobs at once. A second job that changes files gets its own copy of the project (a git worktree),
