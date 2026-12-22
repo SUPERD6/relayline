@@ -256,7 +256,7 @@ def said(h: dict, kind: str | None = None) -> str:
     names = f" ({listed(h['names'])})" if h["names"] else ""
     where = f' "{plain(h["cwd"])}"' if h["cwd"] else ""
     of = f" --kind {plain(kind)}" if (kind := h["kind"] or kind) else ""
-    say = (f"see to it that ccx can write to {plain(str(h['file'].parent))}, where it could not say that it stopped here"
+    say = (f"see to it that ccx can write to {plain(str(h['file'].parent))}, where it could not say that it stopped"
            if h.get("unwritten") else f"type `ccx held{where}{of} --ok` in a terminal")
     return (f"held: {plain(h['why'])}{names}; a person has to look at {plain(h['look_at'])} first, put right what is "
             f"not wanted, and {say}")
