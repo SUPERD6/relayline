@@ -2,8 +2,8 @@
 # its own layer and earlier ones. A new module: add one line to a layer. A name with no file yet belongs to an open pull
 # request and is not an error.
 
-# Wrong-way imports that existed on 2026-12-22 (#1589). Delete a line when its import is gone; do not add one.
-# config -> agents.acp comes with the open #1543.
+# Wrong-way imports that existed on 2026-12-22 (#1589). Delete a line when its import is gone; do not add one
+# (tests/test_layers.py counts them).
 known = [
     "ability -> ui",
     "accept -> grant_actions",
@@ -17,13 +17,13 @@ known = [
     "board -> sync",
     "childenv -> ledger",
     "config -> agents",
-    "config -> agents.acp",
+    "config -> agents.acp",  # keep: comes with the open #1543
     "config -> childenv",
+    "config -> modeltable",  # keep: comes with the open #1597
     "context_share -> leadcost",
     "delegate -> commands.common",
     "delegate -> ui",
     "desk_events -> ui",
-    "ghpriv -> runners",
     "gitstate -> runners",
     "handoff_store -> now",
     "hookbudget -> commands.common",
@@ -59,12 +59,13 @@ known = [
 ]
 
 [layers]
+# These say what a layer is for. A few modules still do more than their layer says; that is not checked.
 # helpers that know nothing about ccx's work or about one AI tool
 base = [
+    "__init__",
     "allowlist",
     "config",
     "fence",
-    "ghpriv",
     "gitstate",
     "hookbudget",
     "hooktimeout",
@@ -82,7 +83,7 @@ base = [
     "tailread",
     "winproc",
 ]
-# one AI tool each: how to start it, read its output and its own session files
+# one outside program each, mostly the AI tools: how to start it, read its output and its own session files
 tools = [
     "actual_model",
     "agents",
@@ -103,6 +104,7 @@ tools = [
     "agents.takeover_codex",
     "childenv",
     "credential_guard",
+    "ghpriv",
     "quota_signals",
     "readguard",
     "readmcp",
@@ -119,6 +121,7 @@ tools = [
     "transcript",
     "usage",
     "user_words",
+    "worktree_files",
     "zstdlines",
 ]
 # what ccx keeps on disk; each file is written by the one module that owns it
@@ -137,6 +140,7 @@ records = [
     "ledger",
     "memory",
     "memsuggest",
+    "modeltable",
     "project",
     "projects",
     "proposals",
@@ -190,13 +194,16 @@ work = [
     "roles",
     "router",
     "runroot",
+    "same_task",
     "self_first",
     "sessionguard",
     "small_tasks",
     "startup_maintenance",
     "stop",
+    "summarize",
     "takeover_run",
     "timeouts",
+    "trial",
     "unfinished",
     "verdicts",
     "verify_list",
@@ -216,14 +223,12 @@ views = [
     "now",
     "relay_hint",
     "report",
-    "summarize",
     "tokenflow",
-    "trial",
     "workbench",
     "workbench_history",
     "workbench_stream",
 ]
-# command line, web page, MCP, set-up, and the optional extras; no earlier layer imports these
+# command line, web page, MCP, set-up, and the optional extras; no earlier layer should import these
 shells = [
     "__main__",
     "cli",
@@ -237,6 +242,7 @@ shells = [
     "commands.install",
     "commands.intake",
     "commands.memory",
+    "commands.models",
     "commands.projects",
     "commands.records",
     "commands.relay",

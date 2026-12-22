@@ -5,20 +5,25 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import warnings
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import layers  # noqa: E402
 
-TABLE = {"layers": {"low": ["a", "b"], "high": ["c", "d", "d.e", "not_here_yet"]}, "known": []}
+TABLE = {"layers": {"low": ["__init__", "a", "b"], "high": ["c", "d", "d.e", "not_here_yet"]}, "known": []}
 
 
 class TheRepository(unittest.TestCase):
     def test_no_new_wrong_way_import_and_every_module_has_a_layer(self):
         table = tomllib.loads((ROOT / "scripts" / "layers.toml").read_text(encoding="utf-8"))
-        wrong, _, _ = layers.check(*layers.imports(), table)
+        wrong, gone, _ = layers.check(*layers.imports(), table)
         self.assertEqual(wrong, [], "\n".join(wrong))
+        self.assertLessEqual(len(table["known"]), 51, "`known` in scripts/layers.toml only gets shorter")
+        if gone:        # not a failure: two pull requests merged one after the other must not turn main red
+            warnings.warn("no longer needed under `known` in scripts/layers.toml (keep those that name an open pull "
+                          "request): " + ", ".join(gone))
 
 
 class TheCheck(unittest.TestCase):
@@ -49,9 +54,16 @@ class TheCheck(unittest.TestCase):
         self.assertEqual(self.run_on({"a": "from .d import e\n"})[2], {("a", "d.e")})
         self.assertEqual(self.run_on({"a": "from .d.e import x\n"})[2], {("a", "d.e")})
 
+    def test_the_init_file_of_a_package_and_of_ccx_itself(self):
+        table = {"layers": {"low": ["__init__", "a", "b", "d"], "high": ["c", "d.e"]}, "known": []}
+        text = "from ..c import x\nfrom . import e\nfrom .. import a\n"
+        self.assertEqual(self.run_on({"d/__init__": text}, table)[2], {("d", "c"), ("d", "d.e")})
+        self.assertEqual(self.run_on({"__init__": "from . import c\n"})[2], {("__init__", "c")})
+
     def test_an_import_for_the_type_checker_only_does_not_count(self):
         text = "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from .c import X\n"
         self.assertEqual(self.run_on({"a": text})[0], [])
+        self.assertEqual(self.run_on({"a": text.replace("if TYPE", "if not TYPE")})[2], {("a", "c")})
 
     def test_a_known_one_passes_and_is_named_once_it_is_gone(self):
         table = {**TABLE, "known": ["a -> c"]}
@@ -59,8 +71,11 @@ class TheCheck(unittest.TestCase):
         self.assertEqual(self.run_on({}, table)[:2], ([], ["a -> c"]))
 
     def test_a_module_without_a_layer_or_with_two(self):
-        self.assertIn("ccx module new is in no layer", self.run_on({"new": ""})[0][0])
-        twice = {**TABLE, "layers": {"low": ["a", "b"], "high": ["a", "c", "d", "d.e"]}}
+        said = self.run_on({"new": ""})[0][0]
+        self.assertIn("ccx module new is in no layer: add the line `\"new\",`", said)
+        self.assertIn("allow low or high", said)
+        self.assertTrue(self.run_on({"new": "from . import c\n"})[0][0].endswith("allow high"))
+        twice = {**TABLE, "layers": {"low": ["__init__", "a", "b"], "high": ["a", "c", "d", "d.e"]}}
         self.assertIn("a is in two layers", self.run_on({}, twice)[0][0])
 
     def test_groups_that_all_reach_each_other(self):

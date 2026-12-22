@@ -4,8 +4,9 @@ scripts/layers.toml puts every module in one layer. A module may import its own 
 later one. Imports written inside a function count too: they only hide the direction. The wrong-way imports that existed
 when the check was added are listed there under `known`; the list is meant to get shorter, never longer.
 
-Read from the source, nothing is imported or run. Not seen: a module loaded by a name in a string (importlib, an
-adapter's "module:NAME" fields) and the skills' own scripts.
+Read from the source, nothing is imported or run; ccx/__init__.py goes by the name `__init__`. Not seen: a module
+loaded by a name in a string (importlib, an adapter's "module:NAME" fields), the skills' own scripts, and one more
+import between two modules that `known` already lists.
 """
 from __future__ import annotations
 
@@ -19,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def imports(root: Path = ROOT) -> tuple[set[str], dict[tuple[str, str], str]]:
     """The modules of ccx/ (without the `ccx.` in front) and {(from, to): "file:line" of the first such import}."""
+    def short(name: str) -> str:
+        return name[4:] or "__init__"
     files = {}
     for f in sorted((root / "ccx").rglob("*.py")):
         parts = f.relative_to(root).with_suffix("").parts
@@ -29,7 +32,7 @@ def imports(root: Path = ROOT) -> tuple[set[str], dict[tuple[str, str], str]]:
         todo = [ast.parse(f.read_text(encoding="utf-8"))]
         while todo:
             node = todo.pop()
-            if isinstance(node, ast.If) and "TYPE_CHECKING" in ast.unparse(node.test):
+            if isinstance(node, ast.If) and ast.unparse(node.test) in ("TYPE_CHECKING", "typing.TYPE_CHECKING"):
                 todo += node.orelse                     # for the type checker only: never run
                 continue
             todo += ast.iter_child_nodes(node)
@@ -43,11 +46,11 @@ def imports(root: Path = ROOT) -> tuple[set[str], dict[tuple[str, str], str]]:
                 continue
             for full, base in wanted:
                 to = full if full in files else base    # `from .x import name`: a module of that name, else x itself
-                if to in files and to not in ("ccx", name) and name != "ccx":
-                    key = (name[4:], to[4:])
+                if to in files and to not in ("ccx", name):
+                    key = (short(name), short(to))
                     at = f"{f.relative_to(root).as_posix()}:{node.lineno}"
                     found[key] = min(found.get(key, at), at, key=lambda x: int(x.rpartition(":")[2]))
-    return {n[4:] for n in files if n != "ccx"}, found
+    return {short(n) for n in files}, found
 
 
 def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], list[str], set[tuple[str, str]]]:
@@ -58,8 +61,11 @@ def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], list[
             if n in rank:
                 wrong.append(f"{n} is in two layers of scripts/layers.toml")
             rank[n] = (i, layer)
+    names = list(table["layers"])
     for n in sorted(modules - rank.keys()):
-        wrong.append(f"ccx module {n} is in no layer: add it to one in scripts/layers.toml")
+        first = max((rank[b][0] for a, b in found if a == n and b in rank), default=0)
+        wrong.append(f"ccx module {n} is in no layer: add the line `\"{n}\",` to one list under [layers] in "
+                     f"scripts/layers.toml, by what it does; its own imports allow {' or '.join(names[first:])}")
     known = set(table["known"])
     back = {(a, b) for a, b in found if a in rank and b in rank and rank[a][0] < rank[b][0]}
     for a, b in sorted(back):
@@ -102,7 +108,9 @@ def main(argv: list[str]) -> int:
     if "--stats" in argv:
         print(f"modules {len(modules)}, imports between them {len(found)}, wrong way {len(back)}, "
               f"pairs importing each other {sum((b, a) in found for a, b in found) // 2}, "
-              f"groups that all reach each other {knots(found)}, without the wrong-way ones {knots(found.keys() - back)}")
+              f"groups that all reach each other {knots(found)}, "
+              f"without the wrong-way ones {knots(found.keys() - back)}")
+        print("in the table, no such file:", *sorted({n for v in table["layers"].values() for n in v} - modules))
     for line in unused:
         print(f"known in scripts/layers.toml, but no such import (any more): {line}")
     for line in wrong:
