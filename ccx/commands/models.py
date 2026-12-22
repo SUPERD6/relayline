@@ -4,7 +4,7 @@ from __future__ import annotations
 import sys
 import time
 
-from .. import modeltable
+from .. import modeltable, newmodels
 from ..config import load_config, paths
 from .common import _out
 
@@ -27,7 +27,7 @@ def cmd_models(a) -> int:
             if a.check:
                 from .. import available
                 asked = available.ask_models(p, cfg)
-            rows = modeltable.rows(p, cfg)
+            rows = newmodels.rows(p, cfg)
             if a.json:
                 _out({"models": rows, **({"asked": asked} if a.check else {})})
                 return 0
