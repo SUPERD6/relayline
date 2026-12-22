@@ -98,6 +98,8 @@ def test_a_reused_number_is_not_it(hub, top):
         pytest.skip("process starts are not readable here")
     put(hub, started_by=by(os.getppid(), start=other(start, -1)))
     assert nested.inside_job(hub) is None
+    put(hub, started_by=by(os.getppid(), start=other(start, -1)), spoke=True)       # the ccx that had it is gone
+    assert "cannot tell" in nested.inside_job(hub)
 
 
 def test_another_container_counts_only_while_a_sub_agent_of_it_may_work(hub, top):
