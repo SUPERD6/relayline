@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from test_ccx import ROOT, Env
+from test_ccx import FAKES, ROOT, Env
 
 SID = "019a0000-1111-7222-8333-944445555666"
 CSID = "5f0c2a8e-1d2b-4c3d-9e4f-001122334455"
@@ -76,16 +76,11 @@ QUOTA_CLAUDE = {"type": "assistant", "isApiErrorMessage": True, "error": "rate_l
 
 
 class Base(Env):
+    ccx_entrypoint = FAKES / "ccx_in_no_hurry.py"
+
     def setUp(self):
         super().setUp()
         self.cwd = str(self.work.resolve())
-        # what is said, not how fast: past its half second (takeover.STEP_S) the notice is silently left out, and a busy
-        # machine can take that long
-        self.ccx_entrypoint = Path(self.tmp.name) / "ccx_in_no_hurry.py"
-        self.ccx_entrypoint.write_text(
-            f"import os, runpy, sys\nsys.path.insert(0, {str(ROOT)!r})\nfrom ccx import takeover\n"
-            "takeover.STEP_S = float(os.environ.get('TEST_STEP_S', 30))\n"
-            f"runpy.run_path({str(Env.ccx_entrypoint)!r}, run_name='__main__')\n", encoding="utf-8", newline="")
 
     def codex(self, lines, age=2 * HOUR, cwd=None, name=None, began=None):
         day = datetime.fromtimestamp(time.time() - (age if began is None else began))
