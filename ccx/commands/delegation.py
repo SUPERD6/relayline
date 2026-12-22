@@ -955,13 +955,16 @@ def cmd_ask(a) -> int:
     return 0 if c["ok"] else 2
 
 
-def _run_records(p):
+def _run_records(p, unread: list):
+    """Every run record that can be read; `unread` gets the names of the others (#1566)."""
     patience = ledger.Patience()
     for f in p.runs.glob("*/run.json") if p.runs.exists() else []:
         try:
             yield ledger.read_record(f, patience=patience)
-        except (OSError, json.JSONDecodeError):
+        except FileNotFoundError:
             continue
+        except (OSError, json.JSONDecodeError):
+            unread.append(f.parent.name)
 
 
 def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
@@ -1003,18 +1006,24 @@ def cmd_task(a) -> int:
         _out({"task": a.task, "state": "all steps done", "next": "verify, then checkpoint finish"})
         return 0
     runs = [r for r in ledger.rows(p) if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]
+    unread: list[str] = []
     if not runs:
         # a run killed mid-way (closed window, crash) never reached the ledger; its record and session id are on disk
-        started = sorted((r for r in _run_records(p) if r.get("task") == a.task and r.get("step") == nxt["n"]),
+        started = sorted((r for r in _run_records(p, unread) if r.get("task") == a.task and r.get("step") == nxt["n"]),
                          key=lambda r: r.get("ts") or 0)
         runs = [r for r in started if r.get("session_id")]
+        if unread and started:
+            print(f"ccx: going on from run {(runs or started)[-1]['run_id']}, but a later one may exist: the record of "
+                  f"{', '.join(unread)} cannot be read", file=sys.stderr, flush=True)
     brief = (t.dir / "checkpoint.md").read_text(encoding="utf-8")
     if not runs and started:
         # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
         # resume, so start the step again from the person's brief instead of only printing advice
         return _restart_step(p, a, root, nxt, started[-1], brief)
     if not runs:
-        _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": False,
+        _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": None if unread else False,
+              **({"unreadable_runs": unread, "why": "whether this step was delegated before is not known: the records "
+                  "of these runs cannot be read; look at `git diff` and at runs/<id>/ first"} if unread else {}),
               "next": f"do step {nxt['n']} yourself, or: ccx run --task {a.task} --step {nxt['n']} \"...\"",
               "brief": brief})
         return 0

@@ -315,6 +315,9 @@ def cmd_doctor(a) -> int:
         r = learn.backfill_kinds(paths())
         if r.get("bad_state"):
             print("kind backfill: the routing state could not be read; nothing changed")
+        elif r.get("unreadable_runs"):
+            print("kind backfill: nothing changed, it is done only once and the records of these runs cannot be read "
+                  "now: " + ", ".join(r["unreadable_runs"]))
         elif r["already"]:
             print(f"kind backfill: already done earlier ({r.get('added', 0)} outcome(s) counted then)")
         else:

@@ -596,14 +596,19 @@ def backfill_kinds(p: Paths) -> dict:
     inside it only load, count and save."""
     from .ledger import Patience, read_record       # a function import: ledger imports this module
     tr = module(p, "routing")
-    records, patience = [], Patience()
+    records, patience, unread = [], Patience(), []
     for f in sorted(p.runs.glob("*/run.json")):
         try:
             rec = read_record(f, patience=patience)
-        except (OSError, ValueError):
+        except (FileNotFoundError, ValueError):       # ValueError: damaged, it will not be readable later either
+            continue
+        except OSError:
+            unread.append(f.parent.name)
             continue
         if isinstance(rec, dict) and isinstance(rec.get("route"), dict) and isinstance(rec.get("attempts"), list):
             records.append(rec)
+    if unread:                            # it is done once: these runs would be left out for good (#1566)
+        return {"done": False, "already": False, "added": 0, "skipped": 0, "runs": 0, "unreadable_runs": unread}
     with tr._Lock(tr.state_path()):
         st = tr.load_state()
         if not isinstance(st, dict):

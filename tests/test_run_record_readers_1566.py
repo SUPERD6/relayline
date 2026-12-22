@@ -20,6 +20,7 @@ from ccx.commands import delegation
 from ccx.config import Paths
 from ccx.delegate import Request
 from ccx.review_task import assigned_task
+from ccx.usage import usage_dict
 from ccx.workspace import undo
 from test_ui import put_run
 from test_undo_refuses_running_888 import FIRST, SECOND, chain_untouched, env, make_run, text, untouched  # noqa: F401
@@ -381,7 +382,61 @@ def test_many_locked_records_are_waited_for_once_not_each(tmp_path, look):
         (p.runs / f"r{n}" / "undo.json").write_text('{"chain_from": "x"}', encoding="utf-8")
     with refused({record_of(p, f"r{n}") for n in range(MANY)}, FOREVER) as seen:
         look(p, tmp_path)
-    assert 0 < seen.waited <= 3.1
+    assert 0 < seen.waited <= 3.1 + 2 * MANY * 0.05             # after the 3 seconds each look asks once more
+
+
+def test_records_that_stay_locked_do_not_hide_one_that_is_being_replaced(tmp_path):
+    p, patience = Paths(tmp_path / "hub"), ledger.Patience(0.1)
+    stuck, live = write(p, "stuck", {"n": 1}), write(p, "live", {"n": 2})
+    with refused(stuck, FOREVER):
+        assert ledger.look_record(stuck, patience=patience) == (None, ledger.REFUSED) and patience.left == 0
+    with refused(live, 1):
+        assert ledger.look_record(live, patience=patience)[0]["n"] == 2
+
+
+def test_repair_writes_nothing_while_a_run_of_the_session_is_locked(tmp_path):
+    p = Paths(tmp_path / "hub")
+    for n, total in enumerate((100, 250, 400), 1):
+        rec = {"run_id": f"r{n}", "ts": n, "to": "codex", "attempts": [
+            {"agent": "codex", "model": "gpt-6.1", "session_id": "s", "seconds": 1, "ae_usd": 0.1,
+             "usage": usage_dict(fresh=total)}]}
+        write(p, f"r{n}", rec)
+        ledger.append(p, rec)
+    files = [p.ledger, *(record_of(p, f"r{n}") for n in (1, 2, 3))]
+    before = [f.read_bytes() for f in files]
+    with refused(record_of(p, "r2"), FOREVER):
+        assert ledger.repair(p)["unreadable_runs"] == ["r2"]
+        out = ledger.repair(p, apply=True)
+    assert out["applied"] is False and out["unreadable_runs"] == ["r2"] and "locked" in out["note"]
+    assert [f.read_bytes() for f in files] == before
+    out = ledger.repair(p, apply=True)
+    assert out["applied"] and "unreadable_runs" not in out
+    assert json.loads(record_of(p, "r3").read_text(encoding="utf-8"))["attempts"][0]["usage"] == usage_dict(fresh=150)
+
+
+def test_the_kind_backfill_is_not_marked_done_while_a_record_is_locked(tmp_path, capsys):
+    p, saved = Paths(tmp_path / "hub"), []
+    write(p, "r1", {"run_id": "r1", "learned": True, "route": {"b": 2, "kind": "code"},
+                    "attempts": [{"agent": "codex", "model": "m", "effort": "low"}]})
+    routing = SimpleNamespace(_Lock=lambda _p: contextlib.nullcontext(), state_path=lambda: p.hub / "s",
+                              load_state=lambda: {"counts": {"codex:m:low": 1}}, save_state=saved.append)
+    with mock.patch.object(learn, "module", lambda *_: routing):
+        with refused(record_of(p, "r1"), FOREVER), mock.patch("ccx.commands.install.paths", return_value=p):
+            assert cli.main(["doctor", "--backfill-kinds"]) == 0
+        assert "r1" in capsys.readouterr().out and saved == []
+        assert learn.backfill_kinds(p)["added"] == 1 and saved
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_task_resume_does_not_say_never_delegated_of_a_record_it_cannot_read(tmp_path, capsys, damaged):
+    p = Paths(tmp_path / "hub")
+    f = write(p, "r1", {"run_id": "r1", "task": "x", "step": 1, "session_id": "s", "to": "codex"})
+    if damaged:
+        f.write_text("{half", encoding="utf-8")
+    with refused(f, FOREVER):
+        _task_resume(p, tmp_path)
+    out = json.loads(capsys.readouterr().out)
+    assert out["delegated_before"] is None and out["unreadable_runs"] == ["r1"] and "not known" in out["why"]
 
 
 # ---- the page ------------------------------------------------------------------------------------------------------
@@ -515,7 +570,7 @@ def test_a_task_goes_on_from_its_last_run(env):
     _, p = env
     f = write(p, "r1", {"task": "t", "step": 1})
     with refused(f):
-        assert [r["run_id"] for r in delegation._run_records(p)] == ["r1"]
+        assert [r["run_id"] for r in delegation._run_records(p, [])] == ["r1"]
 
 
 # (module, function) that parses run.json, or a path it is given that may be one, and why that is all right

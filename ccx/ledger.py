@@ -459,7 +459,8 @@ _ASK_AGAIN = 0.05
 
 class Patience:
     """What one look over many records may wait in all (#1566): with a wait for each, twenty locked ones would take a
-    minute. Counts the waiting only, not the time it takes to read them."""
+    minute. Counts the waiting only, not the time it takes to read them. Once it is used up, each further record is
+    still asked for a second time: a few that stay locked must not hide one that is being replaced just now."""
     def __init__(self, seconds: float = 3.0):
         self.left = round(seconds / _ASK_AGAIN)
 
@@ -467,15 +468,15 @@ class Patience:
 def read_record(f: Path, wait: float = 3.0, patience: Patience | None = None) -> dict:
     """run.json, read while its run may be replacing it: on Windows the open is refused for that moment (the read
     side of write_record's retry; seen in CI on a test polling a live run). `wait`: how long to go on asking;
-    `patience`: shared by the records of one scan, and never exceeded."""
-    left = round(wait / _ASK_AGAIN)
+    `patience`: shared by the records of one scan."""
+    left, first = round(wait / _ASK_AGAIN), True
     while True:
         try:
             return json.loads(f.read_text(encoding="utf-8"))
         except PermissionError:
-            if left <= 0 or patience and patience.left <= 0:
+            if left <= 0 or patience and patience.left <= 0 and not first:
                 raise
-            left -= 1
+            left, first = left - 1, False
             if patience:
                 patience.left -= 1
             time.sleep(_ASK_AGAIN)
@@ -822,12 +823,16 @@ def repair(p: Paths, apply: bool = False) -> dict:
     import time
     from . import learn
     from .agents.codex import _codex_growth, _session_total
-    recs, skipped, patience = [], 0, Patience()
+    recs, skipped, patience, unread, refused = [], 0, Patience(), [], False
     for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
         try:
             rec = read_record(f, patience=patience)
-        except (OSError, ValueError, RecursionError):    # ValueError: bad JSON, an over-long integer (#1087), bytes that
-            continue                                    # are not UTF-8; RecursionError: nested too deeply (#1111)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError) as e:    # ValueError: bad JSON, an over-long integer (#1087), bytes
+            unread.append(f.parent.name)                # that are not UTF-8; RecursionError: nested too deeply (#1111)
+            refused |= isinstance(e, OSError)
+            continue
         if not _repairable(rec):    # not an object (#1082) or fields the loop below cannot read (#1102): left alone
             continue
         if _usage_readable(rec):
@@ -899,6 +904,12 @@ def repair(p: Paths, apply: bool = False) -> dict:
            "ae_after": round(sum(c["ae_after"] for c in changed), 5)}
     if skipped:                       # runs left alone because they could not be handled (#1111); absent when none
         out["skipped_runs"] = skipped
+    if unread:                        # a later run of the same session would be charged for these too (#1566)
+        out["unreadable_runs"] = unread
+    if refused and apply and fixed:   # a damaged record stays damaged, so it does not stop the repair of the others
+        out.update(applied=False, locked=True, note="a run record is locked or closed to this user, so what later runs "
+                   "of its session used cannot be told; nothing was rewritten", next="run `ccx repair --apply` again")
+        return out
     if not apply or not fixed:
         try:
             out["unreadable_lines"] = unreadable_lines(p)
