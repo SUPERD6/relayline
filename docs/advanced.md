@@ -261,7 +261,7 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 | `board.github` (empty), `board.max_machine_turns` (6) | private-repository fallback between computers; machine messages in a row | Shipped |
 | `intake.github`, `intake.label` | private repository and label for `ccx intake` | Experimental (not verified against a real repository) |
 | `projects.roots` (empty) | where `ccx projects scan` looks | Shipped |
-| `projects.exclude` (empty) | folders the scan leaves out, with everything under them (`;`-separated, `~` expands). Always skipped: folders under the system temp folder (unless a root is itself inside it), `pytest-of-*`, and `tmp` followed by 3 or more letters/digits (or 8 characters that may include `_`, not first) | Shipped |
+| `projects.exclude` (empty) | folders the scan leaves out, with everything under them (`;`-separated; absolute paths, `~` expands; a relative one is not used; letter case matters outside Windows, so on macOS write the folder's exact case). Always skipped: folders under the system temp folder (unless a root is itself inside it), `pytest-of-*`, and `tmp` followed by exactly 8 letters, digits or `_` with at least one digit | Shipped |
 | `autonomy.level` (`L1`) | L0 advise only, L1 read-only alone, L2 may merge small branches (file: `max_lines` 80, `max_files` 5, `protected`) | Shipped (L0/L1); L2 Experimental (auto-merge end to end is not verified) |
 | `relay.enabled` (`false`) | quota capture and explicit continuation | Experimental |
 | env `CCX_HUB`, `CCX_CONFIG` | use another hub, or another personal config file | Shipped |

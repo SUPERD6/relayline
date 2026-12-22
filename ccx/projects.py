@@ -1,7 +1,7 @@
 """The person's project catalog: every project under the roots they name, found by code (no model, no network).
 
     [projects] roots = [...]    in <hub>/ccx/tiers.toml or `ccx config set projects.roots "DIR;DIR"` (default empty)
-    [projects] exclude = [...]  folders to leave out, with everything under them (`~` expands; default empty)
+    [projects] exclude = [...]  folders to leave out, with everything under them (absolute, `~` expands; default empty)
     <hub>/ccx/projects.json     the catalog; this machine only, never in a repository, never uploaded
 
 A project is a folder with `.git`, or with AGENTS.md / CLAUDE.md / a build file (pyproject.toml, package.json, ...),
@@ -33,9 +33,9 @@ README_NAMES = ("README.md", "README.zh.md", "README_zh.md", "README.rst", "READ
 SKIP_DIRS = {"node_modules", "venv", "env", "__pycache__", "site-packages", "dist", "build", "target", "worktrees",
              "archives", "archive", "topics", "docs", "tests", "test", "src", "lib", "outputs", "data", "scripts",
              "assets", "vendor", "backups", "backup", "third_party", "bin", "obj", "out", "logs", "tmp", "temp", "cache"}
-# temp folder names: pytest-of-<user>; "tmp" + 3 or more letters/digits; "tmp" + the 8 characters Python's mkdtemp
-# makes (they may hold "_", not first here). So tmp-tools, tmp_utils, tmp_scripts and tmpl are ordinary folders.
-TEMP_NAME = re.compile(r"pytest-of-.*|tmp(?:[a-z0-9]{3,}|(?!_)[a-z0-9_]{8})", re.I)
+# temp folder names: pytest-of-<user>, and "tmp" + exactly 8 of [a-z0-9_] with a digit among them (what Python's
+# mkdtemp makes, nearly always). So tmpl_engine, tmpfile_ops, tmpwatch and tmp_scripts are ordinary folders.
+TEMP_NAME = re.compile(r"pytest-of-.*|tmp(?=[a-z_]*[0-9])[a-z0-9_]{8}", re.I)
 STATE_FILES = ("docs/STATUS.md", "STATUS.md", ".ccx/handoff.md", ".ccx/context.md", "HANDOFF.md", "TODO.md")
 MAX_DEPTH = 5
 CJK = re.compile(r"[㐀-鿿豈-﫿]{2,}")
@@ -296,7 +296,7 @@ def _worked_in(d: Path, files: set[str], dirs: list[str]) -> bool:
     return ".ccx" in dirs or "topics" in dirs or any((d / f).exists() for f in STATE_FILES)
 
 
-def describe(d: Path, files: set[str], dirs: list[str], inherited: list[str], kind: str) -> dict:
+def describe(d: Path, files: set[str], dirs: list[str], inherited: list[str], kind: str, left_out=None) -> dict:
     readme = next((d / f for f in README_NAMES if f in files), None)
     titles, summary = [], ""
     for f in [readme] + [d / r for r in RULE_FILES if r in files] + \
@@ -310,6 +310,8 @@ def describe(d: Path, files: set[str], dirs: list[str], inherited: list[str], ki
     for name in dirs:
         if name.startswith(".") or name.casefold() in SKIP_DIRS - {"docs", "src"}:
             continue
+        if TEMP_NAME.fullmatch(name) or (left_out and left_out(str(d / name))):
+            continue                    # a folder the scan leaves out says nothing about its parent either
         sf, _ = _names(d / name)
         sr = next((d / name / f for f in README_NAMES if f in sf), None)
         if sr:
@@ -364,11 +366,24 @@ def _inside(path: str, base: str) -> bool:
     return path == base or path.startswith(os.path.join(base, ""))
 
 
+def exclusions(entries: list[str]) -> tuple[list[str], list[str]]:
+    """projects.exclude split into (absolute once `~` is expanded, the rest). A relative one is not used: it would
+    mean another folder in every directory a scan is started from."""
+    ok, bad = [], []
+    for x in entries:
+        full = os.path.expanduser(x)
+        if os.path.isabs(full):
+            ok.append(full)
+        else:
+            bad.append(x)
+    return ok, bad
+
+
 def _left_out(roots: list[str], exclude: list[str]):
     """A test on a folder: under an excluded one, or under the system temp folder. A root that is itself inside the
     temp folder was named on purpose, so the temp rule does not apply below it."""
     temp = _real(tempfile.gettempdir())             # real path: Windows may give the 8.3 short form
-    banned = [_real(os.path.expanduser(x)) for x in exclude]
+    banned = [_real(x) for x in exclusions(exclude)[0]]
     named = [r for r in (_real(os.path.expanduser(x)) for x in roots) if _inside(r, temp)]
 
     def left_out(path: str) -> bool:
@@ -402,7 +417,7 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] |
                 continue
             c = d / name
             real = os.path.realpath(c)
-            if left_out(real) or left_out(os.path.join(real_d, name)):
+            if left_out(real):
                 continue
             if not _same(real, os.path.join(real_d, name)):
                 links.append((c, depth + 1, inherited))
@@ -414,7 +429,7 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] |
             kind = _kind(files, sub, depth + 1)
             rules = [str(c / r) for r in RULE_FILES if r in files]
             if kind == "git":
-                found[key] = describe(c, files, sub, inherited, kind)
+                found[key] = describe(c, files, sub, inherited, kind, left_out)
                 direct += 1
                 continue
             before = set(found)
@@ -422,7 +437,7 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] |
             if kind and (not inner or _worked_in(c, files, sub)):
                 # a project (its own repositories inside, e.g. shared/source/X, stay projects of their own); a
                 # folder with projects right inside it and no work of its own (.ccx, topics, STATUS) is a group
-                found[key] = describe(c, files, sub, inherited, kind)
+                found[key] = describe(c, files, sub, inherited, kind, left_out)
                 direct += 1
                 for k in set(found) - before - {key}:
                     found[k].setdefault("parent", found[key]["name"])
@@ -451,7 +466,7 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] |
         files, sub = _names(c)
         kind = _kind(files, sub, depth)
         if kind:
-            e = describe(Path(real), files, sub, inherited, kind)
+            e = describe(Path(real), files, sub, inherited, kind, left_out)
             e["also_at"] = [str(c)]
             found[key] = e
     projects = sorted(found.values(), key=lambda e: -e["last_active"])
@@ -478,7 +493,11 @@ def refresh(p, cfg: dict, roots: list[str] | None = None) -> dict:
         raise ValueError('no project roots: `ccx config set projects.roots "DIR;DIR"`, or '
                          "`ccx projects scan --root DIR`")
     depth = int((cfg.get("projects") or {}).get("max_depth") or MAX_DEPTH)
-    cat = scan(roots, depth, _configured(cfg, "exclude"))
+    exclude = _configured(cfg, "exclude")
+    cat = scan(roots, depth, exclude)
+    ignored = exclusions(exclude)[1]
+    if ignored:
+        cat["ignored_exclude"] = ignored
     save(p, cat)
     return cat
 
