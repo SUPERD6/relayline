@@ -132,10 +132,10 @@ def _hold(old, current, sessions):
     as it was, and say nothing about it. Once the record reads again it matches and is not told as new."""
     for ref, values in old.get("items", {}).items():
         have = current.setdefault(ref, [])
-        left = Counter(values)
-        left.subtract(have)
-        have.extend(sorted(left.elements()))
-        have.sort()
+        short = len(values) - len(have)       # rows missing, not values changed: a changed row is still one row
+        if short > 0:
+            have.extend(sorted((Counter(values) - Counter(have)).elements())[:short])
+            have.sort()
     for key, kept in old.get("sessions", {}).items():
         sessions.setdefault(key, kept)
     return current, sessions

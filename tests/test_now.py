@@ -1399,6 +1399,15 @@ def test_now_hook_does_not_call_an_unreadable_run_gone(project, hook):
     f.write_bytes(good)
     back = hook("turn")                             # readable again: only the status line, the run is not new
     assert "complete" in back and "Waiting" not in back and "two" not in back
+    f.write_text("{", encoding="utf-8")             # unreadable again while run one moves on
+    one = p.runs / "one" / "run.json"
+    rec = json.loads(one.read_text(encoding="utf-8"))
+    rec["result"] = {"status": "done", "next_step": "Merge it"}
+    ledger.write_record(one.parent, rec)
+    assert "Merge it" in hook("turn")
+    f.write_bytes(good)
+    back = hook("turn")                             # run one changed once, it is still one row and still listed
+    assert "no longer listed" not in back, back
 
 
 def test_now_hook_replacement_with_same_display_name(project, hook):
