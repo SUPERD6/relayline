@@ -5,14 +5,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tomllib
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe, codex_home
-from ..runners import (AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, decode_output,
+from ..runners import (ASK_TIMEOUT, AUTH_HINTS, Invocation, Outcome, _json_from_text, bin_argv, classify, converse, decode_output,
                        match_hint, usage_dict)
-from .base import Adapter
+from .base import Adapter, ends_with
 from .modelargs import finder
 
 # Settings a lean start (--ignore-user-config) must still carry over from the user's config.toml.
@@ -55,15 +56,58 @@ def _codex_kept_settings() -> list[str]:
     return out
 
 
+def _project_folders(cwd: Path) -> list[str]:
+    """The folders whose trust Codex may look up for a run in `cwd`: every one from it up to the highest with a `.git`
+    (one between that the person trusted counts by itself: measured, 0.179.0), and for a linked worktree the main one.
+    As given and resolved; on Windows in lower case too, as Codex keeps them there (from its source, not run on
+    Windows: ASCII letters only)."""
+    here = Path(cwd).resolve()
+    up = [here, *here.parents]
+    tops = [d for d in up if os.path.lexists(d / ".git")]
+    out = [Path(cwd), here, *(up[:up.index(tops[-1]) + 1] if tops else [])]
+    for top in tops:
+        try:
+            to = Path((top / ".git").read_text(encoding="utf-8").partition("gitdir:")[2].strip())
+            if to.parent.name == "worktrees":
+                out.append((top / to).resolve().parents[2])
+        except (OSError, ValueError, IndexError):
+            pass                          # an ordinary `.git` folder
+    names = [str(f) for f in out]
+    if os.name == "nt":
+        names += [n.lower() for n in names] + [re.sub("[A-Z]", lambda m: m[0].lower(), n) for n in names]
+    return list(dict.fromkeys(names))
+
+
+def has_repo_settings(cwd: Path) -> bool:
+    """A `.codex` in `cwd`, in a folder above it up to the repository's top, or in the main worktree."""
+    return any(os.path.lexists(os.path.join(d, ".codex")) for d in _project_folders(cwd))
+
+
+def without_repo_settings(cwd: Path, perm: list[str]) -> list[str]:
+    """Arguments that start Codex as in a folder nobody has trusted: the repository's own `.codex/` (config, MCP
+    servers, hooks, command rules) is not loaded, whatever ~/.codex/config.toml says of this folder. Reading, git and
+    python in the sandbox work as before; the repository's AGENTS.md is no longer loaded by itself. Measured on codex-cli 0.179.0 with a stand-in model, 2026-12-22: an inline
+    table is taken, `-c projects."<path>".trust_level=...` is not; and in an untrusted folder every command is refused
+    unless approval_policy is given."""
+    # a JSON string is a TOML basic string
+    table = ", ".join(f'{json.dumps(f, ensure_ascii=False)} = {{ trust_level = "untrusted" }}'
+                      for f in _project_folders(cwd))
+    policy = [] if any("approval_policy" in str(a) for a in perm) else ["-c", 'approval_policy="never"']
+    return ["-c", f"projects={{ {table} }}", *policy]
+
+
 def codex_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                      run_dir: Path, resume_id: str | None = None, lean: bool = False,
-                     memories: bool = True) -> Invocation:
+                     memories: bool = True, repo_settings: bool = True) -> Invocation:
     """memories=False ([subagent] codex_memories = false): Codex memories off with the same three settings the
     evaluation's clean room uses (MEMORIES_OFF), and nothing else: --ignore-user-config would also drop the person's
-    provider and sandbox settings."""
+    provider and sandbox settings.
+    repo_settings=False (a read run): see without_repo_settings."""
     last = run_dir / "last_message.json"
     common = ["--json", "-m", model, "-c", f'model_reasoning_effort="{effort}"', *perm,
               "--skip-git-repo-check", "--output-schema", str(RESULT_SCHEMA), "-o", str(last)]
+    if not repo_settings:
+        common += without_repo_settings(cwd, perm)
     isolate = os.environ.get("CCX_CODEX_ISOLATE") == "1"
     if lean or isolate:
         common += ["--ignore-user-config", *_codex_kept_settings()]
@@ -243,6 +287,37 @@ MODEL_ARGS = finder(long=("--model",), short=("-m",), config=("-c", "--config"),
 RUN_VARS = ("CODEX_THREAD_ID", "CODEX_SESSION_ID", "CODEX_TOOL_CALL_ID", "CODEX_CI", "CODEX_SANDBOX",
             "CODEX_SANDBOX_NETWORK_DISABLED")
 
+def ask_quota(argv: list[str], env: dict) -> list[dict]:
+    """`codex app-server`, the program's own JSON interface (one object a line, no "jsonrpc" field): account/rateLimits/read
+    asks the service for the quota without a model. Seen with codex-cli 0.177.3 (logged in, about 4 s) and 0.179.0
+    (logged out: an error). The answer's plan and account id are not kept."""
+    def answer(line: str) -> dict | None:
+        try:
+            got = loads_deep_safe(line)
+        except ValueError:
+            return None
+        return got if isinstance(got, dict) and got.get("id") == 2 else None
+    lines = converse([*argv, "app-server"], [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "ccx", "title": "ccx", "version": "1"}}},
+        {"method": "initialized"}, {"id": 2, "method": "account/rateLimits/read"}], answer, env=env, timeout=ASK_TIMEOUT)
+    got = (answer(lines[-1]) if lines else None) or {}
+    result = got.get("result")
+    limits = result.get("rateLimits") if isinstance(result, dict) else None
+    if not isinstance(limits, dict):
+        error = got.get("error")
+        raise ValueError(str(error.get("message") or "error") if isinstance(error, dict) else "no quota in its answer")
+    out = []
+    for name in ("primary", "secondary"):
+        w = limits.get(name)
+        if w is None:
+            continue
+        if not isinstance(w, dict) or type(w.get("usedPercent")) not in (int, float):
+            raise ValueError("a quota window it does not give the use of")
+        out.append({"window": name, "used": w["usedPercent"] / 100, "resets_at": w.get("resetsAt"),
+                    "window_minutes": w.get("windowDurationMins")})
+    return out
+
+
 ADAPTER = Adapter(
     name="codex", vendor="openai", support="official", tested_version="0.164.0",
     build=codex_invocation, parse=parse_codex,
@@ -254,7 +329,10 @@ ADAPTER = Adapter(
     context_file="AGENTS.md", start_hook="config.toml [hooks] SessionStart (trust once in /hooks)",
     permissions='-c sandbox_mode="read-only" | --sandbox workspace-write (config [permissions.codex])',
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="codex_sessions",
-    live_cost=True, usage_live="session", turn_hook=False, model_args=MODEL_ARGS,
+    ask_quota=ask_quota,
+    live_cost=True, usage_live="session", ended=ends_with("turn.completed", "turn.failed"),
+    turn_hook=False, model_args=MODEL_ARGS,
+    repo_files=(".codex/config.toml", ".codex/hooks.json", ".codex/rules"), repo_files_off=True,
     label="Codex", login_files=("auth.json",), login_how=("codex login",),
     lead_env=RUN_VARS, session_env=("CODEX_THREAD_ID", "CODEX_SESSION_ID"),
 )

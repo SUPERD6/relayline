@@ -84,8 +84,10 @@ ADAPTER = Adapter(
     permissions="read-only / write flags (config [permissions.example])",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
     # with quota_readable=True also quota_source="<word>": `ccx agents --now` says where the reading came from
-    # (strings.json, avail_src_<word>) and shows no quota without it
-    live_cost=False, turn_hook=False,          # usage_live="stream" once `parse` counts usage from unfinished output
+    # (strings.json, avail_src_<word>) and shows no quota without it. A CLI that prints its own quota or models without
+    # a model: ask_quota=, ask_models= (see antigravity.py), and asks_since=(1, 2) when older versions lack them
+    live_cost=False, turn_hook=False,          # usage_live="stream" and ended once `parse` counts usage from
+                                               # unfinished output
     sessions=None,                        # "ccx.agents.sessions_<name>:SESSIONS" (a ccx.sessions.Sessions) once ccx
                                           # can find and read its conversations and usage; None: said to be unread
     takeover=None,                        # "ccx.agents.takeover_<name>:READER" once ccx can read its sessions: a
@@ -94,6 +96,10 @@ ADAPTER = Adapter(
     command="",                           # the program's name when it is not NAME ("" = NAME)
     needs_tier_model=False,               # True: no model shipped; picked on its own only with a tiers.toml row
     # #1199: what the core reads instead of spelling out tool names; empty = ccx skips that item for this tool
+    repo_files=(),                        # files and folders of a repository it loads by itself and that can start
+                                          # programs (hooks, MCP servers); find out before the first real use, see
+                                          # CONTRIBUTING.md
+    repo_files_off=False,                 # True: `invocation` leaves them out of read runs; False: ccx asks a person
     label="",                             # the name people read ("" = NAME), e.g. "Example CLI"
     login_files=(),                       # files under home() that exist once logged in (never read); () = the
                                           # login state shows as Unknown (unless login_env or doctor says more)

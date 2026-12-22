@@ -1,5 +1,13 @@
-"""Antigravity CLI (Google, `agy`). EXPERIMENTAL: written from the official pages and tested with a stand-in only,
-never run with a real `agy` (the real-machine check is issue #613). Checked on 2026-12-16 against
+"""Antigravity CLI (Google, `agy`). EXPERIMENTAL (issue #613).
+
+Two ways to drive it, chosen by [acp] agents in tiers.toml: on its own headless flags (the shipped setting; the rest
+of this text) or over ACP (`agy acp`, ccx/agents/acp.py; with "antigravity" in that list). Both were run on
+Linux with the real binary 1.6.2 against a local stand-in for the model on 2026-12-22 (no account, nothing spent):
+docs/acp.md has what was seen. With an account, on Windows, only read runs on the headless flags so far (1.6.0, 1.6.1).
+
+The questions at the end of this file (login, quota, models) were seen from a real, signed-in 1.6.2.
+
+The headless way was written from the official pages. Checked on 2026-12-16 against
 antigravity.google/docs/{cli/headless, cli/reference, cli/modes, permissions, install, getting-started, changelog}
 (latest CLI in the changelog: 1.5.31, 2026-12-15):
 
@@ -32,21 +40,30 @@ sandbox and a personal account (Windows: 11 24H2+, CLI 1.4.4+); without it the C
 default mode, where writes may be denied. auto also approves edits in other version-controlled repositories
 outside the task's folder (1.5.14+): set write to ["--mode", "accept-edits"] to keep edits inside it.
 
-Model: no slug is built in (they change often); pass --model, or add [tiers.*] antigravity = {...} rows in your own
-tiers.toml with slugs from `agy models`. A slug that ends in -low .. -max carries its effort: --effort is then not
-passed, and so it is not passed either for an effort the CLI does not know ("default")."""
+Model: no slug is built in (they change often). Named without one, agy runs on the account's own model; pass --model,
+or add [tiers.*] antigravity = {...} rows in your own tiers.toml with slugs from `agy models`. A slug that ends in
+-low .. -max carries its effort: --effort is then not passed, and so it is not passed either for an effort the CLI
+does not know ("default")."""
 from __future__ import annotations
 
 import json
 import os
+import re
+from datetime import datetime
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
-from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict, which
-from .base import Adapter
+from ..runners import (ASK_TIMEOUT, Invocation, Outcome, _json_from_text, bin_argv, classify, converse, usage_dict,
+                       which)
+from . import acp
+from .base import Adapter, ends_with
 from .modelargs import finder
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# `auto` is not offered without the terminal sandbox or the account's roll-out: then edits in the folder still go
+# without asking and commands do not (they are refused), which is less than auto gives, never more
+ACP = acp.Spec(args=("acp",), modes={"auto": ("auto", "accept-edits")}, login="agy login",
+               error_marks=("\u26a0 agent executor error",))
 
 
 def locate_agy() -> str | None:
@@ -64,11 +81,16 @@ def locate_agy() -> str | None:
 
 def antigravity_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, prompt: str,
                            run_dir: Path, resume_id: str | None = None, lean: bool = False) -> Invocation:
+    if acp.enabled("antigravity"):
+        return acp.invocation("antigravity", ACP, model=model, effort=effort, perm=perm, cwd=cwd, prompt=prompt,
+                              run_dir=run_dir, resume_id=resume_id)
     # the schema goes into the prompt too: whether --json-schema holds with stream-json input is not verified
     body = prompt + "\n\nYour final message must be only the JSON result object. JSON schema:\n" \
         + RESULT_SCHEMA.read_text(encoding="utf-8")
     argv = [*bin_argv("antigravity"), "--input-format", "stream-json", "--output-format", "stream-json",
-            "--json-schema", str(RESULT_SCHEMA), "--model", model]
+            "--json-schema", str(RESULT_SCHEMA)]
+    if model != acp.ACCOUNT_MODEL:       # left out: agy uses the account's own
+        argv += ["--model", model]
     if effort in EFFORTS and model.rsplit("-", 1)[-1] not in EFFORTS:
         argv += ["--effort", effort]
     argv += perm
@@ -86,6 +108,8 @@ def _usage(u: dict) -> tuple[int, int, int]:
 
 
 def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outcome:
+    if acp.is_acp(stdout):
+        return acp.parse(ACP, stdout, stderr, rc)
     out = Outcome(ok=False)
     result, text, steps = None, [], [0, 0, 0]
     for line in stdout.splitlines():
@@ -126,12 +150,19 @@ def parse_antigravity(stdout: str, stderr: str, rc: int, _last: Path | None = No
         _json_from_text(response if isinstance(response, str) else "")
     status = result.get("status")
     out.ok = rc == 0 and status == "SUCCESS" and out.result is not None
+    denied = result.get("denied_actions")            # seen with 1.6.2: [{"action": "command", "display_name": "Bash"}]
+    if isinstance(denied, list):
+        out.permission_denials = len(denied)
     if not out.ok:
         error = str(result.get("error") or "")
+        if not error and status == "SUCCESS" and out.result is None and out.permission_denials:
+            # a refusal ends the turn: "SUCCESS", no answer (seen with 1.6.1 and 1.6.2); the status is not a verdict
+            names = dict.fromkeys(str(d.get("action")) if isinstance(d, dict) else str(d) for d in denied)
+            error = f"no result: ended after a request that was refused: {', '.join(names)}"[:600]
         noted = [x.strip() for x in stderr.splitlines() if "AGY_ERROR" in x]
         out.error = (error or (noted[-1] if noted else "") or stderr.strip()[-800:]
                      or (f"status {status}" if status else f"exit code {rc}"))
-        out.kind = classify(error or " ".join(noted))
+        out.kind = classify(str(result.get("error") or "") or " ".join(noted))
         # stderr also carries progress and permission notices: read it only when the CLI did not report success
         if out.kind == "error" and status != "SUCCESS":
             out.kind = classify(stderr)
@@ -146,6 +177,48 @@ def antigravity_home() -> Path:
     return Path.home() / ".gemini" / "antigravity-cli"
 
 
+# ---------------------------------------------------------------- its own answers, without a model
+# Seen with a real, logged-in agy 1.6.2 on Windows (2026-12-22): `agy usage --output-format json` (2.6 s, token usage
+# all 0) and `agy models` (2 s, `slug<TAB>name` a line; it has no JSON form). Both came with 1.6.1.
+WINDOW_MINUTES = {"weekly": 10080, "5h": 300}
+
+
+def ask_quota(argv: list[str], env: dict) -> list[dict]:
+    """One quota for Gemini models and one for the others, each with a weekly and a 5-hour window."""
+    try:
+        got = loads_deep_safe("\n".join(converse([*argv, "usage", "--output-format", "json"], [], lambda line: False,
+                                                  env=env, timeout=ASK_TIMEOUT)))
+        groups = got["command"]["data"]["groups"]
+        out = []
+        for group in groups:
+            rows = []
+            for b in group["buckets"]:
+                name, _, _ = b["id"].rpartition("-")
+                left, reset = b.get("remaining_fraction"), b.get("reset_time")      # no reset_time while it is full
+                if type(left) not in (int, float):
+                    rows = []              # a share it does not give is not a full one: say nothing about this group
+                    break
+                rows.append({"window": b["id"], "group": name, "used": round(1 - left, 4),
+                             "resets_at": datetime.fromisoformat(reset).timestamp() if reset else None,
+                             "window_minutes": WINDOW_MINUTES.get(b.get("window"))})
+            out += rows
+        return out
+    except (KeyError, TypeError, AttributeError, ValueError) as e:
+        raise ValueError("no quota in the answer of `agy usage`") from e
+
+
+def quota_group(model: str) -> str:
+    return "gemini" if model.startswith("gemini") else "3p"
+
+
+def ask_models(argv: list[str], env: dict) -> list[str]:
+    lines = converse([*argv, "models"], [], lambda line: False, env=env, timeout=ASK_TIMEOUT)
+    out = [slug for slug, tab, _ in (line.partition("\t") for line in lines) if tab and re.fullmatch(r"[\w.:/-]{1,80}", slug)]
+    if not out:
+        raise ValueError("no models in the answer of `agy models`")
+    return out
+
+
 # Model arguments (#1081, security.allowed_models): `--model <slug>` / `--model=<slug>`; the pages list no short form
 MODEL_ARGS = finder(long=("--model",))
 
@@ -153,20 +226,28 @@ ADAPTER = Adapter(
     name="antigravity", vendor="google", support="community", tested_version="1.5.31",
     build=antigravity_invocation, parse=parse_antigravity,
     # antigravity.google/docs/install ("Authenticate", read 2026-12-16): `agy login` signs in through the browser
-    # (`--no-browser` prints a URL instead); `agy login --status` is said to exit 0 if signed in, 1 otherwise. Not
-    # run here, and the pages do not say what it prints nor since which version it exists (`agy login` itself:
-    # 1.5.28 in the changelog). So ccx does not run it by itself yet: an older agy could take it for a plain
-    # `agy login` and open a browser, and a non-zero exit would be recorded as "not logged in" and steer routing.
-    # login_argv stays None (the login state shows Unknown) until the real-machine check (#613) confirms it.
+    # (`--no-browser` prints a URL instead); `agy login --status` exits 0 if signed in, 1 otherwise. Run for real
+    # on 1.6.2 (2026-12-22): exit 0 and "Signed in as <email> (Google OAuth)."; available.login_answer takes the
+    # address out. The pages do not say since which version it exists, and an older agy could take it for a plain
+    # `agy login` and open a browser: asks_since keeps ccx from running it there (the login state shows Unknown).
     # Credentials live in the OS keyring, so there is no login file (login_files=()), and an API key needs
     # modelProvider in settings.json too, so a variable alone proves nothing (login_env=()).
-    login_argv=None, login_how=("agy login",),
+    login_argv=("login", "--status"), asks_since=(1, 6, 1), login_how=("agy login",),
     home=antigravity_home,
     session_files="not read by ccx yet (experimental adapter, #612)",
     context_file="AGENTS.md", start_hook=None,
-    permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity])",
+    permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity]); over ACP every "
+                "request the mode leaves open is refused",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
-    live_cost=False, usage_live="stream", turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
-    command="agy", needs_tier_model=True,
+    ask_quota=ask_quota, quota_group=quota_group, ask_models=ask_models,     # for `ccx agents --now`; --to auto reads no quota here
+    live_cost=False, usage_live="stream", ended=ends_with("result", "acp.result"),
+    turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
+    command="agy", needs_tier_model=True, account_model=True, over_acp=True,
+    used_model=acp.model_of,                # its own flags report none
+    model_aliases=(("default", ""),),       # the account's own model: nothing to compare with
+    # each of the three folders is read, from the task's folder up to the repository's top, whether or not it is a
+    # trusted workspace and over ACP too; no option or setting turns it off (1.6.2 with a stand-in model, 2026-12-22)
+    repo_files=tuple(f"{d}/{n}" for d in (".agents", ".agent", "_agents")
+                     for n in ("hooks.json", "mcp_config.json", "plugins")),
     label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; sessions are #612
 )

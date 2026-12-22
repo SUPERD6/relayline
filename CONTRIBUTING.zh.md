@@ -20,6 +20,8 @@ python -m pip install -e . pytest
 python -m pytest -q tests            # 每次提交前都必须全部通过
 ```
 
+想跑快一点，可以像 CI 那样每个核跑一份：先 `python -m pip install pytest-xdist`，再 `python scripts/test_part.py 1/1 --workers auto -q`。测试不要依赖别的文件里的测试、固定端口或共用目录。只给代码几秒真实时间、机器一忙就会失败的测试，加 `@pytest.mark.serial`，它会单独跑。
+
 多个 agent 共用一台机器时有例外（有评测在跑、并行干活）：见 [AGENTS](AGENTS.md)。
 
 测试从不调用真正的智能体：`tests/fakes/` 里有替身版的 `codex`、`claude` 和 `gemini` 命令行，输出的事件格式和真的一样。PR 在 Windows 3.11 和 Ubuntu 3.13 上跑这些测试，并在 Ubuntu 上检查 wheel。推到 main 且不只改了文档时，以及打版本标签时，跑 Linux、Windows、macOS × Python 3.11–3.13，三个系统都检查 wheel（装好后运行装好的 `ccx`，`tests/smoke_installed.py`）。没开 PR 的分支什么都不跑，可以用 `gh workflow run tests --ref <分支>` 手动跑全矩阵。
@@ -53,6 +55,7 @@ Linux 还会运行 `cargo deny check`。使用 Python 包无需安装 Rust。
 复制 `ccx/agents/_template.py`（能跑的骨架，带说明）和 `tests/fakes/fake_template.py`；Gemini CLI（`ccx/agents/gemini.py`）是真实的例子。
 
 1. `ccx/agents/<agent>.py`：后台运行的参数（续接和权限参数）和输出的解析（状态、JSON 结果、按 `usage_dict` 四类整理的用量、会话 ID、失败类型），放进一个 `ADAPTER`，`support="community"`，`tested_version` 写你核对过的版本。再填通用代码用来代替写死名字的字段（#1199；都有默认值，留空时 ccx 跳过那一项）：`label`（给人看的名字）、`login_argv`（查登录状态的命令）和 `login_how`（怎么登录，`ccx doctor` 和 `ccx setup` 的提示用）、`login_files` / `login_env`（表示已登录的文件或环境变量，只看在不在，从不读内容）、`lead_env` / `session_env`（它给自己运行的命令设的变量，能当主导时才填）。每个字段留空是什么意思，模板里写着。它能做什么由能力字段说，通用代码从不按名字判断：`can_work`（能接子任务）、`can_lead`（能当主导：开场钩子、记忆、`ccx turn --as`）、`quota_readable`（ccx 能读它的额度：只有这样 `--to auto` 才会自己选它，除非这类工具一个都没装）、`pay_per_token`（按量付费：从不自己选它）、`needs_tier_model`（自己不带型号）、`live_cost`、`turn_hook`。
+   `repo_files` / `repo_files_off`：仓库里有哪些文件会被这个工具自己加载、并且能启动程序。查法：建一个临时仓库，在它可能读的每个位置放一条只写标记文件的命令，用 `ccx run --mode read` 在信任过和没信任过的文件夹里各跑一次，记下启动了什么。能不加载的，只读任务就不加载；不能的，ccx 先问本人（`ccx/repofiles.py`）。什么都没填时 `tests/test_repo_files.py` 会失败。
 2. `ccx/config.py`：把它加在 `DELEGATE_AGENTS` 末尾。这是唯一一份名单（`ccx/agents` 的 `NAMES` 就是它）；加在末尾，排平手的先后和认主导的先后都不变。
 3. `config/tiers.toml`：每一档的模型和强度，以及 `[permissions.<agent>]` 的 `read` 和 `write`。
 4. `skills/task-routing/data/priors.toml`：档位（模型、强度、能力）和价格，并写明价格的出处。

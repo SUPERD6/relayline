@@ -30,6 +30,9 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     attempt may have none, of either CLI (their files are then not looked for)."""
     from .agents import get
     from .recover import partial_usage, stream_floor
+    # nothing left to stop. Not taken from the parsed result: what a CLI at work says can hold JSON that looks like one
+    if get(cli).ended and get(cli).ended(stdout):
+        return []
     if get(cli).usage_live == "stream":
         usage = get(cli).parse(stdout, "", 0, None).usage
         return [(None, usage, None)] if usage else []

@@ -13,6 +13,9 @@ from ccx import livecap
 from ccx.agents import NAMES, get
 from ccx.config import Paths
 
+STEP = {"claude": '{"type": "assistant"}\n', "codex": '{"type": "item.completed"}\n',
+        "dsh": '{"type": "status", "phase": "step_end", "usage": {"inputTokens": 9}}\n',
+        "antigravity": '{"event": "step_update", "step_update": {"usage": {"input_tokens": 9}}}\n'}
 LONG = "60"                       # what the fakes would go on for; a stopped run ends long before
 CLI = {"claude": ("--to", "claude", "--model", "sonnet", "--effort", "low"),
        "codex": ("--to", "codex", "--model", "gpt-6-luna", "--effort", "low"),
@@ -63,6 +66,19 @@ class TestStopped(Env):
         self.assertEqual(a["usage"]["output_tokens"], 9900)
         self.assertGreater(a["ae_usd"], 0.05)
         self.assertAlmostEqual(a["ae_usd"], self.seen_while_working(a), places=3)
+
+    def test_claude_stopped_in_a_later_turn_is_booked_with_all_of_them(self):
+        """It printed a `result`, a background command ended and it went on (seen in real streams, #757)."""
+        out = self.go("claude", "0.005", mode="write", env={"FAKE_TRANSCRIPT_OUT": "900", "FAKE_FIRST_TURN": "7"})
+        self.assertEqual(out["kind"], "max_usd")
+        a = self.record(out)["attempts"][0]
+        self.assertEqual(a["usage"]["output_tokens"], 900)
+        self.assertAlmostEqual(a["ae_usd"], self.seen_while_working(a), places=3)
+        self.assertIsNone(a["cost_usd"])
+        out = self.go("claude", "0.005", env={"FAKE_FIRST_TURN": "7"})             # no transcript: a lower bound, and said
+        a = self.record(out)["attempts"][0]
+        self.assertEqual((out["kind"], a["usage_partial"]), ("max_usd", True))
+        self.assertEqual([a["usage"][k] for k in ("cached_input_tokens", "output_tokens")], [5000, 7])     # both turns'
 
     def seen_while_working(self, attempt):
         """What the cap had added up when it stopped it: the receipt's own sum must not be taken for it."""
@@ -174,6 +190,40 @@ class TestCount(unittest.TestCase):
         self.assertEqual(sum(self.usage("antigravity", "").values()), 0)
         u = self.usage("antigravity", first + second)
         self.assertEqual((u["input_tokens"], u["cached_input_tokens"], u["output_tokens"]), (72763, 35836, 20782))
+
+    def test_one_whose_output_has_ended_is_not_stopped_while_it_is_slow_to_go(self):
+        usage = ({"input_tokens": 9}, None)
+        ends = {"claude": [{"type": "result", "is_error": False}], "dsh": [{"type": "final", "text": "{}"}],
+                "codex": [{"type": "turn.completed"}, {"type": "turn.failed"}],
+                "antigravity": [{"event": "result", "result": {}}, {"type": "acp.result"}]}
+        self.assertEqual({n for n in NAMES if get(n).usage_live}, set(ends))
+        for cli, last in ends.items():
+            for ev in last:
+                with self.subTest(cli, ev=ev), mock.patch("ccx.recover.partial_usage", lambda *a, **k: usage), \
+                        mock.patch("ccx.recover.stream_floor", lambda *a: usage[0]):
+                    text = STEP[cli] + json.dumps(ev) + "\n"
+                    self.assertTrue(livecap.so_far(cli, None, STEP[cli], Path.cwd(), 0.0))
+                    self.assertEqual(livecap.so_far(cli, None, text, Path.cwd(), 0.0), [])
+                    self.assertTrue(livecap.so_far(cli, None, text + STEP[cli], Path.cwd(), 0.0))      # it went on
+
+    def test_what_may_follow_claudes_result(self):
+        def over(*events):
+            return get("claude").ended("".join(json.dumps(e) + "\n" for e in events))
+        end = {"type": "result", "is_error": False}
+        notice, init = {"type": "system", "subtype": "task_notification"}, {"type": "system", "subtype": "init"}
+        self.assertTrue(over(end, notice, {"type": "rate_limit_event"}))
+        self.assertFalse(over(end, init))
+        self.assertFalse(over(end, init, {"type": "assistant"}, notice))
+        self.assertFalse(over({"type": "assistant"}, notice))
+        for done, expected in ((0, False), (1, True)):                       # one sub-agent in the background
+            self.assertIs(over({**end, "subagent_stats": {"spawned": 2, "completed": done, "failed": 0,
+                                                          "killed": {"parent": 1, "user": 0}}}), expected)
+
+    def test_json_in_what_it_says_is_not_the_end(self):
+        said = json.dumps({"type": "text", "text": "The default is {}, I will change it."}) + "\n"
+        self.assertTrue(get("dsh").parse(said, "", 0, None).ok)
+        self.assertEqual(self.usage("dsh", said + STEP["dsh"])["input_tokens"], 9)
+        self.assertEqual(self.usage("dsh", STEP["dsh"] + said)["input_tokens"], 9)
 
     def test_dsh_counts_each_finished_step(self):
         step = json.dumps({"type": "status", "phase": "step_end", "usage": {

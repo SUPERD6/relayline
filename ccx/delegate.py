@@ -31,21 +31,22 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, livecap, plan_check, quota, recover, subagents
+from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, livecap, plan_check, quota
+from . import recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
-                     subagent_switches)
+                     codex_repo_settings_off, subagent_switches)
 from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_now, without_launcher_vars
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .plan import _fallback_plan, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other  # noqa: F401
-from .prompts import (READ_GIT_NOTE, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
-                      with_project_notes,
+                      for_antigravity_read, with_project_notes,
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, positive_self_report, review_status
@@ -100,6 +101,8 @@ class Request:
     lead_session: str | None = None # the lead conversation this run belongs to (for auto-continue)
     review: str | None = "auto"     # independent review by another vendor's cheap model: auto | on | off (F1);
                                     # None (a resume not given one): the resumed run's own setting
+    reviewer: str | None = None     # who reviews, agent[:model[:effort]] (--reviewer); None: ccx picks (review.reviewers)
+    reviewer_kept: bool = False     # named for an earlier run of this work: when it cannot be asked, the review says so
     risk: str | None = None         # low | visible | critical (from the routing rubric): visible+ is reviewed
     review_round: int = 0           # 1 = this run fixes what a review found
     prior_issues: list[str] | None = None   # a fix round: the review issues it was handed ([review] fix_rereview)
@@ -690,6 +693,16 @@ def repo_settings_state(cfg: dict, perm: list[str]) -> str:
     return "ignored"
 
 
+def _loads_repo_settings(cfg: dict, cli: str, mode: str, perm: list[str]) -> bool:
+    """Whether this start reads the settings the repository brings itself (ccx/repofiles.py)."""
+    if mode != "read":
+        return True
+    if cli == "claude":
+        state = repo_settings_state(cfg, perm)
+        return not (state == "ignored" or "leaves the repo's" in state)
+    return not (cli == "codex" and codex_repo_settings_off(cfg))
+
+
 class _EventLog:
     """events.<n>.log of the attempt in flight, written line by line so that the workbench can show it while the
     sub-agent works. Whatever goes wrong here, finish() leaves the whole output in the file."""
@@ -1146,6 +1159,9 @@ def _restart_brief(p: Paths, prev: dict, words: str, task: str | None = None) ->
     as a queue's resume brief does). Raises NothingToResume, before anything is prepared, when another run already
     started it anew (that one is named: continue it) or when the task text cannot be read."""
     rid = prev.get("run_id")
+    if prev.get("kind") == "refused" and not prev.get("mode"):     # refused by the command: no settings to start with
+        raise NothingToResume(f"run {rid} was refused before it started ({prev.get('error')}): there is nothing to "
+                              "resume. Put that right, then send the task again with `ccx run`")
     again = _restarted_as(p, str(rid))
     if again:
         raise NothingToResume(
@@ -1267,6 +1283,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         req.namecheck = req.namecheck or prev.get("namecheck_mode")
         # and its review setting: a run started with --review off was resumed with the default auto, so a resume
         # reviewed what the person had asked not to (found 2026-10-29); an explicit --review on the resume wins
+        if req.review != "off" and not req.side_message:
+            if req.reviewer and req.review is None:
+                req.review = "on"         # named now: it wins over an `off` of the earlier run
+            if not req.reviewer and prev.get("reviewer"):
+                req.reviewer, req.reviewer_kept = prev["reviewer"], True
+                if req.review == "auto":
+                    req.review = "on"     # as a name always does
         if req.review is None:
             req.review = prev.get("review_mode") or "auto"
         req.pinned = req.pinned or bool(prev.get("pinned"))
@@ -1287,6 +1310,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     if req.review is None:                 # nothing to inherit from (a fresh run, or a new task in an old session)
         req.review = "auto"
+    if req.reviewer and not (req.reviewer_kept or req.review_round):    # refused before a run folder is made; work
+        # already under way goes on, and its review says when the one named at the start cannot be asked any more
+        from .review import check_reviewer
+        check_reviewer(cfg, req)
     if req.pinned:                                  # here, after a resume inherited it
         req.fallback = False
     max_esc = max_escalations(req, cfg)
@@ -1327,8 +1354,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
     ctx = _project_context(cwd)
     # "read-only" alone made gpt-6-luna/low answer once that it had no tool to read files (E8 run, 2026-10-24)
-    mode_text = ("read-only: read files and run commands that change nothing (your shell tool works), but do not "
-                 "modify files. If finishing really needs edits, do not make them: stop "
+    mode_text = (f"{READ_PERMISSION}. If finishing really needs edits, do not make them: stop "
                  f"with status blocked and start the summary with {NEEDS_WRITE}: what you would change and why"
                  if req.mode == "read" else "you may edit files in the workspace; keep changes minimal and on-task")
     reviewer = req.caller == REVIEW_CALLER and req.mode == "read"   # ccx's reviewer: reads, runs no tests
@@ -1442,7 +1468,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
     late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60)
-    for said in (late_cap, livecap.unpriced(p, req.max_usd, plan, timeout / 60)):      # #1616: before anything is spent, too
+    no_price = livecap.unpriced(p, req.max_usd, plan, timeout / 60)
+    said_unpriced = set((no_price or {}).get("unpriced", ()))
+    for said in (late_cap, no_price):             # #1616: before anything is spent, too
         if said:
             print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
     from . import quota
@@ -1495,6 +1523,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
            if req.max_usd is not None else {}),
         **({"max_usd_late": late_cap} if late_cap else {}),
+        **({"max_usd_no_price": no_price["unpriced"]} if no_price else {}),
         "mode_source": req.mode_source, "mode_why": req.mode_why, "check_cmd": req.check, "risk": req.risk,
         **({"check_not_run": req.check_not_run} if req.check_not_run else {}),
         **({"check_origin": req.check_origin} if req.check or req.check_not_run else {}),
@@ -1508,6 +1537,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"merge_of": req.merge_of} if req.merge_of else {}),
         # the review the person asked for, which a later resume inherits; a review fix round (forced "on")
         # keeps the setting of the run it fixes
+        **({"reviewer": req.reviewer} if req.reviewer else {}),
         "review_mode": ((prev or {}).get("review_mode") or "auto") if req.review_round else req.review,
         "shared_context": shared_meta,
         "user_words": words_meta,
@@ -1521,9 +1551,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["requested_agent"] = prev.get("requested_agent") or first.get("agent") or requested["agent"]
         record["requested_model"] = prev.get("requested_model") or first.get("model") or requested["model"]
         if prev.get("quota_fallback"):
-            record["quota_fallback"] = dict(prev["quota_fallback"])
+            record["quota_fallback"] = {k: v for k, v in prev["quota_fallback"].items() if k != "prompt"}
         if (prev.get("takeover") or {}).get("to"):
-            record["takeover"] = dict(prev["takeover"])
+            record["takeover"] = {k: v for k, v in prev["takeover"].items() if k != "prompt"}     # that file is the earlier run's
     from .sessionguard import start
     if queue_id:
         # The queue owns the initial run and its review's fix rounds, not a subsequent resume.
@@ -1558,6 +1588,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 return
     threading.Thread(target=_beat, name=f"ccx-beat-{run_id}", daemon=True).start()
     board_run({**record, "label": req.label or req.brief}, "started")      # as the UI shows it: what was asked
+    repo_before = repofiles.before(cwd) if req.mode == "write" else None
+
+    def look_at_repo_settings() -> None:
+        record.pop("repo_settings_not_compared", None)
+        try:
+            repofiles.hold_changed(repo_before, cwd, record)
+        except (OSError, ValueError, RuntimeError) as e:
+            # e.g. the hub cannot be written: never the end of a finished run, but no next attempt starts
+            record["repo_settings_not_compared"] = f"{type(e).__name__}: {e}"[:300]
     if req.mode == "write":
         # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
         # from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
@@ -1606,6 +1645,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if fix_round and (takeover.switched_before(prev) or not takeover.enabled(cfg)):
         fell_back = True                 # one switch a job, its fix round included; the setting off: none in a fix round
     reviewed_by = takeover.reviewers(prev) if fix_round else ()
+    named = (req.reviewer.split(":", 1)[0],) if req.reviewer and not fix_round else ()     # stays free to review if it can
+    handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
     def takeover_prompt(oc: Outcome) -> str | None:
@@ -1619,7 +1660,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         body = brief if not fix_round else first_task
         if req.mode == "write":
             raw, err = (oc.raw_text or "").strip(), (oc.error or "").strip()
-            said = (oc.result or {}).get("summary") or ("" if raw[:200] == err[:200] else raw)     # not the refusal itself
+            said = (oc.result or {}).get("summary") or ("" if raw and err.startswith(raw[:200]) else raw)     # not the refusal itself
             chk = {**early_check[1], "stale": early_check[0] < len(record["attempts"])} if early_check else None
             pack = relaypack.build(p, record, cwd, task=first_task, check=chk,
                                    said=said,
@@ -1655,6 +1696,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 
     if req.progress and _progress_wanted():
         threading.Thread(target=_progress, args=(record, beat), daemon=True).start()
+    repo_lines: list[str] = []                    # which programs the repository's own settings name, once per line
     mcp_warned = False                            # #778: the MCP warning once per run, not per attempt
     while i < len(plan):
         # #1050, #1340: closed while preparing or between attempts. Start no further sub-agent.
@@ -1700,6 +1742,23 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = Outcome(ok=False, kind="refused", error=f"{step} {hand['why']}")
             _write_record(run_dir, record)
             break
+        # what the repository's own settings would start, asked where this attempt runs; the first attempt of a run and
+        # one ccx added itself alike, and after an attempt that changed them too
+        if record["attempts"]:
+            look_at_repo_settings()            # what the check of the attempt before may have written
+        held = repofiles.why_not(cli, cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, perm)) or (
+            "not started: ccx could not record whether this run changed settings that AI tools load from this "
+            f"repository ({record['repo_settings_not_compared']})" if record.get("repo_settings_not_compared") else None)
+        if held:
+            record["repo_settings_stop"] = {"agent": to, "why": held}
+            if oc is None:
+                oc = Outcome(ok=False, kind="refused", error=held)
+            _write_record(run_dir, record)
+            break
+        if req.mode == "write" and (line := repofiles.notice(cli, cwd)) and line not in repo_lines:
+            repo_lines.append(line)
+            record["repo_settings_note"] = repo_lines
+            print(f"ccx: note: {line}", file=sys.stderr, flush=True)
         run_env = agents.get(cli).run_env
         if cli == "claude" and req.check and "--allowed-tools" in perm:
             # the acceptance command itself must be runnable, whatever its spelling (a full python.exe path is not
@@ -1768,6 +1827,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             kw["memories"] = False             # [subagent] codex_memories = false: every Codex rung
         if cli == "claude" and clean_claude:
             kw["clean"] = True                 # not in a fork run (see clean_claude)
+        if cli == "codex" and req.mode == "read":
+            from .agents.codex import has_repo_settings
+            if not has_repo_settings(cwd):
+                record["read_repo_settings"] = "none"        # started as before
+            elif codex_repo_settings_off(cfg):
+                kw["repo_settings"] = False    # the repo's .codex/ (MCP servers, hooks, command rules) stays out
+                record["read_repo_settings"] = "ignored"
+            else:
+                record["read_repo_settings"] = "loaded: [codex_subagent] read_ignore_repo_settings = false"
         git_env_on = False
         if cli == "claude" and req.mode == "read":
             if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
@@ -1828,10 +1896,17 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # not ccx's reviewer, switch on. A fallback or capacity switch to Codex gets the fresh prompt without it.
         if cli == "claude" and not extra and req.mode == "read" and not reviewer and read_project_notes(cfg):
             sent = with_project_notes(prompt, slim)
-            if sent != prompt and prompt is first_prompt and not record["attempts"]:
-                (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
+        elif cli == "codex" and kw.get("repo_settings") is False and not reviewer:
+            sent = with_project_notes(prompt, slim)          # Codex leaves AGENTS.md out with the settings
+        elif cli == "antigravity" and req.mode == "read":     # per attempt too: whichever way a run changes agent
+            sent = for_antigravity_read(prompt)
+        if sent != prompt and prompt is first_prompt and not record["attempts"]:
+            (run_dir / "prompt.md").write_text(user_words.attach(sent, words), encoding="utf-8")
+        text = deadline_prompt(user_words.attach(sent, words), cfg, timeout)
+        if handed is not None:            # kept to be read later: prompt.md is what the first agent was sent
+            handed["prompt"], handed = takeover.keep_prompt(run_dir, text), None
         inv = BUILDERS[cli](model=spec["model"], effort=spec["effort"], perm=perm, cwd=cwd,
-                           prompt=deadline_prompt(user_words.attach(sent, words), cfg, timeout),
+                           prompt=text,
                            run_dir=run_dir, resume_id=resume_id, lean=spec["lean"], **kw)
         if cli == "claude" and req.mode == "read":
             from . import readmcp          # #778: judged on the final argv (lean runs add --strict-mcp-config late)
@@ -1923,6 +1998,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
             print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)
             record["max_usd_late"] = late_now
+        no_price = livecap.unpriced(p, req.max_usd, [spec], timeout / 60)
+        if no_price and not said_unpriced.issuperset(no_price["unpriced"]):
+            print(f"ccx: {no_price['note']}", file=sys.stderr, flush=True)
+            said_unpriced.update(no_price["unpriced"])
+            record["max_usd_no_price"] = sorted(said_unpriced)
         watch, watch_every = livecap.together(
             cap, _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None,
             float((cfg.get("subagents") or {}).get("watch_every_sec", 20)))
@@ -1939,6 +2019,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
             try:
+                look_at_repo_settings()
+                _write_record(run_dir, record)
                 recover.close_dead(p, run_id, "killed", "interrupted",
                                    f"ccx itself was interrupted; continue with `ccx resume {run_id}`", "run")
                 board_run(ledger.load_run(p, run_id), "finished")
@@ -1948,6 +2030,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         finally:
             hb.close()
             events.close()
+        look_at_repo_settings()           # before anything else starts here
         if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
             return _closed_by_another(p, run_id, run_dir)
         ended = (record.get("pid"), record.get("pid_start"))        # for what it may have left running (takeover_run)
@@ -1977,7 +2060,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
         # final usage line and no price of its own: read back like a stopped one
         lost = oc.kind == "error" and bool(oc.started_at) and oc.cost_usd is None
-        if (oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or lost) and not any((oc.usage or {}).values()):
+        used = any((oc.usage or {}).values())
+        # #1616: Claude can print a `result`, go on for another turn and be stopped by the cap in it: that result's
+        # usage is the first turn's, the cap counted both
+        later_turn = used and cli == "claude" and oc.kind == "max_usd"
+        if (oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or lost) and (not used or later_turn):
             # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
             sid = oc.session_id or session
             ch = child_env.get("CLAUDE_CONFIG_DIR")
@@ -1991,6 +2078,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if sid and not any((oc.usage or {}).values()) and not (lost and _cli_said_why(oc, se)):
                 oc.usage = recover.stream_floor(cli, so)
                 partial = bool(oc.usage)
+            if later_turn and recovered[0]:
+                oc.cost_usd = None                  # the first turn's
+            elif later_turn:                        # no transcript to read: what its stream shows is a lower bound
+                floor = recover.stream_floor(cli, so)
+                oc.usage = {**oc.usage, **{k: max(v, oc.usage.get(k) or 0) for k, v in floor.items()}}
+                recovered, partial = None, True
         n = len(record["attempts"])
         events.finish(so)
         timeout_detail = None
@@ -2154,7 +2247,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             i += 1
             continue
         if oc.kind == "quota" and req.fallback and not fell_back and (not prev or cont or fix_round):
-            fb = _fallback_plan(req, p, cfg, spec, exclude=reviewed_by, takeover=fix_round)
+            fb = (named and _fallback_plan(req, p, cfg, spec, exclude=named)
+                  or _fallback_plan(req, p, cfg, spec, exclude=reviewed_by, takeover=fix_round))
             next_prompt = takeover_prompt(oc) if fb else None
             no_task, fb = bool(fb and not next_prompt), fb if next_prompt else None
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the fallback is not in the list
@@ -2168,7 +2262,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 if why:             # the other tool is logged out: said, not only "stopped on its quota" (#1199)
                     # its own key: quota_fallback means it did switch (daily stats count it so)
                     record["quota_no_switch"] = {"from": to, "why": why,
-                                                 "message": f"{to} 限额已停；{'没有能接的另一家' if fix_round else '另一家没登录'}，所以没有改派（{why}）"}
+                                                 "message": f"{to} 限额已停{'' if fix_round else '；另一家没登录'}，没有改派（{why}）"}
                     _write_record(run_dir, record)
             if fb:
                 fell_back = True
@@ -2179,6 +2273,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 record["quota_fallback"] = {"from": to, "to": fb["agent"], "resets_at": reset,
                     "message": (f"因 {to} 限额改派 {fb['agent']}，重置时间 {quota.reset_text(reset)}"
                                 f"（{to} -> {fb['agent']}）")}
+                handed = record["quota_fallback"]
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
                 # fresh session on the other agent, told how far it got; also what a later fresh start is sent
@@ -2351,11 +2446,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200]}
             tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
             left = takeover.still_running(*ended)
-            fb = None if left else _fallback_plan(req, p, cfg, spec, takeover=True, exclude=tried + reviewed_by)
+            fb = None if left else (
+                named and _fallback_plan(req, p, cfg, spec, takeover=True, exclude=tried + named)
+                or _fallback_plan(req, p, cfg, spec, takeover=True, exclude=tried + reviewed_by))
             listed = (req.allowlist_note or {}).pop("stopped", None)      # #1059: the one to go on is not in the list
             next_prompt = takeover_prompt(oc) if fb else None
             if next_prompt:
-                fell_back, moving = True, {**note, "to": fb["agent"]}
+                fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
+                handed = moving
                 plan = plan[:i + 1] + [fb]
                 dispatch_phase = "recovery"
                 prompt = first_prompt = fresh_prompt = next_prompt
@@ -2447,6 +2545,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # review starts; stop_requested (set below) keeps auto-merge away
             record["review_skip"] = {"stopped": "not run: `ccx stop` was requested before it began"}  # no verdict: status stays
         else:
+            look_at_repo_settings()          # the check ran since
             _timed_review(req, p, cfg, record, cwd, run_dir)
     if (stop_file.exists() and oc.kind != "user_stopped" and (record.get("check") or
                                                               (record.get("review") or {}).get("verdict") not in
@@ -2517,6 +2616,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             cs = None
         if cs and (cs["uncommitted"] or cs["committed"]):
             record["commit_state"] = cs
+        look_at_repo_settings()              # once more: the check and what it started may have written there
         mark_run_end(run_dir, cwd)           # the tree as this run left it: a resume inherits only if still so
         if checks.snapshot is not None:
             # #1054, for `ccx autonomy merge`: the tree the check saw, only if it is still that now, after the review
@@ -2579,6 +2679,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             and _capped(req, record, "fix round")):
         _write_record(run_dir, record)     # --max-usd: the issues go to the lead instead of a fix round
         return record
+    if record.get("repo_settings_not_compared"):
+        return record                      # a fix round would take what this run changed as given
     if record.get("kind") == "review_issues" and record.get("session_id"):
         # hand the problems back to the same sub-session once; its fix is reviewed again, against the same task
         # the reviewer's own text, up to review.ISSUE_FULL_CHARS an item: its fix and test notes reach the fixer
@@ -2596,7 +2698,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               + ("; not the whole check, ccx runs that itself. " if req.check else ". ") +
                               "Change only what the task needs; do not add checks or hardening it did not ask for."
                               + (REVIEW_LINE if req.finish_note else ""),
-                              resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", risk=req.risk,
+                              resume_run=run_id, caller=req.caller, cwd=req.cwd, review="on", reviewer=req.reviewer, risk=req.risk,
                               review_round=req.review_round + 1, check=req.check, fallback=req.fallback, task=req.task,
                               check_not_run=req.check_not_run, check_origin=req.check_origin,
                               check_spec=req.check_spec,
@@ -2641,8 +2743,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 # the CLI's own stderr / error, never in the sub-agent's summary: a task *about* CreateProcess that a cheap model
 # fails must still climb. Only the launcher's own markers count; a generic "CreateProcess ... failed" (one command
 # the model picked that could not start, say a missing `rg`) is the model's problem and still climbs.
+# A full disk is the one plain error among them: every other rung would meet it too.
+DISK_FULL = ("no space left on device", "disk quota exceeded", "disc quota exceeded",      # ENOSPC, EDQUOT (macOS: Disc)
+             "[winerror 112]", "not enough space on the disk")            # Windows, as Python and as Rust print it
 ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
                "failed to launch setup helper",
+               *DISK_FULL,
                "ccx launch failed",      # runners.execute: the agent's own process could not be started (#585: WinError 206)
                "ccx launch refused")     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713, `!` #729) or a line past its length limit (#728)
 
@@ -2683,12 +2789,18 @@ _POLICY_SHAPE = re.compile(r"`\s*rejected:\s", re.IGNORECASE)    # "`<command>` 
 _UAC_CODE = re.compile(r":\s*1223(?![\w.])")
 
 
+def disk_full(err: str | None) -> bool:
+    return any(m in (err or "").lower() for m in DISK_FULL)
+
+
 def env_cause(err: str | None, agent: str | None = "codex") -> str:
-    """The receipt's name for a known environment failure ("" when ccx knows no name for it): Codex's sandbox setup
-    helper cancelled (orchestrator_helper_launch_canceled / "setup helper: 1223", Windows' "the operation was
-    cancelled by the user"), i.e. its elevation (UAC) prompt was cancelled. Codex's own launcher words, so other
-    agents get no such name (the hint, needs_lead and `ccx ui` agree on this)."""
+    """The receipt's name for a known environment failure ("" when ccx knows no name for it): a full disk, or Codex's
+    sandbox setup helper cancelled (orchestrator_helper_launch_canceled / "setup helper: 1223", Windows' "the operation
+    was cancelled by the user"), i.e. its elevation (UAC) prompt was cancelled. Those are Codex's own launcher words,
+    so other agents get no such name (the hint, needs_lead and `ccx ui` agree on this)."""
     err = err or ""
+    if disk_full(err):
+        return "the disk, or this user's disk quota, is full"
     if agent != "codex" or not ("launch_canceled" in err.lower() or (_UAC_CODE.search(err) and _ENV_RE.search(err))):
         return ""
     return "sub-agent environment problem: sandbox authorization was cancelled (Windows error 1223)"
@@ -2761,7 +2873,9 @@ def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
-    if cause:
+    if disk_full(why):
+        fix = "free space (or raise the quota) where this folder, the hub and the temp folder are"
+    elif cause:
         fix = ("the current (elevated) Windows sandbox mode needs one UAC approval: run `codex` once yourself in this "
                "folder and allow the prompt, or switch Codex to `[windows] sandbox = \"unelevated\"`; keep CODEX_HOME "
                "outside a temp folder")
@@ -2784,7 +2898,7 @@ def env_hint(record: dict) -> str:
     else:
         fix = f"check that `{agent}` can run shell commands in this folder on its own"
     return ((cause[0].upper() + cause[1:] + ". " if cause else "") +
-            f"{agent} could not start a process on this machine ({why}): an environment problem, not the task, so "
+            f"{agent} {'could not write' if disk_full(why) else 'could not start a process'} on this machine ({why}): an environment problem, not the task, so "
             f"ccx did not move up to a pricier model, retry or resume. Tell the person; once they fixed it: "
             f"{fix}; then `ccx resume {rid} --env-fixed`")
 
@@ -3198,6 +3312,16 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
+    for said in ("repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
+                 else None,
+                 "repo_settings: this run changed " + ", ".join(record["repo_settings_changed"]) + ", which an AI tool "
+                 "loads by itself and which can start programs; the next run of that tool here waits until a person has "
+                 "looked (`ccx held`)" if record.get("repo_settings_changed") else None,
+                 "repo_settings: ccx could not record whether this run changed settings that AI tools load from this "
+                 f"repository: {record['repo_settings_not_compared']}; look at them before the next run"
+                 if record.get("repo_settings_not_compared") else None):
+        if said:
+            out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):

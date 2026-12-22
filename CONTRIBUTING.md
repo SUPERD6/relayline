@@ -24,6 +24,11 @@ python -m pip install -e . pytest
 python -m pytest -q tests            # must pass before every commit
 ```
 
+To run it faster, on one worker per core as CI does: `python -m pip install pytest-xdist`, then
+`python scripts/test_part.py 1/1 --workers auto -q`. A test must not rely on another file's tests, a fixed port or a shared
+folder. Mark one that fails when the machine is busy, because it allows the code only a few seconds of real time, with
+`@pytest.mark.serial`: it then runs on its own.
+
 Agents sharing one machine have exceptions (an evaluation running, parallel agents): see [AGENTS](AGENTS.md).
 
 The tests never call a real agent: `tests/fakes/` holds stand-in `codex`, `claude` and `gemini` CLIs that speak the
@@ -92,6 +97,11 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    `quota_readable` (ccx reads its quota: only then does `--to auto` pick it by itself, unless no such tool is
    installed), `pay_per_token` (billed per token: never picked by itself), `needs_tier_model` (ships no model),
    `live_cost`, `turn_hook`.
+   `repo_files` / `repo_files_off`: which files of a repository the tool loads by itself that can start programs. To
+   find out, run it through `ccx run --mode read` in a throwaway repository, in a folder it trusts and in one it does
+   not, with a command that only writes a marker file in every place it might read; write down what started. A tool that
+   can leave them out does so in read runs; for one that cannot, ccx asks a person first (`ccx/repofiles.py`).
+   `tests/test_repo_files.py` fails for a tool that says nothing.
 2. `ccx/config.py`: add the agent at the end of `DELEGATE_AGENTS`, the one list of agents (`ccx/agents` `NAMES`
    is that list). At the end, the order ties are broken in and the order leads are recognised in stay as they are.
 3. `config/tiers.toml`: a model and effort per tier, and `[permissions.<agent>]` for `read` and `write`.

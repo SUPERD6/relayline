@@ -246,6 +246,10 @@ def _session_keeps_mode(agent: str) -> bool:
     return agent in NAMES and get(agent).run_env is not None
 
 
+# how a run ended whose session the next task does not go on in by itself; `ccx resume` still can
+CUT_SHORT = ("quota", "capacity", "auth", "timeout", "max_usd", "user_stopped", "interrupted", "env")
+
+
 def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None = None) -> str | None:
     """Same lead conversation + same folder + same agent + recent + ended cleanly -> its session can take the
     next task, so the sub-agent keeps what it already read instead of re-reading the repo. Not across read/write
@@ -264,7 +268,7 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
             continue
         # env: a session whose sub-agent could not start a process here is not continued (the next task would meet
         # the same wall in it); the new run starts fresh, and a resume of that run needs --env-fixed
-        if r.get("kind") in ("quota", "capacity", "auth", "timeout", "user_stopped", "interrupted", "env") or not r.get("session_id")                 or r["run_id"] in gone:
+        if r.get("kind") in CUT_SHORT or not r.get("session_id") or r["run_id"] in gone:
             return None
         if int(r.get("continue_depth") or 0) + 1 >= CONTINUE_MAX_DEPTH:
             return None
@@ -381,7 +385,7 @@ def find_seat(p, seat: str, cwd: Path, to: str) -> str | None:
             continue
         if time.time() - (r.get("ts") or 0) > SEAT_WINDOW_SEC or r["run_id"] in gone or not r.get("session_id"):
             return None
-        if r.get("kind") in ("quota", "capacity", "auth", "timeout", "user_stopped", "interrupted", "env") or                 int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
+        if r.get("kind") in CUT_SHORT or int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
             return None
         return r["run_id"]
     return None
@@ -660,9 +664,10 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
     carries). The tier is the one the [cold_start] bands map `b` to; when tiers.toml gives the agent no model there
     (or security.allowed_models does not list it) the nearest tier that has a listed one, a higher one first. None
     (the tier then comes from the words of the task, as without --b) when there is no [cold_start] table or the agent
-    has no model in any tier: the run then says what to add (the hint of `plan.first_plan`). When every model it has
+    has no model in any tier: the run then uses the account's own model, or says what to add when the agent cannot
+    (the hint of `plan.first_plan`). When every model it has
     is left out by security.allowed_models: ModelNotAllowed, as for the agents task-routing ranks (#1059)."""
-    from ..agents import model_hint
+    from ..agents import model_hint, own_model
     from ..allowlist import ModelNotAllowed, predicate
     from ..plan import COLD_START_TIERS, tier_for_difficulty
     base = (f"task-routing has no price rows for {agent}: --to {agent} runs on the tier its difficulty b={b:g} maps "
@@ -673,6 +678,9 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
                       f"difficulty b={b:g} to a tier: --to {agent} picks a tier by the words of the task")
     configured = {t: (cfg.get("tiers", {}).get(t) or {}).get(agent) for t in COLD_START_TIERS}
     configured = {t: s["model"] for t, s in configured.items() if isinstance(s, dict) and s.get("model")}
+    if not configured and own_model(agent):
+        return None, (f"task-routing has no price rows for {agent}, and tiers.toml gives it no model in any tier: it "
+                      "runs on the account's own model")
     if not configured:
         return None, (f"task-routing has no price rows for {agent}, and tiers.toml gives it no model in any tier, so there "
                       f"is no tier to run it on{model_hint(agent)}")

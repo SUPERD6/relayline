@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib
 import json
 import os
+import re
 import time
 
 from ..config import DELEGATE_AGENTS
@@ -31,6 +32,14 @@ def leads() -> tuple[str, ...]:
     """Agents that can sit in the lead's chair (`can_lead`: a start hook and memory wiring): the `--as` choices.
     A tool becomes a possible lead by saying so in its adapter, not by an edit to each command."""
     return tuple(a.name for a in all_adapters() if a.can_lead)
+
+
+def can_ask(name: str, version: str | None) -> bool:
+    """Its login, quota and model commands exist in this version (what `--version` printed). An older program can take
+    them for something else, e.g. a login-status question for a login."""
+    since = get(name).asks_since
+    m = re.search(r"\d+(?:\.\d+)+", version or "")
+    return not since or bool(m) and tuple(map(int, m.group(0).split("."))) >= since
 
 
 def quota_readers() -> tuple[str, ...]:
@@ -95,12 +104,25 @@ def has_model(name: str, cfg: dict, tier: str | None = None) -> bool:
     return bool(wanted) and all(((tiers.get(t) or {}).get(name) or {}).get("model") for t in wanted)
 
 
+def has_any_model(name: str, cfg: dict) -> bool:
+    """Like has_model, for one pick made in a pinch (a takeover): one filled tier is enough."""
+    return (name in NAMES and not get(name).needs_tier_model) or any(
+        has_model(name, cfg, t) for t, row in (cfg.get("tiers") or {}).items() if row.get("delegate") is not False)
+
+
 def model_hint(name: str) -> str:
     """What to add to a "no model configured" message for an adapter that ships none; "" for the others."""
     if name not in NAMES or not get(name).needs_tier_model:
         return ""
     return (f': add {name} = {{ model = "<model>", effort = "default" }} under [tiers.T1] .. [tiers.T4] in '
             "tiers.toml (the ccx folder of your hub), or give --model")
+
+
+def own_model(name: str) -> dict | None:
+    """The tier row of an agent the person named without a model, when its CLI can use the account's own (the adapter's
+    `account_model`); None: a model has to be given. The word `default` is the model everywhere a name is shown or
+    checked: security.allowed_models lets it through only as "<agent>:default". Never used to pick an agent."""
+    return {"model": "default", "effort": "default"} if name in NAMES and get(name).account_model else None
 
 
 def require_ready(cfg: dict | None = None) -> bool:
@@ -161,7 +183,8 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
     when given: with auto_refresh_min = 0 routing uses no kept answer, `ccx agents --now` still has to).
 
     Credential paths are stat'ed on every file-based check, never read. No CLI or network calls.
-    A fresh doctor result also covers OS keychains. A newer login file invalidates that result.
+    A fresh doctor result also covers OS keychains. A newer login file invalidates that result; for a tool without one,
+    "logged out" counts 5 minutes at most.
     Missing files mean Unknown: a keychain or environment login may exist. Presence is not token validity.
     """
     from ..config import provider_of
@@ -181,7 +204,9 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
         cached = data.get(agent)
         cached = cached if isinstance(cached, dict) else {}
         try:
-            fresh = 0 <= now - float(cached.get("ts", 0)) < interval
+            # "logged out" goes stale when the person logs in. With a login file that shows; without one it holds briefly
+            told_no = cached.get("logged_in") is False and ad is not None and not ad.login_files
+            fresh = 0 <= now - float(cached.get("ts", 0)) < (min(interval, 300) if told_no else interval)
         except (TypeError, ValueError):
             fresh = False
         login_mtime = None
@@ -228,16 +253,17 @@ def ready(agent: str, cfg: dict | None = None, *, p=None) -> bool:
 
 
 def others(agent: str, cfg: dict | None = None, *, need: str = "can_work", only_installed: bool = True,
-           tier: str | None = None) -> list[str]:
+           tier: str | None = None, model=None) -> list[str]:
     """Agents of a different vendor that can do `need`, official ones first (I3/I4). Routing then picks among
     them by total cost; this list never decides on its own which one is cheapest. Pay-per-token agents (dsh) are
-    left out, like the providers: real money is spent only when the person or routing's cash rule asks for it."""
+    left out, like the providers: real money is spent only when the person or routing's cash rule asks for it.
+    `model`: (name, cfg) -> bool instead of has_model."""
     from ..runners import find_bin
     if cfg is None:
         from ..config import load_config, paths
         cfg = load_config(paths())
     out = [a for a in all_adapters() if getattr(a, need) and not same_vendor(a.name, agent, cfg)
-           and not a.pay_per_token and has_model(a.name, cfg, tier) and (not only_installed or find_bin(a.name))]
+           and not a.pay_per_token and (model(a.name, cfg) if model else has_model(a.name, cfg, tier)) and (not only_installed or find_bin(a.name))]
     out.sort(key=lambda a: (a.support != "official", NAMES.index(a.name)))
     if require_ready(cfg):
         from ..config import paths

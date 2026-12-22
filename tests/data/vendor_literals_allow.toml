@@ -166,17 +166,23 @@ why = "that tool's own flags, environment, usage counting or errors (Claude Code
 
 [[allow]]
 file = "ccx/delegate.py"
+code = '''cli == 'antigravity''''
+kind = "own"
+why = "only Antigravity's CLI refuses every command in read mode and ends the run there; its read-only prompt text (#613)"
+
+[[allow]]
+file = "ccx/delegate.py"
 code = '''cli == 'claude''''
 kind = "own"
-why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
-count = 13
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, settings of the repository left out, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, settings of the repository left out, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+count = 14
 
 [[allow]]
 file = "ccx/delegate.py"
 code = '''cli == 'codex''''
 kind = "own"
-why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
-count = 10
+why = "that tool's own flags, environment, usage counting or errors (Claude Code: read guard, settings of the repository left out, --allowed-tools, --fork-session, caching, rate_limit_event; Codex: fork_turns, memories, lean tools, settings of the repository left out, cumulative usage, the Windows sandbox prompt); the #1199 plan, part 2"
+count = 13
 
 [[allow]]
 file = "ccx/delegate.py"

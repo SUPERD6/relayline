@@ -6,6 +6,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from ..config import loads_deep_safe
+
+
+def ends_with(*kinds: str) -> Callable:
+    """`Adapter.ended` of a CLI whose last line has one of these as its `type` (or `event`)."""
+    def ended(stdout: str) -> bool:
+        try:
+            ev = loads_deep_safe(stdout.rstrip().rsplit("\n", 1)[-1])
+        except ValueError:
+            return False
+        return isinstance(ev, dict) and (ev.get("type") or ev.get("event")) in kinds
+    return ended
+
 
 @dataclass(frozen=True)
 class Adapter:
@@ -40,8 +53,15 @@ class Adapter:
     command: str = ""                  # the program's name when it is not `name` (PATH lookup, messages)
     needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
                                       # gives it one (agents.has_model); naming it still tries it
+    over_acp: bool = False            # may be named in [acp] agents (ccx/agents/acp.py)
+    used_model: Callable | None = None  # (stdout) -> the model it says it ran on, or None (ccx/actual_model.py)
+    account_model: bool = False       # named without a model, it runs on the one the person's account uses
+                                      # (agents.own_model): the adapter leaves the model out for ACCOUNT_MODEL
     # #1199: what the core used to spell out per tool name. Every one has a default, so an adapter that leaves them
     # out still loads; an empty one means ccx skips that item for this tool (said next to each).
+    repo_files: tuple = ()            # files and folders of a repository, from its top folder, that this tool loads by
+                                      # itself and that can start programs (ccx/repofiles.py); () = none known
+    repo_files_off: bool = False      # ccx starts its read runs without them; False = there ccx asks a person first
     label: str = ""                   # the name people read ("" = name); its first word where a short one fits
     login_files: tuple = ()           # files under home() whose presence means logged in (stat only, never read);
                                       # () = the login state is Unknown unless login_env or doctor says otherwise
@@ -66,6 +86,15 @@ class Adapter:
     usage_live: str = ""              # #1616: where the usage of its finished requests can be read while it works:
                                       # "session" = its session file (recover.partial_usage), "stream" = `parse` counts
                                       # it in the output so far; "" = only at its end (--max-usd then cannot stop it)
+    ended: Callable | None = None     # #1616: (its output so far) -> has it done its work and is only slow to go: the
+                                      # cap then no longer stops it (`ends_with` for one whose last line tells)
+    ask_quota: Callable | None = None  # (argv, env) -> its quota as its own program gives it, without a model: a list
+                                      # of {"window", "used", "resets_at", "window_minutes"[, "group"]} with every
+                                      # window there is; raises ValueError / OSError. None = no such command
+    quota_group: Callable | None = None  # (model) -> the "group" of ask_quota whose windows it uses; None = one quota
+    ask_models: Callable | None = None  # (argv, env) -> the models its own program lists for this account, no model asked
+    asks_since: tuple = ()            # first version login_argv, ask_quota and ask_models may be run on: an older or
+                                      # unreadable version is not asked (agents.can_ask); () = every version
     lead_events: str | None = None    # older form of `sessions` (a "module:function" reading its lead usage): still
                                       # accepted so an adapter written for it loads, but ccx reads `sessions` only
 
