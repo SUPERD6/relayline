@@ -306,6 +306,14 @@ def test_a_queue_event_of_an_unknown_kind_is_noticed(p, work):
     assert ui.collect(p, work)["unreadable_lines"] == 1
 
 
+def test_a_message_with_no_writer_is_shown_on_the_home_page_and_counted_in_the_workbench(p, work):
+    put_run(p.hub, "r1", work)
+    (work / ".ccx" / "board.jsonl").write_bytes(MESSAGES[0] + b"\n" + j(id=2, text="who?") + b"\n")
+    data = ui.collect(p, work)
+    assert data["conversations"][0]["messages"] == 2 and data["unreadable_lines"] == 0      # nothing is left out
+    assert workbench.collect(ui.Reader(p), work, 7)[0]["incomplete"] == 1                   # it cannot list this one
+
+
 def test_the_pages_say_the_number():
     app = (STATIC / "app.js").read_text(encoding="utf-8")
     assert "D.unreadable_lines" in app and 't("unreadable_lines"' in app
