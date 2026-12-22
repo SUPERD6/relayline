@@ -1,8 +1,9 @@
 - A job whose model you named now goes on with another vendor's agent when its quota runs out: before, `--model` without a
   difficulty never moved and never said why. Whoever goes on is at least as able as the named model (or the one that stood in for it) and thinks at least as
-  hard (task-routing's values; for an agent they do not rate, the tier that holds the named model or a stronger one), also
-  after a sudden stop (`defaults.crash_fallback`), where a short task could end up on the cheapest model, and when the
-  model is at capacity, which now moves such a job too. A job given `--tier` goes on at that tier even when its size is
+  hard (task-routing's values; an agent they do not rate, Antigravity, takes over what its rows in tiers.toml are good for:
+  a model you put in a tier counts as good enough for that tier, and without one the reason names the line to add), also
+  after a sudden stop (`defaults.crash_fallback`), where a short task could end up on the cheapest model, and
+  when a job with a difficulty or a tier moves because its model is at capacity. A job given `--tier` goes on at that tier even when its size is
   known, and one that had climbed is not sent back to where it began. If the account lacks the next agent's model, another
   one that is as able is used or the run stops and says so; only a job picked by its difficulty may still get a lesser one.
 - `ccx resume` goes on elsewhere as well when the quota runs out (with `defaults.crash_fallback` on: after a sudden stop too), with the first task, the follow-ups since and the last

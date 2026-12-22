@@ -22,7 +22,7 @@ ccx config set defaults.capacity_fallback false
 但新会话会收到完整任务提示，不发送依赖旧会话的追问提示。
 
 收据新增 `capacity_recovery`，记录来源和目标 rung、`reason=model_at_capacity`、
-`action=switch|stop`（有别家能干活但没有够格的型号、或者是续跑而没有换时，带 `why`）；每次尝试新增 `capacity_stop` 证据。
+`action=switch|stop`（有别家能干活但没有够格的型号、是续跑、或者只点名了型号没给难度而没有换时，带 `why`）；每次尝试新增 `capacity_stop` 证据。
 容量失败不永久标记模型不可用，不更新额度压力，也不作为模型能力不足来学习。
 恢复记录还包含 `same_vendor`、`from_tier`、`to_tier` 和 `tier_upgrade`；档位不可比较时用 null。
 同家升档会明确记录；`cost_increase=null` 表示没有推断实际价格差。

@@ -49,6 +49,24 @@ class TestANamedModel(Moves):
         self.assertEqual((out["ok"], out["quota_fallback"]["to"]), (True, "codex"))
         self.assertNotIn("quota_no_switch", rec)
 
+    def test_a_tool_nobody_rated_goes_on_when_a_model_is_set_for_it_at_that_tier(self):
+        """Codex is out of quota too; what Antigravity may take over is what the person put in its row of tiers.toml."""
+        self.env["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "true").returncode, 0)
+        self.go("run", "--from", "user", "--to", "codex", "--mode", "read", "--no-fallback", "look", env={"FAKE_STATUS_CODEX": "quota"})
+        tiers = self.hub / "ccx" / "tiers.toml"
+        for tier in (None, "T2", "T4"):
+            with self.subTest(tier):
+                if tier:
+                    tiers.write_text(f'[tiers.{tier}]\nantigravity = {{ model = "gemini-x-high", effort = "default" }}\n', encoding="utf-8")
+                out, rec = self.opus(model=("opus", "max"))
+                if tier == "T4":
+                    self.assertEqual(self.rungs(rec), ["claude:opus:max", "antigravity:gemini-x-high:default"])
+                    self.assertEqual((out["ok"], out["quota_fallback"]["to"]), (True, "antigravity"))
+                else:
+                    self.not_moved(out, rec, "antigravity: no model is set up for it at T4 or above, where claude:opus:max is: add antigravity = ")
+                    self.assertIn("codex: ", rec["quota_no_switch"]["why"])
+
     def test_nobody_able_enough_is_said(self):
         out, rec = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "max", "--mode", "read",
                            "fix the typo", env={"FAKE_STATUS_CODEX": "quota_real"})
@@ -80,18 +98,18 @@ class TestANamedModel(Moves):
         self.assertIn("no other model of codex that may be used is known to be as able", rec["error"])
         self.assertFalse(out["ok"])
 
-    def test_the_same_holds_for_a_model_at_capacity(self):
-        env = {"CCX_CODEX_BIN": str(FAKES / "fake_capacity.py"), "FAKE_CAPACITY_MODELS": "gpt-6-astra"}
-        rec = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "xhigh", "--no-escalate",
-                      "--mode", "read", "fix the typo", env=env)[1]
-        self.assertEqual(self.rungs(rec), ["codex:gpt-6-astra:xhigh", "claude:opus:max"])
-        out = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "max", "--no-escalate",
-                      "--mode", "read", "fix the typo", env=env)[0]
-        self.assertIn("claude: no model of it is known to be as able", out["capacity_recovery"][-1]["why"])
+    def test_a_model_at_capacity_stays_when_named_alone_and_is_not_followed_by_a_weaker_one_else(self):
+        def full(effort, *args):
+            return self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", effort, "--no-escalate",
+                           "--mode", "read", *args, "fix the typo",
+                           env={"CCX_CODEX_BIN": str(FAKES / "fake_capacity.py"), "FAKE_CAPACITY_MODELS": "gpt-6-astra"})
+        out, rec = full("xhigh")
+        self.assertEqual(self.rungs(rec), ["codex:gpt-6-astra:xhigh"])
+        self.assertIn("try again later", out["capacity_recovery"][-1]["why"])
+        self.assertEqual(self.rungs(full("xhigh", "--b", "2")[1]), ["codex:gpt-6-astra:xhigh", "claude:opus:max"])
+        self.assertIn("claude: no model of it is known to be as able", full("max", "--b", "2")[0]["capacity_recovery"][-1]["why"])
         self.assertEqual(self.ccx("config", "set", "security.allowed_models", "codex:gpt-6-astra;claude:haiku").returncode, 0)
-        out = self.go("run", "--from", "user", "--to", "codex", "--model", "gpt-6-astra", "--effort", "xhigh", "--no-escalate",
-                      "--mode", "read", "fix the typo", env=env)[0]
-        self.assertEqual(out["capacity_recovery"][-1]["why"], "claude: opus is not in security.allowed_models")
+        self.assertEqual(full("xhigh", "--b", "2")[0]["capacity_recovery"][-1]["why"], "claude: opus is not in security.allowed_models")
 
     def test_a_model_known_to_be_missing_is_not_replaced_by_a_weaker_one(self):
         self.opus(env={**OUT, "FAKE_UNSUPPORTED": "gpt-6-astra"})
@@ -172,6 +190,10 @@ class TestANamedModel(Moves):
             self.assertEqual(self.ccx("config", "set", k, v).returncode, 0)
         out, rec = self.opus()
         self.not_moved(out, rec, "codex: gpt-6-astra is not in security.allowed_models; gemini: ")
+        self.assertEqual(self.ccx("config", "set", "security.allowed_models",
+                                  "claude:sonnet;codex:gpt-6-luna;gemini:flash-lite").returncode, 0)
+        out, rec = self.opus(model=("sonnet", "medium"))
+        self.assertRegex(rec["quota_no_switch"]["why"], r"gemini: \S+ is not in security\.allowed_models")
         self.assertIn("claude out of quota, nobody went on: ", " ".join(leadview.receipt_notes(rec)))
 
 

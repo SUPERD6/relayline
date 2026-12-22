@@ -433,15 +433,22 @@ def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), stopped=("sonnet"
 
 
 GEM = {"model": "gem", "effort": "medium"}
+FILL = (': add antigravity = { model = "<model>", effort = "default" } under [tiers.%s] in tiers.toml (the ccx folder of your hub) '
+        "and it can take over")
 
 
 @pytest.mark.parametrize("tiers, stopped, model", [
     ({"T2": GEM}, ("sonnet", "medium"), "gem"),                           # the row sonnet/medium is in
     ({"T2": GEM}, ("sonnet", "low"), "gem"),
     ({"T1": {**GEM, "model": "small"}, "T3": {**GEM, "model": "big"}}, ("sonnet", "medium"), "big"),   # never the weaker one
-    ({"T2": GEM, "T3": GEM}, ("opus", "xhigh"), "no model is set up for it at T4 or above, where claude:opus:xhigh is"),
-    ({"T2": GEM, "T4": GEM}, ("fable", "low"), "nothing says how able its models are next to claude:fable:low"),
-    ({}, ("sonnet", "medium"), "no model is set up for it that ccx may use")])
+    ({"T4": GEM}, ("opus", "max"), "gem"),                                # filled in at the top: good enough for the top
+    ({"T4": GEM}, ("claude-opus-5-6", "xhigh"), "gem"),                   # by its full name, in no row
+    ({"T3": GEM, "T4": {**GEM, "model": "big"}}, ("sonnet", "high"), "gem"),     # in no row at that effort: T2's is weaker
+    ({"T2": GEM, "T3": GEM}, ("opus", "xhigh"), "no model is set up for it at T4 or above, where claude:opus:xhigh is" + FILL % "T4"),
+    ({"T2": GEM, "T4": GEM}, ("fable", "low"), "nothing says how able its models are next to claude:fable:low: that is in no tier "
+                                               "of tiers.toml, and above all of them or not rated"),
+    ({}, ("opus", "max"), "no model is set up for it at T4 or above, where claude:opus:max is" + FILL % "T4"),
+    ({}, ("sonnet", "medium"), "no model is set up for it at T2 or above, where claude:sonnet:medium is" + FILL % "T2")])
 def test_a_tool_nobody_rated_goes_on_with_a_model_of_the_same_tier_or_a_stronger_one(tmp_path, monkeypatch, tiers, stopped, model):
     got, _, (p, cfg, unfit) = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers, stopped=stopped)
     if got:

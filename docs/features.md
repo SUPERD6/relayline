@@ -1560,14 +1560,17 @@ other agent with its own reason. The rules:
 
 - **Never weaker than the model you named.** The next agent's has to be at least as able by task-routing's values and think
   at least as hard: `opus` / `xhigh` goes on with `gpt-6-astra` / `xhigh`, not with the cheap model a short task would get.
-  An agent those values do not rate (Antigravity) needs a model in the tier that holds the named one, or a stronger tier.
+  An agent those values do not rate (Antigravity) takes over what you set a model for in tiers.toml: the model you put in a
+  tier counts as good enough for that tier. The named one belongs to the lowest tier whose model of its own agent is no
+  weaker; filled in at T4, Antigravity can take over whatever T4 covers. With no model there, the reason names the line to add.
   Nobody able enough, or a model whose ability nothing says: no switch. What counts is the model that was at work when the
   quota ran out, also when it had climbed or stood in for one the account lacks. When the account turns out not to have
   the next agent's model either, another one of it that is as able is used, or the run stops (a job picked by its difficulty
   gets the best one left).
 - A job given a tier gets that tier's model of the next agent (a resumed one: one as able as it had). One picked by its
   difficulty is picked by it again, unless it had climbed above that. `security.allowed_models` holds in every case. The
-  switch when a model is at capacity follows the same rules, but not in a resume (`why` in `capacity_recovery` says so).
+  switch when a model is at capacity follows the same rules, but neither a resume nor a model named without a difficulty
+  moves to another vendor for that, as before (`why` in `capacity_recovery` says so).
 - **A `ccx resume` goes on elsewhere too**, with the task as first given, what was asked since and what the last run
   reported. `--no-fallback` of the first run is kept (`no_fallback` in `run.json`) and holds for every later resume; a
   record from before that was written down stays with its agent. `ccx resume --no-fallback` sets it from there on.
