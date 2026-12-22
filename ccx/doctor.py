@@ -60,7 +60,8 @@ def auto_takers(p: Paths) -> tuple[list[str], dict[str, str]]:
             unpicked[ad.name] = (f"{ad.display()} is billed per token, so --to auto never picks it by itself: name it "
                                  f"(ccx run --to {ad.name} ...), or install a subscription tool")
         elif not has_model(ad.name, cfg):
-            unpicked[ad.name] = f"{ad.display()} has no model yet{model_hint(ad.name)}"
+            unpicked[ad.name] = (f"{ad.display()} has no model yet{model_hint(ad.name)}"
+                                 + (f"; named (--to {ad.name}) it runs on the account's own" if ad.account_model else ""))
     return [get(a).display() for a in picked], unpicked
 
 

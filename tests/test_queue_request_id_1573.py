@@ -71,17 +71,10 @@ def test_a_plan_asked_again_adds_nothing(root):
     assert len(ids(root)) == 3
 
 
-def test_a_plan_cut_off_half_way_is_completed(root, monkeypatch):
-    real, calls = wq.add, []
-
-    def add(*a, **kw):
-        calls.append(a)
-        if len(calls) == 2:
-            raise OSError("cut off")
-        return real(*a, **kw)
-    monkeypatch.setattr(wq, "add", add)
-    with pytest.raises(OSError):
-        wq.add_plan(root, PLAN, request_id="plan-1")
+def test_a_plan_cut_off_half_way_is_completed(root):
+    wq.add_plan(root, PLAN, request_id="plan-1")
+    f = wq._file(root)                      # as a version that wrote piece by piece left it (#1639), or a cut-off write
+    f.write_bytes(f.read_bytes().splitlines(keepends=True)[0])
     assert ids(root) == ["q1"]
     out = wq.add_plan(root, PLAN, request_id="plan-1")
     assert out["already_queued"] == ["q1"] and out["ids"] == {"b": "q2", "a": "q1"} and len(ids(root)) == 3
