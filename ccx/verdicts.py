@@ -56,8 +56,10 @@ def verdict_lock(p: Paths, run_id: str, *, required=False):
         if required:
             raise oslock.Unlockable("missing run")
         raise FileNotFoundError(f"no ccx run {run_id!r} under {p.runs}")
-    try:
-        f = oslock.take(p.runs / run_id / "verdict.lock", 2, lambda: oslock.Unlockable("busy"))
+    from . import hookbudget
+    try:      # in a session hook (the start upkeep's sweeps) far shorter than 2 s (hookbudget.lock_wait)
+        f = oslock.take(p.runs / run_id / "verdict.lock", hookbudget.lock_wait(2),
+                        lambda: oslock.Unlockable("busy"))
     except oslock.Unlockable as exc:
         if required:
             raise
@@ -183,6 +185,10 @@ def learn_pending_sweep(p: Paths) -> list[str]:
             open_ids[r["run_id"]] = bool(r.get("open"))
     done = []
     for rid in (k for k, v in open_ids.items() if v):
+        if not (p.runs / rid).is_dir():           # the run is gone: nothing left to learn, close its pending mark
+            ledger.append_event(p, {"type": "learn_pending", "run_id": rid, "open": False, "gone": True,
+                                    "ts": time.time()})
+            continue
         try:
             with verdict_lock(p, rid, required=True):
                 record = ledger.load_run(p, rid)
@@ -241,6 +247,9 @@ def verify(p: Paths, run_id: str, ok: bool, note: str = "", reason: str = "", *,
         return verify_locked(p, run_id, ok, note, reason, strict=strict)
 
 
+# #1526: a verdict whose learning can wait (everything but `ccx verify` alone) waits this long for the learned state,
+# not 10 s: `ccx accept` and `ccx q done` write it under the queue lock, which another writer takes over after 10 s
+LEARN_WAIT_S = 1.0
 LEARN_LATER = "`ccx verify --sweep` (also the next session start, or `ccx verify` of this run) learns it"
 
 
@@ -282,7 +291,7 @@ def verify_locked(p: Paths, run_id: str, ok: bool, note: str, reason: str, *, st
             or (how == "lead" and prev and prev.get("ok") != ok     # the lead changed its mind (and it changes
                 and prev_learn_ok != learn_ok)):                    # what was learned: partial 0 <-> 1 does not)
         try:
-            learned = learn.record_outcomes(p, record, final_ok=learn_ok)
+            learned = learn.record_outcomes(p, record, final_ok=learn_ok, wait=10.0 if strict else LEARN_WAIT_S)
             if (record.get("route") or {}).get("b") is not None:
                 record["learned"] = "lead"
         except learn.Busy:

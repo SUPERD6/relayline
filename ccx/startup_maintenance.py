@@ -50,7 +50,10 @@ def maintain(p) -> None:
         if _claim_upkeep(p):
             from .delegate import soft_verdicts
             from .verdicts import learn_pending_sweep
-            learn_pending_sweep(p)  # #1526: lead verdicts left unlearned (busy state); still busy: they wait
+            try:                    # #1526: lead verdicts left unlearned (busy state); still busy: they wait
+                learn_pending_sweep(p)
+            except Exception as e:  # noqa: BLE001 — a bad pending record never stops the probable verdicts
+                hooktimeout.note(e, "pending learning")
             soft_verdicts(p)
             from .ability import after_verdict
             after_verdict(p)

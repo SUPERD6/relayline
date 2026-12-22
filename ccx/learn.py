@@ -670,9 +670,10 @@ def backfill_kinds(p: Paths) -> dict:
     return {"done": True, "already": False, **st["kind_backfill"]}
 
 
-def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
+def record_outcomes(p: Paths, record: dict, final_ok: bool, wait: float = 10.0) -> list[dict]:
     """Feed every attempt of a run back into the skills. Failed earlier attempts count as failures of
-    their rung; the last attempt counts as `final_ok`. Needs a difficulty b (from the rubric)."""
+    their rung; the last attempt counts as `final_ok`. Needs a difficulty b (from the rubric). `wait`: how long each
+    state lock is waited for before Busy."""
     route = record.get("route") or {}
     b = route.get("b")
     out = []
@@ -697,9 +698,9 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
     # #1526: both state locks first (routing, then split: no other code takes them the other way round), so a busy
     # lock (Busy) stops this before anything is learned and the caller can try the whole run again, never half of it
     with contextlib.ExitStack() as held:
-        held.enter_context(state_lock(tr.state_path()))
+        held.enter_context(state_lock(tr.state_path(), wait))
         if sp is not None:
-            held.enter_context(state_lock(sp.state_path()))     # batch runs record from several threads
+            held.enter_context(state_lock(sp.state_path(), wait))     # batch runs record from several threads
         for i, a in enumerate(atts):
             if a.get("kind") in NOT_ABILITY:
                 continue                      # not the model's fault: says nothing about ability

@@ -754,7 +754,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                             "before accepting the rest")
         if row.get("merged"):
             tip = row["head"]
-            out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from", "check_not_run")
+            out["accepted"].append({k: row[k] for k in ("id", "run", "head", "check", "check_from", "check_not_run",
+                                                        "learn_skipped")
                                     if row.get(k) is not None})
         else:
             not_landed.add(i)

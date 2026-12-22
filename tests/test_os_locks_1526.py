@@ -17,7 +17,9 @@ from unittest import mock
 import pytest
 
 from test_ccx import Env
+from test_queue_accept import AcceptEnv
 from ccx import board, cli, hookbudget, hooktimeout, learn, memory, oslock, project
+from ccx import queue as wq
 from ccx.config import paths
 from ccx.lang import say
 
@@ -472,3 +474,114 @@ def test_a_probable_verdict_is_not_written_while_the_learned_state_is_busy():
         with pytest.raises(learn.Busy):
             verdicts._soft_verdict(p, ledger.load_run(p, rid), True, "", "auto")
     assert (p.runs / rid / "run.json").read_bytes() == before
+
+
+# ------------------------------------------------------------------ round 3 of the review
+def test_an_old_style_lock_dated_in_the_future_is_not_waited_for(tmp_path):
+    """A clock set back or a network drive's clock: an mtime ahead of now is not "younger than 10 s"."""
+    p = paths()
+    old = _old(p.state / memory.LEGACY_NAME)
+    os.utime(old, (time.time() + 3600, time.time() + 3600))
+    t0 = time.monotonic()
+    with mock.patch.object(hookbudget, "lock_wait", lambda w: 5.0):
+        memory.add(p, "not held up", by="codex")
+    assert time.monotonic() - t0 < 2 and old.exists()
+
+
+def _pending_run(p, rid="r-pend"):
+    from ccx import ledger, verdicts
+    _run(p, rid)
+    with _busy_routing(p):
+        verdicts.verify(p, rid, True, "right")
+    assert ledger.load_run(p, rid).get("learn_pending")
+    return rid
+
+
+def _pending_rows(p, rid):
+    from ccx import ledger
+    return [r for r in ledger.rows(p) if r.get("type") == "learn_pending" and r.get("run_id") == rid]
+
+
+def test_the_pending_sweep_waits_for_a_verdict_lock_only_briefly_in_a_hook():
+    from ccx import verdicts
+    p = paths()
+    rid = _pending_run(p)
+    with held(p.runs / rid / "verdict.lock"), hookbudget.using(hookbudget.Budget(0.4, clock=lambda: 100.0)):
+        t0 = time.monotonic()
+        assert verdicts.learn_pending_sweep(p) == []
+        assert time.monotonic() - t0 < 1.5                     # not the 2 s a command waits
+    assert verdicts.learn_pending_sweep(p) == [rid]           # free: learned now
+
+
+def test_the_pending_sweep_closes_the_mark_of_a_run_that_is_gone():
+    import shutil
+    from ccx import verdicts
+    p = paths()
+    rid = _pending_run(p)
+    shutil.rmtree(p.runs / rid)
+    assert verdicts.learn_pending_sweep(p) == []
+    last = _pending_rows(p, rid)[-1]
+    assert last["open"] is False and last.get("gone") is True
+    n = len(_pending_rows(p, rid))
+    verdicts.learn_pending_sweep(p)
+    assert len(_pending_rows(p, rid)) == n                    # closed: not tried again
+
+
+def test_a_broken_pending_sweep_does_not_stop_the_probable_verdicts():
+    from ccx import startup_maintenance, verdicts
+    p = paths()
+    boom = mock.Mock(side_effect=RuntimeError("bad pending record"))
+    with mock.patch.object(verdicts, "learn_pending_sweep", boom), \
+            mock.patch.object(startup_maintenance, "_claim_upkeep", lambda p: True), \
+            mock.patch("ccx.delegate.soft_verdicts", return_value=[]) as soft, \
+            mock.patch("ccx.ability.after_verdict"):
+        startup_maintenance.maintain(p)
+        assert soft.called
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = cli.main(["verify", "--sweep"])
+    assert rc == 0 and "recorded" in json.loads(out.getvalue())
+
+
+
+class TestLearnSkippedIsPassedOn(AcceptEnv):
+    """`ccx q accept`, `ccx q done` and `ccx undo --wrong` with the routing state busy (held by this test process): the
+    verdict is written and their answer carries learn_skipped. They wait verdicts.LEARN_WAIT_S for it, not 10 s:
+    with 10 s, accept and q done lost the queue lock they write the verdict under (another writer takes it over
+    after 10 s) and stopped with "queue lock lost"."""
+
+    def busy(self):
+        return held(self.hub / "ccx" / "routing-state.json.os.lock")
+
+    def test_accept(self):
+        self.repo()
+        q1 = self.piece("one", {"a.txt": "a\n"}, record={"route": {"b": 4}})
+        with self.busy():
+            out = self.accept(q1)
+        row = out["accepted"][0]
+        self.assertEqual(row["id"], q1)
+        self.assertIn("pending", row["learn_skipped"])
+        self.assertTrue(self.rec(row["run"])["learn_pending"])
+
+    def test_q_done(self):
+        self.repo()
+        q1 = self.piece("one", {"a.txt": "a\n"}, record={"route": {"b": 4}})
+        with self.busy():
+            r = self.ccx("q", "done", q1, "--ok", "1")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("pending", json.loads(r.stdout)["learn_skipped"][q1])
+        self.assertTrue(wq.load(self.work)["items"][q1]["verdict"])
+
+    def test_undo_wrong(self):
+        self.repo()
+        self.env["FAKE_TOUCH"] = "1"
+        r = self.ccx("run", "--to", "codex", "--b", "3", "--mode", "write", "--review", "off", "--check", "exit 0",
+                     "change a", env={"FAKE_WRITE": f"{self.work / 'shared.txt'}=changed\n"})
+        self.assertIn(r.returncode, (0, 2), r.stdout + r.stderr)
+        run = json.loads(r.stdout)["run_id"]
+        with self.busy():
+            r = self.ccx("undo", run, "--apply", "--wrong")
+        self.assertIn(r.returncode, (0, 2), r.stdout + r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["verdict"], "recorded as wrong (undo --wrong)")
+        self.assertIn("pending", out["learn_skipped"])
