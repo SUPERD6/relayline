@@ -198,6 +198,7 @@ def test_hard_limit_while_the_handoff_is_built_leaves_it_unseen(tmp_path, monkey
         sys.stdout, sys.stderr = stdout, stderr        # the runner "exited" with them still swapped
     assert printed.is_set() and go.is_set()            # the interleaving really happened, not an early stop
     for th in threading.enumerate():
-        if th is not threading.current_thread() and th.daemon:
+        if th.name == "ccx-hook":                      # the hook's worker (ccx/hooktimeout.py)
             th.join(5)
+            assert not th.is_alive()
     assert _seen(repo) == []
