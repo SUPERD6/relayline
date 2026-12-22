@@ -421,6 +421,7 @@ ccx mem add "..." --kind pitfall          # preference|constraint|fact|pitfall|e
 ccx mem compact --by project              # one short block per project in memory/scenes.md
 ccx ctx add "…" | show                    # project background file (create it with ccx project init)
 ccx config set projects.roots "DIR;DIR" ; ccx projects scan   # catalog of your projects (hub, this machine only)
+ccx config set projects.exclude "DIR;DIR"      # leave these out (absolute paths); temp folders are skipped anyway
 ccx projects | projects show <name>      # list them / one: path, summary, rules to read first, recent work
 ccx where "the desk pet"                # which project a sentence is about: one clear pick, else the candidates and why
                                          # a linked worktree is listed under its repository; two clones of one remote stay two, marked `same_repo_as`; a deleted folder is skipped

@@ -259,6 +259,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `board.github`（空）、`board.max_machine_turns`（6） | 跨电脑的私有仓库后备；机器之间连续几条 | 普通功能 |
 | `intake.github`、`intake.label` | `ccx intake` 用的私有仓库和标签 | 实验性（没在真实仓库上验证过） |
 | `projects.roots`（空） | `ccx projects scan` 去哪找 | 普通功能 |
+| `projects.exclude`（空） | 扫描时略过的目录及其下面所有内容（用 `;` 分隔；写绝对路径，支持 `~`；相对路径不生效；Windows 以外区分大小写，macOS 上请按目录实际大小写写）。本来就跳过：系统临时目录下的目录（根目录本身在临时目录里时除外）、`pytest-of-*`、`tmp` 后接正好 8 个字母、数字或 `_` 且至少有一个数字的名字。如果你用 `--basetemp` 把 pytest 临时目录指到系统临时目录之外，请把它加进 `projects.exclude`：里面的子目录靠名字认不出来 | 普通功能 |
 | `autonomy.level`（`L1`） | L0 只给建议，L1 只读的自己派，L2 可合并小分支（文件里：`max_lines` 80、`max_files` 5、`protected`） | 普通功能（L0/L1）；L2 实验性（自动合并的端到端尚未验证） |
 | `relay.enabled`（`false`） | 额度捕获和显式续接 | 实验性 |
 | 环境变量 `CCX_HUB`、`CCX_CONFIG` | 用另一个 hub，或另一个个人配置文件 | 普通功能 |
