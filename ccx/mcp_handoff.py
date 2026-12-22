@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sqlite3
 import sys
+import threading
 from pathlib import Path
 
 if __name__ == "__main__" and not __package__:
@@ -83,13 +85,17 @@ def encode(obj):
 
 
 class Endpoint:
-    def __init__(self, box):
-        self.box = box
-        self.specs = tools(box)
+    def __init__(self, box, jobs=None):
+        """`jobs` (ccx/mcp_jobs.py): its four tools instead of the six of the mailbox, for a client set up with --jobs."""
+        self.box, self.jobs = box, jobs
+        self.specs = jobs.specs if jobs else tools(box)
+        self.instructions = jobs.instructions if jobs else INSTRUCTIONS
         self.legacy = None
         self.ready = False
 
-    def execute(self, name, args):
+    def execute(self, name, args, cancel=None):
+        if self.jobs:
+            return self.job(name, args, cancel)
         try:
             if not valid(self.specs[name]["inputSchema"], args):
                 raise Rejected("invalid_arguments")
@@ -104,7 +110,19 @@ class Endpoint:
             out["structuredContent"] = data
         return out
 
-    def handle(self, msg):
+    def job(self, name, args, cancel):
+        """Its text goes out once and as it is written (no copy in structuredContent, no \\u escapes): the calling AI
+        reads every character of it."""
+        try:
+            data, error = self.jobs.call(name, args, cancel), False
+        except Rejected as exc:
+            data, error = {"error": str(exc)}, True
+        except Exception as exc:  # noqa: BLE001 — one odd record must not end the connection
+            data, error = {"error": f"ccx could not do this ({type(exc).__name__})"}, True
+        return {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False, separators=(",", ":"))}],
+                "isError": error}
+
+    def handle(self, msg, cancel=None):
         if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
             return fault(None, -32600, "Invalid request")
         if "method" not in msg and ("result" in msg or "error" in msg):
@@ -128,7 +146,7 @@ class Endpoint:
                 return fault(rid, -32602, "Invalid params")
             self.legacy = version if version in LEGACY else LEGACY[0]
             result = {"protocolVersion": self.legacy, "serverInfo": INFO, "capabilities": CAPABILITIES,
-                      "instructions": INSTRUCTIONS}
+                      "instructions": self.instructions}
         else:
             if modern:
                 version = meta.get(PREFIX + "protocolVersion")
@@ -141,7 +159,8 @@ class Endpoint:
             elif not self.ready and method != "ping":
                 return fault(rid, -32002, "Not initialized")
             if method == "server/discover" and modern:
-                result = {"supportedVersions": [VERSION], "capabilities": CAPABILITIES, "instructions": INSTRUCTIONS}
+                result = {"supportedVersions": [VERSION], "capabilities": CAPABILITIES,
+                          "instructions": self.instructions}
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
@@ -153,7 +172,7 @@ class Endpoint:
                 if (not isinstance(name, str) or name not in self.specs
                         or params.keys() - {"_meta", "name", "arguments"}):
                     return fault(rid, -32602, "Unknown tool or invalid params")
-                result = self.execute(name, params.get("arguments", {}))
+                result = self.execute(name, params.get("arguments", {}), cancel)
             else:
                 return fault(rid, -32601, "Method not found")
         if modern:
@@ -175,9 +194,58 @@ def invalid_number(_):
     raise ValueError("invalid number")
 
 
-def serve(box):
-    api = Endpoint(box)
+class Calls:
+    """The job tools run beside each other: while one call waits for a job, another can still stop it."""
+    MOST = 16
+
+    def __init__(self, api, send):
+        self.api, self.send, self.lock, self.open = api, send, threading.Lock(), {}
+
+    def take(self, msg):
+        """True when the message was a tool call, or the cancelling of one."""
+        if not isinstance(msg, dict) or not isinstance(msg.get("params", {}), dict):
+            return False
+        if msg.get("method") == "notifications/cancelled":
+            rid = msg.get("params", {}).get("requestId")
+            with self.lock:
+                cancel = self.open.get(rid) if type(rid) in (int, str) else None
+            if cancel:
+                cancel.set()
+            return True
+        rid = msg.get("id")
+        if msg.get("method") != "tools/call" or type(rid) not in (int, str):
+            return False
+        with self.lock:
+            full, cancel = len(self.open) >= self.MOST or rid in self.open, threading.Event()
+            if not full:
+                self.open[rid] = cancel
+        if full:
+            self.send(fault(rid, -32000, "Too many calls at once, or an id in use"))
+        else:
+            threading.Thread(target=self._answer, args=(msg, rid, cancel), daemon=True).start()
+        return True
+
+    def _answer(self, msg, rid, cancel):
+        try:
+            response = self.api.handle(msg, cancel)
+        finally:
+            with self.lock:
+                self.open.pop(rid, None)
+        if response is not None and not cancel.is_set():          # a cancelled call gets no answer
+            self.send(response)
+
+
+def serve(box, jobs=None):
+    api = Endpoint(box, jobs)
     stream = sys.stdin.buffer
+    out = threading.Lock()
+
+    def send(response):
+        with out:
+            sys.stdout.buffer.write(encode(response).encode("ascii") + b"\n")
+            sys.stdout.buffer.flush()
+
+    calls = Calls(api, send) if jobs else None
     while line := stream.readline(MAX_LINE + 1):
         if len(line) > MAX_LINE or not line.endswith(b"\n"):
             while line and not line.endswith(b"\n"):
@@ -186,12 +254,20 @@ def serve(box):
         else:
             try:
                 msg = json.loads(line.decode("utf-8"), object_pairs_hook=object_fields, parse_constant=invalid_number)
+                if calls and calls.take(msg):
+                    continue
                 response = api.handle(msg)
             except (ValueError, RecursionError):
                 response = fault(None, -32700, "Parse error")
         if response is not None:
-            sys.stdout.buffer.write(encode(response).encode("ascii") + b"\n")
-            sys.stdout.buffer.flush()
+            send(response)
+
+
+def named_check(text):
+    name, sep, command = text.partition("=")
+    if not sep or not re.fullmatch(NAME, name) or not command.strip():
+        raise argparse.ArgumentTypeError("write NAME=COMMAND, the name in small letters")
+    return name, command.strip()
 
 
 def main():
@@ -207,18 +283,45 @@ def main():
         else:
             sub.add_argument("--actor", required=True)
             sub.add_argument("--write", action="store_true", help="Also expose request, claim and reply")
+            job = sub.add_argument_group("jobs", "Experimental, docs/mcp-jobs.md: four tools to give work to other AIs, "
+                                         "instead of the six above. --actor is then the connecting AI's name in ccx.")
+            job.add_argument("--jobs", choices=("look", "read", "write"),
+                             help="look: see jobs and leave notes; read: also start jobs that change no files; write: any job")
+            job.add_argument("--check", action="append", type=named_check, default=[], metavar="NAME=COMMAND",
+                             help="An acceptance check jobs may name (repeatable). Only you add commands, never the AI")
+            job.add_argument("--max-usd", type=float, default=2.0, help="Spending cap of one job (2)")
+            job.add_argument("--wait-limit", type=int, default=50,
+                             help="Seconds one ccx_show may wait (50): stay under the client's own limit for a tool call")
+            job.add_argument("--rules-ok", action="store_true",
+                             help="You have read this project's own rules on approval and allow jobs from this connection")
     args = parser.parse_args()
     if args.command == "init":
         init(args.state, args.room, args.project, args.members)
         return
     box = Mailbox(args.state, args.room, args.actor, args.write)
+    jobs = None
     try:
+        if args.jobs:
+            from ccx import winproc
+            from ccx.mcp_jobs import Jobs
+            if not (0 < args.max_usd < 1000 and 0 <= args.wait_limit <= 3600):
+                raise Rejected("invalid_limits")
+            winproc.install()                         # started by a desktop app: no console window per command
+            jobs = Jobs(args.state, args.room, args.actor, args.jobs, checks=dict(args.check), max_usd=args.max_usd,
+                        wait_limit=args.wait_limit, rules_ok=args.rules_ok)
         if args.command == "config":
             argv = ["-I", "-S", "-B", str(Path(__file__).resolve()), "serve", "--state", str(args.state.resolve()),
                     "--room", args.room, "--actor", args.actor] + (["--write"] if args.write else [])
-            print(encode({"mcpServers": {"ccx-handoff": {"command": sys.executable, "args": argv}}}))
+            if args.jobs:
+                argv += ["--jobs", args.jobs, "--max-usd", str(args.max_usd), "--wait-limit", str(args.wait_limit),
+                         *(x for name, command in args.check for x in ("--check", f"{name}={command}")),
+                         *(["--rules-ok"] if args.rules_ok else [])]
+            entry = {"command": sys.executable, "args": argv}
+            if args.jobs and os.environ.get("CCX_HUB"):     # Codex passes on only what the entry names
+                entry["env"] = {"CCX_HUB": os.environ["CCX_HUB"]}
+            print(encode({"mcpServers": {"ccx" if args.jobs else "ccx-handoff": entry}}))
         else:
-            serve(box)
+            serve(box, jobs)
     finally:
         box.db.close()
 

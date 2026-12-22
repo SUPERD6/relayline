@@ -1,0 +1,63 @@
+# Give work to other AIs over MCP
+
+English · [中文](mcp-jobs.zh.md) · Experimental, off until you connect it with `--jobs`
+
+Four tools let the AI you are talking to (Claude Code, Codex, Antigravity, any MCP client) hand a job to another one,
+follow it, and have a third one review it. They are a thin layer over `ccx run`, `ccx resume`, `ccx show` and
+`ccx stop`: routing, checks, reviews, spending caps and records are the same ones, and `ccx ui` shows the jobs.
+
+| Tool | What it does |
+|---|---|
+| `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself, `after` goes on from a finished job, `plan_only` starts nothing |
+| `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you |
+| `ccx_decide` | records this AI's view (accept or reject) or stops a job started from here |
+| `ccx_note` | leaves a short note for another AI |
+
+## Connect it
+
+In a trusted copy of the source, outside of which `../private-state` lies:
+
+```sh
+python -I -S -B ccx/mcp_handoff.py init --project ./sample-project --state ../private-state --room work --members claude codex
+python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work --actor claude --jobs write --check "tests=python -m pytest -q"
+```
+
+`config` prints the entry for that client; it does not edit your settings. Make one entry per client. `--actor` is the
+AI that connects, by its name in ccx.
+
+| Option | Meaning |
+|---|---|
+| `--jobs look` | see jobs and leave notes; `ccx_run` and `ccx_decide` are not offered |
+| `--jobs read` | also start jobs that change no files |
+| `--jobs write` | also start jobs that change files |
+| `--check NAME=COMMAND` | an acceptance check a job may name. Repeatable. The AI can only pick a name |
+| `--max-usd 2` | spending cap of one job |
+| `--wait-limit 50` | most seconds one `ccx_show` waits. Clients end a slow tool call after their own limit (often 60 s); raise both together |
+| `--rules-ok` | you have read this project's own rules on approval and allow jobs from this connection |
+
+## What it does not let an AI do
+
+- approve anything, use `--force`, switch off a review, or give a command of its own as a check;
+- start a job from inside a job. ccx looks at its own variables and, because some programs do not pass them on, at the
+  process tree; when that cannot be read, no job starts. This stops an AI that uses its tools as offered. It is not a
+  wall against a program that sets out to get around it: a sub-agent that may run commands is held by its sandbox;
+- see or stop jobs of another project, or stop jobs it did not start;
+- run more than four jobs at once. A second job that changes files gets its own copy of the project (a git worktree),
+  named in the answer as `own_copy`; nothing is merged by itself.
+
+A project in ccx's catalog keeps its own level: at L1, the default, a job that may change files answers
+`needs the person` until you run `ccx autonomy set L2 --project NAME`. A small task can come back as `not started` with
+the reason that doing it yourself is cheaper.
+
+An accept or reject given here is a view. It is shown with the job and is not the person's verdict.
+
+## What it costs to have connected
+
+The four definitions are about 3,300 characters and an ordinary answer is 200 to 600. The result is sent once, as text.
+Waiting costs one call per `--wait-limit`, not a running commentary.
+
+## How far it is tested
+
+Over real stdio with fake AI programs: the whole job, the same request sent twice, stopping while another call waits,
+cancelling, going on with the same and with another AI, two jobs that write, and the refusals above. Not yet tried with a
+real model or a desktop client. Unknown: how each client treats a long wait.
