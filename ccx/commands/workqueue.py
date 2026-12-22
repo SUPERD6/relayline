@@ -17,7 +17,7 @@ from ..assessment import assess
 from ..config import load_config, paths
 from ..delegate import Request, compact, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
-from ..learn import _no_price, cost_unknown
+from ..learn import SkillError, _no_price, cost_unknown
 from ..modes import resolve_mode
 from ..stop import DispatchStopped, queue_runner
 from ..verdicts import receipt_matches, unverified_write
@@ -640,7 +640,16 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 "_self_first_request_source": "queue", "_user_force": user_force}
         if not spec["minutes"]:
             spec["clarity"] = "goal"                       # switch on routing even without an estimate
-        kw, route = resolve(spec, caller, p, cfg)
+        try:
+            kw, route = resolve(spec, caller, p, cfg)
+        except SkillError as e:
+            # #1565: the installed skill is broken, which every piece meets: nothing started, no failure counted
+            why = f"the installed skill is broken, nothing new was started: {e}"
+            wq.update(root, it["id"], summary=why[:300])
+            if got is not None:
+                got["stop"] = {"stopped": "backpressure", "kind": "env", "run": None,
+                               "ask": f"{why}; then run `ccx q run` again"}
+            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why}
         if kw is None:
             wq.update(root, it["id"], summary=route.get("advice"))
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": route.get("advice")}

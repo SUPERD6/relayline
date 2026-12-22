@@ -361,6 +361,9 @@ def _handoff_by_model(p, root: Path, agent: str, f: Path) -> tuple[str, str] | N
                          "tier": "auto", "cwd": str(root)}, _caller(None), p, load_config(p))
     except ModelNotAllowed:                  # the model list leaves nothing to pick (#1059): no model summary, the rest works
         return None
+    except learn.SkillError as e:            # #1565: nor does a broken skill stop the rest; said
+        print(f"ccx: no summary by a model: {e}", file=sys.stderr)
+        return None
     if kw is None:
         return None
     rec = run(Request(brief=brief, mode="write", mode_source="explicit", cwd=root, caller=_caller(None),
