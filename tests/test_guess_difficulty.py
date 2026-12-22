@@ -112,7 +112,7 @@ def test_the_strict_start_keeps_to_the_tiers_table_too(p):
     route = {"b": 2.5, "b_from": "keywords", "source": "task-routing", "rung": "claude:haiku:low", "ladder": []}
     req = SimpleNamespace(to="claude", model="haiku", effort="low", pinned=False, route=route, mode="write", check=None,
                           brief=BRIEF)
-    assert {r["model"] for r in plan._plan(req, p, cfg, 1)} == {"opus"}         # not sonnet
+    assert [r["model"] for r in plan._plan(req, p, cfg, 0)] == ["opus"]         # no step was planned: not sonnet
 
 
 def test_a_model_not_rated_yet_does_not_shut_its_tool_out(p):
