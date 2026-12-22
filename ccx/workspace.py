@@ -949,7 +949,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         stderr = broken
     out = {"cmd": cmd, "exit": code, "passed": None if stopped else code == 0,
            "seconds": round(time.perf_counter() - t0, 1), "tail": tail}
-    if gitconfig.settle(git_config, cwd, None, out, by="a check command") and not stopped:
+    if gitconfig.settle(git_config, cwd, None, out, by="a check command") and watch_git and not stopped:
         out.update(passed=False, tail=(tail + "\n" + gitconfig.said_held(out["git_held"])).strip())
     if tree_job:
         out["tree_job"] = tree_job

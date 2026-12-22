@@ -1364,12 +1364,14 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     chk = run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": tip}) if cmd and not moved else None
     if chk and chk.get("git_held"):                  # #1656: no git from here on, so nothing is taken back either
         said, mine = gitconfig.said_held(chk["git_held"]), new or again
+        what = "the joint check changed git's settings" if chk.get("git_config_changed") else (
+            "git was held while the joint check ran")
         brief = {"cmd": cmd, "exit": chk["exit"], "git_held": chk["git_held"]}
         ledger.append_event(p, {**event, "result": "rollback_failed", "head": at if mine else None, "check": brief,
                                 "rollback_error": "git is held"})
         return {**row, "key": "rollback_failed", "head": at, "prev": tip, "check": brief, "keep_record": True,
                 "halt": f"stopped: {said}",
-                "why": "the joint check changed git's settings, so ccx stopped there" + (
+                "why": f"{what}, so ccx stopped there" + (
                     f": the merge is still in {target}, not accepted; do not push it (合并还在分支上，没验收，先别推送)"
                     if mine else f"; {target} had this commit before"),
                 "warning": f"# {said}; then `ccx q accept {it['id']}` again: it runs the check once more" + (

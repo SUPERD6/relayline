@@ -241,6 +241,27 @@ class TestTheRunEndsThere(Held):
             self.assertEqual((got["passed"], got["exit"], got["git_held"]), (False, code, ["core.hookspath"]), got)
             self.assertIn("ccx held --ok", got["tail"])
 
+    def test_a_hold_that_comes_between_two_attempts_starts_no_second_one(self):
+        from ccx import delegate
+        f, text = by_somebody_else(self.env, self.hub, self.work)
+        plant = self.top / "plant.py"
+        plant.write_text("raise SystemExit(1)\n", encoding="utf-8")
+        real, looks = gitconfig.settle, []
+
+        def settle(*a, **kw):
+            got = real(*a, **kw)
+            looks.append(got)
+            if len(looks) == 3:              # after the sub-agent, before and after its check: then it comes
+                f.write_text(text, encoding="utf-8")
+            return got
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_TOUCH": "1"}), \
+                mock.patch.object(gitconfig, "settle", settle):
+            rec = delegate.run(delegate.Request(to="codex", brief="change it", cwd=self.work, mode="write",
+                                                caller="user", review="off", check=f'python "{plant}"'),
+                               Paths(self.hub))
+        self.assertEqual((len(rec["attempts"]), rec["git_held"]), (1, ["core.hookspath"]), (looks, rec["attempts"]))
+        self.assertFalse(rec["ok"])
+
     def test_a_fix_round_that_cannot_start_leaves_the_review_s_result(self):
         from ccx import delegate, review
         f, text = by_somebody_else(self.env, self.hub, self.work)
@@ -337,6 +358,16 @@ class TestSeveralPieces(Held):
             rec = json.loads((self.hub / "ccx" / "runs" / r["merged_run"] / "run.json").read_text(encoding="utf-8"))
             self.assertEqual(rec["git_held"], ["core.fsmonitor"])
         self.no_git()
+
+    def test_a_merged_run_whose_follow_up_ends_held_by_somebody_else_says_so_on_every_piece(self):
+        f, text = by_somebody_else(self.env, self.hub, self.work)
+        self.env["FAKE_WRITE_RESUMED"] = f"{f}={text}"                 # while the group's one follow-up works
+        got = self.batch("--merge", check='python -c "raise SystemExit(1)"', planted=False)
+        for r in got:
+            self.assertEqual((r["ok"], r["git_held"]), (False, ["core.hookspath"]), r)
+            self.assertIn("ccx held --ok", r["needs_lead"])
+        rec = json.loads((self.hub / "ccx" / "runs" / got[0]["merged_run"] / "run.json").read_text(encoding="utf-8"))
+        self.assertEqual(rec["git_held"], ["core.hookspath"])
 
     def test_a_check_of_a_merged_run_that_changes_it_accepts_no_piece(self):
         plant = self.top / "plant.py"
@@ -494,7 +525,9 @@ class TestAccept(RejectEnv):
         two = self.piece("two", {"b.txt": "b\n"}, status="unverified")
         out = self.accept(one, two, "--check", self.check, code=2)
         self.assertEqual([x["id"] for x in out["accepted"]], [one])
-        self.assertEqual([x["id"] for x in out["rollback_failed"]], [two])
+        (stuck,) = out["rollback_failed"]
+        self.assertEqual(stuck["id"], two)
+        self.assertIn("git was held while the joint check ran", stuck["why"])
         f.unlink()
         out = self.accept(two, "--check", 'python -c "print(1)"')
         self.assertEqual([x["id"] for x in out["accepted"]], [two], out)

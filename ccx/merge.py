@@ -319,6 +319,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         if names := fix.get("git_config_changed"):       # #1656: `base` was made before the follow-up ran
             gitconfig.note(base, sorted({*names, *(base.get("git_config_changed") or [])}), fix.get("git_held"))
         git_held = bool(fix.get("git_held"))
+        if git_held:                          # the group's receipt and record say it too, whoever caused it
+            rec["git_held"] = fix["git_held"]
         fix_runs = list(dict.fromkeys([fix.get("review_of") or fix_id, fix_id]))
         fkind = fix.get("kind")
         if fkind in STOPPED or fix.get("result") is None:
@@ -348,13 +350,15 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         x["spun_off"] = own["run_id"]
         spun[n] = own
         git_held = bool(own.get("git_held"))
+        if git_held:
+            rec["git_held"] = own["git_held"]
     if fix_id or spun:
         # later runs changed the same folder: a check that passed before is run again, the last result counts
         for n, x in enumerate(pieces):
             if n not in spun and x.get("check_cmd") and x["ok"] and not (git_held or rec.get("git_held")):
                 x["check"] = checks(x["check_cmd"])
                 _judge(x, {})
-    if rec.get("git_held") and not base.get("git_held"):                # a check did it
+    if rec.get("git_held") and not base.get("git_held"):                # a check or a later run
         gitconfig.note(base, rec.get("git_config_changed"), rec["git_held"])
     if git_held or rec.get("git_held"):
         held = "env"

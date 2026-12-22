@@ -1686,6 +1686,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if stop_file.exists():                    # stopped between attempts: start nothing more
             oc = Outcome(ok=False, kind="user_stopped", error="stopped by `ccx stop`") if not (oc and oc.ok) else oc
             break
+        if record["attempts"] and look_at_git_config():      # #1656: since the last look, a review may have been ended
+            oc = _git_stop(oc, record)
+            _write_record(run_dir, record)
+            break
         if record["attempts"] and _capped(req, record, "attempt"):   # --max-usd: no further attempt, the lead decides
             if not (oc and oc.ok):
                 last = (oc.error if oc else None) or ""
