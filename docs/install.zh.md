@@ -252,9 +252,12 @@ ccx archive                         # 预览待归档的子会话。默认在结
                                     # sessions.archive = after_run | hours | off
 ccx archive --apply                 # 执行归档，或重试归档失败的会话
                                     # Claude 的共享归档文件必须可读。文件缺失时，先把它放回提示中的路径再重试。
-                                    # 文件系统提供文件编号时，复用和恢复会核对编号。提示归档文件变了时，
-                                    # 两份都留着，把原件移回归档路径。复制品的编号可能不同。
-                                    # 旧记录没有编号，只能从首次复用时见到的文件开始核对。
+                                    # 复用和恢复时，按大小和首尾各 64 KB 的内容认归档文件。
+                                    # 所以归档换了硬盘、复制过或从备份还原后，仍能恢复。较大的文件只有中间损坏时看不出来。
+                                    # 被截断或换成别的文件会拒绝：留着它，把原件移回归档路径。
+                                    # 旧版本留下的记录在下次清理前只有文件编号。这类记录如果只剩复制品，
+                                    # 而且原来的路径没有文件，就把它复制回去，再运行 --restore。归档里的那份会留成 .bak 文件。
+                                    # 原来的路径已有更新的对话时，不要用归档盖掉它。
                                     # 如果原路径又有文件，即使内容相同也暂停复用。要保留已有归档，
                                     # 先核对两份文件，把原路径的文件移到别处，再重试 --apply。
                                     # 新建归档时，如果归档目标已有不同内容，先把冲突文件移到别处。
@@ -334,16 +337,17 @@ ccx run --context auto|on|off ...     # 派活时附上主导最近的工作（a
 ccx config set board.github owner/repo   # 可选：对话板同步到你自己的私人仓库（ccx board --sync）
 ccx skills find pdf 表格             # 先在共享技能库里找，别重复写
 ccx skills install [--replace] [--apply]   # 把仓库里的技能链接进 hub（默认先预演），以后 git pull 就是升级
-ccx improve add <技能> "遇到的具体问题" --fix "怎么改"   # 只记真实遇到的问题
+ccx improve add <技能> "遇到的具体问题" --fix "怎么改"   # 不推荐：改进项走 GitHub issue
 ccx mem add "一句话" --by claude     # 写入共享记忆
 ccx mem delta --as codex            # 拿对方新增的条目（hook 会自动运行）
 ccx mem compact                     # 把日志合并进快照
 ccx mem search gradle 签名           # 最相关的排前面（BM25）；--all-words：只要每个词都有的
 ccx mem add "..." --kind 坑          # 偏好|约束|事实|坑|事件；`ccx mem kinds --list` 看归类
 ccx mem compact --by project        # 每个项目一小段场景块，写到 memory/scenes.md
-ccx project init | status | compact | prune [--apply]   # 项目层（`ccx ctx init` 建项目层）
+ccx project init | status | compact | prune [--apply]   # 项目层（不推荐：`ccx ctx init`，用 `project init`；`ccx inbox`，直接把文件路径给会话）
 ccx ctx add "…" | show              # 项目背景文件
 ccx config set projects.roots "目录;目录" ; ccx projects scan   # 本机项目目录（只存在 hub，不进仓库）
+ccx config set projects.exclude "目录;目录"   # 这些目录不扫（写绝对路径）；临时目录本来就跳过
 ccx projects | projects show <名字>        # 列出项目 / 看一个：路径、简介、先读的规则、最近在做什么
 ccx where "改一下那个桌宠"               # 一句话说的是哪个项目：只有一个明显的才直接给，否则列候选和理由
                                          # 关联工作树归到主仓库；同一远端的两份克隆仍是两个，标 `same_repo_as`；已删除的目录不再推荐
