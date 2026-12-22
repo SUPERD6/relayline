@@ -47,5 +47,5 @@ def register(sub) -> None:
     hd = sub.add_parser("held", help="what ccx stopped until a person has looked (--ok: you looked)")
     hd.add_argument("path", nargs="?", help="only the repository this folder is in (default: all of them)")
     hd.add_argument("--kind", help="only this kind, for example git")
-    hd.add_argument("--ok", action="store_true", help="you looked: go on (only a person, in a terminal)")
+    hd.add_argument("--ok", action="store_true", help="you looked: go on (for a person to type, in a terminal)")
     hd.set_defaults(fn=cmd_held)

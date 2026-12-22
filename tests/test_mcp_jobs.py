@@ -24,6 +24,21 @@ ENTRY = Path(mcp_handoff.__file__)
 SERVER = [sys.executable, "-I", "-B", "-S", str(ENTRY)]
 
 
+class Kept:
+    """A connection that stays open when its user closes it."""
+    def __init__(self, db):
+        self.db, self.execute = db, db.execute
+
+    def __enter__(self):
+        return self.db.__enter__()
+
+    def __exit__(self, *a):
+        return self.db.__exit__(*a)
+
+    def close(self):
+        pass
+
+
 class Client:
     def __init__(self, argv, env):
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
@@ -321,6 +336,17 @@ class TestJobs(AdapterEnv):
         again = c.call("run", task="Compare how the three parsers treat broken input and list each difference", to="codex",
                        mode="read", request_id="one")
         self.assertEqual(again["state"], "running", again)
+
+    def test_only_the_job_that_was_meant_is_forgotten(self):
+        """A place in the table is given again once its row is gone."""
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE jobs (seq INTEGER PRIMARY KEY, run_id TEXT)")
+        db.execute("INSERT INTO jobs VALUES (1, 'later')")
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p, jobs._db = Paths(self.hub), lambda: Kept(db)
+        for rid, left in (("earlier", 1), ("later", 0)):
+            jobs._forget(1, rid)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], left)
 
     def test_both_answers_say_what_the_person_has_to_type(self):
         """The one given at once and the one of ccx_show; a provider runs on another tool, which is the one that is held."""

@@ -68,7 +68,7 @@ A project in ccx's catalog keeps its own level: at L1, the default, a job that m
 earlier one. `plan_only` still says who would do it, so the AI can tell you before you decide. The same answer comes when a job is held because of
 settings in the repository that the chosen AI would start programs from: a read job of an AI that cannot leave them out, or any job after an
 earlier one changed them ([threat model](threat-model.md#settings-a-repository-brings-itself)). `next` then holds the line that is for you
-to type. Settings ccx cannot look through answer `not started`: give that job to another AI. A small task can come back as `not started` with
+to type. Such a read job where ccx cannot look through the settings answers `not started`: give it to another AI. A small task can come back as `not started` with
 the reason that doing it yourself is cheaper.
 
 An accept or reject given here is a view. It is shown with the job and is not the person's verdict.

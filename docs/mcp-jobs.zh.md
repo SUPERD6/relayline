@@ -60,7 +60,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 `ccx autonomy set L2 --project 名字`。接着做一件旧活也一样。
 `plan_only` 这时仍会说打算交给谁，AI 可以先告诉你再由你定。仓库自带的设置会让选中的那家 AI 启动程序，
 因此被停下的活也先回答 `needs the person`：只读的活派给不能不加载这些设置的那家，或者之前的活改过这些设置（见[威胁模型](threat-model.zh.md#仓库自带的设置)）。
-这时 `next` 里是留给你自己输入的那一行。ccx 看不清的设置回答 `not started`：换一家 AI 做。很小的活可能回答 `not started`，理由是自己做更划算。
+这时 `next` 里是留给你自己输入的那一行。这样的只读活里，ccx 看不清设置时回答 `not started`：换一家 AI 做。很小的活可能回答 `not started`，理由是自己做更划算。
 
 在这里说的接受或不接受只是一个看法，会跟活一起显示，不算人的结论。
 
