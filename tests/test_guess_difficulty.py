@@ -18,6 +18,7 @@ BRIEF = "Add a parser for the new export format to the importer module, one func
 def p(monkeypatch):
     monkeypatch.setattr(common, "auto_installed", lambda cfg=None: (["codex", "claude"], []))
     monkeypatch.setattr(common, "installed_agents", lambda: ["codex", "claude"], raising=False)
+    monkeypatch.setenv("CCX_AB_RATE", "0")          # no random do-it-yourself sample in what is compared
     return paths()
 
 
