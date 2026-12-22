@@ -38,7 +38,7 @@ from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      codex_repo_settings_off, subagent_switches)
-from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_now, without_launcher_vars
+from .runners import BUILDERS, CLOCK_BASE_AT_START, Outcome, clock_base, execute, proc_start, usage_dict, wall_now, without_launcher_vars
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
@@ -789,13 +789,15 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
             from .usage import codex_children
             for tot in codex_children(sid, since - 5).values():
                 usd += learn.price_usd(p, "codex", spec["model"], usage_dict(
-                    fresh=max(0, tot["input"] - tot["cached"]), cached=tot["cached"], out=tot["output"])) or 0.0
+                    fresh=max(0, tot["input"] - tot["cached"]), cached=tot["cached"], out=tot["output"]),
+                    estimate=True) or 0.0
         else:
             # each entry is one request: its own prompt length picks Haiku's long tier (#814); only rows from
             # this attempt on (#819: a resumed session's files still hold the earlier attempts' sub-agents)
             for c in subagents.claude_children(sid, cwd or Path.cwd(), since=since):
-                usd += learn.price_usd(p, "claude", c["model"] or spec["model"], c["usage"],
-                                       requests=[c["usage"]]) or 0.0
+                # a name without a price (a new model's dated id) counts as the model this run was started with
+                usd += next((x for m in (c["model"] or spec["model"], spec["model"]) if (x := learn.price_usd(
+                    p, "claude", m, c["usage"], requests=[c["usage"]], estimate=True)) is not None), 0.0)
         if usd > cap:
             # 4 places below a cent: a $0.0001 cap read "spent $0.00 (cap $0.00)" in a real run (PR #30)
             def money(x: float) -> str:
@@ -1547,7 +1549,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **base_info,
         # whose run this is, from the first write on, for ccx.nested alone: `ccx_pid` / `pid` come with the sub-agent, and
         # that one write can be refused (Windows). The sweep, `ccx stop` and the others go by those two, as before
-        "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname()},
+        "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname(),
+                       "clock": max(CLOCK_BASE_AT_START, clock_base())},
     }
     if req.review_round and prev:
         first = (prev.get("attempts") or [{}])[0]
