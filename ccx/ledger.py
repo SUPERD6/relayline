@@ -292,6 +292,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     slim = {k: record.get(k) for k in ("run_id", "label", "to", "caller", "caller_vendor", "tier", "start_tier",
                                        "mode", "ok", "ts", "kind", "task", "step", "cwd", "session_id",
                                        "lead_session", "continue_depth", "ephemeral", "mode_source")}
+    if record.get("asked_by"):
+        slim["asked_by"] = record["asked_by"]
     slim["role"] = record.get("role") or (record.get("route") or {}).get("role")
     if record.get("merge_of"):        # a follow-up / spun-off run of a `ccx batch --merge` run: count it with that plan
         slim["merge_of"] = record["merge_of"]

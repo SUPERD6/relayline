@@ -1675,7 +1675,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
     v = _hard(rec, verdict)
     last = atts[-1] if atts else {}
     return {"run_id": rec["run_id"], "piece": piece_run.get(rec["run_id"], rec["run_id"]), "ts": rec.get("ts"),
-            "from": rec.get("caller"), "to": rec.get("to"), "tier": last.get("tier") or rec.get("tier"),
+            "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"), "tier": last.get("tier") or rec.get("tier"),
             "rung": last.get("rung") or rec.get("first_rung"), "rounds": len(atts),
             "usd": _usd(rec), "quota_units": _quota_units(rec, rd.cfg()),
             "running": rec.get("state") == "running", "ok": rec.get("ok"), "kind": rec.get("kind"),
@@ -2238,7 +2238,7 @@ def _run_row(rd: Reader, rec: dict) -> dict:
     task = _visible_brief(d)
     return {"run_id": rec["run_id"], "ts": ts, "project": _pid(root) if root else None,
             "headline": leadview.record_headline(rec),
-            "project_name": root.name if root else "", "from": rec.get("caller"), "to": rec.get("to"),
+            "project_name": root.name if root else "", "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"),
             "rung": last.get("rung") or rec.get("first_rung"), "task": _short(task or rec.get("label") or ""),
             "status": display_status, "display_status": display_status, "running": running, "usd": _usd(rec), "seconds": seconds,
             "summary": _short((rec.get("result") or {}).get("summary") or rec.get("error") or ""),

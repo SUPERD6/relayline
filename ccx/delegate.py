@@ -491,6 +491,14 @@ def _project_context(cwd: Path) -> Path | None:
     return None
 
 
+def _asked_by() -> str | None:
+    """The person's own program (a home assistant, say) this job is for, named by mcp_jobs in CCX_ASKED_BY. It removes
+    private things from its tasks, so ccx adds none: no shared notes, no pointer to the background index. The variable
+    also reaches the review and the fix round, which run in the same process."""
+    name = os.environ.get("CCX_ASKED_BY", "")
+    return name if re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", name) else None
+
+
 def _brief_notes(p: Paths, cfg: dict, to: str, brief: str, cwd: Path) -> str:
     """I6: every sub-agent's brief carries the few shared notes the task is about. A sub-agent never sees the start
     hook's memory delta (`ccx mem delta` prints nothing under CCX_ROLE=subagent, and the hook moves the lead's
@@ -1338,6 +1346,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     git_before = git_pending.inspect(cwd, scratch=git_scratch)
     branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
     ctx = _project_context(cwd)
+    asked_by = _asked_by()
+    private = bool(asked_by) or (prev or {}).get("shared_notes") == "left out"       # going on from such a job keeps it
     # "read-only" alone made gpt-6-luna/low answer once that it had no tool to read files (E8 run, 2026-10-24)
     mode_text = ("read-only: read files and run commands that change nothing (your shell tool works), but do not "
                  "modify files. If finishing really needs edits, do not make them: stop "
@@ -1429,8 +1439,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief,
             mode_text=mode_text, selfcheck=selfcheck, lead_note=lead_note,
             context_line=f"Project context (read first): {ctx}\n" if ctx else "",
-            memory_line=(f"User background index (open only if the task needs it): {p.memory_index}\n"
-                         if p.memory_index.exists() else "") + _brief_notes(p, cfg, req.to, brief, req.cwd.resolve()),
+            memory_line="" if private else (
+                f"User background index (open only if the task needs it): {p.memory_index}\n"
+                if p.memory_index.exists() else "") + _brief_notes(p, cfg, req.to, brief, req.cwd.resolve()),
         )
     fresh_prompt = None
     if cont:
@@ -1461,6 +1472,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     why_rung = rung_why(req, plan, requested, cheap_dispatch, before_budget)   # after role_effort_reason
     record = {
         "run_id": run_id, "label": req.label, "to": plan[0]["agent"], "caller": req.caller,
+        **({"asked_by": asked_by} if asked_by else {}), **({"shared_notes": "left out"} if private else {}),
         **({"parent_run": parent} if parent else {}),
         "task_id": task_id, "dispatch_id": run_id,
         "requested_agent": requested["agent"], "requested_model": requested["model"],

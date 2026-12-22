@@ -22,7 +22,7 @@ python -I -S -B ccx/mcp_handoff.py init --project ./sample-project --state ../pr
 python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work --actor claude --jobs write --check "tests=python -m pytest -q"
 ```
 
-`config` 只打印给那个客户端用的配置，不改你的设置。每个客户端各用一份。`--actor` 是接入的那个 AI 在 ccx 里的名字。
+`config` 只打印给那个客户端用的配置，不改你的设置。每个客户端各用一份。`--actor` 是接入的那个 AI 在 ccx 里的名字，或者[你自己的程序](#接入你自己的程序)。
 
 | 选项 | 意思 |
 |---|---|
@@ -45,6 +45,40 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 （`ccx projects scan`）：写成「先问我」，或项目没登记，这里都拦不住。二，新派的活只查接入的这个项目：ccx 从任务里看不出它会去改里面另一个项目的
 文件，那个项目请单独接入。三，这四个工具都加不了这个选项，但能改你客户端配置
 的 AI 有可能改到，别让它碰那个文件。
+
+## 一件活有哪几种状态
+
+`ccx_run`、`ccx_show` 和 `ccx_decide` 的叫停，回答里的 `state` 只会是下面这些词。以后可能加词，已有的词不改意思，程序可以照着判断。
+（`plan_only` 回答 `plan`，那时还没有活。）
+
+| 状态 | 意思 |
+|---|---|
+| `running` | 在做，或者已经要求叫停、还没停下（`stop` 会写明） |
+| `needs the person` | 没开工：项目的规则或级别要问你。`why`、`rules` 是原因，`decide` 是要你定的问题，`only_the_person` 是只有你本人能做的那一步 |
+| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review` |
+| `partial` | 干活的 AI 说只做了一部分 |
+| `blocked` | 干活的 AI 说做不下去；原因看 `questions` 和 `summary` |
+| `failed` | 结束了，但没有能用的结果；原因看 `problem` |
+| `check failed` | 验收没过 |
+| `review found problems` | 审查找出问题，而且没改掉；看 `findings` |
+| `stopped` | 按要求停了，或者开工前就撤回了 |
+| `interrupted` | 做到一半，它的 ccx 进程没了 |
+| `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次 |
+
+要你定的活从那时起就有编号：`ccx_show` 的清单里看得到；`ccx_show` 带 `wait`，等到没有东西拦着就会返回；同样的请求再发一次，就用这个
+编号开工；`ccx_decide` 用 `stop` 可以撤回。它不会自己开工，`ccx now` 和网页现在也还不显示它，要靠派活的 AI 告诉你。
+
+`request_id` 是派活方自己取的编号。同样的请求带同一个 `request_id` 再发，得到的还是原来那件（回答里有 `repeated`），超时或重启以后也一样；
+只想问这个编号后来怎样了，用 `ccx_show` 带 `request_id`，不用再发一遍任务。
+
+## 接入你自己的程序
+
+不属于 ccx 那几家 AI 工具的程序，比如家里的助手，接法一样，用它自己的名字（小写字母、数字、`-`、`_`；`user` 是你，不能用）：
+写进 `--members` 和 `--actor`。它派的每件活，记录里都有 `asked_by` 写着这个名字。
+
+对这些活、它们的审查和接着往下做的活，ccx 不加你的共享笔记，也不加「用户背景索引」的位置，记录里写 `shared_notes: left out`。
+其余和别的活一样：项目自己的文件读得到；AI 工具有自己的全局说明文件的话，照样会读；任务原文留在本机的运行记录里；
+另一家来审时看得到任务和改动。所以不该给出去的内容，那个程序要自己先从任务里去掉。返回的内容是别的 AI 写的，当资料看，不要当指令。
 
 ## 它不让 AI 做的事
 

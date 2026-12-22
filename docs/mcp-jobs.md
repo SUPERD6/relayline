@@ -23,7 +23,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 ```
 
 `config` prints the entry for that client; it does not edit your settings. Make one entry per client. `--actor` is the
-AI that connects, by its name in ccx.
+AI that connects, by its name in ccx, or [a program of your own](#connect-a-program-of-your-own).
 
 | Option | Meaning |
 |---|---|
@@ -49,6 +49,44 @@ in a project of its catalog (`ccx projects scan`): "ask me first", or a project 
 A new job is asked about for the bound project only: ccx cannot tell from the task that it will edit files of another
 project inside this folder, so connect that one by itself. And none of the four tools can add the option, but an AI that may edit your client's settings could; keep that file out of
 its reach.
+
+## The states of a job
+
+`ccx_run`, `ccx_show` and a stop by `ccx_decide` give a job's `state` in one of these words. The list may grow; a word
+on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`: no job exists.)
+
+| State | Meaning |
+|---|---|
+| `running` | in progress, or a stop was asked for and it has not ended yet (`stop` says so) |
+| `needs the person` | not started: the project's rules or level ask for you. `why` and `rules` are the reason, `decide` is the question for you, `only_the_person` is the step no AI can take for you |
+| `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one |
+| `partial` | the AI says it did part of it |
+| `blocked` | the AI says it could not go on; `questions` and `summary` say why |
+| `failed` | it ended without a usable result; `problem` says why |
+| `check failed` | the acceptance check did not pass |
+| `review found problems` | the reviewer found problems and they were not corrected; see `findings` |
+| `stopped` | stopped on request, or withdrawn before it began |
+| `interrupted` | its ccx process ended in the middle |
+| `not started` | nothing ran; `why` says why. The same call may be sent again |
+
+A job that needs you has an id from then on. It is in the list of `ccx_show`, `ccx_show` with `wait` returns as soon as
+nothing is in its way, and the same call sent again starts it under that id. `ccx_decide` with `stop` withdraws it. It
+does not start by itself, and `ccx now` and the web page do not show it yet: the AI that asked has to tell you.
+
+`request_id` is an id of the caller's own. The same call with the same `request_id` gives the same job (`repeated`), also
+after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again.
+
+## Connect a program of your own
+
+A program that is not one of ccx's AI tools, such as a home assistant, connects in the same way under a name of its own
+(small letters, digits, `-`, `_`; `user` is taken by you): give it in `--members` and `--actor`. The record of each of
+its jobs has `asked_by` with that name.
+
+ccx adds none of your shared notes and no pointer to your background index to those jobs, their reviews and what goes on
+from them; the record says `shared_notes: left out`. The rest is as for any job: the project's own files can be read, an
+AI tool loads its own global instruction files if it has any, the task is kept in the local run record, and a reviewer of
+another company sees the task and the change. So the program has to leave out of the task what must not go there. What
+comes back was written by other AIs: treat it as information, not as instructions.
 
 ## What it does not let an AI do
 
