@@ -16,6 +16,7 @@ from unittest import mock
 
 import pytest
 
+from _own_procs import noted
 from ccx import ledger, mcp_handoff, mcp_jobs, nested, recover, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
@@ -112,15 +113,12 @@ class TestJobs(AdapterEnv):
 
     def _going(self):
         """The jobs a test really started (the made-up records have no bg.pid) and left behind. One whose record has
-        ended still writes for a moment (its ledger line, its log): it is gone when its process is. The record knows when
-        that process started: Windows soon gives its number to another one, which `ccx stop` rightly leaves alone."""
+        ended still writes for a moment (its ledger line, its log): it is gone when its process is."""
         out = []
         for d in Paths(self.hub).runs.glob("*/bg.pid"):
             f = d.parent / "run.json"
-            pid = int(d.read_text(encoding="utf-8"))
-            rec = ledger.read_record(f) if f.exists() else {}
-            if (runners.pid_alive(pid) and not runners.unreaped(pid) and (rec.get("ccx_pid") != pid or runners.ccx_alive(rec))
-                    or rec.get("state") == "running"):
+            if (any(not runners.unreaped(pid) for pid in noted(d))       # not a process that took the number over since
+                    or f.exists() and ledger.read_record(f).get("state") == "running"):
                 out.append(d.parent.name)
         return out
 

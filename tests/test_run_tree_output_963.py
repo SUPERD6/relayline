@@ -11,8 +11,10 @@ from pathlib import Path
 
 import pytest
 
+from _own_procs import noted
+
 from ccx import workspace
-from ccx.runners import pid_alive
+from ccx.runners import kill_tree, pid_alive
 from ccx.workspace import _Pipe, _run_tree, run_check
 
 # writes each piece as it is (os.write, no newline translation) to fd 1 or 2, then hangs if asked
@@ -54,13 +56,12 @@ def recorded(f: Path) -> list[int]:
     return [int(f.read_text())] if f.exists() else []
 
 
-def clean_up(pids: list[int]) -> None:
-    for pid in pids:                           # our own recorded pids, left only if an assertion failed
-        if pid_alive(pid):
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
-            else:
-                os.kill(pid, 9)
+def clean_up(*files: Path) -> None:
+    for pid in [p for f in files for p in noted(f)]:      # our own recorded pids, left only if an assertion failed
+        if os.name == "nt":
+            kill_tree(pid)
+        else:
+            os.kill(pid, 9)
 
 
 @pytest.fixture
@@ -68,7 +69,7 @@ def writer(tmp_path):
     (tmp_path / "w.py").write_text(WRITER, encoding="utf-8", newline="")
     BEFORE[0] = readers()                      # an earlier test's give-up may leave readers draining a held pipe
     yield tmp_path
-    clean_up(recorded(tmp_path / "pid-963.txt"))
+    clean_up(tmp_path / "pid-963.txt")
 
 
 def test_a_normal_end_gives_what_text_mode_gives(writer):
