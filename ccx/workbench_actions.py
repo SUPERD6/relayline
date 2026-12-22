@@ -127,6 +127,11 @@ def _archives(p, rec: dict) -> bool:
         return False
 
 
+def _moved(now: dict, item: dict) -> list[str]:
+    """What differs between a queue item now and as the page read it, of what a verdict depends on."""
+    return [k for k in ("run", "live", "status", "verdict", "worktree") if now.get(k) != item.get(k)]
+
+
 def _queue_busy(root: Path) -> bool:
     from .commands.workqueue import runner
     return runner(root) is not None
@@ -141,11 +146,26 @@ class Clerk:
         self.pending: dict[str, dict] = {}
 
     def _find(self, key: str, revision: str, action: str):
-        """The item as the records say now: a fresh read, never a cached last-good copy."""
-        index, entries = workbench.collect(ui.Reader(self.p, keep_last=False), self.project, self.days)
+        """The item as the records say now: a fresh read, never a cached last-good copy. A file another program holds
+        for a moment is asked for again, as `queue.load` does (#1580)."""
+        rd = ui.Reader(self.p, keep_last=False, wait=3)
+        index, entries = workbench.collect(rd, self.project, self.days)
         entry = entries.get(key)
+        # Without its queue a piece is not listed, or its run stands alone: "changed" would be the wrong reason.
+        held = {root for f in rd.shut for root in f.parents if queue.journal(root) == f}
+        piece = entry and (entry.item or str((entry.record or {}).get("label") or "").startswith("q:"))
+        if action != "reply" and (piece and entry.root in held if entry else held):
+            raise Refused("queue_unreadable")
         if entry is None:
             raise Refused("changed", now=None)
+        if action != "reply" and entry.item:
+            # The page also shows a queue with lines no queue command accepts: refuse here, before the first write.
+            try:
+                now = queue.load(entry.root)["items"].get(entry.item["id"]) or {}
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise Refused("queue_unreadable") from None
+            if _moved(now, entry.item):
+                raise Refused("changed", now=entry.row)
         if entry.row["revision"] != revision or action not in entry.row["actions"]:
             raise Refused("changed", now=entry.row)
         if not entry.root.is_dir():
@@ -300,7 +320,7 @@ class Clerk:
         if item:
             with queue._lock(root):
                 now = queue.load(root)["items"].get(item["id"]) or {}
-                changed = [k for k in ("run", "live", "status", "verdict", "worktree") if now.get(k) != item.get(k)]
+                changed = _moved(now, item)
                 if changed:
                     # No command to finish it: `ccx q done` verifies the run the item is bound to now, which may be
                     # another one, and would write this verdict again without its note. `changed` names what moved
@@ -317,7 +337,7 @@ class Clerk:
             out.update({k: v for k, v in queue.propagate(root).items() if v})
         ability.after_verdict(self.p)
         saved = ledger.load_run(self.p, rid).get("verdict") or {}
-        event = ui.Reader(self.p).lines(self.p.ledger, ui._verdict_rows, {}).get(rid) or {}
+        event = ledger.read_verdicts(self.p).get(rid) or {}
         settled = (queue.load(root)["items"].get(item["id"]) or {}) if item else None
         if (saved.get("ok") is not ok or saved.get("soft") or saved.get("note") != job["text"]
                 or saved.get("reason") != job["reason"] or event.get("ok") is not ok or event.get("soft")

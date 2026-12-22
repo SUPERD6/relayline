@@ -94,6 +94,9 @@ def _file(root: Path) -> Path:
     return _dir(root) / "board.jsonl"
 
 
+journal = _file             # its public name, for who reads it a few new lines at a time (`read_entry` for each)
+
+
 def _json(f: Path) -> dict:
     try:
         return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
@@ -150,22 +153,22 @@ def norm(who: str, allow_all: bool = False) -> str:
     return f"{v}:{rest}" if rest else v
 
 
+def read_entry(line: str) -> dict | None:
+    """One board line, the only place that knows its shape (#1567): a record, or None when it is blank, damaged or has
+    no place in the order (not an object, no numeric id)."""
+    try:
+        e = memory.loads_line(line.strip())
+    except json.JSONDecodeError:
+        return None
+    return e if isinstance(e, dict) and type(e.get("id")) is int else None
+
+
 def entries(root: Path) -> list[dict]:
-    """The board's records; a line with no place in the order (not an object, no numeric id) is left out."""
+    """The board's records; a line `read_entry` cannot read is left out."""
     f = _file(root)
     if not f.exists():
         return []
-    out = []
-    for line in memory.log_lines(memory.read_log_text(f)):
-        line = line.strip()
-        if line:
-            try:
-                e = memory.loads_line(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(e, dict) and type(e.get("id")) is int:
-                out.append(e)
-    return out
+    return [e for line in memory.log_lines(memory.read_log_text(f)) if (e := read_entry(line)) is not None]
 
 
 def _ensure_ignored(root: Path) -> list[str]:
