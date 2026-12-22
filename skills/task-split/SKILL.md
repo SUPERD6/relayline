@@ -1,6 +1,6 @@
 ---
 name: task-split
-description: Break a large or explicitly requested task into checkable pieces and dependencies. Use for complex multi-hour work or "怎么拆分/拆成几块" (a plan only, no cost estimates needed); "分工做" (split and get it done) is project-manager.
+description: Split multi-hour work into checkable pieces and dependencies ("怎么拆分/拆成几块"; plan only, no cost estimates needed). "分工做" → project-manager if installed, else your own dispatch.
 ---
 
 # Task split

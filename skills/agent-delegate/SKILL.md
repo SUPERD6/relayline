@@ -1,6 +1,6 @@
 ---
 name: agent-delegate
-description: Execute an authorized cross-agent delegation through ccx and verify the result, or offer one in a line before a large, checkable piece of work (the person decides). Use for "派给 Codex/Claude", an approved handoff, or that offer; "分工做" is project-manager; token saving alone does not start a delegation.
+description: Delegate approved work to another agent via ccx and verify it, or offer one before big checkable work ("派给 Codex/Claude"). "分工做" → project-manager if installed, else your own dispatch; token saving alone does not start a delegation.
 ---
 
 # Delegate to the other agent with ccx
