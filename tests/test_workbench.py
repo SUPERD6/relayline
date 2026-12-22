@@ -208,16 +208,21 @@ def test_one_sided_receipt_is_shown_as_unconfirmed(tmp_path, desk):
     assert detail["note"] == "read result"
 
 
-def test_queue_membership_must_be_readable_and_unique(tmp_path, desk, monkeypatch):
+def test_queue_membership_must_be_readable_and_unique(tmp_path, desk):
     root = tmp_path / "work"
     _run(desk.p, root, label="q:q1")
     queue.add(root, "job", "brief")
     queue.update(root, "q1", run="receipt", status="done")
     assert "accept" in _find(desk, queue_id="q1")["actions"]
-    with monkeypatch.context() as m:
-        m.setattr(queue, "load", lambda path: (_ for _ in ()).throw(OSError("cannot read queue")))
-        missing = _find(desk, run_id="receipt")
-        assert missing["status"] == "conflict" and not missing["actions"]
+    f = queue.journal(root)
+    kept = f.rename(f.with_name("kept"))
+    f.mkdir()                                       # there, but it cannot be opened (#1567: read by ui.Reader.records)
+    missing = _find(desk, run_id="receipt")
+    assert missing["status"] == "conflict" and not missing["actions"]
+    assert desk.snapshot()["incomplete"] == 1
+    f.rmdir()
+    kept.rename(f)
+    assert "accept" in _find(desk, queue_id="q1")["actions"]
     _run(desk.p, root, "other", label="q:q1", resumed_from="receipt", resume_chain=1)
     assert _find(desk, queue_id="q1")["status"] == "history"
     orphan = _find(desk, run_id="other")

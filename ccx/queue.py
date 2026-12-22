@@ -43,6 +43,9 @@ def _file(root: Path) -> Path:
     return qdir(root) / "queue.jsonl"
 
 
+journal = _file             # its public name, for who reads it a few new lines at a time (`read_event` for each)
+
+
 _WINDOWS = os.name == "nt"
 
 
@@ -301,8 +304,23 @@ def _events(lines, *, skip_damaged=True):
         yield event
 
 
+def read_event(line: str) -> dict | None:
+    """One queue line for a reader that shows the rest and counts what it could not read (the page, the workbench,
+    `ccx now`): an event `from_events` can replay, or None. `load`, which writers trust, refuses instead (#1447)."""
+    from .ledger import _is_finite_num
+    from .memory import loads_line
+    try:
+        ev = loads_line(line.strip())
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(ev, dict) or not _is_finite_num(ev.get("ts")) or not _is_finite_num(ev.get("updated", 0)):
+        return None
+    known = ev.get("ev") == "meta" or ev.get("ev") in ("add", "update") and isinstance(ev.get("id"), str)
+    return ev if known else None
+
+
 def from_events(root: Path, events) -> dict:
-    """Replay the queue, also used by readers that account for unreadable lines."""
+    """Replay the queue: the events of `load`, or those `read_event` took."""
     items, order, meta = {}, [], {}
     for ev in events:
         if ev.get("ev") == "add":

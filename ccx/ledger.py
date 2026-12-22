@@ -595,34 +595,43 @@ def rows(p: Paths) -> list[dict]:
     return read(p.ledger, lambda: _read_rows(p))
 
 
-def _ledger_row(line: str) -> dict | None:
-    """Return a ledger object, or None for a blank, damaged or non-object line."""
+def read_row(line: str) -> dict | None:
+    """One ledger line, the only place that knows its shape (#1567): a row, or None when it is blank, damaged, not an
+    object, or a verdict or dismissal that names no run."""
     try:
-        row = loads_line(line)
+        row = loads_line(line.strip())
     except ValueError:  # includes JSONDecodeError and integers over Python's digit limit
         return None
-    return row if isinstance(row, dict) else None
+    if not isinstance(row, dict) or row.get("type") in ("verify", "dismiss") and not isinstance(row.get("run_id"), str):
+        return None
+    return row
+
+
+def last_verdicts(rows_: list[dict]) -> dict[str, dict]:
+    """run id -> its latest verdict row."""
+    return {r["run_id"]: r for r in rows_ if r.get("type") == "verify"}
 
 
 def unreadable_lines(p: Paths) -> int:
     """Count skipped nonblank lines without exposing their contents or changing the file."""
     if not p.ledger.exists():
         return 0
-    return sum(_ledger_row(line) is None for line in log_lines(read_log_text(p.ledger)) if line.strip())
+    return sum(read_row(line) is None for line in log_lines(read_log_text(p.ledger)) if line.strip())
 
 
 def _read_rows(p: Paths) -> list[dict]:
     if not p.ledger.exists():
         return []
-    out = []
-    for line in log_lines(read_log_text(p.ledger)):     # cut at "\n" only; a line with a non-UTF-8 byte is a damaged row (#1000)
-        row = _ledger_row(line)
-        if row is None:
-            continue
+    # cut at "\n" only; a line with a non-UTF-8 byte is a damaged row (#1000)
+    return finish_rows([row for line in log_lines(read_log_text(p.ledger)) if (row := read_row(line)) is not None])
+
+
+def finish_rows(rows_: list[dict]) -> list[dict]:
+    """What `rows` adds to the rows as written (changes them in place): the quota units of runs, and `dismissed`."""
+    for row in rows_:
         if not row.get("type") or row.get("type") == "selfrun":
             row["quota_units"] = row_quota(row)
-        out.append(row)
-    return _mark_dismissed(out)
+    return _mark_dismissed(rows_)
 
 
 def _mark_dismissed(rows_: list[dict]) -> list[dict]:
@@ -695,7 +704,7 @@ def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
     write_log_text(bak, "\n".join(lines) + "\n")
     new = []
     for line in lines:
-        row = _ledger_row(line)
+        row = read_row(line)
         if row is None:
             if line.strip():
                 out["unreadable_lines"] += 1

@@ -246,8 +246,7 @@ def thread_messages(es) -> list[dict]:
             and e.get("kind") != "run" and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)]
 
 
-def _threads(rd, root, since, cfg):
-    es = thread_messages(ui.board_entries(rd, root))
+def _threads(rd, root, es, since, cfg):
     counts = Counter(e["id"] for e in es)
     waits = {w["id"]: w["kind"] for w in ui._waits(rd, root, es, cfg)}
     threads = defaultdict(list)
@@ -369,7 +368,7 @@ def _bound_run(item):
     return item.get("live") if item.get("status") == "doing" else item.get("run")
 
 
-def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *, load_queue=None, scratch=None):
+def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *, scratch=None):
     """Return a small public index plus private lookup entries. No writes, polling agents or CLI calls."""
     from .demo import is_demo
     now = time.time() if now is None else now
@@ -390,7 +389,8 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
     roots = {scope} if scope else {r for r in catalog if demo or not ui.is_scratch(r, scratch)}
     if scope and days is None:
         roots.add(group(scope))  # the main checkout can have a board or queue even without runs
-    events = rd.lines(rd.p.ledger, ui._verdict_rows, {})
+    rd.skipped.clear()                               # counted again below, for the files this page shows
+    events = ledger.last_verdicts(rd.records(rd.p.ledger, ledger.read_row))
     runs, observed, locations = defaultdict(dict), {}, {}
     incomplete = 0
     try:
@@ -424,10 +424,9 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
     entries, shown, visible = {}, {}, {}
     for root in sorted(roots):
         rows = []
-        qfile = queue.qdir(root) / "queue.jsonl"
         try:
-            load = load_queue or queue.load
-            items = queue.view(load(root), queue.failure_limit(cfg))["items"] if qfile.is_file() else {}
+            q = queue.from_events(root, rd.records(queue.journal(root), queue.read_event))
+            items = queue.view(q, queue.failure_limit(cfg))["items"] if q["items"] else {}
             linked = Counter(_bound_run(it) for it in items.values() if _bound_run(it))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1
@@ -461,7 +460,10 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
         work = [e for e in rows if e.row["status"] != "history" and (e.item or {}).get("status") != "split"]
         progress = {"total": len(work), "accepted": sum(e.row["status"] == "accepted" for e in work)}
         try:
-            rows.extend(_threads(rd, root, since, cfg))
+            es = ui.board_entries(rd, root)
+            said = thread_messages(es)
+            incomplete += sum(e.get("kind") != "run" for e in es) - len(said)      # a message with no thread or writer
+            rows.extend(_threads(rd, root, said, since, cfg))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
             incomplete += 1
         # Linked worktrees of one repository show as that repository; row keys and writes keep their own folder.
@@ -482,7 +484,8 @@ def collect(rd: ui.Reader, project: Path | None, days: float | None, now=None, *
     projects.sort(key=lambda p: (-p["last"], p["name"].casefold()))
     tasks = sorted((e.row for e in entries.values()), key=lambda t: (ORDER.index(t["status"]), -(t["at"] or 0)))
     return {"version": 1, "generated": now, "demo": demo, "lang": ui.ui_lang(cfg), "days": days,
-            "attention": ATTENTION, "incomplete": incomplete, "projects": projects, "tasks": tasks}, entries
+            "attention": ATTENTION, "incomplete": incomplete + sum(rd.skipped.values()), "projects": projects,
+            "tasks": tasks}, entries
 
 
 class Desk:

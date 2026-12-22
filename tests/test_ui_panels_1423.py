@@ -94,7 +94,7 @@ def test_config_fallback_and_repair_across_nested_reads(server):
     data = fetch(server, "/api/data")
     assert set(data) == set("v generated lang poll_s beat_s demo billing start projects running quota leads agents "
                             "maps measured_ref discussions conversations track track_min suggestions suggestions_total "
-                            "others others_total month inbox today week".split())
+                            "others others_total month inbox today week unreadable_lines".split())
     assert set(fetch(server, "/api/quota")) == {"quota"}
     p.settings.write_text('[ui]\nlang="zh"\n[billing]\nmode="subscription"', encoding="utf-8")
     assert fetch(server, "/api/data")["lang"] == "zh"

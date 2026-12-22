@@ -1,13 +1,12 @@
 """A one-shot, read-only card of the current project's open work."""
 from __future__ import annotations
 
-import json
 import runpy
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import ledger, printed, queue, ui, workbench
+from . import ledger, printed, ui, workbench
 from .agents import now_github, now_sessions
 from .config import data_dir
 
@@ -20,7 +19,7 @@ LIMIT = 1200
 
 
 class _Reader(ui.Reader):
-    """Count damaged journal lines that the polling reader normally skips silently."""
+    """Also counts the damaged JSON files the polling reader skips (`Reader.skipped` counts the journal lines)."""
 
     def __init__(self, p):
         super().__init__(p, keep_last=False)
@@ -55,62 +54,12 @@ class _Reader(ui.Reader):
             self.bad += 1
             return None
 
-    def _records(self, path):
-        try:
-            with path.open("rb") as f:
-                for raw in f:
-                    if not raw.strip():
-                        continue
-                    try:
-                        line = raw.decode("utf-8")
-                        record = json.loads(line)
-                    except (ValueError, RecursionError):
-                        if not raw.endswith(b"\n"):
-                            return  # an unfinished final line may still be arriving
-                        self.bad += 1
-                        continue
-                    if not isinstance(record, dict):
-                        self.bad += 1
-                        continue
-                    yield line, record
-        except FileNotFoundError:
-            pass
-        except OSError:
-            self.bad += 1
-
     def _exclude(self, record):
         # Same fields as context_share._sub_sessions, during the existing read.
         if isinstance(sid := record.get("session_id"), str):
             self.sub_sessions.add(sid)
         if isinstance(ids := record.get("sessions"), list):
             self.sub_sessions.update(s for s in ids if isinstance(s, str))
-
-    def lines(self, f, fold, start):
-        if fold not in (ui._verdict_rows, ui._fold_board):
-            return super().lines(f, fold, start)
-        for line, record in self._records(f):
-            if fold is ui._verdict_rows:
-                self._exclude(record)
-            if fold is ui._fold_board and (type(record.get("id")) is not int or
-                                           (record.get("kind") != "run" and not workbench.thread_messages([record]))):
-                self.bad += 1
-                continue
-            if record.get("type") == "verify" and not isinstance(record.get("run_id"), str):
-                self.bad += 1
-                continue
-            start = fold(start, line)
-        return start
-
-    def load_queue(self, root):
-        def events():
-            for _, row in self._records(queue.qdir(root) / "queue.jsonl"):
-                item_event = row.get("ev") in ("add", "update") and isinstance(row.get("id"), str)
-                if ((item_event or row.get("ev") == "meta") and ledger._is_finite_num(row.get("ts"))
-                        and ("updated" not in row or ledger._is_finite_num(row["updated"]))):
-                    yield row
-                else:
-                    self.bad += 1
-        return queue.from_events(root, events())
 
 
 def _group(row, item):
@@ -221,7 +170,9 @@ def _checkpoints(root, items, reader):
 def collect(p, cwd: Path, *, offline=False, refresh=False) -> dict:
     root = ui.project_root(str(cwd))
     reader = _Reader(p)
-    index, entries = workbench.collect(reader, root, days=None, load_queue=reader.load_queue)
+    index, entries = workbench.collect(reader, root, days=None)
+    for row in reader.records(p.ledger, ledger.read_row):
+        reader._exclude(row)
     items = list(_work(entries))
     project = ui.shown_project(root)
     items.extend(_checkpoints(project, items, reader))

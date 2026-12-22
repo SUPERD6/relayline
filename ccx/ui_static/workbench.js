@@ -219,7 +219,7 @@
     $("sync").textContent = online ? t("更新于 ","Updated ") + date(data.generated) : t("已离线","Offline");
     $("notice").hidden = online && !data?.incomplete;
     $("notice").textContent = error ? errorText(error) : data?.incomplete ?
-      t("部分记录无法读取。请刷新后核对。","Some records could not be read. Refresh and verify.") : "";
+      t("有 "+data.incomplete+" 条记录无法读取。请刷新后核对。",data.incomplete+" record(s) could not be read. Refresh and verify.") : "";
   }
   const projectOf = p => data.projects.find(proj => proj.key === p);
   const filterNames = () => ({

@@ -143,6 +143,19 @@ def test_unreadable_lines_are_counted_and_the_rest_stays(p, work, source, case):
     assert ui.collect(p, work, rd=rd)["unreadable_lines"] == 0
 
 
+def test_a_file_that_cannot_be_opened_is_counted(p, work):
+    f = work / ".ccx" / "board.jsonl"
+    f.write_bytes(MESSAGES[0] + b"\n")
+    page, desk = ui.Reader(p), ui.Reader(p, keep_last=False)
+    assert ui.board_entries(page, work) == ui.board_entries(desk, work) != []
+    f.unlink()
+    f.mkdir()
+    assert [e["id"] for e in ui.board_entries(page, work)] == [1] and ui.board_entries(desk, work) == []
+    assert page.skipped[f] == desk.skipped[f] == 1
+    f.rmdir()
+    assert ui.board_entries(page, work) == [] and page.skipped[f] == 0       # no board is not a damaged one
+
+
 @pytest.mark.parametrize("event", ["verify", "dismiss"])
 @pytest.mark.parametrize("rid", [None, 3, ["r1"], {}])
 def test_a_verdict_that_names_no_run_is_unreadable(p, work, event, rid):
@@ -166,7 +179,7 @@ def test_the_pages_say_the_number():
     assert "D.unreadable_lines" in app and 't("unreadable_lines"' in app
     strings = json.loads((STATIC / "strings.json").read_text(encoding="utf-8"))
     assert all("{n}" in strings[lang]["unreadable_lines"] for lang in ("en", "zh"))
-    assert "data.incomplete +" in (STATIC / "workbench.js").read_text(encoding="utf-8")
+    assert '+data.incomplete+' in (STATIC / "workbench.js").read_text(encoding="utf-8")
 
 
 # ---- guard: nobody else opens or parses these three files

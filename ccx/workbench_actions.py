@@ -318,7 +318,7 @@ class Clerk:
             out.update({k: v for k, v in queue.propagate(root).items() if v})
         ability.after_verdict(self.p)
         saved = ledger.load_run(self.p, rid).get("verdict") or {}
-        event = ui.Reader(self.p).lines(self.p.ledger, ui._verdict_rows, {}).get(rid) or {}
+        event = ledger.last_verdicts(ledger.rows(self.p)).get(rid) or {}
         settled = (queue.load(root)["items"].get(item["id"]) or {}) if item else None
         if (saved.get("ok") is not ok or saved.get("soft") or saved.get("note") != job["text"]
                 or saved.get("reason") != job["reason"] or event.get("ok") is not ok or event.get("soft")

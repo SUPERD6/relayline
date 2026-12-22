@@ -218,7 +218,7 @@
       walk(tk.pieces, (p, ch) => { if (p.status === "run") running++; if (p.act) todos.push({pr, tk, p, ch}); });
     }
     const ct = convTodos();
-    let h = banner() + `<h1>${t("ov_title")}</h1>` + todayHTML();
+    let h = banner() + `<h1>${t("ov_title")}</h1>` + todayHTML() + unreadHTML();
     if (!tasks) {
       h += `<p class="lead">${t("empty")}</p>` + startHTML() + (ct.length ? `<h2>${t("todo_all")}</h2><div class="todo">${convTodoHTML(ct)}</div>` : "")
         + sugHTML() + leadsHTML() + discRecentHTML() + othersHTML() + weekHTML();
@@ -257,6 +257,8 @@
     return `<a class="${KCLS[kind]}" href="${link}"><span class="kchip k-${kind}">${t("k_" + kind)}</span><b>${action}</b>`
       + `<span class="said">${said}</span><span class="where">${place}</span></a>`;
   }
+  /* #1567: lines of the ledger, a board or a queue that ccx could not read: what they said is missing on this page */
+  function unreadHTML() { return D.unreadable_lines ? `<p class="stat"><span class="warn">${t("unreadable_lines", {n: D.unreadable_lines})}</span></p>` : ""; }
   function cut(s, n) { s = String(s || ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
   /* U4: every run going on now, with its agent, time so far, tokens when known, and the piece's own stop button
      (the same prepare -> exact command -> second click as everywhere; a snapshot shows the command) */
@@ -385,7 +387,7 @@
     if (!ms.length) return renderOverview();          /* nothing worked on yet: the overview's first steps */
     const m = ms.find(x => x.id === pid) || ms.find(x => x.id === MAPPID) || busiest(ms), pr = findProject(m.id);
     MAPPID = m.id;                                    /* the next poll keeps this project, it never jumps */
-    let h = banner() + `<h1>${t("map_title", {p: m.name})}</h1>` + todayHTML() + `<p class="lead">${t("map_intro")}</p>`;
+    let h = banner() + `<h1>${t("map_title", {p: m.name})}</h1>` + todayHTML() + unreadHTML() + `<p class="lead">${t("map_intro")}</p>`;
     if (ms.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + ms.map(x =>
       `<a class="chip${x.id === m.id ? " cur" : ""}" href="${mapHref(x.id)}"${x.id === m.id ? ` aria-current="page"` : ""}>${esc(x.name)}</a>`).join("") + `</nav>`;
     return h + mapWaitHTML() + `<div class="map"><section class="m-top">${mapSpendHTML(m)}</section>`
