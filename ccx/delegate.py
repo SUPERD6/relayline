@@ -2118,7 +2118,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             capacity_signal = capacity.signal(cfg, oc, so, se)
         if capacity_signal:
             oc.kind = "capacity"
-        recovered, partial = None, False
+        recovered, partial = None, oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
         # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
         # final usage line and no price of its own: read back like a stopped one
         lost = oc.kind == "error" and bool(oc.started_at) and oc.cost_usd is None
