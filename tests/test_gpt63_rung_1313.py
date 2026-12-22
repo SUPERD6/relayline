@@ -26,7 +26,7 @@ class TestGpt63Rung(unittest.TestCase):
 
     def test_is_a_priced_rung(self):
         got = rungs(self.pri, MODEL)
-        self.assertEqual(set(got), {"xhigh", "max"})
+        self.assertEqual(set(got), {"low", "medium", "high", "xhigh", "max"})
         for r in got.values():
             self.assertIn(r["price"], self.pri["prices"])
             self.assertEqual(self.pri["prices"][r["price"]]["input"], 8.0)
@@ -44,6 +44,19 @@ class TestGpt63Rung(unittest.TestCase):
         self.assertTrue(res["pick"]["rung"].startswith(f"codex:{MODEL}:"))
         for rung in res["pick"].get("escalates_to", []):
             self.assertIn(MODEL, rung)
+
+    def test_only_listed_model_gets_less_effort_for_a_smaller_task(self):
+        only = {**self.pri, "rungs": [r for r in self.pri["rungs"] if r["model"] == MODEL]}
+        ability = {r["effort"]: r["theta"] for r in only["rungs"]}
+        got = [ability[tr.route(b, only, self.state, ["codex"], tradeoff="fast")["pick"]["rung"].split(":")[-1]]
+               for b in (2, 3, 4, 5, 6, 7, 8)]
+        self.assertEqual(got, sorted(got))                          # never less for a harder one
+        self.assertLess(got[0], got[-1])
+        self.assertEqual(tr.route(2, only, self.state, ["codex"], tradeoff="save")["pick"]["rung"], f"codex:{MODEL}:low")
+        tried = {**self.state, "counts": {f"codex:{MODEL}:xhigh": 5}}      # one effort with outcomes hides no other
+        self.assertEqual(tr.route(2, only, tried, ["codex"], tradeoff="save")["pick"]["rung"], f"codex:{MODEL}:low")
+        rows = tr.route(2, self.pri, tried, ["codex"])["rows"]             # with other models there: as before
+        self.assertEqual([r["rung"] for r in rows if MODEL in r["rung"]], [f"codex:{MODEL}:xhigh"])
 
     def test_equal_strength_sibling_is_no_escalation(self):
         state = {**self.state, "counts": {f"codex:{MODEL}:xhigh": 3, f"codex:{MODEL}:max": 3}}   # measured: in the ladder
