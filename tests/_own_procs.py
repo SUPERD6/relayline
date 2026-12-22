@@ -4,6 +4,7 @@ Windows gives the number of an ended process to a new one within moments, and te
 that ends "number 1234" may end another test's process, which then exits with 1 and says nothing. So a number is only
 ended while it is provably still the process the test started; on Windows an unknown one is left alone."""
 import os
+from contextlib import suppress
 from pathlib import Path
 
 from ccx.runners import kill_tree, pid_alive, proc_start, same_process
@@ -18,9 +19,11 @@ def is_own(pid, start) -> bool:
 
 
 def end_own(pid, start) -> None:
-    """End the process with this start and what it started."""
-    if is_own(pid, start):
-        kill_tree(pid)
+    """End the process with this start and what it started. Off Windows kill_tree reaches a process group by its
+    leader's number only: any other process is ended by itself."""
+    if is_own(pid, start) and not kill_tree(pid) and os.name != "nt" and pid_alive(pid):
+        with suppress(OSError):
+            os.kill(pid, 9)
 
 
 def began_before(pid, when: float) -> bool:

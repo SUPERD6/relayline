@@ -30,6 +30,17 @@ def test_only_the_process_with_the_noted_start_is_ended(child):
     child.wait(20)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="process groups")
+def test_a_process_that_does_not_lead_its_group_is_ended_too():
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])      # in this test run's own group
+    try:
+        end_own(proc.pid, proc_start(proc.pid))
+        proc.wait(20)
+    finally:
+        proc.kill()
+        proc.wait(20)
+
+
 def test_a_number_written_before_its_process_began_is_not_ours(child, tmp_path):
     file = tmp_path / "pids"
     assert noted(file) == []
