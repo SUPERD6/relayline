@@ -154,15 +154,50 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
         record["git_held"] = sorted(risky)[:KEPT]
         found = next(iter(before), None) or _dirs(cwd)[1] / "config"
         try:
-            holds.hold("git", cwd, look_at=found, names=record["git_held"], repo=found.parent, run_id=run_id,
-                       why="ccx starts no git and no sub-agent in this repository, and you should run no git there "
-                           f"either, because {by or f'run {run_id}'} changed settings that make git start a program or "
-                           "read from another place")
+            _hold(cwd, found, record["git_held"], run_id, by)
         except OSError:                          # the hub cannot be written: this one ends all the same, and says so
-            record["git_held"] = [NOT_KEPT, *record["git_held"]][:KEPT]
+            record.update(git_held=[NOT_KEPT, *record["git_held"]][:KEPT], git_held_at=str(found))
     elif other := holds.held(cwd, "git"):
         record["git_held"] = [NOT_READ] if other["kind"] is None else (other["names"] or [UNREADABLE])[:KEPT]
+        if other.get("unwritten"):
+            record.update(git_held=[NOT_KEPT, *record["git_held"]][:KEPT], git_held_at=other["look_at"])
     return bool(record.get("git_held"))
+
+
+def _hold(cwd: Path, found: Path, names: list[str], run_id: str | None, by: str = "") -> None:
+    holds.hold("git", cwd, look_at=found, names=names, repo=found.parent, run_id=run_id,
+               why="ccx starts no git and no sub-agent in this repository, and you should run no git there either, "
+                   f"because {by or f'run {run_id}'} changed settings that make git start a program or read from "
+                   "another place")
+
+
+def not_kept(record: dict) -> bool:
+    """The run was stopped, and no hold says so: the next process of ccx would start git there."""
+    return (record.get("git_held") or [])[:1] == [NOT_KEPT]
+
+
+def hold_again(prev: dict) -> bool:
+    """Before a run that was stopped goes on: write down now what could not be written then, so that a person is asked
+    (`holds.free` comes next). While it still cannot be, holds.py keeps it for this process, which is refused as well.
+    True when `prev` changed."""
+    if not not_kept(prev):
+        return False
+    cwd = Path(prev["cwd"])
+    try:
+        _hold(cwd, Path(prev.get("git_held_at") or cwd / ".git" / "config"), prev["git_held"][1:], prev.get("run_id"))
+    except OSError:
+        return False
+    prev["git_held"] = prev["git_held"][1:]
+    return True
+
+
+def way_out(record: dict) -> str:
+    """What a person does about `git_held`, after "a person": for the lines that point to said_held."""
+    if not_kept(record):
+        return "looks at .git/config and lets ccx write to its hub again"
+    if record["git_held"][:1] == [NOT_READ]:
+        return "looks at the file `ccx held` names, then types `ccx held --kind git --ok`"
+    return "looks at .git/config, then types `ccx held --kind git --ok`"
 
 
 def note(out: dict, names: list[str] | None, held: list[str] | None = None) -> None:

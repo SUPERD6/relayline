@@ -430,8 +430,8 @@ def test_a_run_that_leaves_them_as_they_were_or_removes_them_holds_nothing(repo,
 def test_a_record_that_cannot_be_read_still_holds(repo, monkeypatch):
     write(repo, ".claude/settings.json", CLAUDE)
     write(Path(os.environ["CCX_HUB"]), "ccx/held/x.json", "{")
-    rec, starts = go(monkeypatch, "claude", "write", repo)
-    assert not starts and "cannot read" in rec["error"]
+    with pytest.raises(holds.Held, match="cannot read"):         # #1656: it may be about git, so not even a run folder
+        go(monkeypatch, "claude", "write", repo, does=lambda d: pytest.fail("started"))
 
 
 # --- Claude and Codex leave them out of a read run ------------------------------------------------------------------

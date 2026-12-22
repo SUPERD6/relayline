@@ -589,7 +589,11 @@ def _by_start(recs: list[dict]) -> list[dict]:
 
 @functools.lru_cache(maxsize=64)
 def _top(root: str) -> str | None:
-    r = subprocess.run([git_exe(root), "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
+    try:
+        git = git_exe(root)
+    except holds.Held:                                    # #1656: found without starting git
+        return str(dirs[0]) if (dirs := holds.repo_dirs(root)) else None
+    r = subprocess.run([git, "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
@@ -1426,6 +1430,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
 
 
 def _run(a, root: Path) -> int:
+    if a.q_cmd == "resume":
+        holds.free(root, "git")             # #1656: before a piece is touched: its finished work is committed with git
     if getattr(a, "bg", False):
         if getattr(a, "retry", None) is not None:
             p = paths()

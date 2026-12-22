@@ -1332,6 +1332,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
+    if prev and gitconfig.hold_again(prev):       # #1656: that run was stopped, and it could not be written down
+        with contextlib.suppress(OSError):
+            ledger.write_record(p.runs / prev["run_id"], prev)
     holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     if req.before_start:
         req.before_start(req, prev, not_held)
@@ -2875,8 +2878,9 @@ def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
     if record.get("git_held"):
         return ("the sub-agent's own answer is in the summary, its work is where it left it and nothing checked it; "
-                "once a person has looked at .git/config and typed `ccx held --kind git --ok`: "
-                f"`ccx resume {rid}` goes on and checks it, or `ccx verify {rid} --ok 1|0` says what came of it")
+                f"first a person {gitconfig.way_out(record)}; after that "
+                f"`ccx resume {rid}` " + ("asks for that person's yes, and then " if gitconfig.not_kept(record) else "")
+                + f"goes on and checks it, or `ccx verify {rid} --ok 1|0` says what came of it")
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
     if disk_full(why):
@@ -3444,7 +3448,7 @@ def _next(record: dict) -> str:
     if record.get("auth_problem"):
         return f"run `{record.get('to')} login` (see hint)"
     if record.get("git_held"):
-        return "a person looks at .git/config, then types ccx held --kind git --ok (see hint)"
+        return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":
         return f"tell the person to fix the environment (see hint); after their fix ccx resume {record['run_id']} --env-fixed"
     return f"ccx show {record['run_id']}"

@@ -5,4 +5,5 @@
   ccx starts no git and no sub-agent in that repository until a person has looked and typed `ccx held --kind git --ok` in a
   terminal. The file is never changed back. A check
   that ccx runs outside a run, and a session started by `ccx relay continue`, are compared the same way. Another run at
-  work there at the time ends the same way and keeps its receipt (#1656).
+  work there at the time ends the same way and keeps its receipt. `ccx q resume` waits for the yes too, so that a piece
+  that had finished is not done again (#1656).

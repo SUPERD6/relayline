@@ -1,5 +1,6 @@
 """#1656: a run that changed a setting which makes git start a program ends there, and ccx starts no git in that
 repository until a person has looked. The planted program leaves a mark, so a git command nobody saw shows up."""
+import contextlib
 import io
 import json
 import os
@@ -17,8 +18,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import cli, gitconfig, holds, ledger, runners, ui, workspace  # noqa: E402
-from ccx.config import Paths  # noqa: E402
+from ccx import cli, delegate, gitconfig, holds, ledger, runners, ui, workspace  # noqa: E402
+from ccx.commands import workqueue  # noqa: E402
+from ccx.config import Paths, paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
 from ccx import queue as wq  # noqa: E402
 from test_git_config_warning_1656 import Base, git, repo  # noqa: E402
@@ -166,9 +168,77 @@ class TestTheRunEndsThere(Held):
                      ("run", "--to", "claude", "--mode", "write", "--worktree", "more")):
             r = self.ccx(*args)
             self.assertNotEqual(r.returncode, 0, args)
-            self.assertRegex(r.stdout + r.stderr, r"ccx held .*--ok", args)
+            self.assertRegex(r.stdout + r.stderr, r"ccx held .*work.* --kind git --ok", args)
         self.assertEqual(len(list(self.hub.rglob("run.json"))), runs)
         self.no_git()
+
+    def test_a_stop_that_cannot_be_written_down_counts_until_it_is(self):
+        def no_write(*_a):
+            raise PermissionError(13, "not writable")
+        self.addCleanup(holds._unwritten.clear)
+        argv = "run --to codex --model gpt-6-luna --effort low --mode write --review off".split()
+        with mock.patch.object(holds, "_write", no_write), contextlib.chdir(self.work):
+            _, said, err = self.person(*argv, "change it", **self.plant)
+            out = json.loads(said)
+            self.assertEqual((out["ok"], out["git_held"]), (False, [gitconfig.NOT_KEPT, "core.fsmonitor"]), err)
+            self.no_git("the rest of the run")
+            resume = ("resume", out["run_id"], "go on")
+            for again in ((*argv, "more"), resume, (*resume, "--env-fixed")):
+                holds._unwritten.clear() if again[0] == "resume" else None              # as in a process of its own
+                rc, said, err = self.person(*again, **self.plant)
+                self.assertEqual(rc, 3, (again, said, err))
+                self.assertIn("ccx can write to", json.loads(said)["error"])
+                self.no_git(again)
+        holds._unwritten.clear()
+        self.assertEqual(list(self.hub.rglob("held/*.json")), [])
+
+        r = self.ccx("resume", out["run_id"], "go on", env={"FAKE_TOUCH": "1"})         # it can be written again
+        self.assertNotEqual(r.returncode, 0)
+        self.assertRegex(r.stdout + r.stderr, r"ccx held .*--kind git --ok")
+        self.no_git("the resume")
+        self.assertEqual(self.record(out["run_id"])["git_held"], ["core.fsmonitor"])
+        self.config.write_text(self.plain, encoding="utf-8")
+        self.assertEqual(self.person("held", "--kind", "git", "--ok")[0], 0)
+        r = self.ccx("resume", out["run_id"], "go on", env={"FAKE_TOUCH": "1"})         # one yes is enough
+        self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
+
+    def test_every_look_tries_to_write_it_down_again(self):
+        self.addCleanup(holds._unwritten.clear)
+        with mock.patch.dict(os.environ, self.env):
+            with mock.patch.object(Path, "write_text", side_effect=OSError(28, "disk full")):
+                with self.assertRaises(OSError):
+                    holds.hold("git", self.work, look_at=self.config, names=["core.pager"], why="run r1 did it")
+                self.assertTrue(holds.held(self.work, "git")["unwritten"])
+                self.assertIsNone(holds.held(self.work, "claude"))
+            self.assertEqual(list(self.hub.rglob("held/*")), [])
+            self.assertNotIn("unwritten", holds.held(self.work, "git"))
+            self.assertEqual((len(list(self.hub.rglob("held/*.json"))), holds._unwritten), (1, {}))
+            rec = {"git_held": [gitconfig.NOT_KEPT, "core.pager"], "cwd": str(self.work), "run_id": "r1"}
+            with mock.patch.dict(os.environ, {"CCX_HUB": str(self.top / "other-hub")}):
+                self.assertIsNone(holds.held(self.work, "git"))                         # that hub's own holds only
+                self.assertTrue(gitconfig.hold_again(rec))
+                self.assertEqual(rec["git_held"], ["core.pager"])
+                self.assertTrue(holds.held(self.work, "git"))
+
+    def test_what_to_do_about_it_is_the_same_everywhere(self):
+        words = json.loads((ROOT / "ccx" / "ui_static" / "strings.json").read_text(encoding="utf-8"))
+        base = {"run_id": "r1", "kind": "env", "ok": False, "mode": "write", "to": "codex"}
+        for held, has, lacks in ((["core.pager"], ".git/config", "write to its hub"),
+                                 ([gitconfig.NOT_KEPT, "core.pager"], "write to its hub", "--kind git --ok"),
+                                 ([gitconfig.NOT_READ], "the file `ccx held` names", ".git/config")):
+            rec = {**base, "git_held": held}
+            hint, page = delegate.env_hint(rec), ui._act(rec, None, time.time(), None)
+            self.assertIn(has, hint)
+            self.assertNotIn(lacks, hint)
+            self.assertIn(has.replace("`", ""), delegate._next(rec))
+            what, (why, values) = page["what"], page["why"]
+            for lang in ("zh", "en"):
+                text = words[lang][why].format(**values)
+                self.assertTrue(words[lang][what])
+                self.assertNotIn(gitconfig.NOT_KEPT, text)
+                self.assertEqual("--kind git --ok" in text, held[0] != gitconfig.NOT_KEPT, (lang, held))
+                self.assertEqual("core.pager" in text, held != [gitconfig.NOT_READ])
+            self.assertEqual(any("--ok" in json.dumps(b) for b in page["buttons"]), held[0] != gitconfig.NOT_KEPT)
 
     def test_the_other_commands_there_start_no_git_either(self):
         out, _ = self.go("--review", "off")
@@ -397,6 +467,35 @@ class TestSeveralPieces(Held):
                 self.assertEqual(bool(holds.held(self.work)), not passed)
             for h in self.hub.rglob("held/*.json"):
                 h.unlink()
+
+
+class TestQueueResume(Held):
+    def test_a_piece_that_had_finished_is_not_lost_while_the_repository_is_held(self):
+        self.ccx("q", "add", "a", "--brief", "change a", "--minutes", "5", "--to", "codex")
+        self.ccx("q", "add", "b", "--brief", "change b", "--minutes", "5", "--to", "codex")
+        json.loads(self.ccx("q", "run", "--max", "2", env={"FAKE_TOUCH": "1"}).stdout)
+        with mock.patch.dict(os.environ, self.env):
+            done = {k: v for k, v in wq.load(self.work)["items"].items()}
+            self.assertTrue(all(v["worktree"] for v in done.values()), done)
+            for i, it in done.items():                    # `q run` was closed before their ends were written back
+                wq.update(self.work, i, status="doing", live=it["run"], run=None, worktree=None, branch=None,
+                          cost_usd=0)
+            before = wq.load(self.work)["items"]
+            holds.hold("git", self.work, look_at=self.config, names=["core.pager"], why="run r1 did it")
+            for i, it in before.items():
+                self.assertEqual([r["run_id"] for r in workqueue.item_runs(paths(), self.work, it)], [done[i]["run"]])
+        for bg in ((), ("--bg",)):
+            r = self.ccx("q", "resume", *bg, env={"FAKE_TOUCH": "1"})
+            self.assertEqual(r.returncode, 3, r.stdout)
+            self.assertIn("--kind git --ok", json.loads(r.stdout)["error"])
+        with mock.patch.dict(os.environ, self.env):
+            self.assertEqual(wq.load(self.work)["items"], before)
+        self.assertEqual(self.person("held", "--kind", "git", "--ok")[0], 0)
+        self.ccx("q", "resume", env={"FAKE_TOUCH": "1"})
+        with mock.patch.dict(os.environ, self.env):
+            after = wq.load(self.work)["items"]
+        self.assertEqual({i: (v["run"], bool(v["branch"])) for i, v in after.items()},
+                         {i: (v["run"], True) for i, v in done.items()})
 
 
 class TestPipelineStops(Base):

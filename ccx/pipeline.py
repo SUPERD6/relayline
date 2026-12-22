@@ -1067,7 +1067,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if other:
             rs.setdefault("held", {})[name] = str(rid)        # `ccx resume` goes on with it, its files are unclear
             if rec.get("kind") != "user_stopped":
-                return end("failed", name, holds.said(other))
+                return end("failed", name, holds.said(other, "git"))
         why = inspect(rec, row) if inspect and not other and not rec.get("git_held") else ""
         if why and rec.get("kind") != "user_stopped":    # a stopped run goes on later and is looked at again then
             rs["recheck"].append(name)            # `ccx resume` looks again instead of running it again
@@ -1236,7 +1236,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             tree = full_tree(cwd)
             if not tree:
                 if held := holds.held(cwd, "git"):
-                    return holds.said(held)
+                    return holds.said(held, "git")
                 return ("git could not record the working tree before the docs stage, so what it changes could not be "
                         "checked: it did not start")
             docs["start"] = docs.get("start") or tree      # before the first docs run: kept across `ccx resume`

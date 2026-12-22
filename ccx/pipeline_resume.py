@@ -587,7 +587,7 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
                     f"may still be running): stop it first with `ccx stop {wid}`, then `ccx resume {wid}`. "
                     "Nothing ran"}
         if h := holds.held(cwd, "git"):          # #1656: nothing can be compared yet, so nothing is agreed to either
-            return {**base, "state": out.get("state"), "stopped_at": at, "why": holds.said(h),
+            return {**base, "state": out.get("state"), "stopped_at": at, "why": holds.said(h, "git"),
                     "next": f"nothing ran, $0: after that, `ccx resume {wid}`"}
         cap = rs.get("max_usd") if max_usd is KEEP else max_usd
         spent = _spent(rs)
