@@ -61,7 +61,10 @@ def _path(x) -> str:
     x = x if isinstance(x, str) else ""
     if x.startswith("file:"):
         from urllib.parse import unquote, urlparse
-        x = unquote(urlparse(x).path)
+        u = urlparse(x)
+        x = unquote(u.path)
+        if u.netloc and u.netloc != "localhost":
+            return f"//{u.netloc}{x}"                   # file://server/share: a UNC path
         if os.name == "nt" and len(x) > 2 and x[0] == "/" and x[2] == ":":
             x = x[1:]                                   # /C:/work -> C:/work
     return x
@@ -91,11 +94,12 @@ def text(p, me: str, data: dict, peek: bool = False) -> str:
     parts = []
     root = project.find_root(cwd)
     for_me = False
+    others: list = []
     if root and project.pending_handoffs(root, me):
         parts.append(project.pending_handoff(root, me, advance=not peek, defer=True, own=lambda: True))
         for_me = True
     elif root and (others := project.unread_for_others(root, me)):
-        parts.append(project._others_line(root, others))  # one line, not marked: the addressee still gets it whole
+        parts.append(project._others_line(root, others))  # one line; the addressee still gets it whole
     relay = pending_line(cwd, me, p)
     parts.append(relay)
     parts.append(takeover.start_line(me, cwd, p, skip=bool(for_me or relay), hook=hook))
@@ -106,6 +110,8 @@ def text(p, me: str, data: dict, peek: bool = False) -> str:
             takeover.commit(p)
             if for_me:
                 project.commit_handoff()
+            elif others:
+                project._mark_seen(root, me, others)    # once for me, as on the lead's path (seen by me, not by it)
         _remember(p, me, cid)
     hookbudget.checkpoint(render(me, out), None if peek else shown)
     return out

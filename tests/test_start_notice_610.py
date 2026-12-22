@@ -67,6 +67,7 @@ class TestStartHook(Base):
         self.assertEqual(text.count("\n"), 0, text)
         self.assertIn("handoff(s) to codex not shown to them", text)
         self.assertNotIn("a long plan line", text)
+        self.assertEqual(self.start("conv-0002"), "")                      # once for Antigravity
         out = self.ccx("mem", "delta", "--as", "codex").stdout
         self.assertIn("parser half done", out)                             # codex still gets it whole
 
@@ -139,6 +140,7 @@ class TestInstall(Base):
         self.hooks().write_text(json.dumps(theirs), encoding="utf-8")
         self.ccx("config", "set", "hooks.antigravity_start", "true")
         self.sync()
+        self.assertIn("ccx-takeover", json.loads(self.hooks().read_text(encoding="utf-8")))
         r = self.ccx("uninstall", "--apply")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(self.hooks().read_text(encoding="utf-8")), theirs)
@@ -166,3 +168,20 @@ def test_the_windows_command_does_not_start_with_a_quote():
     assert cmd.removeprefix("call ") == sync.ccx_command("mem", "delta", "--as", "antigravity")
     assert cmd.endswith(" mem delta --as antigravity")
     assert sync.agy_hook_command("x", windows=False) == sync.ccx_command("x")
+
+
+def test_cmd_passes_every_argument_through_with_call(tmp_path):
+    """Windows only: both ways cmd.exe may be given the line keep a quoted path and a spaced argument (#613)."""
+    import os
+    import subprocess
+    import sys
+    import pytest
+    if os.name != "nt":
+        pytest.skip("cmd.exe")
+    echo = tmp_path / "a dir" / "echo args.py"
+    echo.parent.mkdir()
+    echo.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\n", encoding="utf-8")
+    line = f'call "{sys.executable}" "{echo}" mem "a b" --as antigravity'
+    for argv in (f"cmd /c {line}", f'cmd /d /s /c "{line}"'):        # a string: no list2cmdline re-quoting
+        r = subprocess.run(argv, capture_output=True, text=True)
+        assert json.loads(r.stdout) == ["mem", "a b", "--as", "antigravity"], (argv, r.stdout, r.stderr)

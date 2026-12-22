@@ -108,7 +108,8 @@ def codex_hook_command(*args: str, windows: bool | None = None) -> str:
 def agy_hook_command(*args: str, windows: bool | None = None) -> str:
     """The command for Antigravity's hook. On Windows it runs through cmd.exe (its docs), which drops the first and the
     last quote of a line that starts with one; `call ` in front means the line no longer starts with a quote, so it
-    stays as written whether cmd gets it as `/c LINE` or `/d /s /c "LINE"`. Not yet run by a real Antigravity (#613)."""
+    stays as written whether cmd gets it as `/c LINE` or `/d /s /c "LINE"` (`call` doubles a `^` and expands a `%`
+    once more: a Python path with one would not run, and the hook only stays silent). Not yet run by a real Antigravity (#613)."""
     windows = os.name == "nt" if windows is None else windows
     return ("call " if windows else "") + ccx_command(*args)
 
@@ -440,8 +441,8 @@ def drop_antigravity_hook(plan: Plan, why: str) -> None:
 
 
 def sync_antigravity_hook(p: Paths, plan: Plan) -> None:
-    """#610, experimental: Antigravity's SessionStart runs `ccx mem delta --as antigravity` (the takeover notice and a
-    handoff to it, nothing otherwise). Only with `hooks.antigravity_start = true` (default false: the person decides);
+    """#610, experimental: Antigravity's SessionStart runs `ccx mem delta --as antigravity` (the takeover notice, a
+    handoff to it, one line on a handoff to another tool; nothing otherwise). Only with `hooks.antigravity_start = true` (default false: the person decides);
     false takes ccx's group out again. The file is `~/.gemini/config/hooks.json` (https://antigravity.google/docs/hooks,
     read 2026-12-22); ccx writes only its own top-level group and keeps every other one as it is."""
     from .config import load_config
