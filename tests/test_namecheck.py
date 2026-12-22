@@ -704,7 +704,7 @@ def test_a_file_that_goes_away_while_being_checked_is_told(tmp_path, monkeypatch
 
 
 def test_a_name_git_could_not_give_in_utf8_says_so(tmp_path):
-    # workspace.z_names puts U+FFFD for each byte of a name that is not UTF-8: that path opens nothing
+    # gitpaths.z_names puts U+FFFD for each byte of a name that is not UTF-8: that path opens nothing
     name = "a" + chr(0xFFFD) + ".py"
     res = namecheck.scan(tmp_path, {"repo": str(tmp_path)}, [name], f"--- /dev/null\n+++ b/{name}\n+x = 1\n")
     assert res["not_checked"] == [f"{name}: not opened: its name is not UTF-8"]

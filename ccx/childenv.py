@@ -246,7 +246,7 @@ def for_subscription(env: dict, cfg: dict) -> dict:
 
 def subscription_env(env: dict, scrub: bool = True, cfg: dict | None = None) -> dict:
     """Use the CLI's own login, without inherited API endpoints or credentials from the lead: the suffixes and
-    every name on the list (ccx/py, #907). scrub=False ([security] env_scrub): the set before #907."""
+    every name on the list (the table above, #907). scrub=False ([security] env_scrub): the set before #907."""
     if not scrub:
         return {k: v for k, v in env.items()
                 if k not in SUBSCRIPTION_OLD and not k.endswith(SUBSCRIPTION_SUFFIXES)}
