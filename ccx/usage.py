@@ -359,8 +359,8 @@ class RolloutFolder:
     file — those copied lines are older than the file's own session_meta and only set the baseline.
 
     `gaps`: usage that is there but could not be read (#1564), as [time of the first such line, of the last, of the
-    running total that made up for it or None]; from -inf to inf for a line without a time. `events` are lower than what
-    was used in a window such a gap falls in, unless it was made up for before the window ends (`in_gap`)."""
+    running total that made up for it or None]; from -inf to inf for a line without a time. `in_gap` says for
+    which windows `events` are not what was used."""
 
     def __init__(self, sid: str, quota_since: float | None = None):
         self.sid, self.model, self.quota_since = sid, "?", quota_since
@@ -408,7 +408,7 @@ class RolloutFolder:
                 return
             if cur is not None:
                 if self.gap is not None:
-                    self.gap[2] = float("-inf") if t is None else t
+                    self.gap[2] = t             # a total without a time makes up for nothing: its growth is dropped
                     self.gap = None
                 if self.lost_base and not inherited:       # the growth since the last total is not all this session's
                     self.gaps.append([float("-inf"), float("inf"), None] if t is None else [t, t, None])
@@ -432,8 +432,11 @@ class RolloutFolder:
 
 
 def in_gap(gaps: list, start: float, end: float = float("inf")) -> bool:
-    """Whether usage between the two times is there but could not be read (RolloutFolder.gaps)."""
-    return any(first <= end and last >= start and (made_up is None or made_up > end) for first, last, made_up in gaps)
+    """Whether what was used between the two times is not known (RolloutFolder.gaps): a gap that falls in the window
+    and is not made up for in it, or one that began before the window and is made up for inside it (the growth is dated
+    then, and part of it was used earlier)."""
+    return any(first <= end and last >= start and (made_up is None or made_up > end)
+               or first < start and made_up is not None and start <= made_up <= end for first, last, made_up in gaps)
 
 
 def _add_folded(out: list, quota: list, events: list, samples: list, since: float, exclude: set[str]) -> None:

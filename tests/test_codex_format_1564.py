@@ -312,6 +312,7 @@ def test_only_the_window_the_unreadable_usage_falls_in_is_unknown(monkeypatch, e
     assert known(95, 70) == 1010                                           # before it
     assert known(95, 55) is known(95, 40) is None                          # in it, not made up for yet
     assert known(95, 10) == 4040                                           # the next running total has it
+    assert known(55, 10) is known(45, 10) is None                          # ... with what was used before the window
 
 
 def test_a_self_run_of_unknown_usage_is_left_out_of_a_trial(monkeypatch):
