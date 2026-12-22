@@ -468,6 +468,8 @@ def dispatch_op(a, root: Path, *, project: str | None = None, executor: str | No
                    "budget", "max_usd", "no_escalate", "no_fallback", "no_subagents", "subagents", "parallel",
                    "mcp", "context", "seat", "new", "fork", "force", "autonomy", "task", "step", "risk", "namecheck")
     payload.update({key: getattr(a, key, None) for key in options})
+    if getattr(a, "reviewer", None):          # only when named: a yes given before this option existed stays valid
+        payload["reviewer"] = a.reviewer
     return {"kind": "cli_dispatch", "project": project or cwd, "executor": executor, "payload": payload}
 
 
@@ -747,7 +749,7 @@ def _cmd_run(a, admission=None) -> int:
                   fallback=not a.no_fallback, task=a.task, step=a.step, mcp=True if a.mcp else None,
                   lead_session=lead, resume_run=prev, continued=bool(prev), fork_lead=fork,
                   explicit_session=bool(a.seat),
-                  allow_subagents=not a.no_subagents, check=a.check, review=a.review, risk=a.risk,
+                  allow_subagents=not a.no_subagents, check=a.check, review=a.review, reviewer=a.reviewer, risk=a.risk,
                   namecheck=getattr(a, "namecheck", None),
                   brief_warnings=brief_warnings,
                   subagents=subagents, budget_usd=a.budget,
@@ -829,6 +831,10 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     written to the ledger. The same steps as run() (delegate.first_plan), so the first rung is the run's."""
     from ..delegate import first_plan, max_escalations, rung_why
     from ..plan import reasons_text
+    reviewer = None
+    if req.reviewer:
+        from ..review import check_reviewer
+        reviewer = check_reviewer(cfg, req)
     plan, requested, cheap, _, before_budget = first_plan(req, p, cfg, max_escalations(req, cfg))
     if req.route and req.route.get("role_effort_auto"):        # as run() does before its reasons
         from ..roles import effort_receipt
@@ -838,6 +844,7 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
+          **({"reviewer": reviewer} if reviewer else {}),
           # #1059: only when security.allowed_models limits an agent (without it: no such key, the output as before)
           **({"model_allowlist": req.allowlist_note} if req.allowlist_note is not None else {}),
           # #1060: only with a cap and a rung that has no price (without: no such key, the output as before)
@@ -976,7 +983,7 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, provider=last.get("provider"),
                   pinned=bool(last.get("pinned")),
-                  review=last.get("review_mode") or "auto")
+                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"))
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     rec = run(req, p)
@@ -1040,7 +1047,7 @@ def cmd_task(a) -> int:
                 text += "\n\n# Where the cut-off session stood\n" + got[1]
         req = Request(to=to, brief=text, tier="T2", caller=_caller(a.caller),
                       cwd=root, task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}",
-                      review=last.get("review_mode") or "auto")
+                      review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"))
         rec = run(req, p)
         out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"}
     else:
@@ -1211,7 +1218,7 @@ def _pipeline_resume(a, p) -> int:
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
         ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--model", a.model),
         ("--effort", a.effort), ("--budget", a.budget is not None),
-        ("--review", a.review), ("--check", a.check), ("--namecheck", a.namecheck)) if on]
+        ("--review", a.review), ("--reviewer", a.reviewer), ("--check", a.check), ("--namecheck", a.namecheck)) if on]
     if given:
         raise ValueError(f"{', '.join(given)} can't go with a pipeline id: `ccx resume {a.run_id}` takes only --yes and "
                          "--max-usd (experimental); the stages keep what they were started with")
@@ -1270,7 +1277,7 @@ def _cmd_resume(a, admission=None) -> int:
                   restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
-                  model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, check=a.check,
+                  model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, reviewer=a.reviewer, check=a.check,
                   max_usd=max_usd(a, load_config(p)),
                   namecheck=getattr(a, "namecheck", None), progress=not os.environ.get("CCX_RUN_ID"))
     if a.check:                         # replaces the stored check (one that named a missing file, say)
@@ -1360,7 +1367,7 @@ def cmd_stop(a) -> int:
 def cmd_batch(a) -> int:
     """plan.json: {"tasks":[{"id", "brief", "to"?, "mode"?, "cwd"?, "tier"? | "model"+"effort"? |
     rubric keys ("files","coupling","clarity","risk","novelty")?, "minutes"?, "task"?, "step"?, "check"?,
-    "review"? (auto|on|off, as `ccx run --review`)}]}
+    "review"? (auto|on|off, as `ccx run --review`), "reviewer"? (as `ccx run --reviewer`)}]}
     Tasks are independent: "deps" / "depends_on" are not read (the output says which tasks named them, under
     "deps_ignored"); `ccx q add --plan` is the one that waits for dependencies."""
     p = paths()
@@ -1413,7 +1420,7 @@ def cmd_batch(a) -> int:
         check, not_run = plan_check.resolve(t.get("check"), cfg)
         r = Request(brief=t["brief"], mode=t["mode"], mode_source=t["mode_source"], mode_why=t["mode_why"],
                     check=check, check_not_run=not_run, check_origin=plan_check.PLAN, check_spec=t.get("check"),
-                    review=t.get("review", "auto"), risk=t.get("risk"),
+                    review=t.get("review", "auto"), reviewer=t.get("reviewer"), risk=t.get("risk"),
                     cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
                     task=t.get("task"), step=t.get("step"), **kw)
         try:       # #1059: a task the model list refuses is left out, said, and the others still run (not one
@@ -1421,6 +1428,13 @@ def cmd_batch(a) -> int:
         except ModelNotAllowed as e:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
+        if r.reviewer:
+            from ..review import check_reviewer
+            try:
+                check_reviewer(cfg, r)
+            except ValueError as e:
+                skipped.append({"id": t.get("id"), "advice": str(e), "refused": "reviewer"})
+                continue
         r.worktree = isolate(i, t)
         req_tasks.append(t)
         reqs.append(r)
@@ -2061,6 +2075,9 @@ def register(sub) -> None:
     r.add_argument("--review", choices=["auto", "on", "off"], default="auto", help="independent review of the diff "
                    "by another vendor's cheap model: auto = only when --risk is visible/critical, the sub-agent is "
                    "unsure, or its claimed files don't match the diff (default); on = every write run; off")
+    r.add_argument("--reviewer", metavar="AGENT[:MODEL[:EFFORT]]", help="who reviews this run's diff, e.g. claude or "
+                   "antigravity:MODEL; turns the review on. Only that one is asked, and the receipt says so when it is of "
+                   "the writer's own vendor (not an independent review). Default: ccx picks another vendor's cheap model")
     adv.add_argument("--namecheck", choices=["warn", "fail", "off"], help="static check for names no scope "
                    "defines in the functions the run changed: warn = shown to you and the reviewer (default, "
                    "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
@@ -2175,6 +2192,8 @@ def register(sub) -> None:
                       "it spent so far included (default: the cap it was started with)")
     rs.add_argument("--review", choices=["auto", "on", "off"], default=None, help="independent review of what this "
                     "follow-up changed, as for ccx run (default: the resumed run's own setting, auto for older runs)")
+    rs.add_argument("--reviewer", metavar="AGENT[:MODEL[:EFFORT]]", help="who reviews it, as for ccx run (default: the "
+                    "one named for the resumed run)")
     rs.add_argument("--check", metavar="CMD", help="replace the run's acceptance command from here on (e.g. one "
                     "that named a missing file or ran no tests)")
     radv.add_argument("--namecheck", choices=["warn", "fail", "off"], help="static check for names no scope "

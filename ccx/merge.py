@@ -113,9 +113,10 @@ def _files(t: dict) -> set[str]:
 
 
 def key(req, t: dict) -> tuple:
-    """What pieces must share to run as one: folder, agent, provider, mode, model rung or tier, worktree, namecheck."""
+    """What pieces must share to run as one: folder, agent, provider, mode, model rung or tier, worktree, namecheck,
+    the reviewer named for them."""
     return (str(Path(req.cwd).resolve()), req.to, req.provider, req.mode, req.model, req.effort,
-            req.tier if not req.model else None, bool(req.worktree), req.namecheck)
+            req.tier if not req.model else None, bool(req.worktree), req.namecheck, req.reviewer)
 
 
 def _minutes(t: dict) -> float | None:
