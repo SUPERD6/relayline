@@ -2251,6 +2251,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if oc.kind == "model" and swaps < 2:
             # this account can't use the model: remember it, move to the cheapest usable model at least as able.
             # Fresh session (the failed one holds nothing), and drop later rungs on the same model.
+            over = None
             try:
                 learn.mark_unavailable(p, to, spec["model"])
                 listed = allowlist.predicate(cfg)
@@ -2267,6 +2268,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                             "agent": to, "wanted": unlimited[0], "action": "stop",
                             "why": f"would be swapped in as {to}:{unlimited[0]}, which is not in "
                                    f"security.allowed_models ({to} allows: {', '.join(v['allowed_models'])}); not started"})
+                if sub:                # an agent paid per token: today's cap, and a price to count it with
+                    try:
+                        _within_budget(p, cfg, [{"agent": to, "model": sub[0]}])
+                    except ValueError as e:
+                        over = (f"{to}:{spec['model']} is not available on this account, and ccx did not swap in "
+                                f"{sub[0]}: {e}. CLI said: {(oc.error or '')[:400]}")
+                        sub = None
             except Exception:  # noqa: BLE001
                 sub = None
             if sub:
@@ -2278,7 +2286,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 prompt, session = first_prompt, None
                 i += 1
                 continue
-            why = learn.unrated_refusal(p, to, spec["model"], oc.error, pinned=req.pinned, ask=req.label == "ask")
+            why = over or learn.unrated_refusal(p, to, spec["model"], oc.error, pinned=req.pinned, ask=req.label == "ask")
             if why:                    # #841: no swap for a model ccx knows nothing about; say so, the CLI's words kept
                 oc = Outcome(**{**oc.__dict__, "error": why})
                 record["attempts"][-1]["error"] = record["model_refusal"] = oc.error
