@@ -185,7 +185,7 @@ def _stream_parts(p: Paths, run_dir: Path, is_running: bool) -> tuple[str, list[
     events = [(f, _format_event_line) for _, f in numbered if inside(f) and f.stat().st_size]
     if events:
         # ccx's own output comes last, and only once it cannot grow in front of another attempt.
-        return "events", events + ([] if is_running else bg)
+        return "events", events + [part for part in bg if not is_running and part[0].stat().st_size]
     if bg:
         return "bg.log", bg
     demo = run_dir / "events.visibility.log"

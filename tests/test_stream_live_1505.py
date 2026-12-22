@@ -208,6 +208,8 @@ def test_a_last_event_longer_than_the_tail_is_not_an_empty_page(run_dir):
     (d / "events.0.log").write_text(says("one") + "\n" + says("y" * ws.MAX_TAIL_READ_BYTES) + "\n", encoding="utf-8")
     state("finished")
     assert ws.read_stream(p, "r")["chunks"]
+    (d / "bg.log").touch()                          # ccx itself had nothing to say
+    assert ws.read_stream(p, "r")["chunks"]
 
 
 def test_a_tail_that_starts_in_an_attempts_last_line_goes_on_with_the_next_attempt(run_dir):
