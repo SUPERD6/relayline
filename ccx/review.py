@@ -1645,9 +1645,13 @@ def off_whitelist(status: list[tuple[str, str]]) -> list[str]:
 def unreadable(repo, actual: list[str], diff: str) -> list[str]:
     """Changed files whose lines the diff does not count in full: binary ones, and new untracked ones longer than
     the part changes() puts into the diff."""
-    out = []
+    from .workspace import _behind_link
+    outside = _behind_link(Path(repo), actual) if repo else set()
+    out = [n for n in actual if n in outside]
     tracked = {ln.rsplit(" b/", 1)[-1] for ln in diff.splitlines() if ln.startswith("diff --git ")}
     for n in actual:
+        if n in outside:
+            continue
         try:
             data = (Path(repo) / n).read_bytes() if repo else b""
         except OSError:

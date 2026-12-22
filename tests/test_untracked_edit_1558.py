@@ -10,6 +10,7 @@ import pytest
 from ccx import coverage, leadview, namecheck, review, workspace
 from ccx.config import Paths
 from test_ccx import Env
+from test_undo_blocked_parent_895 import _link_folder
 
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
 
@@ -301,34 +302,45 @@ def test_a_link_is_shown_as_a_link(repo, tmp_path_factory):
     assert names == ["link"] and "hunter2" not in diff and f"+{outside}\n" in diff
 
 
-def test_nothing_behind_a_folder_that_became_a_link_is_read(repo, tmp_path_factory):
+def linked_out(repo, tmp_path_factory):
     outside = tmp_path_factory.mktemp("outside")
-    write(outside / "n.py", "SECRET = 1\n")
+    write(outside / "n.py", "def f():\n    return SECRET\n")
+    _link_folder(repo / "notes", outside)
+
+
+def test_nothing_behind_a_folder_that_became_a_link_is_read(repo, tmp_path_factory):
     (repo / "notes").mkdir()
     write(repo / "notes" / "n.py", "x = 1\n")
     snap = workspace.undo_snapshot(repo)
     (repo / "notes" / "n.py").unlink()
     (repo / "notes").rmdir()
-    try:
-        (repo / "notes").symlink_to(outside, target_is_directory=True)
-    except OSError:
-        pytest.skip("this user may not make links")
+    linked_out(repo, tmp_path_factory)
     assert workspace.untracked_changed(snap) == {"notes/n.py": "gone"}
     names, diff = review.changes(repo, snap)
     assert "notes/n.py" in names and "SECRET" not in diff and "+++ /dev/null" in diff
-    assert workspace._marks_now(repo, snap["untracked_marks"]) == {}
-    # and as it would be when git lists what is behind it, as it does for a junction on Windows
-    assert workspace._untracked_marks(repo, ["notes/n.py", "a.py"])["notes/n.py"] is None
+    out = namecheck.scan(repo, snap)
+    assert out["hits"] == [] and "SECRET" not in json.dumps(out) and "a link" in out["not_checked"][0]
+    assert review.unreadable(repo, names, diff) == ["notes/n.py"]
+    # linked by someone else between two runs: not what the sub-agent did
+    later = {**snap}
+    workspace._marks_for_next(later, snap["untracked_marks"])
+    assert workspace.untracked_changed(later) == {}
+
+
+@pytest.mark.parametrize("most", [5000, 1])
+def test_what_was_behind_a_link_all_along_is_left_out(repo, tmp_path_factory, monkeypatch, most):
+    """git lists what is behind a junction on Windows; past the most that are marked one by one, too."""
+    linked_out(repo, tmp_path_factory)
+    monkeypatch.setattr(workspace, "MARKS_MAX", most)
+    names = ["a.py", "notes/n.py"]
+    snap = {"repo": str(repo), "untracked": names, "untracked_marks": workspace._untracked_marks(repo, names),
+            "taken": 1e12}
+    assert workspace.untracked_changed(snap) == {}
 
 
 def test_a_new_file_behind_a_link_is_named_without_its_text(repo, tmp_path_factory, monkeypatch):
-    outside = tmp_path_factory.mktemp("outside")
-    write(outside / "n.py", "SECRET = 1\n")
     snap = workspace.undo_snapshot(repo)
-    try:
-        (repo / "notes").symlink_to(outside, target_is_directory=True)
-    except OSError:
-        pytest.skip("this user may not make links")
+    linked_out(repo, tmp_path_factory)
     real = subprocess.run
 
     def lists_it(argv, *args, **kw):
@@ -339,3 +351,4 @@ def test_a_new_file_behind_a_link_is_named_without_its_text(repo, tmp_path_facto
     monkeypatch.setattr(subprocess, "run", lists_it)
     names, diff = review.changes(repo, snap)
     assert "notes/n.py" in names and "SECRET" not in diff and "its folder is a link" in diff
+    assert namecheck.scan(repo, snap, names, diff)["hits"] == []

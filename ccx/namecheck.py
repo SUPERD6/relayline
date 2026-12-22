@@ -374,12 +374,17 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
     per = rv._per_file(diff)
     repo = Path(snap.get("repo") or cwd)
     base = rv.diff_base(repo, snap) if snap.get("base") else None     # the one review.changes() diffed against
+    from .workspace import _behind_link
+    outside = _behind_link(repo, names)
     notes, skips, unread = [], [], 0                      # notes: could not be checked; skips: by design
     for n in names:
         if not n.endswith(".py"):
             continue
         f = repo / n                                       # review.changes: paths from the repo root
         key = n.replace("\\", "/")
+        if n in outside or f.is_symlink():                 # what it leads to is not the run's code, nor the project's
+            skips.append(f"{n}: a link, or in a folder that is one: not opened")
+            continue
         try:
             data = f.read_bytes()
         except (FileNotFoundError, NotADirectoryError):

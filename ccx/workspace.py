@@ -1341,15 +1341,15 @@ def _behind_link(repo: Path, names: list[str]) -> set[str]:
 def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list[int] | None]:
     """{name as the record writes it: its _mark, None when nothing can be told about it}; a file that is not in it
     (past MARKS_MAX) is told by its write time alone."""
-    out, left = {}, MARK_HASH_TOTAL
-    names = [n for n in names[:MARKS_MAX] if _readable(n) and not _unquote(n).startswith(".ccx/")]
-    outside = _behind_link(repo, [_unquote(n) for n in names])
-    for n in names:
-        out[n] = None
-        if _unquote(n) in outside:
+    left, real = MARK_HASH_TOTAL, {n: _unquote(n) for n in names if _readable(n)}
+    outside = _behind_link(repo, list(real.values()))
+    out = {n: None for n, r in real.items() if r in outside}
+    for n in names[:MARKS_MAX]:
+        if n not in real or n in out or real[n].startswith(".ccx/"):
             continue
+        out[n] = None
         try:
-            f = repo / _unquote(n)
+            f = repo / real[n]
             size = os.lstat(_undo_path(f)).st_size
             out[n] = _mark(f, size <= left)
         except (OSError, ValueError):
@@ -1377,7 +1377,8 @@ def _marks_for_next(snap: dict, ended: dict | None) -> None:
     start = snap.get("untracked_marks")
     if isinstance(start, dict) and isinstance(ended, dict):
         left_alone = {n: m for n, m in start.items() if m is not None and ended.get(n) == m}
-        snap["untracked_marks"] = {**start, **_marks_now(Path(snap["repo"]), left_alone)}
+        now = _marks_now(Path(snap["repo"]), left_alone)
+        snap["untracked_marks"] = {**start, **{n: now.get(n) for n in left_alone}}
 
 
 def untracked_changed(snap: dict) -> dict[str, str]:
