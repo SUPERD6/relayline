@@ -269,6 +269,42 @@ class TestRun(AdapterEnv):
         self.assertTrue(rec["agent"] == "codex" and rec["takeover"]["to"] is None, rec.get("takeover"))
         self.assertIn("besides claude which reviewed this job", rec["takeover"]["not_switched"])
 
+    def test_nor_does_it_when_its_answer_named_a_reset_time(self):
+        """#1677: with the time on it the receipt named nobody, and Claude went on to write the fix it asked for."""
+        self.env["FAKE_RAW_LINES_CLAUDE"] = json.dumps({"type": "rate_limit_event", "rate_limit_info": {
+            "status": "allowed", "resetsAt": 1797962400, "rateLimitType": "five_hour"}})
+        rec = self.rec(json.loads(self.fix_round().stdout)["run_id"])
+        self.assertTrue(rec["agent"] == "codex" and rec["takeover"]["to"] is None, rec.get("takeover"))
+        self.assertIn("besides claude which reviewed this job", rec["takeover"]["not_switched"])
+        self.assertEqual(self.calls_of("claude"), 1)
+        first = self.rec(rec["resumed_from"])["review"]
+        self.assertTrue(first["by"].startswith("claude:"), first)
+
+    def unknown_reviewer(self):
+        """A receipt that names nobody, whatever the reason (here: written into what ccx makes of any review)."""
+        site = self.tmp2 / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(
+            "import ccx.review as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
+        self.env["PYTHONPATH"] = os.pathsep.join([str(site), str(FAKES.parents[1])])
+
+    def test_nobody_takes_over_when_the_reviewer_is_not_known(self):
+        self.unknown_reviewer()
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        rec = self.rec(json.loads(self.fix_round().stdout)["run_id"])
+        self.assertEqual(self.rec(rec["resumed_from"])["review"]["by"], "unknown:unknown:unknown")
+        self.assertTrue(rec["agent"] == "codex" and rec["takeover"]["to"] is None, rec.get("takeover"))
+        self.assertIn("not known who reviewed this job", rec["takeover"]["not_switched"])
+        self.assertEqual((self.calls_of("claude"), self.calls_of("antigravity")), (1, 0))
+
+    def test_nor_after_a_quota_stop(self):
+        self.unknown_reviewer()
+        rec = self.quota_in_the_fix_round()
+        self.assertNotIn("quota_fallback", rec)
+        self.assertIn("not known who reviewed this job", rec["quota_no_switch"]["why"])
+        self.assertEqual((self.calls_of("claude"), self.calls_of("antigravity")), (1, 0))
+
     def test_a_third_tool_takes_the_fix_round_with_the_task_and_the_findings(self):
         self.crashing("antigravity", "fake_antigravity.py", ())
         self.antigravity_model()
@@ -315,7 +351,21 @@ def test_a_child_the_agent_left_behind_is_seen():
 
 def test_reviewers():
     assert takeover_run.reviewers({"review": {"by": "claude:sonnet:high", "first_by": "gemini:pro:high"}}) == ("claude", "gemini")
-    assert takeover_run.reviewers({}) == takeover_run.reviewers(None) == ()
+    assert takeover_run.reviewers({"review": {"by": "claude:sonnet:high"}}) == ("claude",)
+
+
+@pytest.mark.parametrize("prev", [
+    {"review": {"by": "unknown:unknown:unknown", "requested_by": "claude:sonnet:high"}}, {"review": {"by": None}},
+    {"review": {"by": ":m:high"}}, {"review": {"by": 3}}, {"review": {}}, {"review": None}, {}, None,
+    {"review": {"by": "claude:sonnet:high", "first_by": "unknown:unknown:unknown"}}])
+def test_a_review_that_does_not_say_who_did_it_leaves_nobody_to_take_over(prev, tmp_path):
+    from ccx import plan
+    who = takeover_run.reviewers(prev)
+    assert "unknown" in who
+    with mock.patch("ccx.agents.others", return_value=["claude", "gemini", "antigravity"]):
+        assert plan._switch_candidates(Paths(tmp_path), {}, "codex", who, True)[1] == []
+        why = takeover_run.why_not(Paths(tmp_path), {}, "codex", reviewed=who)
+    assert why.startswith("it is not known who reviewed this job")
 
 
 @pytest.mark.parametrize("prev,expected", [

@@ -501,6 +501,9 @@ def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...]
     """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
     to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
     from .agents import others, same_vendor
+    from .takeover_run import NOT_KNOWN
+    if NOT_KNOWN in exclude:             # whoever that is may be any of them (#1677)
+        return {}, [], []
     pool = others(agent, cfg)
     pool = [ag for ag in (pool if takeover else auto_quota_agents(cfg, pool))
             if not any(same_vendor(ag, x, cfg) for x in exclude)]
