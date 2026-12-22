@@ -373,7 +373,7 @@ class TestQuotaRouting(Env):
         # #1199: only installed CLIs are offered (it used to list Claude Code here even when only Codex was there)
         from ccx.cli import parse
         from ccx.commands.delegation import _route
-        with mock.patch("ccx.commands.common.installed_agents", return_value=["codex"]):
+        with mock.patch("ccx.pickable.installed_agents", return_value=["codex"]):
             out = _route(parse(["route", "implement parser"]))
         self.assertIn("codex", out)
         self.assertNotIn("claude", out)
