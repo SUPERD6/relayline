@@ -3,6 +3,8 @@ what routing learned, the memory cursors, the long-conversation hints."""
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -98,34 +100,92 @@ def test_a_missing_file_is_simply_empty(place, capsys):
     assert not capsys.readouterr().err
 
 
-def test_a_write_that_fails_leaves_the_old_file(place, monkeypatch):
+def refuse(times, real, error=PermissionError("in use")):
+    """`real`, refused the first `times` times: Windows, while another process has the file open."""
+    left = [times]
+
+    def call(*a, **k):
+        if left[0] > 0:
+            left[0] -= 1
+            raise error
+        return real(*a, **k)
+    return call
+
+
+@pytest.mark.parametrize("error", [OSError("disk full"), PermissionError("in use")])
+def test_a_write_that_fails_says_so_and_leaves_the_old_file(place, monkeypatch, error):
+    """A hint that could not be counted is not shown either: it would come back every turn."""
     f, use, module = place
     before = b'{"counts": {}, "other": 7}'
     f.write_bytes(before)
-
-    def fail(*a):
-        raise OSError("disk full")
-    monkeypatch.setattr(module.os, "replace", fail)
-    try:
-        use()
-    except OSError:
-        pass                    # routing says so to its caller; the two hook files go on
-    monkeypatch.undo()
+    with monkeypatch.context() as m:
+        m.setattr(time, "sleep", lambda s: None)
+        m.setattr(module.os, "replace", refuse(99, None, error))
+        with pytest.raises(OSError):
+            use()
     assert f.read_bytes() == before and not leftovers(f) and not aside(f)
 
 
-def test_a_file_that_can_be_neither_read_nor_moved_is_not_written_over(place, monkeypatch):
+@pytest.mark.parametrize("call", ["replace", "rename"])
+def test_a_file_in_use_for_a_moment_is_waited_for(place, monkeypatch, call):
     f, use, module = place
     f.write_text(BAD, encoding="utf-8")
-
-    def held(*a, **k):
-        raise PermissionError("in use")
-    monkeypatch.setattr(module.os, "rename", held)
-    try:
+    waited = []
+    with monkeypatch.context() as m:
+        m.setattr(time, "sleep", waited.append)
+        m.setattr(module.os, call, refuse(2, getattr(os, call)))
         use()
-    except (OSError, AssertionError):
-        pass                    # an error, or no hint this turn
-    assert f.read_text(encoding="utf-8") == BAD and not aside(f)
+    assert json.loads(f.read_text(encoding="utf-8")) and len(aside(f)) == 1 and not leftovers(f)
+    assert sum(waited) < 1                  # a hook has 2 seconds
+
+
+def test_a_damaged_file_that_cannot_be_moved_is_not_written_over(place, monkeypatch):
+    f, use, module = place
+    f.write_text(BAD, encoding="utf-8")
+    with monkeypatch.context() as m:
+        m.setattr(time, "sleep", lambda s: None)
+        m.setattr(module.os, "rename", refuse(99, None))
+        with pytest.raises(PermissionError):
+            use()
+    assert f.read_text(encoding="utf-8") == BAD and not aside(f) and not leftovers(f)
+
+
+def test_an_unreadable_file_is_not_written_over(place, monkeypatch):
+    f, use, _ = place
+    f.write_text('{"counts": {}, "other": 7}', encoding="utf-8")
+    real = Path.read_text
+
+    def read(self, *a, **k):
+        if self == f:
+            raise PermissionError("in use")
+        return real(self, *a, **k)
+    with monkeypatch.context() as m:
+        m.setattr(time, "sleep", lambda s: None)
+        m.setattr(Path, "read_text", read)
+        with pytest.raises(PermissionError):
+            use()
+    assert json.loads(f.read_text(encoding="utf-8"))["other"] == 7 and not aside(f)
+
+
+def test_reading_alone_moves_nothing(hub):
+    """Readers hold no lock: only a writer may move a damaged file, and a read-only command still gets its defaults."""
+    routing, _, tr = _routing(hub)
+    cursors = _cursors(hub)[0]
+    for f in (routing, cursors):
+        f.write_text(BAD, encoding="utf-8")
+    assert tr.load_state()["counts"] == {} and memory.load_cursors(hub) == {}
+    assert routing.read_text(encoding="utf-8") == cursors.read_text(encoding="utf-8") == BAD
+
+
+def test_a_killed_writers_temporary_file_is_swept(place):
+    f, use, _ = place
+    child = subprocess.Popen([sys.executable, "-c", ""])
+    child.wait()
+    old = f.with_name(f"{f.name}.{child.pid}.tmp")
+    old.write_text("{", encoding="utf-8")
+    os.utime(old, (1, 1))
+    use()
+    assert not leftovers(f)
 
 
 def test_a_file_seen_half_written_is_read_again(place, monkeypatch):

@@ -38,9 +38,9 @@ CONTEXT_TEMPLATE = """# 项目上下文 / Project context
 ## 约定 / Conventions
 - 
 """
-IGNORES = [".ccx/inbox/", ".ccx/tasks/", ".ccx/cursors.json", ".ccx/*.lock", ".ccx/runs/", ".ccx/handoff.seen.json",
-           ".ccx/undo/", ".ccx/handoff.shown.json", ".ccx/handoff.receipts.json", ".ccx/handoffs/*.items.json",
-           ".ccx/archives/"]
+IGNORES = [".ccx/inbox/", ".ccx/tasks/", ".ccx/cursors.json", ".ccx/cursors.json.*", ".ccx/*.lock", ".ccx/runs/",
+           ".ccx/handoff.seen.json", ".ccx/undo/", ".ccx/handoff.shown.json", ".ccx/handoff.receipts.json",
+           ".ccx/handoffs/*.items.json", ".ccx/archives/"]
 
 
 @dataclass(frozen=True)

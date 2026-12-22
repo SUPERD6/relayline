@@ -218,7 +218,7 @@ HINTS_KEEP = 100            # conversations kept there, latest hint last; a drop
 def _hint_state(path: Path) -> tuple[dict, dict]:
     """(context-hints.json, its SHOWN part). A conversation's own entry stays the bare turn number of its last hint:
     an older ccx does int() on it, and failing there would drop everything its `ccx turn` had to say (#838).
-    A part that is not a JSON object counts as empty; so does the file, which is kept beside it (tailread.read_json)."""
+    A file or part that is not a JSON object counts as empty."""
     from . import tailread
     state = tailread.read_json(path)
     shown = state.get(SHOWN)
@@ -274,12 +274,10 @@ def hint(p, agent: str, hook_input: dict, threshold: int = THRESHOLD, every: int
 
 
 def _hint_due(state_f: Path, sid: str, turns: int, every: int, save: bool = True) -> bool:
-    """Is it time for this conversation's next hint? If so, write that down (`save`)."""
+    """Is it time for this conversation's next hint? If so, write that down (`save`). OSError when that fails: a hint
+    that cannot be counted would come back every turn."""
     from . import tailread
-    try:
-        state, shown = _hint_state(state_f)
-    except OSError:                           # not to be written over: nothing to say until it can be read
-        return False
+    state, shown = _hint_state(state_f)
     last, n = state.get(sid), 0
     if type(last) is int and last >= 0:                 # anything else: as never shown
         n = _count(shown.get(sid))
@@ -290,5 +288,5 @@ def _hint_due(state_f: Path, sid: str, turns: int, every: int, save: bool = True
         state.pop(sid, None)
         state[sid], shown[sid] = turns, n + 1                       # the latest goes last
         kept = dict(list(state.items())[-HINTS_KEEP:])
-        tailread.write_json(state_f, {**kept, SHOWN: {k: v for k, v in shown.items() if k in kept}})
+        tailread.save_json(state_f, {**kept, SHOWN: {k: v for k, v in shown.items() if k in kept}})
     return True

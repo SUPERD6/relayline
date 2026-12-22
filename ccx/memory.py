@@ -303,7 +303,7 @@ def load_cursors(p: Paths) -> dict:
 
 
 def _save_cursors(p: Paths, c: dict) -> None:
-    tailread.write_json(_cursors(p), c)        # lost on a full disk: the same notes are shown once more
+    tailread.save_json(_cursors(p), c)
 
 
 STALE_DAYS = 30

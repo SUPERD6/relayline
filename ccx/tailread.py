@@ -144,39 +144,70 @@ def _sweep(path: Path) -> None:
 
 
 def read_json(path: Path) -> dict:
-    """The JSON object in `path`, for a file that is read, changed and written back (`write_json`). Only a missing file
-    is simply empty: one that cannot be used is moved to `<name>.bad-<time>` first, so the next write does not wipe it.
-    OSError when it cannot be moved either (Windows: another process has it open); the caller must not write then.
-    The standalone skill script skills/task-routing/scripts/task_routing.py has its own copy of this."""
-    problem: Exception | None = None
-    for i in range(6):
+    """The JSON object in `path`, for a file that is changed and handed to `save_json`. A missing file is empty, a
+    damaged one too (save_json keeps it); one that cannot be read raises, so nothing is written over it."""
+    for i in range(3):                # an older ccx writes in place: it may be in the middle of that
         if i:
             time.sleep(0.05)
         try:
             obj = json.loads(path.read_text(encoding="utf-8"))
             if isinstance(obj, dict):
                 return obj
-            problem = ValueError("not a JSON object")
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError, RecursionError) as e:
-            problem = e
-        if i < 2:                     # an older ccx writes in place: it may be in the middle of that
-            continue
-        name, n = f"{path.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
-        kept = path.with_name(name)
-        while kept.exists():
-            n += 1
-            kept = path.with_name(f"{name}-{n}")
+        except PermissionError:       # Windows, while another process replaces it
+            if i == 2:
+                raise
+        except (ValueError, RecursionError):
+            pass
+    return {}
+
+
+def save_json(path: Path, obj: dict) -> None:
+    """Replace `path` in one step (under the caller's lock); a damaged file there is first moved to
+    `<name>.bad-<time>`. Unlike `write_json` this is for a file worth keeping: OSError when it could not be done, and
+    the old file is then as it was. Windows does not replace a file while someone reads it: waits up to 0.5 s.
+    The standalone skills/task-routing/scripts/task_routing.py has its own copy."""
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _sweep(path)
+    try:
+        for i in range(6):
+            try:
+                _keep_bad(path)
+                tmp.write_text(json.dumps(obj), encoding="utf-8")
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if i == 5:
+                    raise
+                time.sleep(0.1)
+    finally:
         try:
-            os.rename(path, kept)
-        except OSError as e:
-            problem = e
-            continue
-        print(f"ccx: {path.name} could not be read ({type(problem).__name__}); kept as {kept.name}, starting a new one",
-              file=sys.stderr)
-        return {}
-    raise OSError(f"{path} could not be read or moved aside: {problem}")
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass                      # the next save sweeps it
+
+
+def _keep_bad(path: Path) -> None:
+    """Move `path` aside when it is not a JSON object."""
+    try:
+        if isinstance(json.loads(path.read_text(encoding="utf-8")), dict):
+            return
+        why = "not a JSON object"
+    except FileNotFoundError:
+        return
+    except (ValueError, RecursionError) as e:
+        why = type(e).__name__
+    name, n = f"{path.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
+    kept = path.with_name(name)
+    while kept.exists():
+        n += 1
+        kept = path.with_name(f"{name}-{n}")
+    os.rename(path, kept)
+    print(f"ccx: {path.name} was damaged ({why}); kept as {kept.name}, a new one was started", file=sys.stderr)
+    from . import hooktimeout
+    hooktimeout.note("Damaged", f"{path.name} kept aside")       # a hook's stderr is rarely seen; `ccx doctor` is
 
 
 def write_json(path: Path, obj) -> None:
