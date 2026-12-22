@@ -327,8 +327,9 @@ ccx archive --apply                   # archive them or retry failed archives
                                       # copied to another disk or back from a backup still restores. Damage only in the middle
                                       # of a larger file is not noticed. A file that is cut off or another one is refused: keep
                                       # it and return the original to the archive path. An entry of an older version has only the
-                                      # file ID until the next clean-up. If only a copy is left for such an entry, copy it to
-                                      # the original path and run --restore, which then keeps the archived copy as a .bak file.
+                                      # file ID until the next clean-up. If only a copy is left for such an entry and
+                                      # nothing is at the original path, copy it there and run --restore, which then keeps the
+                                      # archived copy as a .bak file. Never copy it over a newer conversation there.
                                       # A file back at the live path blocks reuse, even if identical. Check both copies,
                                       # move the live file aside and retry --apply to keep the existing archive.
                                       # For a new archive, move any different file at the archive path aside first.

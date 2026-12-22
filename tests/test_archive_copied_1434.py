@@ -101,7 +101,7 @@ class TestCopiedArchive(ArchiveEnv):
             self.saved.write_bytes(other)
             result = archive.restore(self.p, "run")
             assert result["failed"] and not result["restored"]
-            assert "copy it to its original path and use --restore" in result["failed"][0]["action"]
+            assert "copy it there and use --restore" in result["failed"][0]["action"]
             assert not self.live.exists() and self.saved.read_bytes() == other
             self.saved.unlink()
         aside.rename(self.saved)
@@ -128,9 +128,12 @@ class TestCopiedArchive(ArchiveEnv):
         self.without_marks()
         copied(self.saved)
         refused = archive.restore(self.p, "run")
-        assert "copy it to its original path and use --restore" in refused["failed"][0]["action"]
-        self.live.write_bytes(b"something else")
-        assert archive.restore(self.p, "run")["failed"]                # only the same bytes settle it
+        assert "nothing is at its original path, copy it there and use --restore" in refused["failed"][0]["action"]
+        newer = TEXT + b'{"type":"user","later":true}\n'
+        self.live.write_bytes(newer)                                   # copied back earlier, and gone on with since
+        said = archive.restore(self.p, "run")["failed"][0]["action"]
+        assert "may be newer" in said and "copy it there" not in said
+        assert (self.live.read_bytes(), self.saved.read_bytes()) == (newer, TEXT)
         shutil.copyfile(self.saved, self.live)
         self.comes_back()
         assert [f.read_bytes() for f in self.saved.parent.glob("*.bak")] == [TEXT]

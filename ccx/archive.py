@@ -534,7 +534,7 @@ def _saved_stamp(path: Path, files: dict, key: tuple) -> _Stamp:
         same = stamp[1] == known.ino
     if not same:
         raise OSError(f"archive file changed at {path}. Keep it, put the archived file back and retry. If this is the "
-                      "right transcript and the only one left, copy it to its original path and use --restore")
+                      "right transcript and nothing is at its original path, copy it there and use --restore")
     return stamp
 
 
@@ -682,8 +682,12 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool, files: dict, key: t
             source = _saved_stamp(src, files, key) if restore else _transcript_stamp(src)
         except OSError:
             # Not known as the archived file, but the same bytes are at the live path: nothing is left to decide.
-            if not (restore and dst.is_file() and _same_transcript(src, dst)):
+            if not (restore and dst.is_file()):
                 raise
+            if not _same_transcript(src, dst):        # the live one may be newer: never copy over it
+                return False, (f"failed: {src} is not the file ccx archived, and {dst} is a different one that may be "
+                               "newer. Both were left as they are. Compare them, keep a copy of the other one elsewhere, "
+                               f"put the right one at both paths and retry {retry}")
             source = _transcript_stamp(src)
         existing = dst.is_file()
         if existing:
