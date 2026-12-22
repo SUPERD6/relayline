@@ -1255,8 +1255,8 @@ calibration and prices), the others need `--provider` / `--to` until they are ca
 
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
 1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613); write
-tasks, and anything over ACP, have not been run with an account. ccx drives it over ACP
-([what that is, how it differs, how to switch back](acp.md)). Install and sign in to `agy` yourself, then
+tasks, and anything over ACP, have not been run with an account. It can also be driven over ACP, off
+as shipped ([what that is, how it differs, how to switch it on](acp.md)). Install and sign in to `agy` yourself, then
 `ccx run "task" --to antigravity`: it runs on the account's own model; `--model <slug>` (from `agy models`) picks one, and
 `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
 own tiers.toml set one for good. Without such rows ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx

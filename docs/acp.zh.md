@@ -2,12 +2,11 @@
 
 [English](acp.md) · 中文
 
-**实验性。** tiers.toml 里的 `[acp] agents` 写明哪几家走 ACP、不走它们自己的命令行参数。出厂是 `["antigravity"]`，目前也只有它能写。
-旧接法保留着，改一个设置就能换回去：
+**实验性。** tiers.toml 里的 `[acp] agents` 写明哪几家走 ACP、不走它们自己的命令行参数。出厂是空的，都不走。目前只有 `antigravity` 能写：
 
 ```sh
-ccx config set acp.agents ""               # 换回 agy 自己的命令行参数
-ccx config set acp.agents antigravity      # 再换成 ACP
+ccx config set acp.agents antigravity      # agy 走 ACP
+ccx config set acp.agents ""               # 换回它自己的命令行参数（出厂设置）
 ```
 
 ## ACP 是什么

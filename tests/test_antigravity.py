@@ -341,10 +341,6 @@ class AgyEnv(Env):
 
 
 class TestCodexLead(AgyEnv):
-    def setUp(self):
-        super().setUp()
-        self.assertEqual(self.ccx("config", "set", "acp.agents", "").returncode, 0)
-
     def test_write_task_checked_and_accepted(self):
         out, rec = self.delegate("--check", "python check.py")
         self.assertEqual((out["agent"], out["status"], out["ok"]), ("antigravity", "done", True))

@@ -262,7 +262,11 @@ class TestSettings(unittest.TestCase):
 
 
 class TestThroughCcx(AgyEnv):
-    """`ccx run --to antigravity` as shipped: over ACP, with and without a model."""
+    """`ccx run --to antigravity` with it in [acp] agents, with and without a model."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.ccx("config", "set", "acp.agents", "antigravity").returncode, 0)
 
     def run_it(self, *args, code=0, status="done"):
         r = self.ccx("run", "--from", "codex", "--to", "antigravity", "--mode", "write", "--review", "off",

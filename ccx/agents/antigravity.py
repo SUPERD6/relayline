@@ -1,7 +1,7 @@
 """Antigravity CLI (Google, `agy`). EXPERIMENTAL (issue #613).
 
-Two ways to drive it, chosen by [acp] agents in tiers.toml: over ACP (`agy acp`, ccx/agents/acp.py; the shipped
-setting) or on its own headless flags (the rest of this text; take "antigravity" out of that list). Both were run on
+Two ways to drive it, chosen by [acp] agents in tiers.toml: on its own headless flags (the shipped setting; the rest
+of this text) or over ACP (`agy acp`, ccx/agents/acp.py; with "antigravity" in that list). Both were run on
 Linux with the real binary 1.6.2 against a local stand-in for the model on 2026-12-22 (no account, nothing spent):
 docs/acp.md has what was seen. With an account, on Windows, only read runs on the headless flags so far (1.6.0, 1.6.1).
 

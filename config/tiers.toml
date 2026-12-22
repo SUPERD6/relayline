@@ -607,10 +607,10 @@ write = ["--approval-mode", "auto_edit"]
 
 [acp]
 # Agents driven over ACP (Agent Client Protocol, docs/acp.md) instead of their own headless flags. Experimental. Only
-# antigravity can be named today. [] = the old way. Over ACP every permission request is refused, never approved.
+# antigravity can be named today. [] (shipped) = none. Over ACP every permission request is refused, never approved.
 # 用 ACP（公开的 agent 接口，见 docs/acp.zh.md）来接的几家，不走它们自己的命令行参数。实验性，现在只有 antigravity 能写在
-# 这里；写成 [] 就回到旧接法。走 ACP 时，对方提出的每个权限请求都会被拒绝，从不自动点同意。
-agents = ["antigravity"]
+# 这里；出厂是 []，都不走。走 ACP 时，对方提出的每个权限请求都会被拒绝，从不自动点同意。
+agents = []
 
 [permissions.antigravity]
 # Experimental (#613: with an account only read runs so far). --mode is always passed: without it agy follows your settings.json.

@@ -3,11 +3,11 @@
 English · [中文](acp.zh.md)
 
 **Experimental.** `[acp] agents` in tiers.toml names the agents ccx drives over ACP instead of their own headless flags.
-Shipped: `["antigravity"]`, the only one that can be named today. The headless way stays and is one setting away:
+Shipped: none. Only `antigravity` can be named today:
 
 ```sh
-ccx config set acp.agents ""               # back to agy's own flags
-ccx config set acp.agents antigravity      # over ACP again
+ccx config set acp.agents antigravity      # agy over ACP
+ccx config set acp.agents ""               # back to its own flags (as shipped)
 ```
 
 ## What ACP is

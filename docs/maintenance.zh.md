@@ -30,7 +30,7 @@
 | 花费与比较范围 | 历史 hc1 每成功 $0.063、比 self 低约 30%（外部题约 15%）；候选 hc2 $0.088（干净行），全部 28/30、干净 25/27。self 和内置子智能体本轮未重跑，历史节省不描述当前版本 | [实测](measured.zh.md) |
 | 选模型的先验 | 难度 → 模型成功率在评测任务之外没校准过 | [功能说明](features.zh.md) |
 | 实验性：Gemini CLI | 按文档写的适配器，用替身测过，没真跑过；只能当子智能体 | [常见问题](faq.zh.md) |
-| 实验性：Antigravity CLI（`agy`） | 有两种接法：走 ACP（出厂设置）和用它自己的参数；用替身测过，也在 Linux 上用真的 `agy` 对着假模型跑过，用真账号只在 Windows 上跑过旧接法的只读任务（#613）；只能当子智能体 | [ACP](acp.zh.md)、[功能说明](features.zh.md) |
+| 实验性：Antigravity CLI（`agy`） | 有两种接法：用它自己的参数（出厂设置）和走 ACP；用替身测过，也在 Linux 上用真的 `agy` 对着假模型跑过，用真账号只在 Windows 上跑过旧接法的只读任务（#613）；只能当子智能体 | [ACP](acp.zh.md)、[功能说明](features.zh.md) |
 | 实验性：真实的额度用完 | 换到另一个工具只用替身测过 | [功能说明](features.zh.md) |
 | 实验性：macOS 和 Linux | 只在 CI 里跑；所有真实运行都在一台 Windows 电脑上 | [README](../README.zh.md) |
 | 实验性：在会话里用 Codex 插件的技能 | 从 GitHub 安装 2026-11-28 真跑过（codex-cli 0.164.0）；会话里使用技能需要登录，未运行 | [安装](install.zh.md) |
