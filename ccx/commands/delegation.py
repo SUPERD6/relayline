@@ -11,7 +11,7 @@ import sys
 import time
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
 from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, router, usage
@@ -160,8 +160,8 @@ def _bg_maybe_wait(argv: list[str], p, wait: float | None, *, brief_warnings: li
     """`--bg`: detach and print the run id. `--bg --wait N` (one call instead of `--bg` then `ccx show --wait`):
     the id goes to stderr at once (flushed: a lead whose tool call is cut off still has it), then this process waits
     up to N s. Finished: the final compact result on stdout (exit 0 / 2 as a foreground run). Not finished:
-    exactly what plain --bg prints. A child that exits without writing its record (a crash before the run
-    started) ends the wait at once with the end of its log; refusals write a finished record (_bg_refused /
+    exactly what plain --bg prints. A child that ends before its run started (an error, a crash) ends the wait at
+    once with the end of its log; refusals write a finished record (_bg_refused /
     _bg_not_delegated) and end it the same way."""
     procs: list = []
     bg = _background(argv, p, procs)
@@ -190,7 +190,11 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
     swept = time.time()
     while True:
         rec = waiter.poll()
-        if rec is not None:
+        early = rec.get("log") if rec is not None else None       # it ended before its run started (_background_ended)
+        if early and proc is not None:
+            with suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=30)            # what it still prints is in the tail
+        elif rec is not None:
             res = _result(rec, rid, waiter.rid, False)
             extra = _child_extras(proc, p.runs / rid / "bg.log", deadline)
             if extra:                            # what the foreground run adds after run(): route, L2 merge, ...
@@ -203,14 +207,15 @@ def _wait_loop(p, rid: str, bg: dict, proc, waiter, wait: float) -> int:
         if time.time() - swept >= 20:            # a run whose ccx process died: interrupted, not running forever
             recover.sweep(p)
             swept = time.time()
-        if proc is not None and proc.poll() is not None and not (p.runs / rid / "run.json").exists():
+        if proc is not None and (early or proc.poll() is not None and not (p.runs / rid / "run.json").exists()):
             tail = ""
             try:
                 tail = (p.runs / rid / "bg.log").read_text(encoding="utf-8", errors="replace")[-2000:]
             except OSError:
                 pass
             _out({"run_id": rid, "state": "failed", "ok": False, "exit": proc.returncode,
-                  "error": "the background ccx process ended before the run started", "log": bg["log"],
+                  "error": "the background ccx process ended before the run started"
+                           + (f": {rec['error']}" if early else ""), "log": bg["log"],
                   "log_tail": tail.strip()})
             return 2
         if time.time() >= deadline:
@@ -315,7 +320,7 @@ def _bg_refused(p, a, caller: str, error: str, cwd: str | None = None, to: str |
 
 
 def _write_refused(p, a, rid: str, caller: str, error: str, cwd: str | None = None, to: str | None = None,
-                   next_step: str | None = None) -> None:
+                   next_step: str | None = None, **more) -> None:
     rec = {"run_id": rid, "ts": time.time(), "state": "finished", "ok": False, "kind": "refused",
            "to": to or getattr(a, "to", None) or "-", "tier": getattr(a, "tier", None) or "-", "mode": None,
            "caller": caller, "route": {"proposal": getattr(a, "proposal", None)},
@@ -324,7 +329,8 @@ def _write_refused(p, a, rid: str, caller: str, error: str, cwd: str | None = No
            "attempts": [], "error": error, "proposal": getattr(a, "proposal", None),
            "ephemeral": True,                       # no session, no spend: not a piece of work in stats or the ui
            "result": {"status": "refused", "summary": error,
-                      "next_step": next_step or "run `ccx propose` again for this task, then run it with the new id"}}
+                      "next_step": next_step or "run `ccx propose` again for this task, then run it with the new id"},
+           **more}
     ledger.write_record(p.runs / rid, rec)
 
 
@@ -372,7 +378,7 @@ def cmd_run(a) -> int:
     rid = os.environ.get("CCX_RUN_ID")          # the detached child of --bg (run() takes the variable away)
     if rid:                                      # nobody reads its stdout: tell the lead, however it ends (wake.py)
         from ..wake import after_bg
-        with after_bg(paths(), rid):
+        with after_bg(paths(), rid), _background_ended(paths(), a, rid):
             return _with_grant(a, _cmd_run)
     if getattr(a, "dry_run", False):
         # no quota probe (it may run a CLI and write quota readings): the pick uses the readings already saved
@@ -527,15 +533,19 @@ def _with_grant(a, command) -> int:
         raise
 
 
+def _resumed(p, a) -> dict:
+    """The record of the run that `ccx resume` goes on with, {} for another command or when it is gone."""
+    rid = getattr(a, "run_id", None) if getattr(a, "cmd", None) == "resume" else None
+    if rid and Path(rid).name == rid and rid != "..":
+        with suppress(ValueError, OSError):      # a refusal is still left if the previous record disappeared
+            return ledger.load_run(p, rid)
+    return {}
+
+
 def _bg_grant_refused(p, a, error):
     if not os.environ.get("CCX_RUN_ID"):
         return
-    prev = {}
-    if a.cmd == "resume" and Path(a.run_id).name == a.run_id and a.run_id != "..":
-        try:
-            prev = ledger.load_run(p, a.run_id)
-        except (ValueError, OSError):
-            pass  # still leave a refusal if the previous record disappeared
+    prev = _resumed(p, a)
     _bg_refused(p, a, _caller(a.caller), error, cwd=prev.get("cwd"), to=prev.get("to"),
                 next_step="check the grant and command before retrying")
 
@@ -564,9 +574,31 @@ def _nothing_came(p, a, rid: str, error=None) -> None:
         pass
     except OSError:
         if not (folder / "run.json").exists():
-            with suppress(OSError):              # what ended the run is said by the run itself
-                _write_refused(p, a, rid, _caller(a.caller), str(error or "") or "it ended before a sub-agent was started",
-                               next_step="run the task again, after putting right what stopped it")
+            with suppress(Exception):            # what ended the run is said by the run itself
+                log = folder / "bg.log"
+                known = error is None or isinstance(error, (ValueError, OSError, RuntimeError))   # written for the reader
+                why = str(error or "") if known else f"{type(error).__name__}: {error}"
+                why = why.encode("utf-8", "replace").decode("utf-8")       # half a character would leave no record
+                prev = _resumed(p, a)
+                _write_refused(p, a, rid, _caller(a.caller), why or "it ended before a sub-agent was started",
+                               cwd=prev.get("cwd"), to=prev.get("to"),
+                               next_step="run the task again, after putting right what stopped it"
+                               + (f" (all it printed: {log})" if log.exists() else ""),
+                               **({"log": str(log)} if log.exists() else {}))
+
+
+@contextmanager
+def _background_ended(p, a, rid: str):
+    """Around the detached half of `--bg`: it never ends without a record (#1613), or `ccx show ID --wait` in another
+    call waits out its whole time while the reason stands only in bg.log."""
+    error = None
+    try:
+        yield
+    except BaseException as e:
+        error = e
+        raise
+    finally:
+        _nothing_came(p, a, rid, error)
 
 
 def _still_going(p, a, held) -> tuple[bool, str | None]:
@@ -667,11 +699,15 @@ def _run_task(a, admission, held) -> int:
         briefcheck.emit(brief_warnings)
     missing = [w for w in brief_warnings if w["code"] in ("missing_input", "missing_named_file")]
     if missing and pre and not getattr(a, "strict_brief", False):
-        _out({"delegated": False, "error": "named input file missing: " + "; ".join(
-            f"{w['path']} (named in {'--check' if w.get('source') == '--check' else 'the brief'})" for w in missing),
-            "brief_warnings": brief_warnings, "hint": "create or fix the path, or pass --no-preflight-files"})
+        error = "named input file missing: " + "; ".join(
+            f"{w['path']} (named in {'--check' if w.get('source') == '--check' else 'the brief'})" for w in missing)
+        hint = "create or fix the path, or pass --no-preflight-files"
+        _bg_refused(p, a, _caller(a.caller), error, next_step=hint)
+        _out({"delegated": False, "error": error, "brief_warnings": brief_warnings, "hint": hint})
         return 2
     if brief_warnings and getattr(a, "strict_brief", False):
+        _bg_refused(p, a, _caller(a.caller), "strict brief check failed: " + "; ".join(
+            str(w.get("message") or w["code"]) for w in brief_warnings), next_step="put the brief right, or drop --strict-brief")
         _out({"delegated": False, "error": "strict brief check failed", "brief_warnings": brief_warnings})
         return 2
     from ..small_tasks import enabled, run_advice
@@ -801,6 +837,7 @@ def _run_task(a, admission, held) -> int:
                 **({"project": proj["name"]} if proj else {})}
         stop = autonomy.gate(auto, mode["mode"], approved, plan)
         if stop:
+            _bg_refused(p, a, caller, stop["why"], cwd=str(Path(a.cwd or os.getcwd())), to=kw["to"], next_step=stop["next"])
             _out(stop)
             return 0
     if a.bg:
@@ -1350,7 +1387,7 @@ def cmd_resume(a) -> int:
     rid = os.environ.get("CCX_RUN_ID")          # the detached child of --bg resume, as cmd_run's
     if rid:
         from ..wake import after_bg
-        with after_bg(paths(), rid):
+        with after_bg(paths(), rid), _background_ended(paths(), a, rid):
             return _with_grant(a, _cmd_resume)
     return _with_grant(a, _cmd_resume)
 

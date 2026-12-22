@@ -468,7 +468,7 @@ def board_run(record: dict, phase: str) -> None:
         return
     try:
         from . import board
-        from .ui import project_root
+        from .runroot import project_root
         root = project_root(record.get("cwd"))
         if not root or not root.is_dir():
             return
@@ -2078,6 +2078,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             grown = claude_growth(oc.usage, oc.cost_usd, prior_total, oc.cumulative_from)
             if grown:                  # #817: this attempt's own part of the session's running totals
                 oc.usage, oc.cost_usd = grown
+        if resume_id and oc.own_usage and oc.session_id == resume_id and not recovered:
+            # #1691: Antigravity's result counts the conversation from its start. A total with no step that says what
+            # this process used: unknown, not the total
+            partial = partial or any(oc.usage.values()) and not any(oc.own_usage.values())
+            oc.usage = oc.own_usage
         req_usages = None
         if cli == "claude" and not extra and oc.usage:
             try:                       # a request over the model's long-prompt threshold is priced higher (#759)
