@@ -516,7 +516,7 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
     was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
     accept said about its merge stays), or the first word on a resume of the run it was rejected with. The answer is
     None, or what to do when a merge was left out because another one is running."""
-    from .workspace import worktree_repo
+    from .gitpaths import worktree_repo
 
     label, cwd, rid = record.get("label") or "", record.get("cwd"), record.get("run_id")
     if not isinstance(label, str) or not label.startswith("q:") or not cwd or not rid:
