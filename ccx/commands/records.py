@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from .. import hooktimeout, leadview, ledger, recover, report
+from .. import hooktimeout, leadview, ledger, ledger_repair, recover, report
 from ..config import SETTINGS, daily_cap, load_config, paths, set_setting
 from ..agents import leads
 from ..delegate import compact, recap, undo
@@ -56,7 +56,7 @@ def cmd_config(a) -> int:
 
 
 def cmd_repair(a) -> int:
-    out = ledger.repair(paths(), apply=a.apply)
+    out = ledger_repair.repair(paths(), apply=a.apply)
     _out(out)
     return 1 if out.get("locked") else 0       # the ledger was busy or its lock file would not open; nothing was rewritten: try again
 

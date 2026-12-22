@@ -113,6 +113,7 @@ records = [
     "handoff_store",
     "learn",
     "ledger",
+    "ledger_repair",
     "memory",
     "memsuggest",
     "modeltable",

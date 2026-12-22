@@ -7,7 +7,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from ccx import ledger
+from ccx import ledger_repair
 from ccx.config import Paths
 from test_ccx import Env
 from test_ledger_repair_nonfinite_1119 import INF, NAN, _attempt, _dump, _record
@@ -37,14 +37,14 @@ class TestRepairNonFiniteTsAe(Env):
 
     def check(self, rec):
         """Preview and --apply give what they give with no bad run at all; the bad run's file and row are untouched."""
-        good = ledger.repair(self.p, apply=False)
+        good = ledger_repair.repair(self.p, apply=False)
         self.assertEqual([r["run_id"] for r in good["runs"]], ["r3"])    # r3 grew over r1: 400 - 100
         control = Path(tempfile.mkdtemp(prefix="ccx-1145-"))
         self.addCleanup(shutil.rmtree, control, True)
         control_hub = control / "hub"
         shutil.copytree(self.hub, control_hub)
         control_p = Paths(control_hub)
-        ledger.repair(control_p, apply=True)
+        ledger_repair.repair(control_p, apply=True)
         control_lines = control_p.ledger.read_text(encoding="utf-8").splitlines()
         control_r3 = (control_p.runs / "r3" / "run.json").read_bytes()
         f = self.add_bad(rec)
@@ -52,7 +52,7 @@ class TestRepairNonFiniteTsAe(Env):
         bad_row = self.p.ledger.read_text(encoding="utf-8").splitlines()[-1]
         for apply in (False, True):
             with self.subTest(apply=apply):
-                out = ledger.repair(self.p, apply=apply)
+                out = ledger_repair.repair(self.p, apply=apply)
                 self.assertEqual(out["applied"], apply)        # --apply really rewrote, not a silent preview
                 self.assertEqual(out["runs"], good["runs"])
                 self.assertEqual(out["ae_before"], good["ae_before"])
@@ -82,7 +82,7 @@ class TestRepairNonFiniteTsAe(Env):
             d = self.p.runs / rid
             d.mkdir(parents=True)
             (d / "run.json").write_bytes(_dump(_record(rid, ts, [_attempt(n, session_id="t")])))
-        out = ledger.repair(self.p, apply=False)
+        out = ledger_repair.repair(self.p, apply=False)
         self.assertEqual(sorted(r["run_id"] for r in out["runs"]), ["a", "r3"])    # c is the session's first
         self.assertEqual(out["skipped_runs"], 1)
 
@@ -106,13 +106,13 @@ class TestRepairNonFiniteTsAe(Env):
         """None is "cost unknown", a legal value: the run is fixed like any other."""
         self.add_bad(_record("bad", 2, [_attempt(2, ae_usd=None)]))
         for apply in (False, True):
-            out = ledger.repair(self.p, apply=apply)
+            out = ledger_repair.repair(self.p, apply=apply)
             self.assertNotIn("skipped_runs", out)
             self.assertEqual([r["run_id"] for r in out["runs"]], ["bad", "r3"])
 
     def test_ae_finite_number_is_not_skipped(self):
         self.add_bad(_record("bad", 2, [_attempt(2, ae_usd=0.25)]))
-        out = ledger.repair(self.p, apply=False)
+        out = ledger_repair.repair(self.p, apply=False)
         self.assertNotIn("skipped_runs", out)
         self.assertEqual(out["runs_fixed"], 2)
 
@@ -133,7 +133,7 @@ class TestRepairNonFiniteTsAe(Env):
             fh.write("".join(json.dumps(r) + "\n" for r in rows))
         for apply in (False, True):
             with self.subTest(apply=apply):
-                out = ledger.repair(self.p, apply=apply)
+                out = ledger_repair.repair(self.p, apply=apply)
                 self.assertEqual(out["applied"], apply)
                 self.assertNotIn("skipped_runs", out)
                 self.assertEqual([r["run_id"] for r in out["runs"]], ["m1", "m2", "r3"])
@@ -144,9 +144,9 @@ class TestRepairNonFiniteTsAe(Env):
         self.p.user_tiers.write_text('[billing]\nmode = "bogus"\n', encoding="utf-8", newline="")
         self.add_bad(_record("bad", NAN, [_attempt(2)]))
         before = self.p.ledger.read_bytes()
-        out = ledger.repair(self.p, apply=False)
+        out = ledger_repair.repair(self.p, apply=False)
         self.assertEqual(out["skipped_runs"], 1)
         self.assertEqual(out["runs_fixed"], 1)
         with self.assertRaises(ValueError):
-            ledger.repair(self.p, apply=True)
+            ledger_repair.repair(self.p, apply=True)
         self.assertEqual(self.p.ledger.read_bytes(), before)

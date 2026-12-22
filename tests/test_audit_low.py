@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import ledger, memory, project  # noqa: E402
+from ccx import ledger, ledger_repair, memory, project  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 
 
@@ -73,7 +73,7 @@ class TestRepairRerun(unittest.TestCase):
         p = Paths(Path(tempfile.mkdtemp()))
         self._run(p, "r1", 1, 100)
         second = self._run(p, "r2", 2, 300)
-        real = ledger.replace
+        real = ledger_repair.replace
 
         def boom(tmp, dst):
             if Path(dst) == p.ledger:
@@ -81,11 +81,11 @@ class TestRepairRerun(unittest.TestCase):
             return real(tmp, dst)
 
         before = p.ledger.read_text(encoding="utf-8")
-        with mock.patch.object(ledger, "replace", boom), self.assertRaises(OSError):
-            ledger.repair(p, apply=True)
+        with mock.patch.object(ledger_repair, "replace", boom), self.assertRaises(OSError):
+            ledger_repair.repair(p, apply=True)
         self.assertEqual(p.ledger.read_text(encoding="utf-8"), before)
         self.assertNotIn("codex_total", json.loads(second.read_text(encoding="utf-8"))["attempts"][0])
-        out = ledger.repair(p, apply=True)
+        out = ledger_repair.repair(p, apply=True)
         self.assertEqual(out["runs_fixed"], 1)
         rec = json.loads(second.read_text(encoding="utf-8"))
         self.assertIn("codex_total", rec["attempts"][0])

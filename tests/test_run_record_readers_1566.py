@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, learn, ledger, pipeline, relay_lock, review, tokenflow, ui, ways, workspace
+from ccx import cli, learn, ledger, ledger_repair, pipeline, relay_lock, review, tokenflow, ui, ways, workspace
 from ccx.commands import delegation
 from ccx.config import Paths
 from ccx.delegate import Request
@@ -288,7 +288,7 @@ def test_the_codex_recount_does_not_pass_over_a_record_refused_for_a_moment(tmp_
     p = Paths(tmp_path / "hub")
     f = write(p, "one", {"ts": 1})
     with refused(f) as seen:
-        ledger.repair(p)
+        ledger_repair.repair(p)
     assert seen.opens == 3
 
 
@@ -372,7 +372,7 @@ def _tokens(p, tmp_path):
 
 
 @pytest.mark.parametrize("look", [
-    _undo, _relay, _backfill, _task_resume, _tokens, lambda p, _: ledger.repair(p), lambda p, _: ways.track(p),
+    _undo, _relay, _backfill, _task_resume, _tokens, lambda p, _: ledger_repair.repair(p), lambda p, _: ways.track(p),
     lambda p, _: pipeline._undo_order(p, {"stages": [{"stage": "build", "run_id": f"r{n}"} for n in range(MANY)]})],
     ids=["undo", "relay", "backfill", "task-resume", "tokens", "repair", "ways", "pipeline"])
 def test_many_locked_records_are_waited_for_once_not_each(tmp_path, look):
@@ -407,12 +407,12 @@ def test_repair_writes_nothing_while_a_run_of_the_session_is_locked(tmp_path):
     files = [p.ledger, *(record_of(p, f"r{n}") for n in (1, 2, 3))]
     before = [f.read_bytes() for f in files]
     with refused(record_of(p, "r2"), FOREVER):
-        assert ledger.repair(p)["unreadable_runs"] == ["r2"]
-        out = ledger.repair(p, apply=True)
+        assert ledger_repair.repair(p)["unreadable_runs"] == ["r2"]
+        out = ledger_repair.repair(p, apply=True)
     assert out["applied"] is False and out["unreadable_runs"] == ["r2"] and "locked" in out["note"]
     assert out["unreadable_lines"] == 1
     assert [f.read_bytes() for f in files] == before
-    out = ledger.repair(p, apply=True)
+    out = ledger_repair.repair(p, apply=True)
     assert out["applied"] and "unreadable_runs" not in out
     assert json.loads(record_of(p, "r3").read_text(encoding="utf-8"))["attempts"][0]["usage"] == usage_dict(fresh=150)
 

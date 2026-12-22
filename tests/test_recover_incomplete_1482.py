@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ccx import learn, ledger, recover
+from ccx import learn, ledger, ledger_repair, recover
 from ccx.config import Paths
 
 PREVIOUS = {"agent": "previous", "model": "old", "rung": "previous:old:high", "seconds": 2,
@@ -401,14 +401,14 @@ def test_repair_can_read_a_session_total_without_rewriting_the_middle_run(tmp_pa
     p, rows = _session_records(tmp_path, groups)
     middle = p.runs / "r2" / "run.json"
     original = middle.read_bytes()
-    assert ledger.repair(p)["runs_fixed"] == 1
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    assert ledger_repair.repair(p)["runs_fixed"] == 1
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 1
     assert middle.read_bytes() == original
     assert p.ledger.read_text(encoding="utf-8").splitlines()[1] == rows[1]
     last, = ledger.load_run(p, "r3")["attempts"]
     assert last["usage"]["input_tokens"] == (20 if problem == "invalid_total" else 10)
     assert last["codex_total"]["input"] == 30
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 0
 
 
 @pytest.mark.parametrize("agent", [None, "provider", "codex"])
@@ -427,13 +427,13 @@ def test_recovered_usage_is_never_a_session_total_but_a_recorded_baseline_is(tmp
     last = dict(agent="codex", seconds=1, usage={"input_tokens": 30}, session_id="s")
     p, rows = _session_records(tmp_path, ([first], [middle], [last]))
     saved = (p.runs / "r2" / "run.json").read_bytes()
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 1
     assert (p.runs / "r2" / "run.json").read_bytes() == saved
     assert p.ledger.read_text(encoding="utf-8").splitlines()[1] == rows[1]
     expected = 20 if total == 20 else 10
     assert ledger.load_run(p, "r3")["attempts"][0]["usage"]["input_tokens"] == 30 - expected
     assert _codex_seen({"attempts": [first, middle]}) == {"s": {"input": expected, "cached": 0, "output": 0}}
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 0
 
 
 @pytest.mark.parametrize("stale", [
@@ -452,15 +452,15 @@ def test_recovery_keeps_the_last_complete_total_when_one_counter_regresses(tmp_p
                 usage={"input_tokens": 27, "cached_input_tokens": 5, "output_tokens": 9})
     p, _ = _session_records(tmp_path, [[first], [middle], [last]])
     assert _codex_seen({"attempts": [first, middle]}) == {"s": old}
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 1
     assert ledger.load_run(p, "r3")["attempts"][0]["usage"]["input_tokens"] == 20
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 0
 
 
 def test_repair_does_not_count_an_unrelated_incomplete_attempt_as_skipped(tmp_path):
     p, rows = _session_records(tmp_path, [[{"agent": "claude", "usage": {"input_tokens": 4}}]])
     for apply in (False, True):
-        out = ledger.repair(p, apply=apply)
+        out = ledger_repair.repair(p, apply=apply)
         assert out["runs_fixed"] == 0 and "skipped_runs" not in out
     assert p.ledger.read_text(encoding="utf-8").splitlines() == rows
 
@@ -497,11 +497,11 @@ def test_recovery_and_repair_charge_one_session_increment(tmp_path, monkeypatch,
     last = dict(agent="codex", seconds=1, session_id="sid",
                 usage={"input_tokens": 27, "cached_input_tokens": 3, "output_tokens": 7})
     ledger.write_record(p.runs / rid2, dict(run_id=rid2, ts=2, to="codex", attempts=[last]))
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 1
     end, = ledger.load_run(p, rid2)["attempts"]
     for key, delta in (("input_tokens", 20), ("output_tokens", 2)):
         assert attempt["usage"].get(key, 0) + end["usage"][key] == delta
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 0
 
 
 def test_recovery_keeps_individual_request_usage_when_the_total_is_stale():
@@ -567,10 +567,10 @@ def test_request_and_session_totals_are_independent_across_recovery(tmp_path, mo
                  usage=dict(input_tokens=expected["input"] - expected["cached"] + 16,
                             cached_input_tokens=expected["cached"], output_tokens=expected["output"] + 1))
     ledger.write_record(p.runs / rid2, dict(run_id=rid2, ts=2, to="codex", attempts=[final]))
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 1
     end, = ledger.load_run(p, rid2)["attempts"]
     assert end["usage"] == recover.usage_dict(fresh=16, cached=0, out=1)
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 0
 
 
 def test_unchanged_start_does_not_prove_zero_cost_for_an_interrupted_request():
@@ -647,9 +647,9 @@ def test_session_history_before_the_interruption_window(tmp_path, monkeypatch, b
     rid2 = ledger.new_run_id(p)
     later = dict(agent="codex", seconds=1, session_id="sid", usage={"input_tokens": end + 7})
     ledger.write_record(p.runs / rid2, dict(run_id=rid2, ts=6, to="codex", attempts=[later]))
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 1
     assert ledger.load_run(p, rid2)["attempts"][0]["usage"] == recover.usage_dict(fresh=7)
-    assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+    assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 0
 
 
 def test_missing_old_usage_cannot_prevent_closing_a_known_attempt(tmp_path):
@@ -732,9 +732,9 @@ def test_missing_totals_never_prove_a_fresh_session(tmp_path, monkeypatch, evide
         rid2 = ledger.new_run_id(p)
         later = dict(agent="codex", seconds=1, session_id="sid", usage={"input_tokens": 30})
         ledger.write_record(p.runs / rid2, dict(run_id=rid2, ts=6, to="codex", attempts=[later]))
-        assert ledger.repair(p, apply=True)["runs_fixed"] == 1
+        assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 1
         assert ledger.load_run(p, rid2)["attempts"][0]["usage"] == recover.usage_dict(fresh=15)
-        assert ledger.repair(p, apply=True)["runs_fixed"] == 0
+        assert ledger_repair.repair(p, apply=True)["runs_fixed"] == 0
 
 
 @pytest.mark.parametrize("records", [False, True])

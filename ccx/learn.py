@@ -11,7 +11,6 @@ Learned state lives in the hub (CCX_HUB/ccx/routing-state.json, split-state.json
 from __future__ import annotations
 
 import importlib.util
-import json
 import math
 import os
 import sys
@@ -22,6 +21,8 @@ from pathlib import Path
 
 from . import readscope, tailread
 from .config import Paths, data_dir
+from .ledger import Patience, read_record
+from .metering import REFUSED_ON_THE_SPOT, _no_price, cost_unknown, used_tokens_unpriced  # noqa: F401 — moved there, old names kept (#1589)
 from .runners import cli_version
 from .runners import exe_path
 from .rungs import split_rung
@@ -503,61 +504,6 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
             + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
 
 
-def _no_price(ae) -> bool:
-    """`ae_usd` gives no price: None, or a bad number (`inf`, `NaN`, too large for a float), which #1158 reads as "not
-    known" as well (#1240)."""
-    from .metering import _bad_num
-    return ae is None or _bad_num(ae)
-
-
-def used_tokens_unpriced(attempt: dict) -> bool:
-    """#1060: an attempt that used tokens (some usage number above 0) but has no API-equivalent price (`ae_usd` None).
-    One that never started, or reported no usage or only zeros, is not one: there was nothing to price."""
-    use = attempt.get("usage") or {}
-    return _no_price(attempt.get("ae_usd")) and any(
-        isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in use.values())
-
-
-# #1124: attempt `kind`s meant for "the service turned the request away, so no model work was done and the cost is
-# 0" (the lead session's call). Read from the code: `runners.classify` looks for keywords in the CLI's own error
-# text (it does not look at a status code): "quota" (rate or usage limit, 429, exhausted credits) and "auth"
-# (unauthorized, not logged in, api key), and the Claude parser sets "quota" on a rejected rate-limit event. Not in
-# it, so counted unknown when the attempt ran and has no usage (not sure that nothing was done): "model" (also a
-# keyword match, and a first match over the others), "capacity" (an overloaded model can answer after some work),
-# "error", "timeout", "over_budget", "user_stopped", "killed", "interrupted" (a run was cut), "ok", "split",
-# "needs_write", "env" (a result came back). Gaps: for each kind in it, a refusal that came after the CLI had worked
-# for a while, whose usage was not read back, looks the same as one on the spot and is not counted unknown; and a
-# kind judged wrong from the keywords counts a run that ran with no usage as known (#1153).
-REFUSED_ON_THE_SPOT = ("quota", "auth")
-
-
-def cost_unknown(attempt: object) -> bool:
-    """#1124: the one rule for "this attempt's cost is unknown", for a record read off disk (`ccx way`'s
-    `missing_cost_n`, the queue's mark, the `--max-usd` receipt). `ae_usd` is None (the price could not be worked out)
-    and either (a) usage has a number above 0 (`used_tokens_unpriced`), or (b) the attempt ran (`started_at`, written
-    only when the CLI was launched, or `recovered`, which ccx writes on an attempt of a run that died and on a timed
-    out, over-budget or stopped one whose partial usage it read back) and its `kind` is not one the
-    service refused on the spot (`REFUSED_ON_THE_SPOT`): it may have cost something we could not read back. An attempt
-    that never started (no `started_at`; a launch that failed, or a `ccx stop` before launch) is not unknown: there was
-    nothing to price. A ledger row (the queue reads rows too) has no `started_at`: its `startup_seconds` key, written
-    only when some attempt of the run started, stands for it, and its `kind` is the run's last one (a row of a run
-    that died has neither, so it is judged by its usage only). An item that is not an object is not an attempt. A
-    `usage` that is present but not an object cannot be read, so it counts as unknown (`ae_usd` None); a missing or
-    None one is read as empty usage. An attempt marked `usage_partial` (#1240: stopped with no transcript to read, its
-    usage and `ae_usd` only what its stream surely showed) is unknown too: its `ae_usd` is a floor, which the caps count."""
-    if isinstance(attempt, dict) and attempt.get("usage_partial"):
-        return True                     # #1240: its ae_usd is only the known lower bound (what the stream surely showed)
-    if not isinstance(attempt, dict) or not _no_price(attempt.get("ae_usd")):
-        return False
-    use = attempt.get("usage")
-    if use is not None and not isinstance(use, dict):
-        return True
-    if used_tokens_unpriced(attempt):
-        return True
-    ran = bool(attempt.get("started_at")) or "startup_seconds" in attempt or bool(attempt.get("recovered"))
-    return ran and attempt.get("kind") not in REFUSED_ON_THE_SPOT
-
-
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
               requests: list[dict] | None = None, estimate: bool = False) -> float | None:
     """API-equivalent USD for one attempt from the routing price table (None if the model is unknown); `ts` (when
@@ -702,7 +648,6 @@ def backfill_kinds(p: Paths) -> dict:
     kind_counts), so nothing counts twice. Never more per rung than the skill counted. Done once (`kind_backfill` marks it).
     Run records are read before the state lock is taken (a lock held over 10 s is taken for stale by other writers);
     inside it only load, count and save."""
-    from .ledger import Patience, read_record       # a function import: ledger imports this module
     tr = module(p, "routing")
 
     def settled(st):
