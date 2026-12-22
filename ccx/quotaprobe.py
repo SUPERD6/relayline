@@ -13,7 +13,7 @@ from pathlib import Path
 from . import allowlist, childenv, learn, quota, runners, tiermodels
 from .agents.claude import parse_claude
 from .agents.codex import parse_codex
-from .config import load_config, loads_deep_safe
+from .config import load_config, loads_deep_safe, models_in_use
 
 
 def probe(p) -> int:
@@ -47,6 +47,13 @@ def _probe_agent(p, agent: str) -> dict:
     row = {"ts": time.time(), "agent": agent, "source": "probe", "readings": 0,
            "cost_usd": None, "ae_usd": None, "target_usd": 0.005}
     model = tiermodels.model(cfg, "T1", agent)
+    olds = [o for o, new in models_in_use(p).get(agent, {}).items() if new == model]
+    if olds:                               # `ccx models use` may have named one this account does not have
+        tr = learn.module(p, "routing")
+        has = tr.listed_models(agent) if hasattr(tr, "listed_models") else None
+        if learn.is_unavailable(p, agent, model) or model not in (has or {model}):
+            weakest = sorted(tr.load_priors()["rungs"], key=lambda r: r["theta"])
+            model = next((r["model"] for r in weakest if r["agent"] == agent and r["model"] in olds), olds[0])
     v = allowlist.verdict(cfg, agent, model)
     if not v["allowed"]:       # #1059: a probe is a real request on the T1 model; no list entry for it, no probe
         row["skipped"] = (f"the quota probe would use {agent}:{model}, which is not in security.allowed_models "
