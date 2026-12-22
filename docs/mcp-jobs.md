@@ -83,14 +83,16 @@ While a job is running, `ccx_show` says in `step` what is being done now ("codex
 pytest -q", "claude is reviewing the change"). It is put together from the record, no AI is asked; the last thing seen is
 left out where the AI's own output does not show it. `usd_so_far` is what the finished steps cost, by ccx's estimate, and `usd_cap` the
 spending cap. What a step costs is known only when it ends, so `usd_so_far` is missing during the first one.
+`steps_without_price` counts steps whose cost is not known; they are not in the sum.
 
 To follow all jobs at once, ask for what is new. An answer of `ccx_show` without an id has an `upto`; send it back as
-`since` and you get only the jobs of this project whose state changed after that (`jobs`, oldest first) and new notes for
-you (`notes`). With `wait` the call returns as soon as there is something. Nothing new costs one short answer. `more` means
+`since` and you get only the jobs of this project whose state changed after that (`jobs`, oldest first; also those
+started with `ccx run`, which can take 20 seconds longer to appear) and new notes for you (`notes`). With `wait` the call returns as soon as there is something. Nothing new costs one short answer. `more` means
 ask again at once with the new `upto`. An answer that was lost can be asked for again with the old one. ccx does not
 call your program by itself.
 
 A state is noted when somebody looks, so one that came and went between two looks is not told, only what the job is now.
+A job that waits for the person is listed and followed for three days. `since` can go back about 2,000 changes.
 
 ## Connect a program of your own
 

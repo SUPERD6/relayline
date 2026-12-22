@@ -246,19 +246,25 @@ class TestJobs(AdapterEnv):
 
         def step(**more):
             rid = self._record_of(**{**base, **more})
-            (p.runs / rid / "events.0.log").write_text("".join(json.dumps(
+            n = (more.get("current") or {}).get("log", (more.get("current") or {}).get("n", 0))
+            (p.runs / rid / f"events.{n}.log").write_text("".join(json.dumps(
                 {"type": "item.completed", "item": {"type": kind, **item}}) + "\n" for kind, item in (
                     ("command_execution", {"command": "pytest -q --token sk-ant-api03-" + "a" * 40}),
                     ("agent_message", {"text": "I am nearly done"}))), encoding="utf-8")
             out = jobs._short(rid, ledger.load_run(p, rid), True)
             return rid, out
-        now = {"current": {"agent": "codex"}}
+        now = {"current": {"agent": "codex", "n": 1}, "attempts": [{"agent": "codex", "ae_usd": 0.25}]}
+        rid, out = step(current={"agent": "codex", "n": 0})                # it stays in the record until the job ends
+        self.assertIn("between two steps: ccx runs the check", out["step"])
         rid, out = step(**now)
         self.assertTrue(out["step"].startswith("codex is doing the task; last seen: ran pytest -q"), out)
         self.assertNotIn("sk-ant", out["step"])
         self.assertEqual((out["usd_so_far"], out["usd_cap"]), (0.25, 2))
         self.assertIn("claude went on after codex stopped",
-                      step(current={"agent": "claude"}, takeover={"from": "codex", "to": "claude"})[1]["step"])
+                      (moved := step(current={"agent": "claude", "n": 1, "log": 0}, takeover={"from": "codex", "to": "claude"})[1]["step"]))
+        self.assertNotIn("last seen", moved)                               # what codex did is not what claude does
+        out = step(current={"agent": "claude", "n": 1}, attempts=[{"agent": "codex", "ae_usd": None, "usage": {"input": 5}}])[1]
+        self.assertEqual((out.get("usd_so_far"), out["steps_without_price"]), (None, 1))    # unknown, not free
         fix = step(**now, review_round=1, max_usd_chain=[0.5, 0])[1]
         self.assertIn("codex is correcting what the review found", fix["step"])
         self.assertEqual(fix["usd_so_far"], 0.75)
@@ -318,21 +324,127 @@ class TestJobs(AdapterEnv):
         news()
         self.assertEqual(states[-1], "stopped")
 
-    def test_the_count_of_news_goes_on_after_a_long_pause(self):
+    def _job_row(self, jobs, rid, request="r1", created=None):
+        db = jobs._db()
+        with db:
+            db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) VALUES(?,?,?,?,?,?,?,?)",
+                       (jobs.room, "claude", request, "", created or time.time(), "", 0, rid))
+        db.close()
+
+    def _told(self, jobs, upto="0.0"):
+        jobs._observe()
+        return [(j["id"], j["state"]) for j in jobs._news(upto).get("jobs", [])]
+
+    def _in_env(self, fn, *args, **more):
+        with mock.patch.dict(os.environ, {**self.env, **more}, clear=True):
+            return fn(*args)
+
+    def test_old_changes_are_cleared_away_and_the_count_goes_on(self):
         jobs = self._jobs()
         db = jobs._db()
         with db:
-            for i in range(5):
-                jobs._saw(db, f"20200101-000000-{i:04x}", "done", f"old{i}")
+            for i in range(9):
+                jobs._saw(db, f"20200101-000000-{i:04x}", "running" if i < 2 else "done")
         upto = jobs._news()["upto"]
         rid = self._record_of(state="finished", ok=True, kind="ok")
-        with db:
-            db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) VALUES(?,?,?,?,?,?,?,?)",
-                       (jobs.room, "claude", "r1", "", time.time(), "", 0, rid))
-        jobs._observe()                                                    # this also clears old rows away
-        self.assertEqual([j["id"] for j in jobs._news(upto)["jobs"]], [rid])
-        self.assertEqual(db.execute("SELECT count(*) FROM states").fetchone()[0], 2)
+        self._job_row(jobs, rid)
+        with mock.patch.object(mcp_jobs, "KEPT", 3), mock.patch.object(jobs, "_follow", lambda r: (
+                {} if r != rid else ledger.load_run(jobs.p, r), r != rid)):
+            self.assertEqual(self._told(jobs, upto), [(rid, "done")])
+            self.assertEqual(self._told(jobs, upto), [(rid, "done")])      # and it is one change, however often it is looked at
+        self.assertEqual([r[0] for r in db.execute("SELECT changed FROM states ORDER BY changed")], [1, 2, 8, 9, 10])
         db.close()
+
+    def test_the_end_of_a_job_is_told_however_late_somebody_looks(self):
+        jobs, rid = self._jobs(), self._record_of(state="finished", ok=True, kind="ok")
+        self._job_row(jobs, rid, created=time.time() - 9 * 86400)
+        db = jobs._db()
+        with db:
+            jobs._saw(db, rid, "running")
+        db.close()
+        self.assertEqual(self._told(jobs), [(rid, "done")])
+
+    def test_a_start_given_up_for_a_new_one_is_not_told_as_running(self):
+        jobs, ask = self._jobs(), {"task": "add half.py", "to": "codex", "request_id": "r"}
+        dead = self._in_env(jobs._reserve, ask, str(self.repo), True)[1]   # the server dies here
+        os.utime(jobs.p.runs / dead, (time.time() - 9000,) * 2)
+        new = self._in_env(jobs.call, "ccx_run", ask)["id"]
+        self.done(self.client(), new)
+        self.assertEqual(self._told(jobs), [(dead, "not started"), (new, "done")])
+        self.assertEqual(jobs.call("ccx_show", {"id": dead})["state"], "not started")       # an id that was told is known
+
+    def test_a_refused_start_has_an_id_that_can_be_looked_at(self):
+        c = self.client()
+        out = c.call("run", task="add half.py", to="codex", reviewer="nobody")
+        self.assertEqual(out["state"], "not started")
+        self.assertEqual(c.call("show", since="0.0")["jobs"], [{"id": out["id"], "state": "not started", "title": "add half.py"}])
+        self.assertEqual(c.call("show", id=out["id"])["state"], "not started")
+
+    def test_a_job_cancelled_after_it_began_is_told_as_stopped(self):
+        jobs, cancel, real = self._jobs(), threading.Event(), mcp_jobs.Jobs._started
+
+        def cancelled(this, rid, *rest):
+            until = time.time() + 20
+            while not (jobs.p.runs / rid / "run.json").exists() and time.time() < until:
+                time.sleep(0.1)
+            cancel.set()
+            return real(this, rid, *rest)
+        with mock.patch.object(mcp_jobs.Jobs, "_started", cancelled), self.assertRaisesRegex(mcp_jobs.Rejected, "cancelled"):
+            with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "20"}, clear=True):
+                jobs.run({"task": "add half.py", "to": "codex"}, cancel)
+        (rid, state), = self._told(jobs)
+        self.assertEqual((state, jobs.call("ccx_show", {"id": rid})["state"]), ("stopped", "stopped"))
+
+    def test_a_job_that_was_only_slow_is_not_started_twice(self):
+        jobs, ask = self._jobs(), {"task": "add half.py", "to": "codex"}
+        slow = self._record_of(state="running", ccx_pid=os.getpid(), host=socket.gethostname())
+        self._job_row(jobs, slow, "r")
+        with mock.patch.object(jobs, "_nothing_ran", return_value=True):   # it looked dead when the same call was put off
+            held = jobs._put_off({**ask, "request_id": "r"}, "write", {})["id"]
+        self.assertNotEqual(held, slow)
+        self.assertEqual(self._in_env(jobs._reserve, ask, str(self.repo), True)[2]["id"], slow)
+
+    def test_news_of_a_job_the_person_started(self):
+        jobs = self._jobs()
+        rid = self._record_of(state="running", ccx_pid=os.getpid(), host=socket.gethostname(), task="mine")
+        self.assertEqual(self._told(jobs), [(rid, "running")])
+        upto = jobs._news()["upto"]
+        ledger.write_record(jobs.p.runs / rid, {**ledger.load_run(jobs.p, rid), "state": "finished", "ok": True, "kind": "ok"})
+        jobs._observe(listed=False)                                        # between two looks at the list
+        self.assertEqual([j["state"] for j in jobs._news(upto)["jobs"]], ["done"])
+
+    def test_a_damaged_record_does_not_hide_the_news_of_others(self):
+        jobs = self._jobs()
+        bad, good = (self._record_of(state="finished", ok=True, kind="ok", **more) for more in ({"check": "x"}, {}))
+        for rid in (bad, good):
+            self._job_row(jobs, rid, rid)
+        self.assertIn((good, "done"), self._told(jobs))
+
+    def test_news_stays_in_its_room(self):
+        other = self.top / "other"
+        other.mkdir()
+        subprocess.run([*SERVER, "init", "--state", str(self.state), "--project", str(other), "--room", "two",
+                        "--members", "claude", "codex"], check=True, capture_output=True)
+        jobs = self._jobs()
+        self._job_row(jobs, self._record_of(state="finished", ok=True, kind="ok"))
+        self.assertEqual(len(self._told(jobs)), 1)
+        self.assertEqual(self._told(self._in_env(mcp_jobs.Jobs, self.state, "two", "claude", "write")), [])
+
+    def test_a_wait_for_news_ends_when_it_is_cancelled_or_the_server_closes(self):
+        for how in ("cancel", "closing"):
+            jobs, cancel = self._jobs(), threading.Event()
+            threading.Timer(0.5, (cancel if how == "cancel" else jobs.closing).set).start()
+            began = time.time()
+            self.assertEqual(jobs._wait_for_news({"since": "0.0", "wait": 40}, cancel), {"upto": "0.0"})
+            self.assertLess(time.time() - began, 15, how)
+
+    def test_jobs_that_wait_alike_are_asked_about_once(self):
+        jobs = self._jobs()
+        for i in range(12):
+            jobs._put_off({"task": f"add half{i}.py", "to": "codex"}, "write", {})
+        with mock.patch.object(jobs, "_consent", return_value={"state": "needs the person"}) as asked:
+            jobs._observe()
+        self.assertEqual(asked.call_count, 1)
 
     def test_much_news_comes_in_pages_and_none_is_lost(self):
         a, b = self._jobs(), self._jobs()
@@ -783,6 +895,7 @@ class TestJobs(AdapterEnv):
         jobs = self._jobs()
         nothing, soon = "not running: nothing to stop", "not running: nothing to stop yet. Its review fix round may start"
         for said, now, state in (({"why": nothing}, "done", "it had already ended"),
+                                 ({"why": f"a had already ended; the stop went to b: {nothing} yet. Its fix round"}, "running", "not stopped yet"),
                                  ({"why": f"a had already ended; the stop went to b: {nothing}"}, "done", "it had already ended"),
                                  ({"why": nothing}, "running", "nothing to stop right now; look again in a moment"),
                                  ({"why": soon}, "", "not stopped yet"),

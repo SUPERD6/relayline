@@ -76,12 +76,14 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 活在做的时候，`ccx_show` 的 `step` 用一句话说现在在干什么（例如「codex is doing the task; last seen: ran pytest -q」「claude is reviewing the change」）。
 这句话是从记录里拼出来的，不问任何 AI；AI 的输出里看不出最近做了什么时，就不写后半句。`usd_so_far` 是已经结束的步骤花了多少（ccx 估算），`usd_cap` 是花费上限。
 一步要结束了才知道花了多少，所以第一步还在做时没有 `usd_so_far`。
+`steps_without_price` 是不知道花了多少的步骤有几个，它们没算进总数。
 
 想一次跟住所有的活，就问「有什么新变化」：不给编号的 `ccx_show` 回答里有 `upto`，下次把它当 `since` 发回来，只会得到这之后状态变了的活
-（`jobs`，先发生的在前，只限这个项目）和留给你的新的话（`notes`）。带 `wait` 就一直等到有变化才返回。没有变化时只有很短的一句回答。
+（`jobs`，先发生的在前，只限这个项目；用 `ccx run` 开的也算，可能晚 20 秒才出现）和留给你的新的话（`notes`）。带 `wait` 就一直等到有变化才返回。没有变化时只有很短的一句回答。
 有 `more` 就表示还没说完，用新的 `upto` 马上再问一次。回答丢了，用旧的 `upto` 再问就行。ccx 不会主动去叫你的程序。
 
 状态是有人来看的时候才记下的，所以两次查看之间一闪而过的状态不会说，只说现在是什么。
+等你拍板的活列出并跟三天。`since` 最多能往回说大约 2000 次变化。
 
 ## 接入你自己的程序
 

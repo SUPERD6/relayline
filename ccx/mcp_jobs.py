@@ -31,6 +31,7 @@ NOTHING_RAN = ("refused", "not_delegated", "never_began")
 STATES = ("running", "needs the person", "done", "partial", "blocked", "failed", "check failed", "review found problems",
           "stopped", "interrupted", "not started")         # of a job; docs/mcp-jobs.md says what each means. Add, never rename
 ENDED = STATES[2:10]                                        # these do not change any more
+KEPT = 2000                 # the last changes of state that `since` can still tell
 OURS = ("user", "ccx", "ccx-review", "unknown")           # what records call the person and ccx itself
 AGAIN = "tell the person; when they have done it, send the same call again"
 PART = 4000                 # characters of one `part`
@@ -212,11 +213,11 @@ class Jobs:
                 raise
         if not self._detached(rid):
             self._forget(seq, rid)
-            return self._refused(out)
+            return {"id": rid} | self._refused(out)
         out = self._started(rid, mode, why)
         if cancel.is_set():                                # nobody will read its id
             if self._ccx("stop", rid, "--wait", "10").get("stopped"):
-                self._forget(seq, rid)
+                self._forget(seq, rid, "stopped")
             raise Rejected("cancelled")
         if out["state"] == "not started":                  # nothing ran: the same request_id may be sent again
             self._forget(seq, rid)
@@ -274,6 +275,7 @@ class Jobs:
                     if not self._nothing_ran(old["run_id"]):
                         return 0, "", {"id": old["run_id"], "state": "running", "repeated": True, "next": "ccx_show"}
                     db.execute("DELETE FROM jobs WHERE seq=?", (old["seq"],))
+                    self._saw(db, old["run_id"], "not started")            # its id is given up: a new one follows
                 if gone := self._withdrawn(db, rid):       # while this call was on its way
                     return 0, "", gone
                 live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
@@ -286,9 +288,12 @@ class Jobs:
                                         (self.room, self.actor, rid)).fetchone()
                     if before and not self._nothing_ran(before["run_id"]):         # it was only slow, not dead
                         return 0, "", {"id": before["run_id"], "state": "running", "repeated": True, "next": "ccx_show"}
+                    if before and before["run_id"] != job:
+                        self._saw(db, before["run_id"], "not started")
                     (self.p.runs / job).mkdir(exist_ok=True)
                     if any((self.p.runs / job).iterdir()):      # something was recorded under it since: an id is used once
                         db.execute("DELETE FROM waiting WHERE run_id=?", (job,))
+                        self._saw(db, job, "not started")
                         job = None
                     else:
                         os.utime(self.p.runs / job)        # one left by a crash would look like a start long dead
@@ -388,13 +393,13 @@ class Jobs:
         return out | (self._consent(row["mode"], last) or
                       {"state": "not started", "why": "nothing is in its way any more", "next": "send the same call again"})
 
-    def _forget(self, seq: int, rid: str) -> None:
+    def _forget(self, seq: int, rid: str, state: str = "not started") -> None:
         db = self._db()
         try:
             with db:
                 db.execute("BEGIN IMMEDIATE")
                 db.execute("DELETE FROM jobs WHERE seq=?", (seq,))
-                self._saw(db, rid, "not started")
+                self._saw(db, rid, state)
         finally:
             db.close()
         try:
@@ -605,43 +610,49 @@ class Jobs:
                    "WHERE true ON CONFLICT(run_id) DO UPDATE SET state=excluded.state, changed=excluded.changed",
                    (rid, self.room, state, title))
 
-    def _observe(self) -> None:
-        """Bring `states` up to date: a job may have moved on by itself, by the person or through another server."""
-        db, since = self._db(), time.time() - nested.DAYS * 86400
+    def _observe(self, listed: bool = True) -> None:
+        """Bring `states` up to date: a job may have moved on by itself, by the person or through another server.
+        `listed`: look for jobs that were started some other way too (the person's `ccx run`)."""
+        db, recent = self._db(), time.time() - nested.DAYS * 86400
         try:
             seen = {r["run_id"]: r["state"] for r in db.execute("SELECT run_id, state FROM states WHERE room=?", (self.room,))}
-            jobs = db.execute("SELECT run_id, '' AS title FROM jobs WHERE room=? AND created>?", (self.room, since)).fetchall()
-            waiting = db.execute("SELECT * FROM waiting WHERE room=? AND created>? AND run_id NOT IN (SELECT run_id FROM jobs)",
-                                 (self.room, since)).fetchall()
+            jobs = {r["run_id"]: r["created"] > recent for r in db.execute("SELECT run_id, created FROM jobs WHERE room=?",
+                                                                          (self.room,))}
+            waiting = {r["run_id"]: r for r in db.execute("SELECT * FROM waiting WHERE room=?", (self.room,))
+                       if r["run_id"] not in jobs}
         finally:
             db.close()
-        news = []
-        for r, look in [(r, lambda r: self._state(*self._running_or(r["run_id"]))) for r in jobs] + [
-                (r, lambda r: self._still_waiting(r)["state"]) for r in waiting]:
-            if seen.get(r["run_id"]) in ENDED:
-                continue
+        look = {rid: "" for rid, state in seen.items() if state not in ENDED and (state != "not started" or rid in jobs)}
+        look |= {rid: "" for rid, new in jobs.items() if new and rid not in seen}
+        if listed:                                         # those also when they had ended: a late fix round is part of a job
+            look |= {self._first(i["run_id"]): i["title"] for i in self._items()}
+        look = {rid: title for rid, title in look.items() if rid not in waiting}
+        look |= {rid: r["title"] for rid, r in waiting.items() if r["created"] > recent and seen.get(rid) not in ENDED}
+        news, asked = [], {}
+        for rid, title in look.items():
             try:
-                state = look(r)
-            except (OSError, ValueError):                  # its record cannot be read just now
+                if row := waiting.get(rid):
+                    same = row["withdrawn"], row["mode"], row["after"]            # asking reads the settings: once for all alike
+                    if same not in asked:
+                        asked[same] = self._still_waiting(row)["state"]
+                    state = asked[same]
+                else:
+                    rec, running = self._follow(rid)
+                    state = self._state(rec or {}, running)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):    # its record cannot be read just now
                 continue
-            if state != seen.get(r["run_id"]):
-                news.append((r["run_id"], state, r["title"], seen.get(r["run_id"], "")))
+            if state != seen.get(rid):
+                news.append((rid, state, title, seen.get(rid, "")))
         if news:
             db = self._db()
             try:
                 with db:
                     db.execute("BEGIN IMMEDIATE")
-                    # the newest row stays, however old: the count goes on from it, and an `upto` given out must not lie ahead
-                    db.execute("DELETE FROM states WHERE run_id<? AND changed<(SELECT max(changed) FROM states)",
-                               (time.strftime("%Y%m%d", time.localtime(since)),))
                     for rid, state, title, was in news:
-                        self._saw(db, rid, state, title, was)
+                        self._saw(db, rid, state, _cut(title, 70), was)
+                    db.execute("DELETE FROM states WHERE state<>'running' AND changed<=(SELECT max(changed) FROM states)-?", (KEPT,))
             finally:
                 db.close()
-
-    def _running_or(self, rid: str) -> tuple[dict, bool]:
-        rec, running = self._follow(rid)
-        return rec or {}, running
 
     def _news(self, since: str = "") -> dict:
         """What changed after `since`, oldest first, with the `upto` to ask from next time. Without it: only that `upto`."""
@@ -664,10 +675,11 @@ class Jobs:
     def _wait_for_news(self, a: dict, cancel) -> dict:
         until, swept = time.monotonic() + min(a.get("wait", 0), self.wait_limit), 0.0
         while True:
-            if time.monotonic() - swept > 20:
+            again = not swept or time.monotonic() - swept > 20
+            if again:
                 self._sweep()
                 swept = time.monotonic()
-            self._observe()
+            self._observe(listed=again)
             out = self._news(a["since"])
             if len(out) > 1 or time.monotonic() >= until or self.closing.is_set() or cancel.wait(
                     min(2.0, max(0.0, until - time.monotonic()))):
@@ -736,6 +748,16 @@ class Jobs:
             raise Rejected(f"no job {rid} in this project") from None
         return rec or {"run_id": rid, "state": "running"}, running
 
+    def _told(self, rid: str) -> dict | None:
+        """The last word on a job whose start came to nothing: `since` named it, so its id must not be unknown here."""
+        db = self._db()
+        try:
+            row = db.execute("SELECT state FROM states WHERE room=? AND run_id=? AND state='not started'",
+                             (self.room, rid)).fetchone()
+        finally:
+            db.close()
+        return {"id": rid, "state": row["state"], "why": "nothing ran under this id"} if row else None
+
     def show(self, a: dict, cancel) -> dict:
         if a.get("since"):
             if a.keys() - {"since", "wait"}:
@@ -760,7 +782,7 @@ class Jobs:
             self._sweep()
             self._observe()
             upto = self._news()                            # before the list is made: what comes in between is told twice, not lost
-            return self._list() | upto
+            return self._list(self._items()) | upto
         self._sweep()
         until, swept = time.monotonic() + min(a.get("wait", 0), self.wait_limit), time.monotonic()
         while row := self._waits(a["id"]):
@@ -768,7 +790,12 @@ class Jobs:
             if (out["state"] != "needs the person" or time.monotonic() >= until or self.closing.is_set()
                     or cancel.wait(min(2.0, max(0.0, until - time.monotonic())))):
                 return out
-        rec, running = self._record(a["id"])
+        try:
+            rec, running = self._record(a["id"])
+        except Rejected:
+            if (row := self._told(a["id"])) and not a.get("part"):
+                return row
+            raise
         while running and time.monotonic() < until and not self.closing.is_set() and not cancel.wait(min(1.0, max(0.0, until - time.monotonic()))):
             if time.monotonic() - swept > 20:
                 self._sweep()
@@ -785,8 +812,9 @@ class Jobs:
         reviewer = next((r for r in nested.running(self.p) if r.get("label") == f"review:{rec.get('run_id')}"), None)
         if reviewer:
             return f"{reviewer.get('to')} is reviewing the change"
-        if not who:
-            return "between two steps: ccx prepares the next one or runs the check"
+        attempts = rec.get("attempts") or []
+        if not who or doing.get("n", len(attempts)) < len(attempts):                # `current` stays until the job ends
+            return "between two steps: ccx runs the check or prepares the next one"
         if rec.get("review_round"):
             said = f"{who} is correcting what the review found"
         elif moved.get("to") == who:
@@ -797,13 +825,16 @@ class Jobs:
 
     def _last_seen(self, rec: dict) -> str:
         from .transcript import redact
-        from .ui import Reader, run_activity
+        from .ui import Reader, _activity_ts, run_activity
+        n, t0 = rec["current"].get("n") or 0, rec["current"].get("t0") or 0
         try:
             events = run_activity(Reader(self.p, keep_last=False), self.p.runs / rec["run_id"], rec)["events"]
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return ""                                      # another tool's output: only shown when it is understood
         words = {"command": "ran", "read": "read", "change": "changed"}
-        last = next((e for e in reversed(events) if e.get("kind") in words and e.get("text")), None)
+        last = next((e for e in reversed(events) if e.get("kind") in words and e.get("text")
+                     # its own log, or later than its start: not what the AI before it did
+                     and (not n or e.get("source") == f"events.{n}.log" or (_activity_ts(e.get("ts")) or 0) > t0)), None)
         return f"; last seen: {words[last['kind']]} {_cut(redact(last['text']), 80)}" if last else ""
 
     @staticmethod
@@ -829,10 +860,11 @@ class Jobs:
         if running:
             began = rec.get("ts")
             chain = (rec.get("max_usd_chain") or [0])[0]                       # of the job and review before a fix round
+            usd, unknown = round(chain + self._usd(rec), 4), self._no_price(rec)
             return _kept({"id": rid, "state": state, "by": rec.get("actual_first_rung") or rec.get("first_rung"),
                           "seconds": int(time.time() - began) if began else None, "step": self._step(rec) if began else None,
-                          "usd_so_far": round(chain + self._usd(rec), 4) if chain or ledger.attempts_of(rec) else None,
-                          "usd_cap": rec.get("max_usd_cap")})
+                          "usd_so_far": usd if usd or ledger.attempts_of(rec) and not unknown else None,
+                          "steps_without_price": unknown, "usd_cap": rec.get("max_usd_cap")})
         if state == "not started":
             return _kept({"id": rid, "state": state, "why": _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300)})
         if rec.get("kind") == "gone":
@@ -854,7 +886,7 @@ class Jobs:
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved.get("to") else None,
-            "usd": round(self._usd(rec), 4), "usd_cap": rec.get("max_usd_cap"),
+            "usd": round(self._usd(rec), 4), "steps_without_price": self._no_price(rec), "usd_cap": rec.get("max_usd_cap"),
             "cap_reached": f"the {rec['max_usd'].get('stopped_before')} did not run" if rec.get("max_usd") else None, "views": self._views(rec)})
 
     def _files(self, rec: dict) -> tuple[list[str], str | None]:
@@ -903,6 +935,11 @@ class Jobs:
         return chain if chain is not None else sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(rec)) + (
             (rec.get("review") or {}).get("usd") or 0)
 
+    @staticmethod
+    def _no_price(rec: dict) -> int | None:
+        from .delegate import _unknown
+        return (rec.get("max_usd_chain") or [0, 0])[1] + _unknown(rec) or None
+
     def _part(self, rid: str, rec: dict, part: str):
         from .transcript import redact
         if part == "review":
@@ -936,10 +973,12 @@ class Jobs:
         return {"agents": [f"{r['agent']}: {r['usable']}{', little quota left' if r.get('tight') else ''}. {r['why']}"
                            for r in rows if r["installed"]["ok"]], "best placed now": best}
 
-    def _list(self) -> dict:
+    def _items(self) -> list[dict]:
         from . import now
-        items = [i for i in now.collect(self.p, self.project, offline=True)["items"]       # of the whole repository
-                 if i["source"] in ("run", "queue") and i.get("run_id") and self._ours(i["run_id"])]
+        return [i for i in now.collect(self.p, self.project, offline=True)["items"]       # of the whole repository
+                if i["source"] in ("run", "queue") and i.get("run_id") and self._ours(i["run_id"])]
+
+    def _list(self, items: list[dict]) -> dict:
         db = self._db()
         try:
             put_off = db.execute("SELECT * FROM waiting WHERE room=? AND withdrawn=0 AND created>? AND run_id NOT IN "
@@ -996,7 +1035,7 @@ class Jobs:
                 return now if now["state"] == "stopped" else now | {
                     "stop": "it had already ended" if now["state"] != "running" else
                     "stopping" if out.get("stopped") else "nothing to stop right now; look again in a moment"}
-            soon = str(out.get("why") or "").startswith("not running")          # a fix round may start; nothing was asked to stop
+            soon = "not running: nothing to stop yet" in str(out.get("why") or "")        # a fix round may start; not asked to stop
             return _kept({"id": a["id"], "state": "running", "stop": "not known to have stopped" if unsure else
                           "not stopped yet" if soon else "stopping", "why": _cut(out.get("why") or out.get("hint"), 200),
                           "next": "stop it again in a moment" if soon and not unsure else "ccx_show"})
