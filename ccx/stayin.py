@@ -20,6 +20,7 @@ _TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit")
 # before Claude Code 2.1.317 `Read(*)` meant the same as `Read`
 BARE = {f"{t}{end}" for t in _TOOLS for end in ("", "(*)", "(**)")}
 ALLOWED = ("--allowed-tools", "--allowedTools")
+OPEN = ("bypassPermissions", "auto")      # the permission modes that do not leave a path outside unanswered
 BLOCKS_WRITES = (2, 1, 314)       # the first Claude Code with blockWritesOutsideWorkingDirectories
 
 
@@ -51,14 +52,15 @@ def _rule(path: str, inside: str = "/**") -> str:
 
 
 def _split(value: str) -> list[str]:
-    """The rules in a value of --allowed-tools: apart at spaces and commas, not at those inside brackets."""
-    out, depth = [""], 0
+    """The rules in a value of --allowed-tools: apart at spaces and commas, not at those inside brackets. Like Claude
+    Code it does not count brackets, the first `)` closes: a name it would read as bare is taken out here too."""
+    out, inside = [""], False
     for ch in value:
-        if not depth and ch in " \t\r\n,":
+        if not inside and ch in " \t\r\n,":
             out.append("")
             continue
         out[-1] += ch
-        depth = max(0, depth + (ch == "(") - (ch == ")"))
+        inside = ch != ")" and (inside or ch == "(")
     return [x for x in out if x]
 
 
@@ -87,7 +89,8 @@ def narrow(perm: list[str], cfg: dict, files: list[Path]) -> None:
 def holds(perm: list[str], version: tuple[int, ...] | None) -> str:
     """What run.json says of it: "on", with what it does not hold here."""
     not_held = []
-    if "--dangerously-skip-permissions" in perm or any("bypassPermissions" in a for a in perm):
+    if "--dangerously-skip-permissions" in perm or \
+            any(a.partition("=")[2] in OPEN or a in OPEN and perm[i - 1] == "--permission-mode" for i, a in enumerate(perm)):
         not_held.append("reading: your permissions let every question through")
     if "--settings" in perm:
         not_held.append("writing by Claude Code's own block: your permissions pass --settings themselves")

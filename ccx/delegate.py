@@ -1846,9 +1846,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             else:
                 record["read_repo_settings"] = "loaded: [codex_subagent] read_ignore_repo_settings = false"
         if cli == "claude" and stayin.wanted(cfg):
-            record["stay_in_folder"], more = stay_in_folder(perm, cfg, cwd, [p.memory_index, run_dir / GUIDANCE_FILE])
+            record["stay_in_folder"], more = stay_in_folder(perm, cfg, cwd, [p.memory_index, run_dir / GUIDANCE_FILE, *([ctx] if ctx else [])])
             kw.update(more)
-            if record["stay_in_folder"] != "on" and not record["attempts"]:
+            if record["stay_in_folder"] not in ("on", record.get("stay_in_folder_warned")):
+                record["stay_in_folder_warned"] = record["stay_in_folder"]
                 print(f"ccx: warning: [claude_subagent] stay_in_folder is {record['stay_in_folder']}", file=sys.stderr, flush=True)
         git_env_on = False
         if cli == "claude" and req.mode == "read":

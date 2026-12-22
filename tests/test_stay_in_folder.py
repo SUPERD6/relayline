@@ -79,9 +79,12 @@ def test_a_folder_becomes_claudes_rule_or_is_refused(tmp_path):
         stayin.also_read({"claude_subagent": {"also_read": "D:/x"}})
 
 
-def test_a_folder_it_cannot_take_is_said_before_a_run_is_on_record():
+def test_a_folder_it_cannot_take_is_said_before_a_run_is_on_record(monkeypatch):
+    wrote = []
+    monkeypatch.setattr(delegate, "_write_record", lambda *a, **k: wrote.append(a))
     with pytest.raises(ValueError, match="also_read"):
         start(extra=ON + 'also_read = ["shared"]\n')
+    assert wrote == []
 
 
 def test_every_way_the_tools_can_be_written(tmp_path, monkeypatch):
@@ -92,6 +95,8 @@ def test_every_way_the_tools_can_be_written(tmp_path, monkeypatch):
     assert narrowed("--allowed-tools", "Bash(ls:*)", "Read", "Write", "--x", "1", "--allowedTools", "Edit", "Bash(git:*)") == \
         ["--x", "1", "--allowed-tools", "Bash(ls:*) Bash(git:*)"]
     assert narrowed("--allowed-tools", "Read") == [] == narrowed()
+    # Claude Code does not count brackets: here it sees a bare Read and Write
+    assert narrowed("--allowed-tools", 'Bash(grep "(" x) Read Bash(echo (a) Write b)') == ["--allowed-tools", 'Bash(grep "(" x) Bash(echo (a) b)']
 
 
 def test_the_acceptance_command_stays_as_it_is_written():
@@ -121,6 +126,23 @@ def test_a_task_in_a_part_of_the_repository_may_use_the_rest_of_it(tmp_path, mon
 def test_the_record_says_what_is_not_held():
     assert stayin.holds([], NEW) == "on"
     assert "2.1.314, this is 2.1.300" in stayin.holds([], (2, 1, 300)) and "unknown version" in stayin.holds([], None)
-    for perm in (["--dangerously-skip-permissions"], ["--permission-mode", "bypassPermissions"], ["--permission-mode=bypassPermissions"]):
+    for perm in (["--dangerously-skip-permissions"], ["--permission-mode", "bypassPermissions"], ["--permission-mode=bypassPermissions"],
+                 ["--permission-mode", "auto"]):
         assert stayin.holds(perm, NEW).startswith("on, without reading"), perm
     assert "--settings themselves" in stayin.holds(["--settings", "{}"], None)
+
+
+def test_a_run_says_and_records_what_is_not_held(monkeypatch, capsys):
+    seen = []
+    real = delegate._write_record
+    monkeypatch.setattr(delegate, "_write_record", lambda d, rec, *a, **k: (seen.append(rec.get("stay_in_folder")), real(d, rec, *a, **k))[1])
+    start()
+    assert seen[-1] == "on" and "stay_in_folder" not in capsys.readouterr().err
+    monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.300 (Claude Code)")
+    start()
+    assert "this is 2.1.300" in seen[-1] and capsys.readouterr().err.count("stay_in_folder is on, without writing") == 1
+
+
+def test_the_projects_context_file_above_the_folder_can_be_read(monkeypatch, tmp_path):
+    monkeypatch.setattr(delegate, "_project_context", lambda cwd: tmp_path / ".ccx" / "context.md")
+    assert any(x.endswith("/.ccx/context.md)") for x in rules(start()))
