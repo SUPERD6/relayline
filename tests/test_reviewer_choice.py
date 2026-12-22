@@ -105,7 +105,7 @@ class TestReviewerRun(AdapterEnv):
 
     def test_naming_one_on_a_resume_wins_over_an_earlier_review_off(self):
         first = json.loads(self.write("--review", "off").stdout)["run_id"]
-        r = self.ccx("resume", first, "--reviewer", "claude:opus:high", "more", env={**self.env, "FAKE_WRITE": "half.py=x = 2"})
+        r = self.ccx("resume", first, "more", "--reviewer", "claude:opus:high", env={**self.env, "FAKE_WRITE": "half.py=x = 2"})
         self.assertEqual(self.rec(json.loads(r.stdout)["run_id"])["review"]["by"], "claude:opus:high", r.stdout + r.stderr)
 
     def test_a_board_answer_in_its_session_does_not_inherit_it(self):
@@ -165,7 +165,7 @@ class TestReviewerRun(AdapterEnv):
 
     def test_a_resume_in_the_background_refuses_at_once_too(self):
         first = json.loads(self.write().stdout)["run_id"]
-        r = self.ccx("resume", first, "--bg", "--reviewer", "nobody", "more")
+        r = self.ccx("resume", first, "more", "--bg", "--reviewer", "nobody")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("no such tool", r.stdout + r.stderr)
 
