@@ -76,14 +76,29 @@ whichever way it is started. The difference is that a refused request no longer 
 ## Limits
 
 - Over ACP: not run with a signed-in account and not on Windows (#613). Linux only, against the stand-in.
-- **Out of quota this way is worse.** With a hard HTTP 429 from the stand-in, agy over ACP kept retrying for more than 280
-  seconds without a word; on its own flags it gave up after about 22 seconds, without naming the quota. ccx recognises
-  the quota, and can go on with another agent, only when agy says so. While it stays silent nothing but the time limit
-  ends the run: 30 minutes as shipped (`defaults.timeout_sec`), sooner with `run.stall_minutes`, which is off unless you set it.
-  What a signed-in account does at its limit is not known yet.
+- **Out of quota, agy over ACP does not say so.** With a hard HTTP 429 from the stand-in it kept retrying for more than 280
+  seconds without a word; on its own flags it gave up after about 22 seconds. This is why ACP is off as shipped. ccx makes
+  up for it: after a minute of silence with no tool running it asks `agy usage` (no model, no tokens), and when that says
+  the model's quota is used up, twice, a minute apart, the run ends as `quota`, so another agent can go on: about two
+  minutes instead of 22 seconds. Silence alone, quota that is left or an answer it cannot read never ends a run. Checked
+  with fakes only; `agy usage` does not work with an API key, and there the time limit is what ends the run
+  (`defaults.timeout_sec`, 30 minutes as shipped; `run.stall_minutes` is off unless you set it).
 - agy writes to the system's temporary folder without asking in every mode, `plan` included. `plan` is not a read-only
   guarantee; ccx does not check whether a read run changed files.
 - In `accept-edits`, edits inside the task's folder go through and commands are refused, tests included.
+
+## Still to check with an account (#613)
+
+From a clone, signed in to `agy`. One request to the model carries about 50 kB, roughly 13,000 tokens, most of it agy's
+own text and cached after the first; the totals below are estimates from that, not measured.
+
+| Step | What to look at | Tokens in, about |
+|---|---|---|
+| `python ccx.py config set acp.agents antigravity`, then `python ccx.py run --to antigravity --mode read "Say in one sentence what the README is about"` | a result comes back, without `--model` | 40,000 |
+| `python scripts/compare_ways.py --yes` | the table: time, tokens, and nothing left running after the stop | 110,000 |
+| when the quota happens to run out during a run over ACP | does it say so, and after how long does the run end | nothing extra |
+
+Then `python ccx.py config set acp.agents ""`. Do not use a quota up for the last step.
 
 ## Adding another agent
 

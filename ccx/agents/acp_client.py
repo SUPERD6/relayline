@@ -1,7 +1,8 @@
 """One task over ACP (Agent Client Protocol, https://agentclientprotocol.com, v1): the small program ccx starts between
 itself and an agent CLI that speaks it (`agy acp`, ...). Standard library only; nothing here is about one vendor.
 
-    python -I acp_client.py [--session ID] [--model M] [--effort E] [--mode A [--mode B]] -- <agent argv...>
+    python -I acp_client.py [--session ID] [--model M] [--effort E] [--mode A [--mode B]] [--quota NAME]
+                            -- <agent argv...>
 
 stdin: the task as text, then end of file. stdout: one JSON object per line, for ccx/agents/acp.py to read:
 {"type": "acp.start"|"acp.session"|"acp.text"|"acp.tool"|"acp.denied"|"acp.usage"|"acp.alive"|"acp.result", ...}.
@@ -19,7 +20,12 @@ capabilities are empty) and every other request is answered "method not found".
 
 A real `agy acp` 1.6.2 ends its turn as soon as one request is refused, without a final message (checked 2026-12-22 with a
 model stand-in, no account). So a turn that ended that way without a JSON answer is followed by one short message
-(FOLLOW_UPS at most) that says what was refused and asks to finish without it."""
+(FOLLOW_UPS at most) that says what was refused and asks to finish without it.
+
+Out of quota it can go on retrying without a word for minutes. With --quota NAME (a ccx agent whose program tells its own
+quota, no model asked: Adapter.ask_quota) a silent run asks for it, and ends as "quota" only when the answer says the
+model's quota is used up, twice, SILENT_S apart, with nothing heard since and no tool running. Silence alone, an answer
+that cannot be read or quota that is left never ends a run: a model may think for as long as it likes."""
 from __future__ import annotations
 
 import json
@@ -37,6 +43,7 @@ HANDSHAKE_S = 90.0           # each answer before the task is sent; the task its
 FOLLOW_UPS = 2
 EXIT_GRACE_S = 5.0
 ALIVE_EVERY_S = 5.0
+SILENT_S = 60.0              # nothing heard for this long: ask whether the quota is used up; then at twice the time, ...
 POLL_S, DRAIN_S = 0.5, 1.0   # how often to look whether the agent is still there; how long its last words may take
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 APPROVE_ALL = ("--dangerously-skip-permissions", "--yolo", "--approve-all", "--allow-all")   # never through ccx
@@ -50,12 +57,12 @@ FOLLOW_UP = ("ccx (the program running you) did not allow: {what}. Nobody can ap
 
 class Failed(Exception):
     """The run cannot go on. `kind`: error | auth | model (this account cannot use the model that was asked for) |
-    refused | rpc (the agent's own error answer, in its words) | gone (it ended by itself, stderr may say why); acp.py
+    refused | quota (`resets_at`, epoch seconds, when known) | rpc (the agent's own error answer, in its words) | gone (it ended by itself, stderr may say why); acp.py
     reads what the last two are about."""
 
-    def __init__(self, text: str, kind: str = "error"):
+    def __init__(self, text: str, kind: str = "error", resets_at: float | None = None):
         super().__init__(text)
-        self.kind = kind
+        self.kind, self.resets_at = kind, resets_at
 
 
 def emit(event: str, **fields) -> None:
@@ -115,13 +122,39 @@ def deny(params: dict) -> tuple[dict, dict]:
     return {"outcome": {"outcome": "cancelled"}}, refused
 
 
+def quota_used_up(name: str, model: str | None, version: str) -> dict | None:
+    """{"resets_at"} when the agent's own program says that this model's quota is used up; None: it is not, or it
+    cannot be told (no such command in this version, no answer, no model named)."""
+    try:
+        import_ccx()
+        from ccx.agents import can_ask, get
+        from ccx.runners import bin_argv
+        ad = get(name)
+        if not ad.ask_quota or not model or not can_ask(name, version):
+            return None
+        rows = ad.ask_quota(bin_argv(name), dict(os.environ))
+        group = ad.quota_group(model) if ad.quota_group else None
+        spent = [r for r in rows if (group is None or r.get("group") == group) and r["used"] >= 1
+                 and (r.get("resets_at") or time.time() + 1) > time.time()]
+        return {"resets_at": max((r.get("resets_at") or 0 for r in spent), default=0) or None} if spent else None
+    except Exception:  # noqa: BLE001 — a question on the side never ends the run
+        return None
+
+
+def import_ccx() -> None:
+    """-I: ccx itself is not importable until its folder is named."""
+    root = str(Path(__file__).resolve().parents[2])
+    if root not in sys.path:
+        sys.path.insert(0, root)
+
+
 class Agent:
     """The agent process and its JSON-RPC line stream."""
 
     def __init__(self, argv: list[str], own_group: bool = False):
         self.own_group = own_group        # this program leads a process group with nothing else of anyone's in it
         if os.name == "nt" and argv[0].lower().endswith((".cmd", ".bat")):
-            sys.path.insert(0, str(Path(__file__).resolve().parents[2]))      # -I: ccx itself is not importable yet
+            import_ccx()
             from ccx.semantic_cli import launch_argv
             argv = launch_argv(argv)            # a batch shim never gets an argument cmd.exe would re-interpret
         self.name = Path(argv[0]).name
@@ -147,8 +180,8 @@ class Agent:
         except (OSError, ValueError):
             pass                          # it is gone: the reader sees the end of its output and says so
 
-    def receive(self, deadline: float | None) -> dict | None:
-        """The next message; None = the deadline passed. Raises Failed at the end of the stream or on a broken one."""
+    def receive(self, deadline: float | None, idle=None) -> dict | None:
+        """The next message; None = the deadline passed. `idle()` is called while none comes. Raises Failed at the end of the stream or on a broken one."""
         while True:
             left = None if deadline is None else deadline - time.monotonic()
             over = self.proc.poll() is not None      # what it printed last is in the queue within DRAIN_S
@@ -160,6 +193,8 @@ class Agent:
                     raise Failed(self._ended(), "gone") from None
                 if left is not None and left <= 0:
                     return None
+                if idle:
+                    idle()
                 continue
             if raw is None:
                 raise Failed(self._ended(), "gone")
@@ -242,6 +277,9 @@ class Client:
         self.said: list[str] = []            # the messages of this turn; the last one is the answer
         self.message_id = None
         self.alive_at = 0.0
+        self.version = ""                    # what the agent says it is
+        self.running: set = set()            # tool calls that have not ended: their silence is not the model's
+        self.heard()
 
     # --- requests -----------------------------------------------------------------------------------------------
     def call(self, method: str, params: dict, timed: bool = True) -> dict:
@@ -250,7 +288,8 @@ class Client:
         self.agent.send({"id": mine, "method": method, "params": params})
         deadline = time.monotonic() + HANDSHAKE_S if timed else None
         while True:
-            msg = self.agent.receive(deadline)
+            msg = self.agent.receive(deadline, None if timed else self.idle)
+            self.heard()
             if msg is None:
                 raise Failed(f"{self.agent.name} did not answer {method} within {HANDSHAKE_S:.0f}s")
             if "method" in msg:
@@ -265,6 +304,25 @@ class Client:
                 if not isinstance(msg.get("result"), dict):
                     raise Failed(f"{self.agent.name} answered {method} without a result")
                 return msg["result"]
+
+    # --- silence -------------------------------------------------------------------------------------------------
+    def heard(self) -> None:
+        self.heard_at, self.ask_at, self.spent = time.monotonic(), SILENT_S, False
+
+    def idle(self) -> None:
+        silent = time.monotonic() - self.heard_at
+        if not self.opts["quota"] or self.running or silent < self.ask_at:
+            return
+        got = quota_used_up(self.opts["quota"], self.current("model"), self.version)
+        if not self.agent.lines.empty():     # it spoke while the question was out
+            return
+        if not got:
+            self.spent, self.ask_at = False, 2 * self.ask_at
+        elif not self.spent:                 # once more: what it was sent before the last of it may still be answered
+            self.spent, self.ask_at = True, silent + SILENT_S
+        else:
+            raise Failed(f"quota used up: {self.agent.name} says so when asked, and has been silent for {silent:.0f}s",
+                         "quota", got["resets_at"])
 
     def incoming(self, msg: dict) -> None:
         method, params = msg.get("method"), _dict(msg.get("params"))
@@ -310,6 +368,7 @@ class Client:
                              "question": True}
                     self.refused.append(asked)
                     emit("denied", **asked)
+            (self.running.discard if u.get("status") in ("completed", "failed") else self.running.add)(u.get("toolCallId"))
             emit("tool", id=u.get("toolCallId"), tool=_short(u.get("name") or u.get("kind"), 80),
                  kind=u.get("kind"), title=_short(u.get("title")), status=u.get("status"))
         elif kind == "usage_update":
@@ -384,6 +443,7 @@ class Client:
             self.session = asked
         if not isinstance(self.session, str) or not self.session:
             raise Failed(f"{self.agent.name} opened no session")
+        self.version = str(_dict(init.get("agentInfo")).get("version") or "")
         self.options = [o for o in _list(r.get("configOptions")) if isinstance(o, dict)]
         self.modes = [m["id"] for m in _list(_dict(r.get("modes")).get("availableModes"))
                       if isinstance(_dict(m).get("id"), str)]
@@ -451,6 +511,7 @@ class Client:
         """One message to the agent: (why it stopped, what it said last). Said before its last tool call or request is
         not an answer, and may hold JSON of its own: then the answer is empty."""
         self.said, self.message_id, self.turn_usage = [], None, None
+        self.running.clear()
         r = self.call("session/prompt", {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]},
                       timed=False)
         if isinstance(r.get("usage"), dict):
@@ -479,7 +540,7 @@ class Client:
 
 
 def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
-    opts: dict = {"session": None, "model": None, "effort": None, "mode": []}
+    opts: dict = {"session": None, "model": None, "effort": None, "quota": None, "mode": []}
     i = 0
     while i < len(argv) and argv[i] != "--":
         key = argv[i][2:] if argv[i].startswith("--") else ""
@@ -512,7 +573,7 @@ def main(argv: list[str], own_group: bool = False) -> int:
     except (Failed, OSError, ValueError) as e:
         emit("result", session_id=client.session if client else None, stop_reason=None, text="",
              error=str(e) if isinstance(e, Failed) else f"could not start the agent: {e}",
-             kind=getattr(e, "kind", "error"), usage=client.total() if client else {},
+             kind=getattr(e, "kind", "error"), resets_at=getattr(e, "resets_at", None), usage=client.total() if client else {},
              denied=len(client.refused) if client else 0, model=client.model_name() if client else None)
         if agent:
             if client and client.busy:

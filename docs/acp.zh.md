@@ -67,11 +67,24 @@ python scripts/compare_ways.py --yes       # 每种接法跑一件小事，再�
 ## 限制
 
 - ACP 接法没用登录的账号跑过，也没在 Windows 上跑过（#613）；只在 Linux 上对着替身跑过。
-- **额度用完时，这种接法更差。** 替身一直返回 HTTP 429 时，走 ACP 的 agy 不出声地重试了 280 多秒；用它自己的参数时约 22 秒后放弃，但也没说是额度问题。
-  只有 agy 说出来，ccx 才认得，也才能换别家接着做。它不出声时只有时限能结束：出厂是 30 分钟（`defaults.timeout_sec`），
-  设了 `run.stall_minutes` 会更早，但它出厂是关的。真账号用到上限时会怎样，还不知道。
+- **额度用完时，走 ACP 的 agy 不会说出来。** 替身一直返回 HTTP 429 时，它不出声地重试了 280 多秒；用它自己的参数时约 22 秒就放弃。所以 ACP 出厂是关的。
+  ccx 补了一手：一分钟没动静、也没有工具在跑，就去问 `agy usage`（不用模型、不花 token）；隔一分钟连问两次都说这个型号的额度用完了，
+  就按「额度用完」结束，好让别家接着做，大约要两分钟，不是 22 秒。只是没动静、额度还有剩、或答案读不懂，都不会结束它。这一手只用替身测过；
+  用 API key 时 `agy usage` 用不了，那就只有时限能结束（`defaults.timeout_sec`，出厂 30 分钟；`run.stall_minutes` 出厂是关的）。
 - agy 在任何模式下（包括 `plan`）写系统临时目录都不问。`plan` 不保证只读，ccx 也不检查只读运行有没有改文件。
 - `accept-edits` 模式下，任务目录里的修改能做，命令一律被拒，包括跑测试。
+
+## 还要用真账号看的（#613）
+
+在仓库目录里跑，`agy` 要先登录。每次向模型发请求约带 50 kB，折合大约 13,000 token，大半是 agy 自己的文字，第一次之后多半走缓存。下面的数是照这个估的，没有实测。
+
+| 步骤 | 看什么 | 大约进多少 token |
+|---|---|---|
+| `python ccx.py config set acp.agents antigravity`，再 `python ccx.py run --to antigravity --mode read "用一句话说明 README 讲什么"` | 不写 `--model` 也交回结果 | 40,000 |
+| `python scripts/compare_ways.py --yes` | 打印的表：时间、token、停掉后有没有进程留下 | 110,000 |
+| 走 ACP 的运行正好碰上额度用完时 | 它说没说、多久才结束 | 不另外花 |
+
+看完执行 `python ccx.py config set acp.agents ""`。不用为最后一步专门把额度用光。
 
 ## 再接一家
 

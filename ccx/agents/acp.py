@@ -46,6 +46,7 @@ def invocation(agent: str, spec: Spec, *, model: str, effort: str, perm: list[st
                run_dir: Path, resume_id: str | None = None) -> Invocation:
     """`perm` is the same [permissions.<agent>] list the CLI's own flags use: `--mode X` becomes the session's mode,
     everything else (e.g. --sandbox) goes to the server's command line."""
+    from . import get
     mode, rest, args = None, [], iter(perm)
     for a in args:
         if a == "--mode":
@@ -63,6 +64,8 @@ def invocation(agent: str, spec: Spec, *, model: str, effort: str, perm: list[st
         argv += ["--effort", effort]
     for m in spec.modes.get(mode, (mode,)) if mode else ():
         argv += ["--mode", m]
+    if get(agent).ask_quota:
+        argv += ["--quota", agent]
     argv += ["--", *bin_argv(agent), *spec.args, *rest]
     body = prompt + "\n\nYour final message must be only the JSON result object. JSON schema:\n" \
         + RESULT_SCHEMA.read_text(encoding="utf-8")
@@ -123,7 +126,7 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
         return out
     out.kind = "error"
     if error:
-        out.error, out.kind = error, end.get("kind") or "error"
+        out.error, out.kind, out.retry_after = error, end.get("kind") or "error", end.get("resets_at")
         if out.kind == "rpc":
             out.kind = classify(error)
         elif out.kind == "gone":

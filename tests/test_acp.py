@@ -239,6 +239,45 @@ class TestStream(Direct):
         self.assertTrue(gone(agent))
 
 
+class TestSilence(Direct):
+    """Out of quota an agent may retry without a word. A run ends as "quota" only when its program says so when asked."""
+    SPENT = '{"gemini-weekly": [0, "2099-01-01T00:00:00Z"], "gemini-5h": [1, null], "3p-weekly": [1, null]}'
+
+    def silent(self, status, usage, seconds="3", **env):
+        env = {"FAKE_AGY_USAGE": usage, "FAKE_AGY_VERSION": "1.6.2", "FAKE_AGY_OWN": str(self.state / "asked"),
+               "FAKE_SILENT_S": seconds, **env}
+        with mock.patch.dict(os.environ, env), mock.patch.object(acp, "CLIENT", FAKES / "quick_acp_client.py"):
+            return self.go(status, timeout=30)
+
+    def asked(self):
+        f = self.state / "asked"
+        return f.read_text(encoding="utf-8").splitlines() if f.exists() else []
+
+    def test_used_up_and_silent_ends_the_run_so_another_agent_can_go_on(self):
+        oc = self.silent("silent_forever", self.SPENT)
+        self.assertEqual((oc.ok, oc.kind, oc.result, oc.retry_after), (False, "quota", None, 4070908800))
+        self.assertTrue(oc.session_id)
+        self.assertIn("quota used up", oc.error)
+        self.assertEqual(self.asked(), ["usage --output-format json"] * 2)       # not on the first answer
+        self.all_gone()
+
+    def test_a_long_think_is_left_alone(self):
+        left = '{"gemini-weekly": [0.01, "2099-01-01T00:00:00Z"], "3p-weekly": [0, "2099-01-01T00:00:00Z"]}'
+        past = '{"gemini-weekly": [0, "2020-01-01T00:00:00Z"]}'
+        for usage in (left, past, "bad"):              # some left, though another model's is used up; reset; no answer
+            with self.subTest(usage=usage):
+                self.assertTrue(self.silent("silent", usage).ok)
+        self.assertGreaterEqual(len(self.asked()), 3)
+
+    def test_a_running_tool_is_not_silence(self):
+        self.assertTrue(self.silent("silent_tool", self.SPENT).ok)
+        self.assertEqual(self.asked(), [])
+
+    def test_a_version_that_may_not_know_the_question_is_not_asked(self):
+        self.assertTrue(self.silent("silent", self.SPENT, "2", FAKE_ACP_VERSION="1.5.31").ok)
+        self.assertEqual(self.asked(), [])
+
+
 class TestSettings(unittest.TestCase):
     def test_which_agents_go_over_acp(self):
         self.assertTrue(acp.enabled("antigravity", {"acp": {"agents": ["antigravity"]}}))

@@ -5,6 +5,7 @@ fake_antigravity.py starts it when its first argument is `acp`.
 FAKE_STATUS_ANTIGRAVITY: done | response_only | bad_schema | partial | denied | tries_write | question | always_asks |
 no_login | quota | bad_model | timeout | dies | broken | garbage | hang | no_modes | old_mode | changes_model |
 changes_mode | draft_then_asks | draft_then_tool | odd_lines | no_login_stderr |
+silent (FAKE_SILENT_S, then done) | silent_tool (the same with a tool running) | silent_forever |
 other_requests | only_allow. `done` / `partial` write their file unless the mode is plan.
 """
 import json
@@ -139,6 +140,14 @@ def prompt(rid, text):
         say(draft, 2)
         tool("list_dir", "read", "List .")
         return end(rid)
+    if status in ("silent", "silent_tool"):
+        if status == "silent_tool":
+            update(sessionUpdate="tool_call", toolCallId="t9", name="run_command", kind="execute", title="make",
+                   status="in_progress")
+        time.sleep(float(os.environ["FAKE_SILENT_S"]))
+    if status == "silent_forever":
+        children()
+        time.sleep(120)
     if status == "draft_then_asks" and turns == 1:
         say(draft, 2)
         guarded("run_command", "execute", "touch pwned.txt", pwn)
@@ -216,7 +225,7 @@ while True:
         put({"result": {"protocolVersion": 1, "agentCapabilities": {
             "loadSession": True, "sessionCapabilities": {"resume": {}, "close": {}},
             "_meta": {"antigravity": {"turnUsage": True}}},
-            "agentInfo": {"name": "Fake ACP Server", "version": "1.6.2"},
+            "agentInfo": {"name": "Fake ACP Server", "version": os.environ.get("FAKE_ACP_VERSION", "1.6.2")},
             "authMethods": [{"id": "oauth-personal", "name": "Continue with Google"}]}, "id": rid})
     elif method in ("session/new", "session/resume"):
         if status == "no_login":
