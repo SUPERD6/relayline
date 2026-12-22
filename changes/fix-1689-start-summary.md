@@ -1,5 +1,6 @@
 - The session start's history-wide work moved out of the hook (#1689): the probable verdicts and the ability
-  table (still every 10 minutes), the benchmark and project-catalog checks, and the two counts it shows (runs
+  table (still every 10 minutes, with the expired `ccx now` reader files), the benchmark, project-catalog and
+  new-models checks, and the two counts it shows (runs
   waiting for you, projects in the catalog) run in a small detached process with its own lock
   (`ccx/start_summary.py`, `start-summary.lock`; not the archive worker), started as `ccx mem delta` begins. The
   hook reads what it wrote (the waiting count's cache, `ccx/start-summary.json`), and each count says when it was

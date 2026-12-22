@@ -915,7 +915,8 @@ busy work. Its failure does not affect hook output. The two steps at the end of 
 (probable verdicts for old unjudged runs, and the `ccx ability` table) run at most once every 10 minutes per hub
 (#1288): their time grows with the ledger. The one visible effect: a run that has just passed the 12-hour line is
 counted as waiting for you (the start's "N runs wait" line, the page) for up to 10 minutes longer than before; `ccx verify
---sweep` judges at once. Since #1689 that upkeep, the benchmark and catalog checks, and the start's two counts
+--sweep` judges at once. Since #1689 that upkeep (with the expired `ccx now` reader files), the benchmark, catalog and new-models checks,
+and the start's two counts
 (runs waiting for you, projects in the catalog) run in a second small detached process with its own lock, started
 as the hook begins; the hook reads what it wrote (the waiting count's cache, `ccx/start-summary.json`) and each count
 says when it was taken ("counted 14:05"). So a count can be one start late. The waiting count is taken again on the

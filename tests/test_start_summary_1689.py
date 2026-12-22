@@ -104,6 +104,22 @@ class TestTheHook(Base):
         self.assertEqual(waitcount.cached(self.p, 60)[0], ui.waiting(self.p))
         self.assertFalse(ss.busy(self.p))
 
+    def test_main_s_new_upkeep_moves_with_it_and_stays_out_of_the_hook(self):
+        from ccx import newmodels
+        startup_maintenance.stamp_file(self.p).unlink(missing_ok=True)          # due
+        with mock.patch.object(ss, "schedule", return_value=True), \
+             mock.patch.object(newmodels, "check_later") as models, \
+             mock.patch.object(startup_maintenance, "_prune_now_readers") as prune:
+            self.start()
+            models.assert_not_called()                # the hook only schedules the archive worker
+            prune.assert_not_called()
+            startup_maintenance.stamp_file(self.p).unlink(missing_ok=True)
+            self.assertEqual(ss.main([str(self.hub)]), 0)
+            models.assert_called_once()               # the new-models check and, when due, the now-readers cleanup
+            prune.assert_called_once()
+            self.assertEqual(ss.main([str(self.hub)]), 0)
+            self.assertEqual(prune.call_count, 1)     # not due again within 10 minutes
+
     def test_counts_only_does_no_upkeep(self):
         with mock.patch.object(ability, "_stat", wraps=ability._stat) as stat, \
              mock.patch("ccx.delegate.soft_verdicts") as verdicts:

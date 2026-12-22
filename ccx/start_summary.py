@@ -6,7 +6,8 @@ ccx/queue.py cannot hide the standard library's `queue`), and then reads only sm
 files: the waiting count's cache (`waitcount`, #1520, which the process counts again every time) and
 `<state>/start-summary.json` (how many projects the catalog holds). Each number is shown with the time it was
 counted. The process (`main`) does what the hook used to do at its end: the probable verdicts and the ability table (every
-`startup_maintenance.UPKEEP_EVERY_S`), the benchmark staleness check, the project catalog's rescan; then it counts
+`startup_maintenance.UPKEEP_EVERY_S`, and then also the expired `ccx now` reader files), the benchmark staleness
+check, the project catalog's rescan, the new-models check (`routing.find_models`); then it counts
 and writes. With `--counts-only` it only counts (the hook did the upkeep itself). It has its own lock
 (`start-summary.lock`; when it began is the mtime of `start-summary.scheduled`): one that cannot take it within
 LOCK_WAIT_S leaves: another one is doing the work, nothing is recorded. It gives up after DEADLINE_S, recording that
