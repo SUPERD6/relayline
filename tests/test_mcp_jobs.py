@@ -103,14 +103,16 @@ class TestJobs(AdapterEnv):
         while (left := self._going()) and time.time() < until:
             for rid in left:
                 self.ccx("stop", rid, "--wait", "5")
+        left = self._going()
         super().tearDown()
+        self.assertEqual(left, [], "still running after ccx stop")
 
     def _going(self):
         """The jobs a test really started (the made-up records have no bg.pid) and left behind."""
         out = []
         for d in Paths(self.hub).runs.glob("*/bg.pid"):
             f = d.parent / "run.json"
-            if not f.exists() or ledger.read_record(f).get("state") == "running":
+            if ledger.read_record(f).get("state") == "running" if f.exists() else runners.pid_alive(int(d.read_text(encoding="utf-8"))):
                 out.append(d.parent.name)
         return out
 
@@ -345,6 +347,26 @@ class TestJobs(AdapterEnv):
         out = c.call("run", task="now change it", after=look["id"], mode="write")
         self.assertEqual(out["state"], "needs the person", out)
         self.assertIn('--project "foo"', out["next"])
+
+    def test_a_project_listed_by_a_link_is_asked_for_too(self):
+        (self.repo / "AGENTS.md").write_text("# Rules\n- Ask the owner for approval before any change.\n", encoding="utf-8")
+        link = self.top.parent / f"{self.top.name}-link"
+        try:
+            link.symlink_to(self.top, target_is_directory=True)
+        except OSError:
+            self.skipTest("this machine makes no links")
+        self.addCleanup(link.unlink)
+        self.assertEqual(self.ccx("projects", "scan", "--root", str(link)).returncode, 0)
+        out = self.client().call("run", task="add half.py", to="codex")
+        self.assertEqual((out["state"], out.get("rules")),
+                         ("needs the person", ["- Ask the owner for approval before any change."]), out)
+        c = self.client("write", "--rules-ok")
+        look = c.call("run", task="Compare how the three parsers treat broken input and list each difference",
+                      to="codex", mode="read")
+        self.assertEqual(look["state"], "running", look)
+        self.done(c, look["id"])
+        out = c.call("run", task="now change it", after=look["id"], mode="write")
+        self.assertIn("ccx autonomy set L2", out.get("next", ""), out)
 
     def test_the_list_holds_only_what_can_be_looked_at(self):
         for name in ("app", "other"):

@@ -212,7 +212,7 @@ class Jobs:
         from . import autonomy, projects
         from .commands.delegation import plain_l0
         cfg, places = config.load_config(self.p), [self.project]
-        if last:                                           # a job of a project inside this one: that one is asked too
+        if last and Path(last["cwd"]).resolve() != self.project:   # a job of a project inside this one: that one is asked too
             from .workspace import worktree_repo
             copy = worktree_repo(last["cwd"])
             # its own copy is of the repository around the bound project, when it was started here; every other folder is
@@ -220,8 +220,11 @@ class Jobs:
             if not (copy and Path(copy).resolve() in self.project.parents and self._started_here(last["run_id"])):
                 places.append(Path(copy or last["cwd"]).resolve())
 
+        real = self._catalog()
+
         def listed(place):                                 # the project may be a folder inside a listed one
-            return next((e for f in (place, *place.parents) if (e := autonomy._entry(self.p, str(f)))), None)
+            return next((e for f in (place, *place.parents)
+                         if (e := autonomy._entry(self.p, str(f)) or real.get(os.path.normcase(f)))), None)
         for place in dict.fromkeys(places):
             entry, bound = listed(place), listed(self.project)
             rules = projects.approval_rules(entry) if entry else []
@@ -382,14 +385,21 @@ class Jobs:
 
     def _place(self) -> list[str]:
         """The bound project: by its catalog entry when it has one, so that the job is told about it."""
+        e = self._catalog().get(os.path.normcase(self.project))
+        return ["--project", e["path"], "--rules-ok"] if e else ["--cwd", str(self.project)]    # asked in _consent, every job
+
+    def _catalog(self) -> dict[str, dict]:
+        """The projects of the catalog by the folder they really are: the catalog keeps the path as it was given, which
+        may be a link, and `autonomy._entry` compares the text."""
         from . import projects
+        out = {}
         for e in (projects.load(self.p) or {}).get("projects") or []:
             try:
-                if Path(e["path"]).resolve() == self.project:
-                    return ["--project", str(self.project), "--rules-ok"]          # asked in _consent, for every job
-            except (KeyError, OSError, TypeError):
+                for path in (e["path"], *(e.get("also_at") or [])):
+                    out.setdefault(os.path.normcase(Path(path).resolve()), e)
+            except (KeyError, OSError, TypeError, RuntimeError):
                 continue
-        return ["--cwd", str(self.project)]
+        return out
 
     def _ccx(self, *argv: str, rid: str | None = None) -> dict:
         env = {k: v for k, v in os.environ.items() if k not in ("CCX_RUN_ID", "CCX_BG_ID")}

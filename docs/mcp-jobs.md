@@ -41,12 +41,13 @@ Some projects have a line in their own rule files such as "ask the owner for app
 option every job in such a project answers `needs the person` and quotes that line. With it you say once, for this
 connection: I have read this project's rules, and jobs started from here may go ahead without asking me about them each
 time. It does not switch anything else off: the level of the project, the spending cap, the checks and the reviews stay,
-and it does not cover another project inside this one. To take it back, remove the option from the client's entry and
+and going on from a job of another project inside this one still asks for that one. To take it back, remove the option from the client's entry and
 restart the client.
 
-Two limits. ccx finds such lines by words (approval, authorize, sign-off, frozen and their Chinese counterparts), and only
+Three limits. ccx finds such lines by words (approval, authorize, sign-off, frozen and their Chinese counterparts), and only
 in a project of its catalog (`ccx projects scan`): "ask me first", or a project that is not listed, stops nothing here.
-And none of the four tools can add the option, but an AI that may edit your client's settings could; keep that file out of
+A new job is asked about for the bound project only: ccx cannot tell from the task that it will edit files of another
+project inside this folder, so connect that one by itself. And none of the four tools can add the option, but an AI that may edit your client's settings could; keep that file out of
 its reach.
 
 ## What it does not let an AI do
