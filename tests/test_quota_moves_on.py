@@ -382,6 +382,10 @@ class TestTheReviewer(Moves):
         shared = {**prev, "attempts": [*prev["attempts"], {"agent": "codex", "model": "both-have-it"}]}
         self.assertIsNone(takeover_run.provider(shared, cfg, "both-have-it"))
         self.assertIsNone(takeover_run.provider(prev, {}, "deepseek-flash"))              # no longer set up
+        own = {"providers": {"gw": {"models": ["gpt-oss-120b"], "prices": {"claude-gw": {}}}}}      # named like a subscription's
+        moved = {"provider": "gw", "to": "codex", "attempts": [{"agent": "gw", "model": "gpt-gw"}, {"agent": "codex", "model": "x"}]}
+        for model, want in (("gpt-oss-120b", "gw"), ("claude-gw", "gw"), ("gpt-gw", "gw"), ("gpt-6-astra", None)):
+            self.assertEqual(takeover_run.provider(moved, own, model), want, model)
         self.assertEqual(takeover_run.provider({**prev, "to": "deepseek"}), "deepseek")   # it never moved
 
     def test_the_same_quota_is_not_tried_twice_and_nobody_else_is_said(self):
