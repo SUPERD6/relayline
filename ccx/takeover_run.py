@@ -85,11 +85,11 @@ def stays(req, prev: dict | None, cfg: dict) -> str | None:
     return None
 
 
-def provider(prev: dict, cfg: dict | None = None, model: str | None = None) -> str | None:
+def provider(prev: dict, p=None, cfg: dict | None = None, model: str | None = None) -> str | None:
     """The provider to go on with after an earlier run: none any more when that went on with another vendor's agent,
     unless a model is named now that is the provider's, or in no list and not a subscription's by its name
-    (deepseek-v4-pro), and is not the one at work since."""
-    from .tiermodels import whose
+    (deepseek-v4-pro), and is not the one at work since. Without `p` and `cfg` there is no such model."""
+    from .modeltable import whose
     name, used = prev.get("provider"), prev.get("attempts") or [{}]
     if name == prev.get("to"):
         return name
@@ -97,7 +97,7 @@ def provider(prev: dict, cfg: dict | None = None, model: str | None = None) -> s
     if not pv or not model or (used[-1].get("agent"), used[-1].get("model")) == (prev.get("to"), model):
         return None
     its = {*(pv.get("models") or []), *(pv.get("prices") or {}), *(a.get("model") for a in used if a.get("agent") == name)}
-    return name if model in its or not whose(cfg, model) else None
+    return name if model in its or not whose(p, cfg, model) else None
 
 
 def inherit(req, prev: dict) -> None:

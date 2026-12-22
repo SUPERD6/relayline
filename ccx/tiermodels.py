@@ -62,11 +62,8 @@ def agent_of(cfg: dict, name: str) -> str | None:
     return found[0] if want and found and len({vendor(a) for a in found}) == 1 else None
 
 
-def whose(cfg: dict, model: str) -> str | None:
-    """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
-    named = agent_of(cfg, model)
-    if named:
-        return named
+def by_name(model: str) -> str | None:
+    """Whose model a name in no table is, guessed from how it starts."""
     m = model.lower()
     if m.startswith(("gpt", "o3", "o4", "codex")):
         return "codex"

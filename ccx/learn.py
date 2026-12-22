@@ -97,13 +97,14 @@ def tier_plan(p: Paths, tradeoff, brief: str = "", minutes: float | None = None,
 
 
 def _own_prices(p: Paths) -> Callable[[str, str], dict | None]:
-    """(agent, model) -> the price a person wrote for it, [providers.<agent>] prices."<model>". Not three usable numbers
-    (input, cached, output): none."""
+    """(agent, model) -> the price a person wrote for it: prices."<model>" in [providers.<agent>], or in
+    [pay_per_token.<agent>]. Not three usable numbers (input, cached, output): none."""
     from .config import load_config
     cfg = readscope.held(("config", str(p.hub), str(p.settings), str(p.user_tiers)), lambda: load_config(p))
 
     def own(agent: str, model: str) -> dict | None:
-        table = ((cfg.get("providers") or {}).get(agent) or {}).get("prices")
+        entry = (cfg.get("providers") or {}).get(agent) or (cfg.get("pay_per_token") or {}).get(agent)
+        table = (entry or {}).get("prices")
         row = table.get(model) if isinstance(table, dict) else None
         whole = isinstance(row, dict) and all(
             type(row.get(k)) in (int, float) and 0 <= row[k] < math.inf for k in ("input", "cached", "output"))
@@ -558,9 +559,10 @@ def cost_unknown(attempt: object) -> bool:
 
 
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
-              requests: list[dict] | None = None) -> float | None:
+              requests: list[dict] | None = None, estimate: bool = False) -> float | None:
     """API-equivalent USD for one attempt from the routing price table (None if the model is unknown); `ts` (when
-    it ran) applies an off-peak discount where the priors have one.
+    it ran) applies an off-peak discount where the priors have one. `estimate`: a model `ccx models use` put in use
+    whose price is not known counts at the one's it replaced, for a cap that has to hold meanwhile.
 
     `requests` (optional) is the usage of each request the attempt's own conversation made. A price entry with
     `long_prompt_tokens` / `long_prompt_mult` (Haiku 5.5: a request whose prompt is over 100k tokens pays 5x on every
@@ -577,7 +579,7 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     # price_assumed: a replacement (`ccx models use`) with an estimate for the pick; "agent_prices" says what is known
     rs = [r for r in pri["rungs"] if r["agent"] == agent]
     named = {**(pri.get("model_prices") or {}), **((pri.get("agent_prices") or {}).get(agent) or {})}
-    r = next((r for r in rs if r["model"] == model and not r.get("price_assumed")), None)
+    r = next((r for r in rs if r["model"] == model and (estimate or not r.get("price_assumed"))), None)
     if not r and (model or "") not in named:
         r = next((r for r in rs if r["model"] in (model or "")            # "claude-opus-5-5" -> opus; a replacement's
                   and not r.get("guess_of")), None)                       # name is no such family: NEW-pro is another

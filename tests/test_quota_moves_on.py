@@ -375,17 +375,23 @@ class TestTheReviewer(Moves):
 
     def test_a_model_of_the_provider_named_later_is_not_handed_to_the_one_who_took_over(self):
         prev = {"provider": "deepseek", "to": "codex", "attempts": [{"agent": "deepseek", "model": "deepseek-flash"}]}
-        cfg = load_config(Paths(self.hub))
+        p = Paths(self.hub)
+        cfg = load_config(p)
         for model, want in ((None, None), ("gpt-6-astra", None), ("gpt-6.3-astra", None), ("sonnet", None),
                             ("deepseek-flash", "deepseek"), ("deepseek-v4-pro", "deepseek")):
-            self.assertEqual(takeover_run.provider(prev, cfg, model), want, model)
+            self.assertEqual(takeover_run.provider(prev, p, cfg, model), want, model)
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text('[tiers.T4.claude]\nmodel = "fable"\n', encoding="utf-8", newline="")
+        out = self.ccx("models", "use", "claude-fable-6", "--for", "fable")
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIsNone(takeover_run.provider(prev, p, load_config(p), "fable"))        # replaced, and still Claude's
         shared = {**prev, "attempts": [*prev["attempts"], {"agent": "codex", "model": "both-have-it"}]}
-        self.assertIsNone(takeover_run.provider(shared, cfg, "both-have-it"))
-        self.assertIsNone(takeover_run.provider(prev, {}, "deepseek-flash"))              # no longer set up
+        self.assertIsNone(takeover_run.provider(shared, p, cfg, "both-have-it"))
+        self.assertIsNone(takeover_run.provider(prev, p, {}, "deepseek-flash"))              # no longer set up
         own = {"providers": {"gw": {"models": ["gpt-oss-120b"], "prices": {"claude-gw": {}}}}}      # named like a subscription's
         moved = {"provider": "gw", "to": "codex", "attempts": [{"agent": "gw", "model": "gpt-gw"}, {"agent": "codex", "model": "x"}]}
         for model, want in (("gpt-oss-120b", "gw"), ("claude-gw", "gw"), ("gpt-gw", "gw"), ("gpt-6-astra", None)):
-            self.assertEqual(takeover_run.provider(moved, own, model), want, model)
+            self.assertEqual(takeover_run.provider(moved, p, own, model), want, model)
         self.assertEqual(takeover_run.provider({**prev, "to": "deepseek"}), "deepseek")   # it never moved
 
     def test_the_same_quota_is_not_tried_twice_and_nobody_else_is_said(self):

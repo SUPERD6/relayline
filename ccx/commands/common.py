@@ -11,9 +11,9 @@ import uuid
 
 from pathlib import Path
 
-from .. import learn, ledger, quota, router, tiermodels
+from .. import learn, ledger, modeltable, quota, router
 from ..agents import auto_routed, reads_lead
-from ..config import DELEGATE_AGENTS
+from ..config import DELEGATE_AGENTS, paths
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..runners import find_bin, same_process
@@ -140,7 +140,7 @@ def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
 
 
 def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
-    return tiermodels.whose(cfg or {}, model)
+    return modeltable.whose(paths(), cfg or {}, model)
 
 
 CONTINUE_WINDOW_SEC = 3600      # the prompt cache lives 1 h: older sessions would be re-read at full price
