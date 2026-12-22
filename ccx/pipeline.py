@@ -1008,12 +1008,13 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         usd, unknown = _usd(rec), _unknown_n(_attempts(rec))
         rs["costs"][str(rid)] = [round(usd, 6), unknown]
         rs["runs"][name] = rid
-        rs["tree"] = full_tree(cwd) or rs.get("tree")     # as this stage left it: what `ccx resume` compares with
+        left = full_tree(cwd)
+        rs["tree"] = left or rs.get("tree")     # as this stage left it: what `ccx resume` compares with
         rs["head"] = head_of(cwd) or rs.get("head")
         keep_listing(folder, cwd, rs["tree"])
         sp = (rs.get("spans") or {}).get(name) or []
-        if ran and sp and sp[-1].get("run") == str(rid) and not sp[-1].get("to"):
-            sp[-1]["to"] = rs["tree"]
+        if ran and left and sp and sp[-1].get("run") == str(rid) and not sp[-1].get("to"):
+            sp[-1]["to"] = left         # not known when git is held (#1656): its changes are "unclear", not by hand
         got = parts(name) if s.mode == "write" and sp else {"own": [], "touched": [], "hand": [], "unclear": []}
         how = ""
         if rec.get("kind") == "no_changes" and (len(sp) > 1 or (sp and not sp[-1].get("to"))):
@@ -1041,7 +1042,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                 said = [x for x in out.get("look_at") or [] if not x.startswith(f"{name}: ")]    # once per stage
                 out["look_at"] = said + [
                     f"{name}: these files cannot be told apart as the {name} stage's or yours (its ccx was cut off "
-                    f"before it wrote down how its run left them), please look at them: {', '.join(_few(got['unclear']))}"]
+                    f"or had to stop before it wrote down how its run left them), please look at them: "
+                    f"{', '.join(_few(got['unclear']))}"]
         both = sorted(set(got["own"]) & set(got["hand"]))      # still differs from the start: undo would matter
         if both:
             row["undo_note"] = (f"also edited by hand: {', '.join(_few(both))}. `ccx undo` leaves such a file as it "
@@ -1136,7 +1138,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             said += ("(changed by the builder and also edited by hand while the pipeline was stopped: in the diff, "
                      f"both together: {', '.join(_few(sorted(both)))})\n")
         if unclear:
-            said += ("(changed while the build's ccx was cut off: by the builder or by hand, nobody can tell: "
+            said += ("(changed while the build's ccx was cut off or had stopped: by the builder or by hand, "
+                     "nobody can tell: "
                      f"{', '.join(_few(sorted(unclear)))})\n")
         text = rv.brief(build["run_id"], task, reference(_cut((build.get("result") or {}).get("summary"),
                                                               SUMMARY_CHARS)),

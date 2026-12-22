@@ -22,7 +22,7 @@ import os
 import time
 from pathlib import Path
 
-from . import autonomy, ledger, plan_check, queue as wq, unfinished
+from . import autonomy, gitconfig, ledger, plan_check, queue as wq, unfinished
 from .assessment import assess
 from .config import paths
 from .workspace import canonical, full_tree, run_check, worktree_repo
@@ -740,6 +740,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             chk = run_check(check, root, timeout) if check else None
             if chk and not chk["passed"]:
                 out.setdefault("failed", []).append({"id": i, "why": "project check failed", "check": chk})
+                if chk.get("git_held"):              # #1656
+                    halt = f"stopped: {gitconfig.said_held(chk['git_held'])}"
                 not_landed.add(i)
                 continue
             why = _record_accept(p, root, it, pin, known, "ccx q accept: manually accepted in the project folder")
@@ -753,8 +755,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         row = _land(p, root, it, step, target, ref, tip, autonomy.settings(cfg)["protected"], timeout, again, pin,
                     known=known)
         # #1229: its outcome is recorded. The record of a cut-off accept of it goes only once that merge is settled
-        kept = unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(
-            p, top, ref)
+        kept = None if row.pop("keep_record", None) else (        # #1656: kept, the next accept settles it
+            unfinished.settle(p, root, top, again, wq.load(root)["items"]) if again else unfinished.drop(p, top, ref))
         halt = row.pop("halt", None)
         for k in ("check_from", "check_not_run"):
             if step.get(k):
@@ -777,10 +779,11 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                                             if k in ("id", "run", "conflicts", "why", "check", "head", "prev",
                                                      "into", "project_moved", "warning", "check_from",
                                                      "check_not_run")})
-            if key == "rollback_failed":
+            if key == "rollback_failed" and not halt:
                 halt = f"stopped: the merge of {i} could not be taken back: first do what its `warning` says"
-        dirty = [x for x in autonomy._git(root, "diff", "HEAD", "--name-only")[1].splitlines() if x.strip()]
-        if dirty and not halt:
+        dirty = [] if halt else [x for x in autonomy._git(root, "diff", "HEAD", "--name-only")[1].splitlines()
+                                 if x.strip()]
+        if dirty:
             halt = (f"stopped: the joint check, a hook or somebody left changes in tracked files "
                     f"({', '.join(dirty[:5])}); commit or discard them, then accept the rest")
             out.setdefault("dirty_after", []).append({"id": i, "files": dirty})
@@ -1359,6 +1362,18 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
                                 "compare and was not run (已在分支里，没有可比较的改动，没跑检查)")
     # CCX_CHECK_BASE: a plan's changed_only check counts what this merge brought in (ccx/plan_check.py)
     chk = run_check(cmd, root, timeout, env={**os.environ, "CCX_CHECK_BASE": tip}) if cmd and not moved else None
+    if chk and chk.get("git_held"):                  # #1656: no git from here on, so nothing is taken back either
+        said, mine = gitconfig.said_held(chk["git_held"]), new or again
+        brief = {"cmd": cmd, "exit": chk["exit"], "git_held": chk["git_held"]}
+        ledger.append_event(p, {**event, "result": "rollback_failed", "head": at if mine else None, "check": brief,
+                                "rollback_error": "git is held"})
+        return {**row, "key": "rollback_failed", "head": at, "prev": tip, "check": brief, "keep_record": True,
+                "halt": f"stopped: {said}",
+                "why": "the joint check changed git's settings, so ccx stopped there" + (
+                    f": the merge is still in {target}, not accepted; do not push it (合并还在分支上，没验收，先别推送)"
+                    if mine else f"; {target} had this commit before"),
+                "warning": f"# {said}; then `ccx q accept {it['id']}` again: it runs the check on that merge once more "
+                           "and takes it back when it fails (看过放行后再验收一次：会重新检查，没过就撤回)"}
     if chk:
         moved = _moved(root, target, ref, at)
     why = "the joint check failed on the merged tree" if chk and not chk["passed"] else None

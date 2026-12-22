@@ -386,8 +386,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             d.update(pieces=rows, merged=merged)
             if baseline_held:
                 d["kind"] = BASELINE_FAILED
-            d.update({k: rec[k] for k in ("checks", "check_baseline", "check_baselines", "check_baseline_seconds")
-                      if k in rec})
+            d.update({k: rec[k] for k in ("checks", "check_baseline", "check_baselines", "check_baseline_seconds",
+                                        "git_config_changed", "git_held") if k in rec})
             ledger.write_record(p.runs / rid, d)
         except Exception:  # noqa: BLE001 — bookkeeping; the results below still say everything
             pass

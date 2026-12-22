@@ -371,7 +371,7 @@ class TestRelay(Env):
         for child in (Child(), Boom()):
             (self.work / ".ccx" / "relay" / (packet_id + ".launch-lock")).unlink(missing_ok=True)
             before = relay_state.utc_now()
-            with patch("ccx.relay.state.snapshot", return_value=packet["git"]),                     patch("ccx.relay.state.atomic_json", side_effect=spy),                     patch("ccx.relay.subprocess.Popen", return_value=child),                     patch("ccx.relay.kill_tree", return_value=True):
+            with patch("ccx.relay.state.snapshot", return_value=packet["git"]),                     patch("ccx.relay.state.atomic_json", side_effect=spy),                     patch("ccx.gitconfig.state", return_value={}), patch("ccx.relay.subprocess.Popen", return_value=child),                     patch("ccx.relay.kill_tree", return_value=True):
                 if isinstance(child, Boom):
                     with self.assertRaises(KeyboardInterrupt):
                         continue_packet(self.work.resolve(), packet_id, "codex", 30, True, True)
@@ -408,7 +408,7 @@ class TestRelay(Env):
         for target in ("ccx.relay.quota_signals.identify", "ccx.relay.state.snapshot"):
             (self.work / ".ccx" / "relay" / (packet_id + ".launch-lock")).unlink(missing_ok=True)
             snap = patch("ccx.relay.state.snapshot", return_value=packet["git"]) if "snapshot" not in target else None
-            with patch(target, side_effect=RuntimeError("boom-487")), patch("ccx.relay.state.atomic_json", side_effect=spy),                     patch("ccx.relay.subprocess.Popen", return_value=Child()), patch("ccx.relay.kill_tree", return_value=True):
+            with patch(target, side_effect=RuntimeError("boom-487")), patch("ccx.relay.state.atomic_json", side_effect=spy),                     patch("ccx.gitconfig.state", return_value={}), patch("ccx.relay.subprocess.Popen", return_value=Child()), patch("ccx.relay.kill_tree", return_value=True):
                 if snap:
                     snap.start()
                 try:
@@ -819,6 +819,7 @@ class TestRelay(Env):
 
         child = TimedChild()
         with patch("ccx.relay.state.snapshot", return_value=packet["git"]), \
+                patch("ccx.gitconfig.state", return_value={}), \
                 patch("ccx.relay.subprocess.Popen", return_value=child), \
                 patch("ccx.relay.kill_tree", return_value=True) as kill:
             out = continue_packet(self.work.resolve(), packet_id, "codex", 30, True, True)

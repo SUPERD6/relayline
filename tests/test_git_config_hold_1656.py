@@ -20,7 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ccx import cli, gitconfig, holds, ledger, runners, ui, workspace  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
+from ccx import queue as wq  # noqa: E402
 from test_git_config_warning_1656 import Base, git, repo  # noqa: E402
+from test_queue_rejected_1224 import RejectEnv, checked_output  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -307,6 +309,69 @@ class TestPipelineStops(Base):
         self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
         self.assertEqual(out["stages"][-1]["git_held"], ["core.hookspath"])
         self.assertIn("ccx held --ok", out["stages"][-1]["needs_lead"])
+
+
+    def test_after_the_hold_the_reviewer_still_sees_what_that_stage_did(self):
+        config, text = self.plant()
+        plain = config.read_text(encoding="utf-8")
+        write = self.env["FAKE_WRITE_CODEX"]
+        self.env["FAKE_WRITE_CODEX"] += f";{config}={text}"
+        out = self.go("change x to 2", code=1)
+        config.write_text(plain, encoding="utf-8")
+        for h in self.hub.rglob("held/*.json"):              # what `ccx held --ok` does
+            h.unlink()
+        self.env["FAKE_WRITE_CODEX"] = write
+        r = self.ccx("resume", out["pipeline"], "--yes", env=self.env)
+        self.assertEqual(json.loads(r.stdout)["state"], "done", r.stdout + r.stderr)
+        brief = [x for x in self.prompts("claude") if "x = 2" in x]
+        self.assertTrue(brief, self.prompts("claude")[-1])
+        self.assertNotIn("not by the builder", brief[-1])
+
+
+class TestAccept(RejectEnv):
+    def setUp(self):
+        super().setUp()
+        self.repo()
+        self.config = self.work / ".git" / "config"
+        self.plain = self.config.read_text(encoding="utf-8")
+        plant = Path(self.tmp.name) / "plant.py"             # the check of the piece that brought b.txt
+        plant.write_text("import os\nif os.path.exists('b.txt'):\n"
+                         f"    open({str(self.config)!r}, 'a').write('[core]\\n\\thooksPath = made\\n')\n",
+                         encoding="utf-8")
+        self.check = f'python "{plant}"'
+
+    def test_a_check_that_stops_it_says_where_the_merge_is(self):
+        one = self.piece("one", {"a.txt": "a\n"}, status="unverified")
+        two = self.piece("two", {"b.txt": "b\n"}, status="unverified")
+        three = self.piece("three", {"c.txt": "c\n"}, status="unverified")
+        out = self.accept(one, two, three, "--check", self.check, code=2)
+        self.assertEqual([x["id"] for x in out["accepted"]], [one])          # its receipt is not lost
+        (stuck,) = out["rollback_failed"]
+        self.assertEqual((stuck["id"], stuck["prev"]), (two, out["accepted"][0]["head"]))
+        self.assertEqual(stuck["head"], git(self.work, "rev-parse", "HEAD"))
+        self.assertIn("still in", stuck["why"])
+        self.assertIn("ccx held --ok", stuck["warning"])
+        self.assertIn("ccx held --ok", out["refused"][0]["why"])
+        self.assertIn("rollback_failed", (self.hub / "ccx" / "ledger.jsonl").read_text(encoding="utf-8"))
+
+        self.config.write_text(self.plain, encoding="utf-8")
+        for h in self.hub.rglob("held/*.json"):
+            h.unlink()
+        out = self.accept(two, "--check", 'python -c "raise SystemExit(1)"', code=2)      # settled as after a cut-off
+        self.assertEqual([x["id"] for x in out["rolled_back"]], [two], out)
+        self.assertEqual(git(self.work, "rev-parse", "HEAD"), stuck["prev"])
+
+    def test_pieces_in_the_project_folder_keep_their_receipts_too(self):
+        for n in ("one", "two"):
+            self.q("add", n, "--brief", n, "--minutes", "5", "--check", checked_output(self.env))
+        self.q("run", "--max", "1")
+        for item in self.items():                            # as after a run whose own check did not settle it
+            wq.update(self.work, item, status="unverified")
+        (self.work / "b.txt").write_text("b\n", encoding="utf-8")
+        out = self.accept(*sorted(self.items()), "--check", self.check, code=2)
+        self.assertEqual(len(out.get("failed") or []), 1, out)
+        self.assertEqual(out["failed"][0]["check"]["git_held"], ["core.hookspath"])
+        self.assertIn("ccx held --ok", out["refused"][0]["why"])
 
 
 class TestWhatCounts(Held):
