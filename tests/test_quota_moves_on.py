@@ -374,12 +374,15 @@ class TestTheReviewer(Moves):
         self.assertEqual(self.rungs(again), [first["attempts"][-1]["rung"]])
 
     def test_a_model_of_the_provider_named_later_is_not_handed_to_the_one_who_took_over(self):
-        prev = {"provider": "glm", "to": "codex", "attempts": [{"agent": "glm", "model": "big"}, {"agent": "codex", "model": "both"}]}
-        cfg = {"providers": {"glm": {"models": ["small", "both"], "prices": {"mid": {}}}}}
-        for model, want in ((None, None), ("gpt-6-astra", None), ("both", None), ("small", "glm"), ("mid", "glm"), ("big", "glm")):
+        prev = {"provider": "deepseek", "to": "codex", "attempts": [{"agent": "deepseek", "model": "deepseek-flash"}]}
+        cfg = load_config(Paths(self.hub))
+        for model, want in ((None, None), ("gpt-6-astra", None), ("gpt-6.3-astra", None), ("sonnet", None),
+                            ("deepseek-flash", "deepseek"), ("deepseek-v4-pro", "deepseek")):
             self.assertEqual(takeover_run.provider(prev, cfg, model), want, model)
-        self.assertIsNone(takeover_run.provider(prev, {}, "small"))               # no longer set up
-        self.assertEqual(takeover_run.provider({**prev, "to": "glm"}), "glm")     # it never moved
+        shared = {**prev, "attempts": [*prev["attempts"], {"agent": "codex", "model": "both-have-it"}]}
+        self.assertIsNone(takeover_run.provider(shared, cfg, "both-have-it"))
+        self.assertIsNone(takeover_run.provider(prev, {}, "deepseek-flash"))              # no longer set up
+        self.assertEqual(takeover_run.provider({**prev, "to": "deepseek"}), "deepseek")   # it never moved
 
     def test_the_same_quota_is_not_tried_twice_and_nobody_else_is_said(self):
         out, review, asked = self.reviewed()

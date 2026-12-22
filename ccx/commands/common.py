@@ -140,18 +140,7 @@ def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
 
 
 def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
-    """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
-    named = tiermodels.agent_of(cfg or {}, model)
-    if named:
-        return named
-    m = model.lower()
-    if m.startswith(("gpt", "o3", "o4", "codex")):
-        return "codex"
-    if m.startswith(("claude", "haiku", "sonnet", "opus")):
-        return "claude"
-    if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
-        return "gemini"
-    return None
+    return tiermodels.whose(cfg or {}, model)
 
 
 CONTINUE_WINDOW_SEC = 3600      # the prompt cache lives 1 h: older sessions would be re-read at full price
