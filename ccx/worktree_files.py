@@ -26,11 +26,16 @@ _KEYS = re.compile(r"(?:^|/)(?:\.env(?!\.(?:example|sample|template)$)[^/]*|[._]
                    r"|id_[a-z0-9]+|[^/]*\.(?:env|pem|key|p12|pfx|jks|keystore|kdbx))$"
                    r"|(?:^|/)(?:\.(?:ssh|aws|docker|kube|gnupg|azure)/"
                    r"|[^/]*(?:secret|credential|passw|token(?!iz)))", re.I)
-# "password": "x" (JSON), SECRET_KEY = 'x' (Python), 'PASSWORD' => 'x' (PHP), scheme://user:pass@host. Wider than
-# `redact`: leaving out one file too many costs a line, handing over a key cannot be undone
-_KEY_IN = re.compile(r"(?:passw(?:or)?d|pwd|secret|token|credential|(?:api|access|private|auth|account)[_-]?key)\w*"
-                     r"[\"']?\s*(?:=>?|:)\s*[\"']?(?!(?:true|false|none|null|\d+)\b)[^\s\"',;}]{4,}"
-                     r"|://[^/\s:@]+:[^/\s@]+@", re.I)
+# A key's name with a value: "password": "x" (JSON), SECRET_KEY = 'x' (Python), 'PASSWORD' => 'x' and
+# define('AUTH_KEY', 'x') (PHP), <password>x</password>; or scheme://user:pass@host. A bare number, true/false or
+# null is a setting (`max_tokens: 4096`). Wider than `redact`: one file too many left out costs a line, a key handed
+# over cannot be undone
+_KEY_IN = re.compile(r"""
+    (?: passw | pass(?:phrase|code) | (?:pass|auth)(?![a-z]) | pwd | secret | credential | token(?!iz)
+      | (?:api|app|access|private|auth|account|encrypt\w{0,3}|sign\w{0,3}|license|master)[_-]?key )
+    \w{0,40} (?: ["']? \]? [ \t]*+ (?: =>?+ | :=?+ | > ) | ["'][ \t]*+ (?: , | value[ \t]*= ) ) [ \t]*+
+    (?: ["'][^"'\n] | (?! (?:true|false|yes|no|on|off|none|null|-?[\d.]+) (?:[\s,;}\])<]|$) ) [^\s"',;}<] )
+    | ://[^/\s:@]*:[^/\s@]+@""", re.I | re.X)
 
 
 def bring(root: Path, wt: Path, links: list[str] | None = None) -> dict:
@@ -127,8 +132,8 @@ def _link(root: Path, wt: Path, name: str) -> str | None:
     if not _ignored(wt, [probe]):              # uv and Python 3.13 put a .gitignore inside the environment itself
         return "git ignores it here but not in the worktree; name it in the committed .gitignore"
     if _leads_back(src, root):
-        return ("it leads back into this checkout (a workspace or an editable install): tests in the worktree would "
-                "run this checkout's code, not the change")
+        return ("it leads back into this checkout (a workspace, an editable install or Composer): tests in the "
+                "worktree would run this checkout's code, not the change")
     if not dst.parent.resolve().is_relative_to(wt.resolve()):
         return "its folder leads out of the worktree"
     dst.mkdir(parents=True)
@@ -158,7 +163,8 @@ def _leads_back(folder: Path, root: Path) -> bool:
         to = path.resolve()
         return to.is_relative_to(top) and not to.is_relative_to(inside)
 
-    sites = [*folder.glob("lib/python*/site-packages"), *folder.glob("Lib/site-packages")]
+    sites = [x for at in ("", "*/")            # the environment itself, or several in one folder (.tox, .nox)
+             for lib in ("lib/py*/site-packages", "Lib/site-packages") for x in folder.glob(at + lib)]
     if any(back(x) for base in (folder, folder / ".pnpm" / "node_modules", *sites)
            for x in (*base.glob("*"), *base.glob("@*/*"))):
         return True
@@ -167,17 +173,19 @@ def _leads_back(folder: Path, root: Path) -> bool:
             try:
                 said = json.loads(f.read_text(encoding="utf-8"))
                 url = urlsplit(said["url"])
-                local = url.scheme == "file"
-                if said.get("dir_info", {}).get("editable") and (not local or back(Path(url2pathname(url.path)))):
+                host = "" if url.netloc in ("", "localhost") else "//" + url.netloc      # a Windows share
+                if said.get("dir_info", {}).get("editable") and (
+                        url.scheme != "file" or back(Path(url2pathname(host + url.path)))):
                     return True
             except (ValueError, KeyError, TypeError, AttributeError):
                 return True                    # an install record it cannot read: not taken for safe
         for f in (*sp.glob("*.pth"), *sp.glob("*.egg-link"), *sp.glob("*editable*.py")):
             raw = f.read_bytes()
-            for text in {raw.decode("utf-8", "replace"), raw.decode(locale.getpreferredencoding(False), "replace")}:
+            for text in {raw.decode("utf-8", "replace"), raw.decode(locale.getencoding(), "replace")}:
                 # a .pth line is a path; a finder holds paths as quoted strings
-                for x in (*text.splitlines(), *re.findall(r"""['"]([^'"\n]+)['"]""", text)):
-                    x = x.strip().replace("\\\\", "\\")
+                quoted = re.findall(r"""['"]([^'"\n]+)['"]""", text)
+                for x in (*text.splitlines(), *(q.replace("\\\\", "\\") for q in quoted)):
+                    x = x.strip()
                     if os.path.isabs(x) and len(x) < 1000 and back(Path(x)):
                         return True
     return False

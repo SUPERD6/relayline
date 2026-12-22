@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -75,19 +76,40 @@ def test_files_that_may_hold_keys_stay_behind_and_are_named(repo):
 
 @pytest.mark.parametrize("text", [
     '{"db": {"password": "hunter2hunter2"}}', '{"apiKey": "abcdef"}', "SECRET_KEY = 'xxxx-yyyy'",
-    "'PASSWORD' => 'xxxx',",
-    "DATABASE_URL=postgres://me:pass@host/db", "-----BEGIN PRIVATE KEY-----\nabc"])
-@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
-def test_a_key_inside_is_found_in_the_usual_ways_to_write_it(repo, text, encoding):
-    put(repo, {".worktreeinclude": "*.local\n"})
-    (repo / "c.local").write_text("# " + "x" * 1_100_000 + "\n" + text, encoding=encoding)
-    assert "may hold keys" in worktree_files.bring(repo, worktree(repo))["skipped"][0]
+    "'PASSWORD' => 'xxxx',", "$cfg['password'] = 'x';", "define('DB_PASSWORD', 'hunter2');",
+    "define( 'AUTH_KEY' , 'x');",
+    '"password": "2024!Summer"', '"password": "12345678"', "SECRET_KEY = '12345678-abcd'", "password=2024!Summer",
+    "DB_PASS=hunter2", "smtpPass: x1", '"passphrase": "a b"', "password: str = 'hunter2'", "password := \"x\"",
+    "<password>hunter2</password>", '<add key="Password" value="hunter2"/>',
+    '"auth": "bWU6cGFzcw=="', "APP_KEY=base64:xx",
+    "DATABASE_URL=postgres://me:pass@host/db", "REDIS_URL=redis://:hunter2@localhost:6379/0",
+    "-----BEGIN PRIVATE KEY-----\nabc"])
+def test_a_key_inside_is_found_in_the_usual_ways_to_write_it(tmp_path, text):
+    for encoding in ("utf-8", "utf-16"):
+        (tmp_path / "c").write_text("# " + "x" * 1_100_000 + "\n" + text, encoding=encoding)
+        assert worktree_files._holds_key(tmp_path / "c")
 
 
-def test_ordinary_settings_are_not_taken_for_keys(repo):
-    put(repo, {".worktreeinclude": "*.local\n",
-               "c.local": '{"max_tokens": 4096, "use_token": false, "url": "http://localhost:80/a", "password": null}'})
-    assert worktree_files.bring(repo, worktree(repo)) == {"copied": ["c.local"]}
+@pytest.mark.parametrize("text", [
+    '{"max_tokens": 4096, "use_token": false, "url": "http://localhost:80/a", "password": null}', "max_tokens = 4096",
+    'password: ""\nuser: me', "tokenizer: cl100k_base", "tests passed: all", "token_limit: 1.5"])
+def test_ordinary_settings_are_not_taken_for_keys(tmp_path, text):
+    (tmp_path / "c").write_text(text, encoding="utf-8")
+    assert not worktree_files._holds_key(tmp_path / "c")
+
+
+def test_looking_for_keys_stays_quick_on_a_long_line(tmp_path):
+    (tmp_path / "c").write_text("pwdtoken" * 500_000, encoding="utf-8")
+    start = time.monotonic()
+    assert not worktree_files._holds_key(tmp_path / "c")
+    assert time.monotonic() - start < 30
+
+
+def test_a_file_too_big_to_look_through_stays_behind(repo, monkeypatch):
+    monkeypatch.setattr(worktree_files, "MAX_ONE", 3)
+    put(repo, {".worktreeinclude": "*.local\n", "a.local": "1234", "b.local": "1"})
+    got = worktree_files.bring(repo, worktree(repo))
+    assert got["copied"] == ["b.local"] and got["skipped"][0].startswith("a.local: over ")
 
 
 @pytest.mark.parametrize("name", ["local/secrets/prod.yml", "local/.aws/config", "local/passwords.txt"])

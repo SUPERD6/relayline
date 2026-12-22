@@ -1647,7 +1647,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   A new worktree holds only what git tracks. Two ways to give it more, both skipped with one line on stderr (and
   `worktree_files` in the run record) when something cannot be done, never stopping the run:
   small ignored files named in a `.worktreeinclude` file in the repository's top folder (.gitignore syntax, the file
-  Claude Code reads for its own worktrees) are copied, up to 500 files and 50 MB; files that may hold keys (`.env`,
+  Claude Code reads for its own worktrees) are copied, up to 500 files, 5 MB each and 50 MB in all; files that may hold keys (`.env`,
   `*.pem`, names with "secret" or "token", or text inside that looks like one: a best effort) are left behind and named,
   because the sub-agent may be another vendor's. Dependency folders listed in `ccx config set worktree.link "node_modules;.venv"` (default
   none) are linked, not copied: the worktree gets a real folder whose entries are symbolic links to this checkout's, so an

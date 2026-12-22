@@ -330,3 +330,6 @@ class TestWorktreeLocation(StopEnv):
         rec = json.loads((self.hub / "ccx" / "runs" / json.loads(r.stdout)["run_id"] / "run.json").read_text("utf-8"))
         self.assertEqual(rec["worktree_files"]["copied"], ["s.local"])
         self.assertTrue((Path(rec["cwd"]) / "s.local").is_file())
+        again = self.j("resume", rec["run_id"], "more", "--from", "claude")
+        rec2 = json.loads((self.hub / "ccx" / "runs" / again["run_id"] / "run.json").read_text("utf-8"))
+        self.assertEqual((rec2["cwd"], rec2["worktree_files"]), (rec["cwd"], rec["worktree_files"]))

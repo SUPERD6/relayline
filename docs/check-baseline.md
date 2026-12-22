@@ -52,6 +52,8 @@ Baseline checks remove source-tree entries from `PYTHONPATH`. A startup probe re
 paths in `check_baseline.import_origins` (also in each `check_baselines` entry), including editable imports.
 If a failing check imports from the source tree, or import evidence cannot be collected (for example a
 non-Python command, `-I`/`-S`, or abrupt exit), the baseline is Unknown and cannot establish `baseline_only`.
+When ccx brought ignored files or linked dependencies into the worktree (`.worktreeinclude`, `worktree.link`), the
+baseline is Unknown, in resumes too; a new run started inside that worktree does not know about them.
 Ignored dependencies and other external state are not copied; this is a clean Git baseline, not a reproduced
 machine environment. Each explicit delegation/resume pins its own dispatch tree; a baseline is reused only within
 that run. Merged batch pieces also use the group's dispatch snapshot, including the original group's snapshot
