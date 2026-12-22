@@ -155,6 +155,15 @@ class TestJobs(AdapterEnv):
         self.assertIsNone(self.rec(got["id"]).get("verdict"))          # a view is not the lead's verdict
         self.assertEqual(self.rec(got["id"])["caller"], "claude")
 
+    def test_who_went_on_after_a_quota_stop_or_why_nobody_did(self):
+        long = "Compare how the three parsers treat broken input and list each difference"
+        c = self.client("read", FAKE_STATUS_CLAUDE="quota", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="claude")["id"])
+        self.assertEqual((out["state"], out["moved"], "not_moved" in out), ("done", "claude -> codex", False), out)
+        c = self.client("read", FAKE_STATUS="quota", FAKE_WRITE="")
+        out = self.done(c, c.call("run", task=long, to="claude")["id"])
+        self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
+
     def test_the_one_who_asked_is_told_of_the_cost_cap(self):
         for name in ("gemini", "antigravity"):
             self.env[f"CCX_{name.upper()}_BIN"] = str(Path(__file__).parent / "fakes" / f"fake_{name}.py")
