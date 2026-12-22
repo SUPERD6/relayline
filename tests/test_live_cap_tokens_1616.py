@@ -1,13 +1,16 @@
 """`--max-tokens` (#1616): the cap of `--max-usd` counted in tokens, for a model without a price too. Fake CLIs only."""
 import json
+import os
 import subprocess
 import time
 import unittest
+from unittest import mock
 
 from test_live_cap_1616 import CapEnv
 
-from ccx import livecap, ui
+from ccx import delegate, livecap, ui
 from ccx.config import Paths
+from ccx.runners import Outcome
 
 FREE = ("--to", "antigravity", "--model", "gemini-4-hydrogen-medium")            # no price: --max-usd cannot stop it
 
@@ -109,6 +112,41 @@ class TestTokens(CapEnv):
                 self.assertNotIn("quota_fallback", rec)      # nobody else worked on it, so no text may say so
                 self.assertIn("budget cap", out["quota_no_switch"]["why"])
                 self.assertEqual(out["quota_no_switch"]["from"], "codex")
+
+    def test_a_stop_before_the_next_agent_starts_is_no_move(self):
+        started = []
+
+        def execute(agent, inv, timeout, env, stop_file=None, **_):
+            started.append(agent)
+            stop_file.touch()                       # `ccx stop`, just after the quota ran out
+            return Outcome(ok=False, kind="quota", error="usage limit reached"), "", ""
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(delegate, "execute", execute):
+            rec = delegate.run(delegate.Request(to="codex", brief="look at a.py", mode="read", cwd=self.work, caller="user",
+                                                tier="T2", review="off", share_context="off"), Paths(self.hub))
+        self.assertEqual((started, rec["kind"]), (["codex"], "user_stopped"))
+        self.assertNotIn("quota_fallback", rec)
+        self.assertEqual((rec["quota_no_switch"]["from"], rec["quota_no_switch"]["why"]), ("codex", "stopped by `ccx stop`"))
+
+    def test_its_own_sub_agents_count_too(self):
+        out = self.go("codex", None, "--max-tokens", "1000000", env={"FAKE_STATUS": "done", "FAKE_STATUS_CODEX": "quota_after_work",
+                                                                     "FAKE_USED": "1", "FAKE_BIG_CHILD": "1"})
+        self.assertEqual((out["kind"], out["cap_used"]["tokens"]), ("max_usd", 51_000_001))
+        self.assertEqual(len(self.record(out)["attempts"]), 1)
+
+    def test_a_refusal_in_a_resumed_session_keeps_its_total(self):
+        """A run, a resume refused at once, a resume of that one: the last pays for its own part only."""
+        first = self.go("codex", None, env={"FAKE_STATUS": "done"})
+        own = self.record(first)["attempts"][0]
+        rid = first["run_id"]
+        for status in ("quota", "done"):
+            r = self.ccx("resume", rid, "go on", "--no-fallback", "--max-tokens", "900000", env={"FAKE_STATUS": status})
+            out = json.loads(r.stdout)
+            rid = out["run_id"]
+            last = self.record(out)["attempts"][-1]
+            if status == "quota":
+                self.assertEqual((last["kind"], last["codex_total"]), ("quota", own["codex_total"]))
+        self.assertEqual(last["usage"], own["usage"])
+        self.assertEqual(out["cap_used"]["tokens"], livecap.tokens([own["usage"]])["tokens"])
 
     def test_a_quota_refusal_at_once_used_nothing(self):
         out = self.go("codex", None, "--max-tokens", "1", "--no-fallback", env={"FAKE_STATUS_CODEX": "quota"})

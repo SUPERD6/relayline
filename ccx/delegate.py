@@ -1695,6 +1695,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     spared = () if fix_round else tuple(dict.fromkeys(
         [*([req.reviewer.split(":", 1)[0]] if req.reviewer else []), *(takeover.reviewers(prev) if follow_up else ())]))
     handed = None                        # the entry of the record about a hand-over whose first text is still to be sent
+    kept_back = None                     # why the next attempt was not started, when `oc` still is the one before it
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
@@ -1782,6 +1783,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                       "why": gate["why"], "action": "stop"})
             if oc is None:
                 oc = Outcome(ok=False, kind="refused", error=f"{step} {gate['why']}")
+            kept_back = f"{step} {gate['why']}"
             _write_record(run_dir, record)
             break
         to = spec["agent"]
@@ -1800,6 +1802,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                       "why": hand["why"], "action": "stop"})
             if oc is None:
                 oc = Outcome(ok=False, kind="refused", error=f"{step} {hand['why']}")
+            kept_back = f"{step} {hand['why']}"
             _write_record(run_dir, record)
             break
         # what the repository's own settings would start, asked where this attempt runs; the first attempt of a run and
@@ -1813,6 +1816,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["repo_settings_stop"] = {"agent": to, "why": held}
             if oc is None:
                 oc = Outcome(ok=False, kind="refused", error=held)
+            kept_back = held
             _write_record(run_dir, record)
             break
         if req.mode == "write" and (line := repofiles.notice(cli, cwd)) and line not in repo_lines:
@@ -2117,6 +2121,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             capacity_signal = capacity.signal(cfg, oc, so, se)
         if capacity_signal:
             oc.kind = "capacity"
+        same_total = None                       # Codex: its session's total, when this attempt added nothing to it
         recovered, partial = None, oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
         # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
         # final usage line and no price of its own: read back like a stopped one
@@ -2136,7 +2141,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                                               home=Path(ch).expanduser() if ch else None)
             oc.usage = recovered[0] or oc.usage
             if refused and not any(recovered[0].values()):
-                recovered = None
+                same_total, recovered = recovered[1], None
             # #1214, #818: it reached its session and nothing could be read back: what it spent is unknown, not 0. Not
             # for a failure the CLI itself explained (an API 400 at once): that one spent nothing, as before. What its
             # stream surely shows (Claude's input and cache counts, not the placeholder output) is a known lower bound
@@ -2169,9 +2174,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             codex_total = recovered[1]          # already this attempt's own usage; remember the running total
             if codex_total and oc.session_id:
                 seen[oc.session_id] = codex_total
-        elif cli == "codex" and oc.usage:
-            codex_total = _codex_total(oc.usage)
-            if resume_id and resume_id in seen:
+            if refused and oc.session_id:           # its own sub-agents', as when it names its usage itself
+                oc.usage = _add_children(oc.usage, oc.session_id, t0, kids)
+        elif cli == "codex" and (oc.usage or same_total):
+            codex_total = same_total or _codex_total(oc.usage)
+            if resume_id and resume_id in seen and not same_total:
                 oc.usage = _codex_growth(codex_total, seen[resume_id])
             if oc.session_id:
                 seen[oc.session_id] = codex_total
@@ -2553,13 +2560,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
         break
 
+    kept_back = kept_back or (oc.error if oc else None) or "stopped before it started"
     if moving:                           # decided, but a stop, the spending cap or the model list came first
         record["takeover"] = {**moving, "to": None,
-                              "not_switched": f"nobody took over: {(oc.error if oc else None) or 'stopped before it started'}"[:300]}
+                              "not_switched": f"nobody took over: {kept_back}"[:300]}
         _write_record(run_dir, record)
     if quota_move == len(record["attempts"]):      # the same after a quota stop: the other agent never started
         gone = record.pop("quota_fallback")["from"]
-        why = f"{(oc.error if oc else None) or 'stopped before it started'}"[:300]
+        why = kept_back[:300]
         record["quota_no_switch"] = {"from": gone, "why": why, "message": f"{gone} 限额已停，没有改派（{why}）"}
         _write_record(run_dir, record)
     if (run_dir / "final.lock").exists():     # --abandon can land during the last attempt's checks

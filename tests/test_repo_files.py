@@ -227,6 +227,8 @@ def test_the_next_attempt_of_the_same_run_waits_too(repo, monkeypatch):
                        Paths(Path(os.environ["CCX_HUB"])))
     assert starts == ["codex"] and rec["repo_settings_stop"]["agent"] == "claude", rec
     assert rec["kind"] == "quota"                                               # what the run ended with stays
+    assert "quota_fallback" not in rec                                          # the other agent never started: that is why
+    assert rec["quota_no_switch"]["why"] == rec["repo_settings_stop"]["why"][:300]
 
 
 def test_a_change_in_a_worktree_is_known_again_in_the_main_folder(repo, monkeypatch):
