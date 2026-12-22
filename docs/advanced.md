@@ -97,7 +97,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `relay` | quota handoff: `capture` and `continue` (`capture`: `--hook`, `--source`, `--session-id`, `--goal`, `--progress`, `--next-step`, `--check`; `continue`: `--to`, `--budget-seconds`, `--old-stopped`, `--launch`, `--force-unconfirmed`, `--check`, `--use-packet-check`, `--check-timeout-seconds`; both: `--cwd`, `--git-timeout-seconds`) | Experimental (opt-in, no transparent takeover; see [relay](relay.md)) |
 | `ask` | quick read-only second opinion (`--to`, `--from`, `--cwd`, `--brief-file`, `--model`, `--effort`, `--no-fallback`: hard pin, no model swap and no other vendor, it stops with an error instead) | Shipped |
 | `now` | show open work in this project, read-only | Experimental |
-| `held` | what ccx stopped until a person has looked, and where to look; `--ok`: you looked, it goes on (for a person in a terminal, [how far that is checked](threat-model.md#settings-a-repository-brings-itself)). `--kind`, a folder: only that; `--lang zh|en`: the language it asks in | Shipped |
+| `held` | what ccx stopped until a person has looked, and where to look; `--ok`: you looked, it goes on (for a person in a terminal, [how far that is checked](threat-model.md#settings-a-repository-brings-itself)). `--kind`, a folder: only that; `--lang zh\|en`: the language it asks in | Shipped |
 
 `ccx q hold q1 --question "Keep the old parser?" --options yes,no` pauses that piece until answered.
 Omit `--options` for free text. `q ls`, `q run` and `ccx ui` show the question. Use its ID in

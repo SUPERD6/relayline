@@ -1743,7 +1743,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if held:
             record["repo_settings_stop"] = {"agent": to, "kind": cli, "why": held.why}
             if words := repofiles.for_the_person(
-                    cli, cwd, held, lang.of_task(cfg, prev and _task_text(p, prev) or req.user_task or req.brief),
+                    cli, cwd, held, lang.of_task(cfg, prev and not cont and _task_text(p, prev) or req.user_task or req.brief),
                     first=not record["attempts"] and not req.review_round):
                 record["repo_settings_stop"]["for_the_person"] = words
             if oc is None:

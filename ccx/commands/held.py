@@ -22,13 +22,18 @@ def _clean(x):
 
 
 def _to_look_at(h: dict, a, lang: str) -> list[str]:
-    """What a person is asked about. For a record that cannot be read: what was asked for on the command line."""
-    if h["kind"] is None and a.path and a.kind in holds.now_there:
+    """What a person is asked about: why, and what is there now."""
+    why = []
+    if h["kind"] is None and a.path and a.kind in holds.now_there:      # a record that cannot be read: what was asked for
+        why = [say("look_damaged", lang=lang, file=h["look_at"])]
         h = {**h, "kind": a.kind, "cwd": a.path}
     what = holds.there(h, lang)
-    if h["kind"] in holds.now_there:
-        return [f"{h['cwd']}: " + say("look_held", lang=lang, agent=agents.get(h["kind"]).label), *(what or [h["look_at"]])]
-    return [f"{h['look_at']}: {h['why']}", *what]
+    if h["kind"] not in holds.now_there:
+        return [f"{h['look_at']}: {h['why']}", *what]
+    agent = agents.get(h["kind"]).label
+    if h["run_id"]:
+        why = [say("look_changed", lang=lang, agent=agent)]
+    return [*why, f"{h['cwd']}: " + say("look_held" if what else "look_gone", lang=lang, agent=agent), *what]
 
 
 def cmd_held(a) -> int:

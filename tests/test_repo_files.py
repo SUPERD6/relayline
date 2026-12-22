@@ -167,6 +167,13 @@ def test_what_a_review_found_is_not_hidden(repo, monkeypatch):
     assert "off by one" in str(said["review"]) and delegate.human_summary(rec, said)[0].startswith("Result: not done")
 
 
+def test_a_new_task_in_an_old_session_is_asked_about_in_its_own_language(repo, monkeypatch):
+    first = go(monkeypatch, "claude", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE))[0]["run_id"]
+    for brief, continued, says in (("改 a.py。", True, "等你看一眼"), ("继续", False, "Waiting for you")):
+        rec, starts = go(monkeypatch, "claude", "write", repo, brief=brief, resume_run=first, continued=continued)
+        assert not starts and rec["repo_settings_stop"]["for_the_person"].startswith(says), rec
+
+
 def test_a_record_that_cannot_be_read_is_said_as_that(repo, monkeypatch):
     write(repo, ".agents/hooks.json", HOOKS)
     go(monkeypatch, "antigravity", "read", repo)
@@ -176,6 +183,7 @@ def test_a_record_that_cannot_be_read_is_said_as_that(repo, monkeypatch):
     assert "cannot read a record of its own" in words and record.name in words and "An earlier job" not in words
     asked = io.StringIO()
     assert yes(repo, "--kind", "antigravity", err=asked) == 0 and "hooks.json, starts: sh ./tools/hello.sh" in asked.getvalue()
+    assert record.name in asked.getvalue()                                      # what is let go with it
     assert go(monkeypatch, "antigravity", "write", repo)[1]
 
 
