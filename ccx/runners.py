@@ -290,6 +290,7 @@ class Outcome:
     # a total that counts a resumed conversation from its start (Antigravity's `result`)
     own_usage: dict | None = None
     receipt: dict | None = None  # IDs returned over the CLI, None when there was no worker report
+    usage_unsaid: bool = False   # it worked and never said what it used: its cost is unknown, however it ended
     exit_code: int | None = None        # what the program ended with; None: it never started (never written to a record)
 
 
