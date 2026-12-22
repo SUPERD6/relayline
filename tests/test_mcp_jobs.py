@@ -701,6 +701,9 @@ class TestJobs(AdapterEnv):
         self.assertEqual(again["state"], "running", again)
         self.assertNotIn("own_copy", again)
         self.done(c, again["id"])
+        other = c.call("run", task="add y instead", to="codex", request_id="r1")      # nothing ran: free for another task too
+        self.assertEqual(other["state"], "running", other)
+        self.done(c, other["id"])
 
     def test_a_job_whose_ccx_is_gone_shows_as_interrupted_at_once(self):
         gone = subprocess.Popen([sys.executable, "-c", ""])
@@ -765,6 +768,8 @@ class TestJobs(AdapterEnv):
                 until = time.time() + 60
                 while jobs._live(rid) and time.time() < until:
                     time.sleep(0.2)
+                with self.assertRaisesRegex(Rejected, "used for another call"):       # it did run: not free for another task
+                    jobs.run({**a, "task": "something else"}, threading.Event())
                 again = jobs.run(a, threading.Event())
                 if ends == "hang":
                     self.assertEqual(again["state"], "running", again)
