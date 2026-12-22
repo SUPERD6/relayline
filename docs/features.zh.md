@@ -978,7 +978,13 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   没报成，并且没有读数或读数过期，才发一次上面说的极小请求，输出里写明发给了谁（`requests`）。回答存在
   `<hub>/ccx/agents-asked.jsonl`，不含账号、套餐和邮箱。
 - 最后一行给出的那家如果还没确认能用，会写明「可以先试」（`pick.usable: unknown`）。和派活一样，不明的排在额度紧的前面。
-- `ccx route` 和 `ccx run` 仍按原来的办法选：共用的是「额度紧」的线和登录结果，不看 `usable`。
+- `ccx route` 和 `ccx run` 仍按原来的办法选：共用的是「额度紧」的线和登录结果，不看 `usable`。只有断掉换人
+  （`defaults.crash_fallback`）按这里当时的答案挑：`usable: no` 的不启动，不明的和额度紧的，等没有额度够的能接时才用
+  （你用 `--reviewer` 点名的审查者不管额度多少都排最后）。`quota.routing` 或 `routing.require_ready` 关着时，仍按原来的办法选。
+  结果里写明选中的那家当时是什么情况（`takeover.chosen`）；没人能接时，写明每一家为什么不行。
+- 接手的那家用它自己的型号，你给第一家点了名也一样：按这件活的难度，没有难度就按任务的文字，从离得最近、给它配了型号的那一档
+  取（配了一档就够，但排在每档都配了的后面）。
+- 发给它的原文存成 `prompt-takeover.md`，和这次运行的 `prompt.md` 放在一起，密钥已遮掉（`takeover.prompt`、`quota_fallback.prompt`）。
 - Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
   一份时仍算能用，标 `tight`；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
 - 模型来自你的设置；`verified` 表示每个型号都在官方工具自己的型号表里，或在这台电脑上跑成功过；`at` 是读到那张表的时间。一个都没配时列出官方
@@ -1007,6 +1013,9 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 ## 安全边界
 
 - 子智能体默认**可以改文件**（Codex `workspace-write` 沙箱；Claude `acceptEdits` 加工具白名单，只放行 git/python/pytest/npm/node 命令）。只想让它分析时加 `--mode read`（Codex 的是沙箱；Claude 的是允许清单，加执行前的命令检查（#706）和部分禁止规则（#672），仍不是写入屏障，见 #650、#682）。多个并行写任务自动放进不同 git worktree。
+- **仓库自带的设置**（hooks、MCP 服务器、命令规则）能启动程序。Claude 和 Codex 的只读任务不加载它们。Antigravity 和 Gemini
+  做不到，所以在这种仓库里，你看过那些文件并输入 `ccx held . --kind <工具> --ok` 之前，ccx 不用它们跑只读任务；文件变了重新问。
+  写任务会打印一行，说明里面写了要启动什么；上一次 ccx 运行改过的设置要先等你看过。详见[威胁模型](threat-model.zh.md#仓库自带的设置)。
 - Worktree 位置：`[worktree] location = "sibling"` 保留原默认目录
   `<repo 父目录>/.ccx-worktrees/<repo 名>/<run_id>`。用 `ccx config set worktree.location inside` 把新 worktree 放到
   `<repo>/.ccx/worktrees/<run_id>`，位于项目文件夹内；设回 `sibling` 即恢复默认。复用 hub 的覆盖顺序

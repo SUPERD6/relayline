@@ -72,6 +72,7 @@ base = [
     "config",
     "fence",
     "gitstate",
+    "holds",
     "hookbudget",
     "hooktimeout",
     "lang",
@@ -153,6 +154,7 @@ records = [
     "quota",
     "relay_lock",
     "relay_state",
+    "repofiles",
     "resources",
 ]
 # plan, run, check, review, judge, land, undo, hand over
@@ -244,6 +246,7 @@ shells = [
     "commands.common",
     "commands.delegation",
     "commands.discuss",
+    "commands.held",
     "commands.install",
     "commands.intake",
     "commands.memory",
