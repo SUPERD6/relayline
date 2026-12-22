@@ -9,7 +9,7 @@ import pytest
 
 from vendor_combo import installed, pinned
 
-AGY_MODEL = "agy-test-model"
+AGY_MODEL = "some-model"            # one the fake says it offers
 
 
 def _tiers(rows: dict[str, str], agent: str = "antigravity") -> None:
@@ -78,14 +78,24 @@ def test_a_tier_the_agent_has_no_model_for_gives_the_nearest_one_it_has(monkeypa
     assert kw["tier"] == "T3" and "T1" in route["unrated"]
 
 
-def test_nothing_configured_says_what_to_add_and_leaves_no_traceback(monkeypatch, capsys):
+def test_nothing_configured_runs_on_the_accounts_own_model(monkeypatch, capsys):
     _setup(monkeypatch, ("antigravity",), {})
     rc, out, err = _main(capsys, "run", "--dry-run", "--to", "antigravity", "--b", "4", "--no-ab", "implement parser")
-    assert rc == 3 and out["ok"] is False
-    assert "antigravity" in out["error"] and "tiers.toml" in out["error"] and "model" in out["error"], out
+    assert rc == 0, out                                          # #1539; before: refused, "add a row to tiers.toml"
+    assert "account's own model" in json.dumps(out) and "no tier to run it on" not in json.dumps(out), out
+    assert "antigravity:default:default" in json.dumps(out)
     assert "Traceback" not in err and "no rungs available" not in json.dumps(out)
     rc, out, _ = _main(capsys, "route", "--to", "antigravity", "--b", "4", "implement parser")
     assert rc == 0 and "no rungs available" not in json.dumps(out)       # advice only: as without --b
+
+
+def test_a_roles_effort_is_kept_on_the_accounts_own_model(monkeypatch, capsys):
+    _setup(monkeypatch, ("antigravity",), {})
+    from ccx.config import paths
+    with (paths().state / "tiers.toml").open("a", encoding="utf-8") as f:
+        f.write('[roles]\nbuild = "antigravity:auto:high"\n')
+    rc, out, _ = _main(capsys, "run", "--dry-run", "--role", "build", "--tier", "T2", "--no-ab", "implement parser")
+    assert rc == 0 and '"antigravity:default:high"' in json.dumps(out), out
 
 
 def test_the_allowed_models_list_still_limits_the_model(monkeypatch, capsys):
