@@ -278,9 +278,10 @@ class TestEnvFailure(FirstEnv):
         led.write_text(json.dumps(row) + "\n", encoding="utf-8")
         self.assertEqual(find_continuable(p, "L", self.work, "codex", "read"), "r1")
         self.assertEqual(find_seat(p, "rev", self.work, "codex"), "r1")
-        led.write_text(json.dumps({**row, "kind": "env"}) + "\n", encoding="utf-8")
-        self.assertIsNone(find_continuable(p, "L", self.work, "codex", "read"))     # starts fresh instead
-        self.assertIsNone(find_seat(p, "rev", self.work, "codex"))
+        for kind in ("env", "max_usd"):                                 # max_usd: stopped in the middle of a task (#1616)
+            led.write_text(json.dumps({**row, "kind": kind}) + "\n", encoding="utf-8")
+            self.assertIsNone(find_continuable(p, "L", self.work, "codex", "read"))     # starts fresh instead
+            self.assertIsNone(find_seat(p, "rev", self.work, "codex"))
 
     def test_the_queue_starts_nothing_after_an_environment_failure(self):
         for i in range(3):
