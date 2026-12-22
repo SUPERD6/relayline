@@ -469,7 +469,7 @@ def board_run(record: dict, phase: str) -> None:
         return
     try:
         from . import board
-        from .ui import project_root
+        from .runroot import project_root
         root = project_root(record.get("cwd"))
         if not root or not root.is_dir():
             return
@@ -2065,9 +2065,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # final usage line and no price of its own: read back like a stopped one
         lost = oc.kind == "error" and bool(oc.started_at) and oc.cost_usd is None
         used = any((oc.usage or {}).values())
-        # #1616: Claude can print a `result`, go on for another turn and be stopped by the cap in it: that result's
-        # usage is the first turn's, the cap counted both
-        later_turn = used and cli == "claude" and oc.kind == "max_usd"
+        # #1616: one that prints a result and goes on for another turn (Claude) can be stopped by the cap in it: that
+        # result's usage is the first turn's, the cap counted both
+        later_turn = used and agents.get(cli).turns_after_result and oc.kind == "max_usd"
         if (oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or lost) and (not used or later_turn):
             # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
             sid = oc.session_id or session
@@ -2120,6 +2120,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             grown = claude_growth(oc.usage, oc.cost_usd, prior_total, oc.cumulative_from)
             if grown:                  # #817: this attempt's own part of the session's running totals
                 oc.usage, oc.cost_usd = grown
+        if resume_id and oc.own_usage and oc.session_id == resume_id and not recovered:
+            # #1691: Antigravity's result counts the conversation from its start. A total with no step that says what
+            # this process used: unknown, not the total
+            partial = partial or any(oc.usage.values()) and not any(oc.own_usage.values())
+            oc.usage = oc.own_usage
         req_usages = None
         if cli == "claude" and not extra and oc.usage:
             try:                       # a request over the model's long-prompt threshold is priced higher (#759)

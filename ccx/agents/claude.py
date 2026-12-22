@@ -193,6 +193,7 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
     data = None
     s = stdout.strip()
     events = []
+    refused, refused_until, ends, until = None, None, {}, None      # the window it was refused for; when each ends
     for line in s.splitlines():
         line = line.strip()
         if line.startswith("{"):
@@ -214,9 +215,12 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
             info = ev.get("rate_limit_info") or ev
             if not isinstance(info, dict):      # a string / list there says nothing; read the event itself (#1109)
                 info = ev
+            at, name = info.get("resetsAt") or info.get("resets_at"), str(info.get("rateLimitType"))
             if str(info.get("status", "")).lower() in ("rejected", "exceeded", "blocked"):
                 out.kind = "quota"
-            out.retry_after = info.get("resetsAt") or info.get("resets_at") or out.retry_after
+                refused, refused_until = name, at
+            if at:
+                until = ends[name] = at
     results = [e for e in events if e.get("type") == "result" or "structured_output" in e]
     data = results[-1] if results else (events[-1] if events else None)
     if isinstance(data, dict):
@@ -261,6 +265,8 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
         out.kind = classify(joined)
     if out.ok:
         out.kind = "ok"
+    if out.kind == "quota":     # #1677: an answer names its window's end too, and nobody has to wait for that one
+        out.retry_after = (refused_until or ends.get(refused)) if refused is not None else until
     return out
 
 
@@ -324,7 +330,7 @@ ADAPTER = Adapter(
     context_file="CLAUDE.md", start_hook="settings.json hooks SessionStart (+ UserPromptSubmit for `ccx lead --hint`)",
     permissions="--permission-mode / --allowedTools (config [permissions.claude])",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="claude_runs",
-    live_cost=True, usage_live="session", ended=claude_ended,
+    live_cost=True, usage_live="session", ended=claude_ended, turns_after_result=True,
     turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS,
     repo_files=(".claude/settings.json", ".claude/settings.local.json", ".mcp.json"), repo_files_off=True,

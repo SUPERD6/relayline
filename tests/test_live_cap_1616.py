@@ -176,12 +176,20 @@ class TestCount(unittest.TestCase):
 
         from ccx.runners import Invocation, execute
         with tempfile.TemporaryDirectory() as d, mock.patch("ccx.runners.kill_tree", lambda pid: True):   # it was just gone
-            env = {**os.environ, "FAKE_STATUS": "hang", "FAKE_HANG_S": "1", "CODEX_HOME": d}
+            env = {**os.environ, "FAKE_STATUS": "hang", "FAKE_HANG_S": "1", "CODEX_HOME": d, "CODEX_SQLITE_HOME": d}
             inv = Invocation(argv=[sys.executable, str(FAKES / "fake_codex.py"), "exec"], stdin="x", cwd=Path(d))
             said = []
             oc, _, _ = execute("codex", inv, 60, env, watch=lambda: said.append(1) or ("max_usd", "reached"), watch_every=0.1)
         self.assertEqual((said, oc.ok), ([1], True), oc)
         self.assertNotEqual(oc.kind, "max_usd")
+
+    def test_a_resumed_antigravity_conversation_counts_only_this_process(self):
+        """Its result has the whole conversation's total (#1691), and it can be slow to go after it."""
+        step = {"event": "step_update", "step_update": {"usage": {"input_tokens": 100, "cache_read_tokens": 50, "output_tokens": 7}}}
+        end = {"event": "result", "result": {"usage": {"input_tokens": 9000, "cache_read_tokens": 80000, "output_tokens": 700}}}
+        out = "".join(json.dumps(x) + "\n" for x in (step, end, {"event": "bye"}))
+        u = self.usage("antigravity", out)
+        self.assertEqual((u["input_tokens"], u["cached_input_tokens"], u["output_tokens"]), (100, 50, 7))
 
     def test_antigravity_counts_each_finished_request(self):
         # the numbers of a real run (agy 1.6.2, 2026-12-22): cache reads are not in its own total_tokens
