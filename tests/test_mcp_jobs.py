@@ -1389,9 +1389,11 @@ class TestJobs(AdapterEnv):
                 self.assertEqual(jobs._cancelled(rid), free)
 
     def test_no_copy_of_the_task_stays_when_the_person_has_to_agree(self):
-        jobs = self._jobs()
+        jobs, before = self._jobs(), self._record_of(state="finished", ok=True, kind="ok", session_id="s")
         with mock.patch.object(mcp_jobs.Jobs, "_consent", return_value={"state": "needs the person", "why": "w"}):
-            self.assertEqual(self._in_env(jobs.call, "ccx_run", {"task": "add half.py", "to": "codex"})["state"], "needs the person")
+            for more in ({}, {"after": before}):                           # a new job, and one that goes on in a session
+                said = self._in_env(jobs.call, "ccx_run", {"task": "add half.py", "to": "codex", **more})
+                self.assertEqual(said["state"], "needs the person", said)
         self.assertEqual(list((self.state / "tasks").glob("*")), [])
 
     def test_a_row_is_not_forgotten_for_another_job(self):

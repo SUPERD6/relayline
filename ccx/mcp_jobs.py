@@ -725,17 +725,21 @@ class Jobs:
 
     def _plan(self, a: dict, mode: str, why: str, last: dict | None) -> dict:
         argv = self._argv(a, mode, last)
-        if argv[0] == "resume":
+        going_on = argv[0] == "resume"                     # which has no --dry-run
+        try:
+            out = {} if going_on else self._ccx(*argv, "--dry-run", **self._private(last))
+        finally:
+            try:                                           # the task is not kept for a job that waits
+                Path(argv[argv.index("--brief-file") + 1]).unlink()
+            except OSError:
+                pass
+        if going_on:
             from .rungs import model_of, split_spec
             agent = last.get("agent") or last.get("to")
             model = ((split_spec(a["to"])[1] if a.get("to") else "") or (last.get("attempts") or [{}])[-1].get("model")
                      or model_of(last.get("first_rung") or ""))     # stopped before its first attempt was recorded
             return _kept({"state": "plan", "by": f"{agent}, in the session of {last['run_id']}", "mode": mode,
                           "cost_cap": self._cap_of(agent, model or "")})
-        try:
-            out = self._ccx(*argv, "--dry-run", **self._private(last))
-        finally:
-            Path(argv[argv.index("--brief-file") + 1]).unlink(missing_ok=True)         # the task is not kept for a job that waits
         if not out.get("first_rung"):
             return self._refused(out)
         return _kept({"state": "plan", "by": out["first_rung"], "why": self._reason(out.get("rung_why")), "mode": mode,

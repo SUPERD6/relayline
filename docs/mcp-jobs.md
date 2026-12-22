@@ -75,8 +75,9 @@ does not start by itself, and `ccx now` and the web page do not show it yet: the
 
 `request_id` is an id of the caller's own. The same call with the same `request_id` gives the same job (`repeated`), also
 after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran,
-or whose start you cancelled, is started anew. When another job is doing the same task in the same folder at that moment,
-nothing is started and `same_as` names that job: wait for it with `ccx_show`. A different task that changes files gets a
+or whose start you cancelled and whose AI has stopped, is started anew. When another job is doing the same task in the same folder at that moment,
+nothing is started and `same_as` names that job: wait for it with `ccx_show`
+(when both came at the same moment, `why` names it). A different task that changes files gets a
 copy of the project of its own meanwhile (`own_copy`).
 
 ## Follow the work

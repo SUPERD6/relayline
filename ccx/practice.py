@@ -44,7 +44,8 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
     if not shutil.which("git"):
         raise Rejected("practice needs git, and there is none on PATH")
     mark = folder / MARK
-    if folder.exists() and (not folder.is_dir() or not mark.is_file() and any(f.name != LOCK for f in folder.iterdir())):
+    # looked at in this order: another server that is setting it up wrote the mark before anything else
+    if folder.exists() and (not folder.is_dir() or any(f.name != LOCK for f in folder.iterdir()) and not mark.is_file()):
         raise Rejected(f"{folder} holds something else; practice needs a new or empty folder")
     try:                                                   # two programs may start on a new folder at the same moment
         lock = oslock.take(folder / LOCK, 60, lambda: Rejected(f"another practice server is setting up {folder}; try again"))
@@ -65,12 +66,13 @@ def _set_up(folder: Path, mark: Path, actor: str, ask: bool, agree: bool) -> tup
     project, state = folder / "project", folder / "state"
     own = demo.env(folder)
     home = folder / "homes" / "person"                     # git, and whatever else looks there, finds nothing of the person's
-    for d in (project, home, *map(Path, own.values())):
-        d.mkdir(parents=True, exist_ok=True)
     for file, text in ((mark, "Made by ccx for practice with pretend AIs. Delete the folder when you are done.\n"
                               f"Made for --actor {made_for}\n"), (home / ".gitconfig", GIT.format(none=os.devnull))):
+        file.parent.mkdir(parents=True, exist_ok=True)
         if not file.is_file() or file.read_text(encoding="utf-8") != text:       # another server may be reading it
             file.write_text(text, encoding="utf-8")
+    for d in (project, *map(Path, own.values())):
+        d.mkdir(parents=True, exist_ok=True)
     base = site.getuserbase()                              # where a `pip install --user` of ccx is: under the real home
     for name in [n for n in os.environ if OWN.match(n)]:
         del os.environ[name]

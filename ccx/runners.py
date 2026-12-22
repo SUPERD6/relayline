@@ -18,7 +18,7 @@ from pathlib import Path
 from .config import loads_deep_safe
 
 
-LAUNCHER_VARS = ("CCX_RUN_ID", "CCX_LEAD_VIEW", "CCX_DISCUSS_ID")
+LAUNCHER_VARS = ("CCX_RUN_ID", "CCX_LEAD_VIEW", "CCX_DISCUSS_ID", "CCX_COPY_ADDED")
 
 
 def without_launcher_vars(env: Mapping[str, str]) -> dict[str, str]:
