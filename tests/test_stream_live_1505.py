@@ -1,6 +1,8 @@
 """The workbench's live output shows what a sub-agent prints while it works, in a foreground run too (#1505)."""
 import json
+import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -173,11 +175,11 @@ def test_an_agent_that_printed_nothing_leaves_the_error_visible(run_dir):
     assert texts(ws.read_stream(p, "r")) == ["ccx: could not start"]
 
 
-@pytest.mark.parametrize("alive", [True, False])
-def test_an_abandoned_run_goes_on_until_its_ccx_is_gone(run_dir, monkeypatch, alive):
-    p, d, state = run_dir
-    state("abandoned")
-    monkeypatch.setattr(ws, "ccx_alive", lambda rec: alive)
+@pytest.mark.parametrize("pid, host, alive", [(os.getpid(), socket.gethostname(), True), ("abc", socket.gethostname(), False),
+                                              (os.getpid(), "another machine", False), (None, None, False)])
+def test_an_abandoned_run_goes_on_until_its_ccx_is_gone(run_dir, pid, host, alive):
+    p, d, _ = run_dir
+    ledger.write_record(d, {"run_id": "r", "state": "abandoned", "to": "codex", "ccx_pid": pid, "host": host})
     (d / "bg.log").write_bytes(b"ccx: closed\n")
     (d / "events.0.log").write_bytes((says("one") + "\n").encode())
     body = ws.read_stream(p, "r")
@@ -191,6 +193,13 @@ def test_a_claude_agents_commands_and_files_are_named():
     assert line({"type": "tool_use", "name": "Read", "input": {"file_path": "a.py"}},
                 {"type": "tool_use", "name": "Todo", "input": None}) == ("tool", "tool: Read a.py, Todo")
     assert line({"type": "thinking", "thinking": "x", "signature": "y" * 900}) == ("tool", "tool: (thinking)")
+
+
+def test_a_last_event_longer_than_the_tail_is_not_an_empty_page(run_dir):
+    p, d, state = run_dir
+    (d / "events.0.log").write_text(says("one") + "\n" + says("y" * ws.MAX_TAIL_READ_BYTES) + "\n", encoding="utf-8")
+    state("finished")
+    assert ws.read_stream(p, "r")["chunks"]
 
 
 def test_bookkeeping_events_are_named_not_dumped():

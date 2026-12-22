@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 from pathlib import Path
 
 from . import guardrails, ledger
@@ -98,7 +99,7 @@ def _read_part(path: Path, at: int, end: int, *, base: int, limit: int, used: in
         # If we jumped into the middle of a huge file, advance past a bounded partial first line.
         if skip:
             skipped = fh.readline(MAX_EVENT_BYTES if formatter else MAX_LINE_CHARS * 4)
-            if skipped.endswith(b"\n"):
+            if skipped.endswith(b"\n") and at + len(skipped) < end:      # else that line is all there is to show
                 at += len(skipped)
             else:
                 fh.seek(at)
@@ -214,7 +215,9 @@ def read_stream(p: Paths, run_id: str, *, after: int = 0, limit: int = DEFAULT_L
     raw_state = rec.get("state")
     status = raw_state if isinstance(raw_state, str) and raw_state else "unknown"
     # After `ccx stop --abandon` the closed run's ccx, and its sub-agent, may still be writing.
-    is_running = status == "running" or (status == "abandoned" and ccx_alive(rec))
+    is_running = status == "running" or (
+        status == "abandoned" and rec.get("host") == socket.gethostname() and type(rec.get("ccx_pid")) is int
+        and ccx_alive(rec))
     chunks: list[dict] = []
     start = 0
     next_cursor = 0
