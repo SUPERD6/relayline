@@ -208,14 +208,17 @@ class TestReaders(Base):
     def test_a_selfrun_with_a_bad_amount(self):
         def selfrun(ae):
             return {"type": "selfrun", "run_id": "s", "ts": time.time(), "b": 3, "ae_usd": ae}
+        # an amount that is no number is unknown, not $0 (#1564): counted apart, and the mean is the known one's
+        known = {**selfrun(0.5), "run_id": "known"}
         for kind, bad in BAD.items():
             with self.subTest(bad=kind):
-                self.write_ledger(self.make({}) + [selfrun(bad)])
+                self.write_ledger(self.make({}) + [known, selfrun(bad)])
                 got = report.summarize(self.p, report.collect(self.p, days=30, include_lead=False))
                 _no_bad_words(self, got["ab"])
-                self.write_ledger(self.make({}) + [selfrun(0.0)])
+                self.write_ledger(self.make({}) + [known, selfrun(None)])
                 want = report.summarize(self.p, report.collect(self.p, days=30, include_lead=False))
                 self.assertEqual(got["ab"], want["ab"])
+                self.assertEqual([(a["self_n"], a["self_unknown"], a["self_mean"]) for a in got["ab"]], [(1, 1, 0.5)])
 
     def test_ordinary_rows_are_unchanged(self):
         self.write_ledger(self.make({}))
