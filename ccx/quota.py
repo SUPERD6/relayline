@@ -466,10 +466,10 @@ def _stops_file(p) -> Path:
 
 def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict:
     """Why an attempt was taken for a quota stop (H2): Claude's rejected rate_limit_event as it came, else the hint
-    in runners.QUOTA_HINTS that matched and the words around it. Kept so a wrong call ("quota" in a task's own
+    (runners.quota_hint) that matched and the words around it. Kept so a wrong call ("quota" in a task's own
     text, a new wording of a real limit) can be found and the hints corrected, without spending quota to test."""
     from .quota_signals import _RESET_RE, _RESET_TODAY_RE
-    from .runners import QUOTA_HINTS, match_hint
+    from .runners import quota_hint
     if cli == "claude":
         for line in stdout.splitlines():
             if '"rate_limit_event"' not in line:
@@ -485,7 +485,7 @@ def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict
                 return {"by": "rate_limit_event", "event": {k: info.get(k) for k in (
                     "status", "rateLimitType", "resetsAt", "overageStatus", "isUsingOverage") if k in info}}
     text = " ".join(x for x in (error, stderr[-4000:], stdout[-4000:]) if x)
-    match = match_hint(text, QUOTA_HINTS)
+    match = quota_hint(text)
     if match:
         hint, i = match
         end = i + 160

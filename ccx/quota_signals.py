@@ -54,10 +54,11 @@ _RESET_RE = re.compile(r"try again at\s+([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|r
 # The same sentence with the time alone, "try again at 3:05 PM": Codex drops the date when the reset is today in the
 # machine's own zone (openai/codex, codex-rs/protocol/src/error.rs, format_retry_timestamp, read 2026-12-22).
 _RESET_TODAY_RE = re.compile(r"try again at\s+(\d{1,2}):(\d{2})\s*([AaPp][Mm])(?![A-Za-z])", re.I)
-# Google's CLIs give a span instead: agy "Resets in 111h1m51s", Gemini "Your quota will reset after 2h3m4s". The
-# wordings are those listed by Enderfga/claw-orchestrator (THIRD_PARTY_NOTICES.md); ccx has not captured one itself.
+# Google's CLIs give a span instead: Gemini "Your quota will reset after 19h14m47s." (google-gemini/gemini-cli,
+# packages/core/src/utils/googleQuotaErrors.test.ts, read 2026-12-22), agy "Resets in 111h1m51s." (listed by
+# Enderfga/claw-orchestrator, THIRD_PARTY_NOTICES.md; ccx has not captured one itself).
 _RESET_IN_RE = re.compile(r"\bresets?\s+(?:in|after)\s+(?=\d)(?:(\d{1,3})d\s?)?(?:(\d{1,4})h\s?)?(?:(\d{1,4})m\s?)?"
-                          r"(?:(\d{1,6})(?:\.\d+)?s)?(?!\w|\s\d)", re.I)
+                          r"(?:(\d{1,6})(?:\.\d+)?s)?(?!\w|[\s,-]+(?:and\s+)?\d)", re.I)
 
 
 def parse_reset_time(text: str, tz=None, now: float | None = None) -> int | None:

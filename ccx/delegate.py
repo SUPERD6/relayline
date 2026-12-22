@@ -2511,6 +2511,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
 # the model picked that could not start, say a missing `rg`) is the model's problem and still climbs.
 ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
                "failed to launch setup helper",
+               "disk quota exceeded", "disc quota exceeded",     # EDQUOT (Linux, macOS): every other rung meets the same full disk
                "ccx launch failed",      # runners.execute: the agent's own process could not be started (#585: WinError 206)
                "ccx launch refused")     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713, `!` #729) or a line past its length limit (#728)
 
