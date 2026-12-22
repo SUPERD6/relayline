@@ -288,14 +288,14 @@ def _login(state: dict, ran: dict, now: float, max_age: float) -> dict:
     return {"state": "yes" if logged else "no", "source": source, "at": round(at)}
 
 
-def _models(cfg: dict, agent: str, limited: bool = True) -> list[str]:
+def _models(cfg: dict, agent: str, limited: bool = True, every: bool = True) -> list[str]:
     """The models ccx would use for it, strongest first: from the settings, minus what security.allowed_models
-    leaves out. Nobody asked the vendor whether the account may use them."""
+    leaves out. Nobody asked the vendor whether the account may use them. every=False: also when a tier has none."""
     from . import allowlist
     pv = (cfg.get("providers") or {}).get(agent)
     if pv is not None:
         names = pv.get("models") or []
-    elif not agents.has_model(agent, cfg):
+    elif every and not agents.has_model(agent, cfg):
         names = []
     else:
         tiers = cfg.get("tiers") or {}
@@ -376,7 +376,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         row["models"] = {"list": [m for m in offered["models"] if allowed is None or allowed(agent, m)],
                          "source": "official_cli", "verified": True, "at": round(offered["ts"])}
     row["quota"], wins = _quota(p, agent)
-    mine = _groups(agent, models)
+    mine = _groups(agent, models or _models(cfg, agent, every=False))      # one filled tier is enough for a takeover
     if mine:                               # only the quotas its configured models use count
         wins = {key: w for key, w in wins.items() if key[0] in mine}
     mine = mine or {None}
