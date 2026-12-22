@@ -33,7 +33,16 @@ AI that connects, by its name in ccx.
 | `--check NAME=COMMAND` | an acceptance check a job may name. Repeatable. The AI can only pick a name |
 | `--max-usd 2` | spending cap of one job |
 | `--wait-limit 50` | most seconds one `ccx_show` waits. Clients end a slow tool call after their own limit (often 60 s); raise both together |
-| `--rules-ok` | you have read this project's own rules on approval and allow jobs from this connection |
+| `--rules-ok` | only you can add it. See below |
+
+### What `--rules-ok` means
+
+Some projects have a line in their own rule files such as "ask the owner before any change". Without this option every
+job in such a project answers `needs the person` and quotes that line. With it you say once, for this connection: I have
+read this project's rules, and jobs started from here may go ahead without asking me about them each time. It does not
+switch anything else off: the level of the project, the spending cap, the checks and the reviews stay, and it does not
+cover another project inside this one. The AI cannot add it. To take it back, remove the option
+from the client's entry and restart the client.
 
 ## What it does not let an AI do
 
