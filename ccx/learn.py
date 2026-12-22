@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import sys
 import time
+from collections.abc import Callable
 from functools import lru_cache
 from pathlib import Path
 
@@ -94,24 +96,34 @@ def tier_plan(p: Paths, tradeoff, brief: str = "", minutes: float | None = None,
     return tr.tier_plan(tradeoff, brief, minutes, files, lead_ctx, policy)
 
 
-def _own_price(p: Paths, agent: str, model: str) -> dict | None:
-    """The price a person wrote for it: [providers.<agent>] prices."<model>". Not all three numbers: none."""
+def _own_prices(p: Paths) -> Callable[[str, str], dict | None]:
+    """(agent, model) -> the price a person wrote for it, [providers.<agent>] prices."<model>". Not three usable numbers
+    (input, cached, output): none."""
     from .config import load_config
     cfg = readscope.held(("config", str(p.hub), str(p.settings), str(p.user_tiers)), lambda: load_config(p))
-    row = (((cfg.get("providers") or {}).get(agent) or {}).get("prices") or {}).get(model)
-    whole = isinstance(row, dict) and all(type(row.get(k)) in (int, float) for k in ("input", "cached", "output"))
-    return row if whole else None
+
+    def own(agent: str, model: str) -> dict | None:
+        table = ((cfg.get("providers") or {}).get(agent) or {}).get("prices")
+        row = table.get(model) if isinstance(table, dict) else None
+        whole = isinstance(row, dict) and all(
+            type(row.get(k)) in (int, float) and 0 <= row[k] < math.inf for k in ("input", "cached", "output"))
+        return row if whole else None
+    return own
 
 
 def _priors(p: Paths, tr) -> dict:
     """The price table, with the price a person wrote ([providers.<name>] prices) for a model `ccx models use` put in use:
     it comes before the published one, and a model with one is no longer estimated."""
     pri = tr.load_priors()
-    for agent, models in (pri.get("agent_prices") or {}).items():
+    put_in_use = pri.get("agent_prices")
+    if not put_in_use:
+        return pri
+    own = _own_prices(p)
+    for agent, models in put_in_use.items():
         for model in models:
-            if own := _own_price(p, agent, model):
+            if row := own(agent, model):
                 key = models[model] = f"{agent}:{model}"
-                pri["prices"][key] = own
+                pri["prices"][key] = row
                 for r in pri["rungs"]:
                     if (r["agent"], r["model"]) == (agent, model):
                         r.pop("price_assumed", None)
@@ -512,13 +524,13 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     named = {**(pri.get("model_prices") or {}), **((pri.get("agent_prices") or {}).get(agent) or {})}
     r = next((r for r in rs if r["model"] == model and not r.get("price_assumed")), None)
     if not r and (model or "") not in named:
-        r = next((r for r in rs if r["model"] in (model or "")            # "claude-opus-5-5" -> opus
-                  and not r.get("price_assumed")), None)
+        r = next((r for r in rs if r["model"] in (model or "")            # "claude-opus-5-5" -> opus; a replacement's
+                  and not r.get("guess_of")), None)                       # name is no such family: NEW-pro is another
     key = r["price"] if r else named.get(model or "")
     if key and key in pri["prices"]:
         pr = pri["prices"][key]
     else:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
-        pr = _own_price(p, agent, model or "")
+        pr = _own_prices(p)(agent, model or "")
         if not pr:
             return None
 

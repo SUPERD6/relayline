@@ -138,6 +138,18 @@ def test_an_estimated_price_is_no_other_models_price(p):
     assert learn.price_usd(p, "codex", NEW + "-fast", USAGE) is None
 
 
+def test_a_known_price_is_no_other_models_price_either(p):
+    use(p, NEW, SOL)
+    publish(p, **{f"openai/{NEW}": 3, "deepseek/deepseek-v5": 1})
+    assert learn.price_usd(p, "codex", NEW, USAGE) == 3
+    assert learn.price_usd(p, "codex", NEW + "-fast", USAGE) is None
+    own_price(p, "{ input = 2, cached = 0.2, output = 4 }\n"
+                 'prices."deepseek-v5-pro" = { input = 8, cached = 1, output = 20 }')
+    price = learn.price_usd(p, "deepseek", "deepseek-v5", USAGE)         # 2, or less off peak
+    assert price in (1, 2) and learn.price_usd(p, "deepseek", "deepseek-v5-pro", USAGE) == 4 * price
+    assert learn.price_usd(p, "deepseek", "deepseek-v5-max", USAGE) is None
+
+
 def test_a_full_claude_name_is_still_priced_by_its_alias_and_says_so(p):
     was = learn.price_usd(p, "claude", "claude-opus-5-5", USAGE)
     assert use(p, "claude-opus-5-5", "opus")["notes"] == ["no price of its own published yet: priced as opus"]
@@ -277,12 +289,21 @@ def test_learning_and_the_comparison_use_the_price_the_person_wrote(p):
     assert seen == [tr.rung_key(rung)]
 
 
-@pytest.mark.parametrize("row", ["0.3", "{ input = 0.1, output = 0.2 }", '{ input = "a", cached = 0, output = 1 }'])
+@pytest.mark.parametrize("row", ["0.3", "{ input = 0.1, output = 0.2 }", '{ input = "a", cached = 0, output = 1 }',
+                                 "{ input = nan, cached = 0, output = 1 }", "{ input = -1, cached = 0, output = 1 }"])
 def test_a_price_row_that_is_not_whole_is_no_price_and_stops_nothing_else(p, row):
     own_price(p, row)
     assert learn.price_usd(p, "deepseek", "deepseek-v5", USAGE) is None
     assert learn.price_usd(p, "claude", "opus", USAGE)
     assert "deepseek-flash" in picked(p, 3, ["deepseek"])[0]
+
+
+def test_prices_that_are_no_table_stop_nothing_else(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text("[providers.deepseek]\nprices = 0.3\n", encoding="utf-8")
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+    assert learn.price_usd(p, "deepseek", "deepseek-v5", USAGE) is None
+    assert learn.price_usd(p, "claude", "opus", USAGE)
 
 
 def test_a_free_model_is_not_said_to_have_no_price(p):

@@ -1283,11 +1283,12 @@ and the models of a provider. `ccx models back` takes the last change back, and 
 codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the program; without that file nothing changes.
 - The new model starts from the ability guess of the one it replaces, with nothing learned yet. What was learned about
   the old one is kept and counts again after `back`.
-- Its price comes from ccx's table; if that does not have it, from your own `[providers.<name>] prices`, then from the
-  published list task-routing already keeps (models.dev), looked up again each time that list is refreshed. Until one
-  of them has it, the cost of its runs shows as unknown and only the pick estimates with the old model's price; a tool
-  paid per token refuses to run it, and a pick by difficulty stays on its old model. A full Claude name
-  (`claude-opus-5-5`) is priced as its alias until then, as before.
+- Its price comes from ccx's table; if that does not have it, from your own `[providers.<name>] prices` (a provider
+  such as `deepseek`; not `codex`, `claude` or `dsh`), then from the published list task-routing already keeps
+  (models.dev), looked up again each time that list is refreshed. Until one of them has it, the cost of its runs shows
+  as unknown and only the pick estimates with the old model's price; a tool paid per token refuses to run it, and a
+  pick by difficulty stays on its old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then,
+  as before.
 - While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
   difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error). ccx
   does not check that the new model is any good.
