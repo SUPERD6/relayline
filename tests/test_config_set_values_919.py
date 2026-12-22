@@ -174,6 +174,8 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "intake.label": text(),
     "board.max_machine_turns": whole("board.max_machine_turns"),
     "projects.roots": folders(),
+    "projects.exclude": ({"~/a; ~/b": ["~/a", "~/b"], "": []},
+                         {"a": "projects.exclude takes absolute paths (or ~/...): 'a' is relative"}),
     "autonomy.level": choice("autonomy.level", "L0, L1 or L2", "L0", "L1", "L2"),
     "memory.by_kind": on_off("memory.by_kind"),
     "memory.start_scene": on_off("memory.start_scene"),

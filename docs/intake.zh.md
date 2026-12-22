@@ -7,7 +7,7 @@
 | | 怎么做 | 需要 | 运行了什么 |
 |---|---|---|---|
 | **手机 → 总管会话** | Claude Code 的 Remote Control：在 Claude 手机 App 里直接往统筹会话里打字 | 电脑开着不睡眠、那个会话开着 | 没有新东西，就是同一个会话 |
-| **issue → 总管** | 在你自己的**私人**仓库开一个带 `ccx-task` 标签的 issue；总管跑 `ccx intake pull`，做完在 issue 里回报 | `gh` 已登录、设好 `intake.github` | 一次性命令，不会自己定时跑 |
+| **issue → 总管** | 在你自己的**私人**仓库开一个带 `ccx-task` 标签的 issue；总管跑 `ccx intake pull`，做完在 issue 里回报（不推荐：直接把 issue 链接给总管会话） | `gh` 已登录、设好 `intake.github` | 一次性命令，不会自己定时跑 |
 
 **实验性：**issue 这条路只对替身 `gh`（测试里的）跑过，没对真实 GitHub 跑过。
 
@@ -31,6 +31,8 @@
 看官方页面里关于自动连接的说明。账号设置里的 **Trusted Devices** 可以要求每部手机或浏览器先登记。
 
 ## 2. 把 issue 当收件箱：`ccx intake`
+
+**不推荐：**直接把 issue 链接给总管会话。命令保留，用法如下。
 
 你（或替你干活的云端助手）在自己的**私人**仓库开一个 issue，打上 `ccx-task` 标签。电脑上的总管跑
 `ccx intake pull`，找到项目，做完，把结果评论在 issue 里。某一步需要你批准时，它在 issue 里评论问题并等待；
