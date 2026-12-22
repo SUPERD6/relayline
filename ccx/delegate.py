@@ -31,14 +31,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, plan_check, quota, recover
-from . import repofiles, subagents
+from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, livecap, plan_check, quota
+from . import recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
 from .config import (DELEGATE_AGENTS, SUBAGENT_SWITCHES, Paths, load_config, provider_has_url, provider_of,  # noqa: F401
                      codex_repo_settings_off, subagent_switches)
-from .runners import BUILDERS, Outcome, execute, proc_start, usage_dict, wall_now, without_launcher_vars
+from .runners import BUILDERS, CLOCK_BASE_AT_START, Outcome, clock_base, execute, proc_start, usage_dict, wall_now, without_launcher_vars
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
@@ -270,8 +270,9 @@ def read_project_notes(cfg: dict) -> bool:
 def _capped(req: Request, record: dict, before: str) -> bool:
     """P0-15 --max-usd: the chain has spent its cap, so `before` (the next attempt, the review, the fix round) does
     not start; record["max_usd"] says so. Called only where that step would really start (the review: in review_run,
-    once it decided to review). A running step is never cut: the cap is checked between steps, so the chain can end
-    one step over it (an attempt, or one review with its reviewers). API-equivalent $ (ae_usd), as the receipt's."""
+    once it decided to review). This is the check between steps; a running attempt is stopped by ccx/livecap.py
+    where its usage can be read. So the chain can end over the cap by one review with its reviewers, or by an attempt whose
+    usage is known only at its end. API-equivalent $ (ae_usd), as the receipt's."""
     if getattr(req, "max_usd", None) is None:
         return False
     spent = getattr(req, "chain_usd", 0.0) + _spent(record)
@@ -788,13 +789,15 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
             from .usage import codex_children
             for tot in codex_children(sid, since - 5).values():
                 usd += learn.price_usd(p, "codex", spec["model"], usage_dict(
-                    fresh=max(0, tot["input"] - tot["cached"]), cached=tot["cached"], out=tot["output"])) or 0.0
+                    fresh=max(0, tot["input"] - tot["cached"]), cached=tot["cached"], out=tot["output"]),
+                    estimate=True) or 0.0
         else:
             # each entry is one request: its own prompt length picks Haiku's long tier (#814); only rows from
             # this attempt on (#819: a resumed session's files still hold the earlier attempts' sub-agents)
             for c in subagents.claude_children(sid, cwd or Path.cwd(), since=since):
-                usd += learn.price_usd(p, "claude", c["model"] or spec["model"], c["usage"],
-                                       requests=[c["usage"]]) or 0.0
+                # a name without a price (a new model's dated id) counts as the model this run was started with
+                usd += next((x for m in (c["model"] or spec["model"], spec["model"]) if (x := learn.price_usd(
+                    p, "claude", m, c["usage"], requests=[c["usage"]], estimate=True)) is not None), 0.0)
         if usd > cap:
             # 4 places below a cent: a $0.0001 cap read "spent $0.00 (cap $0.00)" in a real run (PR #30)
             def money(x: float) -> str:
@@ -1466,6 +1469,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         (run_dir / "brief.md").write_text(restart_brief or req.brief, encoding="utf-8")
 
     plan, requested, cheap_dispatch, pv_env, before_budget = first_plan(req, p, cfg, max_esc)
+    late_cap = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, timeout / 60)
+    no_price = livecap.unpriced(p, req.max_usd, plan, timeout / 60)
+    said_unpriced = set((no_price or {}).get("unpriced", ()))
+    for said in (late_cap, no_price):             # #1616: before anything is spent, too
+        if said:
+            print(f"ccx: {said['note']}", file=sys.stderr, flush=True)
     from . import quota
     quota.maybe_refresh(p, cfg, [req.to], (req.route or {}).get("quota"))
     if req.route and req.route.get("role_effort_auto"):
@@ -1515,6 +1524,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #1060: unpriced_cap reads these: the cap, and what the chain had before this run (as `_capped` compares)
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
            if req.max_usd is not None else {}),
+        **({"max_usd_late": late_cap} if late_cap else {}),
+        **({"max_usd_no_price": no_price["unpriced"]} if no_price else {}),
         "mode_source": req.mode_source, "mode_why": req.mode_why, "check_cmd": req.check, "risk": req.risk,
         **({"check_not_run": req.check_not_run} if req.check_not_run else {}),
         **({"check_origin": req.check_origin} if req.check or req.check_not_run else {}),
@@ -1538,7 +1549,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **base_info,
         # whose run this is, from the first write on, for ccx.nested alone: `ccx_pid` / `pid` come with the sub-agent, and
         # that one write can be refused (Windows). The sweep, `ccx stop` and the others go by those two, as before
-        "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname()},
+        "started_by": {"pid": os.getpid(), "start": proc_start(os.getpid()), "host": socket.gethostname(),
+                       "clock": max(CLOCK_BASE_AT_START, clock_base())},
     }
     if req.review_round and prev:
         first = (prev.get("attempts") or [{}])[0]
@@ -1982,13 +1994,33 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
         hb = _Heartbeat(p, cwd, req.task if req.step else None, cli)
         events = _EventLog(run_dir / f"events.{len(record['attempts'])}.log")
+        own_home = child_env.get("CLAUDE_CONFIG_DIR")
+        cap = livecap.for_attempt(
+            p, req.max_usd, req.chain_usd + _spent(record), to, cli, spec["model"],
+            lambda text, _s=resume_id, _f=forking, _b=seen.get(resume_id): livecap.so_far(
+                cli, livecap.session_now(record, _s, _f), text, cwd, t0, _b,
+                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0)
+        late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60)
+        if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
+            print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)
+            record["max_usd_late"] = late_now
+        no_price = livecap.unpriced(p, req.max_usd, [spec], timeout / 60)
+        if no_price and not said_unpriced.issuperset(no_price["unpriced"]):
+            print(f"ccx: {no_price['note']}", file=sys.stderr, flush=True)
+            said_unpriced.update(no_price["unpriced"])
+            record["max_usd_no_price"] = sorted(said_unpriced)
+        watch, watch_every = livecap.together(
+            cap, _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None,
+            float((cfg.get("subagents") or {}).get("watch_every_sec", 20)))
+
+        def on_line(line, _log=events, _cap=cap):
+            _log.add(line)
+            if _cap:
+                _cap.add(line)
         try:
             oc, so, se = execute(cli, inv, timeout, child_env,
-                                 on_session=on_session, watch=_spend_watch(p, cfg, cli, spec, record, t0,
-                                                                           req.budget_usd, cwd)
-                                 if req.allow_subagents else None,
-                                 watch_every=float((cfg.get("subagents") or {}).get("watch_every_sec", 20)),
-                                 on_start=on_start, stop_file=stop_file, stall_sec=stall_sec, on_line=events.add)
+                                 on_session=on_session, watch=watch, watch_every=watch_every,
+                                 on_start=on_start, stop_file=stop_file, stall_sec=stall_sec, on_line=on_line)
         except BaseException:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
@@ -2034,7 +2066,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
         # final usage line and no price of its own: read back like a stopped one
         lost = oc.kind == "error" and bool(oc.started_at) and oc.cost_usd is None
-        if (oc.kind in ("timeout", "over_budget", "user_stopped") or lost) and not any((oc.usage or {}).values()):
+        used = any((oc.usage or {}).values())
+        # #1616: one that prints a result and goes on for another turn (Claude) can be stopped by the cap in it: that
+        # result's usage is the first turn's, the cap counted both
+        later_turn = used and agents.get(cli).turns_after_result and oc.kind == "max_usd"
+        if (oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or lost) and (not used or later_turn):
             # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
             sid = oc.session_id or session
             ch = child_env.get("CLAUDE_CONFIG_DIR")
@@ -2048,6 +2084,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if sid and not any((oc.usage or {}).values()) and not (lost and _cli_said_why(oc, se)):
                 oc.usage = recover.stream_floor(cli, so)
                 partial = bool(oc.usage)
+            if later_turn:
+                oc.cost_usd = None                  # the first turn's
+                if not recovered[0]:                # no transcript to read: what its stream shows is a lower bound
+                    oc.usage = livecap.at_least(oc.usage, recover.stream_floor(cli, so))
+                    recovered, partial = None, True
         n = len(record["attempts"])
         events.finish(so)
         timeout_detail = None
@@ -2099,6 +2140,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             except Exception:  # noqa: BLE001 — only refines the estimate
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
+        if cap and oc.kind == "max_usd" and recovered and recovered[0]:      # the cap counted its own sub-agents too
+            oc.usage, extra_usd = livecap.with_children(
+                cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids, cap.price)
+            ae = (ae or 0.0) + extra_usd
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
             **({"receipt": record["receipt"]} if "receipt" in record else {}),
@@ -2143,6 +2188,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["actual_first_rung"] = actual_first_rung(record["attempts"])
         _write_record(run_dir, record)
         if oc.kind == "stale_receipt":
+            break
+        if oc.kind == "max_usd":                 # #1616: stopped while it worked; what follows is the lead's to decide
+            spent = req.chain_usd + _spent(record)
+            record["max_usd"] = {"cap": req.max_usd, "spent": round(max(spent, cap.total or 0), 4),
+                                 "stopped_before": livecap.REST}
             break
         if oc.kind == "quota":
             try:                       # H2: what made this a quota stop, kept to check the call later
@@ -3266,6 +3316,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     unpriced = unpriced_cap(record)
     if unpriced:                                  # #1060: the cap cannot fully hold; nothing is stopped because of it
         out[KEY_UNPRICED] = unpriced
+    if record.get("max_usd_late"):                # #1616: this CLI could not be stopped by the cap while it worked
+        out["max_usd_late"] = record["max_usd_late"]
     if record.get("first_review") and (out.get("review") or {}).get("verdict") in ("not-run", "unclear"):
         # Keep earlier cues (including a budget stop) first; this receipt cue changes no ok or gate.
         verdict = out["review"]["verdict"]

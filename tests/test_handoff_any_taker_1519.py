@@ -181,3 +181,22 @@ def test_converting_an_old_mark_keeps_handoffs_to_others_unseen(tmp_path):
     assert "newer to claude" in project.pending_handoff(repo, "claude", own=False)
     assert "2026-12-16T090000-claude-to-codex.md" not in _seen(repo)["claude"]
     assert "2026-12-16T100000-codex-to-claude.md" in _seen(repo)["claude"]   # the old mark still covers it
+
+
+def test_with_the_now_card_on_stdin_is_still_read_once_and_shared(tmp_path, monkeypatch):
+    # #1380 reads the start hook's input for the card too: one read, handed to #1519's check, the notice and the card.
+    from ccx import now_hook, takeover
+    from ccx.cli import main
+    from ccx.config import paths, set_setting
+    repo = work_repo(tmp_path)
+    project.init(repo)
+    _handoff(repo, "claude", "codex", "## Next\n- written by claude\n")
+    set_setting(paths(), "lead.now_inject", "true")
+    reads, hooks, cards = [], [], []
+    monkeypatch.setattr(takeover, "_hook_input", lambda: reads.append(1) or {"source": "resume"})
+    monkeypatch.setattr(takeover, "start_line", lambda *a, **k: hooks.append(k.get("hook")) or "")
+    monkeypatch.setattr(now_hook, "append", lambda parts, p, agent, data, **k: cards.append(data))
+    monkeypatch.chdir(repo)
+    main(["mem", "delta", "--as", "claude"])
+    assert len(reads) == 1 and hooks == [{"source": "resume"}] and cards == [{"source": "resume"}]
+    assert "claude" not in _seen(repo)                                # resume: my own handoff held back
