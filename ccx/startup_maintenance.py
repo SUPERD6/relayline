@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat as statmod
 import time
 
@@ -41,13 +42,37 @@ def _claim_upkeep(p) -> bool:
     return True
 
 
+def _prune_now_readers(p) -> None:
+    """Expire only ccx's hashed cursors and interrupted atomic_json writes, never a live writer's temp file."""
+    from .hookbudget import check
+    folder = p.state / "now-readers"
+    if not folder.is_dir() or folder.resolve() != p.hub.resolve() / "ccx" / "now-readers":
+        return
+    now = time.time()
+    for path in folder.iterdir():
+        check()
+        if not re.fullmatch(r"[0-9a-f]{64}\.json(?:\.[0-9a-f]{32}\.tmp)?", path.name):
+            continue
+        keep = 3600 if path.suffix == ".tmp" else 7 * 86400
+        try:
+            st = path.lstat()
+            if statmod.S_ISREG(st.st_mode) and now - st.st_mtime > keep:
+                path.unlink()
+        except FileNotFoundError:
+            pass  # another session finished the write or removed the file
+        except OSError as e:
+            hooktimeout.note(e, "now reader cleanup")
+
+
 def maintain(p) -> None:
     """Keep the existing order, guards and failure isolation for startup upkeep."""
     from .hookbudget import check
 
     check()
+    due = False
     try:
-        if _claim_upkeep(p):
+        due = _claim_upkeep(p)
+        if due:
             from .delegate import soft_verdicts
             soft_verdicts(p)
             from .ability import after_verdict
@@ -61,13 +86,22 @@ def maintain(p) -> None:
             schedule(p)
         except Exception as e:  # noqa: BLE001
             hooktimeout.note(e, "archive scheduling")
+    cfg = None
     try:
         check()
         from . import projects
         from .config import load_config
-        projects.refresh_later(p, load_config(p))
+        cfg = load_config(p)
+        projects.refresh_later(p, cfg)
     except Exception as e:  # noqa: BLE001
         hooktimeout.note(e, "project catalog refresh")
+    try:
+        check()
+        from . import newmodels
+        from .config import load_config
+        newmodels.check_later(p, cfg or load_config(p))
+    except Exception as e:  # noqa: BLE001
+        hooktimeout.note(e, "new models")
     if os.environ.get("CCX_NO_BENCH_REFRESH") != "1":
         check()
         try:
@@ -75,3 +109,9 @@ def maintain(p) -> None:
             learn.refresh_benchmarks_later(p)
         except Exception as e:  # noqa: BLE001
             hooktimeout.note(e, "benchmark refresh")
+    if due:
+        check()
+        try:
+            _prune_now_readers(p)
+        except Exception as e:
+            hooktimeout.note(e, "now reader cleanup")
