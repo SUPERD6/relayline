@@ -7,6 +7,7 @@ from pathlib import Path
 import time
 import uuid
 
+from . import ledger
 from .config import paths
 from .runners import pid_alive
 
@@ -16,7 +17,7 @@ def known_writers(cwd: Path) -> dict:
     live, unreadable = [], 0
     for path in paths().runs.glob("*/run.json"):
         try:
-            rec = json.loads(path.read_text(encoding="utf-8"))
+            rec = ledger.read_record(path)
             place = Path(rec.get("cwd") or "").resolve()
             workspace = cwd.resolve()
             # ccx may start inside a repository subdirectory. Stop at another worktree/repo boundary.
@@ -28,7 +29,7 @@ def known_writers(cwd: Path) -> dict:
                 pid = rec.get(key)
                 if pid and pid != os.getpid() and pid_alive(pid):
                     live.append({"run": path.parent.name, "pid": pid})
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError):
             unreadable += 1
     return {"known_live_writers": live, "unreadable_records": unreadable,
             "untracked_native_processes": "Unknown: native Claude/Codex processes and auto-resume cannot be excluded"}

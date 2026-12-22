@@ -172,7 +172,10 @@ def _observation(p: Paths, row: dict, event: dict, cfg: dict) -> dict | None:
     if ledger.is_eval(row) or event.get("type") == "dismiss":
         return None
     d = _run_dir(p, row["run_id"])
-    rec = _json(d / "run.json", {}) if d else {}
+    rec, why = ledger.look_record(d / "run.json", 0) if d else (None, ledger.MISSING)
+    if why == ledger.REFUSED:          # no wait under the table's lock: refresh keeps the last entry, the next reads
+        raise PermissionError(ledger.cannot_read(row["run_id"]))
+    rec = rec or {}
     data = {**row, **rec}
     status = (data.get("result") or {}).get("status") or data.get("status")
     cost_only = data.get("kind") in NOT_WRONG or status == "partial" or data.get("state") == "running"

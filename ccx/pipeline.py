@@ -1361,12 +1361,8 @@ def _undo_order(p: Paths, out: dict) -> list[str]:
     chain). A run that continued another one on the same tree (a fix round, a resume: its undo.json has chain_from)
     undoes that one with it, so only the last of such a chain is listed; one whose chain broke (an edit in between)
     is listed with the one before it."""
-    def doc(f: Path) -> dict:
-        try:
-            d = json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return {}
-        return d if isinstance(d, dict) else {}
+    def doc(f: Path) -> dict:                     # {}: missing or unreadable; the run before it is then listed too,
+        return ledger.look_record(f)[0] or {}     # one command more rather than one that nobody is told about
     cmds, covered = [], set()
     for s in reversed(out["stages"]):
         rid = s.get("run_id")

@@ -12,14 +12,13 @@ vendor on its cheapest rung reviews instead and is marked independent: false (#1
 reviewed again; still failing -> kind review_failed, for the lead to decide."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from . import allowlist, fence, learn
+from . import allowlist, fence, learn, ledger
 from .runners import real_objects, without_launcher_vars
 from .runners import exe_path
 
@@ -548,7 +547,6 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     strong and not reviewed. Edited pre-existing tests (`edited`) make any check weak, and are reviewed even past the
     daily cap. Each such review is logged, which is how the cap is counted."""
     import time
-    from . import ledger
     if not rc.get("weak", True):
         return None
     check = record.get("check") or {}
@@ -1356,7 +1354,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # or a check on the agent's own tests only (P0-8)
     repro_mode = (rv.must_needs_repro(rc) if chk.get("passed") and not chk.get("weak") and not edited and not selfc
                   else "off")
-    text = rv.brief(record["run_id"], task_for_review(p, req), res.get("summary", ""), diff,
+    task, task_unread = find_task(p, req)
+    if task_unread:
+        task = f"[ccx: {task_unread}]\n\n{task}"
+    text = rv.brief(record["run_id"], task, res.get("summary", ""), diff,
                     int(rc.get("max_diff_chars", 12000)), record.get("check"), edited, nck.brief_note(nc),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
@@ -1426,6 +1427,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     if unknown_review or record.get("writer_history_incomplete"):
         prefix = record["review"]["note"] + ". " if same else ""
         record["review"].update(independent=False, note=prefix + UNKNOWN_WRITERS_NOTE)
+    if task_unread:                       # beside the reviewer's own notes: the receipt and the page show those
+        record["review"]["notes"] = [f"[ccx] {task_unread}", *(record["review"].get("notes") or [])]
     if selfc:
         record["review"]["self_checked"] = True       # told to hold the code against the task text (P0-8)
     if repro_note:
@@ -1594,9 +1597,19 @@ def fix_rounds(rc: dict) -> int:
         return 1
 
 
+TASK_UNREAD = ("{}, so the first run's task is not known: this is the fix round's own brief, a list of review issues. "
+               "Take it for what was found, not for everything that was asked")
+
+
 def task_for_review(p: Paths, req: Request) -> str:
     """The task a review judges against. A fix round's own brief is the list of review issues; judging the fix
     against that list would make every issue a requirement, so its review gets the first run's task instead."""
+    return find_task(p, req)[0]
+
+
+def find_task(p: Paths, req: Request) -> tuple[str, str | None]:
+    """(task_for_review, None), or (this round's own brief, why it is not the first run's task) when a run on the way
+    back cannot be read (#1566)."""
     rid = req.resume_run if (req.review_round and not req.continued) else None
     for _ in range(5):                       # the reviewed run may itself be a resume: walk back to the run with a task
         if not rid:
@@ -1604,12 +1617,11 @@ def task_for_review(p: Paths, req: Request) -> str:
         try:
             first = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
             if first.strip():
-                return first
+                return first, None
         except OSError:
             pass
-        try:
-            prev = json.loads((p.runs / rid / "run.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            break
+        prev, why = ledger.look_record(p.runs / rid / "run.json")
+        if prev is None:
+            return req.brief, None if why == ledger.MISSING else TASK_UNREAD.format(ledger.cannot_read(rid))
         rid = None if prev.get("continued") else prev.get("resumed_from")
-    return req.brief
+    return req.brief, None
