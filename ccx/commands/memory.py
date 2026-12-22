@@ -514,16 +514,16 @@ def cmd_mem(a) -> int:
             hooktimeout.note(e, "presets")
         try:                           # routing.find_models: a model that turned up in a tool's own list, said once
             hints(parts, a.as_)
-            from .. import modeltable
+            from .. import newmodels
             from ..config import load_config
             from ..lang import say
-            new = modeltable.to_tell(p, cfg or load_config(p))
+            new = newmodels.to_tell(p, cfg or load_config(p))
             if new:
                 more = say("hint_presets_more", p, n=len(new) - PRESETS_SHOWN) if len(new) > PRESETS_SHOWN else ""
                 parts.append(say("hint_new_models", p, models=", ".join(new[:PRESETS_SHOWN]) + more))
                 hints(parts, a.as_)
                 if not a.peek:
-                    modeltable.told(p)     # only once it is in the saved output
+                    newmodels.told(p)     # only once it is in the saved output
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "new models")
         hints(parts, a.as_)

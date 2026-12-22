@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-from ccx import agents, available, hookbudget, modeltable, startup_maintenance
+from ccx import agents, available, hookbudget, modeltable, newmodels, startup_maintenance
 from ccx.commands.models import cmd_models
 from ccx.config import load_config, paths
 from ccx.plan import tier_spec
@@ -38,7 +38,7 @@ def codex(monkeypatch):
 
 
 def left(agent="codex", **kw):
-    return modeltable.not_used(paths(), load_config(paths()), agent, **kw)
+    return newmodels.not_used(paths(), load_config(paths()), agent, **kw)
 
 
 def wrote(p, agent, *lists):
@@ -158,15 +158,15 @@ def on(p, value=True):
 def test_the_daily_check_is_off_and_starts_once_a_day(monkeypatch):
     p, started = paths(), []
     monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: started.append(argv[-2:]))
-    assert modeltable.check_later(p, load_config(p)) is False and not (p.state / "models-check.stamp").exists()
-    assert modeltable.check_later(p, on(p)) is True and modeltable.check_later(p, on(p)) is False
+    assert newmodels.check_later(p, load_config(p)) is False and not (p.state / "models-check.stamp").exists()
+    assert newmodels.check_later(p, on(p)) is True and newmodels.check_later(p, on(p)) is False
     assert started == [["models", "--check"]]
     f = p.state / "models-check.stamp"
     os.utime(f, (time.time() - 90000,) * 2)
-    assert modeltable.check_later(p, on(p)) is True
+    assert newmodels.check_later(p, on(p)) is True
     os.utime(f, (time.time() + 90000,) * 2)                           # the clock was set back since
-    assert modeltable.check_later(p, on(p)) is True
-    monkeypatch.setattr(modeltable, "check_later", lambda p_, cfg: started.append("start"))
+    assert newmodels.check_later(p, on(p)) is True
+    monkeypatch.setattr(newmodels, "check_later", lambda p_, cfg: started.append("start"))
     startup_maintenance.maintain(p)
     assert "start" in started
 
@@ -174,12 +174,12 @@ def test_the_daily_check_is_off_and_starts_once_a_day(monkeypatch):
 def test_a_session_is_told_once(monkeypatch):
     p, now = paths(), time.time()
     wrote(p, "codex", (now - 9000, [SOL]), (now - 60, [SOL, "gpt-7-sol"]))
-    assert modeltable.to_tell(p, load_config(p)) == []                # off
-    assert modeltable.to_tell(p, on(p)) == ["codex gpt-7-sol"]
-    modeltable.told(p)
-    assert modeltable.to_tell(p, on(p)) == []
+    assert newmodels.to_tell(p, load_config(p)) == []                # off
+    assert newmodels.to_tell(p, on(p)) == ["codex gpt-7-sol"]
+    newmodels.told(p)
+    assert newmodels.to_tell(p, on(p)) == []
     wrote(p, "codex", (time.time() + 5, [SOL, "gpt-7-sol", "gpt-7-luna"]))
-    assert modeltable.to_tell(p, on(p)) == ["codex gpt-7-luna"]
+    assert newmodels.to_tell(p, on(p)) == ["codex gpt-7-luna"]
 
 
 def test_the_session_start_says_it(monkeypatch, capsys):
@@ -191,10 +191,10 @@ def test_the_session_start_says_it(monkeypatch, capsys):
     capsys.readouterr()
     cli.main(["mem", "delta", "--as", "claude", "--peek"])
     assert "codex gpt-7-sol" in capsys.readouterr().out               # a look does not count as told
-    order, told, saved = [], modeltable.told, hookbudget.hints
+    order, told, saved = [], newmodels.told, hookbudget.hints
     monkeypatch.setattr(hookbudget, "hints", lambda parts, *a: (
         order.append("saved") if "gpt-7-sol" in str(parts) and "saved" not in order else None, saved(parts, *a))[1])
-    monkeypatch.setattr(modeltable, "told", lambda p_: order.append("told") or told(p_))
+    monkeypatch.setattr(newmodels, "told", lambda p_: order.append("told") or told(p_))
     cli.main(["mem", "delta", "--as", "claude"])
     first = capsys.readouterr().out
     cli.main(["mem", "delta", "--as", "claude"])

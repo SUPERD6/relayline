@@ -20,8 +20,6 @@ import time
 from pathlib import Path
 
 CHANGES_KEEP = 50
-NEW_DAYS = 30          # how long a model that turned up in a tool's own list is shown as one to try
-CHECK_EVERY_S = 86400
 
 
 def path(p) -> Path:
@@ -210,73 +208,11 @@ def back(p, cfg: dict, agent: str | None = None) -> dict:
             if barred else []}
 
 
-def not_used(p, cfg: dict, agent: str, now: float | None = None) -> dict | None:
-    """What the tool's own list has and no table of ccx names (nor was ever put in use): {"new": {model: when it turned
-    up}, "other": [the ones that were there from the first look, or came more than NEW_DAYS ago]}. None: never asked."""
-    from . import available, learn
-    offered = available.offered(p, agent)
-    if offered is None:
-        return None
-    table, now = read(p), now or time.time()
-    known = {*_named(p, cfg).get(agent, ()), *table.get("seen", {}).get(agent, ()), *in_use(p).get(agent, ()),
-             *(r["model"] for r in learn.module(p, "routing").load_priors()["rungs"] if r["agent"] == agent)}
-    left = {m: at for m, at in offered.items() if m not in known}
-    new = {m: at for m, at in left.items() if at and now - at < NEW_DAYS * 86400}
-    return {"new": new, "other": [m for m in left if m not in new]}
-
-
-def check_later(p, cfg: dict) -> bool:
-    """routing.find_models (off as shipped): at session start, once a day, `ccx models --check` in a process of its own;
-    the session does not wait for it. Returns whether one was started."""
-    from .small_tasks import enabled
-    stamp = p.state / "models-check.stamp"
-    if not enabled(cfg, "find_models") or _touched(stamp) > time.time() - CHECK_EVERY_S:
-        return False
-    import subprocess
-    from .config import ccx_argv
-    from .winproc import BACKGROUND as flags
-    stamp.parent.mkdir(parents=True, exist_ok=True)
-    stamp.write_text("", encoding="utf-8")          # before it runs: one that fails is not started again at every session
-    subprocess.Popen([*ccx_argv(), "models", "--check"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, close_fds=True, cwd=str(p.state), **flags)
-    return True
-
-
-def to_tell(p, cfg: dict) -> list[str]:
-    """["codex gpt-7-sol", ...]: the new models no session was told of (`told`) yet; none with routing.find_models off."""
-    from . import agents
-    from .small_tasks import enabled
-    if not enabled(cfg, "find_models"):
-        return []
-    since, out = _touched(p.state / "models-told.stamp"), []
-    for agent in agents.NAMES:
-        new = (not_used(p, cfg, agent) or {}).get("new") or {} if agents.get(agent).ask_models else {}
-        out += [f"{agent} {m}" for m, at in new.items() if at > since]
-    return out
-
-
-def told(p) -> None:
-    (p.state / "models-told.stamp").write_text("", encoding="utf-8")
-
-
-def _touched(stamp: Path) -> float:
-    """When the stamp was last written; 0 without one, or with a date in the future (a clock set back)."""
-    try:
-        at = stamp.stat().st_mtime
-    except OSError:
-        return 0
-    return at if at < time.time() + 60 else 0
-
-
 def rows(p, cfg: dict) -> list[dict]:
-    """One row per tool: {"agent", "tiers": {tier: "model effort"}, "replaced": {old: new}, "not_used": see above}."""
+    """One row per tool: {"agent", "tiers": {tier: "model effort"}, "replaced": {old: new}}."""
     uses, out = in_use(p), {}
     for name, tier in (cfg.get("tiers") or {}).items():
         for agent, row in tier.items() if isinstance(tier, dict) else ():
             if isinstance(row, dict) and row.get("model"):
                 out.setdefault(agent, {})[name] = " ".join(filter(None, (row["model"], str(row.get("effort") or ""))))
-    from . import agents
-    can_say = [a for a in agents.NAMES if agents.get(a).ask_models]
-    out.update({a: {} for a in can_say if a not in out and not_used(p, cfg, a)})
-    return [{"agent": a, "tiers": out.get(a, {}), "replaced": uses.get(a, {}),
-             "not_used": not_used(p, cfg, a) if a in can_say else None} for a in dict.fromkeys([*out, *uses])]
+    return [{"agent": a, "tiers": out.get(a, {}), "replaced": uses.get(a, {})} for a in dict.fromkeys([*out, *uses])]
