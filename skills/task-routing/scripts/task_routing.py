@@ -321,10 +321,10 @@ def with_replacements(pri: dict, table: dict) -> dict:
             for r in [r for r in rungs if r["agent"] == agent and r["model"] == old]:
                 r["replaced_by"] = new
                 if r["effort"] in own:                   # the priors rate the new one themselves
-                    if own[r["effort"]].pop("unmeasured", None):
+                    if not r.get("unmeasured") and own[r["effort"]].pop("unmeasured", None):
                         own[r["effort"]]["guess_of"] = old
                     continue
-                rungs.append({k: v for k, v in r.items() if k not in ("replaced_by", "unmeasured")}
+                rungs.append({k: v for k, v in r.items() if k != "replaced_by"}    # `unmeasured` stays: held back
                              | {"model": new, "guess_of": old} | ({"price": known} if known else {"price_assumed": True}))
             aliases.setdefault(new, [[re.escape(re.sub(r"[^a-z0-9]", "", new.lower())), 1]])
     return {**pri, "rungs": rungs, "prices": prices, "agent_prices": agent_prices, "aliases": aliases}

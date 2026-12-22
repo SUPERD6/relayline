@@ -11,8 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from ccx import doctor, learn, modeltable  # noqa: E402
-from ccx.config import load_config, paths  # noqa: E402
+from ccx import allowlist, doctor, learn, modeltable, plan, quota, tiermodels  # noqa: E402
+from ccx.config import daily_cap, load_config, paths  # noqa: E402
 
 SOL, NEW = "gpt-6.1-sol", "gpt-7-sol"
 USAGE = {"input_tokens": 1_000_000}
@@ -387,7 +387,132 @@ def test_a_routing_table_that_does_not_follow_is_said(p, monkeypatch, tmp_path):
     monkeypatch.setattr(tr, "load_priors", lambda: shipped)                               # an older copy of the skill
     for name in ("with_replacements", "published_prices", "listed_models"):
         monkeypatch.delattr(tr, name)
-    assert "does not follow" in use(p, "deepseek-flash-2", "deepseek-flash", "dsh")["notes"][0]
+    assert "does not follow" in use(p, "sonnet-2", "sonnet", "claude")["notes"][0]
+    was = modeltable.read(p)
+    for paid in ("dsh", "deepseek"):                     # its cap would be counted at the old model's price
+        with pytest.raises(ValueError, match="paid per token.*--replace --apply"):
+            use(p, "deepseek-flash-2", "deepseek-flash", paid)
+    assert modeltable.read(p) == was
+
+
+@pytest.mark.parametrize("older_copy", [False, True])
+def test_a_tool_paid_per_token_needs_a_routing_table_that_follows(p, monkeypatch, tmp_path, older_copy):
+    if os.name != "nt":
+        p.state.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "link").symlink_to(p.state, target_is_directory=True)
+        monkeypatch.setenv("TASK_ROUTING_HOME", str(tmp_path / "link"))             # the same folder, spelled otherwise
+    publish(p, deepseek__deepseek_flash_2=1)
+    use(p, "deepseek_flash_2", "deepseek-flash", "dsh")
+    spec = [{"agent": "dsh", "model": "deepseek_flash_2"}]
+    assert plan._within_budget(p, load_config(p), spec)
+    if older_copy:
+        tr, shipped = learn.module(p, "routing"), priors(p)
+        monkeypatch.setattr(tr, "load_priors", lambda: shipped)
+        monkeypatch.delattr(tr, "with_replacements")
+    else:
+        monkeypatch.setenv("TASK_ROUTING_HOME", str(tmp_path / "elsewhere"))
+        monkeypatch.setattr(learn, "price_usd", lambda *a, **k: 1.0)                      # the old model's
+    with pytest.raises(ValueError, match="old model's price.*--replace --apply"):        # one put in use earlier
+        plan._within_budget(p, load_config(p), spec)
+    with pytest.raises(ValueError, match="paid per token.*--replace --apply"):
+        use(p, "deepseek-flash-3", "deepseek_flash_2", "dsh")
+
+
+def test_a_spend_cap_counts_an_unknown_price_as_the_old_models(p, monkeypatch):
+    from ccx import subagents, usage
+    from ccx.delegate import _spend_watch
+    monkeypatch.setattr(usage, "codex_children", lambda *a: {"kid": {"input": 1_000_000, "cached": 0, "output": 0}})
+    use(p, NEW, SOL)
+    assert learn.price_usd(p, "codex", NEW, USAGE) is None
+    old = learn.price_usd(p, "codex", SOL, USAGE)
+    assert old and learn.price_usd(p, "codex", NEW, USAGE, estimate=True) == old
+    assert learn.price_usd(p, "codex", NEW + "-fast", USAGE, estimate=True) is None
+    record = {"run_id": "r1", "session_id": "s1"}
+    assert "--budget" in _spend_watch(p, load_config(p), "codex", {"model": NEW}, record, 0, old / 2)()
+    assert _spend_watch(p, load_config(p), "codex", {"model": NEW}, record, 0, old * 2)() is None
+    use(p, "novel-6[1m]", "opus", "claude")                        # its sub-agents report another spelling of the name
+    monkeypatch.setattr(subagents, "claude_children", lambda *a, **k: [{"model": "novel-6-20270101", "usage": USAGE}])
+    old = learn.price_usd(p, "claude", "opus", USAGE)
+    assert "--budget" in _spend_watch(p, load_config(p), "claude", {"model": "novel-6[1m]"}, record, 0, old / 2)()
+    assert _spend_watch(p, load_config(p), "claude", {"model": "novel-6[1m]"}, record, 0, old * 2)() is None
+
+
+def test_an_unknown_price_of_a_built_in_agent_is_not_learned_as_free(p, monkeypatch):
+    from ccx import sessions, verdicts
+    use(p, NEW, SOL)
+    one = {"role": "builtin", "session": "kid", "usage": USAGE}
+    monkeypatch.setattr(sessions, "events", lambda *a: ([{**one, "model": SOL}, {**one, "model": NEW}], 0))
+    out = verdicts.verify_builtin(p, f"codex-builtin:{NEW}:medium", 4, True, agent_id="kid")
+    assert out["cost_usd"] is None and "not learned" in out["note"]
+    assert not learn.module(p, "routing").load_state().get("cost_factor")
+    error = {**one, "model": "<synthetic>", "usage": dict.fromkeys(USAGE, 0)}              # an API error's line
+    monkeypatch.setattr(sessions, "events", lambda *a: ([{**one, "model": SOL}, error], 0))
+    out = verdicts.verify_builtin(p, f"codex-builtin:{SOL}:medium", 4, True, agent_id="kid")
+    assert out["cost_usd"] == round(learn.price_usd(p, "codex", SOL, USAGE), 6)
+    monkeypatch.setattr(sessions, "events", lambda *a: ([error], 0))
+    assert verdicts.verify_builtin(p, f"codex-builtin:{SOL}:medium", 4, True, agent_id="kid")["cost_usd"] is None
+
+
+def test_the_one_for_a_held_back_model_is_held_back_too(p):
+    before = picked(p, 6)
+    use(p, "gpt-7-astra", "gpt-6.3-astra")
+    assert {r.get("unmeasured") for r in rungs(p, "gpt-7-astra").values()} == {
+        r.get("unmeasured") for r in rungs(p, "gpt-6.3-astra").values()}
+    assert picked(p, 6) == before
+
+
+def test_a_replaced_name_of_ones_own_still_finds_its_tool(p):
+    from ccx.commands.common import _agent_of_model
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[tiers.T4.claude]\nmodel = "fable"\neffort = "high"\n', encoding="utf-8")
+    assert _agent_of_model("fable", load_config(p)) == "claude"
+    use(p, "claude-fable-6", "fable")
+    assert _agent_of_model("fable", load_config(p)) == "claude"
+    assert _agent_of_model("nobody", load_config(p)) is None
+    p.user_tiers.write_text('[tiers.T4.antigravity]\nmodel = "gemini-own"\neffort = "high"\n', encoding="utf-8")
+    assert _agent_of_model("gemini-own", load_config(p)) == "antigravity"
+    use(p, "gemini-next", "gemini-own")
+    assert _agent_of_model("gemini-own", load_config(p)) == "antigravity"
+    publish(p, deepseek__deepseek_v5=1)
+    use(p, "deepseek_v5", "deepseek-flash", "dsh")                 # paid per token: only when the person names the tool
+    assert _agent_of_model("deepseek-flash", load_config(p)) is None
+
+
+def test_dsh_can_have_a_price_of_its_own(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    row = 'prices."deepseek-v5" = { input = 2, cached = 0.2, output = 4 }'
+    with pytest.raises(ValueError, match=r"\[pay_per_token.dsh\]"):
+        plan._within_budget(p, load_config(p), [{"agent": "dsh", "model": "deepseek-v5"}])
+    p.user_tiers.write_text(f"[pay_per_token.dsh]\n{row}\n", encoding="utf-8")
+    cfg = load_config(p)
+    assert plan._within_budget(p, cfg, [{"agent": "dsh", "model": "deepseek-v5"}])
+    assert daily_cap(cfg, "dsh") == 1.0
+
+
+def test_the_quota_probe_uses_the_old_model_when_the_account_has_not_the_new_one(p, monkeypatch):
+    old = tiermodels.model(load_config(p), "T1", "claude")
+    use(p, "haiku-9", old, "claude")
+    asked = []
+    monkeypatch.setattr(allowlist, "verdict", lambda cfg, agent, model: asked.append(model) or {
+        "allowed": False, "allowed_models": []})
+    quota._probe_agent(p, "claude")
+    learn.mark_unavailable(p, "claude", "haiku-9")
+    quota._probe_agent(p, "claude")
+    assert asked == ["haiku-9", old]
+
+
+def test_the_quota_probe_goes_back_to_the_weaker_old_model_also_when_only_the_list_says_so(p, monkeypatch):
+    luna = tiermodels.model(load_config(p), "T1", "codex")
+    for old in (SOL, luna):                                        # one new model for two
+        use(p, "gpt-7-all", old)
+    asked = []
+    monkeypatch.setattr(allowlist, "verdict", lambda cfg, agent, model: asked.append(model) or {
+        "allowed": False, "allowed_models": []})
+    monkeypatch.setattr(learn.module(p, "routing"), "listed_models", lambda agent: {luna, SOL})
+    quota._probe_agent(p, "codex")
+    monkeypatch.setattr(learn.module(p, "routing"), "listed_models", lambda agent: None)       # it does not say
+    quota._probe_agent(p, "codex")
+    assert asked == [luna, "gpt-7-all"]
 
 
 GOOD = '"use": {"codex": {"gpt-6.1-sol": "gpt-7-sol"}}, "seen": {}'
