@@ -403,6 +403,14 @@ def scan(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] | None
     return cat
 
 
+def _full(path: str) -> Path:
+    """The whole path, because the catalog is read from other folders. A link stays as given; a ".." goes, unless it
+    follows a link and leads elsewhere."""
+    p = Path(path).expanduser().absolute()
+    flat = Path(os.path.normpath(p))
+    return flat if os.path.realpath(flat) == os.path.realpath(p) else p
+
+
 def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] | None = None) -> dict:
     left_out = _left_out(roots, exclude or [])
     found: dict[str, dict] = {}         # normcase(real path) -> entry
@@ -447,7 +455,7 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] |
         return direct
 
     for r in roots:
-        root = Path(r).expanduser().absolute()      # the catalog is read from other folders; links are kept as given
+        root = _full(r)
         if not root.is_dir():
             missing.append(str(root))
             continue
@@ -474,7 +482,7 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH, exclude: list[str] |
             found[key] = e
     projects = sorted(found.values(), key=lambda e: -e["last_active"])
     _unique_names(projects)
-    return {"scanned_at": int(time.time()), "roots": [str(Path(r).expanduser().absolute()) for r in roots],
+    return {"scanned_at": int(time.time()), "roots": [str(_full(r)) for r in roots],
             "missing_roots": missing, "projects": projects}
 
 

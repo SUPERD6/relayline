@@ -131,6 +131,15 @@ def test_a_scan_of_a_relative_root_writes_full_paths(tmp_path, monkeypatch):
     assert [e["path"] for e in projects.refresh(p, {})["projects"]] == there
 
 
+def test_a_scan_of_the_folder_above_does_not_depend_on_the_one_we_are_in(tmp_path, monkeypatch):
+    (tmp_path / "work" / "api").mkdir(parents=True)
+    (tmp_path / "work" / "tools").mkdir()
+    git(tmp_path / "work" / "api", "init", "-q")
+    monkeypatch.chdir(tmp_path / "work" / "tools")
+    cat = projects.refresh(paths(), {}, [".."])
+    assert ([e["path"] for e in cat["projects"]], cat["roots"]) == ([str(tmp_path / "work" / "api")], [str(tmp_path / "work")])
+
+
 @pytest.mark.skipif(os.name != "nt", reason="only Windows has paths without a drive")
 def test_a_path_without_a_drive_is_not_read_from_the_drive_we_are_on(tmp_path):
     (tmp_path / "api").mkdir()
