@@ -319,8 +319,11 @@ class TestReceiptHonesty(Env):
             self.assertTrue(review["by"].startswith("codex:"), review)
         self.assertEqual(rec["review_round"], 1)
         for key in ("requested_agent", "requested_model", "quota_fallback"):
-            self.assertEqual(rec[key], parent[key])
-            self.assertEqual(out[key], parent[key])
+            want = parent[key]
+            if key == "quota_fallback":        # what the first run's second agent was sent is that run's file
+                want = {k: v for k, v in want.items() if k != "prompt"}
+            self.assertEqual(rec[key], want)
+            self.assertEqual(out[key], want)
         self.assertEqual((out["requested_agent"], out["agent"]), ("codex", "claude"))
         self.assertIn("reassigned codex→claude (quota)", out["recap"])
         self.assertIn("status=partial ok?", out["recap"])
