@@ -210,18 +210,10 @@ class Reader:
         counted in `skipped`, and so is a file that could not be opened (it gives what was read before with `keep_last`,
         else nothing). A last line without its newline is a record once it is whole, as in the owner's own reading; half
         of one is still being written: no record, not counted."""
-        def fold(state, line):
-            row = read_line(line)
-            if row is None:
-                state["bad"] += 1
-            else:
-                state["rows"].append(row)
-            return state
-        fold.__name__ = f"{read_line.__module__}.{read_line.__name__}"
-        key = (f, fold.__name__)
+        key = (f, _fold_record.__name__)                # one state per file: it has one owner
         last = self._tail.get(key)
         try:
-            state = self.lines(f, fold, {"rows": [], "bad": 0}, strict=True)
+            state = self.lines(f, _fold_record, {"read": read_line, "rows": [], "bad": 0}, strict=True)
             rows, bad = state["rows"], state["bad"]
             rest = self._tail[key]["rest"].decode("utf-8", errors="surrogateescape")
             if rest.strip() and (row := read_line(rest)) is not None:
@@ -249,6 +241,15 @@ class Reader:
         if key not in self._found or self._found[key] is None:
             self._found[key] = search()
         return self._found[key]
+
+
+def _fold_record(state: dict, line: str) -> dict:
+    row = state["read"](line)
+    if row is None:
+        state["bad"] += 1
+    else:
+        state["rows"].append(row)
+    return state
 
 
 def project_root(cwd: str | None) -> Path | None:
