@@ -1427,9 +1427,10 @@ def _locked_run(a, root: Path) -> tuple[dict, int]:
                     unread if runs and runs[-1].get("kind") == "review_issues" else [])
                 if lost:
                     done.append({"id": it["id"], "skipped": f"the record of run {', '.join(lost)} cannot be read now, so "
-                                 "how this piece ended is not known: try `ccx q resume` again, or look at its work, merge "
-                                 "its branch if it ran in a worktree of its own (the queue does not know that yet), and "
-                                 f"settle it with `ccx q done {it['id']} --ok 1` (or `--ok 0`)"})
+                                 "how this piece ended is not known: try `ccx q resume` again, or look at its work and "
+                                 f"settle it: `ccx q done {it['id']} --ok 0` to leave it, `--ok 1` to take it. To take "
+                                 "work done in a git worktree of its own (`git worktree list` shows one named after the "
+                                 "run), first commit what is there and merge its branch: the queue cannot check that"})
                     continue
                 spent = _runs_cost(runs)                     # never reached the item: run() didn't return
                 cost = round(float(it.get("cost_usd") or 0) + spent, 6)

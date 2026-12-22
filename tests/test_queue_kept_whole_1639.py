@@ -131,11 +131,11 @@ def test_a_split_whose_write_is_refused_leaves_nothing_behind(root, after):
 
 # ---- #1632: the queue is out of reach after the run ended
 
-def _run_of(root, p, answer, ok=True):
+def _run_of(root, p, answer, ok=True, attempts=()):
     """A stand-in for delegate.run: writes the finished record as the real one does, then returns it."""
     def run(req, _p):
         rec = {"run_id": req.run_id, "label": req.label, "cwd": str(root), "to": "codex", "agent": "codex", "tier": None, "ok": ok,
-               "kind": "ok" if ok else "error", "state": "finished", "ts": time.time(), "attempts": [], "mode": "read",
+               "kind": "ok" if ok else "error", "state": "finished", "ts": time.time(), "attempts": list(attempts), "mode": "read",
                "result": answer, "session_id": "s-1"}
         d = p.runs / req.run_id
         d.mkdir(parents=True, exist_ok=True)
@@ -144,10 +144,10 @@ def _run_of(root, p, answer, ok=True):
     return run
 
 
-def _one(root, monkeypatch, answer, deny, got=None):
+def _one(root, monkeypatch, answer, deny, got=None, attempts=()):
     p, inside = paths(), []
     monkeypatch.setattr(workqueue, "resolve", lambda *a: ({"to": "codex"}, {}))
-    real = _run_of(root, p, answer)
+    real = _run_of(root, p, answer, attempts=attempts)
 
     def run(req, q):
         rec = real(req, q)
@@ -217,8 +217,7 @@ def test_a_finished_run_is_not_a_failure_when_the_queue_is_out_of_reach(root, mo
 
 def test_a_limit_the_run_hit_is_named_too(root, monkeypatch):
     got = {}
-    monkeypatch.setattr(workqueue, "_pressure", lambda rec: "quota")
-    _one(root, monkeypatch, {"status": "done", "summary": "ok"}, FOR_GOOD["write"], got)
+    _one(root, monkeypatch, {"status": "done", "summary": "ok"}, FOR_GOOD["write"], got, [{"kind": "quota"}])
     assert "ccx q resume" in got["stop"]["ask"] and "a run hit a quota/auth limit" in got["stop"]["ask"]
 
 
@@ -277,7 +276,7 @@ def test_resume_leaves_a_piece_whose_run_it_cannot_read(root, monkeypatch, capsy
         assert cli.main(["q", "resume"]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["results"][0]["id"] == "q1" and row["run"] in out["results"][0]["skipped"]
-    assert "merge its branch" in out["results"][0]["skipped"]
+    assert "first commit what is there and merge its branch" in out["results"][0]["skipped"]
     assert items(root)["q1"]["status"] == "doing" and items(root)["q1"]["live"] == row["run"]
 
 
