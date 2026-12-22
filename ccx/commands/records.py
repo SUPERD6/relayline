@@ -8,7 +8,10 @@ from .. import hooktimeout, leadview, ledger, recover, report
 from ..config import SETTINGS, daily_cap, load_config, paths, set_setting
 from ..agents import leads
 from ..delegate import compact, recap, undo
-from .common import _out, lead_out, lead_session_id, provider_agents
+from ..fixrounds import (FIX_ROUND_GRACE, POLL_SEC, _fix_may_start, _fix_round, fix_round_due, fix_round_finishing,
+                         follow_chain)
+from ..pickable import provider_agents
+from .common import _out, lead_out, lead_session_id
 from ..usage import unread_note
 
 
@@ -81,51 +84,6 @@ def cmd_undo(a) -> int:
         from ..ability import after_verdict
         after_verdict(paths())
     return 0
-
-
-POLL_SEC = 2.0                          # `ccx show --wait` reads run.json this often
-FIX_ROUND_GRACE = 30.0                  # a review fix round's run.json appears within this after its parent ends
-
-
-def _is_fix_round_of(r: dict, rid: str) -> bool:
-    """Is r the review fix round of run rid? review_of is written when the fix round ends; while it runs, its own
-    review_round (>= 1) says so. A `ccx resume rid` the lead started later has review_round 0: not followed. Records
-    from before review_round was kept (no key) are matched by resumed_from alone, as then."""
-    if r.get("review_of") == rid:
-        return True
-    return r.get("resumed_from") == rid and ("review_round" not in r or int(r.get("review_round") or 0) >= 1)
-
-
-def _fix_may_start(rec: dict) -> bool:
-    """A finished review_issues run with a session to fix in: its fix round may still be about to start. Not once
-    the lead has given a verdict or dismissed it (that rewrites run.json, which says nothing about a fix round)."""
-    from ..delegate import FIX_ROUND_STEP
-    return (rec.get("state") != "running" and rec.get("kind") == "review_issues" and bool(rec.get("session_id"))
-            and not rec.get("verdict") and not rec.get("dismissed")
-            and not any((x or {}).get("step") == FIX_ROUND_STEP         # #1059: the model list refused it: none will start
-                        for x in [rec.get("model_allowlist"), *(rec.get("model_allowlist_earlier") or [])]))
-
-
-def _fix_round(p, rec: dict) -> dict | None:
-    """The review fix round a finished run started (delegate.run resumes the same sub-session once when the
-    independent review finds problems), or None. The fix run's record points back with review_of / review_round."""
-    if rec.get("kind") != "review_issues" or not rec.get("session_id") or not p.runs.exists():
-        return None
-    rid = rec["run_id"]
-    # run ids sort by start second (YYYYMMDD-HHMMSS), then 4 random hex digits: a fix round started in the same
-    # second may sort below its parent (CI on Linux/macOS: fast fakes), so compare the second, not the whole id
-    stamp = rid[:15]
-    for d in sorted(x for x in p.runs.iterdir() if x.name[:15] >= stamp and x.name != rid):
-        f = d / "run.json"
-        if not f.exists():
-            continue
-        try:
-            r = ledger.read_record(f)
-        except (OSError, ValueError):
-            continue
-        if _is_fix_round_of(r, rid):
-            return r
-    return None
 
 
 class RunWaiter:
@@ -284,41 +242,6 @@ def cmd_show(a) -> int:
     res["recap"] = recap(rec, res)                # pending fix-round flags must agree with the printed recap
     _out(leadview.with_headline(res))
     return 0
-
-
-def follow_chain(p, rec: dict) -> tuple[dict, str]:
-    """The last record of the review fix round chain rec started (rec itself when there is none yet), and its id.
-    `ccx show ID` without --wait reports the same final state and kind as `--wait`, never the first run's stale
-    result; a fix round still running shows as running."""
-    seen = {rec["run_id"]}
-    while True:
-        nxt = _fix_round(p, rec)
-        if not nxt or nxt.get("run_id") in seen:
-            return rec, rec["run_id"]
-        seen.add(nxt["run_id"])
-        rec = nxt
-
-
-def fix_round_due(p, rec: dict) -> bool:
-    """A finished run whose review found problems, with a session to fix them in and no fix round yet, that ended
-    less than FIX_ROUND_GRACE ago (by its run.json): the fix round is about to start (the rule RunWaiter waits by).
-    Later than that, none started: review_issues is then its final kind."""
-    if not _fix_may_start(rec):
-        return False
-    return _written_within(p, rec, FIX_ROUND_GRACE)
-
-
-def fix_round_finishing(p, rec: dict) -> bool:
-    """A finished fix round its parent has not tagged yet (no review_of), written moments ago."""
-    return rec.get("state") != "running" and not rec.get("review_of") and _written_within(p, rec, 5 * POLL_SEC)
-
-
-def _written_within(p, rec: dict, seconds: float) -> bool:
-    try:
-        ended = (p.runs / rec["run_id"] / "run.json").stat().st_mtime
-    except OSError:
-        return False
-    return time.time() - ended < seconds
 
 
 def cmd_stats(a) -> int:

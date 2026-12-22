@@ -33,10 +33,10 @@ def login_cmd(agent: str) -> str:
 
 def auto_takers(p: Paths) -> tuple[list[str], dict[str, str]]:
     """(the names people read of the installed tools `--to auto` picks by itself, {an installed tool that takes work
-    but is not picked by itself: how to use it}). The picking is commands.common.auto_installed, the one auto_pool
+    but is not picked by itself: how to use it}). The picking is pickable.auto_installed, the one auto_pool
     uses, so doctor never calls a machine ready that `--to auto` cannot use (#1199)."""
     from .agents import all_adapters, get, has_model, model_hint
-    from .commands.common import auto_installed
+    from .pickable import auto_installed
     try:
         cfg = load_config(p)
     except Exception:  # noqa: BLE001 — the tiers row already says the config is broken

@@ -51,7 +51,7 @@ def quota_readers() -> tuple[str, ...]:
 def auto_routed() -> tuple[str, ...]:
     """Agents `--to auto` and quota pressure may pick by themselves: they can work, ccx reads their quota, and they
     are on a subscription, not billed per token. Another installed agent is used when the person names it (--to,
-    a role), or when none of these is installed (commands.common.auto_pool), #1199."""
+    a role), or when none of these is installed (pickable.auto_pool), #1199."""
     return tuple(a.name for a in all_adapters() if a.can_work and a.quota_readable and not a.pay_per_token)
 
 

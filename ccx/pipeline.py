@@ -261,7 +261,7 @@ class _Settle:
         return names, what, "" if names else f"there is no agent of another vendor than {base}"
 
     def seat(self, stage: Stage, row: dict | None) -> Seat:
-        from .commands.common import _agent_of_model
+        from .pickable import _agent_of_model
         kind, tier = stage.kind, TIERS[stage.kind]
         if stage.use:
             choices, source = stage.use, "preset"

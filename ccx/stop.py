@@ -132,7 +132,7 @@ def _left_json(pid: int, rec: dict, left=None) -> dict:
 def _running_fix_round(p: Paths, rec: dict) -> dict | None:
     """#847: the review fix round of this finished run (its own: review_round >= 1 and pointing back at it), when it is
     running now, else None. A `ccx resume` the person started later is no fix round and is not followed."""
-    from .commands.records import _fix_round
+    from .fixrounds import _fix_round
     try:
         fix = _fix_round(p, rec)
     except (OSError, ValueError, KeyError):
@@ -142,9 +142,9 @@ def _running_fix_round(p: Paths, rec: dict) -> dict | None:
 
 def _fix_round_pending(p: Paths, rec: dict) -> bool:
     """#847: the fix round of this finished run may still be about to start: ccx has not written its run.json yet, but
-    the run ended less than records.FIX_ROUND_GRACE ago with issues and a session to fix in, and its ccx is alive. Not
+    the run ended less than fixrounds.FIX_ROUND_GRACE ago with issues and a session to fix in, and its ccx is alive. Not
     when the run says none will start (a stop was requested, or --max-usd kept it back)."""
-    from .commands.records import fix_round_due
+    from .fixrounds import fix_round_due
     try:
         return (not rec.get("stop_requested") and not rec.get("max_usd") and fix_round_due(p, rec)
                 and ccx_alive(rec))
@@ -523,7 +523,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
         fix = _running_fix_round(p, rec)
         pending = not fix and _fix_round_pending(p, rec)
         if pending:
-            # the fix round's run.json appears some time after its parent ends (not a few ms: records.FIX_ROUND_GRACE):
+            # the fix round's run.json appears some time after its parent ends (not a few ms: fixrounds.FIX_ROUND_GRACE):
             # look for it for as long as ccx stop waits anyway
             end = time.time() + wait
             while time.time() < end:

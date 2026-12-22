@@ -482,7 +482,7 @@ class Jobs:
 
     def _follow(self, rid: str) -> tuple[dict | None, bool]:
         """(the last record of the job, is it still going): a review's fix round is part of the job."""
-        from .commands.records import fix_round_due, fix_round_finishing, follow_chain
+        from .fixrounds import fix_round_due, fix_round_finishing, follow_chain
         if not (self.p.runs / rid / "run.json").exists():
             if why := self._never_began(rid):
                 return {"run_id": rid, "state": "finished", "ok": False, "kind": "never_began", "error": why}, False

@@ -481,7 +481,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
     missing or too old, and sends a request only where `ccx run` would (quota.maybe_refresh: an existing reading that is
     too old, with its cool-down; nothing when that is switched off). A tool that is missing, logged out or in `exclude`
     is never asked for its quota."""
-    from .commands.common import provider_agents
+    from .pickable import provider_agents
     names = list(dict.fromkeys(names if names is not None else (*agents.NAMES, *provider_agents(cfg))))
     none = _no_runs()
     ran = _last_runs(p)

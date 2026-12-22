@@ -50,6 +50,7 @@ from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, C
                       is_policy_line, review_permission)
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE, on_self_checked, self_checked as coverage_self_checked
 from .assessment import assess, exit_ok, positive_self_report, review_status
+from .fixrounds import FIX_ROUND_STEP
 from .merge import REVIEW_LINE
 from .review import (BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers,
                      review_run as _review)
@@ -185,11 +186,10 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
     queue lanes, ...) do not ask. For everyone: another process's hold on the session (#1216, take_session) and a
     sub-agent left running by a run whose ccx process is gone (#1213; not_agent: see _in_session)."""
     from . import sessionguard
-    from .commands.common import CLAIM_MAX_AGE_SEC, foreign_claim   # a function import, as claim_session's: no cycle
     sid = prev.get("session_id")
     # the hold and the claim are read before the records: a run that writes its record in between is then still seen
     held = sessionguard.held_elsewhere(p, session_key(prev))       # #1216: another ccx is preparing or running in it
-    other = foreign_claim(p, sid) if claims and sid else None
+    other = sessionguard.foreign_claim(p, sid) if claims and sid else None
     found = _in_session(p, prev, not_agent=not_agent)
     if found and found[1] is None:
         busy = found[0]
@@ -218,7 +218,7 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
         raise SessionBusy(
             f"process {other} has just taken that session for a run that is still starting: try again shortly "
             "(once that run has its record, ccx names it here and `ccx show ID --wait` waits for it). If that "
-            f"process hangs, its mark stops counting when it ends, or after {CLAIM_MAX_AGE_SEC // 60} minutes at most.")
+            f"process hangs, its mark stops counting when it ends, or after {sessionguard.CLAIM_MAX_AGE_SEC // 60} minutes at most.")
 
 
 def session_key(prev: dict) -> str:
@@ -1009,9 +1009,6 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     before_budget = list(plan)
     plan = _within_budget(p, cfg, plan)
     return plan, requested, cheap_dispatch, pv_env, before_budget
-
-
-FIX_ROUND_STEP = "the fix round after the review"      # the step name `ccx show` reads: no fix round will start
 
 
 def _stopped_by_list(record: dict, item: dict) -> None:

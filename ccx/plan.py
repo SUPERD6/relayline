@@ -381,9 +381,9 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
                      + (f": difficulty b={b:.2f}" if isinstance(b, (int, float)) else "")
                      + (f", learned pass rate p={pr:.2f}" if isinstance(pr, (int, float)) else ""))
     else:
-        # the rule of commands.common._target, stated as the code has it; then the swap resolve() makes when that
+        # the rule of pickable._target, stated as the code has it; then the swap resolve() makes when that
         # target's quota is tight or it is known not logged in (the first eligible candidate instead)
-        from .commands.common import _target
+        from .pickable import _target
         default = _target("auto", caller)
         why_agent = f"--to auto: codex unless the caller is codex, then claude (caller {caller}: {default})"
         if agent and agent != default:
@@ -740,8 +740,9 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
             "overhead_usd": round(overhead, 5), "overhead_on": ref}
 
 
-def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> tuple[dict | None, dict]:
-    """Role constraints surround the existing resolver; without --role it is called unchanged.
+def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve) -> tuple[dict | None, dict]:
+    """Role constraints surround `resolve` (commands.common.resolve, given by the command); without --role it is called
+    unchanged.
 
     A fixed model uses the ordinary difficulty pick's effort (a configured T1..T4 effort for keyword/tier
     routing). Model=auto keeps the ordinary selection and refusal rules. Explicit CLI choices win.
@@ -749,8 +750,6 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     from pathlib import Path
     import os
     from . import roles
-    from .commands.common import resolve as ordinary
-    resolve = resolve or ordinary
     name = spec.get("role")
     if not name:
         return resolve(spec, caller, p, cfg)
@@ -814,7 +813,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     fixed = spec.get("model") or (role["model"] if role["model"] != "auto" else None)
     model_fallback = None
     if fallback and fixed:
-        from .commands.common import _agent_of_model
+        from .pickable import _agent_of_model
         if _agent_of_model(fixed, cfg) not in (None, selected["to"]):
             model_fallback, fixed = fixed, None
             selected["model"] = None
@@ -824,7 +823,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     if spec.get("provider"):
         fixed = spec.get("model")
     if fixed and selected.get("to", "auto") == "auto":
-        from .commands.common import _agent_of_model
+        from .pickable import _agent_of_model
         selected["to"] = _agent_of_model(fixed, cfg) or "auto"
     sized = {**selected, "model": None, "effort": None} if fixed else selected
     if fixed:

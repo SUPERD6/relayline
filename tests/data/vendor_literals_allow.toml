@@ -78,19 +78,19 @@ why = "a provider (another model behind a CLI) can only sit in Claude Code or Co
 count = 2
 
 [[allow]]
-file = "ccx/commands/common.py"
+file = "ccx/pickable.py"
 code = '''m.startswith(('claude', 'haiku', 'sonnet', 'opus'))'''
 kind = "own"
 why = "as above, Claude's model names"
 
 [[allow]]
-file = "ccx/commands/common.py"
+file = "ccx/pickable.py"
 code = '''m.startswith(('gemini', 'flash', 'pro'))'''
 kind = "own"
 why = "as above, Gemini's model names"
 
 [[allow]]
-file = "ccx/commands/common.py"
+file = "ccx/pickable.py"
 code = '''m.startswith(('gpt', 'o3', 'o4', 'codex'))'''
 kind = "own"
 why = "guesses a tool from a model name's family when no tiers column has it (gpt-*, claude-*, gemini-*)"
