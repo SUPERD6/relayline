@@ -956,9 +956,10 @@ def cmd_ask(a) -> int:
 
 
 def _run_records(p):
+    patience = ledger.Patience()
     for f in p.runs.glob("*/run.json") if p.runs.exists() else []:
         try:
-            yield ledger.read_record(f)
+            yield ledger.read_record(f, patience=patience)
         except (OSError, json.JSONDecodeError):
             continue
 
@@ -1004,16 +1005,14 @@ def cmd_task(a) -> int:
     runs = [r for r in ledger.rows(p) if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]
     if not runs:
         # a run killed mid-way (closed window, crash) never reached the ledger; its record and session id are on disk
-        runs = sorted((r for r in _run_records(p) if r.get("task") == a.task and r.get("step") == nxt["n"]
-                       and r.get("session_id")), key=lambda r: r.get("ts") or 0)
-    brief = (t.dir / "checkpoint.md").read_text(encoding="utf-8")
-    if not runs:
         started = sorted((r for r in _run_records(p) if r.get("task") == a.task and r.get("step") == nxt["n"]),
                          key=lambda r: r.get("ts") or 0)
-        if started:
-            # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
-            # resume, so start the step again from the person's brief instead of only printing advice
-            return _restart_step(p, a, root, nxt, started[-1], brief)
+        runs = [r for r in started if r.get("session_id")]
+    brief = (t.dir / "checkpoint.md").read_text(encoding="utf-8")
+    if not runs and started:
+        # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
+        # resume, so start the step again from the person's brief instead of only printing advice
+        return _restart_step(p, a, root, nxt, started[-1], brief)
     if not runs:
         _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": False,
               "next": f"do step {nxt['n']} yourself, or: ccx run --task {a.task} --step {nxt['n']} \"...\"",

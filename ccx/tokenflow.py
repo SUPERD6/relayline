@@ -192,12 +192,15 @@ class Flow:
         self.p = p
         self._kids: dict[str, tuple] = {}
         self._lead: dict[tuple, tuple] = {}
+        self._locked: set[str] = set()              # runs whose record stayed locked: not waited for again
+        self._patience = ledger.Patience()          # what is left of this answer's wait for locked records
 
     # ---- /api/tokens
     def tokens(self, rows: list[dict], period: str = "7d", project: str | None = None, tests: bool = False,
                now: float | None = None) -> dict:
         from .ui import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
         now = now or time.time()
+        self._patience = ledger.Patience()
         period = period if period in PERIODS else "7d"
         since = since_of(period, now)
         scratch = scratch_roots(self.p)
@@ -343,7 +346,9 @@ class Flow:
         rid = str(run_id or "")
         if not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", rid):
             return {}, False
-        rec, why = ledger.look_record(self.p.runs / rid / "run.json", ledger.SHOW_WAIT)
+        rec, why = ledger.look_record(self.p.runs / rid / "run.json",
+                                      0 if rid in self._locked else ledger.SHOW_WAIT, self._patience)
+        (self._locked.add if why == ledger.REFUSED else self._locked.discard)(rid)
         return rec or {}, why in (ledger.REFUSED, ledger.DAMAGED)
 
     def resumed_from(self, r: dict) -> str | None:

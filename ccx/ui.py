@@ -846,7 +846,8 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", run_id or ""):
         raise LookupError("bad run id")
     run_dir = p.runs / run_id
-    rec, why = ledger.look_record(run_dir / "run.json")
+    patience = ledger.Patience()
+    rec, why = ledger.look_record(run_dir / "run.json", patience=patience)
     if rec is None:
         raise LookupError(f"no ccx run {run_id}" if why == ledger.MISSING else
                           f"{ledger.cannot_read(run_id)}: reload in a moment, or `ccx undo {run_id}` in a terminal")
@@ -854,7 +855,7 @@ def undo_preview(p: Paths, run_id: str, *, full=False) -> dict:
         raise LookupError("this run is running again: undo it after it has finished")
     if (run_dir / "undone.json").exists():
         raise LookupError("this run was undone already: reload")
-    busy, unread = chain_running(p, run_id) or (None, None)
+    busy, unread = chain_running(p, run_id, patience) or (None, None)
     if unread:
         raise LookupError(f"{ledger.cannot_read(unread)}, so nobody can tell whether a run works on these files now: "
                           f"try again in a moment, or `ccx undo {run_id}` in a terminal says more")
@@ -2167,7 +2168,11 @@ class RunUnreadable(FileNotFoundError):
 
 def _no_record(f: Path) -> FileNotFoundError:
     rid = f.parent.name
-    return RunUnreadable(ledger.cannot_read(rid)) if f.exists() else FileNotFoundError(f"no ccx run {rid!r}")
+    try:
+        there = f.exists()
+    except OSError:                      # a folder closed to this user: nothing says that it is not there
+        there = True
+    return RunUnreadable(ledger.cannot_read(rid)) if there else FileNotFoundError(f"no ccx run {rid!r}")
 
 
 def _run_record(rd: Reader, rid: str) -> tuple[Path, dict]:

@@ -418,6 +418,8 @@ def test_a_run_page_and_its_decision_card_do_not_say_there_is_no_such_run(tmp_pa
     for ask in (lambda: ui.judge(p, "one"), lambda: ui.full_run(ui.Reader(p), "one")):
         with pytest.raises(FileNotFoundError, match="the record of run one cannot be read"):
             ask()
+        with closed_folder(p.runs / "one"), pytest.raises(FileNotFoundError, match="the record of run one cannot be read"):
+            ask()
     with pytest.raises(FileNotFoundError, match="no ccx run 'gone'"):
         ui.judge(p, "gone")
 

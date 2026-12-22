@@ -14,10 +14,10 @@ from .runners import pid_alive
 
 def known_writers(cwd: Path) -> dict:
     """Inspect only ccx run records, never client homes or private transcripts."""
-    live, unreadable = [], 0
+    live, unreadable, patience = [], 0, ledger.Patience()
     for path in paths().runs.glob("*/run.json"):
         try:
-            rec = ledger.read_record(path)
+            rec = ledger.read_record(path, patience=patience)
             place = Path(rec.get("cwd") or "").resolve()
             workspace = cwd.resolve()
             # ccx may start inside a repository subdirectory. Stop at another worktree/repo boundary.
