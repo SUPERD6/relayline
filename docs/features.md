@@ -1532,6 +1532,25 @@ not delegations: they create no run directory or ledger row, and do not enter le
 itself is unchanged. Live limit recovery and the refresh cost still need the lead's next real quota-stop
 check; no improvement in task success or savings has been measured here.
 
+### Which AI can take work now (`ccx agents --now`)
+
+One line per installed tool: version, login, quota and the models ccx would use, each with where it was read and
+when, and at the end who can take work, with a reason. `--json` gives the same as rows (`ccx/available.py`: `rows`,
+`pick`), which the code that hands work over uses too.
+
+- `usable` is `no` when it cannot run: not installed, logged out, no model configured, or a quota window used up.
+  It is `unknown` when the login or the quota is not known, or the newest reading is older than
+  `quota.auto_refresh_min`: an unknown quota is never taken as quota left. `tight: true` is routing's own line
+  (`quota.avoid_above`, or on course to run out): still usable, picked last.
+- The login is the newest of: the tool's own login-status command, a login file (looked for, never opened) or key
+  variable, and the last run (one that worked counts for 7 days; one refused for its login means logged out, after
+  `auto_refresh_min` unknown). When it is logged out, log in with the tool itself; ccx takes no password.
+- It asks no model. The tools' own `--version` and login-status commands are started when the last answer is
+  missing, older than `auto_refresh_min`, about another program file, or followed by a login error. `--refresh`
+  also sends the tiny quota request described above to each logged-in subscription whose reading is old.
+- Antigravity's and Gemini's login and quota cannot be read yet, so they stay `unknown`. The models come from your
+  settings; `verified` says only that all of them have worked on this computer.
+
 ### Real-use extras in the daily page (`ccx report --daily --real-use`, #541)
 
 Off by default; without the option the page and its JSON are unchanged. It adds a `real_use` object and a section, read

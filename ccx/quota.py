@@ -384,6 +384,20 @@ def pace(readings: list[dict], now: float | None = None) -> dict:
     return out
 
 
+def windows(readings: list[dict]) -> dict:
+    """pace(), with each window's `at` (when its last reading was taken) and `minutes` (its length) as numbers. For
+    `ccx agents --now` and the page alike."""
+    readings = [r for r in readings if _valid_reading(r)]
+    return {win: {**w, "at": max(r["ts"] for r in readings if r["window"] == win),
+                  "minutes": next((r.get("window_minutes") for r in reversed(readings) if r["window"] == win), None)}
+            for win, w in pace(readings).items()}
+
+
+def is_tight(w: dict, limit: float) -> bool:
+    """A window with a known share that is over `limit` (quota.avoid_above) or on course to run out before its reset."""
+    return w["used"] > limit or (w.get("projected") or 0) > 1
+
+
 @reading_scope()
 def pressure(p, given: dict | None = None, *, write_cache: bool = True) -> dict:
     """agent -> projected share of its tightest window by its reset (what the total cost prices quota with).

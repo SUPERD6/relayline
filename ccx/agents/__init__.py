@@ -130,8 +130,30 @@ def cache_login(p, agent: str, logged_in: bool) -> None:
     from ..workspace import canonical
     data = _login_cache(p)
     data[agent] = {"ts": time.time(), "home": str(canonical(get(agent).home())),
-                   "logged_in": logged_in, "source": "doctor"}
+                   "logged_in": logged_in, "source": "doctor", **_kept_version(data.get(agent))}
     _save_readiness(p, data)
+
+
+def _kept_version(entry) -> dict:
+    """The version part of a saved entry, carried over when the login part is written again."""
+    cli = entry.get("cli") if isinstance(entry, dict) else None
+    return {"cli": cli} if isinstance(cli, dict) else {}
+
+
+def cache_version(p, agent: str, version: str, binary: list) -> None:
+    """The version the CLI gave, with the program it was asked of (ccx/available.py)."""
+    data = _login_cache(p)
+    old = data.get(agent)
+    data[agent] = {**(old if isinstance(old, dict) else {}),
+                   "cli": {"version": version, "at": time.time(), "binary": binary}}
+    _save_readiness(p, data)
+
+
+def cached_version(p, agent: str, binary: list) -> dict | None:
+    """{"version", "at"} when it was asked of this same program, else None."""
+    cli = _kept_version(_login_cache(p).get(agent)).get("cli") or {}
+    ok = cli.get("binary") == binary and isinstance(cli.get("version"), str) and isinstance(cli.get("at"), (int, float))
+    return {"version": cli["version"], "at": cli["at"]} if ok else None
 
 
 def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
@@ -186,11 +208,12 @@ def readiness(p, cfg: dict, names=None) -> dict[str, dict]:
         row = {"ts": cached["ts"] if source == "doctor" else now,
                "home": key, "binary": str(found), "installed": bool(found), "logged_in": logged,
                "login_state": "unknown" if logged is None else "logged_in" if logged else "not_logged_in",
-               "ready": bool(found and logged), "source": source}
+               "ready": bool(found and logged), "source": source, "login_file_at": login_mtime}
         row["why"] = (f"{agent}: not installed" if not found else
                       f"{agent}: no login file found; keychain or env login possible" if logged is None else
                       f"{agent}: installed, {'logged in' if logged else 'not logged in'}")
-        data[agent] = out[agent] = row
+        out[agent] = row
+        data[agent] = {**row, **_kept_version(cached)}
     _save_readiness(p, data)
     return out
 
