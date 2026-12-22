@@ -454,17 +454,45 @@ def load_run(p: Paths, run_id: str) -> dict:
     return read_record(f)
 
 
-def read_record(f: Path) -> dict:
+def read_record(f: Path, wait: float = 3.0) -> dict:
     """run.json, read while its run may be replacing it: on Windows the open is refused for that moment (the read
-    side of write_record's retry; seen in CI on a test polling a live run)."""
-    for i in range(60):
+    side of write_record's retry; seen in CI on a test polling a live run). `wait`: how long to go on asking."""
+    left = round(wait / 0.05)
+    while True:
         try:
             return json.loads(f.read_text(encoding="utf-8"))
         except PermissionError:
-            if i == 59:
+            if left <= 0:
                 raise
+            left -= 1
             time.sleep(0.05)
-    return {}
+
+
+# Why look_record has no record (#1566). Only MISSING means that there is no such run.
+MISSING = "missing"
+REFUSED = "refused"             # there, but it could not be opened, not even after the wait
+DAMAGED = "damaged"             # opened, but not a JSON object: ccx replaces the file whole, so waiting does not help
+SHOW_WAIT = 0.2                 # for what is only shown (a page, a table over many runs): a replace takes milliseconds
+
+
+def look_record(f: Path, wait: float = 3.0) -> tuple[dict | None, str | None]:
+    """(the record, None), or (None, why not: MISSING, REFUSED or DAMAGED). The one way to read a run.json where "there
+    but unreadable" is an answer of its own (#1566): never "no such run", "not running" or "costs nothing". One open
+    when the file can be read, like read_record."""
+    try:
+        rec = read_record(f, wait)
+    except (FileNotFoundError, NotADirectoryError):
+        return None, MISSING
+    except OSError:
+        return None, REFUSED
+    except (ValueError, RecursionError):
+        return None, DAMAGED
+    return (rec, None) if isinstance(rec, dict) else (None, DAMAGED)
+
+
+def cannot_read(run_id: str) -> str:
+    """The words for a record that is there but gives no answer; the same wherever it is said."""
+    return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is there, but locked or damaged)"
 
 
 def spent_today(p: Paths, agent: str) -> float:
@@ -784,7 +812,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
     recs, skipped = [], 0
     for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
         try:
-            rec = json.loads(f.read_text(encoding="utf-8"))
+            rec = read_record(f)
         except (OSError, ValueError, RecursionError):    # ValueError: bad JSON, an over-long integer (#1087), bytes that
             continue                                    # are not UTF-8; RecursionError: nested too deeply (#1111)
         if not _repairable(rec):    # not an object (#1082) or fields the loop below cannot read (#1102): left alone
