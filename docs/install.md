@@ -323,9 +323,11 @@ ccx archive                           # preview finished sub-sessions. By defaul
                                       # sessions.archive = after_run | hours | off
 ccx archive --apply                   # archive them or retry failed archives
                                       # Shared Claude archives must be readable. Put missing copies back before retrying.
-                                      # Reuse and restore check the file ID where available. If the saved file changed,
-                                      # keep both files and return the original to the archive path. A copy can have a different ID.
-                                      # An older journal without an ID can only check the file seen at the first reuse.
+                                      # Reuse and restore accept the saved file by its file ID, or by its size and first and
+                                      # last 64 KB, so an archive copied to another disk or back from a backup still restores.
+                                      # Another file there is refused: keep it and return the original to the archive path.
+                                      # An older journal without this can only check the file seen at the first reuse. If only
+                                      # a copy is left for such an entry, copy it to the original path yourself.
                                       # A file back at the live path blocks reuse, even if identical. Check both copies,
                                       # move the live file aside and retry --apply to keep the existing archive.
                                       # For a new archive, move any different file at the archive path aside first.
