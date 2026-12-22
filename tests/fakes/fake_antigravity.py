@@ -19,15 +19,17 @@ if argv[:1] == ["--version"]:
     print(os.environ.get("FAKE_AGY_VERSION", "1.5.31"))
     sys.exit(0)
 # The three below as a real agy 1.6.2 printed them (2026-12-22, Windows); the made-up address stands for the real one.
-# FAKE_AGY_OWN: a file each of these questions is written to; FAKE_AGY_LOGIN=out: signed out (exit 1, from --help)
+# FAKE_AGY_OWN: a file each of these questions is written to; FAKE_AGY_LOGIN=out: signed out (exit 1, from --help);
+# a number: that exit code
 if argv[:1] in (["login"], ["usage"], ["models"]):
     if os.environ.get("FAKE_AGY_OWN"):
         with locked_append(os.environ["FAKE_AGY_OWN"]) as f:
             f.write(" ".join(argv) + "\n")
 if argv == ["login", "--status"]:
-    if os.environ.get("FAKE_AGY_LOGIN") == "out":
-        print("Not signed in.")
-        sys.exit(1)
+    if os.environ.get("FAKE_AGY_LOGIN"):
+        code = {"out": 1}.get(os.environ["FAKE_AGY_LOGIN"]) or int(os.environ["FAKE_AGY_LOGIN"])
+        print("Not signed in." if code == 1 else "keyring locked")
+        sys.exit(code)
     print("Signed in as nobody@example.com (Google OAuth).")
     sys.exit(0)
 if argv == ["usage", "--output-format", "json"]:

@@ -170,7 +170,8 @@ def readiness(p, cfg: dict, names=None, *, max_age_min: float | None = None) -> 
     when given: with auto_refresh_min = 0 routing uses no kept answer, `ccx agents --now` still has to).
 
     Credential paths are stat'ed on every file-based check, never read. No CLI or network calls.
-    A fresh doctor result also covers OS keychains. A newer login file invalidates that result.
+    A fresh doctor result also covers OS keychains. A newer login file invalidates that result; for a tool without one,
+    "logged out" counts 5 minutes at most.
     Missing files mean Unknown: a keychain or environment login may exist. Presence is not token validity.
     """
     from ..config import provider_of

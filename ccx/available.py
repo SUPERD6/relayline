@@ -49,7 +49,7 @@ def login_line(out: str) -> str:
 
 def no_account(text: str) -> str:
     """Some tools name the account they are logged in with: its address is never shown and never kept."""
-    return re.sub(r"[^\s<>()\"']+@[^\s<>()\"']+", "<account>", text)
+    return re.sub(r"[^\s<>()\"]+@[^\s<>()\"]+", "<account>", text)
 
 
 def login_answer(rc: int, out: str) -> tuple[bool | None, str]:
@@ -149,8 +149,9 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
     return got
 
 
-def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age: float) -> dict[str, str]:
-    """Ask each of `names` that can say it for its quota (and, once a day, its models). -> {agent: "ok" or error}.
+def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age: float) -> tuple[dict, set]:
+    """Ask each of `names` that can say it for its quota (and, once a day, its models). -> ({agent: "ok" or error},
+    who answered: also when the answer could not be kept, so that no model is asked for it again).
     stale_only: only where the quota on record is missing or older than `max_age` minutes, and not asked for since."""
     from concurrent.futures import ThreadPoolExecutor
     now, due = time.time(), {}
@@ -169,7 +170,7 @@ def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age:
         if want:
             due[a] = (want, version)
     if not due:
-        return {}
+        return {}, set()
     with ThreadPoolExecutor(max_workers=len(due)) as ex:
         answers = dict(zip(due, ex.map(lambda a: _ask_official(p, cfg, a, due[a][0]), due)))
     kept = []
@@ -183,9 +184,11 @@ def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age:
         p.state.mkdir(parents=True, exist_ok=True)
         with open(_asked_file(p), "a", encoding="utf-8") as fh:
             fh.write("".join(json.dumps(r) + "\n" for r in kept))
+        lost = None
     except OSError as e:                   # the rows come from this file
-        return {a: f"its answer could not be kept: {type(e).__name__}" for a in answers}
-    return {a: got.get("error") or "ok" for a, got in answers.items() if "quota" in got}
+        lost = f"its answer could not be kept: {type(e).__name__}"
+    asked = {a: got for a, got in answers.items() if "quota" in got}
+    return {a: got.get("error") or lost or "ok" for a, got in asked.items()}, {a for a, got in asked.items() if got["quota"]}
 
 
 def _current(p, agent: str, max_age: float) -> bool:
@@ -446,7 +449,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
             for a, got in zip(due, answers):       # one after the other: they share one file
                 remember(p, a, got)
             states = agents.readiness(p, cfg, names, max_age_min=max_age)
-    refreshed, requests = {}, []
+    refreshed, answered, requests = {}, set(), []
     if refresh:
         now = time.time()
         can = [a for a in quota.refresh_order() if a in names and a not in exclude and states[a]["installed"]
@@ -456,8 +459,8 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
             say_it = [a for a in names if a in agents.NAMES and a not in exclude and states[a]["installed"]
                       and (agents.get(a).ask_quota or agents.get(a).ask_models)
                       and _login(states[a], ran.get(a, none), now, max_age)["state"] == "yes"]
-            refreshed = _refresh_official(p, cfg, say_it, refresh == "stale", max_age)
-        can = [a for a in can if refreshed.get(a) != "ok" and not _current(p, a, max_age)]
+            refreshed, answered = _refresh_official(p, cfg, say_it, refresh == "stale", max_age)
+        can = [a for a in can if a not in answered and not _current(p, a, max_age)]
         got = (quota.maybe_refresh(p, cfg, can) if refresh == "stale" else quota.refresh(p, can)) if can else {}
         requests = [a for a, r in got.items() if r.get("source") == "probe" and not r.get("skipped")]
         refreshed.update({a: str(r.get("error") or r.get("skipped") or "ok")[:160] for a, r in got.items()})

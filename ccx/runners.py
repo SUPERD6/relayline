@@ -329,8 +329,9 @@ ASK_TIMEOUT = 15                # seconds for one such question (seen: 2 to 4.3)
 
 def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: float) -> list[str]:
     """Start a program that answers without a model, write `send` to it (one JSON object a line), and return its
-    output lines up to the first one `done` accepts, or all of them. It runs in an empty folder and is ended, with what
-    it started, when it is done or after `timeout` seconds (TimeoutError)."""
+    output lines up to the first one `done` accepts, or all of them; TimeoutError after `timeout` seconds. It runs in an
+    empty folder. Its input is closed when it is done; if it does not end by that, or is late, it is killed with what it
+    started (on Windows not what outlives a parent that has already ended)."""
     import queue
     import tempfile
     import threading
@@ -364,7 +365,10 @@ def converse(argv: list[str], send: list[dict], done, *, env: dict, timeout: flo
                 pass
             while True:
                 try:
-                    line = lines.get(timeout=max(0.0, until - time.monotonic()))
+                    left = until - time.monotonic()
+                    if left <= 0:          # also for one that never stops printing
+                        raise queue.Empty
+                    line = lines.get(timeout=left)
                 except queue.Empty:
                     kill_tree(proc.pid)
                     raise TimeoutError(f"no answer within {timeout:g} s") from None

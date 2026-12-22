@@ -1233,7 +1233,8 @@ Fresh boolean login results from `ccx doctor` also count, including OS keychain 
 never read and routing sends no login request. Snapshots live in `<hub>/ccx/agent-readiness.json`;
 only doctor's results are reused for `quota.auto_refresh_min` (no reuse when 0/false), tied to the canonical
 tool home. File-existence checks run on every call; a file modified after the doctor result invalidates even a
-negative cache immediately. Doctor timeouts/launch errors are Unknown and never cached as logged out. File presence does
+negative cache immediately. For a tool without a login file (Antigravity) a "logged out" counts 5 minutes at most, then
+the login is Unknown again. Doctor timeouts/launch errors are Unknown and never cached as logged out. File presence does
 not prove that a token remains valid. Configured providers retain their environment-key and budget gates.
 
 | Tier | Work | Codex | Claude Code | Gemini CLI (experimental) |

@@ -136,7 +136,9 @@ def _login_ok(agent: str) -> bool | None:
     try:
         return bool(json.loads(r.stdout).get("loggedIn"))
     except (json.JSONDecodeError, AttributeError):
-        return r.returncode == 0 and "not logged in" not in out.lower()
+        if "not logged in" in out.lower():
+            return False
+        return {0: True, 1: False}.get(r.returncode)       # another exit code is no answer (as available.login_answer)
 
 
 PLUGIN_SOURCE = "SUPERD6/relayline"     # the repository is its own marketplace (.claude-plugin/marketplace.json)

@@ -551,6 +551,40 @@ def test_an_answer_that_cannot_be_kept_is_said(monkeypatch, real_start, tmp_path
     assert "could not be kept" in got["refreshed"]["antigravity"] and r["usable"] == "unknown"
 
 
+def test_codex_is_not_asked_through_a_model_when_only_the_file_failed(monkeypatch, real_start, tmp_path):
+    installed(monkeypatch, ("codex",))
+    logged_in("codex")
+    monkeypatch.setenv("FAKE_CODEX_LIMITS", json.dumps({"primary": {"usedPercent": 30, "windowDurationMins": WEEK}}))
+    monkeypatch.setattr(available, "_asked_file", lambda p: tmp_path)
+    got = available.survey(paths(), load_config(paths()), ["codex"], refresh=True)      # _probe_agent fails the test
+    assert "could not be kept" in got["refreshed"]["codex"] and got["requests"] == []
+
+
+def test_one_that_never_stops_printing_is_ended(asks):
+    import sys
+    from ccx import runners
+    began = time.time()
+    with pytest.raises(TimeoutError):
+        runners.converse([sys.executable, "-c", "while True: print('x', flush=True)"], [],
+                         lambda line: time.sleep(0.001), env=dict(os.environ), timeout=1)
+    assert time.time() - began < 8
+
+
+@pytest.mark.parametrize("code, state, setup_says", [(1, "WARN", False), (3, "Unknown", None)])
+def test_doctor_and_setup_read_the_exit_code_alike(monkeypatch, asks, capsys, code, state, setup_says):
+    from ccx import setup
+    from ccx.runners import cli_version
+    installed(monkeypatch, ("antigravity",))
+    monkeypatch.setenv("FAKE_AGY_VERSION", "1.6.2")
+    monkeypatch.setenv("FAKE_AGY_LOGIN", str(code))
+    doctor.doctor(paths(), verbose=True)
+    line = next(x for x in capsys.readouterr().out.splitlines() if "antigravity login" in x)
+    assert state in line and "FAIL" not in line
+    cli_version.cache_clear()              # kept for the whole process: another test's version
+    assert setup._login_ok("antigravity") is setup_says
+    cli_version.cache_clear()
+
+
 def test_pick_ranks_by_the_quota_the_models_use(monkeypatch):
     installed(monkeypatch, ())
 
@@ -635,6 +669,7 @@ def test_handing_out_work_asks_only_when_the_reading_is_old_and_once(monkeypatch
 def test_the_account_is_never_shown():
     assert available.login_answer(0, "Signed in as notme@example.com (Google OAuth).") == (
         True, "Signed in as <account> (Google OAuth).")
+    assert "brien" not in available.login_answer(0, "Signed in as o'brien@example.com")[1]
     assert available.login_answer(1, "Not signed in.") == (False, "Not signed in.")
     assert available.login_answer(3, "keyring locked for a@b.co") == (None, "keyring locked for <account>")
     for indent in (None, 2):                                               # JSON is read first, whatever else it names
