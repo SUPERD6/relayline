@@ -31,6 +31,8 @@ from .runners import exe_path, real_objects
 _WT_RACE = re.compile(r"worktrees[\\/][^\\/\r\n]+[\\/](commondir|gitdir)")
 _WT_LOCKS: dict[str, threading.Lock] = {}
 _WT_LOCKS_GUARD = threading.Lock()
+
+
 def worktree_path(root: Path, run_id: str, location: str = "sibling") -> Path:
     """The configured layout for a new worktree, with one spelling for symlinks and Windows short names."""
     root = canonical(root)
