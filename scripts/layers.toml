@@ -163,6 +163,7 @@ work = [
     "lanes",
     "leadmodel",
     "leadview",
+    "livecap",
     "merge",
     "namecheck",
     "nested",
