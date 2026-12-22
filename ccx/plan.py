@@ -564,10 +564,12 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     to = candidates[0]
     b, guess = (req.route or {}).get("b"), (req.route or {}).get("b_from")
     tier = failed.get("tier") or req.tier
-    if b is not None and not (guess and tier in cfg["tiers"]):      # picked by the words of the task: so is the next one
+    if guess and tier not in cfg["tiers"]:             # guessed from a tier: the other vendor's model for that tier
+        tier = tier_for_difficulty(cfg, "default", b)
+    if b is not None and not guess:
         try:
-            pk = learn.pick(p, float(b), candidates, (req.route or {}).get("tradeoff", "save"), mode=req.mode,
-                            allow=in_tiers(cfg, allow) if guess else allow)
+            pk = learn.pick(p, float(b), candidates,
+                            (req.route or {}).get("tradeoff", "save"), mode=req.mode, allow=allow)
             return _rung_spec(pk["rung"]) | {"why": ranked.get("why", "")}
         except Exception:  # noqa: BLE001
             pass

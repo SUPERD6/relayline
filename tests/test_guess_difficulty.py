@@ -105,6 +105,16 @@ def test_only_models_of_the_tiers_table_and_the_list(p):
     assert ask(p, none, to="codex")[1]["source"] == "keywords"
 
 
+def test_the_strict_start_keeps_to_the_tiers_table_too(p):
+    cfg = conf(p, strict_escalate=True)
+    cfg["tiers"] = {t: {**row, **({"claude": {"model": "opus", "effort": "high"}} if t != "T1" else {})}
+                    for t, row in cfg["tiers"].items()}
+    route = {"b": 2.5, "b_from": "keywords", "source": "task-routing", "rung": "claude:haiku:low", "ladder": []}
+    req = SimpleNamespace(to="claude", model="haiku", effort="low", pinned=False, route=route, mode="write", check=None,
+                          brief=BRIEF)
+    assert {r["model"] for r in plan._plan(req, p, cfg, 1)} == {"opus"}         # not sonnet
+
+
 def test_a_model_not_rated_yet_does_not_shut_its_tool_out(p):
     teach(p, "claude:sonnet:medium", 0.0)
     cfg = conf(p)
@@ -116,12 +126,12 @@ def test_a_model_not_rated_yet_does_not_shut_its_tool_out(p):
 @pytest.mark.parametrize("tier", ["T2", None])
 def test_the_swap_after_a_quota_stop_keeps_to_the_tiers_table(p, monkeypatch, tier):
     cfg = conf(p)
-    cfg["tiers"] = {**cfg["tiers"], **{t: {**cfg["tiers"][t], "claude": {"model": "opus", "effort": "high"}}
-                                       for t in ("T1", "T2", "T3", "T4")}}
+    cfg["tiers"] = {**cfg["tiers"], **{t: {**cfg["tiers"][t], "claude": {"model": f"new-{t}", "effort": "high"}}
+                                       for t in ("T1", "T2", "T3", "T4")}}           # models nothing rates yet
     monkeypatch.setattr(plan, "_switch_candidates", lambda *a: ({"candidates": ["claude"]}, ["claude"], []))
     req = SimpleNamespace(route={"b": 4.0, "b_from": "keywords"}, tier=tier or "auto", mode="write")
     got = plan._fallback_target(req, p, cfg, {"agent": "codex", "tier": tier})
-    assert got["rung"] == "claude:opus:high" and got.get("tier") == tier
+    assert (got["rung"], got["tier"]) == ("claude:new-T2:high", "T2")
     req.route.pop("b_from")                                                    # a given difficulty: as before
     assert plan._fallback_target(req, p, cfg, {"agent": "codex", "tier": tier})["model"] == "sonnet"
 
