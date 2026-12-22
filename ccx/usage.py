@@ -412,7 +412,7 @@ class RolloutFolder:
         elif typ == "event_msg" and (count := codex_log.token_count(pl)):
             cur, last = count
             if t is not None and (self.quota_since is None or t >= self.quota_since):
-                from .ledger import _is_finite_num as known
+                from .metering import _is_finite_num as known
                 for win, used, minutes, resets in codex_log.rate_windows(pl) or ():
                     if known(used):                        # a percent in another form is not one (quota.py counts it)
                         self.quota.append((t, win, minutes if known(minutes) else None, used, resets if known(resets) else None))
@@ -659,7 +659,7 @@ def lead_events(since: float, exclude: set[str], cfg: dict | None = None,
                 failed: list | None = None) -> tuple[list[dict], list[dict]]:
     """Every reading tool's lead turns since `since`. A tool whose reader fails is left out and named in `failed`
     as (tool, why), so one broken reader does not take the whole report down (#1199 step 4)."""
-    from .ledger import billing_config, quota_units
+    from .metering import billing_config, quota_units
     cfg = load_config() if cfg is None else cfg
     billing_config(cfg)
     from . import sessions
@@ -691,7 +691,7 @@ def window_usage(agent: str, start: float, end: float | None, exclude: set[str],
     memo: dict = {}
     evs = sessions.events(agent, start, exclude, memo=memo)[0]      # a tool whose sessions are not read: none (#1199 step 4)
     tot = usage_dict()
-    from .ledger import billing_config, quota_units
+    from .metering import billing_config, quota_units
     cfg = load_config()
     billing = billing_config(cfg)
     units = 0.0

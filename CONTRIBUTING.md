@@ -58,7 +58,7 @@ and macOS with Rust 1.100.1. Linux also runs `cargo deny check`. The Python pack
     inside a mock to widen a race window. Never sleep or raise a timeout to wait for a result or hide a race.
   - Assert on what happened, not on how long it took. A test may not assume nothing else runs on the machine,
     and it stops any background process it started before it ends.
-- **Compare paths through `workspace.canonical()`.** In this repo, canonicalize paths before comparing, printing
+- **Compare paths through `workspace.canonical()`** (`gitpaths.canonical()`, the same function, in a module of an earlier layer). In this repo, canonicalize paths before comparing, printing
   or saving them in run records; construct test expectations with it too, not raw `tmp_path` values. macOS has
   `/var` symlinks to `/private/var`; Windows has 8.3 short names and `\\?\` prefixes. CI runs on Linux, Windows
   and macOS, so local spelling alone is not portable.
