@@ -1659,7 +1659,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     running sub-agent start yourselves is not stopped, and neither is the first git of a review that starts while the
     check command is still running. A repository the run itself makes counts too. The checks ccx runs outside a
     run (a pipeline, a merged batch, `ccx q accept`, `ccx relay continue`) and a relayed session are compared the same
-    way; such a check does not pass.
+    way; such a check does not pass. Another run that is at work in the repository when that happens ends the same way:
+    it keeps its receipt, and nothing of it is checked or accepted before the OK.
   - `--mode read` makes any of them analysis-only by request; Codex's is its read-only sandbox, Claude's is an allow-list with a pre-run command check (#706) and partial deny rules (#672), still not a write barrier (#650, #682); Gemini's plan mode and DeepSeek's read-only mode have not been tested as write barriers. Parallel writers go to separate git worktrees.
 - Worktree placement: `[worktree] location = "sibling"` keeps the existing default,
   `<repo parent>/.ccx-worktrees/<repo name>/<run_id>`. Set `ccx config set worktree.location inside` to put new

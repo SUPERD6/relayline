@@ -872,12 +872,16 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     `stop_file` (#828): once it is there the command is ended with its process tree, or not started; the result then
     has no verdict (`passed` None, `stopped` True).
     `watch_git` (#1656): a check that changed the repository's git config says so (`git_config_changed`), and does not
-    pass when git would start a program because of it (`git_held`). A run compares by itself, from its own start."""
+    pass when git would start a program because of it (`git_held`). A run compares by itself, from its own start.
+    While the repository is held, whoever caused that, the command is not started and does not pass either."""
     from . import gitconfig
     from .runners import without_launcher_vars
     from .check_shell import find_bash, needs_bash
 
-    holds.free(cwd, "git")              # #1656: a check may well start git
+    not_run: dict = {}
+    if gitconfig.settle(None, cwd, None, not_run):              # #1656: a check may well start git
+        return {"cmd": cmd, "exit": -1, "passed": False, "seconds": 0.0, **not_run,
+                "tail": "not started: " + gitconfig.said_held(not_run["git_held"])}
     git_config = gitconfig.state(cwd) if watch_git else None
     t0 = time.perf_counter()        # a duration: monotonic, unmoved by wall-clock changes (#392)
     ran = quote_k_expr(cmd)

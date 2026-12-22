@@ -142,7 +142,8 @@ def changed(before: State | None, cwd: Path | None = None) -> list[str]:
 
 def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by: str = "") -> bool:
     """Write what changed since `before` into the run's record (`by`: what did it, when it is no run). True when git
-    would act on some of it by itself: the repository is then held (holds.py) until a person has looked."""
+    would act on some of it by itself: the repository is then held (holds.py) until a person has looked. True as well
+    when somebody else's run got it held in the meantime: what comes next would start git there all the same."""
     names, risky = _changes(before, cwd)
     if names:
         # the ones that stop the run first: they are not what the limit leaves out
@@ -154,15 +155,18 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
                    why="ccx starts no git and no sub-agent in this repository, and you should run no git there either, "
                        f"because {by or f'run {run_id}'} changed settings that make git start a program or read from "
                        "another place")
-    return bool(risky)
+    elif other := holds.held(cwd, "git"):
+        record["git_held"] = (other["names"] or [UNREADABLE])[:KEPT]
+    return bool(record.get("git_held"))
 
 
 def note(out: dict, names: list[str] | None, held: list[str] | None = None) -> None:
     """Put them on a receipt. Without `held` it is a warning, which changes no result and no gate."""
     if names:
         out["git_config_changed"] = names
-        if held:
-            out["git_held"] = held
+    if held:
+        out["git_held"] = held
+    if names or held:
         out["needs_lead"] = (((out["needs_lead"] + "; ") if out.get("needs_lead") else "")
                              + (said_held(held) if held else said(names)))
 
@@ -173,7 +177,7 @@ def said(names: list[str]) -> str:
 
 
 def said_held(names: list[str]) -> str:
-    return (f"git_config: settings that make git start a program or read from another place changed during this run "
+    return (f"git_config: settings that make git start a program or read from another place changed while this ran "
             f"({holds.listed(names)}); nothing was checked, reviewed or accepted after that, and ccx starts no "
             "git and no sub-agent in this repository until a person has looked: run no git here either, ask the person to "
             "open the repository's .git/config in an editor and then type `ccx held --ok` in a terminal")

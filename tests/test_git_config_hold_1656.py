@@ -26,6 +26,18 @@ from test_queue_rejected_1224 import RejectEnv, checked_output  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
+
+def by_somebody_else(env, hub, work):
+    """(path, text) of the record that holds `work` because of another run: written while something here works."""
+    config = work / ".git" / "config"
+    with mock.patch.dict(os.environ, env):
+        holds.hold("git", work, look_at=config, names=["core.hookspath"], repo=config.parent, why="run r1 did it")
+    (f,) = hub.rglob("held/*.json")
+    text = f.read_text(encoding="utf-8")
+    assert ";" not in text                    # FAKE_WRITE puts one between two files
+    f.unlink()
+    return f, text
+
 # one line per key of git's documentation that names a program, or sends git to other settings or another address
 STARTS_OR_LEADS_AWAY = """
 alias.st core.alternateRefsCommand core.askPass core.editor core.fsmonitor core.gitProxy core.hooksPath core.pager
@@ -196,6 +208,54 @@ class TestTheRunEndsThere(Held):
                 if "on" not in extra:      # a review starts beside the check, and its first git may meet the change;
                     self.no_git()          # the check itself runs what the sub-agent wrote, so that opens nothing new
 
+    def test_a_run_that_ends_while_somebody_else_s_holds_it_keeps_its_receipt(self):
+        f, text = by_somebody_else(self.env, self.hub, self.work)
+        self.plant = {"FAKE_TOUCH": "1", "FAKE_WRITE": f"{f}={text}"}
+        for extra in (("--check", 'python -c "print(1)"'), ()):
+            with self.subTest(extra):
+                f.unlink(missing_ok=True)
+                out, r = self.go(*extra)
+                self.assertEqual((out["ok"], out["kind"], out["git_held"]), (False, "env", ["core.hookspath"]), out)
+                self.assertIn("ccx held --ok", out["needs_lead"])
+                rec = self.record(out["run_id"])
+                self.assertEqual((rec["state"], rec["result"]["status"]), ("finished", "done"))
+                self.assertIsNone(rec.get("review"))
+        f.unlink()
+        self.plant = {}
+        r = self.ccx("resume", out["run_id"], "--check", 'python -c "print(1)"', env={})
+        self.assertTrue(json.loads(r.stdout)["ok"], r.stdout + r.stderr)
+
+    def test_a_check_in_a_held_repository_is_not_started(self):
+        f, text = by_somebody_else(self.env, self.hub, self.work)
+        ran = self.top / "ran"
+        with mock.patch.dict(os.environ, self.env):
+            script = self.top / "hold.py"
+            script.write_text(f"open({str(ran)!r}, 'w').close()\n"
+                              f"open({str(f)!r}, 'w', encoding='utf-8').write({text!r})\n", encoding="utf-8")
+            cmd = f'python "{script}"'
+            during = workspace.run_check(cmd, self.work)                   # held while it runs
+            ran.unlink()
+            after = workspace.run_check(cmd, self.work)
+        self.assertFalse(ran.exists())
+        for got, code in ((during, 0), (after, -1)):
+            self.assertEqual((got["passed"], got["exit"], got["git_held"]), (False, code, ["core.hookspath"]), got)
+            self.assertIn("ccx held --ok", got["tail"])
+
+    def test_a_fix_round_that_cannot_start_leaves_the_review_s_result(self):
+        from ccx import delegate, review
+        f, text = by_somebody_else(self.env, self.hub, self.work)
+        env = {**self.env, "FAKE_TOUCH": "1", "FAKE_REVIEW": "issues,pass"}
+        real = review.fix_rereview
+
+        def then(*a, **kw):
+            f.write_text(text, encoding="utf-8")
+            return real(*a, **kw)
+        with mock.patch.dict(os.environ, env), mock.patch.object(review, "fix_rereview", then):
+            rec = delegate.run(delegate.Request(to="codex", brief="change it", cwd=self.work, mode="write",
+                                                caller="user", review="on"), Paths(self.hub))
+        self.assertEqual((rec["kind"], rec["git_held"]), ("review_issues", ["core.hookspath"]), rec)
+        self.assertEqual(self.record(rec["run_id"])["git_held"], ["core.hookspath"])
+
     def test_a_run_out_of_quota_keeps_that_and_is_not_handed_on(self):
         out, _ = self.go("--review", "off", FAKE_STATUS_CODEX="quota_after_work")
         rec = self.record(out["run_id"])
@@ -361,26 +421,22 @@ class TestPipelineStops(Base):
         self.assertNotIn("outside_changes_accepted", got)
 
     def test_a_hold_by_somebody_else_s_run_does_not_hide_the_build_from_the_reviewer(self):
-        config = self.work / ".git" / "config"
-        plain, write = config.read_text(encoding="utf-8"), self.env["FAKE_WRITE_CODEX"]
-        with mock.patch.dict(os.environ, self.env):
-            holds.hold("git", self.work, look_at=config, names=["core.hookspath"], repo=config.parent,
-                       why="run r1 did it")
-        (f,) = self.hub.rglob("held/*.json")
-        text = f.read_text(encoding="utf-8")
-        self.assertNotIn(";", text)
-        f.unlink()
-        self.env["FAKE_WRITE_CODEX"] = f"{write};{f}={text}"              # it comes while the build works
-        out = self.go("change x to 2", code=1)
-        self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
-        self.assertIn("ccx held", out["why"])
-        self.release(plain)
-        got = self.go_on(out, FAKE_WRITE_CODEX=write)
-        self.assertEqual(got["state"], "done", got)
-        brief = [x for x in self.prompts("claude") if "x = 2" in x]
-        self.assertTrue(brief, self.prompts("claude")[-1])
-        self.assertNotIn("not by the builder", brief[-1])
-        self.assertEqual(got["resumes"][0]["unclear_changes"], ["a.py"])
+        write = self.env["FAKE_WRITE_CODEX"]
+        f, text = by_somebody_else(self.env, self.hub, self.work)
+        for extra in ((), ("--check", f'"{sys.executable}" -c 0')):
+            with self.subTest(extra):
+                (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
+                self.env["FAKE_WRITE_CODEX"] = f"{write};{f}={text}"              # it comes while the build works
+                out = self.go(*extra, "change x to 2", code=1)
+                self.assertEqual((out["state"], out["stopped_at"]), ("failed", "build"), out)
+                self.assertIn("ccx held", out["why"])
+                f.unlink()
+                got = self.go_on(out, FAKE_WRITE_CODEX=write)
+                self.assertEqual(got["state"], "done", got)
+                brief = [x for x in self.prompts("claude") if "x = 2" in x]
+                self.assertTrue(brief, self.prompts("claude")[-1])
+                self.assertNotIn("not by the builder", brief[-1])
+                self.assertEqual(got["resumes"][0]["unclear_changes"], ["a.py"])
 
     def test_after_the_hold_the_reviewer_still_sees_what_that_stage_did(self):
         config, text = self.plant()
@@ -428,6 +484,31 @@ class TestAccept(RejectEnv):
         out = self.accept(two, "--check", 'python -c "raise SystemExit(1)"', code=2)      # settled as after a cut-off
         self.assertEqual([x["id"] for x in out["rolled_back"]], [two], out)
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), stuck["prev"])
+
+    def test_a_hold_by_somebody_else_s_run_during_the_check_stops_it_the_same_way(self):
+        f, text = by_somebody_else(self.env, self.hub, self.work)
+        plant = Path(self.tmp.name) / "plant.py"
+        plant.write_text("import os\nif os.path.exists('b.txt'):\n"
+                         f"    open({str(f)!r}, 'w', encoding='utf-8').write({text!r})\n", encoding="utf-8")
+        one = self.piece("one", {"a.txt": "a\n"}, status="unverified")
+        two = self.piece("two", {"b.txt": "b\n"}, status="unverified")
+        out = self.accept(one, two, "--check", self.check, code=2)
+        self.assertEqual([x["id"] for x in out["accepted"]], [one])
+        self.assertEqual([x["id"] for x in out["rollback_failed"]], [two])
+        f.unlink()
+        out = self.accept(two, "--check", 'python -c "print(1)"')
+        self.assertEqual([x["id"] for x in out["accepted"]], [two], out)
+
+    def test_a_piece_that_could_not_start_is_no_failure_of_it(self):
+        f, text = by_somebody_else(self.env, self.hub, self.work)
+        self.q("add", "one", "--brief", "one", "--minutes", "5")
+        f.write_text(text, encoding="utf-8")
+        for _ in range(3):
+            r = self.ccx("q", "run", "--max", "1")
+            self.assertIn("ccx held", r.stdout + r.stderr)
+            self.assertIn("--ok", r.stdout + r.stderr)
+        (item,) = self.items().values()
+        self.assertEqual((item["status"], item.get("failures") or 0, item.get("run")), ("todo", 0, None), item)
 
     def test_after_the_hold_a_check_that_passes_accepts_it(self):
         two = self.piece("two", {"b.txt": "b\n"}, status="unverified")

@@ -2632,6 +2632,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             record["stop_requested"] = True
             _write_record(run_dir, record)
             return record
+        except holds.Held:                 # #1656: nothing started: the review's issues stay the final result
+            look_at_git_config()
+            _write_record(run_dir, record)
+            return record
         except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models
             # nothing started: like a capped fix round, the review's issues stay the final result (kind review_issues)
             _stopped_by_list(record, {"step": FIX_ROUND_STEP, "agent": req.to,

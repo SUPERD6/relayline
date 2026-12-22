@@ -757,6 +757,13 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": str(e)}
         return {"id": it["id"], "skipped": str(e)}
     except Exception as e:  # noqa: BLE001
+        if isinstance(e, holds.Held) and not isinstance(rec, dict) and (not live or _dropped_empty_run(p, live)):
+            # #1656: a person has to look at the repository first. The piece never started: no failure of it
+            if live:
+                _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=str(e))
+            if got is not None:
+                got["stop"] = {"stopped": "held", "ask": str(e)}
+            return {"id": it["id"], "skipped": str(e)}
         why = f"{type(e).__name__}: {e}"[:300]
         row = {"id": it["id"], "status": "failed", "error": why}
         ran = {}

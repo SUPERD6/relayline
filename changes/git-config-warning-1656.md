@@ -4,4 +4,5 @@
   the others in git's documentation), the run ends there: no check, no review, no takeover (`kind: env`, `git_held`), and
   ccx starts no git and no sub-agent in that repository until a person has looked and typed `ccx held --ok` in a
   terminal. The file is never changed back. A check
-  that ccx runs outside a run, and a session started by `ccx relay continue`, are compared the same way (#1656).
+  that ccx runs outside a run, and a session started by `ccx relay continue`, are compared the same way. Another run at
+  work there at the time ends the same way and keeps its receipt (#1656).
