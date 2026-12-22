@@ -578,7 +578,7 @@ class Jobs:
     def _files(self, rec: dict) -> tuple[list[str], str | None]:
         """(the files the job changed, a word on where the list is from unless git recorded it when the job ended)."""
         from .relaypack import changed
-        from .workspace import _git_z, _names_of, git_base, run_snapshot, worktree_repo
+        from .workspace import _git_z, _names_of, git_base, run_snapshot, untracked_by_run, worktree_repo
         said = [str(x) for x in (rec.get("result") or {}).get("files_changed") or []]
         cwd = Path(rec.get("cwd") or self.project)
         try:
@@ -588,7 +588,8 @@ class Jobs:
                 rc, names = _git_z(repo, "diff", "--no-renames", "--name-only", git_base(snap), str(after["tree"]))
                 now, before = _names_of(after["untracked"]), _names_of(snap.get("untracked") or [])
                 if rc == 0 and now is not None and before is not None:
-                    return sorted(n for n in {*names, *(now - before)} if not n.startswith(".ccx/")), None
+                    ours = {*names, *(now - before), *untracked_by_run(snap)}
+                    return sorted(n for n in ours if not n.startswith(".ccx/")), None
             elif snap:
                 names, source = changed(self.p, rec, cwd)
                 if source == "job":
@@ -599,10 +600,11 @@ class Jobs:
 
     def _later_edits(self, rec: dict) -> str:
         """What to say above a diff made now: is the folder still as the job left it?"""
-        from .workspace import run_snapshot, tree_state
+        from .workspace import run_snapshot, tree_state, untracked_by_run
         try:
-            after = (run_snapshot(self.p, rec) or {}).get("after")
-            if after and tree_state(Path(rec["cwd"])) == after:
+            snap = run_snapshot(self.p, rec) or {}
+            after = snap.get("after")
+            if after and tree_state(Path(rec["cwd"])) == after and all(untracked_by_run(snap).values()):
                 return ""
         except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
             after = None
