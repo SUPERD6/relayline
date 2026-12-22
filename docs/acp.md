@@ -41,8 +41,10 @@ terminal access of its own. What agy does without asking is decided by its mode,
 ## No model needed
 
 `ccx run "task" --to antigravity` now runs on the model the account is set to; with or without ACP. The run shows as
-`default/default`, and what was really used is in the run record when agy reports it. `--model <slug>` (from `agy models`) still picks one, and
-`[tiers.*]` rows still win over the account's choice. With `security.allowed_models` naming antigravity models, a run without `--model` is refused, because ccx cannot
+`default/default`; over ACP the model agy reports is in the run's own log (`events.<n>.log`, the `acp.session` line), and in
+the run record only for a pinned run. `--model <slug>` (from `agy models`) still picks one, and
+`[tiers.*]` rows still win over the account's choice, each for its own tier: a task that lands on a tier without a row
+runs on the account's model. With `security.allowed_models` naming antigravity models, a run without `--model` is refused, because ccx cannot
 know beforehand which model it would be; list `antigravity:default` to allow it. ccx still never picks Antigravity by
 itself without a tier row.
 
@@ -62,7 +64,7 @@ once, so this measures the way itself, not a model, and says nothing about quali
 | | agy's own flags | over ACP |
 |---|---|---|
 | Finished, file right | 3/3 | 3/3 |
-| Seconds in all / until the session was open | 1.3 / 0.5 | 1.4 / 0.6 |
+| Seconds in all / until the session was open | 1.0 / 0.5 | 1.0 / 0.5 |
 | First request to the model, bytes | 51,939 | 50,764 |
 | Extra request for a conversation title (small model), bytes | 2,659 | 2,665 |
 | Stopped, nothing left running | 3/3 | 3/3 |
@@ -74,9 +76,11 @@ whichever way it is started. The difference is that a refused request no longer 
 ## Limits
 
 - Over ACP: not run with a signed-in account and not on Windows (#613). Linux only, against the stand-in.
-- Out of quota: with a hard HTTP 429 from the stand-in, agy over ACP kept retrying for more than 280 seconds without a
-  word; on its own flags it gave up after about 22 seconds, without naming the quota. ccx recognises the quota when agy
-  says so; when it stays silent the time limit (`defaults.timeout_sec`, `run.stall_minutes`) ends the run.
+- **Out of quota this way is worse.** With a hard HTTP 429 from the stand-in, agy over ACP kept retrying for more than 280
+  seconds without a word; on its own flags it gave up after about 22 seconds, without naming the quota. ccx recognises
+  the quota, and can go on with another agent, only when agy says so. While it stays silent nothing but the time limit
+  ends the run: 30 minutes as shipped (`defaults.timeout_sec`), sooner with `run.stall_minutes`, which is off unless you set it.
+  What a signed-in account does at its limit is not known yet.
 - agy writes to the system's temporary folder without asking in every mode, `plan` included. `plan` is not a read-only
   guarantee; ccx does not check whether a read run changed files.
 - In `accept-edits`, edits inside the task's folder go through and commands are refused, tests included.

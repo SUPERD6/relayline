@@ -37,8 +37,9 @@ agy 有些事不问就做，那由它的模式决定，不由 ccx 决定，见�
 
 ## 不用再写型号
 
-`ccx run "任务" --to antigravity` 现在直接用账号里设的那个型号，两种接法都一样。运行显示为 `default/default`，agy 报了实际型号时会记在运行记录里。
-`--model <型号名>`（从 `agy models` 里取）照样能指定，`[tiers.*]` 里配的型号也仍然优先。`security.allowed_models` 限制了 antigravity
+`ccx run "任务" --to antigravity` 现在直接用账号里设的那个型号，两种接法都一样。运行显示为 `default/default`；走 ACP 时，agy 报的实际型号在这次运行自己的日志里
+（`events.<n>.log` 的 `acp.session` 那一行），只有固定了型号的运行才写进运行记录。
+`--model <型号名>`（从 `agy models` 里取）照样能指定，`[tiers.*]` 里配的型号也仍然优先，但只管自己那一档：任务落在没配的那一档时，用账号里的型号。`security.allowed_models` 限制了 antigravity
 的型号时，不写 `--model` 会被拒绝，因为 ccx 事先不知道会用到哪个型号；要允许就把 `antigravity:default` 加进名单。没配型号时，ccx 仍然不会自己挑中 Antigravity。
 
 ## 两种接法怎么对比
@@ -55,7 +56,7 @@ python scripts/compare_ways.py --yes       # 每种接法跑一件小事，再�
 | | agy 自己的参数 | 走 ACP |
 |---|---|---|
 | 做完且文件正确 | 3/3 | 3/3 |
-| 总秒数 / 会话打开前的秒数 | 1.3 / 0.5 | 1.4 / 0.6 |
+| 总秒数 / 会话打开前的秒数 | 1.0 / 0.5 | 1.0 / 0.5 |
 | 第一次发给模型的字节数 | 51,939 | 50,764 |
 | 另发一次给对话起标题（小模型）的字节数 | 2,659 | 2,665 |
 | 停掉后没有进程留下 | 3/3 | 3/3 |
@@ -67,8 +68,9 @@ python scripts/compare_ways.py --yes       # 每种接法跑一件小事，再�
 ## 限制
 
 - ACP 接法没用登录的账号跑过，也没在 Windows 上跑过（#613）；只在 Linux 上对着替身跑过。
-- 额度用完：替身一直返回 HTTP 429 时，走 ACP 的 agy 不出声地重试了 280 多秒；用它自己的参数时约 22 秒后放弃，但也没说是额度问题。
-  agy 说出来时 ccx 认得；它不出声时，靠时限（`defaults.timeout_sec`、`run.stall_minutes`）结束。
+- **额度用完时，这种接法更差。** 替身一直返回 HTTP 429 时，走 ACP 的 agy 不出声地重试了 280 多秒；用它自己的参数时约 22 秒后放弃，但也没说是额度问题。
+  只有 agy 说出来，ccx 才认得，也才能换别家接着做。它不出声时只有时限能结束：出厂是 30 分钟（`defaults.timeout_sec`），
+  设了 `run.stall_minutes` 会更早，但它出厂是关的。真账号用到上限时会怎样，还不知道。
 - agy 在任何模式下（包括 `plan`）写系统临时目录都不问。`plan` 不保证只读，ccx 也不检查只读运行有没有改文件。
 - `accept-edits` 模式下，任务目录里的修改能做，命令一律被拒，包括跑测试。
 

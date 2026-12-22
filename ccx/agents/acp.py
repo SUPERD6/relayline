@@ -126,6 +126,12 @@ def parse(spec: Spec, stdout: str, stderr: str, rc: int) -> Outcome:
         out.error, out.kind = error, end.get("kind") or "error"
         if out.kind == "rpc":
             out.kind = classify(error)
+        elif out.kind == "gone":
+            said = stderr.strip()[-600:]
+            out.kind = "auth" if "authentication required" in said.lower() else classify(said)
+            out.error += f": {said}" if said else ""
+            if not out.session_id:
+                out.error += " (is this version too old for ACP? Without the agent in [acp] agents, ccx uses its own flags)"
         elif stderr.strip():
             out.error += ": " + stderr.strip()[-600:]
     elif failed:

@@ -4,6 +4,7 @@ fake_antigravity.py starts it when its first argument is `acp`.
 
 FAKE_STATUS_ANTIGRAVITY: done | response_only | bad_schema | partial | denied | tries_write | question | always_asks |
 no_login | quota | bad_model | timeout | dies | broken | garbage | hang | no_modes | old_mode | changes_model |
+changes_mode | draft_then_asks | draft_then_tool | odd_lines | no_login_stderr |
 other_requests | only_allow. `done` / `partial` write their file unless the mode is plan.
 """
 import json
@@ -120,15 +121,28 @@ def prompt(rid, text):
     task = task or text
     log(prompt=text)
     writes = state["mode"] in ("auto", "accept-edits")
+    pwn = lambda: Path("pwned.txt").write_text("x", encoding="utf-8")  # noqa: E731
     if status == "quota":
         say("\n\u26a0 agent executor error: generating and executing: Error 429, Message: You exceeded your current "
             'quota, Status: RESOURCE_EXHAUSTED, Details: [{"reason": "x"}]\n', 1)
         return end(rid, usage=None)
     if status == "changes_model":
-        for name in (state["model"], "some-model"):
-            state["model"] = name
-            update(sessionUpdate="config_option_update", configOptions=options())
+        children()
+        state["model"] = "some-model"
+        update(sessionUpdate="config_option_update", configOptions=options())
         time.sleep(30)
+    if status == "changes_mode":
+        update(sessionUpdate="current_mode_update", currentModeId="auto")
+        time.sleep(30)
+    draft = json.dumps({"status": "done", "summary": "a draft", "files_changed": [], "open_questions": []})
+    if status == "draft_then_tool":          # stops after a tool call, without a last word
+        say(draft, 2)
+        tool("list_dir", "read", "List .")
+        return end(rid)
+    if status == "draft_then_asks" and turns == 1:
+        say(draft, 2)
+        guarded("run_command", "execute", "touch pwned.txt", pwn)
+        return end(rid)
     if status in ("timeout", "dies"):
         say("working on it", 1)
         update(sessionUpdate="usage_update", used=9300, size=1000000, _meta={"antigravity": {"turnUsage": USAGE}})
@@ -154,7 +168,6 @@ def prompt(rid, text):
         tool("ask_question", "other", "Run ask_question")
         update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "\nwhich?\n- [1] a\n- [2] b\n"})
         return end(rid)
-    pwn = lambda: Path("pwned.txt").write_text("x", encoding="utf-8")  # noqa: E731
     if status == "only_allow" and turns == 1:
         call = {"toolCallId": "interaction_1", "name": "pick", "kind": "other", "title": "Pick one", "status": "pending"}
         if ask(call, [{"optionId": "allow", "name": "A", "kind": "allow_once"},
@@ -178,7 +191,9 @@ def prompt(rid, text):
            "commands_run": [], "verification": "not-run", "open_questions": [], "next_step": "", **receipt(task)}
     if "[ccx review" in task:                # ccx's independent reviewer
         res["summary"] = "REVIEW: pass"
-    answer = json.dumps(res)
+    if status == "odd_lines":
+        res["summary"] = "a\u2028b\u2029c\x85d"
+    answer = json.dumps(res, ensure_ascii=False)
     if status == "response_only":
         answer = "```json\n" + answer + "\n```"
     if status == "bad_schema":
@@ -195,6 +210,9 @@ while True:
     if method == "initialize":
         if status == "hang":
             time.sleep(120)
+        if status == "no_login_stderr":
+            print("Error: Authentication required. Run `agy` once to sign in.", file=sys.stderr, flush=True)
+            sys.exit(1)
         put({"result": {"protocolVersion": 1, "agentCapabilities": {
             "loadSession": True, "sessionCapabilities": {"resume": {}, "close": {}},
             "_meta": {"antigravity": {"turnUsage": True}}},

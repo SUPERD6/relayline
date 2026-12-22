@@ -16,13 +16,23 @@ from test_adapter_contract import PLAN, WAYS, WRITE, Contract, gone
 from test_antigravity import AgyEnv
 from test_ccx import FAKES
 
-from ccx import actual_model
+from ccx import actual_model, learn
 from ccx.agents import acp, acp_client, get, own_model
+from ccx.pipeline import same_model
 
 
 class Direct(unittest.TestCase):
     way = WAYS[1]
     setUp, end_leftovers, go, files = Contract.setUp, Contract.end_leftovers, Contract.go, Contract.files
+
+    all_gone = Contract.all_gone
+
+    def stdout(self, status, *args):
+        """What the client prints, started by itself."""
+        env = {**os.environ, "FAKE_STATUS_ANTIGRAVITY": status, "FAKE_LOG": str(self.state / "log")}
+        r = subprocess.run([sys.executable, "-I", str(acp.CLIENT), *args, "--", sys.executable,
+                            str(FAKES / "fake_antigravity.py"), "acp"], input=b"x", capture_output=True, cwd=self.cwd, env=env)
+        return r.stdout.decode("utf-8")
 
     def log(self, key):
         f = self.state / "log"
@@ -115,10 +125,25 @@ class TestModeAndModel(Direct):
         self.assertIn("gemini-4-hydrogen, gemini-4-neon, some-model", oc.error)
         self.assertEqual(self.log("prompt"), [])
 
-    def test_a_change_of_model_during_the_run_stops_it(self):
+    def test_a_change_during_the_run_stops_it_and_what_it_had_started(self):
+        t0 = time.monotonic()
         oc = self.go("changes_model")
-        self.assertEqual((oc.ok, oc.kind), (False, "model"))
+        # not kind "model": that would put the model it was given down as one this account cannot use
+        self.assertEqual((oc.ok, oc.kind), (False, "error"))
         self.assertIn("from gemini-4-hydrogen to some-model", oc.error)
+        self.all_gone()
+        self.assertLess(time.monotonic() - t0, 10)
+        oc = self.go("changes_mode", perm=PLAN)
+        self.assertEqual((oc.ok, oc.kind), (False, "error"))
+        self.assertIn("changed its mode from plan to auto", oc.error)
+
+    def test_the_model_it_ran_on_is_written_as_it_was_asked_for(self):
+        for asked, used in (("gemini-4-hydrogen-low", "gemini-4-hydrogen-low"), ("some-model", "some-model")):
+            so = self.stdout("done", "--model", asked)
+            self.assertEqual(actual_model.read("antigravity", so, "s", 0, False, {}), used)
+        aliases = get("antigravity").model_aliases
+        self.assertIsNone(same_model(acp.ACCOUNT_MODEL, "gemini-4-neon", aliases))       # nothing to compare with
+        self.assertFalse(same_model("some-model", "gemini-4-neon", aliases))
 
 
 class TestStream(Direct):
@@ -130,10 +155,25 @@ class TestStream(Direct):
         self.assertLess(time.monotonic() - t0, 20)
 
     def test_other_lines_on_stdout_are_passed_over(self):
-        with mock.patch.object(acp_client, "HANDSHAKE_S", 5):
-            oc = self.go("garbage")
-        self.assertEqual(oc.kind, "error")                 # "[agy] ..." starts like a message and is not one
-        self.assertIn("broken protocol message: [agy]", oc.error)
+        self.assertTrue(self.go("garbage").ok)
+
+    def test_what_it_said_before_its_last_step_is_not_the_result(self):
+        oc = self.go("draft_then_tool")
+        self.assertEqual((oc.ok, oc.kind, oc.result), (False, "error", None))
+        self.assertIn("without a final message", oc.error)
+        oc = self.go("draft_then_asks")                    # refused after a draft: asked to finish all the same
+        self.assertTrue(oc.ok, oc.error)
+        self.assertEqual((oc.result["summary"], oc.permission_denials), ("fake agy over acp", 1))
+        self.assertEqual(self.files(), ["agy.txt"])
+
+    def test_unusual_line_ends_in_the_answer(self):
+        oc = self.go("odd_lines")
+        self.assertTrue(oc.ok, oc.error)
+        self.assertEqual(oc.result["summary"], "a\u2028b\u2029c\x85d")
+
+    def test_a_login_it_only_mentions_on_stderr(self):
+        oc = self.go("no_login_stderr")
+        self.assertEqual((oc.ok, oc.kind, oc.auth_problem), (False, "auth", True))
 
     def test_a_resumed_session_does_not_bring_back_its_old_answer(self):
         oc = self.go("bad_schema", resume="agy-1")
@@ -159,15 +199,13 @@ class TestStream(Direct):
         for argv, said in ((["/no/such/agy"], "could not start the agent"),
                            ([sys.executable, "-c", "import sys; sys.exit('no such command: acp')"], "no such command: acp")):
             r = subprocess.run([sys.executable, "-I", str(acp.CLIENT), "--", *argv], input=b"x", capture_output=True)
+            self.assertEqual(r.returncode, 1)
             oc = acp.parse(acp.Spec(), r.stdout.decode("utf-8"), r.stderr.decode("utf-8"), r.returncode)
             self.assertEqual((oc.ok, oc.kind, oc.result), (False, "error", None))
             self.assertIn(said, oc.error)
 
     def test_cut_off_at_any_line_is_never_done(self):
-        with mock.patch.dict(os.environ, {"FAKE_STATUS_ANTIGRAVITY": "done"}):
-            r = subprocess.run([sys.executable, "-I", str(acp.CLIENT), "--mode", "plan", "--", sys.executable,
-                                str(FAKES / "fake_antigravity.py"), "acp"], input=b"x", capture_output=True, cwd=self.cwd)
-        lines = r.stdout.decode("utf-8").splitlines(keepends=True)
+        lines = self.stdout("done", "--mode", "plan").splitlines(keepends=True)
         self.assertTrue(acp.parse(acp.Spec(), "".join(lines), "", 0).ok)
         for n in range(1, len(lines)):
             oc = acp.parse(acp.Spec(), "".join(lines[:n]), "", 0)
@@ -207,6 +245,9 @@ class TestSettings(unittest.TestCase):
         self.assertEqual([n for n in ("codex", "claude", "gemini", "dsh", "antigravity", "deepseek") if own_model(n)],
                          ["antigravity"])
         self.assertTrue(get("antigravity").needs_tier_model)         # still never picked by itself without a row
+
+    def test_a_run_the_settings_stopped_says_nothing_about_the_model(self):
+        self.assertIn("refused", learn.NOT_ABILITY)
 
     def test_the_model_it_reported(self):
         so = '{"type": "acp.start"}\n{"type": "acp.session", "session_id": "s", "model": "m1"}\n'

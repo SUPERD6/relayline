@@ -195,5 +195,7 @@ ADAPTER = Adapter(
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
     live_cost=False, turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
     command="agy", needs_tier_model=True, account_model=True, over_acp=True,
+    used_model=acp.model_of,                # its own flags report none
+    model_aliases=(("default", ""),),       # the account's own model: nothing to compare with
     label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; sessions are #612
 )

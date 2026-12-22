@@ -41,6 +41,7 @@ class Adapter:
     needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
                                       # gives it one (agents.has_model); naming it still tries it
     over_acp: bool = False            # may be named in [acp] agents (ccx/agents/acp.py)
+    used_model: Callable | None = None  # (stdout) -> the model it says it ran on, or None (ccx/actual_model.py)
     account_model: bool = False       # named without a model, it runs on the one the person's account uses
                                       # (agents.own_model): the adapter leaves the model out for ACCOUNT_MODEL
     # #1199: what the core used to spell out per tool name. Every one has a default, so an adapter that leaves them

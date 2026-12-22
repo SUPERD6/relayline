@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -40,6 +41,7 @@ POLL_S, DRAIN_S = 0.5, 1.0   # how often to look whether the agent is still ther
 LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 APPROVE_ALL = ("--dangerously-skip-permissions", "--yolo", "--approve-all", "--allow-all")   # never through ccx
 AUTH_REQUIRED = -32000
+LINE_ENDS = "\x85\u2028\u2029"          # what JSON leaves as it is and str.splitlines takes for a line's end
 FOLLOW_UP = ("ccx (the program running you) did not allow: {what}. Nobody can approve a request or answer a question "
              "during this run, and it stays refused: do not try to reach the same thing another way. Do what is left of "
              "the task without it. Then finish with only the JSON result object asked for above, and name what you could "
@@ -47,8 +49,9 @@ FOLLOW_UP = ("ccx (the program running you) did not allow: {what}. Nobody can ap
 
 
 class Failed(Exception):
-    """The run cannot go on. `kind`: error | auth | model | refused | rpc (the agent's own error answer, in its words:
-    acp.py reads what it is about)."""
+    """The run cannot go on. `kind`: error | auth | model (this account cannot use the model that was asked for) |
+    refused | rpc (the agent's own error answer, in its words) | gone (it ended by itself, stderr may say why); acp.py
+    reads what the last two are about."""
 
     def __init__(self, text: str, kind: str = "error"):
         super().__init__(text)
@@ -57,6 +60,8 @@ class Failed(Exception):
 
 def emit(event: str, **fields) -> None:
     line = json.dumps({"type": f"acp.{event}", **fields}, ensure_ascii=False)
+    for c in LINE_ENDS:                   # str.splitlines (acp.py, the logs' readers) would cut the line there
+        line = line.replace(c, f"\\u{ord(c):04x}")
     # a lone surrogate from the agent must not end the run
     sys.stdout.buffer.write(line.encode("utf-8", "replace") + b"\n")
     sys.stdout.buffer.flush()
@@ -151,12 +156,12 @@ class Agent:
                 raw = self.lines.get(timeout=wait if left is None else max(0.0, min(wait, left)))
             except queue.Empty:
                 if over:         # gone, but a process it started still holds its output open: no end of file will come
-                    raise Failed(self._ended()) from None
+                    raise Failed(self._ended(), "gone") from None
                 if left is not None and left <= 0:
                     return None
                 continue
             if raw is None:
-                raise Failed(self._ended())
+                raise Failed(self._ended(), "gone")
             text = raw.decode("utf-8", "replace").strip()
             if not text:
                 continue
@@ -166,7 +171,7 @@ class Agent:
                 msg = None
             if isinstance(msg, dict):
                 return msg
-            if text[0] in "{[":
+            if text[0] == "{":
                 # a protocol message cut short or mixed up: what it answered will never come, so waiting is pointless
                 raise Failed(f"{self.name} sent a broken protocol message: {_short(text, 200)}")
             self.noise = text
@@ -179,24 +184,38 @@ class Agent:
         return (f"{self.name} stopped before the task was finished (exit code {code})"
                 + (f"; last output: {_short(self.noise, 300)}" if self.noise else ""))
 
-    def close(self) -> None:
+    def abort(self) -> None:
+        """End it now, with the commands it is running: ccx sees this program end by itself and so kills nothing, and
+        may start the next attempt in the same folder. On POSIX that is this program's own process group, which ccx
+        made for this run; started another way (not its leader), only the agent itself is ended."""
+        if os.name == "nt":
+            self._taskkill()
+        elif os.getpgrp() == os.getpid():
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            os.killpg(os.getpgrp(), signal.SIGTERM)
+        self.close(0.5)
+
+    def _taskkill(self) -> None:
+        try:
+            root = os.environ.get("SystemRoot") or r"C:\Windows"
+            subprocess.run([str(Path(root) / "System32" / "taskkill.exe"), "/PID", str(self.proc.pid), "/T", "/F"],
+                           capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def close(self, grace: float | None = None) -> None:
         """End it: closed stdin is ACP's normal goodbye; then the process we started, by its own pid."""
         try:
             self.proc.stdin.close()
         except (OSError, ValueError):
             pass
         try:
-            self.proc.wait(EXIT_GRACE_S)
+            self.proc.wait(EXIT_GRACE_S if grace is None else grace)
             return
         except subprocess.TimeoutExpired:
             pass
-        if os.name == "nt":              # what it started too; ccx has no job around a sub-agent
-            try:
-                root = os.environ.get("SystemRoot") or r"C:\Windows"
-                subprocess.run([str(Path(root) / "System32" / "taskkill.exe"), "/PID", str(self.proc.pid), "/T", "/F"],
-                               capture_output=True, stdin=subprocess.DEVNULL, timeout=30)
-            except (OSError, subprocess.SubprocessError):
-                pass
+        if os.name == "nt":              # what it started too
+            self._taskkill()
         for end in (self.proc.terminate, self.proc.kill):
             try:
                 end()
@@ -213,7 +232,7 @@ class Client:
         self.options: list[dict] = []        # the session's configOptions, as last reported
         self.modes: list[str] = []
         self.chosen: dict[str, str] = {}     # category -> the value this run was given
-        self.confirmed: set[str] = set()     # categories whose chosen value the agent has reported back since
+        self.level_in_name = False           # the model was asked for as <model>-<level>
         self.busy = False                    # the task is running (a change of model or mode now is the agent's own)
         self.quiet = False                   # session/load replays the old conversation: not this run's output
         self.usage = dict.fromkeys(("input", "cached", "cache_write", "output"), 0)
@@ -256,6 +275,7 @@ class Client:
             answer, refused = deny(params)
             self.agent.send({"id": msg["id"], "result": answer})
             self.refused.append(refused)
+            self.said.append("")             # what it said before asking is not its answer
             emit("denied", **refused)
             return
         self.agent.send({"id": msg["id"], "error": {"code": -32601, "message": f"ccx does not offer {method}"}})
@@ -301,16 +321,12 @@ class Client:
             emit("alive", what=_short(kind, 80))
 
     def saw(self, category: str, value) -> None:
-        """A report of the current model or mode. Older reports can arrive late, so only one that comes after the
-        chosen value was confirmed is a change, and a run does not go on with a model or mode it was not given."""
+        """A report of the current model or mode: a run does not go on with one it was not given. Before the task is
+        sent the reports are the settings' own way to the chosen value."""
         want = self.chosen.get(category)
-        if not want or not isinstance(value, str):
-            return
-        if value == want:
-            self.confirmed.add(category)
-        elif self.busy and category in self.confirmed:
+        if self.busy and want and isinstance(value, str) and value != want:
             raise Failed(f"{self.agent.name} changed its {category} from {want} to {_short(value, 80)} during the run; "
-                         "stopped", "model" if category == "model" else "error")
+                         "stopped")
 
     def total(self) -> dict:
         t = _dict(self.turn_usage)
@@ -337,6 +353,11 @@ class Client:
     def current(self, category: str) -> str | None:
         v = _dict(self.option(category)).get("currentValue")
         return v if isinstance(v, str) else None
+
+    def model_name(self) -> str | None:
+        """The current model, written the way it was asked for."""
+        model, level = self.current("model"), self.current("thought_level")
+        return f"{model}-{level}" if self.level_in_name and model and level else model
 
     def open(self) -> None:
         init = self.call("initialize", {"protocolVersion": PROTOCOL, "clientCapabilities": {},
@@ -368,12 +389,17 @@ class Client:
         self.pick_mode()
         self.pick_model()
         info = _dict(init.get("agentInfo"))
+        for category, want in self.chosen.items():       # as it stands now, after every setting
+            now = self.current(category)
+            if now is not None and now != want:
+                raise Failed(f"asked for {category} {want}, but {self.agent.name} reports {now}; the task was not sent")
         emit("session", session_id=self.session, agent=_short(f"{info.get('name') or ''} {info.get('version') or ''}", 120),
-             model=self.current("model"), effort=self.current("thought_level"), mode=self.chosen.get("mode"))
+             model=self.model_name(), effort=self.current("thought_level"), mode=self.chosen.get("mode"))
 
     def pick_mode(self) -> None:
         """The first wanted mode this session offers. None of them: the run is not started, because in a mode ccx did
-        not choose nobody knows what goes without asking."""
+        not choose nobody knows what goes without asking. No mode wanted ([permissions] names none, the person's own
+        change of it): the session keeps its default."""
         wanted = self.opts["mode"]
         if not wanted:
             return
@@ -386,6 +412,8 @@ class Client:
         self.chosen["mode"] = mode
         if self.modes:
             self.call("session/set_mode", {"sessionId": self.session, "modeId": mode})
+            if option:                       # reported there too: that report is from before
+                option["currentValue"] = mode
         else:
             self.set("mode", mode)
 
@@ -396,22 +424,22 @@ class Client:
         if model:
             option = self.option("model")
             if option is None:
-                raise Failed(f"{self.agent.name} does not take a model over ACP; nothing was started (leave --model out "
-                             "to use the account's own)", "model")
+                raise Failed(f"{self.agent.name} does not take a model over ACP; the task was not sent (leave --model out "
+                             "to use the account's own)")
             offered = values_of(option)
             base, _, level = model.rpartition("-")
             if model in offered:
                 name = model
             elif level in LEVELS and base in offered:      # `agy models` writes gemini-x-high for x at level high
                 name, effort = base, level
+                self.level_in_name = True
             else:
                 raise Failed(f"unknown model {model}: this session offers {', '.join(offered) or 'none'}; nothing was "
                              "started", "model")
             self.chosen["model"] = name
             self.set("model", name)
-            now = self.current("model")
-            if now != name:
-                raise Failed(f"asked for model {name}, but {self.agent.name} reports {now}; nothing was started", "model")
+            if self.current("model") is None:
+                raise Failed(f"{self.agent.name} does not say whether it took model {name}; the task was not sent")
         level = self.option("thought_level")
         # an effort this model does not have is not an error: the session keeps its own, and acp.session says which
         if effort and level and effort in values_of(level) and effort != level.get("currentValue"):
@@ -419,7 +447,8 @@ class Client:
 
     # --- the task ----------------------------------------------------------------------------------------------
     def turn(self, text: str) -> tuple[str, str]:
-        """One message to the agent: (why it stopped, its last message)."""
+        """One message to the agent: (why it stopped, what it said last). Said before its last tool call or request is
+        not an answer, and may hold JSON of its own: then the answer is empty."""
         self.said, self.message_id, self.turn_usage = [], None, None
         r = self.call("session/prompt", {"sessionId": self.session, "prompt": [{"type": "text", "text": text}]},
                       timed=False)
@@ -429,7 +458,7 @@ class Client:
         reason = r.get("stopReason")
         if not isinstance(reason, str):
             raise Failed(f"{self.agent.name} ended the turn without saying why")
-        return reason, next((s for s in reversed(self.said) if s.strip()), "")
+        return reason, (self.said or [""])[-1]
 
     def run(self, task: str) -> None:
         self.open()
@@ -445,7 +474,7 @@ class Client:
             text = FOLLOW_UP.format(what="; ".join(dict.fromkeys(f"{r['tool']} ({r['title']})" for r in new))[:800])
         self.busy = False
         emit("result", session_id=self.session, stop_reason=reason, text=answer, usage=self.usage, turns=turns,
-             denied=len(self.refused), model=self.current("model"))
+             denied=len(self.refused), model=self.model_name())
 
 
 def parse_args(argv: list[str]) -> tuple[dict, list[str]]:
@@ -483,7 +512,11 @@ def main(argv: list[str]) -> int:
         emit("result", session_id=client.session if client else None, stop_reason=None, text="",
              error=str(e) if isinstance(e, Failed) else f"could not start the agent: {e}",
              kind=getattr(e, "kind", "error"), usage=client.total() if client else {},
-             denied=len(client.refused) if client else 0, model=client.current("model") if client else None)
+             denied=len(client.refused) if client else 0, model=client.model_name() if client else None)
+        if agent:
+            if client and client.busy:
+                agent.send({"method": "session/cancel", "params": {"sessionId": client.session}})
+            agent.abort()
         return 1
     finally:
         if agent:

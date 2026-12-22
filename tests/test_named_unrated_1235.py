@@ -89,6 +89,15 @@ def test_nothing_configured_runs_on_the_accounts_own_model(monkeypatch, capsys):
     assert rc == 0 and "no rungs available" not in json.dumps(out)       # advice only: as without --b
 
 
+def test_a_roles_effort_is_kept_on_the_accounts_own_model(monkeypatch, capsys):
+    _setup(monkeypatch, ("antigravity",), {})
+    from ccx.config import paths
+    with (paths().state / "tiers.toml").open("a", encoding="utf-8") as f:
+        f.write('[roles]\nbuild = "antigravity:auto:high"\n')
+    rc, out, _ = _main(capsys, "run", "--dry-run", "--role", "build", "--tier", "T2", "--no-ab", "implement parser")
+    assert rc == 0 and '"antigravity:default:high"' in json.dumps(out), out
+
+
 def test_the_allowed_models_list_still_limits_the_model(monkeypatch, capsys):
     _setup(monkeypatch, ("codex", "antigravity"), {"T1": "agy-low", "T2": "agy-mid", "T3": "agy-high", "T4": "agy-top"})
     _allow("antigravity:agy-high")

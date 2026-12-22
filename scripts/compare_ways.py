@@ -150,6 +150,11 @@ def main(argv: list[str] | None = None) -> int:
     if allow is not None and not allow(a.to, model):
         print(f"{a.to}:{model} is not in security.allowed_models; nothing was started.")
         return 3
+    hand = allowlist.handwritten(cfg, a.to, [(f"[permissions].{a.to}.write", cfg["permissions"][a.to]["write"])],
+                                 adapter.model_args)
+    if not hand["allowed"]:
+        print(hand["why"])
+        return 3
     # the two ways take turns, so a slow minute at the vendor does not land on one of them
     rows = [one(a.to, way, model, a.effort, cfg, part == "stop", a.timeout)
             for _ in range(a.runs) for part in parts for way in WAYS]

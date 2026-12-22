@@ -181,6 +181,8 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
         from .agents import model_hint, own_model
         own = own_model(req.to)
         if own:        # one rung: there is no stronger one to climb to when the account picks the model
+            if req.effort and (req.route or {}).get("role"):       # as above for a tier row
+                own["effort"] = req.effort
             return [{"agent": req.to, **own, "lean": False, "rung": f"{req.to}:{own['model']}:{own['effort']}"}]
         raise ValueError(f"tier {req.tier} has no {req.to} model configured{model_hint(req.to)}")
     return _strict_start(req, p, cfg, out)
