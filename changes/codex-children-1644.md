@@ -1,0 +1,1 @@
+- A Codex sub-agent started with its parent's history no longer counts the parent's earlier usage again as its own: on the receipt, in `ccx ui` and for `[subagents] max_usd` (#1644). A receipt written before this keeps its numbers.

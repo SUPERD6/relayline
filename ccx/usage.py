@@ -28,7 +28,7 @@ def _ts(s: str | None) -> float | None:
         return None
     try:
         return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
-    except ValueError:
+    except (ValueError, AttributeError):         # not a time, or not even text
         return None
 
 
@@ -320,30 +320,47 @@ def codex_parent(meta: dict) -> str | None:
 def codex_children(parent: str, since: float, home: Path | None = None,
                    unread: list | None = None) -> dict[str, dict]:
     """Running usage totals of the sessions `parent` spawned with its own multi_agent tool:
-    {child_id: {"input", "cached", "output"}}. Their tokens are not in the parent's reported usage. A child whose last
-    total cannot be read is not in it; its id goes to `unread` (#1564)."""
+    {child_id: {"input", "cached", "output"}}. Their tokens are not in the parent's reported usage. One started with the
+    parent's history has the parent's earlier lines copied into its file, older than its own start: they are only the
+    baseline its own usage grows from, as in RolloutFolder (#1644). Unlike there, a counter below that baseline
+    began at zero again and is counted in full. A child whose last total (or its baseline) is in a form
+    ccx cannot read also goes to `unread` (#1564); the result then has what was known before that, or nothing."""
     out = {}
     for f in _recent(codex_rollouts(home or codex_home()), since):
         try:
-            with f.open(encoding="utf-8", errors="replace") as fh:
+            with open(f, encoding="utf-8", errors="replace") as fh:
                 first = loads_deep_safe(fh.readline() or "{}")
                 if codex_parent(first.get("payload") or {}) != parent:
                     continue
-                child, tot = (first.get("payload") or {}).get("id") or f.stem, None
+                meta = first.get("payload") or {}
+                child, start = meta.get("id") or f.stem, _ts(meta.get("timestamp"))
+                start = _ts(first.get("timestamp")) if start is None else start
+                tot, base, lost = None, {}, False
                 for line in fh:
                     if codex_log.COUNT_MARK not in line:
                         continue
                     try:
-                        count = codex_log.token_count(loads_deep_safe(line).get("payload"))
-                    except ValueError:      # one damaged or too deeply nested line: the file's other lines still count (#1156)
+                        row = loads_deep_safe(line)
+                        count, at = codex_log.token_count(row.get("payload")), _ts(row.get("timestamp"))
+                    except (ValueError, TypeError, AttributeError, OverflowError):
+                        continue            # one damaged or too deeply nested line: the file's other lines still count (#1156)
+                    if not count or count == (None, None):
                         continue
-                    if count and count != (None, None):
-                        tot = count[0] or {}
+                    new = count[0] or None              # None: used, but how much is not known
+                    if start is not None and at is not None and at < start:
+                        base = new                      # the parent's
+                        continue
+                    lost = new is None or base is None
+                    if lost:
+                        continue
+                    if any(new[k] < base.get(k, 0) for k in new):
+                        base = {}                       # it counts from zero again: all of it is its own
+                    tot = {k: n - base.get(k, 0) for k, n in new.items()}
         except (OSError, ValueError):
             continue
         if tot:
             out[child] = tot
-        elif tot is not None and unread is not None:
+        if lost and unread is not None:
             unread.append(child)
     return out
 

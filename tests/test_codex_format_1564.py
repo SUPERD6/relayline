@@ -414,12 +414,24 @@ def test_a_runs_own_sub_agent_that_cannot_be_read_leaves_the_known_part(bad):
     from ccx.agents.codex import _add_children
     child, _ = child_session(count(times(1)), count(bad))
     unread = []
-    assert usage.codex_children(SID, 0.0, unread=unread) == {} and unread == [child]
+    known = usage.codex_children(SID, 0.0, unread=unread)       # what it had used before that line, and said (#1644)
+    assert known == {child: {"input": 1000, "cached": 400, "output": 10}} and unread == [child]
     other, _ = child_session(count(times(2)), n=6)
     unread, kids = [], {}
     got = _add_children(usage.usage_dict(fresh=1, out=1), SID, 0.0, kids, unread)
-    assert (got["input_tokens"], got["cached_input_tokens"], got["output_tokens"]) == (1201, 800, 21)
-    assert unread == [child] and list(kids) == [other]                     # said, and counted once it can be read
+    assert (got["input_tokens"], got["cached_input_tokens"], got["output_tokens"]) == (1801, 1200, 31)
+    assert unread == [child] and set(kids) == {child, other}
+    child_session(count(times(1)), count(bad), count(times(3)))            # readable again: the rest is counted then
+    got, unread = _add_children(usage.usage_dict(), SID, 0.0, kids, unread := []), unread
+    assert (got["input_tokens"], got["output_tokens"], unread) == (1200, 20, [])
+
+
+@forms
+def test_a_sub_agent_whose_inherited_history_cannot_be_read_is_unknown(bad):
+    child, unread = SID[:-1] + "5", []
+    start = time.time() - 40
+    session({**meta(child, parent=SID), "timestamp": iso(start)}, count(bad, t=start - 20), count(times(5), t=start + 5), sid=child)
+    assert usage.codex_children(SID, 0.0, unread=unread) == {} and unread == [child]
 
 
 # ------------------------------------------------------------------ the page, the lead's cost view, the quota
