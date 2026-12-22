@@ -30,7 +30,7 @@ class TestUnratedModel(AdapterEnv):
             self.assertIn(f"codex:{UNRATED} is not available on this account", text)
             self.assertIn("did not swap in another model", text)
             self.assertIn("--model", text)
-            self.assertIn("gpt-6-luna, gpt-6.1-sol, gpt-6-astra", text)
+            self.assertIn("gpt-6-luna, gpt-6.3-astra, gpt-6.1-sol, gpt-6-astra", text)
         self.assertIn("CLI said: unsupported model", out["hint"])             # the CLI's own reason is kept
         self.assertNotIn("(model)", out["recap"])
         return out

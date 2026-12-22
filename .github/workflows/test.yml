@@ -3,7 +3,8 @@ name: tests
 # newest on Linux), plus the package check on Ubuntu. A push to main, a version tag and a run by hand run the full
 # matrix (3 OS x 3.11-3.13, package on 3 OS), so whatever a pull request did not cover is checked once it lands
 # (CONTRIBUTING says who looks at main's run and what happens when it is red). Windows runs the suite in two parts at
-# once (scripts/test_part.py, issue #1192): one job took 95-113 minutes of its 120.
+# once (scripts/test_part.py, issue #1192): one job took 95-113 minutes of its 120. Every test job runs one pytest worker
+# per core; the few tests marked `serial` run on their own after that, in the same job.
 # Why: results come back in minutes and a PR, pushed several times, no longer queues for the few macOS runners a free
 # account gets at once. While the repository was private every minute was billed (macOS 10x, Windows 2x) and the full
 # matrix on every push used up the free minutes in October 2026; if it goes private again, this also keeps the bill
@@ -94,10 +95,10 @@ jobs:
         run: |
           git config --global user.email "ci@example.com"
           git config --global user.name "ci"
-      - run: python -m pip install pytest
+      - run: python -m pip install pytest pytest-xdist
       # faulthandler_timeout (built into pytest): a test still running after 10 minutes prints every thread's stack
       # into the log, so a hang shows where it is before the job is cut off
-      - run: python scripts/test_part.py ${{ matrix.part }} -q -o faulthandler_timeout=600
+      - run: python scripts/test_part.py ${{ matrix.part }} --workers auto -q -rs -o faulthandler_timeout=600
         env:
           PYTHONUTF8: "1"
 

@@ -128,6 +128,11 @@ class TestCount(unittest.TestCase):
             cap.watch()
             self.assertEqual(cap.hit.get("unit"), unit)
 
+    def test_an_mcp_caller_reads_the_unit_that_was_capped(self):
+        from ccx.mcp_jobs import _cap
+        hit = {"cap": 5000, "spent": 6200, "unit": "tokens", "stopped_before": livecap.REST}
+        self.assertEqual(_cap({"max_usd": hit}), "reached: about 6,200 tokens of 5,000 tokens, the rest of the attempt did not run")
+
 
 if __name__ == "__main__":
     unittest.main()

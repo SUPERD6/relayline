@@ -14,7 +14,7 @@ from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
 from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict
-from .base import Adapter
+from .base import Adapter, ends_with
 from .modelargs import finder
 
 
@@ -156,7 +156,8 @@ ADAPTER = Adapter(
     context_file="AGENTS.md", start_hook=None,      # no command hooks in 0.2.1-rc.3: it reads $DSH_HOME/AGENTS.md
     permissions="DSH_PERMISSION_MODE=read-only | workspace-write (set by ccx per run)",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
-    live_cost=False, usage_live="stream", turn_hook=False, pay_per_token=True, run_env=dsh_env, locate=locate_desktop,
+    live_cost=False, usage_live="stream", ended=ends_with("final"),
+    turn_hook=False, pay_per_token=True, run_env=dsh_env, locate=locate_desktop,
     model_args=MODEL_ARGS,
     # it logs in with DEEPSEEK_API_KEY and has no login-status command or auth file; DeepSeek Harness gives the
     # commands it runs DSH_SESSION_ID (0.2.1-rc.3, checked on a real run)

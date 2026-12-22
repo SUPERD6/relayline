@@ -5,6 +5,7 @@ FAKE_STATUS: done | blocked | blocked_then_done | quota | real_quota | hang | va
              trickle | gone (a resume finds no conversation)
 FAKE_TRANSCRIPT_OUT (hang / vanish): also write the transcript, whose final row has this output count.
 FAKE_HANG_WRITE (hang / vanish): "path=content", a file it writes before that.
+FAKE_FIRST_TURN (hang / vanish): it does so in a second turn: a `result` with this output count came before.
 FAKE_CHILD_OUT (hang / vanish): one request of a sub-agent of its own, with this output count, in the child's own file
 (FAKE_CHILD_MODEL: its model).
 real_quota replays the scrubbed Claude Code 2.1.316 refusal, then exits normally (code 0).
@@ -86,6 +87,11 @@ if mode in ("hang", "vanish"):
         name, _, content = os.environ["FAKE_HANG_WRITE"].partition("=")
         Path(name).write_text(content, encoding="utf-8", newline="")
     usage = {"input_tokens": 10, "cache_creation_input_tokens": 2000, "cache_read_input_tokens": 5000, "output_tokens": 300}
+    if stream and os.environ.get("FAKE_FIRST_TURN"):
+        print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": sid, "result": "",
+                          "total_cost_usd": 0.001, "usage": {"input_tokens": 1, "output_tokens": int(
+                              os.environ["FAKE_FIRST_TURN"])}}), flush=True)
+        print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
     if stream:   # one request already answered (as stream-json prints it, twice for one message) before it hangs
         msg = {"type": "assistant", "session_id": sid, "message": {"id": "msg_1", "model": "claude-sonnet", "usage": usage}}
         print(json.dumps(msg), flush=True)

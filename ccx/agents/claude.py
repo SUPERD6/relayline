@@ -169,6 +169,25 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
     return inv
 
 
+def claude_ended(stdout: str) -> bool:
+    """Its `result` came, no turn after it (a background command that ends starts one) and no sub-agent of its own still
+    at work. Lines that only report (a task's notice, a rate limit) may follow."""
+    for line in reversed(stdout.splitlines()):
+        try:
+            ev = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        kind = ev.get("type") if isinstance(ev, dict) else None
+        if kind in ("assistant", "user", "stream_event") or kind == "system" and ev.get("subtype") == "init":
+            return False
+        if kind == "result":
+            n = ev.get("subagent_stats") if isinstance(ev.get("subagent_stats"), dict) else {}
+            killed = n.get("killed") if isinstance(n.get("killed"), dict) else {}
+            over = [n.get("completed"), n.get("failed"), *killed.values()]
+            return (n.get("spawned") or 0) <= sum(x for x in over if isinstance(x, int))
+    return False
+
+
 def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> Outcome:
     out = Outcome(ok=False)
     data = None
@@ -305,8 +324,10 @@ ADAPTER = Adapter(
     context_file="CLAUDE.md", start_hook="settings.json hooks SessionStart (+ UserPromptSubmit for `ccx lead --hint`)",
     permissions="--permission-mode / --allowedTools (config [permissions.claude])",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="claude_runs",
-    live_cost=True, usage_live="session", turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
+    live_cost=True, usage_live="session", ended=claude_ended,
+    turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
     model_args=MODEL_ARGS,
+    repo_files=(".claude/settings.json", ".claude/settings.local.json", ".mcp.json"), repo_files_off=True,
     label="Claude Code", login_files=(".credentials.json",), login_how=("claude", "/login"),
     lead_env=("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT"),     # set for the commands its Bash tool runs
     session_env=("CLAUDE_CODE_SESSION_ID",),

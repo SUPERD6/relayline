@@ -22,6 +22,7 @@
 
 | 页面 | 内容 |
 |---|---|
+| [acp](acp.zh.md) | `[acp] agents`（实验性）：走 ACP 来接一家智能体，和它自己的参数有什么不同，怎么对比 |
 | [brief-check](brief-check.zh.md) | 启动智能体之前，对任务简报里的明显矛盾做的廉价静态检查和提醒 |
 | [capacity](capacity.zh.md) | 「模型已满载」失败怎样和额度、认证、传输错误区分开 |
 | [check-baseline](check-baseline.zh.md) | `check.baseline` / `check.sensitivity`：失败的 `--check` 在干净的树上重跑，看是不是本来就失败 |

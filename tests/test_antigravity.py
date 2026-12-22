@@ -1,4 +1,5 @@
-"""#609: the Antigravity CLI (`agy`) adapter, experimental, against tests/fakes/fake_antigravity.py only."""
+"""#609: the Antigravity CLI (`agy`) adapter, experimental, against tests/fakes/fake_antigravity.py only. The headless
+way here, `[acp] agents = []`; over ACP: test_acp.py; what both must do: test_adapter_contract.py."""
 import json
 import os
 import subprocess
@@ -7,10 +8,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import pytest
 from test_ccx import FAKES, Env
 
 from ccx import discuss, review
-from ccx.agents import antigravity, get, installed, others
+from ccx.agents import acp, antigravity, get, installed, others
 from ccx.commands.common import auto_agents, installed_agents
 from ccx.commands.ways import _candidates
 from ccx.config import load_config, paths
@@ -101,7 +103,7 @@ class TestParse(unittest.TestCase):
 class TestBuild(unittest.TestCase):
     def build(self, model=SLUG, effort="medium", resume=None):
         with mock.patch.dict(os.environ, {"CCX_ANTIGRAVITY_BIN": str(FAKES / "fake_antigravity.py")}), \
-                tempfile.TemporaryDirectory() as d:
+                mock.patch.object(acp, "enabled", return_value=False), tempfile.TemporaryDirectory() as d:
             return antigravity.ADAPTER.build(model=model, effort=effort, perm=["--mode", "plan"], cwd=Path(d),
                                              prompt="第一行\nline two", run_dir=Path(d), resume_id=resume)
 
@@ -163,7 +165,8 @@ class TestFindingTheCli(unittest.TestCase):
         self.assertEqual((ad.support, ad.vendor, ad.can_lead, ad.can_work, ad.can_resume),
                          ("community", "google", False, True, True))
         self.assertIn("experimental", ad.permissions)
-        self.assertIsNone(ad.login_argv)
+        self.assertEqual((ad.login_argv, ad.asks_since), (("login", "--status"), (1, 6, 1)))
+        self.assertFalse(ad.quota_readable)         # `ccx agents --now` reads it; --to auto still does not pick by it
 
 
 class OnPath(unittest.TestCase):
@@ -280,31 +283,33 @@ class TestNothingInstalled(OnPath):
 
 
 class TestNamedStillRuns(Env):
-    """Naming it is the person's choice: it is tried, and the refusal says what to configure."""
+    """Naming it is the person's choice: without a model it runs on the account's own, never picked that way."""
 
     def setUp(self):
         super().setUp()
         self.env["CCX_ANTIGRAVITY_BIN"] = str(FAKES / "fake_antigravity.py")
 
-    def refused(self, *args):
+    def runs(self, *args):
         r = self.ccx(*args)
-        self.assertNotEqual(r.returncode, 0, r.stdout)
-        said = r.stdout + r.stderr
-        for words in ("antigravity", "[tiers.T1] .. [tiers.T4]", "tiers.toml", "--model"):
-            self.assertIn(words, said)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("default", r.stdout)
+        calls = [c for c in self.calls() if c["agent"] == "antigravity"]
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("--model", calls[0]["argv"])
+        self.assertNotIn("--effort", calls[0]["argv"])
 
     def test_to_without_a_model(self):
-        self.refused("run", "--from", "codex", "--to", "antigravity", "--tier", "T2", "--review", "off", "look")
+        self.runs("run", "--from", "codex", "--to", "antigravity", "--tier", "T2", "--review", "off", "--mode", "read", "look")
 
     def test_ask_without_a_model(self):
-        self.refused("ask", "--from", "codex", "--to", "antigravity", "look")
+        self.runs("ask", "--from", "codex", "--to", "antigravity", "look")
 
     def test_a_role_that_names_it(self):
         self.assertEqual(self.ccx("roles", "set", "build", "antigravity:auto").returncode, 0)
-        self.refused("run", "--from", "codex", "--role", "build", "--tier", "T2", "--review", "off", "look")
+        self.runs("run", "--from", "codex", "--role", "build", "--tier", "T2", "--review", "off", "--mode", "read", "look")
 
     def test_selftest_that_names_it(self):
-        self.refused("selftest", "--agents", "antigravity")
+        self.runs("selftest", "--agents", "antigravity")
 
 
 class AgyEnv(Env):
@@ -364,6 +369,70 @@ class TestCodexLead(AgyEnv):
         self.assertEqual(argv[argv.index("--mode") + 1], "plan")
         self.assertIn("--sandbox", argv)
 
+    def test_a_read_run_is_told_to_run_no_command(self):
+        # agy refuses every command in read mode and ends the run with an empty answer (real run, agy 1.6.1)
+        from ccx import prompts
+        out, _ = self.delegate(mode="read")
+        prompt = self.agy_calls()[-1]["prompt"]
+        self.assertIn("Permission: read-only: do not modify files; " + prompts.READ_ANTIGRAVITY + ". If ", prompt)
+        self.assertIn(prompts.NEEDS_WRITE, prompt)              # the way to ask for edits stays
+        self.assertIn(prompts.SELFCHECK_READ_ANTIGRAVITY, prompt)
+        for wrong in ("your shell tool works", "run the relevant tests", "List what you ran"):
+            self.assertNotIn(wrong, prompt)
+        saved = (self.hub / "ccx" / "runs" / out["run_id"] / "prompt.md").read_text(encoding="utf-8")
+        self.assertIn(prompts.READ_ANTIGRAVITY, saved)          # the record shows what was sent
+
+    def test_a_read_run_with_a_check_need_not_run_it(self):
+        from ccx import prompts
+        self.delegate("--check", "python -c pass", mode="read")
+        prompt = self.agy_calls()[-1]["prompt"]
+        self.assertIn(prompts.READ_ANTIGRAVITY, prompt)
+        self.assertIn("you may skip it", prompt)
+
+    def test_slim_prompt_asks_for_no_command_either(self):
+        from ccx import prompts
+        text = f"x\nPermission: {prompts.READ_PERMISSION}. If\n## Finish\n{prompts.SELFCHECK_SLIM}\nend"
+        sent = prompts.for_antigravity_read(text)
+        self.assertNotIn("tests or commands that exist", sent)
+        self.assertTrue(sent.endswith(prompts.SELFCHECK_READ_ANTIGRAVITY + "\nend"), sent)
+        self.assertEqual(prompts.for_antigravity_read("one more thing"), "one more thing")
+
+    def test_codex_gets_the_common_text_when_antigravity_hits_its_quota(self):
+        # Codex reads files only through its shell: Antigravity's "run no command" must not follow the run there
+        from ccx import prompts
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text(
+            f'[tiers.T2]\nantigravity = {{ model = "{SLUG}", effort = "default" }}\n', encoding="utf-8")
+        r = self.ccx("run", "--from", "claude", "--to", "antigravity", "--tier", "T2", "--mode", "read", "--review",
+                     "off", "--no-ab", "look at check.py", env={"FAKE_STATUS_ANTIGRAVITY": "quota"})
+        sent = {c["agent"]: c["prompt"] for c in self.calls() if c.get("prompt")}
+        self.assertEqual(set(sent), {"antigravity", "codex"}, r.stdout + r.stderr)
+        self.assertIn(prompts.READ_ANTIGRAVITY, sent["antigravity"])
+        self.assertIn("Permission: " + prompts.READ_PERMISSION, sent["codex"])
+        self.assertIn(prompts.SELFCHECK, sent["codex"])
+        self.assertNotIn(prompts.READ_ANTIGRAVITY, sent["codex"])
+
+    def test_a_prompt_first_made_for_claude_or_codex_is_adapted(self):
+        from ccx import prompts
+        for first in ("codex", "claude"):
+            with self.subTest(first=first):
+                n = len(self.calls())
+                r = self.ccx("run", "--from", "user", "--to", first, "--tier", "T2", "--mode", "read", "--review", "off",
+                             "--no-ab", "look at check.py")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                common = next(c["prompt"] for c in self.calls()[n:] if c.get("prompt"))
+                sent = prompts.for_antigravity_read(common)
+                self.assertIn(prompts.READ_ANTIGRAVITY, sent)
+                for wrong in ("your shell tool works", "--no-ext-diff", "run the relevant tests"):
+                    self.assertNotIn(wrong, sent)
+
+    def test_a_write_run_keeps_its_text(self):
+        from ccx import prompts
+        self.delegate("--check", "python check.py")
+        prompt = self.agy_calls()[-1]["prompt"]
+        self.assertIn("Permission: you may edit files in the workspace", prompt)
+        self.assertNotIn(prompts.READ_ANTIGRAVITY, prompt)
+
     def test_independent_review_of_codex_work(self):
         (self.hub / "ccx").mkdir(exist_ok=True)
         (self.hub / "ccx" / "tiers.toml").write_text(
@@ -374,6 +443,10 @@ class TestCodexLead(AgyEnv):
         out = json.loads(r.stdout)
         self.assertEqual((out["review"]["verdict"], out["review"]["by"].split(":")[0]), ("pass", "antigravity"))
         self.assertIn("plan", self.agy_calls()[-1]["argv"])
+        from ccx import prompts
+        prompt = self.agy_calls()[-1]["prompt"]
+        self.assertIn("Permission: read-only review: modify nothing; " + prompts.READ_ANTIGRAVITY, prompt)
+        self.assertNotIn("your shell tool works", prompt)
 
     def test_resume_uses_the_conversation_id(self):
         out, rec = self.delegate()
@@ -403,6 +476,7 @@ class TestCodexLead(AgyEnv):
             self.assertFalse(out["ok"], status)
             self.assertEqual(rec["attempts"][-1]["kind"], kind, status)
 
+    @pytest.mark.serial
     def test_timeout_is_resumable(self):
         self.assertEqual(self.ccx("config", "set", "defaults.timeout_sec", "3").returncode, 0)
         out, rec = self.delegate("--no-escalate", status="timeout", code=2)
@@ -412,11 +486,10 @@ class TestCodexLead(AgyEnv):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(rec["session_id"], self.agy_calls()[-1]["argv"])
 
-    def test_without_a_model_it_says_what_is_missing(self):
-        r = self.ccx("run", "--from", "codex", "--to", "antigravity", "--tier", "T2", "x")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("no antigravity model configured", r.stdout + r.stderr)
-        self.assertEqual(self.agy_calls(), [])
+    def test_without_a_model_it_uses_the_accounts_own(self):
+        r = self.ccx("run", "--from", "codex", "--to", "antigravity", "--tier", "T2", "--mode", "read", "--review", "off", "x")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("--model", self.agy_calls()[-1]["argv"])
 
 
 if __name__ == "__main__":

@@ -31,6 +31,9 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     attempt may have none, of either CLI (their files are then not looked for)."""
     from .agents import get
     from .recover import partial_usage, stream_floor
+    # nothing left to stop. Not taken from the parsed result: what a CLI at work says can hold JSON that looks like one
+    if get(cli).ended and get(cli).ended(stdout):
+        return []
     if get(cli).usage_live == "stream":
         usage = get(cli).parse(stdout, "", 0, None).usage
         return [(None, usage, None)] if usage else []
@@ -44,8 +47,15 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
         own = [(None, usage, None)] if usage else []
     if not own:                                   # no transcript (an ephemeral run): what its stream surely shows, its
         floor = stream_floor(cli, stdout)         # sub-agents' requests possibly among it
+        if floor and cli == "claude" and before is None:      # with its first turn's `result`, as on the receipt
+            floor = at_least(get(cli).parse(stdout, "", 0, None).usage, floor)
         return [(None, floor, None)] if floor else []
     return own + (children(cli, session, cwd, since, home, kids) if session and kids is not None else [])
+
+
+def at_least(usage: dict | None, floor: dict) -> dict:
+    """`usage` with every count raised to `floor`'s: two readings of one attempt, each of which may miss a part."""
+    return {**(usage or {}), **{k: max(v, (usage or {}).get(k) or 0) for k, v in floor.items()}}
 
 
 def children(cli: str, session: str, cwd: Path, since: float, home: Path | None = None, kids: dict | None = None) -> list[tuple]:
