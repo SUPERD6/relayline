@@ -101,22 +101,26 @@ class TestJobs(AdapterEnv):
             c.close()
         until = time.time() + 20                           # a job still writing would meet the removal of its folders
         while (left := self._going()) and time.time() < until:
-            for rid in left:
-                self.ccx("stop", rid, "--wait", "5")
+            said = [self.ccx("stop", rid, "--wait", "5").stdout for rid in left]
             time.sleep(0.02)
-        left = self._going()
+        if left := self._going():                          # with what it takes to tell a stop that failed from a slow end
+            left = [(rid, (d := Paths(self.hub).runs / rid / "run.json").exists() and
+                     {k: v for k, v in ledger.read_record(d).items() if k in ("state", "kind", "pid", "ccx_pid", "ts", "seconds")},
+                     (d.parent / "bg.pid").read_text(encoding="ascii"), said) for rid in left]
         super().tearDown()
         self.assertEqual(left, [], "still running after ccx stop")
 
     def _going(self):
         """The jobs a test really started (the made-up records have no bg.pid) and left behind. One whose record has
-        ended still writes for a moment (its ledger line, its log): it is gone when its process is."""
+        ended still writes for a moment (its ledger line, its log): it is gone when its process is. The record knows when
+        that process started: Windows soon gives its number to another one, which `ccx stop` rightly leaves alone."""
         out = []
         for d in Paths(self.hub).runs.glob("*/bg.pid"):
             f = d.parent / "run.json"
             pid = int(d.read_text(encoding="utf-8"))
-            if (runners.pid_alive(pid) and not runners.unreaped(pid)
-                    or f.exists() and ledger.read_record(f).get("state") == "running"):
+            rec = ledger.read_record(f) if f.exists() else {}
+            if (runners.pid_alive(pid) and not runners.unreaped(pid) and (rec.get("ccx_pid") != pid or runners.ccx_alive(rec))
+                    or rec.get("state") == "running"):
                 out.append(d.parent.name)
         return out
 
@@ -164,6 +168,20 @@ class TestJobs(AdapterEnv):
         c = self.client("read", FAKE_STATUS="quota", FAKE_WRITE="")
         out = self.done(c, c.call("run", task=long, to="claude")["id"])
         self.assertEqual((out["moved"], out["not_moved"]), ("claude -> codex", "it has already moved to another vendor once"), out)
+
+    def test_who_went_on_when_a_model_was_at_capacity_or_why_nobody_did(self):
+        c = self.client("read", CCX_CODEX_BIN=str(Path(__file__).parent / "fakes" / "fake_capacity.py"), FAKE_CAPACITY_MODELS="all", FAKE_WRITE="",
+                        FAKE_STATUS_CLAUDE="trickle", FAKE_HANG_S="6")
+        got = c.call("run", task="Compare how the three parsers treat broken input and list each difference", to="codex")
+        end = time.time() + 40
+        while "claude" not in (now := c.call("show", id=got["id"])).get("step", "") and now["state"] == "running" and time.time() < end:
+            time.sleep(0.05)
+        self.assertEqual((now["state"], now["by"].split(":")[0], now.get("moved"), now.get("step")),
+                         ("running", "claude", "codex -> claude", "claude went on after codex stopped"), now)
+        out = self.done(c, got["id"])
+        self.assertEqual((out["state"], out["moved"], "not_moved" in out), ("done", "codex -> claude", False), out)
+        out = self.done(c, c.call("run", task="Compare how the two readers treat an empty line and list each difference", to="codex:gpt-6.3-astra:low")["id"])
+        self.assertEqual((out["state"], "moved" in out, bool(out.get("not_moved"))), ("failed", False, True), out)
 
     def test_the_one_who_asked_is_told_of_the_cost_cap(self):
         for name in ("gemini", "antigravity"):
