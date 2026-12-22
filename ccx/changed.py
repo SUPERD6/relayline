@@ -9,15 +9,35 @@ from pathlib import Path
 
 from .gitpaths import _known, z_names
 from .runners import exe_path, real_objects, without_launcher_vars
+from .untracked import _behind_link, untracked_changed
 
 UNTRACKED_READ_CHARS = 4000     # changes() puts at most this much of a new untracked file into the diff
+CODE_SUFFIXES = (".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rs", ".java", ".kt", ".rb", ".php",
+                 ".cs", ".c", ".cc", ".cpp", ".h", ".hpp", ".swift", ".scala")
 _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
-def cut_note(total: int, shown: int) -> str:
+# Stands for the old text of a file git did not track before the run. In a source file it is a removed line that names
+# an assert, so that an existing test counts as edited and as the sub-agent's own yardstick (edited_tests,
+# coverage.rewritten_tests); in any other (a cache, a log under tests/) a note, which counts as no change to a test.
+OLD_TEXT_UNKNOWN = ("(ccx: git did not track this file before the run, so its old text, any assert in it included, is "
+                    "not known; lines marked + are the whole file as it is now)")
+
+
+def _old_unknown(name: str) -> str:
+    return ("-" if name.lower().endswith(CODE_SUFFIXES) else "\\ ") + OLD_TEXT_UNKNOWN + "\n"
+
+
+def old_text_unknown(name: str, diff: str) -> bool:
+    """Whether changes() says of this file that its text before the run is not known."""
+    return f"\n+++ b/{name}\n{_old_unknown(name)}" in diff
+
+
+def cut_note(total: int, shown: int, unit: str = "characters") -> str:
     """The line after a text of `total` characters of which the first `shown` are given; "" when that is all of it.
     It starts with a backslash, like git's own "\\ No newline at end of file": no line of the change itself does."""
-    return (f"\\ ccx: only the first {shown} of {total} characters are shown here; open the file for the rest\n"
+    first = f"{shown} of" if unit == "characters" else f"{shown} characters of"
+    return (f"\\ ccx: only the first {first} {total} {unit} are shown here; open the file for the rest\n"
             if total > shown else "")
 
 
@@ -55,10 +75,11 @@ def diff_base(cwd: Path, snap: dict) -> str:
 
 def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
             names_only: bool = False) -> tuple[list[str], str]:
-    """(changed paths, diff text) since the undo snapshot: tracked edits plus files that are new since then. The
+    """(changed paths, diff text) since the undo snapshot: tracked edits, files that are new since then, and files git
+    did not track before the run that are not as they were (#1558; their old text is not known). The
     diff goes by the .gitattributes of the snapshot. What git could not give is missing from both, and `failed` gets
     why: a caller that must tell "not read" from "nothing changed" passes a list. `names_only`: no diff is made and no
-    new file is read; the text is ""."""
+    file is read for its text (a marked one still is, to see whether it changed); the text is ""."""
     if not snap:
         return [], ""
     base = diff_base(cwd, snap)
@@ -84,18 +105,44 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     names = [n for n in listed("diff", "--name-only", base, failed=failed) if not n.startswith(".ccx/")]
     diff = "" if names_only else _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx", attrs=base, failed=failed)
     before = _known(snap.get("untracked"))
+
+    def text_now(n: str) -> str:
+        f, note = Path(snap["repo"]) / n, ""
+        try:
+            if _behind_link(Path(snap["repo"]), [n]):       # git lists files behind a Windows junction
+                return "\\ ccx: its folder is a link, so its text is not given here\n"
+            if f.is_symlink():                     # what git would show; never the text of a file outside
+                return f"+{os.readlink(f)}\n"
+            if f.exists() and not f.is_file():     # a pipe in a file's place: opening it would wait for a writer
+                return "\\ ccx: not a regular file now, so its text is not given here\n"
+            with open(f, encoding="utf-8", errors="replace") as h:
+                body = h.read(UNTRACKED_READ_CHARS + 1)
+                if len(body) > UNTRACKED_READ_CHARS:
+                    size = os.fstat(h.fileno()).st_size
+                    note = (cut_note(size, UNTRACKED_READ_CHARS, "bytes") if size > 1 << 20 else
+                            cut_note(len(body) + len(h.read()), UNTRACKED_READ_CHARS))
+        except OSError:
+            body = ""
+        return "".join(f"+{ln}\n" for ln in body[:UNTRACKED_READ_CHARS].splitlines()) + note
+
     for n in listed("ls-files", "--others", "--exclude-standard", "--full-name", failed=failed):
         if n not in before and not n.startswith(".ccx/"):
             names.append(n)
-            if names_only:
-                continue
-            try:
-                body = (Path(snap["repo"]) / n).read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                body = ""
-            diff += (f"\n--- /dev/null\n+++ b/{n}\n"
-                     + "".join(f"+{ln}\n" for ln in body[:UNTRACKED_READ_CHARS].splitlines())
-                     + cut_note(len(body), UNTRACKED_READ_CHARS))
+            if not names_only:
+                diff += f"\n--- /dev/null\n+++ b/{n}\n" + text_now(n)
+    if old := untracked_changed(snap):
+        # as with new files, only those in the run's folder: another one may be someone else's work, unrelated
+        inside = _git(cwd, "rev-parse", "--show-prefix", failed=(unsure := [])).rstrip("\n")
+        if unsure:
+            old = {}
+            if failed is not None:
+                failed += unsure
+        for n, how in old.items():
+            if n.startswith(inside):
+                names.append(n)
+                if not names_only:
+                    diff += (f"\n--- a/{n}\n+++ {'/dev/null' if how == 'gone' else 'b/' + n}\n" + _old_unknown(n)
+                             + ("" if how == "gone" else text_now(n)))
     return names, diff
 
 
