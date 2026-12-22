@@ -483,10 +483,21 @@ def cmd_sum(a) -> int:
 
 
 def cmd_agents(a) -> int:
-    """What each agent CLI can do, which vendor it is, and whether ccx tests it on a real machine (I2, I8)."""
+    """What each agent CLI can do, which vendor it is, and whether ccx tests it on a real machine (I2, I8).
+    --now: which of them can take work now (ccx/available.py)."""
     from .. import agents
     from ..runners import find_bin
     cfg = load_config(paths())
+    if a.now or a.refresh:
+        from .. import available
+        from ..lang import current
+        got = available.survey(paths(), cfg, ask=True, refresh=a.refresh)
+        choice = available.pick(paths(), cfg, rows_=got["agents"])
+        if a.json:
+            _out({"agents": got["agents"], "pick": choice, **({"refreshed": got["refreshed"]} if a.refresh else {})})
+        else:
+            print(available.text(got, choice, current(paths())))
+        return 0
     rows = [{"agent": ad.name, "vendor": ad.vendor, "support": ad.support, "tested_version": ad.tested_version,
              "installed": bool(find_bin(ad.name)), **ad.capabilities(), "context_file": ad.context_file,
              "start_hook": ad.start_hook, "session_files": ad.session_files,
@@ -515,6 +526,11 @@ def register(sub) -> None:
     sm.add_argument("argv", nargs="+", help="-- then the command")
     sm.set_defaults(fn=cmd_sum)
     ag = sub.add_parser("agents", help="each agent CLI: vendor, what it can do, tested version, official or community")
+    ag.add_argument("--now", action="store_true", help="which of them can take work now: installed, version, login, "
+                    "models, quota, each with its source and time, and who to give work to; asks no model")
+    ag.add_argument("--refresh", action="store_true", help="--now, after one tiny model request to each subscription "
+                    "whose quota reading is missing or old")
+    ag.add_argument("--json", action="store_true", help="--now as JSON (without --now the output is JSON already)")
     ag.set_defaults(fn=cmd_agents)
     tr = sub.add_parser("trial", help="a formal comparison over a week: half the delegable tasks done by the lead "
                         "itself, half delegated, measured the same way")

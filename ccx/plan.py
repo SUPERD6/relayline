@@ -74,7 +74,7 @@ def quota_candidates(p: Paths, cfg: dict, agents: list[str], given: dict | None 
         if ag in (given or {}):
             wins = {"given": {"used": given[ag], "projected": given[ag]}}
         hit = [w for w in wins.values() if w.get("used") is not None and
-               (w["used"] > float(opts.get("avoid_above", 0.8)) or w.get("projected", 0) > 1.0)]
+               quota.is_tight(w, float(opts.get("avoid_above", 0.8)))]
         if hit:
             tight[ag] = {"used": max(w["used"] for w in hit),
                          "projected_at_reset": max(w.get("projected", w["used"]) for w in hit),
@@ -485,31 +485,39 @@ def not_listed(req: Request, cfg: dict, spec: dict, step: str) -> bool:
     return True
 
 
-def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | None:
+def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: tuple[str, ...] = (),
+                   takeover: bool = False) -> dict | None:
     """First rung on another vendor's agent after a quota stop (also the capacity switch's last resort), but not
-    one security.allowed_models does not list: then there is no fallback (#1059)."""
-    fb = _fallback_target(req, p, cfg, failed)
+    one security.allowed_models does not list: then there is no fallback (#1059). `exclude`: agents that may not take
+    it, nor any other of their vendors' (whoever reviewed this job must not go on to write it). `takeover`: the agent stopped without a result, so
+    any agent ccx may pick on its own counts, not only the two that quota pressure may switch between."""
+    fb = _fallback_target(req, p, cfg, failed, exclude, takeover)
     if fb and not_listed(req, cfg, fb, "the fallback to another agent"):
         return None
     return fb
 
 
-def _switch_candidates(p: Paths, cfg: dict, agent: str) -> tuple[dict, list[str], list[str]]:
+def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (),
+                       takeover: bool = False) -> tuple[dict, list[str], list[str]]:
     """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
     to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
-    from .agents import others
-    ranked = quota_candidates(p, cfg, auto_quota_agents(cfg, others(agent, cfg)))
+    from .agents import others, same_vendor
+    pool = others(agent, cfg)
+    pool = [ag for ag in (pool if takeover else auto_quota_agents(cfg, pool))
+            if not any(same_vendor(ag, x, cfg) for x in exclude)]
+    ranked = quota_candidates(p, cfg, pool)
     out = sorted(ag for ag, st in (ranked.get("readiness") or {}).items() if st.get("state") == "not_logged_in")
     return ranked, [ag for ag in ranked["eligible"] if ag not in out], out
 
 
-def no_switch_reason(p: Paths, cfg: dict, agent: str) -> str | None:
-    """Why a quota stop of `agent` did not switch, when it is that every other tool is known to be logged out."""
-    _, candidates, out = _switch_candidates(p, cfg, agent)
+def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (), takeover: bool = False) -> str | None:
+    """Why a stop of `agent` did not switch, when it is that every other tool is known to be logged out."""
+    _, candidates, out = _switch_candidates(p, cfg, agent, exclude, takeover)
     return None if candidates or not out else f"{', '.join(out)} not logged in"
 
 
-def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | None:
+def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: tuple[str, ...] = (),
+                     takeover: bool = False) -> dict | None:
     """First rung on another vendor's agent after a quota stop: routing picks the cheapest in total among the
     installed ones that can work (I4); without a difficulty, the first of them. With security.allowed_models (#1059)
     the pick is among the models the list allows, and the tier fallback takes the first agent whose tier model it
@@ -517,7 +525,7 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict) -> dict | 
     leaves none the run says `quota_no_switch`; when only the list does, `model_allowlist` (never both)."""
     from . import allowlist
     allow = allowlist.predicate(cfg)
-    ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"])
+    ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"], exclude, takeover)
 
     if not candidates:
         return None

@@ -148,10 +148,12 @@ def diff_base(cwd: Path, snap: dict) -> str:
     return snap.get("start_tree") or _git(cwd, "hash-object", "-t", "tree", "--stdin").strip()
 
 
-def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None) -> tuple[list[str], str]:
+def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
+            names_only: bool = False) -> tuple[list[str], str]:
     """(changed paths, diff text) since the undo snapshot: tracked edits plus files that are new since then. The
     diff goes by the .gitattributes of the snapshot. What git could not give is missing from both, and `failed` gets
-    why: a caller that must tell "not read" from "nothing changed" passes a list."""
+    why: a caller that must tell "not read" from "nothing changed" passes a list. `names_only`: no diff is made and no
+    new file is read; the text is ""."""
     if not snap:
         return [], ""
     base = diff_base(cwd, snap)
@@ -176,11 +178,13 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None) -> tu
 
     q = ("-c", "core.quotepath=off")
     names = [n for n in listed("diff", "--name-only", base, failed=failed) if not n.startswith(".ccx/")]
-    diff = _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx", attrs=base, failed=failed)
+    diff = "" if names_only else _git(cwd, *q, "diff", base, "--", ".", ":(exclude).ccx", attrs=base, failed=failed)
     before = _known(snap.get("untracked"))
     for n in listed("ls-files", "--others", "--exclude-standard", "--full-name", failed=failed):
         if n not in before and not n.startswith(".ccx/"):
             names.append(n)
+            if names_only:
+                continue
             try:
                 body = (Path(snap["repo"]) / n).read_text(encoding="utf-8", errors="replace")
             except OSError:

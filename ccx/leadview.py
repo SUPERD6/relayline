@@ -89,11 +89,15 @@ def receipt_notes(res: dict) -> list[str]:
     fallback = res.get("quota_fallback") or {}
     if quota_reassigned(res):
         notes.append(f"reassigned {fallback['from']}→{fallback['to']} (quota)")
+    elif (res.get("takeover") or {}).get("to"):
+        notes.append(f"{res['takeover']['from']} stopped midway, {res['takeover']['to']} went on")
     elif res.get("substituted_for"):
         before = res["substituted_for"]
         after = f"{res.get('agent')}:{str(res.get('model') or '').replace('/', ':')}"
         if before != after:
             notes.append(f"reassigned {before}→{after} (model)")
+    if (res.get("takeover") or {}).get("not_switched"):
+        notes.append(f"{res['takeover']['from']} stopped midway; {res['takeover']['not_switched']}")
     review = res.get("review") or {}
     cap = res.get("max_usd") or {}
     if cap:
@@ -233,7 +237,7 @@ def line(res: dict) -> dict:
     out = {"run_id": res["run_id"], "agent": res.get("agent"), "model": res.get("model"), "ok": bool(res.get("ok")),
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
     for k in ("effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
-              "continued_from", "chain", "escalated", "quota_fallback", "capacity_recovery", "role", "role_receipt",
+              "continued_from", "chain", "escalated", "quota_fallback", "takeover", "capacity_recovery", "role", "role_receipt",
               "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "namecheck_not_checked"):
         if res.get(k):
             out[k] = res[k]

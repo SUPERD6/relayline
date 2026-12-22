@@ -31,6 +31,13 @@ mechanism; the content stays on their own machine.
    - The session id is saved the moment it appears, so a crash or timeout can be continued with `ccx resume`.
    - Failures are classified ok / quota / auth / timeout / error:
      - quota or rate limit: one retry on the other agent;
+     - with `[defaults] crash_fallback` on (off by default until it has been tried with the real CLIs): the program ended
+       with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
+       agent goes on once from the files as they are (`takeover` in the result). Not while something it started still
+       runs, never a tool of the vendor that reviewed the job, and once a job, its fix round included (where it also
+       covers a quota stop).
+       Whoever goes on is sent the task plus the relay packet (`ccx/relaypack.py`: files changed per git, last check,
+       last words; 4000 characters at most), also after a quota stop with the setting off;
      - `blocked` or `failed`: one rung up, in the same session.
    - A *provider* is the same tool pointed at another API (e.g. DeepSeek through Claude Code, or through Codex with a
      `-c model_providers.<id>` override). Keys come only from the environment.
