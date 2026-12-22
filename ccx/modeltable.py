@@ -9,8 +9,8 @@ change back.
 
 `use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. `seen` keeps every model ever put in use, with
 the name in ccx's tables it ran for: `back` leaves it, so that what its runs cost can still be worked out. The tables that start a model follow it: [tiers],
-[review] also and the providers' models (`apply`, called by config.load_config after the person's own files), and the
-routing rungs (task_routing.load_priors, which reads this file itself because that script runs without ccx). A model
+[review] by and also, and the providers' models (`apply`, called by config.load_config after the person's own files),
+and the routing rungs (task_routing.load_priors, which reads this file itself because that script runs without ccx). A model
 named by a person (`--model`, a role) is run as named. Without the file nothing changes. This module is the only
 writer."""
 from __future__ import annotations
@@ -50,7 +50,9 @@ def in_use(p) -> dict:
     so): a run goes on with the tables as they are."""
     try:
         return read(p).get("use") or {}
-    except (ValueError, OSError):
+    except (ValueError, OSError) as e:
+        from .config import _warn_once
+        _warn_once(f"{e}. Until then nothing is replaced")
         return {}
 
 
@@ -72,8 +74,11 @@ def apply(cfg: dict, use: dict) -> dict:
         return {a: {**r, "model": runs(a, r["model"])} if isinstance(r, dict) and "model" in r else r
                 for a, r in rows.items()} if isinstance(rows, dict) else rows
     out = {**cfg, "tiers": {name: tier(rows) for name, rows in (cfg.get("tiers") or {}).items()}}
-    if isinstance((cfg.get("review") or {}).get("also"), list):
-        out["review"] = {**cfg["review"], "also": [rung(r) for r in cfg["review"]["also"]]}
+    review = out["review"] = dict(cfg.get("review") or {})
+    if isinstance(review.get("also"), list):
+        review["also"] = [rung(r) for r in review["also"]]
+    if isinstance(review.get("by"), dict):
+        review["by"] = {writer: rung(r) for writer, r in review["by"].items()}
     if cfg.get("providers"):
         out["providers"] = {a: {**v, "models": [runs(a, m) for m in v["models"]]}
                             if isinstance(v, dict) and isinstance(v.get("models"), list) else v

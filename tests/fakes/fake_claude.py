@@ -126,6 +126,10 @@ for spec in filter(None, "" if "[ccx review" in prompt else os.environ.get("FAKE
 from fake_marks import apply as _marks  # noqa: E402
 status = "blocked" if _marks(prompt, sid) else "done"
 model = argv[argv.index("--model") + 1] if "--model" in argv else ""
+if model and model in os.environ.get("FAKE_UNSUPPORTED_CLAUDE", "").split(","):        # the service does not have it
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "session_id": sid,
+                      "result": f"API Error: 404 model not found: {model}", "total_cost_usd": 0, "usage": {}}))
+    sys.exit(1)
 if mode == "blocked" or (mode == "blocked_then_done" and not resuming) or         model in (os.environ.get("FAKE_BLOCK_MODELS") or "").split(","):
     status = "blocked"
 split_if = os.environ.get("FAKE_SPLIT_IF")

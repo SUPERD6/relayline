@@ -1261,22 +1261,23 @@ Gemini uses the CLI's aliases, so new model releases need no config change. Gemi
 
 **A new model without a new ccx (experimental).** `ccx models` shows which model each tool runs per tier.
 `ccx models use gpt-7-sol --for gpt-6.1-sol` runs the new one wherever a table that starts a model names the old one:
-the tiers above (your own tiers.toml included), the routing table a pick by difficulty uses, `[review] also`, and the
-models of a provider. `ccx models back` takes the last change back, and again the one before it; `--agent codex` limits
-it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the program; without that file nothing changes.
+the tiers above (your own tiers.toml included), the routing table a pick by difficulty uses, `[review] by` and `also`,
+and the models of a provider. `ccx models back` takes the last change back, and again the one before it; `--agent
+codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart from the program; without that file nothing changes.
 - The new model starts from the ability guess of the one it replaces, with nothing learned yet. What was learned about
   the old one is kept and counts again after `back`.
 - Its price comes from ccx's table or the published list task-routing already keeps (models.dev), looked up again each
   time that list is refreshed. Until one of them has it, the cost of its runs shows as unknown and only the pick
-  estimates with the old model's price; a tool paid per token refuses to run it. A full Claude name
-  (`claude-opus-5-5`) is priced as its alias until then, as before.
+  estimates with the old model's price; a tool paid per token refuses to run it, and a pick by difficulty stays on its
+  old model. A full Claude name (`claude-opus-5-5`) is priced as its alias until then, as before.
 - While the new model cannot be used (Codex's own list does not have it, or the account was refused it), a pick by
   difficulty and a swap go back to the old one (not `dsh`, which has no rungs of its own: there you see its own error). ccx
   does not check that the new model is any good.
 - A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
   that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.
 - Not followed: `[lead]` and `[lead_by_task]` (what your own conversation runs on) and task-split's time estimates per
-  model (`ccx plan size --rung` does not know a new one).
+  model (`ccx plan size --rung` does not know a new one); `[review] tests_model` and the stages of your presets, where
+  you named a model yourself.
 - `opus`, `sonnet` and `haiku` always mean Claude Code's newest. `ccx models use claude-opus-5-5 --for opus` stays on
   one version.
 

@@ -2202,6 +2202,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                             "agent": to, "wanted": unlimited[0], "action": "stop",
                             "why": f"would be swapped in as {to}:{unlimited[0]}, which is not in "
                                    f"security.allowed_models ({to} allows: {', '.join(v['allowed_models'])}); not started"})
+                if sub:                # an agent paid per token: today's cap, and a price to count it with
+                    _within_budget(p, cfg, [{"agent": to, "model": sub[0]}])
             except Exception:  # noqa: BLE001
                 sub = None
             if sub:

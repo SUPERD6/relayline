@@ -331,7 +331,10 @@ def _rated_rungs(pri: dict, agent: str) -> list[dict]:
     ones under its `rated_as` name (#885). What the table says about the ability of the agent itself is its own
     rungs only: the lookup for a model swap is all this serves."""
     own = [r for r in pri["rungs"] if r["agent"] == agent]
-    return sorted(own or [r for r in pri["rungs"] if r["agent"] == rated_as(agent)], key=lambda r: r["theta"])
+    if not own:                       # as shipped: a replacement (`ccx models use`) was chosen for that agent, not for this
+        own = [{k: v for k, v in r.items() if k != "replaced_by"} for r in pri["rungs"]
+               if r["agent"] == rated_as(agent) and not r.get("guess_of")]
+    return sorted(own, key=lambda r: r["theta"])
 
 
 def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tuple[str, str] | None:
@@ -351,9 +354,12 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None) -> tup
     def fresh(r):                                   # #1313: an unmeasured rung with no outcome is a last resort
         return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
 
-    def usable(r):
-        return (r["model"] != model and r.get("replaced_by") in (None, model) and not tr.unavailable(st, agent, r["model"])
-                and (allow is None or allow(r["model"])))
+    def there(m):
+        return not tr.unavailable(st, agent, m) and (allow is None or allow(m))
+
+    def usable(r):                                  # a replaced model only where the one that runs instead cannot
+        new = r.get("replaced_by")
+        return r["model"] != model and there(r["model"]) and (new in (None, model) or not there(new))
 
     for r in rows:
         if usable(r) and r["theta"] >= base and fresh(r):
@@ -391,11 +397,11 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
     try:
         tr = module(p, "routing")
         pri, st = tr.load_priors(), tr.load_state()
-        rated = [r["model"] for r in sorted((r for r in pri["rungs"] if r["agent"] == agent and not r.get("replaced_by")),
-                                            key=lambda r: r["theta"])]
-        if not rated or model in rated:
+        rated = sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])
+        if not rated or model in [r["model"] for r in rated]:
             return None
-        known = [m for m in dict.fromkeys(rated) if not tr.unavailable(st, agent, m)]
+        known = [m for m in dict.fromkeys(r["model"] for r in rated if not r.get("replaced_by"))
+                 if not tr.unavailable(st, agent, m)]
     except Exception:  # noqa: BLE001
         return None
     return (f"{agent}:{model} is not available on this account and has no rating in ccx's price table, so ccx did not "

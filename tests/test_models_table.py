@@ -168,11 +168,14 @@ def test_a_tool_paid_per_token_without_rungs_of_its_own(p):
 
 
 def test_every_table_that_starts_a_model_follows(p):
+    p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[review]\nby = { claude = "codex:gpt-6-luna:low" }\n', encoding="utf-8")
     cfg = load_config(p)
     assert "codex:gpt-6-luna:high" in cfg["review"]["also"] and cfg["providers"]["deepseek"]["models"] == ["deepseek-flash"]
     use(p, "gpt-7-luna", "gpt-6-luna")
     use(p, "deepseek-flash-2", "deepseek-flash", "deepseek")
     now = load_config(p)
+    assert now["review"]["by"] == {"claude": "codex:gpt-7-luna:low"}
     assert now["review"]["also"] == [r.replace("gpt-6-luna", "gpt-7-luna") for r in cfg["review"]["also"]]
     assert now["providers"]["deepseek"]["models"] == ["deepseek-flash-2"]
     assert now["providers"]["deepseek-codex"]["models"] == ["deepseek-flash"]           # another tool: its own choice
@@ -199,6 +202,40 @@ def test_the_old_model_goes_on_while_the_new_one_cannot_be_used(p, monkeypatch):
     learn.mark_unavailable(p, "codex", NEW)
     assert picked(p, 5) == before
     assert learn.substitute(p, "codex", NEW, "medium") == (SOL, "medium")
+
+
+def test_a_swap_from_a_third_model_goes_to_the_old_one_when_the_new_one_cannot_be_used(p):
+    learn.mark_unavailable(p, "codex", "gpt-6-astra")
+    before = learn.substitute(p, "codex", "gpt-6-astra", "xhigh")
+    assert before[0] == SOL
+    use(p, NEW, SOL)
+    assert learn.substitute(p, "codex", "gpt-6-astra", "xhigh") == (NEW, before[1])
+    assert learn.substitute(p, "codex", "gpt-6-astra", "xhigh", allow=lambda m: m != NEW) == before
+    learn.mark_unavailable(p, "codex", NEW)
+    assert learn.substitute(p, "codex", "gpt-6-astra", "xhigh") == before
+
+
+def test_a_list_without_the_new_model_leaves_the_old_one(p):
+    use(p, NEW, SOL)
+    got = learn.pick(p, 5, ["codex"], "save", allow=lambda a, m: m == SOL)
+    assert got["model"] == SOL
+
+
+def test_a_replacement_chosen_for_one_tool_is_not_swapped_in_on_another(p):
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+    assert learn.substitute(p, "dsh", "deepseek-flash", "high") is None
+    assert learn.substitute(p, "deepseek", "deepseek-flash", "high")[0] == "deepseek-v5"
+
+
+def test_a_tool_paid_per_token_is_picked_on_the_old_model_until_the_new_ones_price_is_known(p):
+    before = picked(p, 3, ["deepseek"])
+    assert "deepseek-flash" in before[0]
+    use(p, "deepseek-v5", "deepseek-flash", "deepseek")
+    assert picked(p, 3, ["deepseek"]) == before
+    publish(p, deepseek__deepseek_v5=1)
+    assert picked(p, 3, ["deepseek"]) == before                                           # another name
+    publish(p, **{"deepseek/deepseek-v5": 0.1})
+    assert "deepseek-v5" in picked(p, 3, ["deepseek"])[0]
 
 
 @pytest.mark.parametrize("new,old", [(NEW, SOL), ("gpt-6.3-astra", "gpt-6-astra")])    # its own are copies
@@ -275,6 +312,13 @@ def test_a_damaged_file_is_said_and_not_written_over(p, text):
         use(p, NEW, SOL)
     assert modeltable.path(p).read_text(encoding="utf-8") == text
     assert doctor.routing_prior(p)[0] == "WARN"
+
+
+def test_a_damaged_file_is_said_once(p, capsys):
+    modeltable.path(p).parent.mkdir(parents=True, exist_ok=True)
+    modeltable.path(p).write_text("{", encoding="utf-8")
+    load_config(p), load_config(p)
+    assert capsys.readouterr().err.count("is damaged") == 1
 
 
 def test_two_at_once_lose_nothing(p):

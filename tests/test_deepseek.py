@@ -102,6 +102,19 @@ class TestDsh(DeepSeekEnv):
         self.assertEqual(discuss.participants({}, ["dsh", "codex"]), ["dsh", "codex"])   # named: allowed
 
 
+class TestReplacedModel(DeepSeekEnv):
+    """`ccx models use` on a tool paid per token, before anyone has published the new model's price."""
+    def test_a_swap_does_not_start_a_model_whose_cost_nobody_can_count(self):
+        self.j("models", "use", "deepseek-v5", "--for", "deepseek-flash", "--agent", "deepseek")
+        r = self.ccx("run", "--from", "codex", "--to", "deepseek", "--model", "deepseek-flash", "--no-fallback", "x",
+                     env={"DEEPSEEK_API_KEY": "dk", "FAKE_UNSUPPORTED_CLAUDE": "deepseek-flash"})
+        rec = self.rec(json.loads(r.stdout)["run_id"])
+        self.assertIn("model not found", rec["error"])
+        self.assertNotIn("no rating", rec["error"])
+        attempts = rec["attempts"]
+        self.assertEqual([(a["model"], a["kind"]) for a in attempts], [("deepseek-flash", "model")])
+
+
 class TestDeepSeekThroughCodex(DeepSeekEnv):
     def test_codex_with_deepseek_model_provider(self):
         out = self.j("run", "--from", "claude", "--provider", "deepseek-codex", "x",
