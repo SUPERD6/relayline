@@ -166,6 +166,15 @@ class TestJobs(AdapterEnv):
         self.assertEqual(codex.call("show")["notes"], ["claude: 先看 half.py"])
         self.assertEqual(c.call("show")["notes"][-1], "and 7 older ones")
 
+    def test_an_ai_can_ask_who_can_take_work_now(self):
+        c = self.client("look")
+        got = c.call("show", part="agents")
+        self.assertIn("claude", [line.split(":")[0] for line in got["agents"]])
+        self.assertIn(got["best placed now"], ("claude", "codex", "gemini", "antigravity"))
+        self.assertLess(len(c.raw), 900)
+        c.call("show", fail=True, part="agents", id="20260101-000000-abcdef")
+        self.assertEqual([x for x in self.calls() if x["prompt"]], [])       # no model was asked
+
     def test_looking_is_the_default_and_reading_jobs_change_nothing(self):
         look = self.client("look")
         self.assertEqual(sorted(look.tools), ["ccx_note", "ccx_show"])

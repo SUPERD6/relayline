@@ -9,7 +9,7 @@
 | 工具 | 做什么 |
 |---|---|
 | `ccx_run` | 开一件活，马上返回编号，并说明由谁做、为什么选这家、这个模型和这个思考强度。`to`、`reviewer` 可以自己点名，`after` 接着一件做完的活往下做（同一家、读写方式不变就沿用原来的会话，换一家就给它一份小结），`plan_only` 只说打算、不开工 |
-| `ccx_show` | 给编号：状态、小结、改了哪些文件、验收、审查、花费；`wait` 等它做完；`part` 单独看完整的审查、改动、验收输出或回答。不给编号：没收尾的活和留给你的话 |
+| `ccx_show` | 给编号：状态、小结、改了哪些文件、验收、审查、花费；`wait` 等它做完；`part` 单独看完整的审查、改动、验收输出或回答。不给编号：没收尾的活和留给你的话；再加 `part: agents`：现在哪几家 AI 能接活（同 `ccx agents --now`，不调模型） |
 | `ccx_decide` | 记下这个 AI 的看法（接受或不接受），或叫停它自己开的活 |
 | `ccx_note` | 给另一个 AI 留一句话 |
 
@@ -31,7 +31,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `--jobs write` | 还能开改文件的活 |
 | `--check 名字=命令` | 派活时可以点名的验收命令，可写多次。AI 只能选名字 |
 | `--max-usd 2` | 一件活最多花多少 |
-| `--wait-limit 50` | 一次 `ccx_show` 最多等几秒。客户端自己也有工具超时。Claude Code 是 30 分钟没有回应才断（[官方文档](https://code.claude.com/docs/en/mcp)，2026-12-22 查），应当可以写 600，少问几次（没实测）；Codex 官方文档写默认 60 秒（`tool_timeout_sec`），Antigravity 写默认 180 秒（`timeoutSeconds`），50 两家都够 |
+| `--wait-limit 50` | 一次 `ccx_show` 最多等几秒。客户端自己也有工具超时。Claude Code 是 30 分钟没有回应才断（[官方文档](https://code.claude.com/docs/en/mcp)，2026-12-22 查），应当可以写 600，少问几次（没实测）；Codex [官方文档](https://developers.openai.com/codex/mcp)写默认 60 秒（`tool_timeout_sec`），Antigravity [官方文档](https://antigravity.google/docs/mcp)写默认 180 秒（`timeoutSeconds`），50 两家都够 |
 | `--rules-ok` | 只有你能加，意思见下面 |
 
 ### 加上 `--rules-ok` 代表什么
@@ -53,7 +53,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
   （后一种等到读得出来，或那件活的文件夹 10 分钟没有新写的东西，就又能派）。
   这能拦住照着工具用的 AI，拦不住存心绕过的程序：能跑命令的子 AI 要靠它自己的沙箱管；
 - 看到或叫停别的项目的活，叫停不是它自己开的活；
-- 同时开四件以上。第二件要改文件的活会在项目的另一份副本（git worktree）里做，回答里的 `own_copy` 写明在哪；不会自动合并。
+- 同时开四件以上。第二件要改文件的活会在项目的另一份副本（git worktree）里做，回答里的 `own_copy` 写明在哪；只有你给项目设了 L2 并打开 `auto_merge` 才会自动合并。
   项目没有 git 提交，或者它要在那个文件夹里接着做，就让它等。
 
 登记在 ccx 项目目录里的项目照它自己的级别来：默认 L1，会改文件的活先回答 `needs the person`，等你运行

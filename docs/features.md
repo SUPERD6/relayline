@@ -712,6 +712,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      step (an attempt, or one review with its reviewers). `ccx run` / `ccx resume` read it, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
+   - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
+     each may still cost is held out of the budget until it ends (#1571). That is what is left of its own `--budget`, else
+     the cost of the dearest piece of the same mode (read or write) this queue has finished, else of the dearest among the
+     last 20 such runs of queue pieces in the ledger, else of this queue's dearest of the other mode. When nothing is
+     known, one piece runs first; if its cost cannot be told either (no price, no usage), others of its mode no longer wait. A piece that does not fit waits for a running one to
+     end, with a line on stderr. Writers that take turns because of the budget still get a worktree each, as parallel ones do.
+     A piece that would run alone starts as long as the budget is not used up, so the queue can
+     still go over by that piece, and by more when a piece costs more than was held for it. A budget of 0 means that nothing
+     may be spent: no piece starts (unlike `--max-usd 0`, which is no limit).
    - How to use a preset, step by step: [pipeline](pipeline.md).
    - The docs stage of `ccx way --preset` (experimental, effect Unknown; e.g. the built-in `full`) starts only after
      every stage before it passed. It is handed the task, the plan, what was built and the review, and may change
@@ -766,6 +775,14 @@ network, your credentials); use it only for a lead you would trust at your own k
 docs but **not yet checked on a real run**: keep `workspace-write` and let only ccx's hand-out commands
 (`run`, `ask`, `resume`, `discuss`) run outside the sandbox with a Codex rule: `ccx doctor --codex-rule >>
 ~/.codex/rules/ccx.rules` (rules are experimental in Codex; `ccx doctor` then says Unknown, not ok).
+
+**What if the same task is started twice?** While a `ccx run` is still at work, a second one with the same task (folder,
+text, names of the files with the person's words, agent, provider, model, effort, tier, mode, role, seat, label, check, worktree or not) starts nothing: it answers
+with the first run, in the form `--bg` uses (`run_id`, `state: running`, `next`), so whoever asked goes on with that one;
+`"delegated": false`, `same_task` and `why` say that it was not given out again (#1588). `--again` runs it all the
+same (a run started beside another one does not keep a third one out). Once the first has ended (its ccx process: it may tidy up for a moment after its result), the task may be given
+again without it. The first is known by a file lock that ends with
+its ccx process; where the file system cannot lock, both run as before.
 
 **Does the sub-agent know what you discussed with the lead?** Not directly: copying a long conversation into every
 sub-agent would be expensive, and Claude and Codex can't share a context window anyway. The sub-agent gets the
@@ -1577,6 +1594,14 @@ when, and at the end who can take work, with a reason. `--json` gives the same a
 - The last line says when the one it names is only worth a try (`pick.usable: unknown`). An unknown one comes before
   a tight one, as in routing.
 - `ccx route` and `ccx run` still choose as before: they share the "tight" line and the login answers, not `usable`.
+  Only a takeover (`defaults.crash_fallback`) asks here, at the moment it happens: one with `usable: no` is not started,
+  and one that is unknown or tight only when none with quota left can go on (a reviewer you named with `--reviewer`
+  is asked last, whatever its quota). With `quota.routing` or `routing.require_ready` off it chooses as before. The
+  result says what was known about the one chosen (`takeover.chosen`), or about each when nobody could.
+- Whoever takes over gets its own model, also when you had named one for the first agent: by the job's difficulty,
+  else by the words of the task, from the nearest tier that has a model for it (one filled tier is enough, but
+  such a tool comes after those with a model in every tier).
+- What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
   models in your settings count; when one of two is used up, it stays usable and `tight`, and when one could not be
   read it is `unknown`. An Antigravity older than

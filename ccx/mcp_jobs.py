@@ -126,7 +126,8 @@ class Jobs:
                     "result of that job.",
                     {"id": job, "wait": {"type": "integer", "minimum": 0, "maximum": 3600, "description":
                                          f"Seconds to wait for its end, at most {self.wait_limit} per call."},
-                     "part": _text("One part in full instead.", enum=["review", "diff", "check", "answer"])}, write=False)
+                     "part": _text("One part in full instead. agents (no id): which AI can take work now.",
+                                   enum=["review", "diff", "check", "answer", "agents"])}, write=False)
         if self.level != "look":
             yield _spec("ccx_decide", "Your view of a finished job (accept, reject), or stop one you started. A view is only "
                         "recorded; to have something corrected use ccx_run with after.",
@@ -533,6 +534,10 @@ class Jobs:
         return rec or {"run_id": rid, "state": "running"}, running
 
     def show(self, a: dict, cancel) -> dict:
+        if a.get("part") == "agents":
+            if a.get("id"):
+                raise Rejected("part agents takes no id")
+            return self._agents()
         if not a.get("id"):
             if a.get("part"):
                 raise Rejected("part needs an id")
@@ -650,6 +655,15 @@ class Jobs:
             text = (rec.get("result") or {}).get("summary") or rec.get("error") or ""
         text = redact(str(text)).strip()
         return (text if len(text) <= PART else text[:PART] + f"\n… ({len(text) - PART} more characters)") or "none"
+
+    def _agents(self) -> dict:
+        """The answer of `ccx agents --now`. The tools' own login commands may run for it, never a model."""
+        from . import available
+        cfg = config.load_config(self.p)
+        rows = available.rows(self.p, cfg, ask=True)
+        best = available.pick(self.p, cfg, rows_=rows)["agent"]
+        return {"agents": [f"{r['agent']}: {r['usable']}{', little quota left' if r.get('tight') else ''}. {r['why']}"
+                           for r in rows if r["installed"]["ok"]], "best placed now": best}
 
     def _list(self) -> dict:
         from . import now

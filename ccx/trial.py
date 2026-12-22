@@ -1,7 +1,7 @@
 """A formal comparison over a week (proposal H11): of the delegable tasks that come up, about half the lead does
 itself and half go out through ccx, balanced by kind of work and difficulty, and both halves are measured the same
 way — the lead's own tokens and spend in the task's window, the sub-agent's spend, wall time, and whether the work
-held up. The everyday A/B sampling (`defaults.ab_self_rate`, ~10 %) stays as it is; a trial only raises the share
+held up. The everyday A/B sampling (`defaults.ab_self_rate`, off by default) stays as it is; a trial sets its own share
 for its days and makes the halves comparable.
 
 Windows: a self-run is measured from the moment ccx said "do this one yourself" to `ccx ab done`; a delegated run
