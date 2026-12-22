@@ -14,7 +14,7 @@ import pytest
 import test_resume_safety_1213 as t13
 from ccx import learn, ledger, stop
 from ccx.recover import left_running
-from ccx.runners import _proc_scan_unavailable, pid_alive, proc_start, unreaped
+from ccx.runners import _proc_scan_unavailable, _win_table, pid_alive, proc_start, unreaped
 
 CLAUDE = ["run", "--from", "codex", "--to", "claude", "--model", "sonnet", "--effort", "low", "--no-ab"]
 LINUX = sys.platform.startswith("linux")
@@ -134,6 +134,7 @@ GROUP = ("import subprocess, sys, time\n"
          "time.sleep(60)\n")
 
 
+@pytest.mark.serial
 class TestWhatTheSubAgentLeftOnWindows(t13.Base):
     """Windows has no process group to ask for: what is left is found through the processes that name the sub-agent as
     their parent (and theirs). The number can be reused, so it is only ever named, never ended (#1236)."""
@@ -160,6 +161,9 @@ class TestWhatTheSubAgentLeftOnWindows(t13.Base):
         proc.kill()                                     # the leader only: its child is left, as when a sub-agent ends
         proc.wait(timeout=20)
         self.assertFalse(pid_alive(proc.pid))
+        # An ended process can stay in the system's list for a moment. This process started the leader, so while it is
+        # listed its child counts as this process's own (win_left never names those). A ccx that asks did not start it.
+        self.assertTrue(wait_for(lambda: proc.pid not in _win_table()), "the ended leader stays in the process list")
 
     def test_a_leader_gone_with_its_child_running_is_named_with_the_child_not_ended(self):
         proc, (child,) = self.leader()
@@ -264,9 +268,10 @@ class TestWinLeftRules(t13.Base):
     OnWindows). Numbers: 100 the recorded sub-agent, begun at T0."""
     T0 = 134_000_000_000_000_000
 
-    def left(self, table, starts, alive=None, me=9000, recorded=None):
+    def left(self, table, starts, alive=None, me=9000, recorded=None, then=()):
+        """`then`: what a second look at the process list gives, when it is not the same."""
         from ccx import runners
-        with mock.patch.object(runners, "_win_table", return_value=table), \
+        with mock.patch.object(runners, "_win_table", side_effect=[table, *(then or [table])]), \
                 mock.patch.object(runners, "_win_start_int", side_effect=lambda p: starts.get(p)), \
                 mock.patch.object(runners, "pid_alive", side_effect=lambda p: p in (alive if alive is not None else starts)), \
                 mock.patch("os.getpid", return_value=me):
@@ -289,6 +294,19 @@ class TestWinLeftRules(t13.Base):
         table = {100: (4, "agent.exe"), 200: (100, "a.exe"), 9000: (4, "ccx")}
         starts = {100: self.T0, 200: self.T0 + 10, 9000: self.T0}
         self.assertEqual(self.left(table, starts, alive=(200, 9000)), [200])
+
+    def test_a_number_that_left_the_system_after_the_snapshot_has_its_children_found(self):
+        """#1636: listed, then gone when its start is read, as if it had never been listed."""
+        table = {100: (4, "agent.exe"), 200: (100, "a.exe"), 9000: (4, "ccx")}
+        starts = {200: self.T0 + 10, 9000: self.T0}
+        without = {p: x for p, x in table.items() if p != 100}
+        self.assertEqual(self.left(table, starts, then=[without]), [200])
+
+    def test_a_number_held_by_a_process_that_cannot_be_read_judges_nothing(self):
+        table = {100: (4, "locked.exe"), 200: (100, "a.exe"), 9000: (4, "ccx")}
+        starts = {200: self.T0 + 10, 9000: self.T0}              # Windows: pid_alive(100) says no, access is refused
+        self.assertEqual(self.left(table, starts), [])
+        self.assertEqual(self.left(table, starts, then=[None]), [])     # no second list: nothing is known of it
 
     def test_older_than_its_parent_ended_or_unreadable_are_not_counted(self):
         table = {200: (100, "old.exe"), 300: (100, "ended.exe"), 400: (100, "locked.exe"),
