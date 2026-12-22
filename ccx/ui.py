@@ -4347,6 +4347,38 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     return n
 
 
+WAITING_TTL_S = 600     # the session-start line may be this old: counting reads every recent run record
+
+
+def waiting_hint(p: Paths, ttl: float = WAITING_TTL_S) -> int:
+    """`waiting(p)` for the session-start line, from a small cache in the hub when it is younger than `ttl`.
+    Counting reads every run record of the last 7 days; several sessions starting at once on a cold disk ran past
+    the start hook's 2 s on it (#1520). The cache is refreshed when it is older, or when the ledger changed, i.e.
+    a verdict was recorded. Never raises on a broken cache: it is counted again."""
+    f = p.state / "waiting-count.json"
+    try:
+        st = p.ledger.stat()
+        book = [st.st_mtime_ns, st.st_size]
+    except OSError:
+        book = None
+    try:
+        c = json.loads(f.read_text(encoding="utf-8"))
+        if (isinstance(c, dict) and isinstance(c.get("n"), int) and c.get("ledger") == book
+                and 0 <= time.time() - float(c.get("at", 0)) < ttl):
+            return c["n"]
+    except (OSError, ValueError, TypeError):
+        pass
+    n = waiting(p)
+    try:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"n": n, "at": time.time(), "ledger": book}), encoding="utf-8")
+        os.replace(tmp, f)
+    except OSError:
+        pass
+    return n
+
+
 def open_browser(url: str) -> bool:
     import webbrowser
     try:

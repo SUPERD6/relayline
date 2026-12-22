@@ -1,0 +1,1 @@
+- The session-start line on delegated work waiting for you counts from a cache in the hub (`waiting-count.json`) up to 10 minutes old, recounted when a verdict is recorded; counting read every run record of the last 7 days at every start and often ran past the start hook's 2 s limit. `ccx ui` still counts live. (#1520)
