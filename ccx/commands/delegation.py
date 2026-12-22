@@ -1066,8 +1066,10 @@ def cmd_ask(a) -> int:
     rec = run(req, p)
     c = compact(rec)
     _out({**{k: c.get(k) for k in ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens", "kind",
-                                   "hint", "quota_no_switch") if k in c or k not in ("kind", "hint", "quota_no_switch")},
+                                   "hint", "for_the_person", "quota_no_switch")
+             if k in c or k not in ("kind", "hint", "for_the_person", "quota_no_switch")},
           **({"note": note} if note else {})})
+    human_tail(c.get("for_the_person", "").splitlines())
     return 0 if c["ok"] else 2
 
 

@@ -346,10 +346,15 @@ programs and a stand-in model; each place held a command that only writes a mark
 | DeepSeek Harness 0.3.0-rc.4 | not run; by its source it takes instructions, skills (text) and a `.env` from the repository, no hooks or tool servers; it does not start when that `.env` names another DeepSeek address or a proxy, and hands most of its other variables to the commands it runs | as before |
 
 **Allowing it.** The refusal names the files and what they start, and ends the run before anything starts, with
-`kind: refused`. Open the files, then type `ccx held . --kind antigravity --ok` in a terminal in that folder. Only a
-person at a terminal can: an agent, a sub-agent or a script is refused. The yes is for that repository (its worktrees
+`kind: refused`. A few lines are meant for you (`for_the_person` in the result, the last thing in a terminal; in the
+language of `ui.lang`, else Chinese for a task written in Chinese): which files, what they start, and one line to copy
+that works from any folder. When the folder's name has characters that shells read differently, such as `'` or `&`, it says which
+folder to go to first. Open the files, then type that line or `ccx held . --kind antigravity --ok` in a terminal in that folder. It is
+meant for a person at a terminal. A script without a terminal, a sub-agent of ccx, and Claude Code, Codex and DeepSeek Harness
+(known by what they set in the environment) are refused; from any other AI tool that leads ccx, such as Antigravity or
+Gemini, only the missing terminal gives it away. This stops a mistake, not a tool that means to get around it. The yes is for that repository (its worktrees
 included), that tool and the files as they were shown, with the repository's own files that a command in them names. A
-changed or a new file asks again. When you are asked, the files are listed as they are at that moment, with what they
+changed or a new file asks again. ccx does not go on by itself afterwards: have the task started again. When you are asked, the files are listed as they are at that moment, with what they
 start. What ccx cannot look through (a link to another folder, more than 500 files in one place, a file over 8 MB or one
 it may not read) cannot be allowed for a read run: ccx could not tell when it changes.
 
@@ -357,7 +362,8 @@ it may not read) cannot be allowed for a read run: ccx could not tell when it ch
 name (`repo_settings_note` in run.json). One exception: settings that a write run of ccx added or changed, anywhere in
 the repository, are held for the tool that loads them, in this run's next attempt too, until a person has looked
 (`repo_settings_changed`). Editing such a file yourself is not enough, type the `--ok`; putting it back as it was before
-the run, or deleting it, is. `ccx relay continue --launch` asks and compares too; there only the `--ok` ends it, or that
+the run, or deleting it, is. When an attempt was made before the one that was kept from starting, or a review found something to correct, the run keeps that
+result, and the lines for you follow it. `ccx relay continue --launch` asks and compares too; there only the `--ok` ends it, or that
 no such settings are left.
 
 ccx looks for these files in every folder of the repository, nearest to the top first and worktrees last, except `.git`,
