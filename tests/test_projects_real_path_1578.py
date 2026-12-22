@@ -112,7 +112,22 @@ def test_a_name_is_never_taken_for_a_folder(tmp_path, monkeypatch):
     assert projects.find(cat, "proj") is None
 
 
-def test_an_entry_that_cannot_be_read_costs_only_itself(tmp_path):
+def test_a_relative_path_of_an_old_scan_is_not_read_from_where_we_are(tmp_path, monkeypatch):
+    (tmp_path / "client" / "api").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "client")
+    cat = {"projects": [{"name": "api", "path": "api", "aliases": []},
+                        {"name": "b", "path": str(tmp_path / "b"), "aliases": [], "worktrees": [{"name": "w", "path": "api"}]}]}
+    assert projects.find(cat, str(tmp_path / "client" / "api")) is None
+
+
+def test_a_scan_of_a_relative_root_writes_full_paths(tmp_path, monkeypatch):
+    (tmp_path / "work" / "api").mkdir(parents=True)
+    git(tmp_path / "work" / "api", "init", "-q")
+    monkeypatch.chdir(tmp_path / "work")
+    assert [e["path"] for e in projects.scan(["."])["projects"]] == [str(tmp_path / "work" / "api")]
+
+
+def test_a_broken_entry_costs_only_itself_in_by_folder(tmp_path):
     (tmp_path / "proj").mkdir()
     rows = [{"name": "bad"}, {"name": "worse", "path": None}, {"name": "ok", "path": str(tmp_path / "proj")}]
     assert [e["name"] for e in projects.by_folder({"projects": rows}).values()] == ["ok"]

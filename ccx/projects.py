@@ -398,7 +398,7 @@ def _scan_raw(roots: list[str], max_depth: int = MAX_DEPTH) -> dict:
         return direct
 
     for r in roots:
-        root = Path(r).expanduser()
+        root = Path(r).expanduser().absolute()      # the catalog is read from other folders; links are kept as given
         if not root.is_dir():
             missing.append(str(root))
             continue
@@ -544,14 +544,16 @@ def _in_worktree(e: dict, w: dict) -> dict:
 
 def by_folder(cat: dict) -> dict[str, dict]:
     """The entries by the folder they really are (`_real`), a project's worktrees too (with their own rule files): the
-    catalog keeps a path as `scan` was given it, which may go through a link. `also_at` is left out: those are other
-    names of the same folder, and one that points elsewhere by now would name the wrong project."""
+    catalog keeps a path as `scan` was given it, which may go through a link. Of two for one folder the first listed
+    counts. `also_at` is left out: those are other names of the same folder, and one that points elsewhere by now would
+    name the wrong project. So is a path that is not absolute (an old scan of `--root .`): it says nothing here."""
     out, listed = {}, cat.get("projects") or []
     for of in (lambda e: [e], lambda e: [_in_worktree(e, w) for w in e.get("worktrees") or []]):    # its own first
         for e in listed:
             try:
                 for x in of(e):
-                    out.setdefault(_real(x["path"]), x)
+                    if os.path.isabs(x["path"]):
+                        out.setdefault(_real(x["path"]), x)
             except (KeyError, OSError, TypeError, ValueError, AttributeError, RuntimeError):
                 continue
     return out
