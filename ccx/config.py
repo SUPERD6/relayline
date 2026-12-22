@@ -283,7 +283,8 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
             if documents is not None:
                 documents[f] = over
             cfg = _deep_merge(cfg, over)
-    return cfg
+    from . import modeltable
+    return modeltable.apply(cfg, modeltable.in_use(p))      # `ccx models use`
 
 
 def notify_settings(cfg: dict) -> dict:
@@ -368,6 +369,11 @@ def subagent_switches(cfg: dict) -> dict:
     """The [subagent] switches a run uses (a missing or non-boolean key: its default)."""
     c = cfg.get("subagent") or {}
     return {k: (c[k] if isinstance(c.get(k), bool) else d) for k, d in SUBAGENT_SWITCHES.items()}
+
+
+def codex_repo_settings_off(cfg: dict) -> bool:
+    """Whether a read-mode Codex run leaves out the task repository's own `.codex/` (default on)."""
+    return (cfg.get("codex_subagent") or {}).get("read_ignore_repo_settings", True) is not False
 
 
 def path_list(raw: str) -> list[str]:

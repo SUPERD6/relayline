@@ -17,7 +17,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from .. import takeover as tk
-from ..commands.common import CODEX_RUN_VARS
+from .codex import RUN_VARS
 
 FOLDER_DAYS = 30            # date folders (the day a session began) looked in: a resumed session stays in its own
 MAX_HEADERS = 40            # first lines read before giving up
@@ -223,4 +223,4 @@ def read(f: Path, size: int, deadline: float) -> dict:
         return st
 
 
-READER = tk.Reader(find=find, read=read, parent_env=CODEX_RUN_VARS)
+READER = tk.Reader(find=find, read=read, parent_env=RUN_VARS)

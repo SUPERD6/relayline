@@ -44,6 +44,16 @@ def reading_scope():
             _READINGS.reset(token)
 
 
+@contextmanager
+def fresh_readings():
+    """Read the disk again inside this block, for a decision made long after the run began."""
+    token = _READINGS.set({})
+    try:
+        yield
+    finally:
+        _READINGS.reset(token)
+
+
 @dataclass
 class _Source:
     bad_lines: int = 0
