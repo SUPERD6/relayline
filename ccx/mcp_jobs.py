@@ -124,6 +124,8 @@ class Jobs:
                                "changed INTEGER, PRIMARY KEY(room, run_id))")
         finally:
             box.db.close()
+        if level != "look":
+            self._sweep()                                  # a job that died in another container would hold it at look
         self.inside = nested.inside_job(self.p, lasting=True) if level != "look" else None
         self.level = "look" if self.inside else level
         self.instructions = INSTRUCTIONS + (f" No jobs can be started from here: {self.inside}." if self.inside else "")
@@ -180,8 +182,8 @@ class Jobs:
             raise Rejected(f"{what}: {why}. Do the work yourself or say what is missing in your answer.")
 
     def run(self, a: dict, cancel) -> dict:
+        self._sweep()                                      # first: a job that died elsewhere is none to be inside of
         self._may_start()
-        self._sweep()
         if not a.get("plan_only") and (known := self._known(a)):
             return known
         from .modes import infer_mode
@@ -1118,8 +1120,8 @@ class Jobs:
         return [_cut(f"{r.get('by')}: {r.get('decision')} {r.get('note') or ''}", 160) for r in rows[-3:]]
 
     def decide(self, a: dict, cancel) -> dict:
-        self._may_start("nothing was done")
         self._sweep()
+        self._may_start("nothing was done")
         if a["decision"] == "stop" and (row := self._waits(a["id"])):
             if row["sender"] != self.actor:
                 raise Rejected("only a job you asked for can be withdrawn here")

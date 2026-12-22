@@ -1160,6 +1160,14 @@ class TestJobs(AdapterEnv):
         self.assertFalse(jobs._live(rid))
         self.assertEqual(self.done(c, c.call("run", task="add half.py", to="codex")["id"])["state"], "done")
 
+    def test_a_job_that_died_in_another_container_does_not_hold_a_new_server_back(self):
+        rid = self._record_of(state="running", pid=123, pid_start="linux:boot:11:7:500", host="box")
+        with mock.patch.object(nested.runners, "proc_start", return_value="linux:boot:22:7:900"):
+            self.assertEqual(self._jobs().level, "look")
+            old = time.time() - nested.QUIET - 60
+            os.utime(Paths(self.hub).runs / rid / "run.json", (old, old))
+            self.assertEqual(self._jobs().level, "write")
+
     def test_found_problems_and_no_fix_round_is_an_end(self):
         """The cap was reached, or somebody stopped it: ccx gives a fix round 30 s to appear, then this is the result."""
         rid = self._record_of(state="finished", ok=False, kind="review_issues", session_id="s1",
