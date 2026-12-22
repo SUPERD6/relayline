@@ -488,7 +488,7 @@ def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: 
                    takeover: bool = False) -> dict | None:
     """First rung on another vendor's agent after a quota stop (also the capacity switch's last resort), but not
     one security.allowed_models does not list: then there is no fallback (#1059). `exclude`: agents that may not take
-    it (whoever reviewed this job must not go on to write it). `takeover`: the agent stopped without a result, so
+    it, nor any other of their vendors' (whoever reviewed this job must not go on to write it). `takeover`: the agent stopped without a result, so
     any agent ccx may pick on its own counts, not only the two that quota pressure may switch between."""
     fb = _fallback_target(req, p, cfg, failed, exclude, takeover)
     if fb and not_listed(req, cfg, fb, "the fallback to another agent"):
@@ -500,17 +500,18 @@ def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...]
                        takeover: bool = False) -> tuple[dict, list[str], list[str]]:
     """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
     to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
-    from .agents import others
+    from .agents import others, same_vendor
     pool = others(agent, cfg)
-    pool = [ag for ag in (pool if takeover else auto_quota_agents(cfg, pool)) if ag not in exclude]
+    pool = [ag for ag in (pool if takeover else auto_quota_agents(cfg, pool))
+            if not any(same_vendor(ag, x, cfg) for x in exclude)]
     ranked = quota_candidates(p, cfg, pool)
     out = sorted(ag for ag, st in (ranked.get("readiness") or {}).items() if st.get("state") == "not_logged_in")
     return ranked, [ag for ag in ranked["eligible"] if ag not in out], out
 
 
-def no_switch_reason(p: Paths, cfg: dict, agent: str) -> str | None:
-    """Why a quota stop of `agent` did not switch, when it is that every other tool is known to be logged out."""
-    _, candidates, out = _switch_candidates(p, cfg, agent)
+def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (), takeover: bool = False) -> str | None:
+    """Why a stop of `agent` did not switch, when it is that every other tool is known to be logged out."""
+    _, candidates, out = _switch_candidates(p, cfg, agent, exclude, takeover)
     return None if candidates or not out else f"{', '.join(out)} not logged in"
 
 

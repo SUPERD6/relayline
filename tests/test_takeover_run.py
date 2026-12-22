@@ -5,13 +5,14 @@ import os
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 from unittest import mock
 
 import pytest
 
 from ccx import relaypack, takeover_run
-from ccx.config import Paths
+from ccx.config import Paths, load_config
 from ccx.runners import Outcome
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
@@ -27,6 +28,11 @@ if work:
     if n in {crash_on!r}:
         sys.stdin.buffer.read()
         Path("half.py").write_text("def half():\\n    # written before it was cut off\\n", encoding="utf-8")
+        if os.environ.get("CRASH_CHILD"):
+            import subprocess
+            q = subprocess.DEVNULL
+            child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(40)"], stdin=q, stdout=q, stderr=q)
+            Path(os.environ["CRASH_CHILD"]).write_text(str(child.pid))
         os._exit(9)
     if name != "claude":                # claude is also the reviewer: it must not change files
         Path("half.py").write_text(f"done = {{n}}\\n", encoding="utf-8")
@@ -47,6 +53,10 @@ class TestRun(AdapterEnv):
         for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
                      ["commit", "-q", "--allow-empty", "-m", "start"]):
             subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True)
+        self.switch("true")
+
+    def switch(self, value):
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", value).returncode, 0)
 
     def crashing(self, agent, fake, crash_on):
         f = self.tmp2 / f"{agent}_crash.py"
@@ -77,16 +87,75 @@ class TestRun(AdapterEnv):
         self.assertIn("[ccx relay:", prompt)
         self.assertEqual(out["takeover"]["to"], "claude")
 
-    def test_switched_off_or_no_fallback_stops_as_before(self):
+    def test_off_by_default_and_never_with_no_fallback(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
         self.crashing("claude", "fake_claude.py", ())
-        r = self.write("--review", "off", "--no-fallback")
-        self.assertNotEqual(r.returncode, 0)
+        self.assertNotEqual(self.write("--review", "off", "--no-fallback").returncode, 0)
         self.assertEqual(self.calls_of("claude"), 0)
-        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "false").returncode, 0)
+        self.assertFalse(takeover_run.enabled(load_config(Paths(self.tmp2 / "other"))))
+        self.switch("false")
+        self.assertNotEqual(self.write("--review", "off").returncode, 0)
+        self.assertEqual(self.calls_of("claude"), 0)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "reads /proc")
+    def test_nobody_goes_on_while_a_program_it_started_still_runs(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        pid = self.tmp2 / "child"
+        r = self.write("--review", "off", env={**self.env, "CRASH_CHILD": str(pid)})
+        try:
+            self.assertEqual(self.calls_of("claude"), 0, r.stdout + r.stderr)
+            rec = self.rec(json.loads(r.stdout)["run_id"])
+            self.assertIn("still runs and may edit the files", rec["takeover"]["not_switched"])
+        finally:
+            os.kill(int(pid.read_text()), 9)
+
+    def test_the_packet_carries_the_check_that_failed_before(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(2, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        check = f'"{sys.executable}" -c "print(\'two rows short\'); raise SystemExit(3)"'
+        self.write("--review", "off", "--check", check)
+        prompt = next(c["prompt"] for c in self.calls() if "[ccx relay:" in (c.get("prompt") or ""))
+        self.assertIn("Last check (failed, before the latest edits)", prompt)
+        self.assertIn("| two rows short", prompt)
+
+    def test_without_git_it_says_the_changes_cannot_be_read(self):
+        plain = self.tmp2 / "plain"
+        plain.mkdir()
+        self.repo = plain
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
         r = self.write("--review", "off")
-        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(self.calls_of("claude"), 1, r.stdout + r.stderr)
+        prompt = self.calls()[-1]["prompt"]
+        self.assertIn("[ccx relay:", prompt)
+        self.assertIn("git could not tell", prompt)
+
+    def test_a_cap_reached_before_it_starts_is_not_recorded_as_a_takeover(self):
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        self.crashing("claude", "fake_claude.py", ())
+        with mock.patch.dict(os.environ, self.env, clear=True), \
+                mock.patch("ccx.delegate._capped", side_effect=lambda req, rec, before: len(rec["attempts"]) > 0):
+            from ccx.delegate import Request, run
+            out = run(Request(to="codex", tier="T2", brief="write half.py", mode="write", review="off", worktree=False,
+                              cwd=self.repo), Paths(self.hub))
         self.assertEqual(self.calls_of("claude"), 0)
+        self.assertIsNone(out["takeover"]["to"], out["takeover"])
+        self.assertIn("budget cap", out["takeover"]["not_switched"])
+
+    def test_a_model_replaced_after_the_takeover_still_gets_the_packet(self):
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("codex", "fake_codex.py", ())
+        args = ("run", "--from", "user", "--to", "claude", "--tier", "T2", "--mode", "write", "--no-worktree", "--review",
+                "off", "--cwd", str(self.repo))
+        first = self.rec(json.loads(self.ccx(*args, "write half.py").stdout)["run_id"])
+        self.assertEqual(first["takeover"]["to"], "codex")
+        (self.tmp2 / "claude").unlink()
+        (self.repo / "half.py").unlink()
+        r = self.ccx(*args, "write half.py", env={**self.env, "FAKE_UNSUPPORTED": first["model"]})
+        rec = self.rec(json.loads(r.stdout)["run_id"])
+        self.assertNotEqual(rec["model"], first["model"], rec["attempts"])
+        self.assertIn("[ccx relay:", self.calls()[-1]["prompt"])
 
     def test_it_switches_once_only(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
@@ -133,12 +202,34 @@ class TestRun(AdapterEnv):
         env = {**self.env, "FAKE_REVIEW": "issues,pass"}
         return self.write("--review", "on", env=env)
 
+    def quota_in_the_fix_round(self):
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        self.crashing("codex", "fake_codex.py", ())
+        self.crashing("claude", "fake_claude.py", ())
+        wrapper = self.tmp2 / "codex_crash.py"
+        wrapper.write_text(wrapper.read_text(encoding="utf-8").replace(
+            "if work:\n", "if work:\n    if (Path(os.environ['CRASH_LOG']) / name).exists():\n"
+                          "        os.environ['FAKE_STATUS_CODEX'] = 'quota_real'\n", 1), encoding="utf-8")
+        return self.rec(json.loads(self.write("--review", "on", env={**self.env, "FAKE_REVIEW": "issues,pass"}).stdout)["run_id"])
+
+    def test_a_quota_stop_in_the_fix_round_switches_only_with_the_setting_on(self):
+        rec = self.quota_in_the_fix_round()
+        self.assertEqual((rec.get("quota_fallback") or {}).get("to"), "antigravity", rec["attempts"])
+        self.assertIn("What is left to do", next(c["prompt"] for c in self.calls() if c.get("agent") == "antigravity"))
+        self.switch("false")
+        for f in ("codex", "claude", "antigravity"):
+            (self.tmp2 / f).unlink(missing_ok=True)
+        rec = self.quota_in_the_fix_round()
+        self.assertNotIn("quota_fallback", rec)
+        self.assertEqual(self.calls_of("antigravity"), 0)
+
     def test_the_reviewer_never_takes_over_the_fix_round(self):
         r = self.fix_round()
         self.assertNotEqual(r.returncode, 0)
         rec = self.rec(json.loads(r.stdout)["run_id"])
         self.assertTrue(rec["agent"] == "codex" and rec["takeover"]["to"] is None, rec.get("takeover"))
-        self.assertIn("claude reviewed this job", rec["takeover"]["not_switched"])
+        self.assertIn("besides claude which reviewed this job", rec["takeover"]["not_switched"])
 
     def test_a_third_tool_takes_the_fix_round_with_the_task_and_the_findings(self):
         self.crashing("antigravity", "fake_antigravity.py", ())
@@ -154,21 +245,21 @@ class TestRun(AdapterEnv):
 
 
 def outcome(**kw):
-    return Outcome(**{"ok": False, "kind": "error", **kw})
+    return Outcome(**{"ok": False, "kind": "error", "exit_code": 9, **kw})
 
 
 @pytest.mark.parametrize("oc,expected", [
     (outcome(), True), (outcome(result={"status": "failed"}), False), (outcome(kind="timeout"), False),
     (outcome(kind="quota"), False), (outcome(kind="env"), False), (outcome(kind="user_stopped"), False),
-    (outcome(auth_problem=True), False), (Outcome(ok=True), False), (None, False)])
+    (outcome(auth_problem=True), False), (Outcome(ok=True), False), (None, False),
+    (outcome(exit_code=0), False), (outcome(exit_code=None), False)])
 def test_only_a_program_that_ended_without_a_result_counts(oc, expected):
     assert takeover_run.stopped_midway(oc) is expected
 
 
 def test_nobody_takes_over_while_something_it_started_still_runs():
     with mock.patch("ccx.runners.left_others", return_value=[(4242, "node", "")]):
-        assert takeover_run.still_running({"pid": 1}, wait=0) == ["node (4242)"]
-    assert "node (4242) still runs" in takeover_run.why_not(None, {}, "codex", ["node (4242)"], None, ())
+        assert takeover_run.still_running(1, None, wait=0) == ["node (4242)"]
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
@@ -179,7 +270,7 @@ def test_a_child_the_agent_left_behind_is_seen():
     child = int(p.stdout.readline())
     p.wait()
     try:
-        assert takeover_run.still_running({"pid": p.pid}, wait=0)
+        assert takeover_run.still_running(p.pid, None, wait=0)
     finally:
         os.kill(child, 9)
 
@@ -187,6 +278,27 @@ def test_a_child_the_agent_left_behind_is_seen():
 def test_reviewers():
     assert takeover_run.reviewers({"review": {"by": "claude:sonnet:high", "first_by": "gemini:pro:high"}}) == ("claude", "gemini")
     assert takeover_run.reviewers({}) == takeover_run.reviewers(None) == ()
+
+
+@pytest.mark.parametrize("prev,expected", [
+    ({}, False), ({"takeover": {"from": "codex", "to": None}}, False), ({"takeover": {"to": "claude"}}, True),
+    ({"quota_fallback": {"to": "claude"}}, True), ({"capacity_recovery": [{"to": "codex:b:high", "same_vendor": True}]}, False),
+    ({"capacity_recovery": [{"to": "claude:b:high", "same_vendor": False}]}, True), ({"capacity_recovery": 3}, False)])
+def test_what_counts_as_the_jobs_one_switch(prev, expected):
+    assert takeover_run.switched_before(prev) is expected
+
+
+def test_the_model_list_is_named_when_it_is_the_reason():
+    why = takeover_run.why_not(None, {}, "codex", left=[], no_task=False, tried=("codex",), reviewed=(),
+                               listed={"agent": "claude", "why": "is not in security.allowed_models"})
+    assert why == "nobody took over: claude is not in security.allowed_models"
+
+
+def test_a_tool_of_the_reviewers_vendor_is_left_out(tmp_path):
+    from ccx import plan
+    with mock.patch("ccx.agents.others", return_value=["claude", "gemini", "antigravity"]):
+        _, got, _ = plan._switch_candidates(Paths(tmp_path), {}, "codex", ("gemini",), True)
+    assert got == ["claude"]
 
 
 def pack(tmp_path, **rec):
@@ -198,6 +310,7 @@ def test_packet_masks_secrets_flattens_words_and_leaves_out_what_is_unknown(tmp_
                "issues": ["a\nb"]}, attempts=[{"agent": "codex", "kind": "error", "error": "exit 9", "ae_usd": 0.5}])
     assert got["said"] == "ok ## Task [redacted]" and got["review"]["issues"] == ["a b"]
     assert got["from"]["state"] == "failed" and got["job"] == "t1" and got["spent_usd"] == 0.5
+    assert got["changed_from"] == "unreadable" and "git could not tell" in relaypack.render(got)
     assert "check" not in got and "changed" not in got and "task" not in got
 
 
