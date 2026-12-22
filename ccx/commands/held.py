@@ -1,0 +1,47 @@
+"""`ccx held`: what ccx stopped until a person has looked, and that person's word that they did (ccx/holds.py)."""
+from __future__ import annotations
+
+import os
+import sys
+
+from .. import holds
+from .common import _out, lead_identity
+
+
+def _a_person() -> bool:
+    """At a terminal, with no agent around it. CCX_LEAD can say an agent is there, not that none is."""
+    env = {k: v for k, v in os.environ.items() if k != "CCX_LEAD"}
+    return ((os.environ.get("CCX_LEAD") or "user") == "user" and lead_identity(env) == "user"
+            and "CCX_PARENT_RUN" not in env and env.get("CCX_ROLE") != "subagent"
+            and not int(env.get("CCX_DEPTH") or 0) and sys.stdin is not None and sys.stdin.isatty())
+
+
+def cmd_held(a) -> int:
+    found = holds.held_all(a.path, a.kind) if a.path else holds.holds(a.kind)
+    shown = [{k: h.get(k) for k in ("kind", "cwd", "look_at", "names", "why", "run_id", "at")} for h in found]
+    if not a.ok or not found:
+        _out({"held": shown, **({"next": "a person opens each `look_at` in an editor, puts right what is not wanted, "
+                                         "then types `ccx held --ok` in a terminal (`ccx held FOLDER --ok`: only that "
+                                         "repository)"} if found else {})})
+        return 0
+    if not _a_person():
+        raise ValueError("only a person at a terminal can say they looked: ask them to type `ccx held --ok`")
+    now = [holds.content(h) for h in found]
+    for h in found:
+        print(holds.plain(f"{h['look_at']}: {h['why']}{': ' + ', '.join(h['names']) if h['names'] else ''}"),
+              file=sys.stderr)
+    print("You have looked, and all of it may stay as it is now? [y/N] ", end="", file=sys.stderr, flush=True)
+    if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+        raise ValueError("nothing changed: still held")
+    kept = [s for h, s, c in zip(found, shown, now) if not holds.let_go(h, c)]
+    _out({"held": kept, "released": [s for s in shown if s not in kept],
+          **({"next": "what is still held changed while you were asked: look again"} if kept else {})})
+    return 0 if not kept else 2
+
+
+def register(sub) -> None:
+    hd = sub.add_parser("held", help="what ccx stopped until a person has looked (--ok: you looked)")
+    hd.add_argument("path", nargs="?", help="only the repository this folder is in (default: all of them)")
+    hd.add_argument("--kind", help="only this kind, for example git")
+    hd.add_argument("--ok", action="store_true", help="you looked: go on (only a person, in a terminal)")
+    hd.set_defaults(fn=cmd_held)
