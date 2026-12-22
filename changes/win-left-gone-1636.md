@@ -1,0 +1,1 @@
+- Windows: a sub-agent that leaves the system between the process snapshot and the read of its start time no longer makes `ccx resume` believe that it left nothing running; its children are still looked for (#1636).

@@ -219,6 +219,7 @@ def test_silent_desktop_argv_only(platform, monkeypatch):
         assert argv[0] == "notify-send" and "--hint=boolean:suppress-sound:true" in argv
 
 
+@pytest.mark.serial   # a real PowerShell start against the 8 s limit of notify_desktop._run
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell child")
 def test_powershell_child_runs_only_a_fake_script(tmp_path, monkeypatch):
     from ccx import notify_desktop as desktop

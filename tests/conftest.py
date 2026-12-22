@@ -34,6 +34,8 @@ except ModuleNotFoundError as e:
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "CCX_UI_BROWSER(reason): needs a headless Chromium executable")
+    config.addinivalue_line("markers", "serial: holds the code to a few seconds of real time, so it runs with no other "
+                                       "test beside it (scripts/test_part.py --workers)")
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -53,6 +55,17 @@ def pytest_runtest_call(item):
             pytest.fail("CCX_TEST_REQUIRE_UI_BROWSER is set but CCX_UI_BROWSER is missing")
         if not shutil.which(browser):                 # a path, or a command name on PATH
             pytest.fail(f"CCX_UI_BROWSER file is not there: {browser}")
+
+
+@pytest.fixture(autouse=True)
+def _env_put_back():
+    """What a test left in os.environ must not reach the next one: with workers, which test that is differs from run to
+    run. First by name, so it is set up before (and undone after) every fixture that uses monkeypatch."""
+    env = dict(os.environ)
+    yield
+    for var in os.environ.keys() - env.keys():
+        os.environ.pop(var, None)
+    os.environ.update({k: v for k, v in env.items() if os.environ.get(k) != v})
 
 
 @pytest.fixture(autouse=True)

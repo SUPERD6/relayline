@@ -153,6 +153,7 @@ def _release_stuck_condition_locks(threads, frames):
         th.join(5)
 
 
+@pytest.mark.serial
 def test_map_stopping_gets_ctrl_c_while_workers_run(monkeypatch):
     """Review of #332: on Windows an untimed wait on a future lets no Ctrl+C through until that work item ends;
     map_stopping waits in short sleeps instead, so the KeyboardInterrupt comes at once, the queue is dropped and
@@ -176,6 +177,7 @@ def test_map_stopping_gets_ctrl_c_while_workers_run(monkeypatch):
     assert len(started) == 2                    # the 4 queued items were dropped
 
 
+@pytest.mark.serial
 def test_map_stopping_ctrl_c_leaves_no_future_locked(monkeypatch):
     """Issue #373: the Ctrl+C arrives at a random moment of the wait loop. It used to land, now and then, while the main
     thread held a future's lock inside concurrent.futures.wait; that lock was never released, the worker finishing

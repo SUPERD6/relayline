@@ -126,8 +126,8 @@ def test_sync_still_links_skills_for_a_desktop_only_tool(tmp_path, monkeypatch, 
 
 def test_antigravity_login_is_unknown_and_never_names_a_missing_program(tmp_path, monkeypatch):
     """`ccx doctor` and `ccx setup` must not tell anyone to run `antigravity`, a program that does not exist (it is
-    `agy`). ccx does not run `agy login --status` by itself until a real-machine check (#613) confirms it: the login
-    state shows Unknown, and nothing is started but `agy --version`."""
+    `agy`). ccx does not run `agy login --status` on a version older than the one it was seen on (the fake is 1.5.31): the
+    login state shows Unknown, and nothing is started but `agy --version`."""
     from ccx import doctor
     ran = []
     real_run = doctor._run
@@ -322,5 +322,5 @@ def test_every_adapter_has_a_label_and_login_fields_of_the_right_kind():
         if ad.login_argv:
             assert ad.login_how, f"{ad.name}: a login-status command but no hint how to log in"
     ag = agents.get("antigravity")
-    assert ag.login_argv is None and ag.login_how == ("agy login",)        # --status not run until #613
+    assert ag.asks_since == (1, 6, 1) and ag.login_how == ("agy login",)   # an older one may open a browser instead
     assert ag.label == "Antigravity CLI (agy)" and ag.login_files == () and ag.lead_env == ()

@@ -26,7 +26,7 @@ class TestGpt63Rung(unittest.TestCase):
 
     def test_is_a_priced_rung(self):
         got = rungs(self.pri, MODEL)
-        self.assertEqual(set(got), {"xhigh", "max"})
+        self.assertEqual(set(got), {"low", "medium", "high", "xhigh", "max"})
         for r in got.values():
             self.assertIn(r["price"], self.pri["prices"])
             self.assertEqual(self.pri["prices"][r["price"]]["input"], 8.0)
@@ -44,6 +44,19 @@ class TestGpt63Rung(unittest.TestCase):
         self.assertTrue(res["pick"]["rung"].startswith(f"codex:{MODEL}:"))
         for rung in res["pick"].get("escalates_to", []):
             self.assertIn(MODEL, rung)
+
+    def test_only_listed_model_gets_less_effort_for_a_smaller_task(self):
+        only = {**self.pri, "rungs": [r for r in self.pri["rungs"] if r["model"] == MODEL]}
+        ability = {r["effort"]: r["theta"] for r in only["rungs"]}
+        got = [ability[tr.route(b, only, self.state, ["codex"], tradeoff="fast")["pick"]["rung"].split(":")[-1]]
+               for b in (2, 3, 4, 5, 6, 7, 8)]
+        self.assertEqual(got, sorted(got))                          # never less for a harder one
+        self.assertLess(got[0], got[-1])
+        self.assertEqual(tr.route(2, only, self.state, ["codex"], tradeoff="save")["pick"]["rung"], f"codex:{MODEL}:low")
+        tried = {**self.state, "counts": {f"codex:{MODEL}:xhigh": 5}}      # one effort with outcomes hides no other
+        self.assertEqual(tr.route(2, only, tried, ["codex"], tradeoff="save")["pick"]["rung"], f"codex:{MODEL}:low")
+        rows = tr.route(2, self.pri, tried, ["codex"])["rows"]             # with other models there: as before
+        self.assertEqual([r["rung"] for r in rows if MODEL in r["rung"]], [f"codex:{MODEL}:xhigh"])
 
     def test_equal_strength_sibling_is_no_escalation(self):
         state = {**self.state, "counts": {f"codex:{MODEL}:xhigh": 3, f"codex:{MODEL}:max": 3}}   # measured: in the ladder
@@ -94,6 +107,8 @@ class TestGpt63Rung(unittest.TestCase):
             self.assertEqual(learn.ladder_after(p, "codex:gpt-6-astra:max", 2), [])
             # an explicit 6.3 start climbs on 6.3, one strictly stronger step
             self.assertEqual(learn.ladder_after(p, f"codex:{MODEL}:xhigh", 2), [f"codex:{MODEL}:max"])
+            for effort, then in (("low", ["medium", "high"]), ("medium", ["high", "xhigh"]), ("max", [])):
+                self.assertEqual(learn.ladder_after(p, f"codex:{MODEL}:{effort}", 2), [f"codex:{MODEL}:{e}" for e in then])
 
     def test_swap_for_an_unavailable_model_skips_it_until_measured(self):
         import sys
@@ -112,6 +127,26 @@ class TestGpt63Rung(unittest.TestCase):
             # only 6.3 allowed: the unmeasured rung is the last resort, at the lowest effort that is as able
             self.assertEqual(learn.substitute(p, "codex", "gpt-6-astra", "xhigh", allow=lambda m: m == MODEL),
                              (MODEL, "xhigh"))
+
+    def test_swap_from_it_goes_by_the_effort_that_was_asked(self):
+        import sys
+        from unittest import mock
+        sys.path.insert(0, str(ROOT))
+        from ccx import learn
+        from ccx.config import Paths
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict("os.environ", {"TASK_ROUTING_HOME": d}):
+            p = Paths(Path(d))
+            t = learn.module(p, "routing")
+            st = t.load_state()
+            t.mark_unavailable(st, "codex", MODEL)
+            t.save_state(st)
+            self.assertEqual([learn.substitute(p, "codex", MODEL, e) for e in ("low", "medium", "xhigh")],
+                             [("gpt-6.1-sol", "medium"), ("gpt-6.1-sol", "high"), ("gpt-6-astra", "xhigh")])
+
+    def test_only_listed_model_climbs_on_itself_from_low(self):
+        only = {**self.pri, "rungs": [r for r in self.pri["rungs"] if r["model"] == MODEL]}
+        res = tr.route(2, only, self.state, ["codex"], tradeoff="save")
+        self.assertEqual(res["pick"]["escalates_to"], [f"codex:{MODEL}:{e}" for e in ("medium", "high")])
 
     def test_default_tiers_do_not_name_it(self):
         text = (ROOT / "config" / "tiers.toml").read_text(encoding="utf-8")
