@@ -126,7 +126,8 @@ def test_a_scan_of_a_relative_root_writes_full_paths(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path / "work")
     p, there = paths(), [str(tmp_path / "work" / "api")]
     assert [e["path"] for e in projects.refresh(p, {}, ["."])["projects"]] == there
-    monkeypatch.chdir(tmp_path)                         # the daily scan runs elsewhere, with the roots of the last one
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")           # the daily scan runs in another folder, with the roots of the last one
     assert [e["path"] for e in projects.refresh(p, {})["projects"]] == there
 
 
