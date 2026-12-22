@@ -55,9 +55,9 @@ def first_target(agents: list[str]) -> str:
 
 
 def first_lines(agents: list[str], indent: str) -> list[str]:
-    """The suggested first delegation, and, for a tool that ships no model while the tiers table gives it none
-    (Antigravity), the line saying how to give one: the command alone would stop at "no model"."""
-    from .agents import has_model, model_hint
+    """The suggested first delegation, and, for a tool that ships no model while the tiers table gives it none and that
+    cannot run on the account's own, the line saying how to give one: the command alone would stop at "no model"."""
+    from .agents import has_model, model_hint, own_model
     from .config import load_config
     to = first_target(agents)
     out = [indent + first_command(to)]
@@ -65,7 +65,7 @@ def first_lines(agents: list[str], indent: str) -> list[str]:
         cfg = load_config(paths())
     except (OSError, ValueError):
         cfg = {}
-    if not has_model(to, cfg) and model_hint(to):
+    if not has_model(to, cfg) and not own_model(to) and model_hint(to):
         out.append(f"{indent}first give {to} a model{model_hint(to)}")
     return out
 
