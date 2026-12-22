@@ -73,10 +73,9 @@ QUOTA_HINTS = ("429", "rate limit", "rate_limit", "usage limit", "quota", "resou
 # balance is too low". DeepSeek's "Insufficient Balance" counts only with its 402: the words alone are everyday payment code
 _OUT_OF_ALLOWANCE = re.compile(r"hit your (?:\S+ ){0,2}(?:limit|cap)\b|prepaid balance|credit balance is too low"
                                r"|\b402\b.{0,60}?insufficient balance", re.I)
-# limits that are no account's allowance (a full disk is EDQUOT's "Disk quota exceeded", "Disc" on macOS): another
-# vendor's agent would meet the same wall
-_NOT_ACCOUNT = re.compile(r"\bdis[ck] quota\b|\b(?:tool[ -]calls?|watch(?:er)?|context|steps?|turns?|file size)"
-                          r" limit reached\b", re.I)
+# limits that are no account's allowance, so nobody is out of quota ("Disk quota exceeded" is EDQUOT, "Disc" on macOS)
+_NOT_ACCOUNT = re.compile(r"\bdis[ck] quota\b|\b(?:tool[ -]calls?|watch(?:er)?|context|tokens?|steps?|turns?|file size)"
+                          r" limit\b(?: reached\b)?", re.I)
 
 
 MODEL_HINTS = ("model is not supported", "is not supported when using", "model_not_found", "model not found",

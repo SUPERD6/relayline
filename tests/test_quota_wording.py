@@ -14,7 +14,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from test_adapters import AdapterEnv
 
-from ccx import quota
+from ccx import quota, ui
 from ccx.agents.antigravity import parse_antigravity
 from ccx.quota_signals import parse_reset_time
 from ccx.runners import Invocation, classify, execute
@@ -51,6 +51,9 @@ NOT_THE_ACCOUNT = [
     "OS file watch limit reached",
     "Context limit reached",
     "Step limit reached",
+    "You've hit your context limit",
+    "You've hit your tool call limit",
+    "You've hit your output token limit",
     "ERROR codex_core::tools::router: error=payment test failed: Insufficient balance in wallet 7",
     "prompt is too long: 210000 tokens > 200000 maximum",
     "error_max_turns",
@@ -135,8 +138,8 @@ class TestRun(AdapterEnv):
     ARGS = ("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "off", "--context", "off", "x")
 
     def attempts(self, message, code):
-        out = self.j(*self.ARGS, env={"FAKE_ERROR_EVENT": message, "FAKE_EXIT": "1"}, code=code)
-        return [(a["agent"], a["kind"]) for a in self.rec(out["run_id"])["attempts"]]
+        self.out = self.j(*self.ARGS, env={"FAKE_ERROR_EVENT": message, "FAKE_EXIT": "1"}, code=code)
+        return [(a["agent"], a["kind"]) for a in self.rec(self.out["run_id"])["attempts"]]
 
     def test_a_spend_cap_hands_the_job_to_another_vendor(self):
         got = self.attempts("You hit your spend cap set in your workspace. Increase your spend cap to continue.", 0)
@@ -144,5 +147,12 @@ class TestRun(AdapterEnv):
         self.assertEqual([a for a, _ in got], ["codex", "claude"])
 
     def test_a_full_disk_stops_for_the_person_and_is_not_tried_again(self):
-        got = self.attempts("OSError: [Errno 122] Disk quota exceeded: '/x/out.log'", 2)
-        self.assertEqual(got, [("codex", "env")])
+        for message in ("OSError: [Errno 122] Disk quota exceeded: '/x/out.log'",
+                        "OSError: [Errno 28] No space left on device"):
+            with self.subTest(message=message):
+                self.assertEqual(self.attempts(message, 2), [("codex", "env")])
+                self.assertIn("free space", self.out["hint"])
+                self.assertNotIn("sandbox", self.out["hint"])          # not Codex's Windows advice
+                self.assertIn("disk quota, is full", self.out["needs_lead"])
+                card = ui._act(self.rec(self.out["run_id"]), None, time.time(), None)
+                self.assertEqual(card["why"][0], "w_env")
