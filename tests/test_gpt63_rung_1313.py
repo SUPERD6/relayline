@@ -195,6 +195,12 @@ class TestGpt63Rung(unittest.TestCase):
             self.assertEqual(rung(tier="T2", effort="low", route={"role": "review"})[0], "low")      # the role wrote it
             for risk, effort in (("low", "medium"), ("critical", "xhigh")):          # `--model` without `--effort`
                 self.assertEqual(resolve(dict(to="codex", model=MODEL, risk=risk), "claude", p, cfg)[0]["effort"], effort)
+            self.assertEqual(resolve(dict(to="codex", model=MODEL, label="review:x"), "claude", p, cfg)[0]["effort"], "xhigh")
+            with mock.patch("ccx.plan.cold_start", return_value=dict(
+                    rung=f"codex:{MODEL}:low", agent="codex", model=MODEL, effort="low",
+                    ladder=[f"codex:{MODEL}:xhigh", f"codex:{MODEL}:max"])):
+                got = resolve(dict(to="codex", b=3, risk="critical"), "claude", p, cfg)[1]
+            self.assertEqual([got["rung"], got["ladder"]], [f"codex:{MODEL}:xhigh", [f"codex:{MODEL}:max"]])
             self.assertEqual(rung(pinned=True, risk="critical", **named), ["low"])
             for model in {r["model"] for r in self.pri["rungs"] if r["agent"] == "codex"} - {MODEL}:
                 t.mark_unavailable(st, "codex", model)                      # the only one this account has
