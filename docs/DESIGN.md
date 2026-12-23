@@ -32,7 +32,7 @@ mechanism; the content stays on their own machine.
    - Failures are classified ok / quota / auth / timeout / error:
      - quota or rate limit: one retry on the other agent, never on a weaker model than the one named for it (or standing in for that one), a resume included;
        when nobody goes on, `quota_no_switch` says why;
-     - with `[defaults] crash_fallback` on (off by default until it has been tried with the real CLIs): the program ended
+     - between the agents `[defaults] crash_fallback` names (as shipped the two tried for real, Claude and Antigravity): the program ended
        with an error exit and no result, whatever reason it gave, and no rung of its own is left, so another vendor's
        agent goes on once from the files as they are (`takeover` in the result), picked among those that can take work now
        (`ccx/available.py`). Not while something it started still runs, never a tool of the vendor that reviewed the job

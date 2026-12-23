@@ -857,7 +857,7 @@ def _run_task(a, admission, held) -> int:
         raise
     route["mode"] = mode
     if carried:
-        route["carried_on"] = {k: carried[k] for k in ("from", "session")}
+        route["carried_on"] = {k: carried[k] for k in ("from", "session", "tests") if carried[k]}
     # Validate the command before admission consumes a one-use grant.
     fork = None
     if kw is not None:
@@ -1151,9 +1151,10 @@ def cmd_ask(a) -> int:
         print(f"ccx: {note}", file=sys.stderr, flush=True)
     rec = run(req, p)
     c = compact(rec)
-    _out({**{k: c.get(k) for k in ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens", "kind",
-                                   "hint", "for_the_person", "quota_no_switch")
-             if k in c or k not in ("kind", "hint", "for_the_person", "quota_no_switch")},
+    always = ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens")
+    _out({**{k: c.get(k) for k in (*always, "kind", "hint", "for_the_person", "quota_no_switch", "changed_meanwhile",
+                                   "git_config_changed", "git_held", "git_config_not_compared", "needs_lead")
+             if k in c or k in always},
           **({"note": note} if note else {})})
     human_tail(c.get("for_the_person", "").splitlines())
     return 0 if c["ok"] else 2
@@ -2405,9 +2406,9 @@ def register(sub) -> None:
                    "defines in the functions the run changed: warn = shown to you and the reviewer (default, "
                    "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
     adv.add_argument("--no-escalate", action="store_true")
-    adv.add_argument("--no-fallback", action="store_true", help="on quota/rate limit, stop instead of "
-                   "retrying on the other agent (it does not stop a model swap when the account cannot use the "
-                   "model; `ccx ask --no-fallback` does)")
+    adv.add_argument("--no-fallback", action="store_true", help="when its quota runs out or it stops "
+                   "without a result, stop instead of going on with another agent (it does not stop a model swap when "
+                   "the account cannot use the model; `ccx ask --no-fallback` does)")
     r.add_argument("--context", choices=["auto", "on", "off"], help="shared work context: attach what your "
                    "conversation has been about lately (the person's recent asks, what was settled, your plan, files "
                    "you changed), read by code from your session file. auto = write tasks only (default, "
@@ -2508,8 +2509,8 @@ def register(sub) -> None:
     radv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     radv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
     radv.add_argument("--no-escalate", action="store_true")
-    radv.add_argument("--no-fallback", action="store_true", help="stay with this agent when its quota runs out (also "
-                      "so when the resumed run was started with --no-fallback)")
+    radv.add_argument("--no-fallback", action="store_true", help="stay with this agent when its quota runs out or it "
+                      "stops without a result (also so when the resumed run was started with --no-fallback)")
     rs.add_argument("--model")
     rs.add_argument("--effort")
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "

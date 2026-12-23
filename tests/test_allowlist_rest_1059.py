@@ -437,7 +437,9 @@ class TestReviewers(Base):
 
 class TestReceipt(Base):
     def stopped_fallback(self):
-        # codex runs out of quota; the other vendors' tier models are not in the list: the fallback does not start
+        # codex runs out of quota; the other vendors' tier models are not in the list: the fallback does not start (with
+        # names in defaults.crash_fallback a listed model of a higher tier would go on: claude:opus)
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "false").returncode, 0)
         self.allow(f"codex:{SOL}", "claude:opus", "gemini:an-unpriced-model")
         return self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", *QUIET, "x",
                       env={"FAKE_STATUS_CODEX": "quota"}, code=2)

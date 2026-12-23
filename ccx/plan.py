@@ -540,13 +540,23 @@ def not_listed(req: Request, cfg: dict, spec: dict, step: str) -> bool:
 NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (writers.reviewer_receipt)
 
 
+def who(cfg: dict) -> frozenset[str] | None:
+    """The agents a job may move between after a sudden stop (defaults.crash_fallback): None = every one, empty = none.
+    A name ccx does not know counts for nothing (see takeover_run.wrong)."""
+    from .agents import NAMES
+    value = (cfg.get("defaults") or {}).get("crash_fallback", False)
+    if value is True:
+        return None
+    return frozenset(x for x in value if x in NAMES) if isinstance(value, list) else frozenset()
+
+
 def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: tuple[str, ...] = (),
-                   takeover: bool = False, why: dict[str, str] | None = None) -> dict | None:
+                   takeover: bool | str = False, why: dict[str, str] | None = None) -> dict | None:
     """First rung on another vendor's agent after a quota stop (also the capacity switch's last resort), but not
     one security.allowed_models does not list: then there is no fallback (#1059). `exclude`: agents that may not take
-    it, nor any other of their vendors' (whoever reviewed this job must not go on to write it). `takeover`: any agent
-    ccx may pick on its own counts, not only the two that quota pressure may switch between. `why` gets, for each agent
-    that could work but has no model fit to go on, the reason."""
+    it, nor any other of their vendors' (whoever reviewed this job must not go on to write it). `takeover`: "crash" (or
+    True) = the agents defaults.crash_fallback names; "quota" = those and the two that quota pressure may switch between;
+    empty = only these two. `why` gets, for each agent that could work but has no model fit to go on, the reason."""
     fb = _fallback_target(req, p, cfg, failed, exclude, takeover, why)
     if fb and not_listed(req, cfg, fb, "the fallback to another agent"):
         return None
@@ -554,14 +564,20 @@ def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: 
 
 
 def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (),
-                       takeover: bool = False) -> tuple[dict, list[str], list[str]]:
+                       takeover: bool | str = False) -> tuple[dict, list[str], list[str]]:
     """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
     to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
     from .agents import has_any_model, others, same_vendor
     pool = others(agent, cfg, model=has_any_model) if takeover else others(agent, cfg)
+    if takeover:
+        named = who(cfg)
+        always = auto_quota_agents(cfg, pool) if takeover == "quota" else []
+        pool = [ag for ag in pool if named is None or ag in named or ag in always]
+    else:
+        pool = auto_quota_agents(cfg, pool)
     if NOT_KNOWN in exclude:             # whoever that is may be any of them (#1677)
         pool = []
-    pool = [ag for ag in (pool if takeover else auto_quota_agents(cfg, pool))
+    pool = [ag for ag in pool
             if not any(same_vendor(ag, x, cfg) for x in exclude)]
     ranked = quota_candidates(p, cfg, pool)
     out = sorted(ag for ag, st in (ranked.get("readiness") or {}).items() if st.get("state") == "not_logged_in")
@@ -597,11 +613,12 @@ def _who_can_now(p: Paths, cfg: dict, ranked: dict, candidates: list[str],
 def _without_a_model(cfg: dict, agent: str, exclude: tuple[str, ...]) -> list[str]:
     """The installed tools that could take over from `agent` if the person had set a model for them in some tier."""
     from .agents import has_any_model, others, same_vendor
+    named = who(cfg)
     return [ag for ag in others(agent, cfg, model=lambda name, cfg: not has_any_model(name, cfg))
-            if not any(same_vendor(ag, x, cfg) for x in exclude)]
+            if (not named or ag in named) and not any(same_vendor(ag, x, cfg) for x in exclude)]
 
 
-def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (), takeover: bool = False,
+def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] = (), takeover: bool | str = False,
                      unfit: dict[str, str] | None = None) -> str | None:
     """Why a stop of `agent` did not switch: each other tool with its own reason. `unfit`: what _fallback_plan said about
     the ones that can work but have no model fit to go on. None: nothing is known against any of them."""
@@ -624,6 +641,9 @@ def no_switch_reason(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...] =
            for ag in ranked["candidates"]}
     for ag in empty:
         why.setdefault(ag, unfit.get(ag, none))
+    for ag in others(agent, cfg):
+        if not any(same_vendor(ag, x, cfg) for x in exclude):
+            why.setdefault(ag, "not named in defaults.crash_fallback")
     return _each_reason(why)
 
 
@@ -637,7 +657,7 @@ def _each_reason(why: dict[str, str | None]) -> str | None:
 
 
 def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: tuple[str, ...] = (),
-                     takeover: bool = False, why: dict[str, str] | None = None) -> dict | None:
+                     takeover: bool | str = False, why: dict[str, str] | None = None) -> dict | None:
     """First rung on another vendor's agent after a quota stop: routing picks the cheapest in total among the
     installed ones that can work (I4); without a difficulty, the first of them with a model fit for the job
     (`_rung_among`), among the models security.allowed_models allows (#1059). Those known to be logged out are left out
@@ -668,7 +688,7 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
 
 
 def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: list[str], allow,
-                takeover: bool, why: dict[str, str]) -> tuple[dict | None, dict | None]:
+                takeover: bool | str, why: dict[str, str]) -> tuple[dict | None, dict | None]:
     """(the rung to go on with on one of `candidates`, the first model security.allowed_models turned down). A job picked
     by its difficulty is picked by it again. Any other, and one that had climbed above its pick, goes on no weaker than
     what stopped: with the model its tier gives the next agent (a takeover: or a stronger one's, when that agent has none

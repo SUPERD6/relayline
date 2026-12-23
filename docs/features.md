@@ -493,7 +493,14 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    weak, unknown-coverage or changed-basis checks alone do not establish `DONE`.
    `DONE` means the recorded check/review evidence passed, not proof of general correctness.
    **`ok=true` only means execution completed; it does not mean the task was done correctly.**
-   Edited existing tests or undefined-name hits do not support `DONE`. In UI task cards, an explicit
+   Edited existing tests or undefined-name hits do not support `DONE`. "Edited" (`edited_tests`) also covers a line that
+   switches an existing test off (skip, xfail, `.only`) and test settings (`pytest.ini`, `pyproject.toml`,
+   `conftest.py`, `package.json`, `jest.config.*` ...) where a line that chooses which tests run or what counts as a
+   failure changed (in a new settings file: only what leaves tests out: a pytest option, `collect_ignore`,
+   a collecting or reporting hook, a skip for every test, `testIgnore`, `grepInvert`), and an `.only` in a new test file; such a
+   run is reviewed like one that edited a test. It is recognised by the words in the changed lines, so a rule kept
+   elsewhere (a Makefile, a CI file, a script), a changed entry of a list over several lines and what is past the first
+   4000 characters of a new file are not seen. In UI task cards, an explicit
    human verdict takes precedence; probable (`soft`) verdicts retain their qualified label.
    Check output retention is also a default addition: `stdout_path`, `stderr_path`, `stdout_truncated`,
    `stderr_truncated`, and `failed_cases`, with at most 2 × 256 KiB of stdout/stderr per check, even with
@@ -558,7 +565,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      Exception (#827): if the check's first word is a program that is not on PATH, the check could not run, which says
      nothing about the work: the result is `check_broken` ("check program not found: <name>"), with no climb; see
      [check-shell.md](check-shell.md#check-program-not-found).
-   - Codex is out of quota: Claude takes over (experimental: tested with stand-ins only, no real quota stop seen yet).
+   - Codex is out of quota: Claude takes over (experimental: this way round tested with stand-ins only; the one real switch was Antigravity to Claude).
    - The account can't use a model: if the price table rates it, ccx remembers that and moves to the cheapest usable
      model of the same agent at least as able (the best one left when none is). If the price table does not rate it
      (a new or mistyped name, from `--model` or your own tiers.toml), ccx cannot tell what is as able, so it swaps
@@ -1011,7 +1018,11 @@ the conversation of Claude Code's that stopped midway in this folder. The task i
 there (secrets masked; over about 24,000 characters the middle is left out and it says so), then, as information only, the
 page the read-only command above makes, and your own words when you write some (as text, `--brief-file`, or without
 `--bg` also `-` for stdin).
-It is a run like any other (check, review, `--bg`, undo). When that conversation could only read (a read run of ccx's,
+It is a run like any other (check, review, `--bg`, undo). What the check is marked with (`edited_tests` and the like), the
+review and the undo count from the moment it took over: what the conversation before it had changed is not in them. Test
+files and test settings that one had changed or written are named in the result (`edited_tests_before`, so no `DONE`),
+count as edited tests when ccx decides on a review, and are named to a reviewer who reads the change (not with `[review]
+mode = "tests"`); only those changed with an editing tool, since a command (`sed -i`) does not say which files it changed. When that conversation could only read (a read run of ccx's,
 Codex in its read-only mode, Claude Code's plan mode), the next one only reads too; else, or when it is not known, it may
 change files. ccx says which before it starts, and `--mode read` or `--mode write` decides it. Rather than guess, it starts nothing and says what to give
 when:
@@ -1321,7 +1332,10 @@ says `N files were written or removed (…) while this read-only run worked: by 
 `changed_meanwhile` in the receipt and in `run.json` names up to eight of them. It is a notice only: ccx cannot tell who
 did it, since you or another session may be at work in the same folder, so it puts nothing back and `ok` stays as it is.
 The repository's own git settings and hooks (`.git/config` without its branch entries, `config.worktree`,
-`info/attributes`, `info/exclude`, `hooks/`) are among them, since git would start what they name. A file saved again
+`info/attributes`, `info/exclude`, `hooks/`) are among them. A changed hook, or a setting that makes git start a program, is no longer a notice only: the run ends and
+git waits for a person, as after a write run (`.git/config` under "Safety"); an ordinary setting, `info/attributes` and
+`info/exclude` stay a notice. When the run ended that way, only the files known at its start are looked at again: the line
+then says that new ones and HEAD were not looked at (`known_only`). A file saved again
 with the same content counts as written; one only added to the index, committed or newly ignored does not. What ccx's own
 check writes comes later and is not counted. Not seen: files `.gitignore` leaves out, a submodule's or another inner
 repository's files, `.ccx/`, a change or a moved-in file that keeps size and time, hooks in a `core.hooksPath` folder git ignores, anything outside the repository, a folder that is no git
@@ -1474,13 +1488,13 @@ a quota fallback or as a reviewer on their own; only DeepSeek through Claude Cod
 calibration and prices), the others need `--provider` / `--to` until they are calibrated.
 
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
-1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613); write
-tasks, and anything over ACP, have not been run with an account. It can also be driven over ACP, off
+1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613) and
+a few small write tasks, given to it or taken over; nothing over ACP has been run with an account. It can also be driven over ACP, off
 as shipped ([what that is, how it differs, how to switch it on](acp.md)). Install and sign in to `agy` yourself, then
 `ccx run "task" --to antigravity`: it runs on the account's own model; `--model <slug>` (from `agy models`) picks one, and
 `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
 own tiers.toml set one for good. Without such rows ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
-selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
+selftest`); with a T1 row alone it may be asked to review, `ccx selftest` runs it, and it takes over T1 jobs (below). A row at a tier also lets it take over a job of that tier or below, write jobs included, when the agent that had it stops without a result or runs out of quota ([between whom](#quota-awareness)); to keep it to reviews, leave it out of `defaults.crash_fallback` and `quota.routing` on (`ccx config set defaults.crash_fallback false` stops every takeover after a sudden stop). Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
 read-only guarantee; ccx says so when files were written while a read run worked, see [below](#a-read-only-run-after-which-files-are-different)). In that mode `agy` refuses every
 command, `git status` included, and on its own flags stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
@@ -1520,8 +1534,9 @@ No command, option, JSON meaning, exit code or runtime default is changed by thi
 
 In a folder that another session also writes to, what it writes while a run works is in that run's diff too: git does not
 say who wrote a file. The review is told which changed files the sub-agent did not name in its `files_changed`, and that
-their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. To keep the
-two apart, start the run with `--worktree`.
+their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. It is not
+told so after the run moved to another agent or session, unless the one before is known to have changed nothing: it may
+have written them. To keep the two apart, start the run with `--worktree`.
 
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
@@ -1774,14 +1789,23 @@ other agent with its own reason. The rules:
   `ccx task resume` after a quota stop is a command to hand the step over: the other tool does it at T2, and `weaker` in
   the answer says when that is less able than who had it. Being your command, it does so for a step started with
   `--no-fallback` too; `--same` keeps the agent.
-- With `defaults.crash_fallback` on, a resume goes on elsewhere after a sudden stop as well, and a quota stop asks every
-  agent that can take work now, as a sudden stop does; off,
-  only Claude and Codex.
+- `defaults.crash_fallback` says between whom a job may move after a sudden stop, a resume included: as shipped Claude
+  and Antigravity (`["claude", "antigravity"]`), `true` for every agent, `false` for none. A quota stop then asks those
+  as well as Claude and Codex, whoever can take work now; with `false` only Claude and Codex
+  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves only when the
+  agent that writes it is named: after a sudden stop to another one named, after a quota stop to any of those a quota
+  stop asks.
+  Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
+  until you add one a job can move from Antigravity to Claude and not back. After one took over from the
+  other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
+  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` never takes over (it is paid per token). A
+  name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
 
-Auth errors, timeouts and other errors do not trigger this fallback. Every run stores a `quota_at_start`
+Auth errors, timeouts and other errors do not count as a quota stop; a sudden stop goes by
+`defaults.crash_fallback` above. Every run stores a `quota_at_start`
 snapshot only in `run.json`. Taking the snapshot adds no ledger row, edits no existing run and never writes the
 Codex reading cache. Route/run share readings for one call, dropping them at its end; a probe replaces the
 refreshed vendor's readings. Probes are
@@ -1828,7 +1852,7 @@ when, and at the end who can take work, with a reason. A share is always what is
 - The last line says when the one it names is only worth a try (`pick.usable: unknown`). An unknown one comes before
   a tight one, as in routing.
 - `ccx route` and `ccx run` still choose as before: they share the "tight" line and the login answers, not `usable`.
-  Only a takeover (`defaults.crash_fallback`) asks here, at the moment it happens: one with `usable: no` is not started,
+  Only a takeover (`defaults.crash_fallback`, with it a quota stop too) asks here, at the moment it happens: one with `usable: no` is not started,
   and one that is unknown or tight only when none with quota left can go on (a reviewer you named with `--reviewer`
   is asked last, whatever its quota). With `quota.routing` or `routing.require_ready` off it chooses as before. The
   result says what was known about the one chosen (`takeover.chosen`), or about each when nobody could.
@@ -1906,11 +1930,12 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its
     default session-log upload to DeepSeek and its telemetry for these runs.
   - `.git/config` can still be written: `git push -u`, `git checkout --track` and `git branch -m` need it, so ccx does
-    not block it (Codex's `workspace-write` sandbox keeps `.git` read-only by itself). A write run compares it before and
+    not block it (Codex's `workspace-write` sandbox keeps `.git` read-only by itself). A run, a read-only one too, compares it before and
     after instead, and names the keys that changed in the receipt (`git_config_changed`, with `needs_lead`), without the
     ones these commands, `git submodule` and editors write: it is in no diff, and `ccx undo` does not put it back. Names
     only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
-    same minutes is named too, and so is a change in a file the config includes (not one
+    same minutes counts the same (ccx cannot tell who it was), once for every run at work there then, also for one that
+    ends after a person said it is all right; and so does a change in a file the config includes (not one
     behind `includeIf`). Not compared: your global git config, a script
     outside the hooks folder itself that a hook calls, the hooks folder `core.hooksPath` names in a repository around the
     one a run starts in, in another worktree of a submodule, in the main folder of a bare repository or of one with its

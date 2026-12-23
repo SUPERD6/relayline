@@ -3,7 +3,8 @@
 Two ways to drive it, chosen by [acp] agents in tiers.toml: on its own headless flags (the shipped setting; the rest
 of this text) or over ACP (`agy acp`, ccx/agents/acp.py; with "antigravity" in that list). Both were run on
 Linux with the real binary 1.6.2 against a local stand-in for the model on 2026-12-22 (no account, nothing spent):
-docs/acp.md has what was seen. With an account, on Windows, only read runs on the headless flags so far (1.6.0, 1.6.1).
+docs/acp.md has what was seen. With an account, on Windows, only the headless flags so
+far: read runs (1.6.0, 1.6.1), then small write jobs (2026-12-23).
 
 The questions at the end of this file (login, quota, models) were seen from a real, signed-in 1.6.2.
 

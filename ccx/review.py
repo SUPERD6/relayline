@@ -20,12 +20,13 @@ from typing import TYPE_CHECKING
 from . import allowlist, fence, learn, ledger
 from .assessment import task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
-                      diff_base, edited_tests, is_test_file)                      # (moved there, #1589)
+                      diff_base, is_test_file)                                    # (moved there, #1589)
 from .fixrounds import fix_rounds
 from .gitpaths import worktree_repo
 from .receipt import _capped
 from .request import Request
 from .review_task import find_task
+from .testrules import edited_before, edited_tests, is_test_settings
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
                       writer_vendor)
 
@@ -408,19 +409,23 @@ def code_context(cwd: Path | None, diff: str, budget: int, check_cmd: str = "") 
 
 
 def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd: Path | None = None,
-                actual: list[str] | None = None, diff: str = "", edited: list[str] | None = None) -> str | None:
+                actual: list[str] | None = None, diff: str = "", edited: list[str] | None = None,
+                before: list[str] | None = None) -> str | None:
     """H13: in `auto`, also review a write run when the evidence that the work is right is weak, up to `weak_daily`
     a day (`weak = false` in [review] switches this off). Weak, judged from this run alone (no history needed):
     no acceptance command; or it runs no tests; or its tests never name a changed file / public function. Also weak:
     this command let wrong work through before (J7, needs history). A passed command whose tests reach the change is
-    strong and not reviewed. Edited pre-existing tests (`edited`) make any check weak, and are reviewed even past the
-    daily cap. Each such review is logged, which is how the cap is counted."""
+    strong and not reviewed. Edited pre-existing tests (`edited`), or tests changed by the conversation this run carries
+    on (`before`), make any check weak, and are reviewed even past the daily cap. Each such review is logged, which is how the cap is counted."""
     import time
     if not rc.get("weak", True):
         return None
     check = record.get("check") or {}
     if edited:
-        why = "existing tests edited: " + ", ".join(edited[:3])
+        why = "existing tests edited: " + ", ".join(edited[:3]) + (
+            " (test settings)" if all(map(is_test_settings, edited)) else "")
+    elif before:
+        why = "tests changed before this run took over: " + ", ".join(before[:3])
     elif check.get("weak"):
         why = "weak check: this acceptance command let wrong work through before"
     elif task_program(check):
@@ -437,7 +442,7 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     t = time.localtime(now)
     midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
     today = sum(1 for r in ledger.rows(p) if r.get("type") == "weak_review" and (r.get("ts") or 0) >= midnight)
-    if today >= int(rc.get("weak_daily", 20)) and not edited:
+    if today >= int(rc.get("weak_daily", 20)) and not edited and not before:
         return None
     ledger.append_event(p, {"type": "weak_review", "run_id": record.get("run_id"), "why": why, "ts": now})
     return why
@@ -791,6 +796,17 @@ NOT_NAMED = ("\nThe agent did not name these files among those it changed: {file
 NOT_NAMED_SHOWN = 20
 
 
+def _before_note(files: list[str]) -> str:
+    """For a run that carries on another conversation: what that one did to tests is not in the diff."""
+    from .printed import spaced
+    more = f" and {len(files) - 20} more" if len(files) > 20 else ""
+    named = ", ".join("`" + spaced(f)[:200].replace("`", "'") + "`" for f in files[:20])
+    return (f"\nThis run went on with another conversation's work. The diff begins where that one had stopped, so it does "
+            f"not show that test files or test settings were changed or written there (file names, nothing more): {named}{more}. "
+            "Open those that are still there. Something that weakens a test (an assertion made to fit, a test skipped or left out) and that the task does not ask "
+            "for is a [must]." if files else "")
+
+
 def _not_named_note(files: list[str]) -> str:
     more = len(files) - NOT_NAMED_SHOWN
     return NOT_NAMED.format(files=", ".join(files[:NOT_NAMED_SHOWN]) + (f" and {more} more" if more > 0 else ""))
@@ -798,8 +814,10 @@ def _not_named_note(files: list[str]) -> str:
 
 def not_named(p: Paths, record: dict, cwd: Path, actual: list[str]) -> list[str]:
     """The changed files no `files_changed` names: this run's, and those of the runs it continues, whose changes are
-    in the same diff. [] in a worktree ccx made for the run, where no other session works, and when this run gave no
-    such list."""
+    in the same diff. [] in a worktree ccx made for the run, where no other session works, when this run gave no such
+    list, and when an earlier attempt was another agent's or session's, unless it is known to have changed nothing: what
+    it changed nobody named. (One refused at once counts, too: its record cannot always tell that from one that stopped
+    after some work, #1564. The price: another session's files may then be called out of scope, as before #832.)"""
     if worktree_repo(cwd) or (record.get("result") or {}).get("files_changed") is None:
         return []
     said: set[str] = set()
@@ -808,6 +826,10 @@ def not_named(p: Paths, record: dict, cwd: Path, actual: list[str]) -> list[str]
         if not rec:
             break
         said |= {_norm(str(x)) for x in (rec.get("result") or {}).get("files_changed") or []}
+        tries = rec.get("attempts") or []
+        if any(a.get("contributed") is not False and (a.get("agent"), a.get("session_id"))
+               != (tries[-1].get("agent"), tries[-1].get("session_id")) for a in tries[:-1]):
+            return []
         parent = rec.get("resumed_from")
         try:
             rec = ledger.load_run(p, parent) if parent else None
@@ -850,6 +872,11 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
         ed += (" Name these files in one [note]; an edit is a [must] (b) only when a changed assertion now contradicts "
                "a task sentence or no longer tests behaviour the task left unchanged (renames, imports and setup the "
                "change needs are fine).")
+    rules = [f for f in edited if is_test_settings(f)]
+    if edited and rubric or rules:
+        ed += ((f" {', '.join(rules[:8])}: test settings, not tests." if rules else "") + " A test of behaviour the "
+               "task left unchanged that no longer runs or no longer counts (skipped, left out by a setting) is a "
+               "[must] too, unless the task asks for it.")
     if covers and edited and covers.get("edited"):
         covers = {**covers, "edited": [f for f in covers["edited"] if f not in edited]}   # named just above
     ed += _covers_line(covers) if rubric else ""
@@ -1154,6 +1181,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         return
     res = record.get("result") or {}
     edited = rv.edited_tests(diff)
+    before = edited_before(record)            # by the conversation it carries on: as little to go by as its own
     if edited:                                # shown to the lead even when no review runs (e.g. `weak = false`)
         record["edited_tests"] = edited
     why = rv.reason(mode, req.risk, res, res.get("files_changed") or [], actual, rv.code_lines(diff),
@@ -1174,7 +1202,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     elif why and selfc:
         why += "; check basis self-authored"
     if not why and mode == "auto" and actual:
-        why = rv.weak_reason(p, rc, record, cwd=cwd, actual=actual, diff=diff, edited=edited)
+        why = rv.weak_reason(p, rc, record, cwd=cwd, actual=actual, diff=diff, edited=edited, before=before)
         weak = bool(why)
     if not why:
         return
@@ -1190,7 +1218,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         except Exception:  # noqa: BLE001 — git cannot answer: not shown clean, so reviewed
             committed = True
         miss, clean_text = rv.clean_skip(rc, mode=mode, risk=req.risk, result=res, check=record.get("check"),
-                                         actual=actual, diff=diff, edited=edited, self_checked=selfc,
+                                         actual=actual, diff=diff, edited=edited or before, self_checked=selfc,
                                          committed=committed, claimed=res.get("files_changed") or [],
                                          unread=rv.unreadable((snap or {}).get("repo"), actual, diff),
                                          status=rv.name_status(cwd, snap, actual))
@@ -1286,12 +1314,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # P1-10: only when ccx's own check passed (the review of a run whose check failed does not count anyway)
     # off where a passed check is weak evidence: edited pre-existing tests, a command that passed wrong work before,
     # or a check on the agent's own tests only (P0-8)
-    repro_mode = rv.repro_for(rc, chk, edited, selfc)
+    repro_mode = rv.repro_for(rc, chk, edited or before, selfc)
     task, task_unread = find_task(p, req)
     if task_unread:
         task = f"[ccx: {task_unread}]\n\n{task}"
     text = rv.brief(record["run_id"], task, res.get("summary", ""), diff,
-                    int(rc.get("max_diff_chars", 12000)), record.get("check"), edited, nck.brief_note(nc),
+                    int(rc.get("max_diff_chars", 12000)), record.get("check"), edited,
+                    nck.brief_note(nc) + _before_note(before),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
@@ -1322,6 +1351,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                                                  "summary": (rev.get("error") or "")[:300],
                                                                  "error": (rev.get("error") or "all reviewers failed")[:300]}
         if v["verdict"] != "not-run":
+            break
+        if rev.get("git_held"):              # #1656: no other reviewer can start here; what this one said and cost stays
             break
         if rev.get("kind") == "quota":
             spent.append((agent, model))
