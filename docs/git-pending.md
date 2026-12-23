@@ -18,6 +18,10 @@ The snapshot is captured at dispatch: automatic staging applies only to conflict
 Conflicts created by the sub-agent's own merge during execution are reported as pending work, but are not
 automatically staged because they have no dispatch-time conflict snapshot.
 
+Which paths are in conflict is read from the index alone (`git ls-files -u`): no file is compared with it. In a read run
+(with `[claude_subagent] read_guard` on, the default) a path that was in conflict at dispatch and is staged while the run
+works is not looked at again, except for conflict markers.
+
 Content inspection reads only current unmerged paths and paths known to be conflicted at dispatch. Ordinary
 staged/unstaged changes and untracked new files are outside this content check. It supports diff3, CRLF and
 `.gitattributes` conflict-marker-size. Separator lines must have exactly the configured number of `=` characters;
