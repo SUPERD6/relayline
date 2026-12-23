@@ -6,3 +6,5 @@
   because of the guard. Entries that were there before are left alone and listed.
 - With the guard on, a Codex run on Windows is refused when a pattern in `security.credential_dirs` stands for more
   than 200 files; name the folder instead.
+- The docs and the warning now say that for Codex the deny holds for the files as they were when the job started; a
+  file made or replaced meanwhile is covered only when its whole folder is named in `security.credential_dirs`.

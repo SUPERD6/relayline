@@ -73,8 +73,17 @@ refused before Codex starts (name the folder instead). Editing the settings file
 back. For entries from before ccx wrote this down, and any other: `icacls <path> /remove:d CodexSandboxUsers`. This was
 tried with a stand-in for `icacls`, and the tests use the real one on Windows with made-up files and the group
 `Guests`; not after a real Codex run. **Only files that are there when the run starts are named to Codex**, so that
-nothing is made in the place of a missing one (for a pattern, the folder it starts from has to be there); a file
-that appeared during the run was not covered by a pattern on Linux; on Windows that was not checked. An entry of `security.credential_dirs` that is not
+nothing is made in the place of a missing one (for a pattern, the folder it starts from has to be there); **The
+deny is on the files as they were at the start. A sign-in file that a program replaces with a new one while the job runs
+is not covered from then on, nor is one that first appears then**, also where a pattern names it. Codex, git and Claude
+Code (`~/.claude.json`) replace the file when they save; GitHub CLI writes into the same one. A **folder** named in
+`security.credential_dirs` also covers what is made or replaced inside it. The default list names no whole folders:
+`~/.codex`, `~/.claude` and `~/.gemini` also hold skills, rules and programs that jobs use, and the other files are in
+your home folder or beside settings. So name a folder only if it holds nothing a job needs, and do not count on the
+guard for a file that is renewed during long jobs. Seen with made-up files on Linux (codex-cli 0.178.0, 2026-12-23); on
+Windows (0.177.3) only that a file first appearing during the run is not covered, the rest was not tried there. Claude's
+rules go by name, so a replaced file stays covered; of the other sign-ins above, one that first appears during the run is
+not. An entry of `security.credential_dirs` that is not
 there is named in the warning. Codex's permission profiles are **beta**. Not covered: MCP servers, Codex's in-process tools (for
 example image viewing), and reads by the Codex process itself. Codex docs say a `sandbox_mode` in any loaded config
 file selects the legacy sandbox instead of a profile; codex-cli 0.164.0 still applied the `-c` profile when checked,

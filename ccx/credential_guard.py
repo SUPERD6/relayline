@@ -37,7 +37,8 @@ def launch_warning(cli: str) -> str:
         return ("ccx warning: credential guard for codex (status Unknown): runs Codex under a permission profile with filesystem deny "
                 "entries (beta in Codex). On Windows only the elevated sandbox enforces it, by adding DENY "
                 "ACLs for the CodexSandboxUsers group that stay on those files after the run and apply to every "
-                "later Codex sandbox command on this machine, until the guard is switched off with `ccx config set`; execpolicy .rules are ignored for the run; MCP servers "
+                "later Codex sandbox command on this machine, until the guard is switched off with `ccx config set`; execpolicy .rules are ignored for the run; a file made or "
+                "replaced while the job runs is not covered unless its whole folder is named; MCP servers "
                 "and Codex's own in-process tools are not covered." + ("" if IS_WINDOWS else
                 " Enforcement on this platform was not measured by ccx."))
     if cli != "claude":
