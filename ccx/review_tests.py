@@ -99,7 +99,7 @@ only filenames and a short summary. Do not run the implementation's tests.
 """
 
 CONFIRM = """[ccx test review] Check whether the observed failures (assertions, runtime exceptions, or a test marked
-expectedFailure that succeeded) justify a fix.
+expectedFailure, whether it failed or succeeded: unittest prints OK for one that failed) justify a fix.
 ## Task
 {task}
 ## Original interface constraints
@@ -137,13 +137,19 @@ class Result(unittest.TextTestResult):
         super().addSubTest(test, subtest, err)
         if err is not None and not issubclass(err[0], test.failureException):
             self.count(subtest, err)
+    def addExpectedFailure(self, test, err):       # it did fail: saying so beforehand does not make it a pass
+        super().addExpectedFailure(test, err)
+        if issubclass(err[0], test.failureException):
+            report["failed"] += 1
+        else:
+            self.count(test, err)
 try:
     spec = importlib.util.spec_from_file_location("independent_check", sys.argv[1])
-    mod = importlib.util.module_from_spec(spec)
+    mod = sys.modules[spec.name] = importlib.util.module_from_spec(spec)     # setUpModule is looked up there
     spec.loader.exec_module(mod)
     result = unittest.TextTestRunner(verbosity=2, resultclass=Result).run(unittest.defaultTestLoader.loadTestsFromModule(mod))
-    report.update(run=result.testsRun, failed=len(result.failures) + len(result.unexpectedSuccesses),
-                  skipped=len(result.skipped))
+    report["failed"] += len(result.failures) + len(result.unexpectedSuccesses)
+    report.update(run=result.testsRun, skipped=len(result.skipped))
 except BaseException as exc:
     import traceback
     traceback.print_exc()
