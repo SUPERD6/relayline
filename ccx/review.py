@@ -15,7 +15,6 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -879,6 +878,22 @@ def review_overlap(writers: tuple[Writer, ...], result: dict, *, wrote_tests: bo
     return same, unknown
 
 
+def _routed(p: Paths, agent: str, allow) -> list[str]:
+    """The agent's cheapest rung for an easy read, by routing, among the models `allow` accepts (None: all); [] when
+    routing has no data for one."""
+    from .config import _warn_once
+    try:
+        x = learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read", allow=allow)
+    except learn.SkillError as e:       # #1565: a bug in the installed skill, not "no data": say it, go on
+        _warn_once(f"no routing pick for a {agent} reviewer: {e}")
+        return []
+    except Exception:  # noqa: BLE001 — the pinned ones still apply
+        return []
+    if x.get("not_considered"):
+        _warn_once(f"picking a reviewer: {x['not_considered']}")
+    return [x["rung"]]
+
+
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,
               unlisted: list | None = None, coauthors: tuple[str | Writer, ...] = ()) -> list[tuple[str, str, str]]:
     """(agent, model, effort) candidates for reviewing `worker`'s work, best first: models of another vendor (I3),
@@ -886,7 +901,8 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     vendor, the rung routing finds cheapest for an easy read (I4: from data, not a fixed table); then
     [review] also. The next one is tried when a review can't finish (haiku ran out of structured-output retries
     twice in the 2026-10-24 trial). `cheapest`: only the pinned and T1 rungs, no routing pick and no [review] also.
-    security.allowed_models (#1059) leaves out the candidates it does not allow; their names go to `unlisted`."""
+    security.allowed_models (#1059) leaves out the candidates it does not allow; their names go to `unlisted`. A vendor
+    whose T1 model it does not allow is asked with the cheapest model it does (routing's pick; needs `p`)."""
     from .agents import NAMES, get, others, vendor
     from .rungs import split_rung
     rc = cfg.get("review") or {}
@@ -896,28 +912,19 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     rungs = [by.get(worker)] + [v for k, v in by.items() if k != worker]
     # A reassigned provider can exclude an eligible vendor from others(). Filter by the saved vendors below.
     anchor = worker if writer_vendor(worker, writers, cfg) else ""
+    allow = allowlist.predicate(cfg)       # #1059: a reviewer the list does not allow is not a candidate (the next is)
     # cheapest rung of each other vendor first: routing picked sonnet medium for reviews in the seven-cores A/B,
     # 20–40x the luna-low work it reviewed, with no gain in pass rate (PR #30); sonnet stays as the fallback (also)
     for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
         t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
         if isinstance(t1, dict) and t1.get("model"):
+            if p is not None and allow is not None and not allow(agent, t1["model"]):
+                rungs += _routed(p, agent, allow)
             rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
-    if p is not None:
-        from . import learn
-        older = set()
+    if p is not None and not cheapest:
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
-            try:
-                pk = learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read")
-                rungs.append(pk["rung"])
-                older.add(pk.get("not_considered"))
-            except learn.SkillError as e:       # #1565: a bug in the installed skill, not "no data": say it, go on
-                print(f"ccx: no routing pick for a {agent} reviewer: {e}", file=sys.stderr)
-            except Exception:  # noqa: BLE001 — no routing data for it: the pinned ones still apply
-                pass
-        for line in sorted(filter(None, older)):
-            print(f"ccx: picking a reviewer: {line}", file=sys.stderr)
+            rungs += _routed(p, agent, allow)
     out, pinned = [], set(filter(None, by.values()))
-    allow = allowlist.predicate(cfg)       # #1059: a reviewer the list does not allow is not a candidate (the next is)
     for rung in filter(None, rungs + ([] if cheapest else list(rc.get("also") or []))):
         agent, model, effort = split_rung(rung)
         cash = agent in NAMES and get(agent).pay_per_token and rung not in pinned   # real money: only if pinned
@@ -931,6 +938,42 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     return out
 
 
+def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, list[str]]:
+    """(`cands` in the order to ask them now, why the first two of them lost their place). Those with quota left keep
+    their order; then the ones close to a limit, unless [review] by names them or quota.routing is off; last the ones
+    that cannot run (quota used up, logged out). Still asked when nobody else is there: what is on record can be old,
+    and the tool's refusal then says why nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now`
+    without --refresh)."""
+    from . import available
+    from .agents import vendor
+    from .plan import quota_routing
+    from .rungs import split_rung
+    by = filter(None, ((cfg.get("review") or {}).get("by") or {}).values())
+    named = {":".join(c) for c in at_full_effort(p, cfg, [split_rung(x) for x in by])}
+    seen: dict = {}
+
+    def rank(agent: str, model: str, effort: str) -> tuple[int, str]:
+        key = (agent, *available._groups(agent, [model]))    # judged for the quota this model uses, not the tiers'
+        if key not in seen:
+            seen[key] = available.rows(p, {**cfg, "tiers": {"T1": {agent: {"model": model}}}}, [agent])[0]
+        if seen[key]["usable"] == "no":
+            return 2, seen[key]["why"]
+        if not quota_routing(cfg) or not seen[key].get("tight") or f"{agent}:{model}:{effort}" in named:
+            return 0, ""
+        return 1, available.why_tight(p, cfg, agent, model)
+    try:
+        ranks = [rank(*c) for c in cands]
+        vendors = [vendor(c[0], cfg) for c in cands]
+    except Exception:  # noqa: BLE001 — a setting or file it cannot read: the order stays, the review goes on
+        return cands, []
+    order = sorted(range(len(cands)), key=lambda i: ranks[i][0])
+    if order[:2] != [0, 1][:len(cands)]:       # two are asked at most: the second is of another vendor that can run
+        other = [i for i in order if vendors[i] != vendors[order[0]] and ranks[i][0] < 2][:1]
+        order = list(dict.fromkeys([order[0], *other, *order]))
+    return [cands[i] for i in order], [f"{cands[i][0]}:{cands[i][1]}: {ranks[i][1]}" for i in range(min(2, len(cands)))
+                                       if ranks[i][1] and order.index(i) > i]
+
+
 def _same_quota(cfg: dict, agent: str, model: str, other: str, other_model: str) -> bool:
     """Do the two draw on one quota? One vendor's models do, unless its tool says which of several each model uses."""
     from .agents import NAMES, get, same_vendor
@@ -940,8 +983,8 @@ def _same_quota(cfg: dict, agent: str, model: str, other: str, other_model: str)
 
 def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     """(agent, model, effort) for a reviewer the person named for one run: `agent[:model[:effort]]`. What the text leaves
-    out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also), those outside
-    security.allowed_models left out. ValueError, in words for the person, when it cannot be used."""
+    out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also, routing's pick),
+    those outside security.allowed_models left out. ValueError, in words for the person, when it cannot be used."""
     from .agents import NAMES
     from .config import paths
     from .rungs import EFFORT_NAMES, split_rung, split_spec
@@ -971,7 +1014,8 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     else:
         if not known:
             raise ValueError(f"{say}ccx knows no model for {agent}; name one: {agent}:MODEL")
-        known = [k for k in known if allowlist.verdict(cfg, agent, k[1])["allowed"]]
+        known = ([k for k in known if allowlist.verdict(cfg, agent, k[1])["allowed"]]
+                 or [split_rung(x) for x in _routed(paths(), agent, allowlist.predicate(cfg))])
         if not known:
             raise ValueError(f"{say}none of the models ccx would pick for {agent} is in security.allowed_models; "
                              f"name one that is: {agent}:MODEL")
@@ -1013,21 +1057,29 @@ def check_reviewer(cfg: dict, req) -> str:
     return f"{agent}:{model}:{effort}"
 
 
+def _left_out(unlisted: list[str], cands: list, fix: str = "[review] by") -> list[str]:
+    """Why the tools in `unlisted` that have no candidate do not review, for the receipt."""
+    return [f"{a}: no model ccx picks for this review is in security.allowed_models; {fix} can name one"
+            for a in dict.fromkeys(x.split(":")[0] for x in unlisted) if a not in {c[0] for c in cands}]
+
+
 def same_vendor_reviewers(cfg: dict, worker: str | Writer, installed, unlisted: list | None = None,
-                          worker_model: str | None = None) -> list[tuple[str, str, str]]:
+                          worker_model: str | None = None, p=None) -> list[tuple[str, str, str]]:
     """(#1315) The fall-back when `reviewers` finds nobody: fresh read-only sessions of the worker's own vendor,
     on its cheapest rung (T1) only (never the costlier [review] also rungs), a model other than the worker's first.
-    Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies."""
+    Not an independent review (the caller says so); never a cash provider; security.allowed_models still applies: with
+    `p`, a T1 model it does not list makes way for the cheapest one it does, as in `reviewers`."""
     from .agents import NAMES, get, vendor
     from .rungs import split_rung
     worker_vendor = worker.vendor if isinstance(worker, Writer) else vendor(worker, cfg)
-    rungs = []
+    rungs, allow = [], allowlist.predicate(cfg)
     for agent in NAMES:
         if vendor(agent, cfg) == worker_vendor and installed(agent):
             t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
             if isinstance(t1, dict) and t1.get("model"):
+                if p is not None and allow is not None and not allow(agent, t1["model"]):
+                    rungs += _routed(p, agent, allow)
                 rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
-    allow = allowlist.predicate(cfg)
     out = []
     for rung in filter(None, rungs):
         agent, model, effort = split_rung(rung)
@@ -1471,6 +1523,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     unlisted: list[str] = []
     writers = implementation_writers(req, record, cfg)
     worker = writers[0]
+    passed_over: list[str] = []          # who was put behind others or left out, and why: said in the receipt
     if req.reviewer:                  # named for this run: that one or none, also when it is of the writer's own vendor
         try:
             cands = [rv.named_reviewer(cfg, req.reviewer, find_bin)]
@@ -1479,25 +1532,35 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
         cfg = {**cfg, "review": {**rc, "tests_model": "", "tests_effort": ""}}
     else:
-        cands = rv.reviewers(cfg, worker, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted,
-                             coauthors=writers[1:])
+        cands = rv.reviewers(cfg, worker, find_bin, p, cheapest=weak, unlisted=unlisted, coauthors=writers[1:])
         cands = at_full_effort(p, cfg, cands)
+        if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):     # a named test reviewer stays that one
+            cands, passed_over = with_room_first(p, cfg, cands)
+            passed_over += _left_out(unlisted, cands)
+    nobody = "no reviewer from another vendor installed" if not unlisted else (
+        f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
+        "nothing was started; list a model of another vendor, or review it yourself")
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
+        if passed_over:
+            record["review"]["passed_over"] = passed_over
+        if not cands and unlisted:
+            record["review"]["unknown_reasons"][0] = nobody
         return
     if not cands:     # #1315: nobody from another vendor: a fresh session of the same one
+        own: list[str] = []
         for writer in writers:
             used = next((a["model"] for a in reversed(attempts_of(record))
                          if a.get("model") and a.get("agent", worker.agent) == writer.agent
                          and a.get("vendor", writer.vendor) == writer.vendor), req.model)
-            cands = at_full_effort(p, cfg, same_vendor_reviewers(cfg, writer, find_bin, worker_model=used))
+            cands = at_full_effort(p, cfg, same_vendor_reviewers(cfg, writer, find_bin, own, worker_model=used, p=p))
             if cands:
                 break
+        else:
+            passed_over += _left_out(own, [], "--reviewer")
     if not cands:
-        record["review"] = {"verdict": "not-run", "reason": why, "error": (
-            "no reviewer from another vendor installed" if not unlisted else
-            f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
-            "nothing was started; list a model of another vendor, or review it yourself")}
+        record["review"] = {"verdict": "not-run", "reason": why, "error": nobody,
+                            **({"passed_over": passed_over} if passed_over else {})}
         if edited:
             record["review"]["edited_tests"] = edited
         return
@@ -1544,7 +1607,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             continue                  # another model on the quota that just ran out would stop the same way
         rev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
-                          pinned=bool(req.reviewer), ephemeral=True, label=f"review:{record['run_id']}"), p)
+                          pinned=bool(req.reviewer), ephemeral=True, private=record.get("shared_notes") == "left out",
+                          label=f"review:{record['run_id']}"), p)
         attempts = attempts_of(rev)
         usd += sum(a.get("ae_usd") or 0 for a in attempts)
         used = {k: used[k] + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
@@ -1570,16 +1634,18 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             # every [must] lacks a repro: the next stronger reviewer settles them once (not after a downgrade)
             # a stronger reviewer: one of [review] also (the costlier fall-backs), never one already asked
             also = {str(x) for x in (rc.get("also") or [])}
-            more = [] if req.reviewer else [c for c in rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
-                    if f"{c[0]}:{c[1]}:{c[2]}" not in tried and f"{c[0]}:{c[1]}:{c[2]}" in also]
+            others = [] if req.reviewer else rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
+            others = [c for c in with_room_first(p, cfg, others)[0] if ":".join(c) in also]
+            more = [c for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried]
             if more and not (cancel is not None and cancel.is_set()):
-                agent, model, effort = at_full_effort(p, cfg, more)[0]
+                agent, model, effort = more[0]
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
                 head, sep, tail = text.rpartition("\n## Answer\n")
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
                 crev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
-                                   allow_subagents=False, ephemeral=True, label=f"review:{record['run_id']}"), p)
+                                   allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
+                                   label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(crev)
                 usd += sum(a.get("ae_usd") or 0 for a in attempts)
                 used = {k: used[k] + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
@@ -1621,6 +1687,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         record["review"].update(first_run_id=rev["run_id"], **{f"first_{k}": value for k, value in first.items()})
     if len(tried) > 1:
         record["review"]["tried"] = tried
+    if passed_over:
+        record["review"]["passed_over"] = passed_over
     if focus:
         record["review"]["rereview"] = "focus"
     if edited:
