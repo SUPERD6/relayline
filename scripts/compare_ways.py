@@ -18,7 +18,6 @@ import argparse
 import contextlib
 import json
 import os
-import shutil
 import statistics
 import sys
 import tempfile
@@ -60,17 +59,17 @@ def still_there(procs: dict[int, str | None]) -> list[int]:
 def folder():
     """An empty temporary folder, removed at the end. Windows can hold one for a moment after the process that worked in
     it ended: tried again until SETTLE_S is over, then it is named on stderr."""
-    d = tempfile.mkdtemp(prefix="ccx-compare-")
+    made = tempfile.TemporaryDirectory(prefix="ccx-compare-", ignore_cleanup_errors=True)
     try:
-        yield d
+        yield made.name
     finally:
         end = time.monotonic() + SETTLE_S
-        shutil.rmtree(d, ignore_errors=True)
-        while os.path.exists(d) and time.monotonic() < end:
+        made.cleanup()
+        while os.path.exists(made.name) and time.monotonic() < end:
             time.sleep(0.1)
-            shutil.rmtree(d, ignore_errors=True)
-        if os.path.exists(d):
-            print(f"compare_ways: could not remove {d}", file=sys.stderr)
+            made.cleanup()
+        if os.path.exists(made.name):
+            print(f"compare_ways: could not remove {made.name}", file=sys.stderr)
 
 
 def one(agent: str, way: str, model: str, effort: str, cfg: dict, stop: bool, timeout: int) -> dict:

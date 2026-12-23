@@ -37,7 +37,7 @@ def test_both_ways_do_the_same_task_and_the_same_cut(compare):
     rows = json.loads(r.stdout)
     assert [(x["way"], x["stopped"], x["left"]) for x in rows] == [("headless", True, []), ("acp", True, [])]
     assert all(x["processes"] >= 2 and x["back_after_s"] < 20 for x in rows)      # the agent and what it had started
-    assert set(Path(tempfile.gettempdir()).glob("ccx-compare-*")) <= before
+    assert set(Path(tempfile.gettempdir()).glob("ccx-compare-*")) <= before, r.stderr
 
 
 @pytest.mark.parametrize("refusals, left", [(2, False), (10 ** 6, True)])
@@ -45,18 +45,18 @@ def test_a_folder_windows_still_holds_is_tried_again_and_named_when_it_stays(mon
     spec = importlib.util.spec_from_file_location("compare_ways_1761", ROOT / "scripts" / "compare_ways.py")
     cw = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cw)
-    real, asked = shutil.rmtree, []
+    real, asked = tempfile.TemporaryDirectory._rmtree, []
 
-    def held(d, ignore_errors=False):
-        asked.append(d)
+    def held(cls, name, *args, **kw):
+        asked.append(name)
         if len(asked) > refusals:
-            real(d, ignore_errors=ignore_errors)
-    monkeypatch.setattr(cw.shutil, "rmtree", held)
+            real(name, *args, **kw)
+    monkeypatch.setattr(tempfile.TemporaryDirectory, "_rmtree", classmethod(held))
     monkeypatch.setattr(cw, "SETTLE_S", 0.3 if left else 5)
     with cw.folder() as d:
         Path(d, "story.txt").write_text("x", encoding="utf-8")
     assert (Path(d).exists(), d in capsys.readouterr().err) == (left, left)
-    real(d, ignore_errors=True)
+    shutil.rmtree(d, ignore_errors=True)
 
 
 def test_a_failure_shows_in_the_table_and_the_exit_code(compare):
