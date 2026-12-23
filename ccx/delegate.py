@@ -1590,6 +1590,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             break
         if look_at_git_config():      # #1656: since the last look, a review may have been ended or a quota read
             oc = _git_stop(oc or Outcome(ok=False, kind="error"), record)
+            kept_back = gitconfig.said_held(record["git_held"])
             _write_record(run_dir, record)
             break
         if record["attempts"] and _capped(req, record, "attempt"):   # --max-usd: no further attempt, the lead decides
@@ -2204,6 +2205,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if oc.kind == "quota":
             wide = "quota" if takeover.enabled(cfg) else ""
             fb, listed, unfit = (None, None, {}) if stays or fell_back else next_agent(wide)
+            if look_at_git_config():        # asking for the others' quota took a while
+                why = gitconfig.said_held(record["git_held"])
+                record["quota_no_switch"] = {"from": to, "why": why, "message": f"{to} 限额已停，没有改派（{why}）"}
+                _write_record(run_dir, record)
+                break
             next_prompt = takeover_prompt(oc) if fb else None
             if listed:
                 _stopped_by_list(record, {**listed, "step": f"the quota fallback from {spec['rung']}"})
@@ -2421,7 +2427,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             stay = stays or (takeover.MOVED if fell_back else None)
             left = None if stay else takeover.still_running(*ended)
             fb, listed, unfit = (None, None, {}) if left or stay else next_agent("crash", tried)
-            next_prompt = takeover_prompt(oc) if fb else None
+            held = look_at_git_config()     # the wait above took a while, too
+            next_prompt = takeover_prompt(oc) if fb and not held else None
             if next_prompt:
                 fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}
                 handed = moving
@@ -2433,6 +2440,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 continue
             if listed:
                 _stopped_by_list(record, {**listed, "step": f"the takeover from {spec['rung']}"})
+            if held:
+                oc, stay = _git_stop(oc, record), gitconfig.said_held(record["git_held"])
+                if left:                # it may be what changed them, and may do so again after the person has looked
+                    stay = f"{takeover.why_not(p, cfg, to, left=left)}; {stay}"
             not_switched = "nobody took over: " + (stay or takeover.why_not(
                 p, cfg, to, left=left, listed=listed, no_task=bool(fb), tried=tried, reviewed=reviewed_by, unfit=unfit))
             if (record.get("takeover") or {}).get("to"):       # the one that had taken over stopped midway as well

@@ -798,8 +798,10 @@ def _not_named_note(files: list[str]) -> str:
 
 def not_named(p: Paths, record: dict, cwd: Path, actual: list[str]) -> list[str]:
     """The changed files no `files_changed` names: this run's, and those of the runs it continues, whose changes are
-    in the same diff. [] in a worktree ccx made for the run, where no other session works, and when this run gave no
-    such list."""
+    in the same diff. [] in a worktree ccx made for the run, where no other session works, when this run gave no such
+    list, and when an earlier attempt was another agent's or session's, unless it is known to have changed nothing: what
+    it changed nobody named. (One refused at once counts, too: its record cannot always tell that from one that stopped
+    after some work, #1564. The price: another session's files may then be called out of scope, as before #832.)"""
     if worktree_repo(cwd) or (record.get("result") or {}).get("files_changed") is None:
         return []
     said: set[str] = set()
@@ -808,6 +810,10 @@ def not_named(p: Paths, record: dict, cwd: Path, actual: list[str]) -> list[str]
         if not rec:
             break
         said |= {_norm(str(x)) for x in (rec.get("result") or {}).get("files_changed") or []}
+        tries = rec.get("attempts") or []
+        if any(a.get("contributed") is not False and (a.get("agent"), a.get("session_id"))
+               != (tries[-1].get("agent"), tries[-1].get("session_id")) for a in tries[:-1]):
+            return []
         parent = rec.get("resumed_from")
         try:
             rec = ledger.load_run(p, parent) if parent else None

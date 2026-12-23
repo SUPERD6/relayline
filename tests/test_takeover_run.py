@@ -1,7 +1,10 @@
 """An agent's program that ends without a result: another vendor's agent goes on once, told how far it got. Fake CLIs
 only."""
+import contextlib
+import importlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -210,6 +213,76 @@ class TestRun(AdapterEnv):
             self.assertIn("still runs and may edit the files", rec["takeover"]["not_switched"])
         finally:
             os.kill(int(pid.read_text()), 9)
+
+    def run_here(self, codex="crash", **patches):
+        """One write job of codex's in this process, whose `patches` ({"module.name": wrapper of the real one}) act
+        between ccx's looks. (record, how often claude was started)"""
+        from ccx import delegate
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)) if codex == "crash" else ())
+        self.crashing("claude", "fake_claude.py", ())
+        with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": codex}), contextlib.ExitStack() as stack:
+            for name, wrap in patches.items():
+                module = importlib.import_module("ccx." + name.split(".")[0])
+                stack.enter_context(mock.patch.object(module, name.split(".")[1], wrap(getattr(module, name.split(".")[1]))))
+            rec = delegate.run(delegate.Request(to="codex", brief="write half.py", cwd=self.repo, mode="write",
+                                                caller="user", review="off"), Paths(self.hub))
+        return rec, self.calls_of("claude")
+
+    def changes_a_hook(self, real):
+        """`real`, and while it works something writes a git hook."""
+        def wrapped(*a, **kw):
+            (self.repo / ".git" / "hooks").mkdir(exist_ok=True)
+            hook = self.repo / ".git" / "hooks" / "pre-commit"
+            hook.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8", newline="")
+            hook.chmod(0o755)
+            return real(*a, **kw)
+        return wrapped
+
+    def test_a_hook_changed_before_somebody_goes_on_stops_the_job_before_git_runs(self):
+        """While ccx waits for what the stopped agent left running, or asks who can go on; and once it is decided."""
+        for codex, where in (("crash", "takeover_run.still_running"), ("crash", "delegate._fallback_plan"),
+                             ("quota", "delegate._fallback_plan"), ("quota", "relaypack.render"), ("crash", "relaypack.render")):
+            with self.subTest(codex=codex, where=where):
+                packets = []
+
+                def packet(real):
+                    return lambda *a, **kw: packets.append(1) or real(*a, **kw)
+                rec, claude = self.run_here(codex, **{where: self.changes_a_hook, "relaypack.build": packet})
+                self.assertEqual(rec["git_held"], ["hooks/pre-commit"])
+                self.assertEqual((claude, len(packets)), (0, int(where == "relaypack.render")))
+                self.assertEqual([a["agent"] for a in rec["attempts"]], ["codex"])
+                self.assertEqual((rec["ok"], rec["kind"]), (False, "env" if codex == "crash" else "quota"))
+                self.assertNotIn("quota_fallback", rec)
+                if codex == "crash":
+                    self.assertIsNone(rec["takeover"]["to"])
+                    said = rec["takeover"]["not_switched"]
+                else:
+                    said = rec["quota_no_switch"]["why"]
+                self.assertIn("git_config: settings or hooks", said)       # a person looks first; not "its quota is used up"
+            shutil.rmtree(self.hub / "ccx" / "held")
+            (self.repo / ".git" / "hooks" / "pre-commit").unlink()
+
+    def test_a_program_that_still_runs_is_named_beside_the_changed_hook(self):
+        """It may have changed the hook, and may do it again after the person has looked."""
+        rec, claude = self.run_here(**{"takeover_run.still_running": lambda real: self.changes_a_hook(lambda *a: ["node (12)"])})
+        self.assertEqual((rec["git_held"], rec["kind"], claude), (["hooks/pre-commit"], "env", 0))
+        self.assertIn("node (12) still runs and may edit the files; git_config: settings", rec["takeover"]["not_switched"])
+
+    def test_a_hook_changed_by_the_agent_that_stops_midway_hands_nothing_on(self):
+        hook = self.repo / ".git" / "hooks" / "pre-commit"
+        self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
+        f = self.tmp2 / "codex_crash.py"
+        f.write_text(f.read_text(encoding="utf-8").replace("        os._exit(9)", f"""
+        Path({str(hook)!r}).parent.mkdir(exist_ok=True)
+        Path({str(hook)!r}).write_text("exit 0", encoding="utf-8")
+        os.chmod({str(hook)!r}, 0o755)
+        os._exit(9)"""), encoding="utf-8")
+        self.crashing("claude", "fake_claude.py", ())
+        r = self.write("--review", "off")
+        out = json.loads(r.stdout)
+        self.assertFalse(out["ok"])
+        self.assertEqual((out["kind"], out["git_held"]), ("env", ["hooks/pre-commit"]), r.stdout)
+        self.assertEqual((self.calls_of("codex"), self.calls_of("claude")), (1, 0))
 
     def test_the_packet_carries_the_check_that_failed_before(self):
         self.crashing("codex", "fake_codex.py", tuple(range(2, 9)))

@@ -10,4 +10,10 @@
   their quota now, and one nearly out of quota is tried when no other can go on; one without a usable model at the
   job's tier (`security.allowed_models` counts) goes on with one of a higher tier instead of stopping; and a review's
   fix round moves when the agent writing it is named.
+- Before a job moves to another agent, git settings and hooks are looked at once more; if they changed, nobody is
+  started, and the receipt says that a person has to look, not that the quota is used up.
+- After a job moved to another agent or model in a session of its own, its review is no longer told that files the
+  last one did not name may be another session's, unless the first one is known to have changed nothing: it may have
+  written them. The review may then call files that really are another session's out of scope, as before #832;
+  `--worktree` keeps them apart.
 - `ccx doctor` says when `defaults.crash_fallback` was written by hand with a name ccx does not know or a wrong value.

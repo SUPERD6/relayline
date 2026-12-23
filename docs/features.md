@@ -1520,8 +1520,9 @@ No command, option, JSON meaning, exit code or runtime default is changed by thi
 
 In a folder that another session also writes to, what it writes while a run works is in that run's diff too: git does not
 say who wrote a file. The review is told which changed files the sub-agent did not name in its `files_changed`, and that
-their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. To keep the
-two apart, start the run with `--worktree`.
+their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. It is not
+told so after the run moved to another agent or session, unless the one before is known to have changed nothing: it may
+have written them. To keep the two apart, start the run with `--worktree`.
 
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
