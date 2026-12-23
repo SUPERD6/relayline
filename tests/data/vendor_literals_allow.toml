@@ -266,27 +266,38 @@ why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_l
 
 [[allow]]
 file = "ccx/quota.py"
-code = '''ag == 'claude''''
-kind = "own"
-why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
-
-[[allow]]
-file = "ccx/quota.py"
 code = '''agent == 'claude''''
 kind = "own"
 why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe); another tool has no readings kept here"
-count = 3
 
 [[allow]]
 file = "ccx/quota.py"
 code = '''agent == 'codex''''
 kind = "own"
 why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
-count = 2
 
 [[allow]]
 file = "ccx/quota.py"
 code = '''cli == 'claude''''
+kind = "own"
+why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
+
+[[allow]]
+file = "ccx/quotaprobe.py"
+code = '''ag == 'claude''''
+kind = "own"
+why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
+
+[[allow]]
+file = "ccx/quotaprobe.py"
+code = '''agent == 'claude''''
+kind = "own"
+why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe); another tool has no readings kept here"
+count = 2
+
+[[allow]]
+file = "ccx/quotaprobe.py"
+code = '''agent == 'codex''''
 kind = "own"
 why = "each tool's quota is read its own way (Codex's logs, Claude Code's rate_limit events and probe)"
 

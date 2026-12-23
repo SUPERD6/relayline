@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, router, usage
+from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run
@@ -1085,12 +1085,14 @@ def _run_records(p, unread: list):
 
 
 def _review_asked(p, row: dict) -> dict:
-    """The review a run was started with, for the run that goes on for it. From its record: a ledger row lacks both."""
+    """The review and the risk a run was started with, for the run that goes on for it. From its record: a ledger row
+    lacks them."""
     try:
         row = ledger.load_run(p, row["run_id"])
     except (OSError, ValueError, KeyError):
         pass
-    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer"), "reviewer_kept": True}
+    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer"), "reviewer_kept": True,
+            "risk": row.get("risk")}
 
 
 def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
@@ -1107,7 +1109,8 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, provider=provider(last),
                   pinned=bool(last.get("pinned")), model_named=bool(model),
-                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True)
+                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True,
+                  risk=last.get("risk"))
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     inherit(req, last)
@@ -1276,8 +1279,8 @@ def _cmd_verify(a) -> int:
     with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
         queue.check_run_verdict(ledger.load_run(p, a.run_id), p)
         result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-        waits = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p)
-    _out({**result, "not_merged": waits} if waits else result)
+        more = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p) or {}
+    _out({**result, **more})
     return 0
 
 
@@ -1696,12 +1699,12 @@ def cmd_quota(a) -> int:
     if a.backfill:
         extra["backfilled"] = quota.backfill(p)
     if a.refresh:
-        extra["refresh"] = quota.refresh(p)
+        extra["refresh"] = quotaprobe.refresh(p)
         if a.probe:
             # the probe reads Claude Code's quota; without it installed there is nothing to probe (#1199)
             extra["probe_readings"] = (extra["refresh"].get("claude") or {}).get("readings", 0)
     elif a.probe:
-        extra["probe_readings"] = quota.probe(p)
+        extra["probe_readings"] = quotaprobe.probe(p)
     pr = quota.pressure(p)
     lam = {}
     try:
@@ -1891,7 +1894,7 @@ def _route_pick(a) -> dict:
     pool_note = pool_note if a.to == "auto" else None
     candidates = [ag for ag in pool if t.get(ag)] if a.to == "auto" else [a.to]
     given = parse_quota(a.quota)
-    quota.maybe_refresh(p, cfg, quota.refresh_order() if a.to == "auto" else [a.to], given)
+    quotaprobe.maybe_refresh(p, cfg, quota.refresh_order() if a.to == "auto" else [a.to], given)
     out = r.as_dict() | {"label": tier_words(p, t, r.tier, "label"), "when": tier_words(p, t, r.tier, "when"),
                          "note": "keyword heuristic; give the rubric flags for a calibrated pick",
                          "mode": apply_mode({"brief": " ".join(a.text or []), "mode": getattr(a, "mode", None)})}

@@ -251,7 +251,7 @@ def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
                candidates: list, why: str, cancel=None, run_agent=None) -> None:
     from . import learn
     from .delegate import Request, run
-    from .ledger import attempts_of
+    from .metering import attempts_of
     from .review import (UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, review_overlap,
                          reviewer_receipt, writer_vendor)
     from .rungs import split_rung

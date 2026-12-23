@@ -2817,6 +2817,16 @@ def handoff_result(argv: list[str], out: str) -> dict | None:
 
 
 # ------------------------------------------------------------------ running a button's ccx command (K6)
+def _left_over(stdout: str) -> str:
+    """What a command that did its work says is still to do (#1629): exit 0 alone would read as "all of it"."""
+    try:
+        got = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return ""
+    late = [got.get(k) for k in ("not_updated", "not_merged")] if isinstance(got, dict) else []
+    return " ".join(str(x[k]).rstrip(".") + "." for x in late if isinstance(x, dict) for k in ("why", "next") if x.get(k))
+
+
 def execute(p: Paths, argv: list[str], background: bool) -> dict:
     """Run one ccx command a button offers: this copy of ccx, an argument list (no shell), no console window.
     One that records something runs now and its answer comes back; one that starts a sub-agent runs in the
@@ -2843,6 +2853,8 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
             r = subprocess.run(real, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=90, cwd=str(p.state), **flags)
             out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": (r.stderr or "")[-600:]}
+            if left := _left_over(r.stdout or ""):
+                out["left"] = left
         except subprocess.TimeoutExpired:
             out = {"exit": None, "out": "", "err": "still running after 90 s"}
     with open(log, "a", encoding="utf-8") as fh:
