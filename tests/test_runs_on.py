@@ -162,10 +162,17 @@ class TestRunsOn(Base):
                   # a monitor at its time limit; its command's own words are not that
                   ("done", "", [], [*TOOL, *watch, words(), expired("m1"), words("it is over")]), ("open", "", [], [*TOOL, *watch, words(), expired("m1")]),
                   ("open", "left", ["command"], [*TOOL, *watch, words(), expired("m1", "is up"), words("news")]),
+                  ("open", "left", ["command"], [*TOOL, *watch, words(), expired("m1", "expired after 2m]\nmore of its log"), words("news")]),
+                  ("done", "", [], [*TOOL, *watch, words(), expired("m1", "timed out. Re-arm if needed."), words("ok")]),
+                  ("done", "", [], [*TOOL, *watch, words(), expired("m1", "stopped - too much output."), words("ok")]),
+                  ("open", "left", ["command"], [*TOOL, *watch, words(), queue(expired("m1"))]),
                   ("open", "left", ["command"], [*TOOL, *watch, words(), expired("other"), words("news")]),
                   ("open", "left", ["command"], [*TOOL, *watch, *call("Monitor", {"taskId": "m2", "persistent": True}), words(), expired("m1"), words("x")]),
                   # only written as queued: stopped, which wakes nobody, or ended, which would have
-                  ("done", "", [], [*TOOL, *BACK, words(), queue(note("b1", "killed"))]), ("open", "", [], [*TOOL, *BACK, words(), queue(note("b1"))]),
+                  ("done", "", [], [*TOOL, *BACK, words(), queue(note("b1", "killed"))]), ("open", "left", ["command"], [*TOOL, *BACK, queue(note("b1")), words()]),     # it is about to be told
+                  ("open", "", [], [*TOOL, *BACK, queue(note("b1")), words(), queue(note("b1"), "dequeue"), note("b1")]),
+                  ("done", "", [], [*TOOL, *BACK, queue(note("b1", "killed")), words()]),
+                  ("open", "left", ["command"], [*TOOL, *BACK, words(), queue(note("b1", "killed"), "remove")]),
                   ("open", "left", ["command"], [*TOOL, *BACK, words(), queue(note("b2", "killed"))]),
                   ("open", "left", ["command"], [*TOOL, *watch, words(), queue(note("m1", "")), note("m1", ""), words()]),
                   ("open", "left", ["command"], [*TOOL, *BACK, words(), {"type": "queue-operation", "operation": "enqueue", "content": "why?"},
@@ -257,8 +264,10 @@ class TestRunsOn(Base):
     def test_antigravity_a_sub_agent_that_answers_waits_for_nobody(self):
         """Named with `--carry-on`: `find` leaves a sub-agent out."""
         told = (step(EDIT), result(), step(("send_message", {"Recipient": CHILD, "Message": "done"})), came(f'Message sent to "{CHILD}".', 4), step(text="ok"))
-        for parent, going, more in ((CHILD, [], ()), ("", ["agent"], ()), ("other", ["agent"], ()), (CHILD, ["command"], SLOW)):
+        for parent, going, more in ((CHILD, [], ()), ("", ["agent"], ()), ("other", ["agent"], ()), (CHILD, ["command"], SLOW), (None, ["agent"], ())):
             f = self.conversation(user(ASK), *told, *more, parent=parent)
+            if parent is None:
+                (f.parents[4] / "conversation_summaries.db").write_bytes(b"not a database")
             for st in (self.last("antigravity", f), whereabouts._whole(dict(tk.readers("", own=True))["antigravity"], f)):
                 self.assertEqual((st["turn"], [x["kind"] for x in st["going"].values()]), ("open" if going else "done", going), parent)
             (f.parents[4] / "conversation_summaries.db").unlink()
@@ -279,6 +288,7 @@ class TestRunsOn(Base):
         def got(n, **more):
             return json.dumps({"chunk_id": "a", "wall_time_seconds": 1.0, "session_id": n, "output": "", **more})
         poll = ran(OVER, 2, "write_stdin", {"session_id": 89678, "chars": ""})
+        looked = {"type": "event_msg", "payload": {"type": "exec_command_end", "process_id": "89678", "source": "unified_exec_interaction"}}
         cell = "Script running with cell ID 1\nWall time 1.0 seconds\nOutput:\n"
         asks = {"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "call_id": "c9", "input": "..."}}
         over = json.dumps({"chunk_id": "b", "wall_time_seconds": 1.0, "exit_code": 0, "output": ""})
@@ -301,6 +311,8 @@ class TestRunsOn(Base):
                 (1, [*ran(RUNS), asks, script(got(89678), over)]), (1, [*ran(RUNS), asks, item("1"), script(got(89678), over)]),
                 (1, [*ran(RUNS), item("89678"), asks, script(got(89678))]),             # a new one that was given the number again
                 (1, [*ran(RUNS), asks, item("89678"), script(got(89678), got(2), over)]),
+                # as older versions may write it: a look at a command that runs has an end of its own
+                (1, [*ran(RUNS), poll[0], looked, {**poll[1], "payload": {**poll[1]["payload"], "output": RUNS}}]),
                 (1, [*ran(RUNS), asks, item("89678"), script(got(89678)), listed(_89678="Running")])):
             f = self.codex(codex_lines(*records, FINISHED, cwd=str(self.work.resolve())))
             st = self.last("codex", f)

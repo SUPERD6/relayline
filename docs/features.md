@@ -1045,7 +1045,7 @@ when:
   or timer it started at any time was not seen to end (#1842: it may still change files, and Claude Code and Antigravity, if still
   open, go on by themselves when it ends; a server left running counts as well, and so does what ended
   without an end being written, as when the program was closed). Make sure, then add `--old-stopped`. Not seen: a sub-agent of
-  Codex's, and a process a command left behind. A worker of an Antigravity swarm counts until it is killed, because any post wakes it;
+  Codex's, a process a command left behind, and what another conversation may yet tell this one when it is itself a sub-agent. A worker of an Antigravity swarm counts until it is killed, because any post wakes it;
 - it was at work in another folder (another worktree of the same project is one): the answer names it and the command that
   goes on there;
 - ccx cannot tell in which one folder it was at work. It looks at the files changed and the commands run since the last

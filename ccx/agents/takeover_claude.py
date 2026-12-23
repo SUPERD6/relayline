@@ -110,8 +110,8 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every
 # What runs on by itself, and the end of it. Seen with the real program 2.1.357 and a made-up model (2026-12-23): a
 # command in the background (asked for, or moved there at its time limit), a sub-agent, a monitor or a timer; when it
 # ends, a user record with a `<task-notification>` that has a <status> (or, midway through a turn, an attachment)
-# comes, and the model goes on with nobody asking. It is written as queued first ("enqueue"), and at times only so: one
-# that was stopped by the person or the app wakes nobody. A monitor's news has no <status>, nor has its end at its time
+# comes, and the model goes on with nobody asking. It is written as queued first ("enqueue"), and only so when the person or
+# the app stopped it: that wakes nobody. Another that is queued has yet to wake the model, maybe after it ended the turn. A monitor's news has no <status>, nor has its end at its time
 # limit: that is an event of one line in brackets, which the program knows by these words too. A session opened again is
 # told of those that were lost ("stopped"), several of them in one record.
 # A wakeup takes the place of the one before it, and goes off as an `isMeta` record with its prompt, as a job of
@@ -149,6 +149,8 @@ def _runs_on(st: dict, e: dict) -> None:
         said = said if isinstance(said, str) else _text(said)
         if said.lstrip().startswith("<task-notification>"):
             for keys, head, expired in _NOTE.findall(said):
+                if queued and "<status>stopped" not in head and "<status>killed" not in head:
+                    continue
                 for key in re.findall(r">([^<]+)</task-id>", keys) if expired or _END.search(head) else ():
                     tk.over(st, key)
                 if "<status>stopped" not in head and "<status>killed" not in head:
