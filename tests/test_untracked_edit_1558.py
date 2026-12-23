@@ -340,6 +340,44 @@ def test_what_was_behind_a_link_all_along_is_left_out(repo, tmp_path_factory, mo
     assert workspace.untracked_changed(snap) == {}
 
 
+def lists_too(monkeypatch, name):
+    """What git on Windows does for a file behind a junction; there, it does so by itself."""
+    real = subprocess.run
+
+    def run(argv, *args, **kw):
+        r = real(argv, *args, **kw)
+        if "--others" in argv and os.name != "nt":
+            r.stdout += name.encode() + b"\0" if isinstance(r.stdout, bytes) else name + "\0"
+        return r
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_an_edit_behind_a_link_that_was_there_counts(repo, tmp_path_factory, monkeypatch):
+    """#1654: told by size and write time; its text is neither read nor shown."""
+    outside = tmp_path_factory.mktemp("outside")
+    write(outside / "n.py", "def f():\n    return SECRET\n")
+    write(outside / "same.py", "y = 1\n")
+    _link_folder(repo / "notes", outside)
+    git(repo, "config", "core.symlinks", "true")
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.write_text("" if os.name == "nt" else "/notes\n", encoding="utf-8")     # only the files behind it matter here
+    lists_too(monkeypatch, "notes/n.py")
+    snap = json.loads(json.dumps(workspace.undo_snapshot(repo)))
+    assert "notes/n.py" in snap["untracked"]
+    assert workspace.unchanged(snap) is True and workspace.untracked_changed(snap) == {}
+    write(outside / "n.py", "def f():\n    return SECRET + 1\n")
+    os.utime(outside / "n.py", (snap["taken"] + 5, snap["taken"] + 5))
+    assert workspace.unchanged(snap) is False
+    assert workspace.untracked_changed(snap) == {"notes/n.py": "changed"}
+    names, diff = review.changes(repo, snap)
+    assert names == ["notes/n.py"] and "SECRET" not in diff and "its folder is a link" in diff
+    assert "SECRET" not in json.dumps(snap)
+    # someone else's edit after the run ended is not the next run's
+    later = {**snap}
+    workspace._marks_for_next(later, snap["untracked_marks"])
+    assert workspace.untracked_changed(later) == {}
+
+
 def test_a_new_file_behind_a_link_is_named_without_its_text(repo, tmp_path_factory, monkeypatch):
     snap = workspace.undo_snapshot(repo)
     linked_out(repo, tmp_path_factory)

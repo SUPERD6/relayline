@@ -1,5 +1,5 @@
 """Which files git does not track are not as they were before a run: a mark of each at the start (its hash, or size and
-write time), compared with what is there now (#1558). Reads only, and never through a link."""
+write time), compared with what is there now (#1558). Reads only, and never a text through a link."""
 from __future__ import annotations
 
 import hashlib
@@ -95,18 +95,35 @@ def _behind_link(repo: Path, names: list[str]) -> set[str]:
     return {n for n in names if blocked and n.startswith(blocked)}
 
 
-def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list[int] | None]:
+BEHIND = "behind a link"
+
+
+def _mark_behind(f: Path) -> list | None:
+    """#1654: the mark of a file that git lists behind a folder that is a link (a Windows junction): its size and write
+    time, never its text."""
+    st = os.lstat(_undo_path(f))
+    return [BEHIND, st.st_size, st.st_mtime_ns] if stat.S_ISREG(st.st_mode) else None
+
+
+def _was_behind(mark) -> bool:
+    return isinstance(mark, list) and mark[:1] == [BEHIND]
+
+
+def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list | None]:
     """{name as the record writes it: its _mark, None when nothing can be told about it}; a file that is not in it
     (past MARKS_MAX) is told by its write time alone."""
     left, real = MARK_HASH_TOTAL, {n: _unquote(n) for n in names if _readable(n)}
     outside = _behind_link(repo, list(real.values()))
     out = {n: None for n, r in real.items() if r in outside}
     for n in names[:MARKS_MAX]:
-        if n not in real or n in out or real[n].startswith(".ccx/"):
+        if n not in real or real[n].startswith(".ccx/"):
             continue
         out[n] = None
         try:
             f = repo / real[n]
+            if real[n] in outside:
+                out[n] = _mark_behind(f)
+                continue
             size = os.lstat(_undo_path(f)).st_size
             out[n] = _mark(f, size <= left)
         except (OSError, ValueError):
@@ -115,7 +132,7 @@ def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list[int] 
     return out
 
 
-def _marks_now(repo: Path, marks: dict) -> dict[str, str | list[int]]:
+def _marks_now(repo: Path, marks: dict) -> dict[str, str | list]:
     """The marks of the same files as they are now, each of the same kind as before; a file that is gone is left out."""
     out = {}
     outside = _behind_link(repo, [_unquote(n) for n in marks])
@@ -123,6 +140,8 @@ def _marks_now(repo: Path, marks: dict) -> dict[str, str | list[int]]:
         try:
             if was is not None and _unquote(n) not in outside:
                 out[n] = _mark(repo / _unquote(n), isinstance(was, str))
+            elif _was_behind(was):
+                out[n] = _mark_behind(repo / _unquote(n))
         except (OSError, ValueError):
             pass
     return out
@@ -156,11 +175,14 @@ def untracked_changed(snap: dict) -> dict[str, str]:
         was = marks.get(raw)
         if was is None and raw in marks:
             continue
-        if n in outside:                            # its folder is a link now: the file that was there is gone
+        if n in outside and not _was_behind(was):   # its folder is a link now: the file that was there is gone
             out[n] = "gone"
             continue
         try:
-            if was is None:
+            if n in outside:
+                if _mark_behind(repo / n) != was:
+                    out[n] = "changed"
+            elif was is None:
                 st = os.lstat(_undo_path(repo / n))
                 if stat.S_ISREG(st.st_mode) and st.st_mtime > taken:
                     out[n] = "changed"
