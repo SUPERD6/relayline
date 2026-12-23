@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 import threading
+import unittest
+from pathlib import Path
 
 import pytest
 
@@ -54,6 +56,24 @@ class TestRuns(Env):
         self.assertNotEqual(rec["review"]["verdict"], "not-run", rec["review"])
         self.assertIn("x = 222", self.reviewer_saw())
         self.assertIn("review", out)
+
+    @unittest.skipUnless(os.name == "nt", "only git on Windows lists what is behind a linked folder")
+    def test_an_edit_behind_a_junction_is_a_change(self):
+        """#1654, a whole run: the junction was there before it."""
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "notes.txt").write_text("one SECRET\n", encoding="utf-8")
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(self.work / "linked"), str(outside)], check=True,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+        listed = subprocess.run([*GIT, "status", "--short", "--untracked-files=all"], cwd=self.work, check=True,
+                                capture_output=True, encoding="utf-8").stdout
+        self.assertIn("?? linked/notes.txt", listed)
+        out, rec = self.run_ccx("--review", "off", write=f"linked{os.sep}notes.txt=two two SECRET\n")
+        self.assertNotEqual(out.get("kind"), "no_changes", out)
+        self.assertIn("1 changed file that git did not track", rec["diffstat"])
+        self.assertNotIn("SECRET", (Paths(self.hub).runs / out["run_id"] / "undo.json").read_text(encoding="utf-8"))
+        out, _ = self.run_ccx("--review", "off", write=None)
+        self.assertEqual(out["kind"], "no_changes")
 
     def test_an_edit_of_a_staged_new_file_is_reviewed(self):
         git(self.work, "add", "half.py")
