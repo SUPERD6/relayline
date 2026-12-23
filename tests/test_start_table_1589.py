@@ -365,6 +365,18 @@ class TestTheRecordHeldByAnotherProgram(Handoffs):
         self.assertEqual(len(list((d / "handoffs").glob("*.md"))), 1)
         self.assertEqual(project.handoff_line(self.work, "claude"), "")
 
+    def test_a_broken_record_of_what_was_said_does_not_stop_the_old_handoff_md_from_getting_its_copy(self):
+        from ccx import project
+        d = self.work / ".ccx"
+        for said in (7, "handoff.md", {"claude": 3}, {"claude": [{}, None]}):
+            with self.subTest(said=said):
+                self.hand("claude")
+                for f in (d / "handoffs").iterdir():
+                    f.unlink()
+                (d / "handoff.seen.json").write_text(json.dumps({"said": said}), encoding="utf-8")
+                project._adopt_legacy_latest(self.work, d / "handoffs")
+                self.assertEqual(len(list((d / "handoffs").glob("*.md"))), 1)
+
     def test_it_is_given_up_on_soon(self):
         import time
         from unittest import mock
