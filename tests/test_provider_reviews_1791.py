@@ -18,7 +18,7 @@ from test_review_who_can import CODEX, TestTheReceipt as _Receipt  # noqa: E402
 from test_third_vendor import _path_with_only_python_and_git  # noqa: E402
 from vendor_combo import installed  # noqa: E402
 
-from ccx import prompts, readsearch, review  # noqa: E402
+from ccx import paidreview, prompts, readsearch, review  # noqa: E402
 from ccx.agents.claude_start import no_shell  # noqa: E402
 from ccx.commands.common import cash_ready  # noqa: E402
 from ccx.config import Paths, load_config, paths  # noqa: E402
@@ -211,11 +211,25 @@ def test_no_pattern_or_path_ends_the_search_or_leaves_the_project(tmp_path):
 
 
 def test_a_pattern_that_never_ends_is_ended(tmp_path):
-    (tmp_path / "p").mkdir()
-    (tmp_path / "p" / "a.txt").write_text("a" * 60 + "!", encoding="utf-8")
-    with mock.patch.object(readsearch, "SECONDS", -9), mock.patch.object(readsearch.faulthandler, "dump_traceback_later") as late:
-        readsearch.answer(readsearch.Project(tmp_path / "p"), {"id": 1, "method": "tools/call", "params": {"name": "files"}})
-    late.assert_called_once_with(1, exit=True)                  # a thread of C: a pattern at work lets no Python run
+    (tmp_path / "a.txt").write_text("a" * 60 + "!", encoding="utf-8")
+    call = {"id": 1, "method": "tools/call", "params": {"name": "search", "arguments": {"pattern": "(a+)+$"}}}
+    code = ("import sys; sys.path.insert(0, sys.argv[1]); from ccx import readsearch as r; r.GRACE = 1 - r.SECONDS\n"
+            f"r.answer(r.Project(sys.argv[2]), {call!r})")
+    done = subprocess.run([sys.executable, "-c", code, str(Path(readsearch.__file__).parents[1]), str(tmp_path)],
+                          capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "Timeout" in done.stderr
+
+
+def test_lines_as_windows_writes_them_and_the_project_by_its_full_path(tmp_path):
+    root = tmp_path / "p[1]"
+    root.mkdir()
+    (root / "a.py").write_bytes(b"\xef\xbb\xbfx = 1\r\n\r\nreturn None\r\n")
+    (root / "b.txt").write_text("全角\u3000空格\u202eabc", encoding="utf-8")
+    (root / "key-1").write_text("x = 1", encoding="utf-8")
+    got = served(root, ("search", {"pattern": "^x = 1$"}), ("search", {"pattern": "None$"}), ("search", {"pattern": "^$"}),
+                 ("search", {"pattern": "全角"}), ("files", {"path": str(root)}), kept_out=[f"{root.as_posix()}/key*"])
+    assert [g[0] for g in got] == ["a.py:1: x = 1", "a.py:3: return None", "a.py:2: ",
+                                   "b.txt:1: 全角\u3000空格?abc", "a.py\nb.txt"]
 
 
 def test_a_walk_that_takes_too_long_gives_what_it_has(tmp_path):
@@ -269,6 +283,12 @@ class TestAReadRun(DeepSeekEnv):
         self.j("run", "--from", "codex", "--to", "deepseek", "--model", "deepseek-flash", "write it", env=KEY)
         argv = self.calls()[-1]["argv"]
         self.assertIn("Bash", argv[argv.index("--tools") + 1])
+
+    def test_a_provider_without_a_daily_limit_reviews_nothing(self):
+        cfg = {"providers": {"own": {"agent": "claude", "env": {}}}}
+        self.assertIn("no daily_usd is set", paidreview.not_payable(cfg, "own", "m", None))
+        self.assertIn("no daily_usd is set", paidreview.limits(None, cfg, "own", "m", None, {}, 0)[1])
+        self.assertEqual(paidreview.limits(None, cfg, "claude", "haiku", None, {}, 0), ({}, ""))
 
     def test_the_login_file_guard_holds_its_search_too(self):
         (self.hub / "ccx").mkdir(exist_ok=True)

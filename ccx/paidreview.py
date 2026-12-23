@@ -19,8 +19,12 @@ def per_token(cfg: dict, agent: str) -> bool:
 
 
 def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
-    """Why it cannot be asked now: no key, no price, today's money spent; "" when it can, or is a subscription."""
+    """Why it cannot be asked now: no key, no daily_usd, no price, today's money spent; "" when it can, or is a
+    subscription."""
     from .plan import _within_budget
+    if per_token(cfg, agent) and daily_cap(cfg, agent) is None:
+        return (f"{agent}: billed per token and no daily_usd is set, so nothing would limit what its reviews cost; "
+                f"set daily_usd for it in your tiers.toml")
     try:
         if provider_of(cfg, agent):
             provider_env(cfg, agent)
@@ -36,11 +40,11 @@ def limits(p: Paths, cfg: dict, agent: str, model: str, req: Request, record: di
     of its daily_usd after what it spent today and in this run, and of the run's --max-usd after the run's attempts and
     `usd` for its reviews so far. ({}, "") for a subscription. The session is kept: that is where ccx reads what a
     review used while it works (ccx/recover.py so_far), so that it can be stopped at the cap."""
+    if why := not_payable(cfg, agent, model, p):
+        return {}, why
     cap = daily_cap(cfg, agent)
     if cap is None:
         return {}, ""
-    if why := not_payable(cfg, agent, model, p):
-        return {}, why
     here = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record) if a.get("agent") == agent)     # not in the ledger yet
     left = [(cap - ledger.spent_today(p, agent) - here, f"{agent}: today's budget is used up (daily_usd = {cap:g})")]
     if req.max_usd is not None:

@@ -279,9 +279,9 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   没验证：没有真实 Claude 运行确认这样的放行规则会让写工具在 read 运行里执行，也没确认 `--disallowed-tools mcp__...` 会拒绝它（写法有文档依据但没实跑；
   合并行为只在 #734 对 Write/Edit 实测过）；
   其他 Claude Code 版本、Linux/macOS、插件 MCP 服务器（`mcp__plugin_...`）和 `--bare` 的 provider 运行都没试。
+  你列出它们之前，MCP 开着的 read 运行不是只读。
   经 provider 跑的 read 运行会启动一个 ccx 自己的 MCP 服务器，就是 `ccx/readsearch.py` 的搜索（这时 `read_mcp_tools` 写「only ccx's own search, which reads」）：只为读而打开项目里的文件，不跟着链接或 junction 进别的文件夹，`security.credential_guard` 打开时也不碰它点名的文件。
   你自己写的 `Read(...)` 禁读规则管不到它（那是给 Claude 的 Read 用的），所以项目里有这种文件时，把它也写进 `security.credential_dirs`；上面的 `["mcp__*"]` 会把这个搜索一起拒掉，那次运行就只剩 Read。
-  你列出它们之前，MCP 开着的 read 运行不是只读。
 
   **Claude Code 启动时自己跑的 git（#805）。**
    Claude Code 启动时会自己运行 git 生成提示词里的 git 快照。

@@ -20,7 +20,7 @@ SKIPPED = {".git", ".hg", ".svn", ".ccx", "node_modules", "__pycache__", ".venv"
            ".pytest_cache"}
 MOST_FILES, MOST_HITS, MOST_CHARS, MOST_SHOWN = 500, 200, 30_000, 300
 MOST_LINE = 2000                  # characters of a line a pattern is tried on: `.*x.*` takes the square of it
-BIGGEST, SECONDS = 2_000_000, 20
+BIGGEST, SECONDS, GRACE = 2_000_000, 20, 10
 TOOLS = [
     {"name": "search", "description": "Search the text of the project's files with a Python regular expression. Answers "
      "path:line: text. `glob` limits it to matching paths (*.py, src/*), `path` (relative) to one folder or file. Not "
@@ -42,7 +42,7 @@ def names() -> list[str]:
 def write_config(folder: Path, root: Path, kept_out: list[str] = ()) -> Path:
     """The `--mcp-config` file that starts this server for `root`, kept in the run's own folder. `kept_out`: files it
     must not answer for, as patterns with `/`."""
-    f = folder / "ccx-search.json"
+    f = folder.resolve() / "ccx-search.json"            # Claude Code starts in the task's folder, not in this one
     f.write_text(json.dumps({"mcpServers": {SERVER: {"command": sys.executable, "args": [
         "-I", "-X", "utf8", str(Path(__file__).resolve()), str(root), *kept_out]}}}), encoding="utf-8", newline="")
     return f
@@ -63,8 +63,8 @@ def _plain(path: Path | str) -> str:
 
 
 def _one_line(text: str) -> str:
-    """Nothing a file's name or text holds can start a line of its own in the answer."""
-    return "".join(c if c.isprintable() or c == "\t" else "?" for c in text)
+    """Nothing a file's name or text holds can start a line of its own in the answer, or turn its order around."""
+    return re.sub("[\0-\x08\n-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069\ud800-\udfff]", "?", text)
 
 
 class Project:
@@ -75,8 +75,8 @@ class Project:
 
     def _kept_out(self, path: Path) -> bool:
         p = _plain(path)
-        return any(p == x or p.startswith(x + "/") or fnmatch.fnmatchcase(p, x) or fnmatch.fnmatchcase(p, x + "/*")
-                   for x in self.kept_out)
+        return any(p == x or p.startswith(x + "/") or fnmatch.fnmatchcase(p, y) or fnmatch.fnmatchcase(p, y + "/*")
+                   for x in self.kept_out for y in [x.replace("[", "[[]")])
 
     def inside(self, path: Path) -> Path | None:
         """Where it really is, links followed; None when that is not in the project, or is kept out."""
@@ -89,10 +89,10 @@ class Project:
 
     def start(self, given: str | None) -> Path:
         given = given or "."
-        if _plain(given).startswith(_plain(self.root) + "/"):
-            given = given[len(str(self.root)) + 1:]
+        if (_plain(given) + "/").startswith(_plain(self.root) + "/"):
+            given = given[len(str(self.root)) + 1:] or "."
         # by its text first: only to look at a network path (two backslashes and a server) Windows would sign in there
-        if given.startswith(("/", "\\", "~")) or ":" in given[:3] or ".." in re.split(r"[\\/]", given):
+        if given.startswith(("/", "\\", "~")) or ":" in (given if os.name == "nt" else given[:3]) or ".." in re.split(r"[\\/]", given):
             raise ValueError("path is outside the project: give one relative to its top folder")
         path = self.root / given
         if self.inside(path) is None:
@@ -108,7 +108,7 @@ class Project:
             shown = f.relative_to(self.root).as_posix()
             if glob and not any(fnmatch.fnmatch(x, g) for x in (shown, f.name) for g in (glob, glob.replace("**/", ""))):
                 continue
-            if self.inside(f) is not None and f.exists():           # not a link to nothing, or to itself
+            if self.inside(f) is not None and os.path.exists(f):    # not a link to nothing, or to itself
                 yield _one_line(shown), f
 
     def _walk(self, start: Path):
@@ -135,18 +135,31 @@ def files(project: Project, args: dict) -> str:
     return "\n".join(out) or "no file matches"
 
 
+def _text(f: Path) -> bytes | None:
+    """What a file holds; None for one that is not text, too big or not readable."""
+    try:
+        if not f.is_file() or f.stat().st_size > BIGGEST:
+            return None
+        with f.open("rb") as r:
+            start = r.read(8000)
+            return None if b"\0" in start else start + r.read()
+    except OSError:
+        return None
+
+
 def search(project: Project, args: dict) -> str:
     want = re.compile(str(args["pattern"]), re.IGNORECASE if args.get("ignore_case") else 0)
     out, size, end, skipped, cut, more = [], 0, time.monotonic() + SECONDS, 0, 0, ""
     for shown, f in project.files(args.get("path"), args.get("glob")):
-        try:
-            raw = f.read_bytes() if f.is_file() and f.stat().st_size <= BIGGEST else b"\0"
-        except OSError:
-            raw = b"\0"
-        if b"\0" in raw[:8000]:
+        if time.monotonic() > end:
+            more = f"stopped after {SECONDS} s"
+            break
+        raw = _text(f)
+        if raw is None:
             skipped += 1
             continue
-        for n, line in enumerate(raw.decode("utf-8", errors="replace").split("\n"), 1):
+        for n, line in enumerate(raw.decode("utf-8-sig", errors="replace").removesuffix("\n").split("\n"), 1):
+            line = line.removesuffix("\r")                  # `$` stands before a line feed only
             cut += len(line) > MOST_LINE
             if want.search(line[:MOST_LINE]):
                 out.append(f"{shown}:{n}: {_one_line(line.strip()[:MOST_SHOWN])}")
@@ -182,7 +195,7 @@ def answer(project: Project, msg: dict) -> dict | None:
         result = {"tools": TOOLS}
     elif method == "tools/call":
         # a pattern that never ends cannot be stopped from here: then the server ends, and the run goes on without it
-        faulthandler.dump_traceback_later(SECONDS + 10, exit=True)
+        faulthandler.dump_traceback_later(SECONDS + GRACE, exit=True)
         do = {"search": search, "files": files}.get(params.get("name"))
         try:
             if do is None:

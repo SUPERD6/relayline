@@ -228,7 +228,7 @@ that can still review, and is asked too when two of those could not. One review 
 nothing left (two at the same moment each count what is left). The diff goes to that company's servers. A provider that
 runs through Claude Code only reads: it has no shell, but a search of ccx's own (`ccx/readsearch.py`); with
 `mode = "tests"` no provider is asked. One you wrote that cannot be asked (misspelt, not installed, of the company that did
-the work, no key, today's budget used) stops nothing: the next one reviews, and `review.passed_over` and a line on stderr
+the work, no key, no `daily_usd`, today's budget used) stops nothing: the next one reviews, and `review.passed_over` and a line on stderr
 say why.
 
 ### Limits, time and sessions

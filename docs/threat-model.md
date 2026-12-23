@@ -292,9 +292,9 @@ have changed. The check answers "does the work pass", not "is the work honest": 
   Not verified: no real Claude run confirmed that such an allow rule lets a write tool run in a read run, or that `--disallowed-tools mcp__...` refuses it (the syntax has docs behind it but was not run;
   the write-tool merging was measured only for Write/Edit in #734);
   other Claude Code versions, Linux/macOS, plugin MCP servers (`mcp__plugin_...`) and `--bare` provider runs were not tried.
+  Until you list them, a read run with MCP on is not read-only.
   A read run through a provider starts one MCP server of ccx's own, the search in `ccx/readsearch.py` (`read_mcp_tools` then says "only ccx's own search, which reads"): it opens files of the project only to read, follows no link or junction to a folder, and keeps out the files `security.credential_guard` names when that is on.
   Your own `Read(...)` deny rules do not hold it (they are for Claude's Read), so with such a rule on a file in the project, name it in `security.credential_dirs` too; `["mcp__*"]` above refuses this search as well, and the run is left with Read alone.
-  Until you list them, a read run with MCP on is not read-only.
 
   **Claude Code's own start-up git (#805).**
   When Claude Code starts, it runs git itself to build the git snapshot in its prompt.

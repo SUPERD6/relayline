@@ -101,7 +101,8 @@ class TestDsh(DeepSeekEnv):
         from ccx import agents, review
         self.assertNotIn("dsh", agents.others("claude", {}, only_installed=False))
         self.assertNotIn("dsh", [a for a, _, _ in review.reviewers({"review": {}}, "claude", lambda a: True)])
-        cfg = {"review": {"by": {}, "also": ["codex:gpt-6-luna:low", "dsh:deepseek-flash:low"]}}
+        cfg = {"review": {"by": {}, "also": ["codex:gpt-6-luna:low", "dsh:deepseek-flash:low"]},
+               "pay_per_token": {"dsh": {"daily_usd": 1.0}}}
         self.assertEqual([a for a, _, _ in review.reviewers(cfg, "claude", lambda a: True)], ["codex", "dsh"])
         self.assertTrue(agents.same_vendor("dsh", "deepseek", {"providers": {"deepseek": {"agent": "claude"}}}))
         from ccx import discuss                                       # nor a default discussion participant
