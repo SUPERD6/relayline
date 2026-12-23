@@ -443,6 +443,9 @@ slim = true
 # 一趟尝试干活途中也每 5 秒看一次，到数就停（改过的文件留着，ccx resume 接着做）；正在跑的审查会跑完（ccx way --preset 的审查段除外，它也会停）。
 # 只在结束时报用量的（Gemini CLI）和没有价格的型号途中管不住，开工前会说明，靠时间上限 defaults.timeout_sec 兜底。
 max_usd = 0
+# 同一个上限，按 token 数算：新读的输入 + 缓存写入 + 缓存读取 + 输出，各算一次；没有价格的型号也管得住。两个都设时先到的先停。0 = 不限（默认）。
+# 每次可用 ccx run/resume --max-tokens 覆盖；ccx way、batch、q run、task resume 不读。
+max_tokens = 0
 # Experimental: stop an attempt whose CLI printed no event (stdout line) for this many minutes; 0 = off (default).
 # 实验性：子 CLI 这么多分钟没有任何事件（stdout 行）就判定卡住、结束进程树，记为 timeout 并标 stalled；
 # 0 = 关（默认，行为与以前完全一样）。可写小数。见 docs/timeouts.zh.md。
@@ -609,7 +612,9 @@ context = false
 # "5m" 只作用于 ccx 的审查者，主会话和干活的子任务不受影响。默认关，A/B 量过再说。
 cache_ttl = ""
 # 审查者默认避开参与本次改动的所有厂商（I3），先用其他已安装厂商的 T1 档，再用“简单只读”选出的档位（I4）。
-# 找不到独立候选时，普通审查用参与厂商的 T1 档新开只读会话（#1315），结果标 independent=false。
+# T1 型号不在 security.allowed_models 里的那一家，改用它在名单里、路由认得的最便宜的一个；没有就不参加，要它审就在 by 里写明。额度紧的排到有余量的后面（by 里写明的除外），
+# 额度用完或没登录的排最后，只看本机已有的读数（同 ccx agents --now）；被排后或没参加的，回执的 review.passed_over 写明是谁、为什么。
+# 找不到独立候选时，普通审查用参与厂商的 T1 档新开只读会话（#1315；T1 不在名单里时同样改用名单里的），结果标 independent=false。
 # 七核心 A/B（PR #30）里按数据选成了 sonnet medium，一次的花费是被审的活的 20–40 倍，通过率没提高。
 # 想固定某家的审查者就在这里写，例如 by = { codex = "claude:haiku:low" }（写了的排在最前）。
 by = {}

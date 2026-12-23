@@ -375,6 +375,8 @@ def test_the_next_attempt_of_the_same_run_waits_too(repo, monkeypatch):
                        Paths(Path(os.environ["CCX_HUB"])))
     assert starts == ["codex"] and rec["repo_settings_stop"]["agent"] == "claude", rec
     assert rec["kind"] == "quota"                                               # what the run ended with stays, and is shown
+    assert "quota_fallback" not in rec                                          # the other agent never started: that is why
+    assert rec["quota_no_switch"]["why"] == rec["repo_settings_stop"]["why"][:300]
     said = delegate.compact(rec)
     lines = delegate.human_summary(rec, said)
     assert leadview.receipt_headline(said) == leadview.record_headline(rec) == "FAILED" and "quota" in lines[0]
