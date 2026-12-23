@@ -200,6 +200,7 @@ work = [
     "stop",
     "summarize",
     "takeover_run",
+    "testrules",
     "timeouts",
     "trial",
     "unfinished",

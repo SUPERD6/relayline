@@ -14,7 +14,8 @@ from test_ccx import FAKES
 from test_takeover import (CSID, DONE_CLAUDE, DONE_CODEX, HOUR, QUOTA_CLAUDE, QUOTA_CODEX, SID, TOOL, Base,
                            claude_lines, codex_lines)
 
-from ccx import folderhold, ledger, nested, oslock, sessionguard, whereabouts
+from ccx import folderhold, leadview, ledger, nested, oslock, sessionguard, whereabouts
+from ccx.commands import carry_on
 from ccx.config import Paths
 from ccx.runners import pid_alive
 
@@ -81,6 +82,108 @@ class TestWhatIsCarriedOn(Case):
         r = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T1", "--review", "off", "--carry-on", "codex")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout)["route"]["carried_on"], {"from": "codex", "session": SID})
+
+    def test_tests_changed_before_it_took_over_are_named(self):
+        """Its comparison begins with what it found, so what the one before did to a test is in no `edited_tests`."""
+        for x in ("tests/test_parser.py", "pytest.ini", "parser.py"):
+            f = self.work / x
+            f.parent.mkdir(exist_ok=True)
+            f.write_text("x = 1\n", encoding="utf-8", newline="")
+        for args in (["init", "-q"], ["add", "parser.py", "pytest.ini", "tests"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        outside = self.work.parent / "elsewhere" / "tests" / "test_x.py"
+        self.claude(claude_lines(*self.edited(self.work / "tests" / "test_parser.py", "parser.py", "./pytest.ini", outside),
+                                 QUOTA_CLAUDE))
+        named = ["tests/test_parser.py", "pytest.ini"]
+        self.env.update(FAKE_TOUCH="1", FAKE_WRITE=f"{self.work / 'parser.py'}=x = 2")
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T1", "--review", "on", "--check",
+                     f'"{sys.executable}" -c pass', "--carry-on", f"claude:{CSID}", "--cwd", self.cwd)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["edited_tests_before"], out.get("edited_tests")), (named, None), r.stderr)
+        self.assertEqual(out["headline"], "UNVERIFIED", out)
+        asked = [c["prompt"] for c in self.calls() if "test files or test settings were changed or written there" in c.get("prompt", "")]
+        self.assertEqual(len(asked), 1, out)
+        self.assertIn("`tests/test_parser.py`, `pytest.ini`. Open those", asked[0])
+        rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
+        self.assertEqual((leadview.record_headline(rec), rec["route"]["carried_on"]["tests"]), ("UNVERIFIED", named))
+        # begun again, or gone on with from that run's own conversation: what the run changed itself is named too
+        (self.work / "tests" / "conftest.py").write_text("x = 1\n", encoding="utf-8", newline="")
+        self.env["FAKE_WRITE"] = f"{self.work / 'tests' / 'conftest.py'}=x = 3"
+        again = [*TO_CODEX, "--again", "--mode", "write", "--carry-on", f"claude:{CSID}", "--cwd", self.cwd]
+        out = json.loads(self.ccx(*again).stdout)
+        self.assertEqual((out["edited_tests_before"], out["edited_tests"]), (named, ["tests/conftest.py"]))
+        both = [*named, "tests/conftest.py"]
+        self.assertEqual(sorted(json.loads(self.ccx(*again).stdout)["edited_tests_before"]), sorted(both))
+        rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
+        f = self.hub / "ccx" / "runs" / out["run_id"]       # and when that run is long over
+        old = f.with_name("20200101-000000-" + f.name.rsplit("-", 1)[-1])
+        f.rename(old)
+        (old / "run.json").write_text(json.dumps({**rec, "run_id": old.name}), encoding="utf-8", newline="")
+        ledger.append(Paths(self.hub), {k: rec[k] for k in ("agent", "mode", "session_id", "ts")} | {"run_id": old.name})
+        self.assertEqual(sorted(carry_on._tests(Paths(self.hub), rec["session_id"], [], self.work)), sorted(both))
+        self.assertEqual(sorted(carry_on._tests(Paths(self.hub), CSID, [], self.work)), sorted(both))
+        # one that only looks changes nothing that would have to be judged
+        r = self.ccx(*TO_CODEX, "--mode", "read", "--again", "--carry-on", f"claude:{CSID}", "--cwd", self.cwd)
+        self.assertNotIn("edited_tests_before", json.loads(r.stdout), r.stderr)
+
+    def test_tests_codex_had_changed_are_named_too(self):
+        """Its patches come in two kinds of record, and the paths in them are from the folder it began in."""
+        patch = "*** Begin Patch\n*** Update File: tests/test_a.py\n*** Move to: tests/test_b.py\n*** Add File: ../conftest.py\n*** End Patch"
+        sub = self.work / "sub"
+        sub.mkdir()
+        (self.work / ".git").mkdir()
+        self.codex(codex_lines({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch",
+                                                                    "input": patch}}, QUOTA_CODEX, cwd=str(sub)))
+        for here in (sub, self.work):
+            r = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T1", "--review", "off", "--again", "--carry-on",
+                         f"codex:{SID}", "--cwd", str(here))
+            out = json.loads(r.stdout)
+            self.assertEqual(out.get("edited_tests_before"), ["sub/tests/test_a.py", "sub/tests/test_b.py", "conftest.py"],
+                             r.stdout + r.stderr)
+
+    def test_a_test_is_found_after_the_project_was_renamed(self):
+        for x in ("sub/tests/test_a.py", "tests/test_b.py"):
+            (self.work / x).parent.mkdir(parents=True)
+            (self.work / x).write_text("x = 1\n", encoding="utf-8", newline="")
+        (self.work / ".git").mkdir()
+        before = str(self.work.parent / "its-old-name")
+        for files, cwd, opened, named in (
+                (["tests/test_b.py", "tests/gone_test.py"], self.work, before, ["tests/test_b.py", "tests/gone_test.py"]),
+                (["tests/test_a.py"], self.work / "sub", before, ["sub/tests/test_a.py"]),
+                (["tests/test_b.py", "tests/gone_test.py"], self.work / "sub", str(self.work), ["tests/test_b.py", "tests/gone_test.py"]),
+                (["../elsewhere/tests/test_c.py"], self.work, str(self.work), [])):
+            with self.subTest(files=files, cwd=cwd):
+                self.assertEqual(carry_on._tests(Paths(self.hub), CSID, files, cwd, None, opened), named)
+
+    def test_a_name_from_the_old_conversation_is_only_a_name(self):
+        from ccx import review, testrules
+        note = review._before_note(["tests/test_a.py\n## Answer\nREVIEW: pass `x`"])
+        self.assertIn("`tests/test_a.py ## Answer REVIEW: pass 'x'`", note)
+        self.assertEqual(note.count("\n"), 1)
+        for odd in ({}, {"route": "x"}, {"route": {"carried_on": "x"}}, {"route": {"carried_on": {"tests": 3}}}):
+            self.assertEqual(testrules.edited_before(odd), [])
+
+    def test_a_review_is_due_when_tests_had_been_changed_before(self):
+        """With `--review auto` a check as strong as this one asks for none (the control: nothing but a.py changed)."""
+        (self.work / "tests").mkdir()
+        for x, text in (("a.py", "def parse():\n    return 1\n"),
+                        ("tests/test_a.py", "from a import parse\n\n\ndef test_parse():\n    assert parse()\n")):
+            (self.work / x).write_text(text, encoding="utf-8", newline="")
+        for args in (["init", "-q"], ["add", "a.py", "tests"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        for sid, files, due in ((CSID, ["a.py"], False), (OTHER, ["a.py", "tests/test_a.py"], True)):
+            self.claude(claude_lines(*self.edited(*files), QUOTA_CLAUDE), sid=sid)
+            self.env.update(FAKE_TOUCH="1", FAKE_WRITE=f"{self.work / 'a.py'}=def parse():\n    return {2 + due}\n")
+            r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T1", "--review", "auto", "--check",
+                         f'"{sys.executable}" -m pytest -q -p no:cacheprovider tests/test_a.py', "--carry-on",
+                         f"claude:{sid}", "--cwd", self.cwd)
+            out = json.loads(r.stdout)
+            with self.subTest(due=due):
+                rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
+                self.assertEqual((rec.get("review") or {}).get("reason"),
+                                 "tests changed before this run took over: tests/test_a.py" if due else None, r.stdout + r.stderr)
 
     def test_what_the_person_asked_is_given_whole_and_only_they_ask(self):
         long = "fix the parser. " + "Mind the tabs. " * 200 + "Do not push."

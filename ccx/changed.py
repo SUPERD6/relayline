@@ -1,5 +1,6 @@
-"""What a run changed since its undo snapshot: the changed names and the diff text, and what the diff says about test
-files. Reads only. The review, the checks' coverage and the name check all go by this one answer."""
+"""What a run changed since its undo snapshot: the changed names and the diff text, and which names are test files
+(what the diff does to the tests: testrules.py). Reads only. The review, the checks' coverage and the name check all
+go by this one answer."""
 from __future__ import annotations
 
 import os
@@ -18,7 +19,7 @@ _HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 
 # Stands for the old text of a file git did not track before the run. In a source file it is a removed line that names
-# an assert, so that an existing test counts as edited and as the sub-agent's own yardstick (edited_tests,
+# an assert, so that an existing test counts as edited and as the sub-agent's own yardstick (testrules,
 # coverage.rewritten_tests); in any other (a cache, a log under tests/) a note, which counts as no change to a test.
 OLD_TEXT_UNKNOWN = ("(ccx: git did not track this file before the run, so its old text, any assert in it included, is "
                     "not known; lines marked + are the whole file as it is now)")
@@ -177,21 +178,4 @@ def _per_file(diff: str) -> dict[str, list[int]]:
             out[cur].append(n)            # a removed line: the code around it changed
         elif cur and not ln.startswith("\\"):
             n += 1
-    return out
-
-
-def edited_tests(diff: str) -> list[str]:
-    """Test files that existed before the run and lost or changed lines (a diff line starting with `-`), deleted
-    ones included; new test files and pure additions to old ones are fine. Round 5: a builder rewrote an existing
-    regression test's assertion to fit its misreading of the task, and the passing check then proved nothing."""
-    out: list[str] = []
-    old = None
-    for ln in diff.splitlines():
-        if ln.startswith("--- "):
-            old = ln[4:].strip()
-            old = None if old == "/dev/null" else old[2:] if old.startswith("a/") else old
-        elif ln.startswith("+++ "):
-            continue
-        elif old and ln.startswith("-") and is_test_file(old) and old not in out:
-            out.append(old)
     return out

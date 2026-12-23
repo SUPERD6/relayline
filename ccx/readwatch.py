@@ -1,7 +1,8 @@
 """#1228: a read-only run is held to it by its CLI's own settings, and not every CLI's are a guarantee. So ccx looks
 itself: size and time of the files git knows of (tracked, or untracked and not ignored), of git's settings and its hooks,
 before an attempt and once it ended. A notice only: someone else may be at work in the same folder, so it says what was
-written meanwhile, not who did it, and puts nothing back. Not seen: what .gitignore leaves out, another repository inside
+written meanwhile, not who did it, and puts nothing back. What git would start by itself is not left at a notice:
+`gitconfig.py` compares that, for every run. Not seen: what .gitignore leaves out, another repository inside
 this one, `.ccx/`, anything outside the repository, a folder that is no git repository.
 
 git is only asked for the names, with the read-mode guard on (#766), so that it starts no program the folder names."""
@@ -79,6 +80,8 @@ def _settings(path: Path) -> bytes | None:
     """The git settings without their `[branch ...]` sections: git writes those whenever anybody makes, pushes or deletes
     a branch, and rewrites the file for it. A digest, since the text can hold a password."""
     try:
+        if not stat.S_ISREG(path.stat().st_mode):        # reading a pipe would never end
+            return None
         text = path.read_bytes()
     except OSError:
         return None
@@ -105,27 +108,38 @@ def _written(was: dict, now: dict) -> set[bytes]:
     return out
 
 
+def _again(was: dict) -> dict:
+    """The same files once more without git, for a repository where git waits for a person: no new name is found."""
+    return {**was, "files": {n: (path, (_settings if n == b".git/config" else _mark)(path))
+                             for n, (path, _) in was["files"].items()}}
+
+
 class Watch:
     """One run's looks: `start` before an attempt, `stop` once it ended. What happens in between (ccx's own check, say)
     is not the run's."""
 
     def __init__(self, cwd: Path, scratch: Path):
         self.cwd, self.scratch, self.was, self.written, self.moved = cwd, scratch, None, set(), False
+        self.known_only = False
 
     def start(self) -> None:
         self.was = look(self.cwd, self.scratch)
 
     def stop(self) -> dict | None:
         """For the record, over all attempts so far: {"files": the first names, "count": all of them, "head": True when
-        HEAD moved}; None when nothing was written or it cannot be told."""
+        HEAD moved, "known_only": True when git waits for a person, so that new files and HEAD were not looked at}; None
+        when nothing was written or it cannot be told."""
         was, self.was = self.was, None
-        if was and (now := look(self.cwd, self.scratch)):
+        now = look(self.cwd, self.scratch) if was else None
+        if was and now is None and holds.held(self.cwd, "git"):         # the run itself was held just now (#1656)
+            now, self.known_only = _again(was), True
+        if was and now:
             self.written |= _written(was, now)
             self.moved |= was["head"] != now["head"]
-        if not self.written and not self.moved:
+        if not (self.written or self.moved or self.known_only):
             return None
         return {"files": [_record_name(n) for n in sorted(self.written)[:FILES_MAX]], "count": len(self.written),
-                **({"head": True} if self.moved else {})}
+                **({"head": True} if self.moved else {}), **({"known_only": True} if self.known_only else {})}
 
 
 def said(found: dict) -> str:
@@ -135,4 +149,8 @@ def said(found: dict) -> str:
     names += [f"+{n - len(names)} more"] if n > len(names) else []
     what = [f"{n} file{'s were' if n != 1 else ' was'} written or removed ({', '.join(names)})"] if n else []
     what += ["HEAD moved to another commit"] if found.get("head") else []
-    return f"{' and '.join(what)} while this read-only run worked: by it, or by someone else here"
+    line = f"{' and '.join(what)} while this read-only run worked: by it, or by someone else here" if what else ""
+    if not found.get("known_only"):
+        return line
+    return (line or "no file git knew of was written while this read-only run worked") + (
+        "; new files and HEAD were not looked at, since git waits for a person here")

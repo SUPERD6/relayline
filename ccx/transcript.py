@@ -10,7 +10,8 @@ Formats read (checked against real files, 2026-10-24):
     function_call update_plan / apply_patch, event_msg user_message / agent_message.
   Claude Code projects/<folder>/<session>.jsonl — user / assistant records; tool_use Edit / Write / MultiEdit
     (file_path), TodoWrite (todos), the desktop app's plan tool (…update_plan, items), Bash + tool_result is_error.
-Neither format always carries a plan; the git state is the ground truth and is always included."""
+Neither format always carries a plan; the git state is the ground truth and is included, except for
+`ccx run --carry-on`, whose AI is told to look at it."""
 from __future__ import annotations
 
 import contextlib
@@ -102,6 +103,9 @@ def _append_user(d: dict, raw: str, delegated: bool = False) -> bool:
     return delegated
 
 
+_PATCHED = re.compile(r"^\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)", re.M)
+
+
 def read_codex(path: Path) -> dict:
     d = {"agent": "codex", "users": [], "final": "", "plan": [], "files": [], "failed": [], "texts": [],
          "session": None, "preference_users": []}
@@ -120,6 +124,7 @@ def read_codex(path: Path) -> dict:
         if e.get("type") == "session_meta" and not d["session"]:
             from .usage import codex_parent
             d["session"] = pl.get("id") or pl.get("session_id")
+            d["cwd"] = pl.get("cwd")
             # These are the existing ccx session-discovery/usage signals for a
             # headless run or native spawned helper, not a guessed author field.
             delegated = pl.get("originator") == "codex_exec" or bool(codex_parent(pl))
@@ -145,6 +150,8 @@ def read_codex(path: Path) -> dict:
             delegated = _append_user(d, pl.get("message") or "", delegated)
         elif typ == "agent_message" and pl.get("message"):
             d["final"] = pl["message"]
+        elif e.get("type") == "response_item" and typ == "custom_tool_call" and pl.get("name") == "apply_patch":
+            d["files"] += _PATCHED.findall(str(pl.get("input") or ""))
         elif e.get("type") == "response_item" and typ == "function_call":
             try:
                 args = loads_deep_safe(pl.get("arguments") or "{}")
@@ -153,7 +160,7 @@ def read_codex(path: Path) -> dict:
             if pl.get("name") == "update_plan" and isinstance(args.get("plan"), list):
                 d["plan"] = [{"step": s.get("step"), "status": s.get("status")} for s in args["plan"]]
             elif pl.get("name") == "apply_patch":
-                d["files"] += re.findall(r"\*\*\* (?:Update|Add|Delete) File: (.+)", str(args.get("input") or args))
+                d["files"] += _PATCHED.findall(str(args.get("input") or args.get("patch") or ""))
     if not d["users"]:                        # very old format: user turns only as response_item messages
         for line in lines:
             try:
@@ -568,8 +575,9 @@ def goal_of(users: list[str]) -> int | None:
 
 
 def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int = MAX_CHARS, runs: str = "",
-          continued_from: tuple[str, str, str, bool] | None = None) -> str:
-    """`continued_from` = (tool, session id, its goal or '', read): where a session whose first message only asked to
+          continued_from: tuple[str, str, str, bool] | None = None, on_disk: bool = True) -> str:
+    """`on_disk` False: no git is started in `root`, and the part that says what is changed there is left out.
+    `continued_from` = (tool, session id, its goal or '', read): where a session whose first message only asked to
     continue took its work from (#1694); `read` False = that session's file could not be read here."""
     users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
     while len(users) > 2 and only_continue(users[-1]) and only_continue(users[-2]):
@@ -604,8 +612,8 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     recent = users[-3:] if len(users) > 1 else []
     earlier = users[1:-3] if len(users) > 4 else []
     files = list(dict.fromkeys(d["files"]))
-    status = _git(root, "status", "--short")
-    stat = _git(root, "diff", "--stat")
+    status = _git(root, "status", "--short") if on_disk else ""
+    stat = _git(root, "diff", "--stat") if on_disk else ""
     parts = [
         f"_Auto-assembled from the {d['agent']} session file by `ccx handoff --from-transcript` "
         f"({time.strftime('%Y-%m-%d %H:%M')}); the agent did not write it. Check before trusting: the files exist, "
@@ -620,8 +628,8 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         "## Files it changed\n" + ("\n".join(f"- {f}" for f in files[-25:]) or "(none recorded)")
         + ("\n\nLast failed commands:\n" + "\n".join(f"- `{x['cmd'][:160]}` (exit {x['exit']}): {x['out'][-160:]}"
                                                      for x in d["failed"][-3:]) if d["failed"] else ""),
-        "## On disk now\n```\n" + (status or "(clean or not a git repository)") + "\n```"
-        + (f"\n```\n{stat}\n```" if stat else ""),
+        *(["## On disk now\n```\n" + (status or "(clean or not a git repository)") + "\n```"
+           + (f"\n```\n{stat}\n```" if stat else "")] if on_disk else []),
     ]
     if runs:
         parts.append("## ccx runs from this conversation (newest last)\n" + runs)

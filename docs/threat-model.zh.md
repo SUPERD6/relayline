@@ -260,6 +260,8 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   `ccx run --mode read`（Codex 或 Claude，带不带 `--check`、`--context` 都一样）期间，ccx 自己在那里启动的 git 有：`rev-parse` 和 `symbolic-ref`；`ccx/git_pending.py` 的冲突检查，子 agent 前后各一次（`rev-parse`、`ls-files -u`，有冲突时加 `check-attr`）；#1228 起，`ccx/readwatch.py` 在每次尝试前后问一次文件名（`rev-parse`、`ls-files`）。
   这份清单是在 git 前面放一个记录程序得到的（Linux，2026-12-23，`ccx/readwatch.py` 加入之前）。Windows 上带 `--check` 时还有 `rev-parse`、`diff`、`check-ignore`（`ccx/check_programs.py`，#774），不带下面这些条目：检查命令本身就会运行目录里的代码。
   冲突检查和 `ccx/readwatch.py` 拿到和 Claude read 模式子 agent 一样的环境条目（`readguard.git_guard_env`：`core.fsmonitor=false`、空钩子目录、不存在的 gpg 程序、`GIT_OPTIONAL_LOCKS=0` 等）；冲突检查听同一个开关，`[claude_subagent] read_guard`，后者不管开关怎么设都带着。
+  `ccx/gitconfig.py` 在只读运行前后也对比 git 的设置和钩子（#1656、#1674），不带这些条目：在任务目录里运行 `rev-parse`，在仓库外面运行 `config --file` / `config --get`（其他工作树和子模块的设置文件也这样读），钩子、index 和 `.gitmodules` 不用 git、直接读；它们都不启动设置或钩子里写的程序。
+  接着做一段对话的只读运行（`--carry-on`）不多启动别的 git：关于那段对话的一页里不放 `git status`、`git diff` 的结果，由子 agent 自己去看（人自己运行的 `ccx handoff --from-transcript` 仍会放，不带这些条目）。
   冲突检查只读 index，不拿任何文件去比对，所以不启动 `filter.<name>.clean` / `.process` 程序（#765：没有环境值能压住它们；不带 `-m` 的 `ls-files` 不会启动，#792 实测）；它也不写 index，所以不触发 `post-index-change` 钩子。2026-12-23 之前用的是 `diff --name-only` 和 `status`，会启动。
   读 index 仍会启动 `core.fsmonitor`，由这些条目关掉。`read_guard = false` 时它会启动，运行期间被暂存的冲突也照旧用 `git diff` 去找，和 write 运行一样，那条命令上面几种程序都可能启动。
   代价：开关打开时，派发时就有的冲突，如果 read 运行期间有人暂存后又改了，不再报成待办（`resolved_unstaged`、`manual_paths` 和对应的 `steps`）；里面留着的冲突标记仍会报。

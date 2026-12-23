@@ -5,15 +5,29 @@ from __future__ import annotations
 
 import time
 
-from .plan import NOT_KNOWN
+from .plan import NOT_KNOWN, who
 
 PROMPT = "prompt-takeover.md"
 MOVED = "it has already moved to another vendor once"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
 
 
-def enabled(cfg: dict) -> bool:
-    return (cfg.get("defaults") or {}).get("crash_fallback", False) is True
+def wrong(cfg: dict) -> str | None:
+    """What is wrong with a defaults.crash_fallback written by hand (`ccx config set` refuses these); None when nothing."""
+    from .agents import NAMES
+    value = (cfg.get("defaults") or {}).get("crash_fallback", False)
+    if isinstance(value, bool):
+        return None
+    if not isinstance(value, list):
+        return f"{value!r} counts as false: write true, false or a list such as [\"claude\", \"antigravity\"]"
+    bad = [x for x in value if x not in NAMES]
+    return f"no agent of this name: {', '.join(map(str, bad))} (known: {', '.join(NAMES)})" if bad else None
+
+
+def enabled(cfg: dict, agent: str | None = None) -> bool:
+    """Is it on at all; with `agent`: may a job move on from that one?"""
+    names = who(cfg)
+    return names is None or (agent in names if agent else bool(names))
 
 
 def stopped_midway(oc) -> bool:
@@ -89,8 +103,9 @@ def stays(req, prev: dict | None, cfg: dict) -> str | None:
     if req.review_round and prev and not req.continued:
         if switched_before(prev):
             return MOVED
-        if not enabled(cfg):
-            return "a review's fix round moves to another vendor only with defaults.crash_fallback on"
+        agent = prev.get("agent") or prev.get("to")
+        if not enabled(cfg, agent):
+            return f"a review's fix round moves to another vendor only with defaults.crash_fallback on for {agent}"
     return None
 
 

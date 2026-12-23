@@ -77,6 +77,28 @@ def test_a_run_before_it_that_is_gone_does_not_stop_the_review(tmp_path, monkeyp
     assert _named(_brief(tmp_path, monkeypatch, ["mine.py"], resumed_from="gone")) == "other_session.json"
 
 
+A = {"agent": "codex", "session_id": "s1"}
+B = {"agent": "claude", "session_id": "s2"}
+
+
+@pytest.mark.parametrize("attempts, told", [
+    ([A, B], None), ([A, {**A, "session_id": "s3"}], None),       # nobody can say what the first one changed
+    ([{**A, "contributed": False}, B], "other_session.json"), ([A, A], "other_session.json"), ([B], "other_session.json"),
+], ids=["another agent", "a new session", "changed nothing", "the same session", "one"])
+def test_after_a_takeover_nothing_is_called_somebody_else_s(tmp_path, monkeypatch, attempts, told):
+    """The one that was stopped in the middle gave no list: its files belong to this job."""
+    assert _named(_brief(tmp_path, monkeypatch, ["mine.py"], attempts=attempts)) == told
+
+
+def test_nor_in_the_fix_round_after_it(tmp_path):
+    first = paths().runs / "20261223-000000-bbbb"
+    first.mkdir(parents=True)
+    (first / "run.json").write_text(json.dumps({"run_id": first.name, "attempts": [A, B],
+                                                "result": {"files_changed": ["mine.py"]}}), encoding="utf-8")
+    rec = {"run_id": "r", "attempts": [B], "result": {"files_changed": []}, "resumed_from": first.name}
+    assert review.not_named(paths(), rec, tmp_path, ["mine.py", "half.py"]) == []
+
+
 @pytest.mark.parametrize("claimed", ["/home/x/project/pkg/a.py", "D:\\project\\pkg\\a.py", "./pkg/a.py", "a.py"])
 def test_a_name_written_another_way_is_the_same_file(tmp_path, monkeypatch, claimed):
     rec = {"run_id": "r", "result": {"files_changed": [claimed]}}
