@@ -55,17 +55,64 @@ def state_path() -> Path:
     return Path.home() / ".task-split" / "state.json"
 
 
-def load_state() -> dict:
-    f = state_path()
+def _fault(s) -> str:
+    """What makes a parsed state file unusable here, "" when nothing does. Fields not known here are left alone."""
+    if not isinstance(s, dict):
+        return "not a JSON object"
+    for field in ("ln_h50", "n"):
+        if not isinstance(s.get(field, {}), dict):
+            return f"{field} is not a table"
+    # ln(minutes): 50 is far past any real horizon and still safe to take exp() of; NaN fails the comparison too
+    if any(type(v) not in (int, float) or not abs(v) <= 50 for v in s.get("ln_h50", {}).values()):
+        return "a time in ln_h50 is not a usable number"
+    if any(type(v) is not int or v < 0 for v in s.get("n", {}).values()):
+        return "a count in n is not a whole number"
+    return ""
+
+
+def _read_state(f: Path) -> tuple[dict | None, str]:
+    """(state, "") when the file is sound, (None, "") when there is none, (None, why) when it is damaged. One that
+    cannot be read raises, so nothing is written over it."""
+    why, seen = "", 0
     for i in range(6):
+        if i:
+            time.sleep(0.05)
         try:
-            return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"ln_h50": {}, "n": {}}
-        except json.JSONDecodeError:
-            return {"ln_h50": {}, "n": {}}
+            s = json.loads(f.read_text(encoding="utf-8"))
+            if not (why := _fault(s)):
+                return s, ""
+        except FileNotFoundError:
+            return None, ""
         except PermissionError:       # Windows, while another process replaces it
             if i == 5:
                 raise
-            time.sleep(0.05)
+            continue
+        except (ValueError, RecursionError) as e:      # not JSON, not UTF-8, nested too deep
+            why = type(e).__name__
+        seen += 1
+        if seen == 2:                 # looked at twice: an older copy of this script writes in place
+            break
+    return None, why
+
+
+def load_state() -> dict:
+    """What was learned so far. A missing file is empty, a damaged one too (record() keeps it, #1684)."""
+    return _read_state(state_path())[0] or {"ln_h50": {}, "n": {}}
+
+
+def _keep_bad(f: Path) -> None:
+    """Move a damaged state file to `<name>.bad-<time>` and say so. The same as task_routing._keep_bad and
+    ccx/tailread.py, which this standalone script cannot import."""
+    why = _read_state(f)[1]
+    if not why:
+        return
+    name, n = f"{f.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
+    kept = f.with_name(name)
+    while kept.exists():
+        n += 1
+        kept = f.with_name(f"{name}-{n}")
+    os.replace(f, kept)
+    print(f"task-split: {f.name} was damaged ({why}); kept as {kept.name}, a new one was started", file=sys.stderr)
 
 
 class LockBusy(RuntimeError):
@@ -177,6 +224,7 @@ def record(rung: str, minutes: float, ok: bool) -> dict:
         tmp.write_text(json.dumps(STATE, indent=1), encoding="utf-8")
         for i in range(6):            # Windows does not replace a file while someone reads it: wait up to 0.5 s
             try:
+                _keep_bad(f)
                 os.replace(tmp, f)
                 break
             except PermissionError:
@@ -493,6 +541,9 @@ def main(argv=None) -> int:
             st.reconfigure(encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
+    if a.cmd in ("show", "size", "check") and (why := _read_state(state_path())[1]):
+        print(f"task-split: {state_path().name} is damaged ({why}); it is left as it is, the numbers below are the "
+              f"defaults", file=sys.stderr)
     if a.cmd == "template":
         print(json.dumps(TEMPLATE, indent=2))
     elif a.cmd == "record":
