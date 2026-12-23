@@ -1,4 +1,3 @@
-### Changed
 - `ccx run --carry-on` finds the folder also when a command set a variable to a fixed path and used it (`$d = 'C:\drafts'; ... "$d\a.py"`),
   which stopped a real take-over of an Antigravity conversation. Only a value given once, for certain and read the same by bash and
   PowerShell is used; everything else is still "cannot tell".

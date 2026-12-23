@@ -86,7 +86,8 @@ def _whole(rd: tk.Reader, f: Path) -> dict:
                     yield line.decode("utf-8", "replace")
         return rd.state(lines()), None
     with open(f, "rb") as fh:                           # `blank`: the glance at the end alone settles nothing
-        return tk.last_turn(fh, f.stat().st_size, float("inf"), lambda _: tk.blank(), upto)
+        return tk.last_turn(fh, f.stat().st_size, float("inf"), lambda _: tk.blank(), upto,
+                            settle=rd.settle and (lambda st: rd.settle(f, st, float("inf"))))
 
 
 def likely(tool: str, f: Path, cwd: Path, st: dict | None, n: int = 2) -> list[Path]:
