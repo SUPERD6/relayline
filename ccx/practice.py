@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import site
 import subprocess
 import sys
@@ -13,7 +12,7 @@ from pathlib import Path
 from . import config, demo, oslock
 from .handoff_store import Rejected, init, validate_id
 from .mcp_jobs import OURS
-from .runners import exe_path
+from .runners import exe_path, which
 
 MARK = "ccx-practice.txt"
 LOCK = "setup.lock"
@@ -41,7 +40,7 @@ def enter(folder: Path, actor: str, ask: bool = False, agree: bool = False) -> t
     validate_id(actor)
     if actor in OURS:
         raise Rejected(f"{actor} is a name ccx uses itself; choose another --actor")
-    if not shutil.which("git"):
+    if not which("git"):
         raise Rejected("practice needs git, and there is none on PATH")
     mark = folder / MARK
     # looked at in this order: another server that is setting it up wrote the mark before anything else
