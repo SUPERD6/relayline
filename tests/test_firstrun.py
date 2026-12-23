@@ -13,7 +13,9 @@ from test_ccx import Env
 
 from ccx import router, setup
 from ccx.commands.common import human_tail, person_named_to
-from ccx.delegate import compact, env_failure, exit_ok, human_summary, recap
+from ccx.assessment import exit_ok
+from ccx.envfail import env_failure
+from ccx.receipt import compact, human_summary, recap
 
 ROOT = Path(__file__).resolve().parent.parent
 CJK = re.compile(r"[一-鿿]")

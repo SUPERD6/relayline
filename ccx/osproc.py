@@ -1,9 +1,10 @@
-"""Finding a helper program and asking whether a process still runs: two questions about this computer, not about any
-AI tool. ccx/runners.py keeps these names too."""
+"""Finding a helper program, running one for its text, and asking whether a process still runs: about this computer, not
+about any AI tool. ccx/runners.py keeps the names it had: `which`, `exe_path` and `pid_alive`."""
 from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from pathlib import Path
 
 from . import holds
@@ -101,3 +102,31 @@ def pid_alive(pid: int | None) -> bool:
     except OSError:
         return False
     return True
+
+
+def run_text(argv, timeout=20):
+    """(exit code, stdout + stderr) of a helper program; (-1, why) when it did not run or took too long."""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
+                           encoding="utf-8", errors="replace")
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except Exception as e:  # noqa: BLE001
+        return -1, str(e)
+
+
+def _same_image(pid: int, child: str | None) -> bool:
+    """With its ccx process gone, is `pid` still the sub-agent it recorded (pids get reused)? Windows only: on POSIX
+    the process group stop kills is the sub-agent's own (start_new_session)."""
+    if os.name != "nt" or not child:
+        return True
+    want = child.lower()
+    if want.endswith((".cmd", ".bat")):
+        want = "cmd.exe"                      # a .cmd shim runs as cmd.exe
+    elif "." not in want:
+        want += ".exe"
+    try:
+        r = subprocess.run([exe_path("tasklist"), "/FI", f"PID eq {int(pid)}", "/FO", "CSV", "/NH"], capture_output=True,
+                           text=True, stdin=subprocess.DEVNULL, timeout=20, encoding="utf-8", errors="replace")
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.stdout.strip().strip('"').split('","')[0].lower() == want

@@ -1,0 +1,208 @@
+"""How a page that stays open reads: every file is parsed again only when it changed, a journal only from where the last
+read stopped. The web page and its panels, the workbench, `ccx now`, the desk events and the notifier read through a
+`Reader`. Reads only."""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from pathlib import Path
+
+from . import board, config, ledger
+from .config import Paths, current_snapshot, load_config
+
+
+class DisplayConfig:
+    """Only display reads may fall back. Commands, settings and action checks still use strict load_config."""
+    def __init__(self):
+        self.last = None
+
+    def read(self, p):
+        """Return both values together. A concurrent GET may repair the settings during collection."""
+        documents = {}
+        try:
+            cfg = config.load_config(p, documents=documents)
+        except (OSError, ValueError, RecursionError):
+            if self.last is not None:
+                return self.last, True
+            if config.DEFAULT_TIERS not in documents:
+                raise
+            return documents[config.DEFAULT_TIERS], True
+        self.last = cfg
+        return cfg, False
+
+
+class Reader:
+    """Keeps what it read between polls: a file is parsed again only when its mtime or size changed, and the
+    ledger and live session files are read from where the last read stopped."""
+
+    def __init__(self, p: Paths, *, keep_last: bool = True, wait: float = 0):
+        self.p = p
+        self.config = DisplayConfig()
+        self.codex_source = {}
+        self.keep_last = keep_last                  # False: a half-written file reads as None, not the last copy
+        self.patience = round(wait / 0.05)          # how often `records` may ask again for files that are held, in all
+        self._json: dict[Path, tuple] = {}
+        self._locked: dict[Path, tuple] = {}        # run.json -> its stamp when it stayed locked: waited for once
+        self._tail: dict[tuple, dict] = {}
+        self.skipped: dict[Path, int] = {}          # journal -> its lines `records` could not read
+        self.shut: set[Path] = set()                # journals `records` could not open the last time
+        self._busy: set[str] = set()
+        self._found: dict[str, Path | None] = {}
+        self._timed: dict[str, tuple[float, object]] = {}
+        self._notes: dict[Path, tuple] = {}         # prompt.md -> the shared notes its brief carried (P2-10)
+        self._run_rows: dict[Path, tuple] = {}      # list rows: unchanged records/briefs are not re-read
+        self._briefs: dict[Path, tuple] = {}        # the sidebar/overview shares the five-second refresh
+        self._line_generation = 0
+        self._waiting = None
+        self._draft_key = secrets.token_bytes(32)
+
+    def draft_version(self, entry: dict) -> str:
+        """Compare draft targets without sending a hidden message body or file IDs to the page."""
+        data = json.dumps(entry, sort_keys=True, separators=(",", ":")).encode("ascii")
+        return hmac.digest(self._draft_key, data, "sha256").hex()
+
+    def json_file(self, f: Path, *, stat=None):
+        try:
+            st = stat if stat is not None else f.stat()
+        except OSError:
+            return None
+        key = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+        hit = self._json.get(f)
+        if hit and hit[0] == key:
+            return hit[1]
+        last = hit[1] if hit and self.keep_last else None      # half-written: the last good copy, if kept
+        if f.name == "run.json":                               # #1566: the one reader of run records
+            wait = 0 if last is not None or self._locked.get(f) == key else ledger.SHOW_WAIT
+            val, why = ledger.look_record(f, wait)
+            if why == ledger.REFUSED:
+                self._locked[f] = key
+            if why:
+                return last
+        else:
+            try:
+                val = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return last
+        self._json[f] = (key, val)
+        return val
+
+    def lines(self, f: Path, fold, start, *, strict=False):
+        """Fold each new complete line into a running state (fold(state, line) -> state); returns the state."""
+        try:
+            st = f.stat()
+            size = st.st_size
+        except OSError:
+            if strict:
+                raise
+            return start
+        key = (f, fold.__name__)                     # one file can be read for different things
+        t = self._tail.get(key)
+        stamp = (st.st_dev, st.st_ino, size, st.st_mtime_ns, st.st_ctime_ns)
+        if t is not None and t["stamp"] == stamp:
+            return t["state"]
+        # A growing file is an append only if the bytes at both ends of the previous read still match.
+        # Same-length writes, replacement files and changed prefixes start a new cursor generation.
+        reset = t is None or size <= t["pos"] or stamp[:2] != t["stamp"][:2]
+        try:
+            with open(f, "rb") as fh:
+                if not reset:
+                    head = fh.read(min(t["pos"], 4096))
+                    fh.seek(max(0, t["pos"] - 4096))
+                    tail = fh.read(min(t["pos"], 4096))
+                    reset = (hashlib.sha256(head).digest(), hashlib.sha256(tail).digest()) != t["edges"]
+                if reset:
+                    self._line_generation += 1
+                    identity = json.dumps([str(f), stamp, self._line_generation]).encode()
+                    t = self._tail[key] = {"pos": 0, "state": start, "rest": b"",
+                                           "source": hashlib.sha256(identity).hexdigest()[:20]}
+                fh.seek(t["pos"])
+                chunk = fh.read(size - t["pos"])
+                fh.seek(0)
+                head = fh.read(min(size, 4096))
+                fh.seek(max(0, size - 4096))
+                tail = fh.read(min(size, 4096))
+                t["edges"] = (hashlib.sha256(head).digest(), hashlib.sha256(tail).digest())
+                t["stamp"] = stamp
+        except OSError:
+            if strict:
+                self._tail.pop(key, None)
+                raise
+            return t["state"] if t else start
+        if chunk:
+            t["pos"] = size
+            data = t["rest"] + chunk
+            *full, t["rest"] = data.split(b"\n")
+            for raw in full:
+                line = raw.decode("utf-8", errors="surrogateescape" if strict else "replace").strip()
+                if line:
+                    t["state"] = fold(t["state"], line)
+        return t["state"]
+
+    def records(self, f: Path, read_line) -> list[dict]:
+        """Every record of a ledger, board or queue file, reading only what was added since the last call. The file's
+        owner says what a line is: `read_line(line)` -> a record, or None when it cannot be read. Those lines are
+        counted in `skipped`, and so is a file that cannot be opened (named in `shut`; meanwhile it gives what was read
+        before). A last line without its newline is a record once it is whole, as in the owner's own
+        reading; half of one is still being written: no record, not counted."""
+        key = (f, _fold_record.__name__)                # one state per file: it has one owner
+        last = self._tail.get(key)
+        self.shut.discard(f)
+        while True:
+            try:
+                self.lines(f, _fold_record, {"read": read_line, "rows": [], "bad": 0}, strict=True)
+                break
+            except (FileNotFoundError, NotADirectoryError):
+                self.skipped[f] = 0
+                return []
+            except OSError as exc:
+                if last:
+                    self._tail[key] = last              # `lines` dropped it: the next failed read needs it too
+                if isinstance(exc, PermissionError) and self.patience > 0:
+                    self.patience -= 1
+                    time.sleep(0.05)
+                    continue
+                self.shut.add(f)
+                if not last:
+                    self.skipped[f] = 1
+                    return []
+                break
+        t = self._tail[key]
+        self.skipped[f] = t["state"]["bad"] + (f in self.shut)
+        rest = t["rest"].decode("utf-8", errors="surrogateescape")
+        if rest.strip() and (row := read_line(rest)) is not None:
+            return [*t["state"]["rows"], row]
+        return t["state"]["rows"]
+
+    def cfg(self) -> dict:
+        snapshot = current_snapshot(self.p)
+        return snapshot if snapshot is not None else self.every("cfg", 30, lambda: load_config(self.p))
+
+    def every(self, key: str, seconds: float, make):
+        hit = self._timed.get(key)
+        if hit and time.time() - hit[0] < seconds:
+            return hit[1]
+        val = make()
+        self._timed[key] = (time.time(), val)
+        return val
+
+    def find(self, key: str, search):
+        if key not in self._found or self._found[key] is None:
+            self._found[key] = search()
+        return self._found[key]
+
+
+def _fold_record(state: dict, line: str) -> dict:
+    row = state["read"](line)
+    if row is None:
+        state["bad"] += 1
+    else:
+        state["rows"].append(row)
+    return state
+
+
+def board_entries(rd: Reader, root: Path) -> list[dict]:
+    """The project's board, read from where the last read stopped (it is append-only). Never written here."""
+    return rd.records(board.journal(root), board.read_entry)

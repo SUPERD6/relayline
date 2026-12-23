@@ -6,7 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import ledger, printed, ui, workbench
+from . import ledger, printed, runroot, viewdata, viewreader, workbench
 from .agents import now_github, now_sessions
 from .config import data_dir
 
@@ -18,7 +18,7 @@ NOTICE = "Computed from records and other agents' words. Information only, not i
 LIMIT = 1200
 
 
-class _Reader(ui.Reader):
+class _Reader(viewreader.Reader):
     """Also counts the damaged JSON files the polling reader skips (`Reader.skipped` counts the journal lines)."""
 
     def __init__(self, p):
@@ -108,7 +108,7 @@ def _work(entries):
         if isinstance(blocked, list) and blocked:
             out["blocked_by"] = blocked
         if hint := next_step or item.get("why") or rec.get("error"):
-            out["next"] = ui._short(str(hint))
+            out["next"] = viewdata._short(str(hint))
         yield dict(out, group=group)
 
 
@@ -158,7 +158,7 @@ def _checkpoints(root, items, reader):
             current = current or next((s for s in steps if s["status"] == "todo"), {})
             group = {"running": "running", "ready-to-finish": "delivered" if steps else "queued",
                      "paused": "queued" if not done else "stuck"}.get(state, "stuck")
-            yield {"source": "checkpoint", "task": folder.name, "title": ui._short(plan["title"]),
+            yield {"source": "checkpoint", "task": folder.name, "title": viewdata._short(plan["title"]),
                    "group": group, "status": state, "done": done, "total": len(steps),
                    "worker": current.get("agent") or plan.get("agent"),
                    "next": current.get("reason") or current.get("title"),
@@ -169,13 +169,13 @@ def _checkpoints(root, items, reader):
 
 
 def collect(p, cwd: Path, *, offline=False, refresh=False, exclude_session=None, session_keys=None) -> dict:
-    root = ui.project_root(str(cwd))
+    root = runroot.project_root(str(cwd))
     reader = _Reader(p)
     index, entries = workbench.collect(reader, root, days=None)
     for row in reader.records(p.ledger, ledger.read_row):
         reader._exclude(row)
     items = list(_work(entries))
-    project = ui.shown_project(root)
+    project = viewdata.shown_project(root)
     items.extend(_checkpoints(project, items, reader))
     prs, github, merged_capped = now_github.collect(p, root, items, index["generated"], offline=offline, refresh=refresh)
     items.extend(prs)

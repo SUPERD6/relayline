@@ -10,7 +10,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTERS = sorted(f.stem for f in (ROOT / "ccx" / "agents").glob("*.py") if f.stem != "__init__")
 
-REPAIR = ("import ccx.ledger, ccx.config; r = ccx.ledger.repair(ccx.config.paths()); "
+REPAIR = ("import ccx.ledger_repair, ccx.config; r = ccx.ledger_repair.repair(ccx.config.paths()); "
           "assert isinstance(r, dict), r")
 
 

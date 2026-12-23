@@ -402,10 +402,10 @@ class TestFixRoundChain(unittest.TestCase):
             p = _p(Path(d))
             first, fix = RID, "20261031-120001-ef01"
             with mock.patch("ccx.ledger.load_run", side_effect=lambda _p, rid: {"run_id": rid, "caller": "claude"}), \
-                    mock.patch("ccx.commands.records.follow_chain",
+                    mock.patch("ccx.fixrounds.follow_chain",
                                side_effect=lambda _p, rec: ({"run_id": fix, "state": "done"}, fix)), \
-                    mock.patch("ccx.delegate.compact", return_value={}), \
-                    mock.patch("ccx.delegate.recap", return_value=f"ccx run {fix}: status=done"), \
+                    mock.patch("ccx.receipt.compact", return_value={}), \
+                    mock.patch("ccx.receipt.recap", return_value=f"ccx run {fix}: status=done"), \
                     mock.patch("ccx.config.load_config", return_value={}), \
                     mock.patch.object(wake, "notify") as n:
                 with wake.after_bg(p, first):

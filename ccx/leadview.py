@@ -206,7 +206,7 @@ def receipt_headline(res: dict) -> str:
 
 def record_headline(record: dict) -> str:
     """Adapt a stored run to the same display rules as its compact receipt, without mutating it."""
-    from .delegate import exit_ok
+    from .assessment import exit_ok
 
     check = dict(record.get("check") or {})
     covers = check.get("covers") or {}
@@ -237,7 +237,7 @@ def with_assessment(res: dict, assessment: dict) -> dict:
 
 def with_headline(res: dict) -> dict:
     """Add a display field; retain every existing value and keep recap last. A whole run record (`ccx show`) also
-    gets its `assessment`, computed now and never written back; a receipt has it from `delegate.compact`."""
+    gets its `assessment`, computed now and never written back; a receipt has it from `receipt.compact`."""
     if "attempts" in res:
         headline, res = record_headline(res), with_assessment(res, assess(res))
     else:

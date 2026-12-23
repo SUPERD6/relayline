@@ -31,11 +31,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import NamedTuple
 
-from . import ledger
+from . import ledger, sessionguard
 from .config import Paths, claude_home, load_config
 from .memory import loads_line, log_lines, read_log_text
 from .runners import bin_argv, exe_path, group_flags, kill_tree
@@ -1003,3 +1003,27 @@ def bring_back(p: Paths, session: str | None, agent: str | None = None) -> dict 
         if key[1] == session and (not agent or key[0] == agent):
             return _restore(p, state, run_id, only=key)
     return None
+
+
+def start_resumed(p, record, publish):
+    """Serialize resume startup when possible; a busy archive must not fail work."""
+    if not record.get("session_id"):
+        publish()
+        return
+    with ExitStack() as scope:
+        try:
+            scope.enter_context(sessionguard.lock(p))
+        except TimeoutError:
+            record["archive_restore_lock_timeout"] = True
+            # Fall back to the original unsynchronized, best-effort restore.
+            # Nested bring_back/restore guards must not wait for the same lock
+            # again. Restore the thread-local state even when publish fails.
+            held = getattr(sessionguard._held, "paths", set())
+            sessionguard._held.paths = held | {p.state.resolve()}
+            scope.callback(setattr, sessionguard._held, "paths", held)
+        if record.get("session_id"):
+            try:
+                bring_back(p, record["session_id"], agent=record.get("agent") or record.get("to"))
+            except Exception:  # preserve the resume's existing best-effort restoration
+                pass
+        publish()

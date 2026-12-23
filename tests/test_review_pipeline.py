@@ -9,7 +9,7 @@ from unittest import mock
 import pytest
 
 from test_ccx import Env, ROOT
-from ccx import review_pipeline as pipeline
+from ccx import review_pipeline as pipeline, receipt as run_receipt
 from ccx.config import Paths, load_config
 
 sys.path.insert(0, str(ROOT / "scripts/eval"))
@@ -97,15 +97,15 @@ def test_attach_preserves_truncation_notice_and_tampering_is_unknown(tmp_path):
 def test_independent_evidence_is_scoped_and_read_review_cannot_upgrade_self_check():
     record = {"check": {"passed": True, "covers": {"files": ["test_own.py"], "self_authored": True}},
               "review": {"verdict": "pass", "self_checked": True}}
-    assert pipeline.evidence(record)["evidence_level"] == "self_checked"
+    assert run_receipt.evidence(record)["evidence_level"] == "self_checked"
     record["check"]["covers"] = {"files": ["test_existing.py"]}
-    assert pipeline.evidence(record)["evidence_level"] == "independent_verified"
+    assert run_receipt.evidence(record)["evidence_level"] == "independent_verified"
     record["check"]["unchanged_tree"] = True
-    assert pipeline.evidence(record)["evidence_level"] == "unverified"
+    assert run_receipt.evidence(record)["evidence_level"] == "unverified"
     record["check"]["unchanged_tree"] = False
     record["check"]["covers"]["partial"] = True
-    assert pipeline.evidence(record)["evidence_level"] == "unverified"
-    assert pipeline.evidence(record)["covered_ids"] == []
+    assert run_receipt.evidence(record)["evidence_level"] == "unverified"
+    assert run_receipt.evidence(record)["covered_ids"] == []
 
 
 def test_hidden_table_checks_expectation_not_just_keyword_and_unknown_denominator(tmp_path):

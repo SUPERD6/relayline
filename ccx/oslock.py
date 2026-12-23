@@ -1,4 +1,4 @@
-"""An OS file lock that waits a moment only, shared by #1212's merge lock (autonomy.landing) and #1216's session lock
+"""An OS file lock that waits a moment only, shared by #1212's merge lock (landing.landing) and #1216's session lock
 (sessionguard.hold_session). The system lets go of it when the process ends however it ends, so a killed holder never
 keeps anyone out and no process id is trusted for it. A lock another process holds is told apart from one that cannot
 be taken at all (the file cannot be made or written, or the file system refuses locks): the caller goes on without it

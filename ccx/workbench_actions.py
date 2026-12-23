@@ -1,7 +1,7 @@
 """Workbench writes (experimental): reply to a board question, accept or return a run. Nothing is started.
 
 Two steps, like the overview's buttons. `prepare` reads the records again, checks the item still offers this action
-and answers exactly what would be written, with a one-time confirmation that lasts ui.ACT_TTL_S. `confirm` takes a
+and answers exactly what would be written, with a one-time confirmation that lasts uiactions.ACT_TTL_S. `confirm` takes a
 hub lock (one workbench write at a time on this hub, across tabs and servers) and reads everything again: one
 revision covers the latest attempt, the step's checkpoint, the queue binding and the thread, so a changed one
 refuses the write and the page keeps the draft. Accepting a write run also compares the working tree with the
@@ -11,7 +11,6 @@ unknown and nothing is retried.
 """
 from __future__ import annotations
 
-import json
 import os
 import re
 import secrets
@@ -19,7 +18,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import ability, archive, board, ledger, queue, ui, verdicts, workbench, workspace
+from . import ability, archive, board, ledger, queue, uiactions, verdicts, viewdata, viewreader, workbench, workspace
 
 ACTIONS = ("reply", "accept", "reject")
 PENDING_MAX = 20
@@ -61,8 +60,8 @@ def _request(body: dict) -> tuple[str, str, str, str, str]:
             or not _KEY.fullmatch(key) or not _KEY.fullmatch(revision) or action not in ACTIONS
             or "\0" in text or (reason and (action != "reject" or reason not in verdicts.REASONS))):
         raise Invalid("bad_request")
-    if len(text) > ui.SAY_MAX:
-        raise Invalid("too_long", limit=ui.SAY_MAX)
+    if len(text) > uiactions.SAY_MAX:
+        raise Invalid("too_long", limit=uiactions.SAY_MAX)
     try:
         text.encode("utf-8")                # a lone surrogate: refused now, never half-way through a journal
     except UnicodeEncodeError:
@@ -100,10 +99,10 @@ def _command(entry: workbench.Entry, action: str, reason: str) -> str:
     """The command that writes the same kind of record, shown in the preview (not run); the note goes in --note."""
     row = entry.row
     if action == "reply":
-        return f"ccx reply {row['message_id']} --cwd {ui._q(str(entry.root))}"
+        return f"ccx reply {row['message_id']} --cwd {viewdata._q(str(entry.root))}"
     ok = "1" if action == "accept" else "0"
     if entry.item:
-        return f"ccx q done {ui._q(str(row['queue_id']))} --ok {ok} --cwd {ui._q(str(entry.root))}"
+        return f"ccx q done {viewdata._q(str(row['queue_id']))} --ok {ok} --cwd {viewdata._q(str(entry.root))}"
     return f"ccx verify {row['run_id']} --ok {ok}" + (f" --reason {reason}" if reason else "")
 
 
@@ -133,7 +132,7 @@ def _moved(now: dict, item: dict) -> list[str]:
 
 
 def _queue_busy(root: Path) -> bool:
-    from .commands.workqueue import runner
+    from .queueruns import runner
     return runner(root) is not None
 
 
@@ -148,7 +147,7 @@ class Clerk:
     def _find(self, key: str, revision: str, action: str):
         """The item as the records say now: a fresh read, never a cached last-good copy. A file another program holds
         for a moment is asked for again, as `queue.load` does (#1580)."""
-        rd = ui.Reader(self.p, keep_last=False, wait=3)
+        rd = viewreader.Reader(self.p, keep_last=False, wait=3)
         index, entries = workbench.collect(rd, self.project, self.days)
         entry = entries.get(key)
         # Without its queue a piece is not listed, or its run stands alone: "changed" would be the wrong reason.
@@ -191,11 +190,11 @@ class Clerk:
             self.pending = {k: v for k, v in self.pending.items() if v["until"] > now or v["state"] == "running"}
             if sum(v["state"] == "ready" for v in self.pending.values()) >= PENDING_MAX:
                 raise Refused("too_many")
-            self.pending[nonce] = {"state": "ready", "until": now + ui.ACT_TTL_S, "key": key, "revision": revision,
+            self.pending[nonce] = {"state": "ready", "until": now + uiactions.ACT_TTL_S, "key": key, "revision": revision,
                                    "action": action, "text": text, "reason": reason, "tree": tree,
                                    "version": version, "where": {k: rec.get(k) for k in ("mode", "cwd", "checked_tree")},
                                    "end": entry.end}
-        return {"nonce": nonce, "ttl_s": ui.ACT_TTL_S, "action": action, "key": key, "project": name,
+        return {"nonce": nonce, "ttl_s": uiactions.ACT_TTL_S, "action": action, "key": key, "project": name,
                 "path": str(entry.root), "title": row["title"], "status": row["status"], "run_id": row.get("run_id"),
                 "queue_id": row.get("queue_id"), "thread": row.get("thread"), "message_id": row.get("message_id"),
                 "to": row.get("to"), "text": text, "reason": reason, "version": version, "note_why": why,
@@ -236,7 +235,7 @@ class Clerk:
                 job["state"] = "unknown"
             raise Unconfirmed(type(e).__name__) from e
         with self.lock:
-            job.update(state="done", receipt=receipt, until=time.time() + ui.ACT_TTL_S)
+            job.update(state="done", receipt=receipt, until=time.time() + uiactions.ACT_TTL_S)
         return receipt
 
     def _write(self, job: dict) -> dict:
@@ -275,10 +274,7 @@ class Clerk:
         """One line in ui-actions.jsonl, after the records themselves are written and read back. Best effort: a log
         that cannot be written never turns a confirmed write into an unknown one (False, and the receipt says so)."""
         try:
-            log = self.p.state / "ui-actions.jsonl"
-            log.parent.mkdir(parents=True, exist_ok=True)
-            with open(log, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"ts": time.time(), "workbench": what, "via": "ui"}, ensure_ascii=False) + "\n")
+            uiactions.note(self.p, {"ts": time.time(), "workbench": what, "via": "ui"})
             return True
         except OSError:
             return False
@@ -294,7 +290,7 @@ class Clerk:
                 raise Refused("changed", now=None)
 
         sent = board.post(entry.root, "user", row["to"], job["text"], thread=row["thread"],
-                          reply_to=row["message_id"], via="ui", max_machine=ui._max_machine(ui.Reader(self.p).cfg()),
+                          reply_to=row["message_id"], via="ui", max_machine=viewdata._max_machine(viewreader.Reader(self.p).cfg()),
                           guard=guard)
         try:
             back = [e for e in board.entries(entry.root) if e.get("id") == sent["id"]]

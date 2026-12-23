@@ -17,6 +17,8 @@ def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    for key in ("XDG_CONFIG_HOME", "GH_CONFIG_DIR", "APPDATA"):
+        monkeypatch.delenv(key, raising=False)
     inv = Invocation(["fake", "--settings", json.dumps({"permissions": {"deny": ["Bash(rm *)"]},
                                                        "ultracode": False})], "task", tmp_path)
     return inv, {"security": {"credential_guard": True}}, dict(os.environ)
@@ -115,7 +117,7 @@ def test_run_command_from_outside_repo_applies_guard(tmp_path, monkeypatch, cli)
     home = tmp_path / "home"
     home.mkdir()
     project = tmp_path / "project"
-    project.mkdir()
+    (project / ".ccx" / "eval-codex-home").mkdir(parents=True)
     hub = Path(os.environ["CCX_HUB"])
     from ccx.config import Paths
     Paths(hub).state.mkdir(parents=True, exist_ok=True)

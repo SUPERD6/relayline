@@ -171,15 +171,24 @@ def careful(req: Request, p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
     for x in plan:
         effort = x["effort"]
         if named is None or effort != named[1] or named[0] not in (None, x["model"]):
-            effort = learn.not_routine(p, x["agent"], x["model"], effort)
+            effort = learn.not_routine(p, x["agent"], x["model"], effort, functools.partial(skill_failed, req))
         if effort != x["effort"]:
             x = {**x, **_rung_spec(f"{x['agent']}:{x['model']}:{effort}"), "careful_from": x["rung"]}
             raised.add(x["rung"])
         if x["rung"] not in raised or x["rung"] not in [o["rung"] for o in out]:
             out.append(x)
     if len(out) < len(plan):                 # two became one: the climb goes on above it
-        out += [_rung_spec(r) for r in learn.ladder_after(p, out[-1]["rung"], len(plan) - len(out))]
+        out += [_rung_spec(r) for r in _ladder(req, p, out[-1]["rung"], len(plan) - len(out))]
     return out
+
+
+def _ladder(req: Request, p: Paths, rung: str, n: int) -> list[str]:
+    """`learn.ladder_after`, or no escalation path when the installed skill breaks or is not there (`skill_failed`)."""
+    try:
+        return learn.ladder_after(p, rung, n)
+    except (learn.SkillError, OSError) as e:
+        skill_failed(req, e)
+        return []
 
 
 def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
@@ -191,10 +200,7 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
             return [{"agent": req.to, "model": req.model, "effort": effort, "lean": effort == "low", "rung": rung}]
         ladder = list((req.route or {}).get("ladder") or [])
         if not ladder and not (req.route or {}).get("role_fixed_model"):
-            try:
-                ladder = learn.ladder_after(p, rung, max_esc)
-            except Exception:  # noqa: BLE001 — routing skill missing: no escalation path
-                ladder = []
+            ladder = _ladder(req, p, rung, max_esc)
         nxt = learn.escalates_to(p, req.to)           # e.g. a DeepSeek ladder continues on Claude
         # the first rung is the user's own model and effort as given, not text cut again (`--effort a:b` would move
         # a part of the effort into the model, #1223)
@@ -245,11 +251,7 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
         return out
     stronger = out[1:]
     if not stronger:
-        try:
-            ladder = learn.ladder_after(p, first["rung"], 1)
-        except Exception:  # noqa: BLE001 — no routing skill: the configured T2 floor still applies
-            ladder = []
-        if ladder:
+        if ladder := _ladder(req, p, first["rung"], 1):          # none: the configured T2 floor still applies
             stronger = [_rung_spec(ladder[0])]
         else:
             spec = tier_spec(cfg, "T2", first["agent"])
@@ -417,9 +419,9 @@ def pick_reasons(route: dict | None, kw: dict, caller: str, given: dict | None) 
                      + (f": difficulty b={b:.2f}" if isinstance(b, (int, float)) else "")
                      + (f", learned pass rate p={pr:.2f}" if isinstance(pr, (int, float)) else ""))
     else:
-        # the rule of commands.common._target, stated as the code has it; then the swap resolve() makes when that
+        # the rule of pickable._target, stated as the code has it; then the swap resolve() makes when that
         # target's quota is tight or it is known not logged in (the first eligible candidate instead)
-        from .commands.common import _target
+        from .pickable import _target
         default = _target("auto", caller)
         why_agent = f"--to auto: codex unless the caller is codex, then claude (caller {caller}: {default})"
         if agent and agent != default:
@@ -530,6 +532,9 @@ def not_listed(req: Request, cfg: dict, spec: dict, step: str) -> bool:
     return True
 
 
+NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (review.reviewer_receipt)
+
+
 def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: tuple[str, ...] = (),
                    takeover: bool = False, why: dict[str, str] | None = None) -> dict | None:
     """First rung on another vendor's agent after a quota stop (also the capacity switch's last resort), but not
@@ -548,7 +553,6 @@ def _switch_candidates(p: Paths, cfg: dict, agent: str, exclude: tuple[str, ...]
     """(ranked, who a quota stop of `agent` may switch to, who was left out as known to be logged out). One known
     to be logged out is not tried (#1199 step 4); Unknown still is, as quota_candidates keeps it."""
     from .agents import has_any_model, others, same_vendor
-    from .takeover_run import NOT_KNOWN
     pool = others(agent, cfg, model=has_any_model) if takeover else others(agent, cfg)
     if NOT_KNOWN in exclude:             # whoever that is may be any of them (#1677)
         pool = []
@@ -678,10 +682,11 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
             if pk.get("not_considered"):
                 _fallback_note(req, "not_considered", pk["not_considered"], "the fallback")
             return _rung_spec(pk["rung"]), None
-        except learn.SkillError as e:       # #1565: the run goes on by tier; what broke is said and recorded
-            _fallback_note(req, "routing_error", str(e), "the fallback is picked by tier")
-        except Exception:  # noqa: BLE001
+        except ValueError:                  # none of them has a rung that may be used: by tier
             pass
+        except Exception as e:              # #1565: the run goes on by tier; what broke is said and recorded
+            _fallback_note(req, "routing_error", str(e) if isinstance(e, learn.SkillError) else f"{type(e).__name__}: {e}",
+                           "the fallback cannot be picked by difficulty")
         tier = tier_for_difficulty(cfg, learn.task_kind(req.mode), b) or tier
     if tier and tier not in work:
         tier = work[0] if work else None            # T0, "do it yourself": the lightest that delegates
@@ -748,7 +753,7 @@ def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow, broke=None) ->
     ability values decide when they rate both; else the tiers do: a model the person put in a tier counts as good enough
     for it. The job's tier is then the lowest whose model of the agent that stopped is no weaker than the one at work, or
     the highest that has that same model: it was good enough for all of them. `broke`: gets the error of an
-    installed skill that breaks (learn._off)."""
+    installed skill that breaks (learn._say)."""
     from .agents import model_hint
     agent, model, effort = failed["agent"], failed.get("model") or "", failed.get("effort") or ""
     asked = f"{agent}:{model}:{effort}"
@@ -780,7 +785,7 @@ def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow, broke=None) -> dict |
     return None
 
 
-def skill_failed(req: Request, e: learn.SkillError) -> None:
+def skill_failed(req: Request, e: Exception) -> None:
     """#1565: a run goes on without an answer the installed skill broke on: said once on stderr and kept in the run
     record (`route.routing_error`)."""
     if req.route is None:
@@ -901,8 +906,9 @@ def self_cost(p: Paths, cfg: dict, lead: str, files: int, requests: float | None
             "overhead_usd": round(overhead, 5), "overhead_on": ref}
 
 
-def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> tuple[dict | None, dict]:
-    """Role constraints surround the existing resolver; without --role it is called unchanged.
+def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve) -> tuple[dict | None, dict]:
+    """Role constraints surround `resolve` (commands.common.resolve, given by the command); without --role it is called
+    unchanged.
 
     A fixed model uses the ordinary difficulty pick's effort (a configured T1..T4 effort for keyword/tier
     routing). Model=auto keeps the ordinary selection and refusal rules. Explicit CLI choices win.
@@ -910,8 +916,6 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     from pathlib import Path
     import os
     from . import roles
-    from .commands.common import resolve as ordinary
-    resolve = resolve or ordinary
     name = spec.get("role")
     if not name:
         return resolve(spec, caller, p, cfg)
@@ -975,7 +979,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     fixed = spec.get("model") or (role["model"] if role["model"] != "auto" else None)
     model_fallback = None
     if fallback and fixed:
-        from .commands.common import _agent_of_model
+        from .pickable import _agent_of_model
         if _agent_of_model(fixed, cfg) not in (None, selected["to"]):
             model_fallback, fixed = fixed, None
             selected["model"] = None
@@ -985,7 +989,7 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
     if spec.get("provider"):
         fixed = spec.get("model")
     if fixed and selected.get("to", "auto") == "auto":
-        from .commands.common import _agent_of_model
+        from .pickable import _agent_of_model
         selected["to"] = _agent_of_model(fixed, cfg) or "auto"
     sized = {**selected, "model": None, "effort": None} if fixed else selected
     if fixed:

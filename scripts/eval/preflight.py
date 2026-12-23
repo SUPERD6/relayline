@@ -104,7 +104,7 @@ from common import ROOT  # noqa: E402  (puts ROOT on sys.path)
 import daily_home as DH  # noqa: E402  (no import of this module: no cycle)
 
 from ccx.agents.codex import CODEX_KEEP, codex_invocation  # noqa: E402
-from ccx.delegate import ENV_MARKERS  # noqa: E402
+from ccx.envfail import ENV_MARKERS  # noqa: E402
 from ccx.runners import find_bin  # noqa: E402
 
 TASKS_FILE = Path(__file__).resolve().parent / "tasks_r5.py"

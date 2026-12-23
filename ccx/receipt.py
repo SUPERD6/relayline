@@ -1,0 +1,559 @@
+"""What a run says when it is over: the JSON the lead reads (`compact`), the one line for a log or a wake-up (`recap`) and
+the text a person reads at a terminal (`human_summary`). Made from the run record (#1589, out of ccx/delegate.py)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from . import childenv, gitconfig, learn, ledger, livecap
+from .assessment import assess, exit_ok
+from .check_baseline import BASELINE_FAILED
+from .config import load_config
+from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
+from .envfail import env_cause, env_hint
+from .stop import stop_check_state, stopped_hint
+from .workspace import worktree_repo
+
+
+# attempts that did no work and were replaced by another rung: capacity, quota, a model this account lacks
+_REPLACED = ("capacity", "quota", "model")
+
+
+def actual_first_rung(attempts: list[dict]) -> str | None:
+    """The first rung that really took the task: attempts stopped by capacity, quota or a missing model, which ccx
+    replaced with another rung, do not count (#379). None while no rung has (or none ever did)."""
+    return next((a.get("rung") for a in attempts if a.get("kind") not in _REPLACED), None)
+
+
+UNPRICED_NOTE = ("--max-usd counts only attempts with a known price: {n} attempt(s) cost unknown (they used tokens, "
+                 "or ran but no usage was read back, and no price could be worked out for them), so the cap holds "
+                 "for the ${known:.4f} known part only / "
+                 "{n} 次尝试的费用未知（用了 token，或跑过但没读到用量，且没算出价格），上限只按已知的 ${known:.4f} 计算")
+KEY_UNPRICED = "max_usd_unpriced"
+
+
+def _spent(record: dict) -> float:
+    """This run's own $: its attempts and its review (no fix round). An `attempts` of another shape is no attempts
+    (#1140, #1153)."""
+    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((record.get("review") or {}).get("usd") or 0)
+
+
+def _tokens(record: dict) -> dict:
+    """The same in tokens (livecap.tokens); the review's are kept only when a cap was set."""
+    mine = livecap.tokens([a.get("usage") for a in ledger.attempts_of(record)])
+    return {k: v + int(((record.get("review") or {}).get("used") or {}).get(k) or 0) for k, v in mine.items()}
+
+
+def _unknown(record: dict) -> int:
+    """#1060, #1124: this run's attempts (and its review's) whose cost is unknown by `learn.cost_unknown`: no price
+    (`ae_usd` None) and tokens used, or the attempt ran and no usage was read back. One that never started, or that
+    the service refused on the spot (quota, auth) with no usage, is not counted: nothing was there to price."""
+    return (sum(1 for a in ledger.attempts_of(record) if learn.cost_unknown(a))
+            + int((record.get("review") or {}).get("usd_unknown") or 0))
+
+
+def unpriced_cap(record: dict) -> dict | None:
+    """#1060: a cap was set (`record["max_usd_cap"]`) and some attempts have no price (counted as 0 by `_spent`): the
+    run goes on as before, but the receipt says the cap holds for the known part only. `known_usd` is the number the
+    cap compares (the chain before this run + this run's attempts and review); `unknown_attempts` counts the same
+    scope. Else None."""
+    cap = record.get("max_usd_cap")
+    before_usd, before_n = record.get("max_usd_chain") or (0.0, 0)
+    n = int(before_n) + _unknown(record)
+    if cap is None or not n:
+        return None
+    known = round(float(before_usd) + _spent(record), 4)
+    return {"cap": cap, "known_usd": known, "unknown_attempts": n, "note": UNPRICED_NOTE.format(n=n, known=known)}
+
+
+def stop_note(record: dict) -> str:
+    """#867: for a run that ended finished but had a `ccx stop` requested near its end (stop_requested, not
+    user_stopped): one sentence for the receipt's hint and Next line, so the person sees it was stopped and what was
+    skipped. Display only: ok / kind / state are not touched. Empty for any other run."""
+    if (not record.get("stop_requested") or record.get("state") != "finished"
+            or record.get("kind") == "user_stopped"
+            or not (record.get("ok") or record.get("kind") == "review_issues")):
+        return ""
+    rid = record["run_id"]
+    verdict = (record.get("review") or {}).get("verdict")
+    if verdict in (None, "not-run", "skipped"):
+        skipped = "no independent review, no fix round"
+    elif record.get("kind") == "review_issues":
+        skipped = f"the review had already said {verdict}; its issues were not sent to a fix round"
+    else:
+        skipped = f"the review had already said {verdict}; no fix round was started"
+    return (f"a ccx stop was requested near the end: the work had finished, but nothing more was started after it "
+            f"({skipped}): look at the result first (`ccx show {rid} --full`)")
+
+
+# review_failed: the same rule in the hint, `ccx ui`'s card (ui.py) and the agent-delegate skill (SKILL.md, README.zh.md)
+REVIEW_FAILED_HINT = ("an independent review still finds problems after one fix round (review.issues): decide "
+                      "yourself: check each [must] item against the diff, fix the real ones yourself and drop the wrong "
+                      "ones, then give your verdict (`ccx verify {run_id} --ok 1|0`). Another round (`ccx resume {run_id} \"...\"`) costs a run: "
+                      "only when the person asks for it")
+NO_CHANGES_NOTE = "ran on unchanged tree"
+
+
+def evidence(record: dict) -> dict:
+    """Evidence for executed checks only; reading a diff never upgrades self-checks."""
+    check = record.get("check") or {}
+    covers = check.get("covers") or {}
+    review = record.get("review") or {}
+    level, scope = "unverified", []
+    if check.get("passed") is True and not check.get("unchanged_tree"):
+        if covers.get("self_authored"):
+            level, scope = "self_checked", covers.get("files") or []
+        elif (covers.get("files") and not any(covers.get(k) for k in
+              ("unknown", "partial", "filtered", "basis_changed", "added_to", "written", "edited"))):
+            level, scope = "independent_verified", covers["files"]
+    if (review.get("review_mode") == "tests" and review.get("independent") is True
+            and review.get("verdict") in ("pass", "issues") and review.get("tests_run", 0) > 0
+            and not review.get("unknown_reasons")):
+        level = "independent_verified"
+        scope = [Path(e["file"]).name for e in review.get("evidence", []) if e.get("file")]
+    return {"evidence_level": level, "evidence_scope": scope, "covered_ids": [],
+            "coverage_note": "Executed test files only; behavior coverage and whole-task correctness are Unknown."}
+
+
+def compact(record: dict, cfg: dict | None = None) -> dict:
+    """What the orchestrator actually reads. Keep it small."""
+    r = record.get("result") or {}
+    atts = ledger.attempts_of(record)        # #1140: an `attempts` of another shape is no attempts
+    tok = ledger.sum_usage(atts)
+    last = (atts or [{}])[-1]
+    identity = ledger.interrupted_identity(record, last)
+    if identity is not None:
+        # Older records may still name the previous executor at the run level.
+        agent = ledger.agent_or_unknown(identity)
+        model, effort = identity["model"], identity["effort"]
+    else:
+        agent = last.get("agent") or record.get("agent") or record["to"]
+        model = last.get("model", record.get("model"))
+        effort = last.get("effort", record.get("effort"))
+    out = {
+        "run_id": record["run_id"], "agent": agent,
+        "tier": record["tier"],
+        "model": f"{model}/{effort}",
+        "effort": effort,
+        # a sub-agent that answered blocked/failed did not do the task: never ok, whatever its CLI exited with
+        # (2026-10-29 walkthrough: status=blocked with ok:true)
+        "ok": exit_ok(record) and r.get("status") not in ("blocked", "failed") and record.get("kind") != "env",
+        "status": r.get("status") or ("running" if record.get("state") == "running" else "error"),
+        "summary": r.get("summary") or record.get("error"),
+        "files_changed": r.get("files_changed", []),
+        "verification": r.get("verification", "not-run"),
+        "open_questions": r.get("open_questions", []),
+        "next_step": r.get("next_step", ""),
+        "tokens": tok,
+    }
+    for key in ("requested_agent", "requested_model"):
+        if key in record:
+            out[key] = record[key]
+    if "planned_first_rung" in record:          # #379 (older records have none)
+        out["planned_first_rung"] = record["planned_first_rung"]
+        out["actual_first_rung"] = record.get("actual_first_rung") or actual_first_rung(atts)
+        if record.get("rung_why"):
+            out["rung_why"] = record["rung_why"]
+    if record.get("brief_warnings"):
+        out["brief_warnings"] = record["brief_warnings"]
+    for key in ("credential_guard", "credential_guard_warnings"):
+        if key in record:
+            out[key] = record[key]
+    if "contract_diagnostic" in record:
+        out["contract_diagnostic"] = record["contract_diagnostic"]
+        out.update(evidence(record))
+    if "dispatch" in record:
+        out["dispatch"] = record["dispatch"]
+    if "git_pending" in record:
+        out["git_pending"] = record["git_pending"]
+    if last.get("substituted_for"):
+        out["substituted_for"] = last["substituted_for"]
+    if record.get("diffstat"):
+        out["diffstat"] = record["diffstat"]          # `git diff --shortstat` since the run's undo snapshot
+    if record.get("kind") == "timeout" and "timeout_context" in record:
+        out["timeout_context"] = record["timeout_context"]
+    if record.get("kind") == "timeout" and record.get("stalled"):
+        out["stalled"] = True
+    if "base_behind" in record:
+        out["base_behind"] = record["base_behind"]
+    if record.get("quota_fallback"):
+        out["quota_fallback"] = record["quota_fallback"]
+    if record.get("takeover"):              # the agent stopped without a result: who went on, or why nobody did
+        out["takeover"] = record["takeover"]
+    if record.get("quota_stop"):
+        out["quota_stop"] = record["quota_stop"]
+    if record.get("quota_no_switch"):
+        out["quota_no_switch"] = record["quota_no_switch"]
+    if record.get("relay"):
+        out["relay"] = record["relay"]
+    if record.get("capacity_recovery"):
+        out["capacity_recovery"] = record["capacity_recovery"]
+    for key in ("model_allowlist", "model_allowlist_earlier"):      # #1059: which step wanted what, and why not
+        if record.get(key):
+            out[key] = record[key]
+    chain = [a.get("tier") or a.get("rung") or "?" for k, a in enumerate(atts)   # a policy retry stays on its rung
+             if not (k and atts[k - 1].get("kind") == "policy" and atts[k - 1]["rung"] == a["rung"])]
+    if len(chain) > 1:
+        out["escalated"] = " -> ".join(chain)
+    blocked = sum(a.get("kind") == "policy" for a in atts)
+    if blocked:
+        out["policy_blocked"] = blocked
+    env_ok = " --env-fixed" if gitconfig.not_kept(record) else ""          # #1656: without it that resume is refused
+    if record.get("kind") and record["kind"] != "ok":
+        out["kind"] = record["kind"]
+        if record["kind"] == "over_budget":
+            out["hint"] = ((record.get("error") or "stopped over the sub-agent spending cap") +
+                           f"; what it did so far: `ccx show {record['run_id']} --full`; to go on under a new cap: "
+                           f"`ccx resume {record['run_id']}{env_ok} --budget USD`")
+        if record["kind"] == "check_failed" and record["check"].get("reason") == "namecheck":
+            out["hint"] = (f"the changed code uses names no scope defines (see namecheck; `{record['check']['cmd']}` "
+                           f"re-runs it); fix them: ccx resume {record['run_id']} \"fix the undefined names\"")
+        elif record["kind"] == "check_failed":
+            out["hint"] = (f"the sub-agent reported done, but the check failed (exit {record['check']['exit']}); "
+                           f"see `ccx show {record['run_id']} --full`, or continue: ccx resume {record['run_id']} "
+                           f"\"the check fails: fix it\"")
+        if record["kind"] == BASELINE_FAILED:
+            out["needs_lead"] = "check_baseline_failed: all identified failures also occur on the baseline"
+            out["hint"] = "baseline already fails; no check repair or escalation; fix the baseline before accepting"
+        if record["kind"] == "check_broken":
+            why = record["check"].get("broken") or "the check tested nothing"
+            out["needs_lead"] = "check_broken: " + why.split(";")[0]
+            out["hint"] = (f"{why}; give it a check that tests the change: `ccx resume {record['run_id']} "
+                           f"\"what to test\" --check \"...\"`")
+        if record["kind"] == "no_changes":
+            st = r.get("status") or "done"
+            out["hint"] = (f"the sub-agent said {st} but changed nothing (no edit, no new file, no commit) since the "
+                           f"run started" + ("; its check " + NO_CHANGES_NOTE if record.get("check") else "") +
+                           " (files .gitignore'd or outside the repo are not seen): if the task was already met, "
+                           f"accept it; otherwise `ccx resume {record['run_id']} "
+                           f"\"nothing was changed: make the change\"`")
+            out["needs_lead"] = f"no_changes: status {st}, nothing changed"
+        if record["kind"] == "no_answer":
+            out["needs_lead"] = "no_answer: the read run returned no answer"
+            out["hint"] = (f"the sub-agent said {r.get('status') or 'done'} but its answer is empty; " +
+                           ("ask again (one-off session: nothing to resume), on another agent or model, or read it "
+                            "yourself" if record.get("ephemeral") else
+                            f"ask again on a stronger tier (`ccx resume {record['run_id']} \"answer the question\" "
+                            f"--tier T2`) or read it yourself"))
+        if record["kind"] == SELF_CHECKED:
+            # P0-8: passed, but on the sub-agent's own yardstick (still ok, exit 0): the lead checks it against the task.
+            # A review told to do just that, which passed, leaves a hint only (the label stays)
+            from .coverage import reviewed_ok
+            if not reviewed_ok(record):
+                out["needs_lead"] = ("ok_self_checked: the check ran only tests the sub-agent wrote or changed in this "
+                                     "run, not independently verified")
+            out["hint"] = (("the review held it against the task text and passed; " if reviewed_ok(record) else "") +
+                           "hold the change against the task text yourself (each name, signature, return value, error "
+                           "and case it states), or give it a check on tests that existed before the run: "
+                           f"`ccx resume {record['run_id']} \"...\" --check \"...\"`")
+        if record["kind"] == "model" and record.get("model_refusal"):
+            out["hint"] = record["model_refusal"]
+        if record["kind"] == "needs_write":
+            out["hint"] = ("read-only run: the sub-agent says it needs to edit files (see summary). If you agree, "
+                           f"run it again with --mode write")
+        if record["kind"] == "env":
+            out["hint"] = env_hint(record)
+            # the lead's cue to stop (2026-10-31 eval pg1: the lead resumed "the shell failure may be transient"
+            # twice, each meeting the same wall): the person fixes the machine first
+            if not record.get("git_held"):           # that one is said below, by gitconfig.note
+                out["needs_lead"] = ("env: " + (env_cause(record.get("env_error"), record.get("to")) or "the sub-agent "
+                                     "could not start a process here") + "; tell the person, and only after they "
+                                     f"fixed it `ccx resume {record['run_id']} --env-fixed`")
+        if record["kind"] in ("quota", "capacity", "timeout", "user_stopped", "interrupted"):
+            why = ("ccx stop" if record["kind"] == "user_stopped" else
+                   "stall detection (no event for run.stall_minutes)" if record.get("stalled") else record["kind"])
+            out["hint"] = (stopped_hint(record) if record["kind"] == "user_stopped" else
+                           env_hint(record) if gitconfig.not_kept(record) else       # #1656: that resume is refused
+                           f"stopped by {why}; continue later with `ccx resume {record['run_id']}`")
+            ra = last.get("retry_after")
+            if ra:
+                out["retry_after"] = ra
+    if record.get("review"):
+        rv = record["review"]
+        out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
+                                            "error", "edited_tests", "downgraded", "skipped", "passed_over") if rv.get(k)}
+        if rv.get("independent") is False and rv.get("note"):     # #1315: not a cross-vendor review, and why
+            out["review"].update(independent=False, note=rv.get("note"))
+        if rv.get("verdict") == "not-run" and (rv.get("same_vendor") or rv.get("independent") is False
+                                               or rv.get("error") == "no reviewer from another vendor installed"):
+            note = "no independent review was completed. Check this change yourself."
+            out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + note
+        if rv.get("review_mode") == "tests":
+            out["review_mode"] = "tests"
+            out["review"].update({k: rv[k] for k in ("review_mode", "tests_written", "tests_run", "tests_failed",
+                                                   "unknown_reasons", "independent", "evidence") if k in rv})
+            if rv.get("verdict") == "unknown":
+                out["needs_lead"] = (((out["needs_lead"] + "; ") if out.get("needs_lead") else "")
+                                     + "test review Unknown: " + "; ".join(rv.get("unknown_reasons") or [])[:240])
+        if rv.get("edited_tests"):                    # a builder that changed existing tests: the lead looks first
+            out["edited_tests"] = rv["edited_tests"]
+    if record.get("cost_chain_error"):
+        out["cost_chain_error"] = record["cost_chain_error"]
+    if record.get("cost_chain"):                  # tokens and $ of the whole fix round chain; tokens above: this run
+        out["cost_chain"] = record["cost_chain"]
+    if record.get("first_review"):
+        out.setdefault("review", {})["first_round"] = {k: record["first_review"].get(k) for k in ("verdict", "issues")}
+        out["fixed_after_review_of"] = record["review_of"]
+    if record.get("kind") == "review_failed":
+        out["hint"] = REVIEW_FAILED_HINT.format(run_id=record["run_id"])
+        first = ((record.get("review") or {}).get("issues") or ["(see review)"])[0]
+        out["needs_lead"] = f"review_failed: {first}"[:300]
+    if record.get("check_not_run"):                # a check from a plan or an agent that ccx did not run
+        out["check_not_run"] = record["check_not_run"]
+    if "check_baseline" in record:
+        out["check_baseline"] = record["check_baseline"]
+    if "check_sensitivity_mode" in record and "check_baseline_seconds" in record:
+        out["check_baseline_seconds"] = record["check_baseline_seconds"]
+    for key in ("check_sensitivity", "check_sensitivity_mode"):
+        if key in record:
+            out[key] = record[key]
+    if record.get("check"):
+        c = record["check"]
+        out["check"] = {"cmd": c["cmd"], "passed": c["passed"], "exit": c["exit"],
+                        **({"weak": c["weak"], "note": c["note"]} if c.get("weak") else {}),
+                        **({"status": "check_broken"} if c.get("broken") else {})}
+        for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
+                    "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
+                    "program_from_task_dir", "stopped", "started"):
+            if key in c:
+                out["check"][key] = c[key]
+        if c.get("sensitivity") == "insensitive":
+            hint = c["sensitivity_hint"]
+            out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + hint
+            out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + hint
+        if c.get("covers"):                         # P1-10: what it ran, and whether the run changed its yardstick
+            from .coverage import text
+            out["check"]["covers"] = text(c["covers"])
+            if c["covers"].get("unknown"):
+                out["check"]["covers_unknown"] = True
+            if c["covers"].get("basis_changed"):
+                out["check"]["basis_changed"] = c["covers"]["edited"]
+            if c["covers"].get("self_authored"):
+                out["check"]["basis"] = SELF_CHECKED_NOTE
+        if c.get("unchanged_tree") and c.get("passed"):
+            # it passed on the tree as it was before the run: no evidence about this run's work
+            out["check"].update(passed=None, status=NO_CHANGES_NOTE)
+        elif c.get("unchanged_tree"):
+            out["check"]["note"] = NO_CHANGES_NOTE
+    if (record.get("namecheck") or {}).get("hits"):     # weak evidence for the lead; mode fail: also the check
+        from .namecheck import line
+        out["namecheck"] = [line(h) for h in record["namecheck"]["hits"][:5]]
+    if record.get("namecheck"):                      # #1188: a changed file the check could not cover is said so
+        from .namecheck import unchecked
+        missed = unchecked(record["namecheck"])
+        if missed:
+            out["namecheck_not_checked"] = missed
+    if record.get("edited_tests") and "edited_tests" not in out:
+        out["edited_tests"] = record["edited_tests"]
+    if worktree_repo(record["cwd"]) is not None:
+        out["worktree"] = record["cwd"]
+        cs = record.get("commit_state")
+        if cs:      # not "commit": batch lanes put the sha of ccx's own per-piece commit there (lanes.walk)
+            out["commit_state"] = commit_note(cs.get("root") or record["cwd"], cs)
+    if record.get("base_note"):                     # --worktree on a dirty project: its check ran on HEAD's code
+        out["base"] = record["base_note"]
+    for key in ("fresh_session", "branch_note", "session_not_held"):    # #1215, #1217, #1216: what this resume found
+        if record.get(key):
+            out[key] = record[key]
+    if record.get("auth_problem"):
+        out["hint"] = f"{record['to']} looks logged out: run `{record['to']} login` on this machine."
+    if record.get("max_usd"):                     # P0-15: --max-usd stopped the chain before its next step
+        m = record["max_usd"]
+        out["max_usd"] = {**m, "note": "budget cap reached"}
+        out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
+                             + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
+        out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
+                       "run; check the work yourself, or go on with "
+                       f"`ccx resume {record['run_id']}{env_ok} \"...\" {livecap.flag(m)} "
+                       f"<{'tokens' if m.get('unit') else 'USD'} for the follow-up>`"
+                       + (f"; {out['hint']}" if out.get("hint") else ""))
+    if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
+        out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
+                           # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
+                           {"usd": _spent(record), **({} if record.get("pipeline") else _tokens(record))}.items()}
+    unpriced = unpriced_cap(record)
+    if unpriced:                                  # #1060: the cap cannot fully hold; nothing is stopped because of it
+        out[KEY_UNPRICED] = unpriced
+    if record.get("max_usd_late"):                # #1616: this CLI could not be stopped by the cap while it worked
+        out["max_usd_late"] = record["max_usd_late"]
+    if record.get("first_review") and (out.get("review") or {}).get("verdict") in ("not-run", "unclear"):
+        # Keep earlier cues (including a budget stop) first; this receipt cue changes no ok or gate.
+        verdict = out["review"]["verdict"]
+        why = "did not run" if verdict == "not-run" else "verdict is unclear"
+        previous = out.get("needs_lead")
+        out["needs_lead"] = ((previous + "; " if previous else "") +
+                             f"repair_review_incomplete: {_fix_progress(record)}, but independent re-review {why}; "
+                             "not independently verified")[:300]
+        previous_hint = out.get("hint")
+        out["hint"] = ((previous_hint + "; " if previous_hint else "") +
+                       "check the fix against the original task yourself before accepting it; "
+                       f"see `ccx show {record['run_id']} --full` and give your verdict "
+                       f"(`ccx verify {record['run_id']} --ok 1|0`)")
+    gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
+    if record.get("git_config_not_compared"):
+        out["git_config_not_compared"] = ("git could not be run or took too long: what this run changed in the "
+                                          "repository's git config is not known")
+    for said in ("repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
+                 else None,
+                 "repo_settings: this run changed " + ", ".join(record["repo_settings_changed"]) + ", which an AI tool "
+                 "loads by itself and which can start programs; the next run of that tool here waits until a person has "
+                 "looked (`ccx held`)" if record.get("repo_settings_changed") else None,
+                 "repo_settings: ccx could not record whether this run changed settings that AI tools load from this "
+                 f"repository: {record['repo_settings_not_compared']}; look at them before the next run"
+                 if record.get("repo_settings_not_compared") else None):
+        if said:
+            out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said
+    if words := (record.get("repo_settings_stop") or {}).get("for_the_person"):
+        out["for_the_person"] = words          # to pass on as it is
+    if not out["ok"] and record.get("state") != "running":
+        # #907 / #909: a variable this run no longer gets may be why it did not finish
+        if cfg is None and any(a.get("env_withheld") for a in atts):
+            try:
+                cfg = load_config()
+            except (OSError, ValueError):      # a broken tiers.toml must not take the receipt with it
+                pass
+        said = childenv.hint(record, cfg)
+        if said:
+            out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + said
+    note = stop_note(record)
+    if note:
+        out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + note
+    from .leadview import receipt_status
+    status = receipt_status(out)
+    if status != out["status"]:
+        out["reported_status"], out["status"] = out["status"], status
+    out["assessment"] = assess(record)          # #1134: read from the record now, never stored back
+    return out
+
+
+def commit_note(wt: str, cs: dict) -> dict:
+    """The receipt's `commit_state` for a --worktree run (#334), as the run left the worktree: sub-agents are told
+    not to commit and a single `ccx run` commits nothing, so the lead sees what is left and how to commit it.
+    (`ccx q` and batch lanes then commit each piece themselves: lanes.commit_block.)"""
+    files = cs.get("uncommitted") or []
+    out = {"state": "uncommitted" if files else "committed", "as_of": "run end", "files": files[:20]}
+    if len(files) > 20:
+        out["more"] = len(files) - 20
+    if files:
+        out["next"] = f"not committed: review, then `git -C \"{wt}\" add <paths>` and `git -C \"{wt}\" commit`"
+    if cs.get("committed"):
+        out["note"] = ("a sub-agent of this run (or of the run it continued) committed in the worktree although told "
+                       "not to: check `git log` there")
+    return out
+
+
+def _fix_progress(record: dict) -> str:
+    status = (record.get("result") or {}).get("status") or "unknown"
+    return "fix completed" if status == "done" else f"fix attempted (status={status})"
+
+
+def _cli_cost_suffix(record: dict) -> str:
+    """` (cli $0.5215)` when the CLI reported its own `total_cost_usd` (`cost_usd`) and it shows differently from ccx's
+    estimate (`ae_usd`) over the attempts that have both (#759); "" when they show the same, or no CLI figure exists
+    (Codex and DeepSeek print none; a run through a provider keeps it empty). After a fix round the chain total has
+    no matching CLI sum, so nothing is added."""
+    if (record.get("cost_chain") or {}).get("ae_usd") is not None:
+        return ""
+    est = cli = 0.0
+    for a in ledger.attempts_of(record):
+        if a.get("ae_usd") is not None and a.get("cost_usd") is not None:
+            est += float(a["ae_usd"])
+            cli += float(a["cost_usd"])
+    return f" (cli ${cli:.4f})" if cli > 0 and f"{cli:.4f}" != f"{est:.4f}" else ""
+
+
+def recap(record: dict, res: dict) -> str:
+    """One line for the end of `ccx run`'s output (its last key), so a lead that pipes it through `tail` still has
+    the run_id: status, check, review, API-equivalent cost and what to run next."""
+    from .leadview import receipt_notes, receipt_outcome, receipt_status
+    c = res.get("check")
+    check = "none" if not c else (NO_CHANGES_NOTE.replace(" ", "-") if c.get("status") == NO_CHANGES_NOTE else
+                                  "passed" if c.get("passed") else
+                                  # #828: ended by `ccx stop`, or never started because of it: not a failure
+                                  ("not-run (stopped)" if c.get("started") is False else "interrupted (no result)")
+                                  if c.get("stopped") else
+                                  f"{'broken' if record.get('kind') == 'check_broken' else 'failed'} (exit {c.get('exit')})")
+    if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
+        check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
+    review = (res.get("review") or {}).get("verdict") or "none"
+    usd = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
+    cc = record.get("cost_chain") or {}
+    if cc.get("ae_usd") is not None:              # after a fix round: what the whole chain cost
+        usd = cc["ae_usd"]
+    lead = f" needs_lead={res['needs_lead'].split(':')[0]}" if res.get("needs_lead") else ""
+    notes = receipt_notes(res)
+    if record.get("first_review") and review == "unclear":
+        notes.append(f"{_fix_progress(record)}; independent re-review=unclear (not independently verified)")
+    receipt = {"ok": record.get("ok"), "kind": record.get("kind"), **res}
+    if receipt.get("kind") == SELF_CHECKED:
+        notes.append("check not independently verified (self-checked)")
+    if receipt.get("kind") == BASELINE_FAILED:
+        notes.append("baseline already fails; no check repair or escalation")
+    if res.get(KEY_UNPRICED):                     # #1060
+        notes.append(f"--max-usd: {res[KEY_UNPRICED]['unknown_attempts']} attempt(s) cost unknown, cap counts the "
+                     f"known ${res[KEY_UNPRICED]['known_usd']:.4f} only")
+    return (f"ccx run {record['run_id']}: status={receipt_status(receipt)} {receipt_outcome(receipt)} "
+            f"check={check} review={review}{lead} cost=~${usd:.4f}{_cli_cost_suffix(record)}"
+            + (f" ({len(cc['runs'])} runs + {cc.get('reviews', 0)} reviews)" if cc.get("ae_usd") is not None else "")
+            + ("; " + "; ".join(notes) if notes else "")
+            + f"; next: {_next(record)}")
+
+
+def _usd(record: dict, res: dict) -> float:
+    cc = record.get("cost_chain") or {}
+    if cc.get("ae_usd") is not None:
+        return cc["ae_usd"]
+    return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
+
+
+def _next(record: dict) -> str:
+    """The recap's next command: the login after an auth failure (the hint says so; `ccx show` did not help), the fix
+    and then a resume after an environment failure, else `ccx show`."""
+    if record.get("auth_problem"):
+        return f"run `{record.get('to')} login` (see hint)"
+    if record.get("git_held"):
+        return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
+    if record.get("kind") == "env":
+        return f"tell the person to fix the environment (see hint); after their fix ccx resume {record['run_id']} --env-fixed"
+    return f"ccx show {record['run_id']}"
+
+
+def human_summary(record: dict, res: dict) -> list[str]:
+    """Three plain lines after `ccx run`'s JSON when its stdout is a terminal (a person reading, not a lead or a
+    script): what came of it, what it cost, what to run next."""
+    from .coverage import reviewed_ok
+    from .leadview import receipt_notes, receipt_outcome, receipt_status, waits_for_the_person
+    if words := waits_for_the_person(res):    # nothing failed: what to look at and the line to copy, and no more
+        return words.splitlines()
+    rid, status = record["run_id"], receipt_status(res)
+    notes, outcome = receipt_notes(res), receipt_outcome(res)
+    said = " ".join(str(res.get("summary") or "").split())
+    said = said if len(said) <= 160 else said[:157] + "..."
+    if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
+        head = f"stopped by ccx stop (acceptance check: {stop_check_state(record)})"
+    elif not res.get("ok"):
+        head = f"not done (status {status}" + (f", {res['kind']}" if res.get("kind") else "") + ")"
+    elif status in ("stopped", "partial") or res.get("kind") in ("check_failed", "check_broken", BASELINE_FAILED):
+        head = f"{status} ({outcome})"
+    else:
+        head = "done"
+    if res.get("ok") and res.get("kind") == SELF_CHECKED:
+        head = ("done, but" if status == "done" else head + ";") + (
+            " its check is not independent: every test it ran was written or changed by the sub-agent")
+    if notes:
+        head += "; " + "; ".join(notes)
+    cost = f"Cost: ~${_usd(record, res):.4f} on {res.get('agent')} {res.get('model')}"
+    if res.get("escalated"):
+        cost += f" (escalated {res['escalated']})"
+    if res.get(KEY_UNPRICED):                     # #1060: same cue as the preview's `Cap:` line
+        cost += f"; --max-usd counts only the known ${res[KEY_UNPRICED]['known_usd']:.4f} ({res[KEY_UNPRICED]['unknown_attempts']} cost unknown)"
+    if (res.get("ok") and status == "done" and outcome == "ok=true"
+            and (res.get("kind") != SELF_CHECKED or reviewed_ok(record))):
+        nxt = f"look at the result, then record your verdict: ccx verify {rid} --ok 1   (wrong: --ok 0)"
+        if stop_note(record):
+            nxt += "; " + stop_note(record)
+    elif res.get("hint"):
+        nxt = res["hint"]
+    else:
+        nxt = f"ccx show {rid} --full"
+    return [f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}",
+            *res.get("for_the_person", "").splitlines()]

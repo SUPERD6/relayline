@@ -498,7 +498,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    Check output retention is also a default addition: `stdout_path`, `stderr_path`, `stdout_truncated`,
    `stderr_truncated`, and `failed_cases`, with at most 2 × 256 KiB of stdout/stderr per check, even with
    baseline comparison off. The existing `tail` is unchanged; see [check records](check-baseline.md).
-   `ok` retains its execution meaning: `compact()` in `ccx/delegate.py` derives it from `exit_ok(record)`,
+   `ok` retains its execution meaning: `compact()` in `ccx/receipt.py` derives it from `exit_ok(record)`,
    excluding worker statuses `blocked` / `failed` and environment failures. `exit_ok()` rejects review issues,
    failed reviews, broken checks, no changes and no answer, but does **not** reject `check_failed`.
    A run can therefore have `ok=true`, a failed check, and exit code 0. `status` is the worker's report with
@@ -919,7 +919,22 @@ busy work. Its failure does not affect hook output. The two steps at the end of 
 (probable verdicts for old unjudged runs, and the `ccx ability` table) run at most once every 10 minutes per hub
 (#1288): their time grows with the ledger. The one visible effect: a run that has just passed the 12-hour line is
 counted as waiting for you (the start's "N runs wait" line, the page) for up to 10 minutes longer than before; `ccx verify
---sweep` judges at once. `CCX_NO_AUTO_ARCHIVE=1` disables only after-run archival;
+--sweep` judges at once. Since #1689 that upkeep (with the expired `ccx now` reader files), the benchmark, catalog and new-models checks,
+and the start's two counts
+(runs waiting for you, projects in the catalog) run in a second small detached process with its own lock, started
+as the hook begins; the hook reads what it wrote (the waiting count's cache, `ccx/start-summary.json`) and each count
+says when it was taken ("counted 14:05"). So a count can be one start late. The waiting count is taken again on the
+spot, as in #1520, when the ledger changed since or it is over 10 minutes old (the process counts it again after
+every start, so it rarely is; since #1746, when a process counts after this start and there is an earlier count, counting it
+on the spot may take 0.6 s of the 2 s, past which the start shows the last count with its time and the process
+writes the next one; run for real on 2026-12-22 on a copy of a real hub, numbers in
+`changes/fix-1746-waiting-share.decision.md`); the project count when the catalog changed or the summary is over 6 hours old (the
+upkeep still runs in the process). While the process is still running, the next start leaves it be. It gives up
+after 5 minutes; when the one an earlier start began left without writing, the hook does the upkeep itself, as
+before. In those three cases one line says why, and which numbers this start counted itself. The process's
+failures and files it cannot write go to `ccx/hook-errors.jsonl` as "start summary" (`ccx doctor`); a second one
+that finds the lock still held after half a second just leaves.
+`CCX_NO_START_SUMMARY=1` keeps all of it in the hook. `CCX_NO_AUTO_ARCHIVE=1` disables only after-run archival;
 `CCX_NO_START_ARCHIVE=1` disables the session-start archive worker. Settings, command options and JSON fields
 are unchanged.
 These paths have offline engineering checks; live-client behavior is not verified. Reproduce the synthetic timing
@@ -1193,8 +1208,8 @@ has nothing in the window; a Windows path too long for plain `open` is now opene
 through a provider, Codex and DeepSeek, other Claude models, and Haiku requests under 100k. Still limited: a built-in
 sub-agent's requests are not itemised (they live in other files and are priced at the flat rate; a run whose Haiku
 requests are all a sub-agent's, like the three streams above, is not changed by this, #814), an attempt stopped
-(`over_budget`, a timeout, `ccx stop`) or gone mid-run has its totals read back from the transcript only, never from
-the stream's placeholders. With no transcript (an ephemeral run, a review, `ccx ask`) its cost is unknown, not 0: the
+(`over_budget`, a timeout, `ccx stop`, out of quota on the way) or gone mid-run has its totals read back from the transcript and its own sub-agents' files only,
+never from the stream's placeholders (#1734). With no transcript (an ephemeral run, a review, `ccx ask`) its cost is unknown, not 0: the
 attempt keeps what its stream surely shows (input and cache counts; output 0) as a known lower bound, marked
 `usage_partial`; Codex with no session file has none (one whose own sub-agent's usage cannot be read is marked the
 same, #1564). Spending caps (`--max-usd`, the queue's budget) count that lower bound and never stop a run because a

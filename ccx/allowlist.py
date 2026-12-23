@@ -7,7 +7,7 @@ models listed for it; an agent that does not appear is not limited. A model is c
 trailing spaces are dropped; case matters; aliases are not expanded). Effort is not part of the list."""
 from __future__ import annotations
 
-from .rungs import EFFORT_NAMES
+from .rungs import parse_entry, parse_list  # noqa: F401 — parse_entry: moved there, old name kept (#1589)
 
 
 class ModelNotAllowed(ValueError):
@@ -17,33 +17,6 @@ class ModelNotAllowed(ValueError):
     def __init__(self, message: str = "", wanted: str | None = None):
         super().__init__(message)
         self.wanted = wanted
-
-
-def parse_entry(entry) -> tuple[str, str]:
-    """One "agent:model" text as (agent, model); ValueError says what is wrong with it."""
-    if not isinstance(entry, str):
-        raise ValueError(f"security.allowed_models: {entry!r} is not a text of the form agent:model")
-    # #1223: a model name may hold ':' (`x:free`), so everything after the first colon is the model, except a last part
-    # that is an effort name: that is still refused, as before (this list does not limit effort)
-    agent, _, model = (x.strip() for x in entry.partition(":"))
-    if ":" not in entry:
-        raise ValueError(f"security.allowed_models: {entry!r} must be agent:model")
-    segments = [x.strip() for x in model.split(":")]
-    if len(segments) >= 2 and (segments[-1] in EFFORT_NAMES or not all(segments)):
-        raise ValueError(f"security.allowed_models: {entry!r} has three parts; write agent:model "
-                         "(this list does not limit effort)")
-    if not agent:
-        raise ValueError(f"security.allowed_models: {entry!r} has no agent before the colon")
-    if not model:
-        raise ValueError(f"security.allowed_models: {entry!r} has no model after the colon")
-    return agent, model
-
-
-def parse_list(items) -> list[tuple[str, str]]:
-    """Every entry of the list as (agent, model); the first bad entry raises ValueError."""
-    if not isinstance(items, (list, tuple)):
-        raise ValueError("security.allowed_models must be a list of agent:model texts")
-    return [parse_entry(x) for x in items]
 
 
 def _known_agents(cfg: dict) -> set[str]:

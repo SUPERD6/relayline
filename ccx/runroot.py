@@ -5,11 +5,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .gitpaths import worktree_repo
+
 
 def project_root(cwd: str | None) -> Path | None:
     """The project a run worked in: worktrees fold back into their repo, then the nearest folder with a .ccx
     folder or a .git; else the folder itself. No subprocess, no writes."""
-    from .workspace import worktree_repo
     if not cwd:
         return None
     try:

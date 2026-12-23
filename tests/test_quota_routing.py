@@ -374,7 +374,7 @@ class TestQuotaRouting(Env):
         # #1199: only installed CLIs are offered (it used to list Claude Code here even when only Codex was there)
         from ccx.cli import parse
         from ccx.commands.delegation import _route
-        with mock.patch("ccx.commands.common.installed_agents", return_value=["codex"]):
+        with mock.patch("ccx.pickable.installed_agents", return_value=["codex"]):
             out = _route(parse(["route", "implement parser"]))
         self.assertIn("codex", out)
         self.assertNotIn("claude", out)
@@ -384,7 +384,7 @@ class TestQuotaRouting(Env):
         inherited = {"ANTHROPIC_BASE_URL": "https://provider.invalid", "ANTHROPIC_API_KEY": "fake-key",
                      "OPENAI_API_KEY": "fake-key", "OPENAI_BASE_URL": "https://provider.invalid",
                      "CLAUDE_CODE_OAUTH_TOKEN": "fake-token"}
-        with mock.patch.dict(os.environ, inherited), mock.patch("ccx.delegate._provider_url", return_value=True):
+        with mock.patch.dict(os.environ, inherited), mock.patch("ccx.childenv._provider_url", return_value=True):
             env = _child_env("claude", "quota-env-test")
         for key in inherited:
             self.assertNotIn(key, env)

@@ -22,7 +22,6 @@ import json
 import os
 import re
 import socket
-import subprocess
 import sys
 import time
 from contextlib import contextmanager
@@ -31,7 +30,7 @@ from pathlib import Path
 from . import ledger, oslock, recover, runners
 from .config import Paths
 from .relay_state import atomic_json
-from .runners import ccx_alive, exe_path, kill_tree, same_process
+from .runners import ccx_alive, kill_tree, same_process
 
 
 class DispatchStopped(RuntimeError):
@@ -101,24 +100,6 @@ def queue_runner(p: Paths, qid: str):
         request.unlink(missing_ok=True)
 
 
-def _same_image(pid: int, child: str | None) -> bool:
-    """With its ccx process gone, is `pid` still the sub-agent it recorded (pids get reused)? Windows only: on POSIX
-    the process group stop kills is the sub-agent's own (start_new_session)."""
-    if os.name != "nt" or not child:
-        return True
-    want = child.lower()
-    if want.endswith((".cmd", ".bat")):
-        want = "cmd.exe"                      # a .cmd shim runs as cmd.exe
-    elif "." not in want:
-        want += ".exe"
-    try:
-        r = subprocess.run([exe_path("tasklist"), "/FI", f"PID eq {int(pid)}", "/FO", "CSV", "/NH"], capture_output=True,
-                           text=True, stdin=subprocess.DEVNULL, timeout=20, encoding="utf-8", errors="replace")
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return r.stdout.strip().strip('"').split('","')[0].lower() == want
-
-
 def _left_json(pid: int, rec: dict, left=None) -> dict:
     """The answer's `left_running`: the number, the command the record says it ran, that ccx ended nothing and, when the
     sub-agent itself had ended but what it started still runs (#1236), those processes."""
@@ -132,7 +113,7 @@ def _left_json(pid: int, rec: dict, left=None) -> dict:
 def _running_fix_round(p: Paths, rec: dict) -> dict | None:
     """#847: the review fix round of this finished run (its own: review_round >= 1 and pointing back at it), when it is
     running now, else None. A `ccx resume` the person started later is no fix round and is not followed."""
-    from .commands.records import _fix_round
+    from .fixrounds import _fix_round
     try:
         fix = _fix_round(p, rec)
     except (OSError, ValueError, KeyError):
@@ -142,9 +123,9 @@ def _running_fix_round(p: Paths, rec: dict) -> dict | None:
 
 def _fix_round_pending(p: Paths, rec: dict) -> bool:
     """#847: the fix round of this finished run may still be about to start: ccx has not written its run.json yet, but
-    the run ended less than records.FIX_ROUND_GRACE ago with issues and a session to fix in, and its ccx is alive. Not
+    the run ended less than fixrounds.FIX_ROUND_GRACE ago with issues and a session to fix in, and its ccx is alive. Not
     when the run says none will start (a stop was requested, or --max-usd kept it back)."""
-    from .commands.records import fix_round_due
+    from .fixrounds import fix_round_due
     try:
         return (not rec.get("stop_requested") and not rec.get("max_usd") and fix_round_due(p, rec)
                 and ccx_alive(rec))
@@ -523,7 +504,7 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
         fix = _running_fix_round(p, rec)
         pending = not fix and _fix_round_pending(p, rec)
         if pending:
-            # the fix round's run.json appears some time after its parent ends (not a few ms: records.FIX_ROUND_GRACE):
+            # the fix round's run.json appears some time after its parent ends (not a few ms: fixrounds.FIX_ROUND_GRACE):
             # look for it for as long as ccx stop waits anyway
             end = time.time() + wait
             while time.time() < end:
@@ -656,7 +637,6 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
             if failed:                                 # as `ccx show`'s field: the record is final, its row is not there
                 out["ledger_row_missing"] = recover.ROW_LATER.format(why=why, days=recover.SWEEP_DAYS)
     if out.get("kind") == "user_stopped" and rec.get("session_id"):
-        from .delegate import stop_check_state, stopped_hint
         if stop_check_state(rec).startswith("passed"):
             # #867: the receipt says "look at the result first" after a passed check; say the same here, before the
             # resume command (which stays: JSON readers may use it)
@@ -674,3 +654,46 @@ def stop(p: Paths, run_id: str, wait: float = 15.0, *, abandon: bool = False,
         # record says it ran (`child`, the program's name), and that ccx ended nothing
         out["left_running"] = _left_json(maybe_pid, rec, maybe_left)
     return out
+
+
+def stop_check_state(record: dict) -> str:
+    """#848: what the acceptance check had come to when `ccx stop` ended the run (from the record's own check)."""
+    chk = dict(record.get("check") or {})
+    if not chk:
+        return "not run"
+    if chk.get("broken"):
+        return "tested nothing"
+    if chk.get("stopped"):                    # ended by the stop itself, or never started because of it
+        return "not run" if chk.get("started") is False else "interrupted, no result"
+    passed = chk.get("passed")
+    if passed is None:
+        return "no result"                    # the check did not finish with a verdict
+    if not passed:
+        return f"failed (exit {chk.get('exit')})"
+    # a pass is called plain "passed" only when the headline would too (leadview.record_headline's reading of the check)
+    if chk.get("unchanged_tree"):
+        return "passed, but on a tree the run left unchanged (no evidence of the work)"
+    covers = chk.get("covers") if isinstance(chk.get("covers"), dict) else {}
+    notes = [text for key, text in (("basis", "only tests the sub-agent wrote or changed"),
+                                    ("basis_changed", "its basis changed"), ("covers_unknown", "what it covers is unknown"),
+                                    ("weak", "weak"), ("status", "flagged"), ("note", "flagged")) if chk.get(key)]
+    notes += [text for key, text in (("self_authored", "only tests the sub-agent wrote or changed"),
+                                     ("basis_changed", "its basis changed"), ("unknown", "what it covers is unknown"))
+              if covers.get(key) and text not in notes]
+    return f"passed, but not independent evidence ({'; '.join(notes)})" if notes else "passed"
+
+
+def stopped_hint(record: dict) -> str:
+    """#848: the receipt's hint for a run `ccx stop` ended: the check's result as it stood, and what to do next. A
+    passed check is not redone: the person looks at the work first (the stop only kept the review and fix round away)."""
+    rid, state = record["run_id"], stop_check_state(record)
+    verdict = (record.get("review") or {}).get("verdict")
+    seen = f"; the review said {verdict}" if verdict else ""
+    if state.startswith("passed"):
+        said = "had passed" if state == "passed" else state
+        return (f"stopped by ccx stop; the acceptance check {said} and nothing more was started after the stop"
+                f"{seen}: look at the result first (`ccx show {rid} --full`), then decide")
+    what = ("no acceptance check had run" if state == "not run" else
+            "the acceptance check was interrupted (no result)" if state.startswith("interrupted") else
+            f"the acceptance check {state}")
+    return f"stopped by ccx stop; {what}{seen}; continue later with `ccx resume {rid}`"

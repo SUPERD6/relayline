@@ -59,7 +59,7 @@ def task_text(p, req, record: dict) -> str:
 
 def copy_source(cwd: Path, dest: Path) -> None:
     """Tracked source + new source only: no builder tests, history or ccx data."""
-    from .review import _git, is_test_file
+    from .changed import _git, is_test_file
     names = _git(cwd, "-c", "core.quotepath=off", "ls-files", "--cached", "--others", "--exclude-standard", "--full-name").splitlines()
     # git paths are relative to the repository root, even for a subdirectory cwd.
     root = Path(_git(cwd, "rev-parse", "--show-toplevel").strip() or cwd)

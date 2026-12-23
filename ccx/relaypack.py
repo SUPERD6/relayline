@@ -12,6 +12,9 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
+from . import ledger
+from .config import Paths
+
 VERSION = 1
 LIMIT = 4000                # characters of the rendered text
 FILES, ISSUES = 20, 5
@@ -65,7 +68,7 @@ def changed(p, record: dict, cwd: Path) -> tuple[list[str], str]:
     """(paths, where they come from): "job" = changed since the job began (the run's own undo snapshot), "git" = no usable
     snapshot, so git's uncommitted files, which may be older than the job; "" = neither could be read."""
     try:
-        from .review import changes
+        from .changed import changes
         from .workspace import run_snapshot
         failed: list[str] = []
         snap = run_snapshot(p, record)
@@ -141,7 +144,6 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     """The packet for whoever goes on with `record`. `task`, `check` and `said` are for a run still going, whose record
     does not hold them yet. Absent facts are absent keys. `job` and `spent_usd` are for the program that reads the
     packet; `render` leaves them out."""
-    from .delegate import _task_text
     from .metering import attempts_of
     cwd = Path(cwd)
     attempts = attempts_of(record)
@@ -248,3 +250,24 @@ def render(pack: dict, limit: int = LIMIT, *, with_task: bool = True) -> str:
     if dropped:
         parts.append(("cut", "Left out for length: " + ", ".join(dropped)))
     return "\n".join(t for _, t in parts)[:limit]
+
+
+def _task_text(p: Paths, prev: dict) -> str | None:
+    """#1215: the task as it was first given (brief.md) to the run being continued, or to the run it continued, followed
+    back; None when none of them has it (a run older than brief.md, a folder cleaned by hand)."""
+    rid, seen = prev.get("run_id"), set()
+    while isinstance(rid, str) and rid == Path(rid).name and rid not in seen and len(seen) < 50:
+        seen.add(rid)
+        try:
+            text = (p.runs / rid / "brief.md").read_text(encoding="utf-8")
+        except OSError:
+            text = ""
+        if text.strip():
+            return text.strip()
+        try:
+            rec = ledger.load_run(p, rid)
+        except (OSError, ValueError):
+            return None
+        # a continued run (a new task in an old session) had a task of its own; what it continued was another one
+        rid = None if rec.get("continued") else rec.get("resumed_from")
+    return None
