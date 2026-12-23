@@ -530,6 +530,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`)."""
     rec, live = None, None
     published = finished = False
+    earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started
 
     def stale():
         return {"id": it["id"], "status": "ignored", "why": "stale_receipt"}
@@ -575,6 +576,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(wq.preserve_branch(it))
         if it.get("why") == "stale_receipt":
             note["why"] = None
+        if not resume and it.get("run"):
+            note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
         batch = (got or {}).get("batch")
         if batch:
             def can_start(q, current):
@@ -615,7 +618,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             # #1681: held just before its first attempt: like a piece refused before it started (Held, below). Not so a
             # held fix round (review_of): the work before it was done and paid for
             why = str(rec.get("error") or gitconfig.said_held(rec["git_held"]))
-            if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why)):
+            if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
+                                                       **earlier)):
                 return stale()
             if got is not None:
                 got["stop"] = {"stopped": "held", "ask": why}
@@ -690,7 +694,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         why = str(e)
         left = {}
         try:
-            _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why))
+            _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
+                                                **earlier))
         except OUT_OF_REACH as e2:
             left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
         if got is not None:
@@ -706,7 +711,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             why, left = str(e), {}
             try:
                 if live:
-                    _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why))
+                    _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
+                                                        **earlier))
             except OUT_OF_REACH as e2:
                 left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
             if isinstance(e, NotInstalled):
@@ -740,7 +746,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 pass
             row["run"] = rec["run_id"]
         elif live and _dropped_empty_run(p, live):
-            pass                                         # its folder was empty and is gone (#1141): no run to name
+            ran = earlier                                # its folder was empty and is gone (#1141): no run to name
         elif live:
             ran = {"run": live}                          # no record yet but the folder holds something: name it
             row["run"] = live
