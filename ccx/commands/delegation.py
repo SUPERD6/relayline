@@ -18,7 +18,7 @@ from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_che
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, tier_spec_safe
 from ..assessment import exit_ok
-from ..delegate import ModelNotAllowed, Request, check_listed, run
+from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, require_installed, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -795,6 +795,8 @@ def _run_task(a, admission, held) -> int:
                                  "only be copied within the same tool); other directions get the context via the brief")
             fork = os.environ["CLAUDE_CODE_SESSION_ID"]
         subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
+        if not dry_run:
+            require_installed(cfg, kw.get("provider") or kw["to"])       # #1658: also before a yes is used up
     # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
     person_proposal = a.proposal if not preauth and not tier_self else None
     approved = bool(admission or a.approved or person_proposal)
@@ -1598,6 +1600,9 @@ def cmd_batch(a) -> int:
         except ModelNotAllowed as e:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
+        except NotInstalled as e:                # #1658: the same for one whose program is not here
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "not_installed"})
+            continue
         if r.reviewer:
             from ..review import check_reviewer
             try:
@@ -1608,6 +1613,7 @@ def cmd_batch(a) -> int:
         r.worktree = isolate(i, t)
         req_tasks.append(t)
         reqs.append(r)
+    absent = _absent(skipped)                    # asked for and not run: exit 2 as before, also when the rest went well
     extra = {"shared_folder": {"ids": shared, "why": SHARED_WHY}} if shared else {}
     if stale:
         extra["stale_base"] = {"ids": stale, "why": STALE_WHY}
@@ -1650,7 +1656,7 @@ def cmd_batch(a) -> int:
             return compact(rec, cfg), rec
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
         _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **extra})
-        return 0 if not any(bad) else 2
+        return 0 if not any(bad) and not absent else 2
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources
         recs, clash = resources.run_gated(p, req_tasks, reqs, lambda r: run(r, p), threads)
@@ -1662,7 +1668,12 @@ def cmd_batch(a) -> int:
     results = [rec if rec in unrun else compact(rec, cfg) for rec in recs]       # the plan's order
     recs = [r for r in recs if r not in unrun]
     _out({"results": results, "do_yourself": skipped, **extra})
-    return 0 if all(exit_ok(rec) for rec in recs) and not unrun else 2
+    return 0 if all(exit_ok(rec) for rec in recs) and not unrun and not absent else 2
+
+
+def _absent(skipped: list[dict]) -> bool:
+    """A task of the plan was left out because its agent's program is not on this machine (#1658)."""
+    return any(s.get("refused") == "not_installed" for s in skipped)
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int) -> int:
@@ -1691,7 +1702,7 @@ def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, ex
     merged_runs = sorted(jobs_merged, key=lambda m: m["run_id"])
     _out({"results": [r for _, r, _ in done], "do_yourself": skipped,
           **({"merged": merged_runs} if merged_runs else {}), **extra})
-    return 0 if all(ok for _, _, ok in done) else 2
+    return 0 if all(ok for _, _, ok in done) and not _absent(skipped) else 2
 
 
 @quota.reading_scope()
