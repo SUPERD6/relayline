@@ -66,7 +66,8 @@ worked in. ccx looks there before the check runs (`ccx/check_programs.py`):
   `cmd /c` too) runs as before, and is named in `program_from_task_dir` when it is new or changed since the run began, or
   nobody can tell: a `build.bat` the task asked for, a changed `gradlew.bat`, a script of yours that is not committed.
   When the check starts such a script, or one the project had, the directory has to stay in the search, so a new file
-  named like a program on PATH is labelled then, not passed over.
+  named like a program on PATH is labelled then, not passed over. A changed file named like a program on PATH is always
+  labelled: something the check starts may use it.
 - `passed` and `exit` say what the command did, but a pass with either field is weak evidence: the headline is
   `UNVERIFIED` until a review by another vendor passed, `[review] mode = auto` asks for one, and the automatic merge
   leaves it to you.

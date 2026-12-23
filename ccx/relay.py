@@ -283,8 +283,10 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     state.atomic_json(run_path, out)
     child = None
     from . import check_programs, gitconfig
+    from .workspace import full_tree
     git_config = gitconfig.state(cwd)       # #1656: never into the record, there are values in it
-    start = check_programs.begin(cwd, current["head"])      # #774
+    # #774: with what was changed and not committed yet, so that isn't laid at the new writer's door
+    start = check_programs.begin(cwd, full_tree(cwd, out["git_timeout_seconds"], tracked_only=True) or current["head"])
     try:
         with run_path.with_suffix(".stdout.log").open("wb") as stdout, run_path.with_suffix(".stderr.log").open("wb") as stderr:
             child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,

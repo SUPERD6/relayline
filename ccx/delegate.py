@@ -1443,7 +1443,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if snap:
             # #774: a run that goes on with other work under a snapshot of its own (a commit in between, a piece on its own)
             if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
-                snap["chain_start"] = check_programs.first_start(p.runs / before)
+                # followed back past a run that ended before it had an undo.json
+                snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
             keep_snapshot(run_dir, snap)
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and (not snap or not (cont or req.side_message)):

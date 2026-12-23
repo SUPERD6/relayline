@@ -75,13 +75,10 @@ def _read(snap: dict) -> Start:
                  tuple(snap["untracked"]) if "untracked" in snap else None)
 
 
-def first_start(run_dir: Path) -> dict | None:
-    """For the undo.json of a run that goes on from the one in `run_dir`: where that work began."""
-    try:
-        snap = json.loads((run_dir / "undo.json").read_text(encoding="utf-8"))
-        return snap.get("chain_start") or {k: snap[k] for k in ("base", "start_tree", "programs", "untracked") if k in snap}
-    except (OSError, ValueError, AttributeError):
-        return None
+def first_start(snap: dict | None) -> dict | None:
+    """For the undo.json of a run that goes on from the one that began with `snap`: where that work began."""
+    return snap and (snap.get("chain_start") or
+                     {k: snap[k] for k in ("base", "start_tree", "programs", "untracked") if k in snap})
 
 
 def _real(folder: Path | str) -> str:

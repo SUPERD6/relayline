@@ -229,16 +229,18 @@ def test_what_an_earlier_run_of_the_same_work_left_is_labelled(repo, on_path, be
 
 
 def test_the_same_for_a_file_that_was_never_committed(repo, on_path, began, tmp_path):
+    def kept():
+        return check_programs.first_start(json.loads((tmp_path / "run" / "undo.json").read_text(encoding="utf-8")))
     began()                                                             # the first run, then its file
     (repo / "tool774.cmd").write_text(CMD)
-    before = check_programs.first_start(tmp_path / "run")
+    before = kept()
     start = began(chain_start=before)                                   # there when the second run began
     assert look(repo, "tool774 x", on_path, start) == look(repo, "pytest", on_path, start) == ("tool774.cmd", ())
     pipeline = Start(before["base"], untracked=())                      # a start that is only a tree says it too
     assert look(repo, "pytest", on_path, start._replace(first=pipeline)) == ("tool774.cmd", ())
     # the person's own, there before the first run already: said only where the check starts it
     began()
-    own = check_programs.first_start(tmp_path / "run")
+    own = kept()
     assert look(repo, "pytest", on_path, began(chain_start=own)) == ("", ())
     assert look(repo, "tool774 x", on_path, began(chain_start=own)) == ("tool774.cmd", ())
 
@@ -412,6 +414,10 @@ def test_the_start_comes_from_the_run_the_caller_or_the_merge(repo, fake_cmd, tm
     (run_dir / "undo.json").write_text(json.dumps({"base": now}))
     out, var = check("tool774 x", repo, log_dir=run_dir, base=Start(base, untracked=()))
     assert var is None and out["program_from_task_dir"] == "tool774.cmd"
+    # what the caller says comes before what the run knows of earlier work
+    (run_dir / "undo.json").write_text(json.dumps({"base": now, "chain_start": {"base": now}}))
+    assert "program_from_task_dir" in check("tool774 x", repo, log_dir=run_dir, base=Start(base, untracked=()))[0]
+    assert not (check("tool774 x", repo, log_dir=run_dir)[0] or {}).get("program_from_task_dir")
 
 
 def test_a_failed_check_says_that_the_new_file_did_not_run(repo, fake_cmd, began):
@@ -435,7 +441,8 @@ def test_a_run_after_a_commit_of_the_persons_has_a_start_of_its_own(repo, tmp_pa
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "by hand")
     snap = workspace.chain_snapshot(p, {"run_id": prev.name}, repo, prev.name)
-    assert check_programs.first_start(prev)["base"] == first and not snap.get("chain_from")
+    assert check_programs.first_start(workspace.run_snapshot(p, {"run_id": prev.name}))["base"] == first
+    assert not snap.get("chain_from")
     assert snap["programs"]["names"] == ["gradlew774.bat", "tool774.cmd"]
 
 

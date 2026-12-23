@@ -669,3 +669,45 @@ class TestResumeAfterRealCacheEndToEnd(Env):
         again = json.loads(self.ccx("undo", second, "--apply").stdout)
         self.assertFalse(again["applied"])
         self.assertEqual({f.name: f.read_text(encoding="utf-8") for f in self.work.iterdir() if f.is_file()}, names)
+
+
+class TestWhereTheWorkBegan(Env):
+    """#774: the start an acceptance check compares with."""
+    def setUp(self):
+        super().setUp()
+        for args in (("init", "-q"), ("config", "user.email", "t@e.invalid"), ("config", "user.name", "t")):
+            _git(self.work, *args)
+        self.commit("init")
+        self.env["CCX_LEAD_SESSION"] = "lead-774"
+
+    def commit(self, name):
+        put(self.work / f"{name}.txt", "x\n")
+        _git(self.work, "add", "-A")
+        _git(self.work, "commit", "-qm", name)
+
+    def snap(self, *args):
+        edit = f"a.py={args[-1]} = 1"
+        r = self.ccx(*args, "--review", "off", env={"FAKE_WRITE": edit, "FAKE_WRITE_RESUMED": edit})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        rid = json.loads(r.stdout)["run_id"]
+        f = self.hub / "ccx" / "runs" / rid / "undo.json"
+        return rid, f, json.loads(f.read_text(encoding="utf-8"))
+
+    def test_a_run_that_ended_before_it_had_a_snapshot_is_looked_past(self):
+        first, _, began = self.snap("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "write", "x")
+        second, f, _ = self.snap("resume", first, "more")
+        f.unlink()
+        self.commit("between")
+        snap = self.snap("resume", second, "again")[2]
+        self.assertIn("chain_broken", snap)
+        self.assertEqual(snap["chain_start"]["base"], began["base"])
+        self.assertNotEqual(snap["base"], began["base"])
+
+    def test_a_new_task_in_the_same_session_is_work_of_its_own(self):
+        task = ("run", "--from", "claude", "--to", "codex", "--tier", "T2", "--mode", "write")
+        first, _, _ = self.snap(*task, "x")
+        self.commit("between")
+        second, f, snap = self.snap(*task, "y")
+        rec = json.loads((f.parent / "run.json").read_text(encoding="utf-8"))
+        self.assertTrue(rec["continued"])
+        self.assertNotIn("chain_start", snap)
