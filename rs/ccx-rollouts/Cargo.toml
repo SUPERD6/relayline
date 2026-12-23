@@ -6,5 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[dependencies]
+# Streaming zstd frames, bounded windows and XXH64 checksums (via twox-hash).
+ruzstd = "0.9.1"
+# Find newlines and the three quoted needles before parsing any JSON.
+memchr = "2.8"
+
 [lints]
 workspace = true

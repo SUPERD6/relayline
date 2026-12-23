@@ -5,7 +5,7 @@ resolver = "3"
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.87" # ruzstd 0.9.1
 license = "MIT"
 
 [workspace.lints.rust]
@@ -20,4 +20,5 @@ print_stderr = "deny"
 lto = "thin"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+# One malformed file must be able to unwind into a defer, even in release.
+panic = "unwind"

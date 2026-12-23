@@ -96,6 +96,11 @@ def decoder_available() -> str:
 
 def describe() -> str:
     """For `ccx doctor`: which decoder would be used."""
+    from . import rustfold
+    return f"{_describe_decoder()}; {rustfold.describe()}"
+
+
+def _describe_decoder() -> str:
     kind = decoder_available()
     if kind == "none":
         bad = _bad_node()
