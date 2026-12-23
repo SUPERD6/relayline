@@ -579,11 +579,11 @@ def _project_of(d: Path, opened: Path) -> Path:
     `opened` (`opened` itself when it is part of a repository)."""
     x = d
     while not _same(x, opened) and x != x.parent:
-        if (x / ".git").exists():
+        if _repo(x):
             return x
         x = x.parent
     top = (scope(opened) or [opened])[-1]
-    if (top / ".git").exists() or _same(d, opened):
+    if _repo(top) or _same(d, opened):
         return opened
     return Path(opened, d.parts[len(opened.parts)])
 
@@ -668,7 +668,12 @@ def _scratch(d: Path, opened: Path) -> bool:
     if any(_within(d, t) and not _within(opened, t) for t in (Path(os.path.realpath(x)) for x in temps)):
         return True
     first = d.parts[len(home.parts):][:1] if _within(d, home) else ("",)
-    return not first or first[0].startswith(".") or first[0] == "AppData"
+    return not first or (first[0].startswith(".") or first[0] == "AppData") and not _within(opened, home / first[0])
+
+
+def _repo(d: Path) -> bool:
+    """Whether `d` is the top of a repository or worktree (no, when this user may not look)."""
+    return os.path.exists(d / ".git")
 
 
 def _main_tree(top: Path) -> Path:
@@ -694,7 +699,7 @@ def _names(opened: Path, worked: list[tuple[Path, Path]], stood: str) -> tuple:
     folder it `stood` in, by the whole way there from `opened` (the first folder on that way says too little)."""
     opened = Path(os.path.realpath(opened))
     cwd = _folder(stood or ".", str(opened))
-    called = (d if cwd and _same(d, cwd) or not (root / ".git").exists() else root
+    called = (d if cwd and _same(d, cwd) or not _repo(root) else root
               for d, root in reversed(worked) if not _same(root, opened))
     return tuple(dict.fromkeys(str(Path(*x.parts[len(opened.parts):])) for x in called))[:2]
 
@@ -906,7 +911,7 @@ def scope(cwd: Path) -> list[Path]:
     for x in (d, *d.parents):
         if x in stop:
             break
-        if (x / ".git").exists():
+        if _repo(x):
             return list(dict.fromkeys((d, x)))
     return [d]
 
