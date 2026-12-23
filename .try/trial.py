@@ -101,6 +101,23 @@ def ready() -> list[str]:
     return out
 
 
+def more_typed() -> bool:
+    """Throw away what was pasted after the first line: it would show up at the prompt once this program ends."""
+    time.sleep(0.2)
+    if os.name == "nt":
+        import msvcrt
+        more = False
+        while msvcrt.kbhit():
+            msvcrt.getwch()
+            more = True
+        return more
+    import select
+    import termios
+    more = bool(select.select([sys.stdin], [], [], 0)[0])
+    termios.tcflush(sys.stdin, termios.TCIFLUSH)
+    return more
+
+
 def ask_key() -> str:
     """The key, typed or pasted without being shown. Never from a pipe: getpass would show it there."""
     if not sys.stdin.isatty():
@@ -108,6 +125,9 @@ def ask_key() -> str:
         return ""
     print(f"会花真钱：合计最多约 {ALL} 美元，预计 0.05 到 0.15。粘贴密钥（终端里点右键），回车就开始；直接回车是不跑。")
     key = "".join(c for c in getpass.getpass("密钥（不会显示）：") if c.isprintable()).strip()
+    if more_typed():
+        print("粘贴的内容不止一行，没有开始。只复制密钥本身，再跑一次。")
+        return ""
     if key and (len(key) < 20 or not key.isascii() or " " in key):
         print("这不像一个完整的密钥，没有开始。")
         return ""
@@ -144,8 +164,9 @@ def wipe(root: Path) -> None:
     """Look for the key in what the trial left behind and take it out; say so when that could not be done."""
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     tops, looked, wiped, left, unread = [root], 0, 0, [], []
+    say("正在查有没有留下密钥（按原文找）……")
     for where in (claude / "projects", claude / "ccx-archive", *Path(tempfile.gettempdir()).glob("claude*")):
-        for d, dirs, _ in os.walk(where):
+        for d, dirs, _ in os.walk(where, onerror=lambda e: isinstance(e, FileNotFoundError) or unread.append(str(e.filename))):
             tops += [Path(d) / x for x in dirs if root.name in x]
             dirs[:] = [x for x in dirs if root.name not in x]
     for top in tops:
@@ -189,25 +210,40 @@ def brief(root: Path, text: str) -> str:
     return str(f)
 
 
+def wait(p: subprocess.Popen) -> tuple[str, str]:
+    """What it printed. In short waits: on Windows a long one lets no Ctrl+C through until it is over. ccx ends each start
+    itself after 600 s; the hour is only for a ccx that hangs, for it is what watches the cap."""
+    end = time.monotonic() + 3600
+    while True:
+        try:
+            return p.communicate(timeout=1)
+        except subprocess.TimeoutExpired:
+            if time.monotonic() > end:
+                raise
+
+
 def ccx(hub: Path, cwd: Path, *args: str) -> tuple[dict, float]:
     t = time.monotonic()
     env = {**os.environ, "CCX_HUB": str(hub), "DEEPSEEK_API_KEY": KEY}
     p = subprocess.Popen([*CCX, *args], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                          errors="replace", env=env)
     try:
-        # ccx ends each start itself after 600 s; this is only for a ccx that hangs: it is what watches the cap
-        out, err = p.communicate(timeout=3600)
+        out, err = wait(p)
     except BaseException:                                         # Ctrl+C too: nothing may go on spending or writing
         signal.signal(signal.SIGINT, signal.SIG_IGN)              # a second Ctrl+C must not cut this or the search short
         say("  正在停下，等它收尾……")
         clean = {k: v for k, v in env.items() if k != "DEEPSEEK_API_KEY"}
-        for stop in ([*CCX, "stop", "--all"], ["taskkill", "/T", "/F", "/PID", str(p.pid)] if os.name == "nt" else None):
-            try:
-                if stop:
-                    subprocess.run(stop, env=clean, capture_output=True, timeout=120)
-            except (OSError, subprocess.TimeoutExpired):
-                say("  没停干净，看一眼有没有留下的 claude 进程，它可能还在花钱。")
-        p.kill()
+        own = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+        try:
+            sure = subprocess.run([*CCX, "stop", "--all"], env=clean, capture_output=True, timeout=120, **own).returncode == 0
+            if os.name == "nt":                                   # what is left of ccx itself; an error when it is gone
+                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=60, **own)
+            p.kill()
+            p.wait(30)
+        except (OSError, subprocess.TimeoutExpired):
+            sure = False
+        if not sure:
+            say("  没停干净：打开任务管理器，看有没有留下的 claude，它可能还在花钱。")
         raise
     out, err = (x.replace(KEY, "[密钥]") for x in (out, err))
     told = "\n    ".join(x for x in err.splitlines() if x.strip() and not x.startswith("ccx: tip"))
@@ -222,7 +258,12 @@ def ccx(hub: Path, cwd: Path, *args: str) -> tuple[dict, float]:
 def spent(hub: Path) -> float:
     """What DeepSeek cost so far, from ccx's own ledger."""
     f = hub / "ccx" / "ledger.jsonl"
-    rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()] if f.is_file() else []
+    rows = []
+    for x in f.read_text(encoding="utf-8", errors="replace").splitlines() if f.is_file() else ():
+        try:
+            rows.append(json.loads(x))
+        except ValueError:                        # stopped while it was being written
+            continue
     return sum((r.get("ae_by_agent") or {}).get("deepseek") or 0 for r in rows)
 
 
@@ -256,7 +297,7 @@ def main() -> int:
         say(f"账户余额，跑之前：{had}；现在：{now or why}（DeepSeek 记账可能晚几分钟）")
         return code
     except (KeyboardInterrupt, subprocess.TimeoutExpired) as e:
-        say(f"{'你按了 Ctrl+C' if isinstance(e, KeyboardInterrupt) else '超时'}，停了。到现在记了 {spent(hub):.4f} 美元（停在半路的那次可能没记上）。")
+        say(f"{'你按了 Ctrl+C' if isinstance(e, KeyboardInterrupt) else '超时'}。到现在记了 {spent(hub):.4f} 美元（停在半路的那次可能没记上）。")
         return 2
     finally:
         signal.signal(signal.SIGINT, signal.SIG_IGN)
