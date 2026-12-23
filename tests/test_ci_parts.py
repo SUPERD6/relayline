@@ -120,3 +120,12 @@ def test_the_workflow_runs_every_part_of_every_cell():
     assert {c[:2] for c in full} == {(o, py) for o in ("ubuntu-latest", "windows-latest", "macos-latest")
                                      for py in ("3.11", "3.12", "3.13")}
     assert "scripts/test_part.py ${{ matrix.part }} --workers auto " in WORKFLOW.read_text(encoding="utf-8")
+
+
+def test_main_has_one_full_run_at_a_time_and_a_started_one_is_not_cancelled():
+    block = WORKFLOW.read_text(encoding="utf-8").split("\nconcurrency:\n", 1)[1].split("\njobs:", 1)[0]
+    settings = [line.partition("#")[0].rstrip() for line in block.splitlines()]
+    # a push to main: the same group for every merge; a run by hand on main: a group per commit; the rest: per ref
+    assert ("  group: tests-${{ github.ref == 'refs/heads/main' && github.event_name != 'push' && github.sha"
+            " || github.ref }}") in settings
+    assert "  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}" in settings
