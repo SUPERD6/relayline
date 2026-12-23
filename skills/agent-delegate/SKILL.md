@@ -162,7 +162,8 @@ sub-agent. The extra requests came from the habits below.
   failed. A `retry` result means the next `ccx q run` retries it. Before a manual resume, wait for the runner
   to stop and park it with `ccx q done <id> --ok 0` (also judges it wrong). A parked piece cannot rejoin
   with `--retry`. Finish it manually, then run `ccx q done <id> --ok 1`. For an unparked piece at the limit use
-  `ccx q run --retry ID --force --reason "what changed"` (see `references/three-way.md`).
+  `ccx q run --retry ID --force --reason "what changed"` (see `references/three-way.md`). A piece ended with
+  `ccx stop` starts again only by name: `ccx q run --retry ID`, when the person wants it.
   `last_run` with `stopped: backpressure` (quota/auth): start nothing new
   until it has reset.
 - **Leave `--review` at its default (auto)**; `--review on` / `--risk visible` only for risky or user-facing work
@@ -243,7 +244,7 @@ A printed result with a `run_id` means that delegation ran: do not send the same
 - `env` = the machine, not the model: the sub-agent's CLI could not start a process (e.g. Codex's Windows sandbox
   helper). ccx did not climb, retry or resume; pass its `hint` to the person (it is not transient: do not retry), and
   only after they fixed it run `ccx resume RID --env-fixed` (without the flag the resume is refused). A
-  `blocked` or `failed` status is never `ok`.
+  `blocked` or `failed` status, or a check that failed, is never `ok`.
 - `verification: not-run` = unverified — say so.
 - A `review` field is the independent review (unless it says `independent: false`: only one vendor was installed, so a
   fresh session of the same vendor read it; say so, it is not a cross-vendor review): `pass` (its notes are optional reading) or `issues` with

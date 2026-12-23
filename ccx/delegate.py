@@ -123,6 +123,7 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
     queue lanes, ...) do not ask. For everyone: another process's hold on the session (#1216, take_session) and a
     sub-agent left running by a run whose ccx process is gone (#1213; not_agent: see _in_session)."""
     from . import sessionguard
+    from .stop import asked, way_on
     sid = prev.get("session_id")
     # the hold and the claim are read before the records: a run that writes its record in between is then still seen
     held = sessionguard.held_elsewhere(p, session_key(prev))       # #1216: another ccx is preparing or running in it
@@ -141,7 +142,7 @@ def refuse_if_busy(p: Paths, prev: dict, claims: bool = False, not_agent: tuple[
             f"run {busy}'s ccx process is gone, but the sub-agent it started (process {pid}) is still running in that "
             "session and folder: starting another one now would put two agents to work on the same files. End it with "
             f"`ccx stop {busy}` (that process and the ones it started, nothing else), or wait until it ends, then "
-            f"`ccx resume {mine}`. What it changes meanwhile stays in the folder (`git status`).")
+            f"`{way_on(prev) if asked(p, prev) else 'ccx resume ' + str(mine)}`. What it changes meanwhile stays in the folder (`git status`).")
     if found:
         from .recover import may_be_left
         busy, left = found

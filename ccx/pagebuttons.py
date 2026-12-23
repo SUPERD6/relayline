@@ -13,11 +13,12 @@ from .viewdata import _q
 RUNS = {("verify",): "record", ("stop",): "record", ("q", "done"): "record", ("q", "budget"): "record",
         ("handoff",): "record",       # U7: the switch-lead panel; writes a note in the project, starts nothing
         ("undo",): "record", ("q", "accept"): "long",
-        ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend"}
+        ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend",
+        ("q", "run"): "spend"}        # q run --retry ID: a piece that was stopped, which q resume leaves alone
 
 PERSON_KINDS: dict[tuple, str | None] = {
     ("verify",): "verify", ("q", "done"): "accept", ("q", "accept"): "merge", ("undo",): "undo",
-    ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend",
+    ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend", ("q", "run"): "spend",
     ("stop",): None, ("handoff",): None, ("q", "budget"): None,
 }
 
@@ -32,7 +33,7 @@ def _button_key(argv: list[str]) -> tuple[str, ...]:
     # Only a person at the CLI may lift a pause. argparse accepts abbreviated long options too.
     if words[:1] == ["stop"] and any(arg in ("--l", "--li", "--lif", "--lift") for arg in argv):
         return ()
-    if argv[1:3] == ["q", "--cwd"]:                  # ccx q --cwd ROOT resume
+    if argv[1:3] == ["q", "--cwd"]:                  # ccx q --cwd ROOT resume | run
         words = ["q", *argv[4:5]]
     return tuple(words[:2] if words[:1] == ["q"] else words[:1])
 

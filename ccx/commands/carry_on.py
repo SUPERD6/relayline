@@ -103,7 +103,7 @@ def begin(p, a, held) -> dict | None:
         _stopped(tool, session, st)
     sure = here is None and bool(a.cwd and a.carry_on.partition(":")[2])        # both named: the person knows it is here
     if not sure:
-        _of_here(tool, session, here, place, cwd)
+        _of_here(a, tool, session, here, place, cwd, [] if here or place else whereabouts.likely(tool, f, cwd, st))
     if not a.again:
         _not_yet(p, tool, session, takeover.stopped_at(st, f))
     if a.bg:
@@ -268,8 +268,16 @@ def _read(p, tool: str, session: str, cwd: Path) -> tuple[Path, str, dict]:
 
 
 def _stopped(tool: str, session: str, st: dict | None) -> None:
-    """Its last turn ended, on a limit, an error, by the person or finished. One without an end may still be running,
-    and one that waits for an answer goes on when it gets it."""
+    """Its last turn ended, on a limit, an error, by the person or finished, and so did all it had started. A turn
+    without an end may still be running, one that waits for an answer goes on when it gets it, and what runs on in the
+    background changes files or, when it ends, wakes the one that started it. That is asked of the whole conversation,
+    not of its last turn alone: a needless question costs a word, two at once cost work."""
+    if st and st["going"]:
+        kinds = [x["kind"] for x in st["going"].values()]
+        what = ", ".join(f"{n} {k}{'s' if n > 1 else ''}" for k in dict.fromkeys(kinds) for n in (kinds.count(k),))
+        raise ValueError(f"{tool}'s conversation {session} started something that was not seen to end ({what}): it may "
+                         "still be running, and may go on by itself when that ends. Two at once would undo each other's "
+                         "edits, so nothing was started: make sure it is stopped, that too, then add --old-stopped")
     turn = st["turn"] if st else None
     if turn in ("stopped", "done", "interrupted"):
         return
@@ -279,16 +287,62 @@ def _stopped(tool: str, session: str, st: dict | None) -> None:
                      "edits, so nothing was started: make sure it is stopped, then add --old-stopped")
 
 
-def _of_here(tool: str, session: str, here: bool | None, place: Path | None, cwd: Path) -> None:
+def _of_here(a, tool: str, session: str, here: bool | None, place: Path | None, cwd: Path, maybe: list[Path]) -> None:
     if here:
         return
     tree = folderhold.tree(cwd)[0]
+    lines = "\n".join(f"  {_line(a, tool, session, x)}" for x in ([place] if place else maybe or [tree]))
+    # the answer is JSON, where a quote and a backslash are written differently: here they can be copied
+    print("ccx: nothing was started. " + (f"It was at work in {place}; to go on there:" if place else
+          "To go on in the folder you know it was in:") + f"\n{lines}", file=sys.stderr, flush=True)
     if place:
-        raise ValueError(f"{tool}'s conversation {session} was at work in {place}, not in {tree}. Nothing was started: "
-                         f"--carry-on {tool}:{session} --cwd \"{place}\" goes on with it there")
+        raise ValueError(f"{tool}'s conversation {session} was at work in {place}, not in {tree}. Nothing was started. "
+                         f"This goes on with it there:\n{lines}")
+    here = [os.path.normcase(x) == os.path.normcase(tree) for x in maybe]
+    seems = ("Most of what it did seems to have been in one of these" + (", the first being this folder" if here[0] else "")
+             + ": when you know which it was, run its line" if len(maybe) > 1 else
+             f"What can be told points to {'this folder' if here[0] else maybe[0]}: when you know it was there, run" if maybe else
+             "When you know it was in this folder, run")
     raise ValueError(f"ccx cannot tell in which one folder {tool}'s conversation {session} was at work. Nothing was "
-                     f"started. When you know it was this one, say so: --carry-on {tool}:{session} --cwd \"{tree}\". Else "
-                     + BY_HAND.format(tool=tool, session=session))
+                     f"started. {seems}\n{lines}\nElse {BY_HAND.format(tool=tool, session=session)}")
+
+
+def _line(a, tool: str, session: str, folder: Path) -> str:
+    """The command as it was typed, with the conversation and the folder named, to be pasted into bash or PowerShell."""
+    named = f'--carry-on {tool}:{session} --cwd {_quoted(str(folder), True) or chr(34) + str(folder) + chr(34)}'
+    more = f" --mode {a.mode}" if a.mode else ""
+    if a.autonomy:
+        more += f" --autonomy {a.autonomy}"
+    elif getattr(a, "_level", None):        # for the --project that is left out below
+        named += f" --autonomy {a._level(folder)}"
+    out, left, words = [], [], iter(getattr(a, "_typed", None) or ["run", "--carry-on", tool, "--to", a.to])
+    for word in words:
+        name, given, _ = word.partition("=")
+        if word == "--":
+            out += [word, *map(_quoted, words)]
+            break
+        if name.startswith("--") and name not in ("--carry-on", "--cwd", "--project", "--to", "--mode", "--autonomy"):
+            left.append(name)
+        if name in ("--carry-on", "--cwd", "--project"):      # a project is another way to name a folder
+            if not given:
+                next(words)
+            out += [named] if name == "--carry-on" else []
+        else:
+            out.append(_quoted(word))
+    line = "ccx " + " ".join(x or "" for x in out)
+    if None in out or len(line) > 600 or redact(line, *_SECRETS) != line:
+        left = ", ".join([*dict.fromkeys(left), *(["your own words"] if a.brief else [])])
+        return f"ccx run {named} --to {a.to}{more}    (and give again: {left})"
+    return line
+
+
+def _quoted(word: str, always: bool = False) -> str | None:
+    """`word` as bash and PowerShell both read it and hand it on; None when there is no such way, or for `-` (stdin)."""
+    if not always and re.fullmatch(r"[\w./:=+-]+", word):
+        return word if word != "-" else None
+    if re.search("[\"'\n\u2018-\u201f]|\\s.*\\\\$", word):     # PowerShell takes the curly ones for quotes too
+        return None
+    return f"'{word}'" if re.search(r"[$`!]|\\$|\\\\", word) else f'"{word}"'
 
 
 def _not_yet(p, tool: str, session: str, since: float) -> None:

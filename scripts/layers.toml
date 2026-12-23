@@ -153,6 +153,7 @@ work = [
     "fixrounds",
     "folderhold",
     "whereabouts",
+    "shelltext",
     "git_pending",
     "grantcheck",
     "guardrails",

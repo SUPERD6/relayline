@@ -19,6 +19,7 @@ from test_show_wait import _rec  # noqa: E402
 
 from ccx import queue as wq  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
+from ccx.config import Paths  # noqa: E402
 
 
 class TestShowAny(Env):
@@ -386,7 +387,7 @@ class TestLiveRunId(unittest.TestCase):
         workqueue.resolve = lambda spec, caller, p, cfg: ({"to": "codex"}, {})
         workqueue.run = fake_run
         workqueue.compact = lambda rec: {"status": "done", "summary": "ok"}
-        res = workqueue._one(wq.load(self.root)["items"][it["id"]], self.root, "claude", None, {})
+        res = workqueue._one(wq.load(self.root)["items"][it["id"]], self.root, "claude", Paths(self.root / "hub"), {})
         self.assertTrue(seen["live"])
         self.assertEqual(seen["live"], seen["req"])
         self.assertEqual(res["run"], seen["live"])

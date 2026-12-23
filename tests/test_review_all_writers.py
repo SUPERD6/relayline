@@ -148,6 +148,31 @@ def test_fix_round_keeps_both_writers(tmp_path, monkeypatch):
     assert not preview["can_merge"]
 
 
+@pytest.mark.parametrize("rounds, ok, counts", [(1, True, True), (0, True, False), (1, False, False), (None, True, False)])
+def test_who_only_argued_in_a_fix_round_does_not_judge_that_answer(rounds, ok, counts):
+    """codex wrote, a review found problems, codex was cut off fixing them and claude went on: it left the files alone."""
+    rec = {"to": "claude", "review_round": rounds, "prior_writers": ["codex"], "attempts": [
+        {"agent": "codex", "vendor": "openai", "ok": False, "kind": "quota", "started_at": 1},
+        {"agent": "claude", "vendor": "anthropic", "ok": ok, "kind": "ok" if ok else "error", "started_at": 2,
+         "contributed": False, "contribution_check": writers.HANDOFF_CONTENT_CHECK}]}
+    who = writers.implementation_writers(None, rec, {})
+    assert ({w.agent for w in who} == {"codex", "claude"}) is counts
+    assert writers.writer_vendor("claude", who, {}) is counts                     # so it is no candidate ...
+    said = {"by": "claude:haiku:low", "verdict": "pass"}
+    review.mark_independence(said, who, {"ok": True, "agent": "claude", "attempts": [
+        {"agent": "claude", "vendor": "anthropic", "ok": True, "kind": "ok"}]}, False)
+    assert (said.get("independent") is False) is counts                           # ... and marked when it is the only one
+
+
+def test_an_argument_that_did_not_stand_makes_no_writer():
+    same = {"contributed": False, "contribution_check": writers.HANDOFF_CONTENT_CHECK}
+    rec = {"to": "antigravity", "review_round": 1, "prior_writers": ["codex"], "attempts": [
+        {"agent": "claude", "vendor": "anthropic", "ok": True, "kind": "ok", "started_at": 1, **same},
+        {"agent": "claude", "vendor": "anthropic", "ok": False, "kind": "quota", "started_at": 2, **same},
+        {"agent": "antigravity", "vendor": "google", "ok": True, "kind": "ok", "started_at": 3}]}
+    assert {w.agent for w in writers.implementation_writers(None, rec, {})} == {"codex", "antigravity"}
+
+
 def test_legacy_attempt_with_custom_vendor_counts_as_writer(tmp_path):
     cfg = {"providers": {"builder": {"vendor": "anthropic"}}}
     rec = {"run_id": "legacy", "attempts": [{"agent": "builder", "kind": "quota"}, {"agent": "codex"}]}
