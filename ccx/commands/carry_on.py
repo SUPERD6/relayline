@@ -15,7 +15,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from .. import folderhold, takeover, whereabouts
+from ..changed import is_test_file
 from ..config import paths
+from ..testrules import is_test_settings
 from ..transcript import VALUE, redact, redacted
 
 # with these the text of the task, or the folder it is done in, comes from somewhere else
@@ -81,7 +83,8 @@ def check(a) -> None:
 
 def begin(p, a, held) -> dict | None:
     """Take the folder (`held` keeps it until the run has ended), find the conversation and make it the task (a.brief).
-    Gives {"from", "session", "words": what was asked for besides}; None without --carry-on."""
+    Gives {"from", "session", "words": what was asked for besides, "tests": the test files changed there}; None without
+    --carry-on."""
     found = os.environ.pop(ENV, "")             # taken away: it is not for what this run starts
     if not getattr(a, "carry_on", None):
         return None
@@ -108,7 +111,25 @@ def begin(p, a, held) -> dict | None:
     a.brief, a.brief_file = [_task(tool, session, redacted(page, *_SECRETS) + _ran(st), said, words, sure)], None
     _mode(p, a, tool, session, st, cwd)
     a.new, a.force = True, True                 # asked for by name: no advice to do it oneself instead
-    return {"from": tool, "session": session, "words": words}
+    return {"from": tool, "session": session, "words": words,
+            "tests": _tests(said.get("files") or [], cwd) if a.mode == "write" else []}
+
+
+def _tests(files: list[str], cwd: Path) -> list[str]:
+    """The test files and test settings among those the conversation changed. This run's own comparison begins with
+    them as they are now, so neither its result nor its review would say that they were changed."""
+    top = str(folderhold.tree(cwd)[0])
+    names = []
+    for f in map(str.strip, files):
+        if os.path.isabs(f):
+            try:
+                f = os.path.relpath(os.path.realpath(f), top)
+            except ValueError:                          # on another drive
+                continue
+        f = f.replace("\\", "/").removeprefix("./")
+        if not f.startswith("../") and (is_test_file(f) or is_test_settings(f)):
+            names.append(f)
+    return list(dict.fromkeys(names))
 
 
 def _mode(p, a, tool: str, session: str, st: dict | None, cwd: Path) -> None:
@@ -209,7 +230,7 @@ def _read(p, tool: str, session: str, cwd: Path) -> tuple[Path, str, dict]:
     from .memory import _missed, _printed, transcript_handoff
     unread, said = [], {}
     got = transcript_handoff(p, project.find_root(cwd) or learn.cp_root(cwd), tool, session, PAGE, False, where=cwd,
-                             unread=unread, said=said)
+                             unread=unread, said=said, on_disk=False)       # it is to look at git itself (HEAD)
     if got is None:
         raise ValueError(f"no conversation {session} of {tool} was found{_missed(unread)}. Nothing was started")
     f, page = got

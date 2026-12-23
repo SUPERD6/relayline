@@ -288,12 +288,13 @@ def cmd_fresh(a) -> int:
 def transcript_handoff(p, root: Path, agent: str, session: str | None = None, max_chars: int | None = None,
                        use_model: bool = True, where: Path | None = None,
                        unread: list | None = None, skip: list | None = None,
-                       said: dict | None = None) -> tuple[Path, str] | None:
+                       said: dict | None = None, on_disk: bool = True) -> tuple[Path, str] | None:
     """(session file, handoff text) assembled by code from `agent`'s newest main session in `where` (the lead's own
     folder) or else `root`. They differ in a git worktree inside the main checkout: the project layer is the main
     checkout's, but the lead's session and its git state belong to the worktree. `skip`: session ids passed over
     (#1741: the conversation asking, so a tool reads its own earlier one). `said` gets what the session file holds and
-    `continued_from`, the conversation it took its goal from, for a caller that gives them on whole."""
+    `continued_from`, the conversation it took its goal from, for a caller that gives them on whole. `on_disk`: see
+    `transcript.build`."""
     from .. import ledger, queue, transcript
     import contextlib
     import io
@@ -343,7 +344,7 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
     if said is not None:
         said.update(d, continued_from=earlier)
     return f, transcript.build(d, here, f, unfinished, cap, runs=session_runs(p, d.get("session")),
-                               continued_from=earlier)
+                               continued_from=earlier, on_disk=on_disk)
 
 
 def _earlier_goal(p, here: Path, agent: str, d: dict, hops: int = 3) -> tuple[str, str, str, bool] | None:

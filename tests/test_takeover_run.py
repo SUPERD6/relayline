@@ -4,6 +4,7 @@ import contextlib
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from ccx.config import Paths, load_config
 from ccx.cliparts import Outcome
 from test_adapters import AdapterEnv
 from test_ccx import FAKES
+from test_takeover import CSID, QUOTA_CLAUDE, TOOL, claude_lines
 
 CRASH = '''import os, runpy, sys
 from pathlib import Path
@@ -269,6 +271,34 @@ class TestRun(AdapterEnv):
         self.assertIn("node (12) still runs and may edit the files; git_config: settings", rec["takeover"]["not_switched"])
 
     def test_a_hook_changed_by_the_agent_that_stops_midway_hands_nothing_on(self):
+        self.stops_midway_after_a_new_hook()
+        out = json.loads(self.write("--review", "off").stdout)
+        self.nobody_went_on(out)
+
+    def test_nor_does_one_that_was_only_to_read(self):
+        self.stops_midway_after_a_new_hook()
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", "--cwd", str(self.repo), "look")
+        self.nobody_went_on(json.loads(r.stdout))
+
+    def test_nor_one_that_only_read_and_carried_on_a_conversation(self):
+        self.stops_midway_after_a_new_hook()
+        here = str(self.repo.resolve())
+        f = Path(self.env["CLAUDE_CONFIG_DIR"]) / "projects" / re.sub(r"[^A-Za-z0-9]", "-", here) / f"{CSID}.jsonl"
+        f.parent.mkdir(parents=True)
+        f.write_text("".join(json.dumps({"cwd": here, **x}) + "\n" for x in claude_lines(*TOOL, QUOTA_CLAUDE)),
+                     encoding="utf-8", newline="")
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", "--cwd", str(self.repo),
+                     "--carry-on", f"claude:{CSID}")
+        out = json.loads(r.stdout)
+        self.assertEqual(out["route"]["carried_on"]["session"], CSID, r.stderr)
+        self.nobody_went_on(out)
+
+    def nobody_went_on(self, out):
+        self.assertFalse(out["ok"])
+        self.assertEqual((out["kind"], out["git_held"]), ("env", ["hooks/pre-commit"]), out)
+        self.assertEqual((self.calls_of("codex"), self.calls_of("claude")), (1, 0))
+
+    def stops_midway_after_a_new_hook(self):
         hook = self.repo / ".git" / "hooks" / "pre-commit"
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
         f = self.tmp2 / "codex_crash.py"
@@ -278,11 +308,6 @@ class TestRun(AdapterEnv):
         os.chmod({str(hook)!r}, 0o755)
         os._exit(9)"""), encoding="utf-8")
         self.crashing("claude", "fake_claude.py", ())
-        r = self.write("--review", "off")
-        out = json.loads(r.stdout)
-        self.assertFalse(out["ok"])
-        self.assertEqual((out["kind"], out["git_held"]), ("env", ["hooks/pre-commit"]), r.stdout)
-        self.assertEqual((self.calls_of("codex"), self.calls_of("claude")), (1, 0))
 
     def test_the_packet_carries_the_check_that_failed_before(self):
         self.crashing("codex", "fake_codex.py", tuple(range(2, 9)))

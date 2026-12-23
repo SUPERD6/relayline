@@ -17,12 +17,14 @@ import json
 import os
 
 from .assessment import assess, review_shown, task_program
+from .testrules import edited_before
 
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
 NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the worktree path and stays whole
 # any of these in a result means the lead has something to look at: the whole result goes out
 ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_blocked", "cost_chain_error",
+             "edited_tests_before",      # by the conversation this run carries on: not in what it changed itself
              "base", "retry_after", "open_questions", "next_step", "brief_warnings", "credential_guard_warnings",
              "changed_meanwhile",        # files written while a read-only run worked (#1228)
              "autonomy", "project",      # an L2 merge's outcome (merged, why not, undo), a project's approval rules
@@ -196,7 +198,7 @@ def receipt_headline(res: dict) -> str:
         return "SELF_CHECKED"
     namecheck = res.get("namecheck") or {}
     hits = namecheck.get("hits") if isinstance(namecheck, dict) else namecheck
-    if res.get("edited_tests") or hits:
+    if res.get("edited_tests") or res.get("edited_tests_before") or hits:
         return "UNVERIFIED"
     checked = (check.get("passed") is True and not any(check.get(k) for k in
                ("weak", "status", "note", "basis_changed", "covers_unknown")) and not task_program(check))
@@ -223,7 +225,7 @@ def record_headline(record: dict) -> str:
         check["status"] = "check_broken"
     if check.get("unchanged_tree") and check.get("passed"):
         check["passed"] = None
-    return receipt_headline({**record, "check": check,
+    return receipt_headline({**record, "check": check, "edited_tests_before": edited_before(record),
                              "ok": exit_ok({"ok": False, **record}) and record.get("kind") != "env",
                              "status": "running" if record.get("state") == "running" else
                              (record.get("result") or {}).get("status"),

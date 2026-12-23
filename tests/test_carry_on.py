@@ -14,7 +14,7 @@ from test_ccx import FAKES
 from test_takeover import (CSID, DONE_CLAUDE, DONE_CODEX, HOUR, QUOTA_CLAUDE, QUOTA_CODEX, SID, TOOL, Base,
                            claude_lines, codex_lines)
 
-from ccx import folderhold, ledger, nested, oslock, sessionguard, whereabouts
+from ccx import folderhold, leadview, ledger, nested, oslock, sessionguard, whereabouts
 from ccx.config import Paths
 from ccx.runners import pid_alive
 
@@ -81,6 +81,34 @@ class TestWhatIsCarriedOn(Case):
         r = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T1", "--review", "off", "--carry-on", "codex")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual(json.loads(r.stdout)["route"]["carried_on"], {"from": "codex", "session": SID})
+
+    def test_tests_changed_before_it_took_over_are_named(self):
+        """Its comparison begins with what it found, so what the one before did to a test is in no `edited_tests`."""
+        for x in ("tests/test_parser.py", "pytest.ini", "parser.py"):
+            f = self.work / x
+            f.parent.mkdir(exist_ok=True)
+            f.write_text("x = 1\n", encoding="utf-8", newline="")
+        for args in (["init", "-q"], ["add", "parser.py", "pytest.ini", "tests"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        outside = self.work.parent / "elsewhere" / "tests" / "test_x.py"
+        self.claude(claude_lines(*self.edited(self.work / "tests" / "test_parser.py", "parser.py", "./pytest.ini", outside),
+                                 QUOTA_CLAUDE))
+        named = ["tests/test_parser.py", "pytest.ini"]
+        self.env.update(FAKE_TOUCH="1", FAKE_WRITE=f"{self.work / 'parser.py'}=x = 2")
+        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T1", "--review", "on", "--check",
+                     f'"{sys.executable}" -c pass', "--carry-on", f"claude:{CSID}", "--cwd", self.cwd)
+        out = json.loads(r.stdout)
+        self.assertEqual((out["edited_tests_before"], out.get("edited_tests")), (named, None), r.stderr)
+        self.assertEqual(out["headline"], "UNVERIFIED", out)
+        asked = [c["prompt"] for c in self.calls() if "test files or test settings were changed there" in c.get("prompt", "")]
+        self.assertEqual(len(asked), 1, out)
+        self.assertIn(", ".join(named) + ". Open them.", asked[0])
+        rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
+        self.assertEqual((leadview.record_headline(rec), rec["route"]["carried_on"]["tests"]), ("UNVERIFIED", named))
+        # one that only looks changes nothing that would have to be judged
+        r = self.ccx(*TO_CODEX, "--mode", "read", "--again", "--carry-on", f"claude:{CSID}", "--cwd", self.cwd)
+        self.assertNotIn("edited_tests_before", json.loads(r.stdout), r.stderr)
 
     def test_what_the_person_asked_is_given_whole_and_only_they_ask(self):
         long = "fix the parser. " + "Mind the tabs. " * 200 + "Do not push."

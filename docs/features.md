@@ -1018,7 +1018,11 @@ the conversation of Claude Code's that stopped midway in this folder. The task i
 there (secrets masked; over about 24,000 characters the middle is left out and it says so), then, as information only, the
 page the read-only command above makes, and your own words when you write some (as text, `--brief-file`, or without
 `--bg` also `-` for stdin).
-It is a run like any other (check, review, `--bg`, undo). When that conversation could only read (a read run of ccx's,
+It is a run like any other (check, review, `--bg`, undo). What the check is marked with (`edited_tests` and the like), the
+review and the undo count from the moment it took over: what the conversation before it had changed is not in them. Test
+files and test settings that one had changed are named in the result (`edited_tests_before`, so no `DONE`) and to the
+reviewer, who is asked to open them; only those it changed with an editing tool, since a command (`sed -i`) does not say
+which files it changed. When that conversation could only read (a read run of ccx's,
 Codex in its read-only mode, Claude Code's plan mode), the next one only reads too; else, or when it is not known, it may
 change files. ccx says which before it starts, and `--mode read` or `--mode write` decides it. Rather than guess, it starts nothing and says what to give
 when:

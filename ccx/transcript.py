@@ -568,8 +568,9 @@ def goal_of(users: list[str]) -> int | None:
 
 
 def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int = MAX_CHARS, runs: str = "",
-          continued_from: tuple[str, str, str, bool] | None = None) -> str:
-    """`continued_from` = (tool, session id, its goal or '', read): where a session whose first message only asked to
+          continued_from: tuple[str, str, str, bool] | None = None, on_disk: bool = True) -> str:
+    """`on_disk` False: no git is started in `root`, and the part that says what is changed there is left out.
+    `continued_from` = (tool, session id, its goal or '', read): where a session whose first message only asked to
     continue took its work from (#1694); `read` False = that session's file could not be read here."""
     users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
     while len(users) > 2 and only_continue(users[-1]) and only_continue(users[-2]):
@@ -604,8 +605,8 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     recent = users[-3:] if len(users) > 1 else []
     earlier = users[1:-3] if len(users) > 4 else []
     files = list(dict.fromkeys(d["files"]))
-    status = _git(root, "status", "--short")
-    stat = _git(root, "diff", "--stat")
+    status = _git(root, "status", "--short") if on_disk else ""
+    stat = _git(root, "diff", "--stat") if on_disk else ""
     parts = [
         f"_Auto-assembled from the {d['agent']} session file by `ccx handoff --from-transcript` "
         f"({time.strftime('%Y-%m-%d %H:%M')}); the agent did not write it. Check before trusting: the files exist, "
@@ -620,8 +621,8 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         "## Files it changed\n" + ("\n".join(f"- {f}" for f in files[-25:]) or "(none recorded)")
         + ("\n\nLast failed commands:\n" + "\n".join(f"- `{x['cmd'][:160]}` (exit {x['exit']}): {x['out'][-160:]}"
                                                      for x in d["failed"][-3:]) if d["failed"] else ""),
-        "## On disk now\n```\n" + (status or "(clean or not a git repository)") + "\n```"
-        + (f"\n```\n{stat}\n```" if stat else ""),
+        *(["## On disk now\n```\n" + (status or "(clean or not a git repository)") + "\n```"
+           + (f"\n```\n{stat}\n```" if stat else "")] if on_disk else []),
     ]
     if runs:
         parts.append("## ccx runs from this conversation (newest last)\n" + runs)
