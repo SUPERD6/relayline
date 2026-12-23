@@ -1,0 +1,52 @@
+# Not for main: the trial script against a fake local model, and the line that stores a key, with a made-up value. No real key.
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-deepseek-trial"]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: key line, Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          function Read-Host { param($p, [switch]$AsSecureString) ConvertTo-SecureString " made-up-51 " -AsPlainText -Force }
+          [Environment]::SetEnvironmentVariable('DEEPSEEK_API_KEY',[Net.NetworkCredential]::new('',(Read-Host 'key' -AsSecureString)).Password.Trim(),'User')
+          [Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY','User') -eq 'made-up-51'
+          [Environment]::SetEnvironmentVariable('DEEPSEEK_API_KEY',$null,'User')
+          $null -eq [Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY','User')
+      - name: key line, PowerShell 7
+        shell: pwsh
+        run: |
+          function Read-Host { param($p, [switch]$AsSecureString) ConvertTo-SecureString " made-up-7 " -AsPlainText -Force }
+          [Environment]::SetEnvironmentVariable('DEEPSEEK_API_KEY',[Net.NetworkCredential]::new('',(Read-Host 'key' -AsSecureString)).Password.Trim(),'User')
+          [Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY','User') -eq 'made-up-7'
+          [Environment]::SetEnvironmentVariable('DEEPSEEK_API_KEY',$null,'User')
+          $null -eq [Environment]::GetEnvironmentVariable('DEEPSEEK_API_KEY','User')
+      - run: |
+          npm install -g @anthropic-ai/claude-code@2.1.357
+          python -m pip install .
+        shell: pwsh
+      - name: trial script, fake model
+        shell: pwsh
+        env:
+          DISABLE_TELEMETRY: "1"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"
+        run: |
+          python .try/trial.py
+          $env:DEEPSEEK_API_KEY = "made-up"
+          python .try/trial.py
+          $s = Start-Process python -ArgumentList ".try/srv2.py" -PassThru -NoNewWindow
+          Start-Sleep 2
+          python .try/smoke.py --yes | Tee-Object out.txt
+          "exit $LASTEXITCODE"
+          Stop-Process -Id $s.Id
+          python -c "import json;[print(r['model'],r['n'],r['tools'],r['last'][:160]) for r in map(json.loads,open('.try/reqs.jsonl'))]"
+          exit 0
