@@ -11,6 +11,7 @@ import socket
 from pathlib import Path
 
 from . import guardrails, ledger
+from .agents.codex_log import TURN_DONE
 from .config import Paths, loads_deep_safe
 from .runners import ccx_alive
 
@@ -20,7 +21,7 @@ DEFAULT_LIMIT = 120
 MAX_LIMIT = 250
 MAX_BYTES = 65536
 # Events that only say where the CLI is: their name is enough, the rest is ids and counts.
-BOOKKEEPING = ("system", "rate_limit_event", "thread.started", "turn.started", "turn.completed")
+BOOKKEEPING = ("system", "rate_limit_event", "thread.started", "turn.started", TURN_DONE)
 MAX_EVENT_BYTES = 2 * 1024 * 1024
 MAX_LINE_CHARS = 1000
 MAX_TAIL_READ_BYTES = 2 * 1024 * 1024  # cap initial tail window to 2 MiB on huge logs

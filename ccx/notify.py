@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import desk_seen, ledger, notify_desktop, oslock, quota, runners, ui, workbench, workspace
+from . import agents, desk_seen, ledger, notify_desktop, oslock, quota, runners, ui, workbench, workspace
 from .config import Paths, load_config, notify_settings
 from .relay_state import atomic_json
 
@@ -32,6 +32,11 @@ def _key(*fields):
     return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
+def _has_hooks(who):
+    """A row is some tool's hook speaking: only a tool whose adapter says it has one (`start_hook`) is believed."""
+    return who in agents.NAMES and bool(agents.get(who).start_hook)
+
+
 def _hook(state, line):
     """Fold complete hook summaries only. Discard the session, project, action and any body."""
     events, pairs = state
@@ -42,7 +47,7 @@ def _hook(state, line):
     if not isinstance(row, dict):
         return state
     who, session, at = row.get("who"), row.get("session", row.get("session_id")), row.get("t")
-    if who not in ("claude", "codex") or not isinstance(session, str) or not session or not _stamp(at):
+    if not _has_hooks(who) or not isinstance(session, str) or not session or not _stamp(at):
         return state
     event = row.get("event", row.get("hook_event_name"))
     subtype = row.get("kind", row.get("notification_type"))

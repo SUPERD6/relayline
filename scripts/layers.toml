@@ -54,6 +54,7 @@ base = [
     "signals",
     "stopreasons",
     "tailread",
+    "userfile",
     "winproc",
 ]
 # one outside program each, mostly the AI tools: how to start it, read its output and its own session files
@@ -67,6 +68,7 @@ tools = [
     "agents.base",
     "agents.claude",
     "agents.codex",
+    "agents.codex_log",
     "agents.dsh",
     "agents.gemini",
     "agents.modelargs",
