@@ -21,6 +21,4 @@ jobs:
           git config --global user.email "ci@example.com"
           git config --global user.name "ci"
       - run: python -m pip install pytest pytest-xdist
-      - run: python -m pytest -q -rs -n auto tests/test_undo_backup_1471.py tests/test_undo_posix_1491.py tests/test_undo_blocked_parent_895.py tests/test_undo_staged_896.py
-      - if: always()
-        run: python -m pytest -q -rs -n auto tests/test_git_config_hold_1656.py tests/test_git_hooks_hold_1674.py tests/test_inner_repo_1425.py tests/test_ways.py tests/test_discuss.py
+      - run: python -m pytest -q -rs -n auto tests/test_accept_two_queues_1290.py tests/test_autonomy_where_1289.py tests/test_discuss.py tests/test_git_config_hold_1656.py tests/test_git_hooks_hold_1674.py tests/test_inner_repo_1425.py tests/test_journal_readers_1567.py tests/test_queue_accept.py tests/test_review_other_sessions_832.py tests/test_ways.py
