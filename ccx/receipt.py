@@ -305,6 +305,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             ra = last.get("retry_after")
             if ra:
                 out["retry_after"] = ra
+        if record["kind"] == "error" and isinstance(record.get("stopped_midway"), dict):
+            out.update(_midway(record["run_id"], record["stopped_midway"], record.get("diffstat") not in (None, "", "no changes")))
     if record.get("review"):
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
@@ -466,6 +468,21 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["reported_status"], out["status"] = out["status"], status
     out["assessment"] = assess(record)          # #1134: read from the record now, never stored back
     return out
+
+
+def _midway(rid: str, m: dict, edited: bool) -> dict:
+    """The hint for an agent whose program ended without a result, and in `next` the command that lets another go on."""
+    who = m.get("agent")
+    said = (f"{who}'s program ended without a result (exit {m.get('exit')}) and nobody went on"
+            + ("; what it changed is still in the folder" if edited else ""))
+    again = f"`ccx resume {rid} \"go on\"` lets {who} try once more"
+    if not m.get("command"):
+        return {"hint": f"{said}. No command for another agent: {m.get('why')}" + ("" if "ccx q run" in str(m.get("why")) else f"; {again}")}
+    first = (f"once {', '.join(m['running'])} has ended (it still ran)" if m.get("running") else
+             "when nothing it started is still at work (ccx saw nothing)")
+    more = f"; not in the command, give again: {m['left_out']}" if m.get("left_out") else ""
+    more += f"; it works in the same folder, without {m['without']}" if m.get("without") else ""
+    return {"hint": f"{said}. `next` lets {m.get('to')} go on from there, {first}{more}; or {again}", "next": m["command"]}
 
 
 def commit_note(wt: str, cs: dict) -> dict:

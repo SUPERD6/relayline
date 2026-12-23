@@ -1825,7 +1825,13 @@ other agent with its own reason. The rules:
   until you add one a job can move from Antigravity to Claude and not back. After one took over from the
   other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
   `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` never takes over (it is paid per token). A
-  name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so.
+  name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so. When an agent's program ends
+  midway and nobody takes over (Codex, as shipped), the failed receipt gives in `next` the whole
+  `ccx run --carry-on ...` command that lets another agent go on from there, for an agent that can take the job now, and
+  says in `hint` what to make sure of first. The check, caps and reviewer asked for are in it, except one that no shell
+  reads alike or that holds a secret (`hint` names it); the caps count anew. Without a command, `hint` says why: nobody
+  can take it, no conversation to read, a piece of the queue (`ccx q run` starts it again), a run told to stay with its
+  agent (#1853; tried with fake CLIs only).
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.

@@ -1,5 +1,7 @@
 """`ccx run --carry-on TOOL[:SESSION] --to X`: one AI goes on with a conversation that stopped, one at a time in a folder.
 Fake CLIs and made-up session files; processes are really started and really ended, no timing is taken for an answer."""
+import contextlib
+import io
 import json
 import os
 import re
@@ -935,6 +937,142 @@ def test_the_folder_is_let_go_when_somebody_is_at_work_in_it(p, tree):
     (d / "run.json").unlink()
     folderhold.hold(p, tree / "sub", "x")()
     assert not sessionguard._sessions
+
+
+DIES = """import json, os, runpy, sys
+if "exec" in sys.argv:
+    sys.stdin.buffer.read()
+    {then}
+    print(json.dumps({{"type": "thread.started", "thread_id": {sid!r}}}), flush=True)
+    os._exit(9)
+sys.path.insert(0, os.path.dirname({fake!r}))
+runpy.run_path({fake!r}, run_name="__main__")
+"""
+
+
+class TestTheReceiptOfOneThatDied(Case):
+    """Codex is not among those that are taken over from by themselves: its receipt has the command that does it."""
+
+    then = ""                                     # what it does before it dies
+
+    def died(self, *args, **env):
+        self.codex(codex_lines(*WORK, cwd=self.cwd, ask="write a parser"), age=0)
+        fake = Path(self.tmp.name) / "dies.py"
+        fake.write_text(DIES.format(then=self.then, sid=SID, fake=str(FAKES / "fake_codex.py")), encoding="utf-8")
+        r = self.ccx(*TO_CODEX, "--mode", "write", *args, "write a parser", env={"CCX_CODEX_BIN": str(fake), **env})
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        return json.loads(r.stdout)
+
+    def test_the_command_in_it_goes_on_with_the_work(self):
+        out = self.died("--check", "exit 0")
+        self.assertIn("codex's program ended without a result (exit 9) and nobody went on", out["hint"])
+        self.assertIn(f'ccx resume {out["run_id"]}', out["hint"])
+        self.assertTrue(out["next"].startswith(f"ccx run --carry-on codex:{SID} --old-stopped --cwd "), out["next"])
+        self.assertTrue(out["next"].endswith("--to claude --mode write --check 'exit 0' --review off"), out["next"])
+        shown = json.loads(self.ccx("show", out["run_id"]).stdout)
+        self.assertEqual((shown["next"], shown["hint"]), (out["next"], out["hint"]))
+        r = self.ccx(*shlex.split(out["next"])[1:], "--from", "user")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        done = json.loads(r.stdout)
+        self.assertEqual((done["ok"], done["agent"], done["check"]["passed"]), (True, "claude", True), done)
+        self.assertIn("write a parser", self.calls()[-1]["prompt"])
+
+    def test_a_check_no_shell_reads_alike_is_named_and_not_guessed(self):
+        out = self.died("--check", 'python -c "print(1)"')
+        self.assertNotIn("--check", out["next"])
+        self.assertIn("not in the command, give again: --check", out["hint"])
+
+    def test_a_check_with_a_secret_is_not_written_into_it(self):
+        out = self.died("--check", f"TOKEN=ghp_{'a' * 36} true")
+        self.assertNotIn("ghp_", out["next"])
+        self.assertIn("give again: --check", out["hint"])
+
+    def test_the_caps_and_the_review_asked_for_go_with_it(self):
+        out = self.died("--max-usd", "0.5", "--max-tokens", "90000", "--review", "on", "--reviewer", "claude")
+        for given in ("--max-usd 0.5", "--max-tokens 90000", "--review on"):
+            self.assertIn(given, out["next"])
+        self.assertIn("--to claude", out["next"])           # nobody else is there: it cannot be its own reviewer
+        self.assertNotIn("--reviewer", out["next"])
+        self.assertIn("give again: --reviewer (another than claude)", out["hint"])
+
+    def test_a_queue_piece_is_the_queues_to_start_again(self):
+        out = self.died("--label", "q:q1")
+        self.assertNotIn("next", out)
+        self.assertIn("`ccx q run` starts this piece again", out["hint"])
+
+    def test_it_says_that_something_changed_only_when_it_did(self):
+        self.assertNotIn("still in the folder", self.died()["hint"])
+
+    def test_what_it_changed_is_said_to_be_still_there(self):
+        for args in (["init", "-q"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x", "--allow-empty"]):
+            subprocess.run(["git", *args], cwd=self.cwd, check=True)
+        self.then = "open('made.py', 'w').write('x = 1')"
+        self.assertIn("what it changed is still in the folder", self.died()["hint"])
+
+    def test_the_word_and_the_task_file_of_the_person_are_named(self):
+        words = Path(self.tmp.name) / "words.md"
+        words.write_text("keep the old names", encoding="utf-8")
+        self.assertIn("--user-words-file", self.died("--user-words-file", str(words))["hint"].split("give again: ")[1])
+
+    def test_a_message_beside_the_work_stays_in_its_session(self):
+        from types import SimpleNamespace
+        from ccx import takeover_run
+        from ccx.request import Request
+        got = takeover_run.by_hand(Request(to="codex", brief="x", side_message=True), {"attempts": [{"agent": "codex"}]},
+                                   SimpleNamespace(exit_code=9), SID, lambda: self.fail("nobody is asked"))
+        self.assertNotIn("command", got)
+        self.assertIn("stays in that session", got["why"])
+
+    @unittest.skipIf(os.name == "nt", "Windows: ccx ends what is left with the job it runs in")
+    def test_what_it_left_at_work_is_seen(self):
+        self.then = ("import subprocess; "
+                     "subprocess.Popen(['sleep', '15'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)")
+        self.assertRegex(self.died()["hint"], r"once sleep \(\d+\) has ended \(it still ran\)")
+
+    def test_a_fault_in_the_hint_loses_no_result(self):
+        from ccx import takeover_run
+        from ccx.cli import main
+        real = self.ccx
+
+        def inside(*args, env=None):
+            with mock.patch.dict(os.environ, {**self.env, **(env or {})}, clear=True), contextlib.chdir(self.work), \
+                    mock.patch.object(takeover_run, "by_hand", side_effect=RuntimeError("made up")), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO) as out, mock.patch("sys.stderr", new_callable=io.StringIO):
+                try:
+                    code = main(list(args))
+                except SystemExit as e:
+                    code = e.code
+            return subprocess.CompletedProcess(args, code, out.getvalue(), "")
+        with mock.patch.object(self, "ccx", inside):
+            out = self.died()
+        self.assertNotIn("next", out)
+        self.assertEqual(json.loads(real("show", out["run_id"]).stdout)["status"], out["status"])      # it has ended, on disk too
+
+    def test_what_still_runs_is_named_first(self):
+        from types import SimpleNamespace
+        from ccx import takeover_run
+        from ccx.receipt import _midway
+        from ccx.request import Request
+        rec = {"attempts": [{"agent": "codex"}], "cwd": str(self.cwd), "mode": "write"}
+        with mock.patch.object(takeover_run, "still_running", lambda *a, **k: ["node (77)"]):
+            got = takeover_run.by_hand(Request(to="codex", brief="x", worktree=True), rec, SimpleNamespace(exit_code=9), SID,
+                                       lambda: "claude", (1, "then"))
+        self.assertIn("once node (77) has ended", (hint := _midway("r1", got, False)["hint"]))
+        self.assertIn("it works in the same folder, without --worktree", hint)
+
+    def test_one_told_to_stay_with_its_agent_gets_only_the_way_to_try_again(self):
+        out = self.died("--no-fallback")
+        self.assertNotIn("next", out)
+        self.assertIn(f'ccx resume {out["run_id"]}', out["hint"])
+        self.assertIn("it was started to stay with this agent", out["hint"])
+
+    def test_with_nobody_to_go_on_it_says_only_how_to_try_again(self):
+        r = self.ccx("config", "set", "security.allowed_models", "claude:not-a-model")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = self.died()
+        self.assertNotIn("next", out)
+        self.assertIn("no other agent can take it now", out["hint"])
+        self.assertIn("lets codex try once more", out["hint"])
 
 
 if __name__ == "__main__":
