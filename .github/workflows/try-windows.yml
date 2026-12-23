@@ -1,0 +1,31 @@
+# Not for main: a one-time run of the related tests on Windows for batch/done-means-done.
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-done"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {part: a, files: "tests/test_accept_lock_1212.py tests/test_accept_unfinished_1229.py tests/test_archive_record_fails_1473.py tests/test_batch_lane_agent_1666.py tests/test_codex_format_1564.py tests/test_credential_isolation.py tests/test_encoding.py tests/test_grants_ui_1358.py tests/test_hook_step_raises_1555.py tests/test_last_miscounts.py tests/test_leadview.py tests/test_learn_record_1565.py tests/test_mcp_jobs.py tests/test_o3_regressions.py tests/test_pipeline_never_started_1715.py tests/test_pipeline_run_917.py tests/test_queue_not_installed_1663.py tests/test_queue_partial_same_file_1079.py tests/test_queue_rejected_1224.py tests/test_queue_unverified_1339.py tests/test_relay.py tests/test_review_all_writers.py tests/test_review_tests_errors_1393.py tests/test_settings_lock_1401.py tests/test_split_dispatch.py tests/test_stop_during_check.py tests/test_ui_odd_fields_1667.py tests/test_undo_chain_gap_890.py tests/test_untracked_edit_1558.py tests/test_verdict_follows_1626.py tests/test_wake.py tests/test_workbench_page.py "}
+          - {part: b, files: "tests/test_accept_rejection_1414.py tests/test_acp.py tests/test_assessment_callers_1134.py tests/test_check_program_from_task_dir_774.py tests/test_config_set_values_919.py tests/test_demo.py tests/test_grants_actions_1358.py tests/test_held_before_first_attempt_1681.py tests/test_journal_readers_1567.py tests/test_layers.py tests/test_lean_imports_1686.py tests/test_live_cap_tokens_1616.py tests/test_merge.py tests/test_optional_split_module.py tests/test_pipeline_resume_917.py tests/test_queue_accept.py tests/test_queue_old_run_verdict_1659.py tests/test_queue_pipeline.py tests/test_queue_unfinished_branch_1070.py tests/test_read_run_changed_files_1228.py tests/test_repo_hygiene.py tests/test_review_must_not_pass_1392.py tests/test_run_record_readers_1566.py tests/test_settle_busy_1629.py tests/test_sqlite_home_isolation_1187.py tests/test_ui.py tests/test_unborn_repo_1232.py tests/test_undo_unborn_1237.py tests/test_vendor_literals.py tests/test_verdicts.py tests/test_which_no_cwd_727.py "}
+    name: windows (${{ matrix.part }})
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git --version
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -m pytest -q -rs -n auto -o faulthandler_timeout=600 ${{ matrix.files }}
