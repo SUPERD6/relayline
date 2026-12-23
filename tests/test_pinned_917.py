@@ -210,9 +210,10 @@ class TestResume(Base):
             "run_id": "20261216-000000-early", "to": "codex", "caller": "claude", "tier": "rung", "mode": "write",
             "cwd": str(self.work), "session_id": None, "attempts": [], "state": "running", "ok": False,
             "task": tid, "step": 1, "first_rung": f"codex:{CHEAP}:low", "review_mode": "off", "pinned": True,
-            "ts": 1}), encoding="utf-8")
+            "risk": "critical", "ts": 1}), encoding="utf-8")
         out = self.j("task", "resume", tid)
-        self.assertEqual((self.models("codex"), self.rec(out["run_id"])["pinned"]), ([CHEAP], True))
+        rec = self.rec(out["run_id"])
+        self.assertEqual((self.models("codex"), rec["pinned"], rec["risk"]), ([CHEAP], True, "critical"))
 
     def test_a_model_name_with_a_colon_survives_a_restart_and_a_resume(self):
         name = "vendor/x:free"
