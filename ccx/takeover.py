@@ -285,7 +285,8 @@ def find_on(fh, start: int, end: int, needles: tuple[bytes, ...], wanted) -> int
 def blank() -> dict:
     return {"turn": None, "work": False, "ask": "", "why": "", "marks": False, "key": "", "at": "", "full": False,
             "final": None, "files": [], "dirs": [], "said": [], "ran": [], "past": [], "cwd": "", "base": "",
-            "gap": False, "begun": False, "before": None, "unseen": True}
+            "gap": False, "begun": False, "before": None, "unseen": True,
+            "reads": None}      # True: the last turn could change no file; None: not told
 
 
 _LEFT = ("ask", "key", "why", "files", "dirs", "said", "ran", "cwd", "base",

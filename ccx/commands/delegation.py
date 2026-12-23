@@ -453,12 +453,14 @@ def _tops_from(text: str) -> list[Path]:
 def plain_l0(p, cfg, cwd) -> dict | None:
     """The autonomy info of a run that named no project and no --autonomy, when its level is L0; else None. The
     catalog entry is the first one found for the folder, its project root, its git top or its main checkout; the
-    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level)."""
+    .ccx/autonomy.toml of each of those counts, the strictest wins (a project file only ever lowers the level). An L0
+    of a folder around this one counts too, although its queue and memory are not used here (#1425)."""
     from .. import autonomy, project
     start = Path(cwd).resolve()                # an absolute path: a relative --cwd is never taken for a project name
-    found = project.find_root(start)
+    dirs = project.git_dirs(start)
+    found, tops = project.find_root(start, git=dirs), _git_tops(start)
     cands, seen = [], set()
-    for c in ([found] if found else []) + [start] + _git_tops(start):
+    for c in ([found] if found else []) + [start] + tops:
         k = os.path.normcase(str(c))
         if k not in seen:
             seen.add(k)
@@ -478,6 +480,44 @@ def plain_l0(p, cfg, cwd) -> dict | None:
         info = autonomy.level_for({"name": name, "path": str(c)}, p, cfg)
         if info["level"] == "L0":
             return info
+    return _l0_around(p, cfg, [start, *tops], seen, name, own=found is not None,
+                      beside=dirs.common.parent if dirs.common else None)
+
+
+def _l0_around(p, cfg, inside: list[Path], seen: set[str], name: str | None, own: bool,
+               beside: Path | None) -> dict | None:
+    """The L0 that a folder around these sets itself, in its .ccx/autonomy.toml or as a project of the catalog. The
+    default level is no such setting (level_for gets an empty config for them), except for the project around a folder
+    that is none itself (not `own`): runs here went by that one's level before #1425, and no fewer are asked about now.
+    So did those of a git folder kept in it (`beside`: `git init --separate-git-dir`). `name`: this folder's own entry,
+    whose level counts where the outer project has none."""
+    from .. import autonomy, projects
+
+    def key(x) -> str:
+        return os.path.normcase(os.path.normpath(x))
+    around: dict[str, Path] = {}
+    for d in dict.fromkeys(d for c in inside for d in c.parents):
+        # a linked worktree: its main checkout too
+        for x in [d, *(_git_tops(d) if os.path.isfile(d / ".git") else [])]:
+            around.setdefault(key(x), x)
+    if beside is not None:
+        around.setdefault(key(beside), beside)
+    projects_around = [] if own else [d for d in (*inside[0].parents, *([beside] if beside else []))
+                                      if (d / ".ccx" / "context.md").exists()]
+    for d in {*projects_around[:1], *(x for x in projects_around if x == beside)}:
+        entry = autonomy._entry(p, str(d))
+        info = autonomy.level_for({"name": entry["name"] if entry else name, "path": str(d)}, p, cfg)
+        if info["level"] == "L0":
+            return info
+    for k, d in around.items():
+        info = autonomy.level_for({"name": None, "path": str(d)}, p, {}) if k not in seen else {}
+        if info.get("level") == "L0":
+            return info
+    for e in projects.load(p).get("projects") or []:
+        if any(key(x) in around for x in [e["path"], *(e.get("also_at") or [])]):
+            info = autonomy.level_for({"name": e["name"], "path": None}, p, {})
+            if info["level"] == "L0":
+                return info
     return None
 
 
@@ -2288,7 +2328,8 @@ def register(sub) -> None:
     adv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     r.add_argument("--mode", choices=["read", "write"],
                    help="read: analyse only; write: may edit files. Not given: inferred from the task text "
-                        "(analysis verbs -> read, edit verbs -> write, unclear -> write)")
+                        "(analysis verbs -> read, edit verbs -> write, unclear -> write); with --carry-on: read when that "
+                        "conversation was only to read, else write")
     r.add_argument("--cwd")
     adv.add_argument("--project", help="run in a project from the catalog: its name, an alias or a sentence "
                                      "(`ccx where`); several fit -> an error listing them")

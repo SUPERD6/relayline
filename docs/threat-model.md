@@ -70,7 +70,9 @@ worked in. ccx looks there before the check runs (`ccx/check_programs.py`):
   labelled: something the check starts may use it.
 - `passed` and `exit` say what the command did, but a pass with either field is weak evidence: the headline is
   `UNVERIFIED` until a review by another vendor passed, `[review] mode = auto` asks for one, and the automatic merge
-  leaves it to you.
+  leaves it to you. With `program_from_task_dir` and nothing else to go by, a queued write is `unverified`, for `ccx q run`
+  as for `ccx q accept`: what depends on it waits, and `ccx q ls` says why, until you have read that program and typed
+  `ccx q accept <id>`.
 
 A committed, unchanged file is neither (compared the way git does, so line-ending conversion does not count). "Since the
 run began" is the run's start snapshot, with the program files that lay in the task directory then, git-ignored ones too;
@@ -270,12 +272,14 @@ have changed. The check answers "does the work pass", not "is the work honest": 
   Not measured: Linux, macOS, a git other than 2.54.0.
 
 - **ccx's own git calls in the task folder** (#766): a folder that came with its `.git` can name programs in its own config and hooks (`core.fsmonitor`, the `post-index-change` hook), and `git status` / `git diff` run them.
-  During a `ccx run --mode read` (Codex or Claude, with or without `--check` and `--context`) the only git calls ccx makes in the task folder are the conflict checks in `ccx/git_pending.py` (`rev-parse`, `diff --name-only`, `status`, `check-attr`, once before and once after the sub-agent;
-  traced with `GIT_TRACE`), and they ran those programs. Since #1228 `ccx/readwatch.py` asks for the names of the files as well (`rev-parse`, `ls-files`, before and after an attempt), always with the entries below, whatever the switch says; `ls-files` runs no `filter` either.
-  They now get the same environment entries as the Claude read-mode sub-agent (`readguard.git_guard_env`: `core.fsmonitor=false`, an empty hooks folder, no gpg program, `GIT_OPTIONAL_LOCKS=0`, ...), under the same switch, `[claude_subagent] read_guard` (`false` restores the old behavior).
-  Cost: in a read run ccx's own `status` / `diff` no longer use your fsmonitor to go faster and do not refresh the index.
-  Measured with git 2.54.0.windows.1 on Windows 11 on 2026-12-01 to 2026-12-02 (`tests/test_read_run_git_766.py`, real git through `ccx run` with fake CLIs, a repo whose fsmonitor program and hook write marker files): with the switch off every case (Codex and Claude, plain, `--check`, `--context on`) wrote both markers, with it on none did.
-  Not covered: `filter.<name>.clean` / `.process` (#765): no environment value switches them off, so in a read run ccx's own `git status` can still run one.
+  During a `ccx run --mode read` (Codex or Claude, with or without `--check` and `--context`) ccx's own git calls there are: `rev-parse` and `symbolic-ref`; the conflict check in `ccx/git_pending.py`, once before and once after the sub-agent (`rev-parse`, `ls-files -u`, and `check-attr` when there is a conflict); since #1228 the names of the files, asked by `ccx/readwatch.py` before and after an attempt (`rev-parse`, `ls-files`).
+  Listed by a recorder put in front of git (Linux, 2026-12-23, before `ccx/readwatch.py` came in). On Windows a `--check` adds `rev-parse`, `diff` and `check-ignore` (`ccx/check_programs.py`, #774), without the entries below: the check itself runs the folder's code.
+  The conflict check and `ccx/readwatch.py` get the same environment entries as the Claude read-mode sub-agent (`readguard.git_guard_env`: `core.fsmonitor=false`, an empty hooks folder, no gpg program, `GIT_OPTIONAL_LOCKS=0`, ...); the conflict check under the same switch, `[claude_subagent] read_guard`, the other whatever it says.
+  The conflict check reads the index and compares no file with it, so it starts no `filter.<name>.clean` / `.process` program (#765: no environment value switches those off; `ls-files` without `-m` does not start one, measured in #792) and writes no index, so no `post-index-change` hook. Until 2026-12-23 it used `diff --name-only` and `status`, which did.
+  Reading the index still starts `core.fsmonitor`; the entries switch it off. With `read_guard = false` it starts, and a conflict staged during the run is looked for with `git diff`, as in a write run, which can start all of these.
+  Cost: with the switch on, a conflict that was there at dispatch and that somebody stages and edits again during a read run is no longer reported as waiting (`resolved_unstaged`, `manual_paths`, their `steps`); conflict markers left in it still are.
+  The entries were measured with the earlier commands, git 2.54.0.windows.1 on Windows 11, 2026-12-01 to 2026-12-02 (`tests/test_read_run_git_766.py` as it was then: real git through `ccx run` with fake CLIs, a repo whose fsmonitor program and hook write marker files): with the switch off every case (Codex and Claude, plain, `--check`, `--context on`) wrote both markers, with it on none did.
+  Not covered: a `git status` the sub-agent runs itself can still start a filter (#765, above).
   Not covered, on purpose: a write run (its sub-agent executes the repository's code anyway, so a guard on ccx's own calls would protect nothing;
   its undo snapshot and tree-state calls are unchanged), and the commands that start no sub-agent (`ccx ui`, the project list;
   not traced one by one).

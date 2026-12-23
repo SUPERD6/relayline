@@ -517,10 +517,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    merged dispatch (`ccx batch --merge`) has no run record of its own, so its result has no `assessment`: read its
    `ok`, `piece_state` and `check`; a piece run again on its own (`spun_off`) carries its own run's. The
    queue, both merge previews and `headline` take their reading from it as well as from their own fields, the
-   stricter of the two, so a clean run's output gains only this field. Kept as before on purpose: the queue asks
-   no evidence (no check or review still settles `done`), a check on tests the sub-agent wrote or edited still
-   counts for `q accept`, and one on tests it edited still counts for the automatic merge. A probable (`soft`) verdict is shown as `provisional` and moves
-   nothing. For a step that should run only after the previous one passed, `assessment.why_stop(assessment,
+   stricter of the two, so a clean run's output gains only this field. Kept as before on purpose: a check
+   on tests the sub-agent wrote or edited still counts for the queue and `q accept`, and one on tests it edited still
+   counts for the automatic merge. A probable (`soft`) verdict is shown as `provisional` and moves nothing. For a step that should run only after the previous one passed, `assessment.why_stop(assessment,
    ok=receipt_ok)` gives `None` or the reason to stop.
    Claude reads only that, glances at `git diff`, and records its verdict with `ccx verify <run_id> --ok 1`.
    A passed check says what it passed on: `check passed (covers: tests/test_x.py)` lists the test files the
@@ -1012,7 +1011,9 @@ the conversation of Claude Code's that stopped midway in this folder. The task i
 there (secrets masked; over about 24,000 characters the middle is left out and it says so), then, as information only, the
 page the read-only command above makes, and your own words when you write some (as text, `--brief-file`, or without
 `--bg` also `-` for stdin).
-It is a write run like any other (check, review, `--bg`, undo). Rather than guess, it starts nothing and says what to give
+It is a run like any other (check, review, `--bg`, undo). When that conversation could only read (a read run of ccx's,
+Codex in its read-only mode, Claude Code's plan mode), the next one only reads too; else, or when it is not known, it may
+change files. ccx says which before it starts, and `--mode read` or `--mode write` decides it. Rather than guess, it starts nothing and says what to give
 when:
 - somebody is at work in the folder: another `--carry-on` (or `ccx resume` of one), a run that may change files, or an AI
   whose ccx was ended while it goes on by itself. Only one goes on in a folder at a time: a repository's working tree (a
@@ -1515,6 +1516,13 @@ B3 has only 30 clean pairs per arm (nomem 29 valid), rather than the registered 
 B3 ratios of medians were lower (0.645, 0.565, 0.538), but paired statistics do not support reliable savings; see the [report, “The median and the pairs disagree”](research/2026-10-31-b3-lean-switches.md).
 No command, option, JSON meaning, exit code or runtime default is changed by this documentation.
 
+### Files of another session in a review (#832)
+
+In a folder that another session also writes to, what it writes while a run works is in that run's diff too: git does not
+say who wrote a file. The review is told which changed files the sub-agent did not name in its `files_changed`, and that
+their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. To keep the
+two apart, start the run with `--worktree`.
+
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
 **Experimental, effect Unknown, to be evaluated** (#427). Default `false`: nothing changes. With `true` (`ccx config
@@ -1903,8 +1911,12 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     ones these commands, `git submodule` and editors write: it is in no diff, and `ccx undo` does not put it back. Names
     only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
     same minutes is named too, and so is a change in a file the config includes (not one
-    behind `includeIf`). Not compared: `.git/hooks` and a
-    submodule's own config (#1674), your global git config, and a run whose ccx was killed, closed with `--abandon`, or ended
+    behind `includeIf`). Not compared: your global git config, a script
+    outside the hooks folder itself that a hook calls, the hooks folder `core.hooksPath` names in a repository around the
+    one a run starts in, in another worktree of a submodule, in the main folder of a bare repository or of one with its
+    git folder elsewhere when the run starts in a linked worktree, in a worktree moved by hand (its entry in `.git/worktrees`
+    does not lead to it), or, anywhere but where the run is, behind `includeIf` or with
+    a prefix of git's own (`%(prefix)`), and a run whose ccx was killed, closed with `--abandon`, or ended
     with Ctrl+C during its check or review.
   - Some of those settings make git **start a program by itself** or read from another place: `core.hooksPath`,
     `core.fsmonitor`, `core.sshCommand`, `credential.helper`, an alias, a filter, diff or merge driver, `include.path`,
@@ -1912,7 +1924,16 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     them was added, changed or taken out, the next git command there could run what the sub-agent wrote. So the run ends
     there with kind `env` and `git_held`: no check, no review, no other agent takes over, nothing is accepted or merged,
     and ccx starts **no git and no sub-agent in that repository** (its linked worktrees included) until a person has
-    looked. Open the file `ccx held` names, most often `.git/config`, in an editor (run no git there before), put right what you do not want, and type
+    looked. The same goes for the **hooks** git starts with no setting at all (#1674): a file added, changed or taken
+    out in `.git/hooks` or in the folder `core.hooksPath` names, samples aside, is named as `hooks/<name>`; and for the
+    settings and hooks of the submodules (kept in `.git/modules` or elsewhere) and of any other repository the index names, which `git status` out here goes into.
+    The folder is looked up in every working tree of the repository the run is in and in their submodules: a relative
+    `core.hooksPath` is another one in each (the one of your global config counts even where a repository has its own). A hook that one of these folders of the same repository had before the run,
+    word for word, does not count: `npm install` with husky in a new worktree stops nothing. husky's hooks only call the
+    scripts in `.husky/`, which each working tree has its own of: those are files of the project, so look at them in the
+    diff (another working tree's: with `git status` there). Where the hooks are files of the
+    project (`core.hooksPath = .githooks`), another version of one, by a change of branch in any of these working trees or in a new one, stops a run too. Installing hooks
+    (`pre-commit install`, `git lfs install`) stops a run once. Open the file `ccx held` names, most often `.git/config`, in an editor (run no git there before), put right what you do not want, and type
     `ccx held --kind git --ok` in a terminal; `ccx resume <run>` then goes on and checks the work. An agent cannot say it for
     you: the command wants a terminal with no agent around it. When ccx can write nowhere in its hub that it stopped (a
     full disk), it says so at once and on the receipt: the process it happened in still starts no git there, but the next
@@ -2087,6 +2108,10 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   same lock, before it commits or merges anything (#1254): one for the branch the project is on stops it (exit 2,
   nothing committed or merged, the same `unfinished`); its preview (not while an accept is running) says so and
   deletes nothing; a record that no longer matches is dropped once with `unfinished_cleared`, as in an accept.
+  Two ccx projects in one repository merge into the same branch, so such a merge of one stops an accept in the other too:
+  `unfinished.queue` and `next` name the folder to settle it in (#1290).
+  `ccx autonomy merge` merges into the working tree the run was given from, a linked worktree or a submodule too; when it
+  cannot tell which one that was, it merges nothing and says so (#1289).
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.

@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -105,8 +106,45 @@ def begin(p, a, held) -> dict | None:
     if a.bg:
         os.environ[ENV] = session
     a.brief, a.brief_file = [_task(tool, session, redacted(page, *_SECRETS) + _ran(st), said, words, sure)], None
-    a.mode, a.new, a.force = a.mode or "write", True, True      # asked for by name: no advice to do it oneself instead
+    _mode(p, a, tool, session, st, cwd)
+    a.new, a.force = True, True                 # asked for by name: no advice to do it oneself instead
     return {"from": tool, "session": session, "words": words}
+
+
+def _mode(p, a, tool: str, session: str, st: dict | None, cwd: Path) -> None:
+    """Not given: what could only read goes on only reading; what could change files, or does not say, may change them.
+    Either way that is said before anything starts."""
+    if a.mode:
+        return
+    from .. import ledger, nested
+    # a run of ccx's knows; one whose ccx was killed is not in the ledger yet
+    runs = [r for r in ledger.rows(p) if not r.get("type") and r.get("run_id")]
+    booked = {r["run_id"] for r in runs}
+    runs += [r for name, r in _records(p, time.time() - nested.DAYS * 86400) if name not in booked]
+    ran = [r for r in runs if session in (r.get("session_id"), *(r.get("sessions") or ()),
+                                          *(x.get("session_id") for x in ledger.attempts_of(r)))]
+    reads = bool(st and st["reads"]) or bool(ran) and max(ran, key=lambda r: str(r["run_id"])).get("mode") == "read"
+    a.mode = "read" if reads else "write"
+    print(f"ccx: {tool}'s conversation {session} was only to read, so {a.to} only reads too; --mode write lets it change "
+          "files" if reads else f"ccx: carrying on {tool}'s conversation {session} with {a.to} as a run that may change "
+          f"files in {folderhold.tree(cwd)[0]} (--mode read: it only looks)", file=sys.stderr, flush=True)
+
+
+def _records(p, since: float):
+    """(name, record) of the runs begun since that day, newest first; those that cannot be read are passed over."""
+    from .. import ledger, nested
+    patience, first = ledger.Patience(), time.strftime("%Y%m%d", time.localtime(since))
+    try:
+        names = sorted((x for x in os.listdir(p.runs) if x[:8].isdigit() and x[:8] >= first), reverse=True)
+    except OSError:
+        return
+    for name in names:
+        try:
+            rec = ledger.read_record(p.runs / name / "run.json", patience=patience)
+        except nested.UNREADABLE:
+            continue
+        if isinstance(rec, dict):
+            yield name, {**rec, "run_id": name}
 
 
 @contextmanager
@@ -210,20 +248,10 @@ def _of_here(tool: str, session: str, here: bool | None, place: Path | None, cwd
 
 def _not_yet(p, tool: str, session: str, since: float) -> None:
     """No run has gone on with this conversation since it stopped: a second one would do the same work again."""
-    from .. import ledger, nested
-    patience = ledger.Patience()
-    try:
-        names = sorted((x for x in os.listdir(p.runs) if x[:8].isdigit()), reverse=True)
-    except OSError:
-        return
-    first = time.strftime("%Y%m%d", time.localtime(since))
-    for name in names:
-        if name[:8] < first:
-            return
+    for name, rec in _records(p, since):
         try:
-            rec = ledger.read_record(p.runs / name / "run.json", patience=patience)
             on, at = rec["route"]["carried_on"], float(rec["ts"])
-        except (*nested.UNREADABLE, KeyError, TypeError):       # most runs carry nothing on
+        except (ValueError, KeyError, TypeError):       # most runs carry nothing on
             continue
         if (on.get("from"), on.get("session")) == (tool, session) and at >= since:
             raise ValueError(f"run {name} has gone on with {tool}'s conversation {session} already "

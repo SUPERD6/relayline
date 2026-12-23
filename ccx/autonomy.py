@@ -172,9 +172,25 @@ def _confirmed(root: Path) -> tuple[str, str, str]:
 
 
 def _repo_of(wt: Path) -> Path | None:
-    from .workspace import canonical
-    rc, common = _git(wt, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return canonical(common).parent if rc == 0 and common else None
+    """The working tree the run's worktree `wt` was made from, as the worktree's own path says (#1289). The folder git
+    keeps the repository in does not tell: a linked worktree shares that of the main checkout, a submodule has it
+    inside the repository above. None when that is no working tree of the same repository (any more): what ccx cannot
+    tell it does not merge. A run without a worktree of its own: where the repository is."""
+    from .workspace import canonical, worktree_repo
+    ask = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    rc, common = _git(wt, *ask)
+    if rc != 0 or not common:
+        return None
+    owner = worktree_repo(wt)
+    if owner is None:
+        return canonical(common).parent
+    rc, out = _git(owner, *ask, "--show-toplevel") if owner.is_dir() else (1, "")
+    said = out.splitlines()
+    try:
+        same = (rc == 0 and len(said) == 2 and os.path.samefile(said[0], common) and os.path.samefile(said[1], owner))
+    except OSError:
+        same = False
+    return owner if same else None
 
 
 def protected(repo: Path, branch: str, patterns: list[str]) -> bool:

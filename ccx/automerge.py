@@ -135,7 +135,10 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     out = {"run_id": run_id, "branch": branch, "merged": False}
     repo = autonomy._repo_of(wt) if worktree_repo(wt) is not None and wt.exists() else None
     if not repo:
-        no.append("not a --worktree run (nothing separate to merge)")
+        own = worktree_repo(wt) if wt.exists() else None
+        no.append("not a --worktree run (nothing separate to merge)" if own is None else
+                  f"cannot tell which working tree this run was given from ({own} is not one of its repository now): "
+                  "the person merges it")
         said = assess(rec)                    # no worktree, so no fingerprint: revision unknown
         no.extend(autonomy._assessed(said, told))
         return {**out, "can_merge": False, "why_not": no, "assessment": said}

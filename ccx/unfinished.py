@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 from . import autonomy, landing
-from .workspace import canonical
+from .gitpaths import canonical
 
 
 def _stem(top: Path) -> str:
@@ -89,15 +89,35 @@ def settle_first(top: Path, cut: dict, i: str) -> str:
               "again (用第二行撤回后再验收，新旧改动一起合并、一起检查；用第一行 revert 撤回的，要先撤销那次 revert 才能再验收)")
 
 
-def look(p, root: Path, top: Path, items, ref: str, clear: bool) -> tuple[dict | None, str | None, str | None]:
+def items_by_record(p, own: Path, items: dict):
+    """For look() from the queue in `own`: a function from a record to the items of the queue it names (`root`). Two
+    projects in one repository each have a queue, and both merge into the branch checked out there (#1290)."""
+    from . import queue as wq
+    queues = {_place(own): items}
+
+    def of(rec: dict) -> dict:
+        root = _place(rec.get("root") or own)
+        if root not in queues:
+            queues[root] = wq.judged(p, wq.load(Path(root)))["items"]
+        return queues[root]
+    return of
+
+
+def _place(root) -> str:
+    return os.path.normcase(str(canonical(root)))
+
+
+def look(p, root: Path, top: Path, items, ref: str, clear: bool,
+         own: Path | None = None) -> tuple[dict | None, str | None, str | None]:
     """(what a cut-off accept into `ref` left, when its merge is still in that branch and the queue has not recorded it;
     why old records were dropped, when some no longer match; a line about such a merge in another branch). Only `clear`
     (a real accept, which holds the merge lock) deletes a record; a dry run only looks. `items`: the queue's items, or
     a function from a record to its queue's items (#1254: `ccx autonomy merge` is not run from the queue's folder, so
-    each record says which queue it is about, see `begin`)."""
+    each record says which queue it is about, see `begin`). With `own` (the folder of the queue asked from), what is
+    found for another queue has that one's folder as `queue`, and says to go there (#1290)."""
     cut, cleared, elsewhere = None, [], []
     for f in sorted(p.state.glob(f"{_stem(top)}-*.open.json")) if p.state.is_dir() else []:
-        found, why = _judge(p, root, top, f, items, ref)
+        found, why = _judge(p, root, top, f, items, ref, own)
         if found is None:
             if clear:
                 _unlink(f)
@@ -133,7 +153,8 @@ def settle(p, root: Path, top: Path, cut: dict, items: dict) -> bool:
     return found is not None
 
 
-def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str) -> tuple[dict | None, str]:
+def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str,
+           own: Path | None = None) -> tuple[dict | None, str]:
     """(what the record `f` says is unsettled, None when it does not hold any more; why not). `now`: the branch the
     project is on, which a renamed branch's record speaks for when that branch has the merge."""
     from .stillthere import _came_in, _taken_out
@@ -180,7 +201,8 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str) -> tuple[di
     when = time.strftime(" at %H:%M:%S on %Y-%m-%d", time.localtime(float(since))) if isinstance(
         since, (int, float)) else ""
     check = rec.get("check")
-    again = f"`ccx q accept {i}`" + (f" with the same check as before (it was running: {check})" if check else "")
+    there = str(rec["root"]) if own and rec.get("root") and _place(rec["root"]) != _place(own) else None
+    again = f"`ccx q accept {i}`" + (f" in {there}, whose queue has it (在那个文件夹里运行)" if there else "") + (f" with the same check as before (it was running: {check})" if check else "")
     g = f'git -C "{top}"'
     switch = (f"with the project on {name} (项目在 {name} 上；不在就先切回去: `{g} switch --no-guess {branch}`)"
               if autonomy.plain_name(branch) else f"with the project on {name} (项目先切回 {name})")
@@ -190,7 +212,7 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str) -> tuple[di
     else:
         after = (f"{name} has commits after that merge, so a failing check cannot take it back by itself: take it out "
                  "yourself then, with line 1 below (合并之后分支上又有了提交，检查不过时没法自动撤回，要用下面第一行自己撤)")
-    why = (f"the accept of {i} that began{when} was cut off after merging it into {name} "
+    why = (f"the accept of {i} {f'(in the queue of {there}) ' if there else ''}that began{when} was cut off after merging it into {name} "
            f"(merge {head[:12]}, on top of {prev[:12]}) and before its joint check and records were done: that merge "
            f"is in {name}, not checked and not recorded, and nothing is merged on top of it until you settle it "
            "(上一次验收在合并之后、检查和记账完成之前中断了：这次合并留在分支上，没检查、没记账；在你处理之前不往上叠)")
@@ -205,4 +227,4 @@ def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str) -> tuple[di
              f"往 {name} 验收时会停下并说明怎么处理). Record: {f}")
     return {"id": i, "run": rec.get("run"), "into": name, "ref": ref, "prev": prev, "head": head, "sha": sha,
             "check": check, **{k: rec[k] for k in ("check_origin", "check_spec") if k in rec},   # ccx/plan_check.py
-            "record": str(f), "why": why, "next": nxt, "elsewhere": other}, ""
+            "record": str(f), **({"queue": there} if there else {}), "why": why, "next": nxt, "elsewhere": other}, ""

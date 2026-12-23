@@ -129,7 +129,8 @@ class TestQueueDecisions(AdapterEnv):
         self.assertLess(out["next"].index(f"ccx q decide {q2} --answer"),
                         out["next"].index(f"ccx q accept {self.piece}"))
         self.assertEqual(self.j("q", "ls", "--long")["last_run"]["held"], out["held"])
-        self.assertIn(f"after {self.piece}; question {q1}: Which version?", self.ccx("q", "ls").stdout)
+        self.assertIn(f"waits on {self.piece} (unverified: see its line); question {q1}: Which version?",
+                      self.ccx("q", "ls").stdout)
         (self.work / ".ccx" / "context.md").touch()
         start = self.ccx("mem", "delta", "--as", "claude", "--full", "--peek")
         self.assertEqual(start.returncode, 0, start.stderr)

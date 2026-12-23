@@ -29,7 +29,6 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import ExitStack, suppress
@@ -39,6 +38,7 @@ from typing import NamedTuple
 from . import ledger, sessionguard
 from .config import Paths, claude_home, load_config
 from .memory import append_separator, loads_line, log_lines, read_log_text
+from .newname import rename_new as _posix_rename_new
 from .agents import bin_argv
 from .runners import exe_path, group_flags, kill_tree
 from .sessionguard import guarded, running_sessions
@@ -589,26 +589,6 @@ def _saved_stamp(path: Path, files: dict, key: tuple) -> _Stamp:
         raise OSError(f"archive file changed at {path}. Keep it, put the archived file back and retry. If this is the "
                       "right transcript and nothing is at its original path, copy it there and use --restore")
     return stamp
-
-
-def _posix_rename_new(src: Path, dst: Path) -> None:
-    """Move a session without replacing another file. Plain POSIX rename would clobber dst."""
-    old, new = os.fsencode(src), os.fsencode(dst)
-    try:
-        import ctypes
-
-        if sys.platform == "linux":
-            # AT_FDCWD for both paths, RENAME_NOREPLACE
-            rc = ctypes.CDLL(None, use_errno=True).renameat2(-100, old, -100, new, 1)
-        elif sys.platform == "darwin":
-            rc = ctypes.CDLL(None, use_errno=True).renamex_np(old, new, 4)  # RENAME_EXCL
-        else:
-            raise OSError(errno.ENOSYS, "exclusive rename unavailable")
-    except (ImportError, AttributeError) as e:
-        raise OSError(errno.ENOSYS, "exclusive rename unavailable") from e
-    if rc != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code), str(dst))
 
 
 def _publish_new(src: Path, dst: Path) -> bool:

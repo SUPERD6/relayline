@@ -1017,11 +1017,28 @@ def checkpoint(p: Paths, cwd: Path, *args: str) -> None:
 
 
 def cp_root(cwd: Path) -> Path:
+    """Where the task-checkpoint skill keeps this folder's tasks: the same answer as root() in its checkpoint.py, but
+    the linked worktrees of a bare repository share the folder beside that one (their message board is there)."""
     import subprocess
+
+    def shared(common: Path, own: Path) -> bool:    # not the worktree of a submodule, whose folder is in `.git`
+        return own != common and ".git" not in common.parts
     if holds.held(cwd, "git"):                      # #1656: found without starting git
-        return dirs[1].parent if (dirs := holds.repo_dirs(cwd)) else Path(cwd)
-    r = subprocess.run([git_exe(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    if r.returncode == 0 and r.stdout.strip():
-        return Path(r.stdout.strip()).parent
-    return cwd
+        if not (dirs := holds.repo_dirs(cwd)):
+            return Path(cwd)
+        top, common, own = dirs
+        return common.parent if common.name == ".git" or shared(common, own) else top
+
+    def git(*args: str) -> str:
+        r = subprocess.run([git_exe(cwd), "rev-parse", *args], cwd=cwd, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
+        # git before 2.31 prints the unknown --path-format back and answers relative to cwd
+        out = r.stdout.strip().splitlines() if r.returncode == 0 else []
+        return os.path.abspath(Path(cwd) / out[-1]) if out else ""
+    common = git("--path-format=absolute", "--git-common-dir")
+    if common and Path(common).name == ".git":
+        return Path(common).parent
+    top = git("--show-toplevel") if common else ""      # a submodule, or a git dir that lies elsewhere
+    if common and (not top or shared(Path(common), Path(git("--path-format=absolute", "--git-dir")))):
+        return Path(common).parent
+    return Path(top) if top else cwd
