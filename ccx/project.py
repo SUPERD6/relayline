@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import memory
 from .handoff_files import HANDOFF_BULLET, HANDOFF_KEEP, _HEAD, _order, _seen, is_first_heading
-from .osproc import exe_path
+from .osproc import git_exe
 
 CONTEXT_TEMPLATE = """# 项目上下文 / Project context
 
@@ -82,7 +82,7 @@ class GitDirs:
 
 
 def _rev_parse(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([exe_path("git"), "rev-parse", *args], cwd=cwd, capture_output=True, text=True,
+    return subprocess.run([git_exe(cwd), "rev-parse", *args], cwd=cwd, capture_output=True, text=True,
                           encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=20)
 
 
@@ -135,7 +135,7 @@ def _git_ignores(root: Path, pattern: str) -> bool:
     """True if git already ignores what the pattern covers (e.g. the whole `.ccx/` is ignored)."""
     probe = pattern.replace("*", "x") + ("x" if pattern.endswith("/") else "")
     try:
-        r = subprocess.run([exe_path("git"), "check-ignore", "-q", probe], cwd=root, capture_output=True,
+        r = subprocess.run([git_exe(root), "check-ignore", "-q", probe], cwd=root, capture_output=True,
                            stdin=subprocess.DEVNULL, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
         return False

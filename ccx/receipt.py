@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import childenv, learn, ledger, livecap
+from . import childenv, gitconfig, learn, ledger, livecap
 from .assessment import assess, exit_ok
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
@@ -90,6 +90,7 @@ REVIEW_FAILED_HINT = ("an independent review still finds problems after one fix 
                       "yourself: check each [must] item against the diff, fix the real ones yourself and drop the wrong "
                       "ones, then give your verdict (`ccx verify {run_id} --ok 1|0`). Another round (`ccx resume {run_id} \"...\"`) costs a run: "
                       "only when the person asks for it")
+NOT_INDEPENDENT = " (not independent: counts as not reviewed)"
 NO_CHANGES_NOTE = "ran on unchanged tree"
 
 
@@ -155,6 +156,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["rung_why"] = record["rung_why"]
     if record.get("brief_warnings"):
         out["brief_warnings"] = record["brief_warnings"]
+    if record.get("fix_round_not_started"):
+        out["fix_round_not_started"] = record["fix_round_not_started"]
     for key in ("credential_guard", "credential_guard_warnings"):
         if key in record:
             out[key] = record[key]
@@ -197,12 +200,13 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     blocked = sum(a.get("kind") == "policy" for a in atts)
     if blocked:
         out["policy_blocked"] = blocked
+    env_ok = " --env-fixed" if gitconfig.not_kept(record) else ""          # #1656: without it that resume is refused
     if record.get("kind") and record["kind"] != "ok":
         out["kind"] = record["kind"]
         if record["kind"] == "over_budget":
             out["hint"] = ((record.get("error") or "stopped over the sub-agent spending cap") +
                            f"; what it did so far: `ccx show {record['run_id']} --full`; to go on under a new cap: "
-                           f"`ccx resume {record['run_id']} --budget USD`")
+                           f"`ccx resume {record['run_id']}{env_ok} --budget USD`")
         if record["kind"] == "check_failed" and record["check"].get("reason") == "namecheck":
             out["hint"] = (f"the changed code uses names no scope defines (see namecheck; `{record['check']['cmd']}` "
                            f"re-runs it); fix them: ccx resume {record['run_id']} \"fix the undefined names\"")
@@ -253,13 +257,15 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["hint"] = env_hint(record)
             # the lead's cue to stop (2026-10-31 eval pg1: the lead resumed "the shell failure may be transient"
             # twice, each meeting the same wall): the person fixes the machine first
-            out["needs_lead"] = ("env: " + (env_cause(record.get("env_error"), record.get("to")) or "the sub-agent "
-                                 "could not start a process here") + "; tell the person, and only after they fixed it "
-                                 f"`ccx resume {record['run_id']} --env-fixed`")
+            if not record.get("git_held"):           # that one is said below, by gitconfig.note
+                out["needs_lead"] = ("env: " + (env_cause(record.get("env_error"), record.get("to")) or "the sub-agent "
+                                     "could not start a process here") + "; tell the person, and only after they "
+                                     f"fixed it `ccx resume {record['run_id']} --env-fixed`")
         if record["kind"] in ("quota", "capacity", "timeout", "user_stopped", "interrupted"):
             why = ("ccx stop" if record["kind"] == "user_stopped" else
                    "stall detection (no event for run.stall_minutes)" if record.get("stalled") else record["kind"])
             out["hint"] = (stopped_hint(record) if record["kind"] == "user_stopped" else
+                           env_hint(record) if gitconfig.not_kept(record) else       # #1656: that resume is refused
                            f"stopped by {why}; continue later with `ccx resume {record['run_id']}`")
             ra = last.get("retry_after")
             if ra:
@@ -360,7 +366,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
         out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                        "run; check the work yourself, or go on with "
-                       f"`ccx resume {record['run_id']} \"...\" {livecap.flag(m)} "
+                       f"`ccx resume {record['run_id']}{env_ok} \"...\" {livecap.flag(m)} "
                        f"<{'tokens' if m.get('unit') else 'USD'} for the follow-up>`"
                        + (f"; {out['hint']}" if out.get("hint") else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
@@ -385,6 +391,10 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                        "check the fix against the original task yourself before accepting it; "
                        f"see `ccx show {record['run_id']} --full` and give your verdict "
                        f"(`ccx verify {record['run_id']} --ok 1|0`)")
+    gitconfig.note(out, record.get("git_config_changed"), record.get("git_held"))       # #1656
+    if record.get("git_config_not_compared"):
+        out["git_config_not_compared"] = ("git could not be run or took too long: what this run changed in the "
+                                          "repository's git config is not known")
     for said in ("repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
                  else None,
                  "repo_settings: this run changed " + ", ".join(record["repo_settings_changed"]) + ", which an AI tool "
@@ -454,6 +464,12 @@ def _cli_cost_suffix(record: dict) -> str:
     return f" (cli ${cli:.4f})" if cli > 0 and f"{cli:.4f}" != f"{est:.4f}" else ""
 
 
+def review_word(review: dict | None) -> str:
+    """The review's verdict in one word, for what is read first; a pass that is not independent says so there (#1796)."""
+    said = (review or {}).get("verdict") or "none"
+    return said + NOT_INDEPENDENT if said == "pass" and review.get("independent") is False else said
+
+
 def recap(record: dict, res: dict) -> str:
     """One line for the end of `ccx run`'s output (its last key), so a lead that pipes it through `tail` still has
     the run_id: status, check, review, API-equivalent cost and what to run next."""
@@ -467,7 +483,7 @@ def recap(record: dict, res: dict) -> str:
                                   f"{'broken' if record.get('kind') == 'check_broken' else 'failed'} (exit {c.get('exit')})")
     if c and c.get("passed") and c.get("covers") and not c.get("covers_unknown"):
         check += f" ({c['covers']})"                # P1-10: "check passed (covers: ...)"; unknown: the record has it
-    review = (res.get("review") or {}).get("verdict") or "none"
+    review = review_word(res.get("review"))
     usd = sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((res.get("review") or {}).get("usd") or 0)
     cc = record.get("cost_chain") or {}
     if cc.get("ae_usd") is not None:              # after a fix round: what the whole chain cost
@@ -503,6 +519,8 @@ def _next(record: dict) -> str:
     and then a resume after an environment failure, else `ccx show`."""
     if record.get("auth_problem"):
         return f"run `{record.get('to')} login` (see hint)"
+    if record.get("git_held"):
+        return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":
         return f"tell the person to fix the environment (see hint); after their fix ccx resume {record['run_id']} --env-fixed"
     return f"ccx show {record['run_id']}"

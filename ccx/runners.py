@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from .config import loads_deep_safe
-from .osproc import exe_path, pid_alive, which
+from .osproc import exe_path, git_exe, pid_alive, which
 
 
 LAUNCHER_VARS = ("CCX_RUN_ID", "CCX_LEAD_VIEW", "CCX_DISCUSS_ID", "CCX_COPY_ADDED")
@@ -127,6 +127,18 @@ def classify(text: str) -> str:
     if match_hint(text, AUTH_HINTS):
         return "auth"
     return "error"
+
+
+class AsksFirst:
+    """`subprocess` for a skill script that ccx loads (the copy in the hub may be an older one): its git commands ask
+    first like ccx's own. `Held` is an OSError, which it takes for a missing git."""
+    def __getattr__(self, name: str):
+        return getattr(subprocess, name)
+
+    def run(self, argv, **kwargs):
+        if argv[0] == "git":
+            argv = [git_exe(kwargs.get("cwd")), *argv[1:]]
+        return subprocess.run(argv, **kwargs)
 
 
 def _adapter(agent: str):

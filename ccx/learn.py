@@ -22,12 +22,11 @@ from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
-from . import readscope, tailread
+from . import holds, readscope, tailread
 from .config import Paths, data_dir
 from .ledger import Patience, read_record
 from .metering import REFUSED_ON_THE_SPOT, _no_price, cost_unknown, used_tokens_unpriced  # noqa: F401 — moved there, old names kept (#1589)
-from .runners import cli_version
-from .runners import exe_path
+from .runners import cli_version, AsksFirst, git_exe
 from .rungs import split_rung
 
 REPO_SKILLS = data_dir("skills")
@@ -55,6 +54,8 @@ def _load(path: str, hub: str):
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
+    if hasattr(mod, "subprocess"):
+        mod.subprocess = AsksFirst()         # #1656
     return mod
 
 
@@ -968,7 +969,9 @@ def checkpoint(p: Paths, cwd: Path, *args: str) -> None:
 
 def cp_root(cwd: Path) -> Path:
     import subprocess
-    r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
+    if holds.held(cwd, "git"):                      # #1656: found without starting git
+        return dirs[1].parent if (dirs := holds.repo_dirs(cwd)) else Path(cwd)
+    r = subprocess.run([git_exe(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     if r.returncode == 0 and r.stdout.strip():
         return Path(r.stdout.strip()).parent

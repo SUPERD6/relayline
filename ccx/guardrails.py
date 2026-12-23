@@ -359,7 +359,7 @@ def _scan_runs(root: Path, p: Paths, *, keep_days: float, now_ts: float) -> tupl
 def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     git_exe = "git"
     try:
-        git_exe = runners.exe_path("git") or "git"
+        git_exe = runners.git_exe(cwd) or "git"
         env = {**runners.real_objects(), "GIT_OPTIONAL_LOCKS": "0"}
         return subprocess.run(
             [git_exe, "-C", str(cwd), *args],

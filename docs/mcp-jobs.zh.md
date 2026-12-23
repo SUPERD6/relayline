@@ -31,7 +31,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `--jobs write` | 还能开改文件的活 |
 | `--check 名字=命令` | 派活时可以点名的验收命令，可写多次。AI 只能选名字 |
 | `--max-usd 2` | 一件活最多花多少 |
-| `--wait-limit 50` | 一次 `ccx_show` 最多等几秒。客户端自己也有工具超时。Claude Code 是 30 分钟没有回应才断（[官方文档](https://code.claude.com/docs/en/mcp)，2026-12-22 查），应当可以写 600，少问几次（没实测）；Codex [官方文档](https://developers.openai.com/codex/mcp)写默认 60 秒（`tool_timeout_sec`），Antigravity [官方文档](https://antigravity.google/docs/mcp)写默认 180 秒（`timeoutSeconds`），50 两家都够 |
+| `--wait-limit 600` | 一次 `ccx_show` 最多等几秒。每问一次，派活的 AI 都要把自己的整段对话重读一遍，所以少问几次、每次等久一点更省；活做完了、断了或中途要你拍板，马上就返回（本来就在等你拍板的，最多看 50 秒，看你是不是刚处理完）。客户端自己也有工具超时，所以 `config` 只给叫 `claude`、`codex`、`antigravity` 的成员写 600（后两家需要的超时设置一起写进条目），别的名字写 50；你自己给了数字就用你的，也不另加设置。Claude Code 30 分钟没有回应才断，主对话里超过两分钟的调用会自己转到后台（[官方文档](https://code.claude.com/docs/en/mcp)）；Codex 默认 60 秒，用 `tool_timeout_sec` 改（[官方文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)）；Antigravity 默认 180 秒，用 `timeoutSeconds` 改（[官方文档](https://antigravity.google/docs/mcp)）。都是 2026-12-23 查的，长时间的等还没用真程序试过。客户端中途取消了等待，活照样做，这条连接接下来十分钟每次最多等 50 秒；前一次同样的问话还在等时，新的一次也最多等 50 秒。以前打印的条目还是 50 |
 | `--rules-ok` | 只有你能加，意思见下面 |
 
 ### 加上 `--rules-ok` 代表什么
@@ -54,8 +54,8 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | 状态 | 意思 |
 |---|---|
 | `running` | 在做，或者已经要求叫停、还没停下（`stop` 会写明） |
-| `needs the person` | 没开工：项目的规则或级别要问你。`why`、`rules` 是原因，`decide` 是要你定的问题，`only_the_person` 是只有你本人能做的那一步。也可能是仓库自带的设置要你先看一眼：这时 `for_the_person` 里是给你看的几行话。这种情况带 `wait` 也不会等：你处理完，把同样的请求再发一次，会用新的编号开工 |
-| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review` |
+| `needs the person` | 没开工：项目的规则或级别要问你。`why`、`rules` 是原因，`decide` 是要你定的问题，`only_the_person` 是只有你本人能做的那一步。也可能是仓库自带的设置要你先看一眼：这时 `for_the_person` 里是给你看的几行话。这种情况带 `wait` 也不会等：你处理完，把同样的请求再发一次，会用新的编号开工。如果是之前的活改了会让 git 启动程序的设置，要输入的命令在 `why` 的末尾，这件活就像等项目规则那样，留着自己的编号等 |
+| `done` | 做完了，验收和审查都没查出问题。有没有验收、有没有审，看 `check` 和 `review`。没有别家的 AI 能审时，由干活那家另开一段对话来审；这种情况，还有 ccx 不清楚这些文件都有谁写过时，写的是 `pass (not independent: counts as not reviewed)`，只能当没审过 |
 | `partial` | 干活的 AI 说只做了一部分 |
 | `blocked` | 干活的 AI 说做不下去；原因看 `questions` 和 `summary` |
 | `failed` | 结束了，但没有能用的结果；原因看 `problem` |
@@ -63,7 +63,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `review found problems` | 审查找出问题，而且没改掉；看 `findings` |
 | `stopped` | 按要求停了，开工前就撤回了，或者花到上限停下了（这时 `cost_cap` 写明哪一步没做） |
 | `interrupted` | 做到一半，它的 ccx 进程没了 |
-| `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次 |
+| `not started` | 什么都没跑，原因看 `why`；同样的请求可以再发一次。带 `same_as` 时，这个请求已经换了新编号，用 `ccx_show` 问那个编号 |
 
 要你定的活从那时起就有编号：`ccx_show` 的清单里看得到；`ccx_show` 带 `wait`，等到没有东西拦着就会返回；同样的请求再发一次，就用这个
 编号开工；`ccx_decide` 用 `stop` 可以撤回。它不会自己开工，`ccx now` 和网页现在也还不显示它，要靠派活的 AI 告诉你。
@@ -72,6 +72,9 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 只想问这个编号后来怎样了，用 `ccx_show` 带 `request_id`，不用再发一遍任务。只有什么都没跑成的活，或者刚开工就被你取消、干活的 AI 也停下了的，再发才会重新开工。
 要是同一个文件夹里正好有另一件活在做同样的任务，就不会再开工，回答里的 `same_as` 写着是哪一件，用 `ccx_show` 等它就行（两边正好同时来的，编号写在 `why` 里）。
 不同的任务，如果也要改文件，这时会在项目的另一份副本里做（`own_copy`）。
+
+`ccx_run` 报错时，`started` 说明活有没有可能已经开工：`no` 是没有；`unknown` 是 ccx 自己也说不准（那件活的记录这会儿读不出来、取消的那次还在停、这个 `request_id` 已经有活，而这次的请求被拒了：和当初不一样、写错了，或者这里不许派；还有 ccx 自己出错）。
+是 `unknown` 就先用 `ccx_show` 带这个 `request_id` 去问；当初没带 `request_id` 的，先看 `ccx_show` 的清单再决定要不要重发。
 
 ## 跟进度
 
@@ -127,7 +130,7 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 - 替你批准、用 `--force`、关掉审查、自己写一条命令当验收；
 - 在一件活里面再派活。ccx 先看自己设的环境变量；有的程序不往下传，所以还看进程是谁启动的；看不清，或者有件可能还在做的活读不出记录，就不派
   （后一种等到读得出来，或那件活的文件夹 10 分钟没有新写的东西，就又能派）。
-  分不清这个 AI 是不是正在做某件还没完的活时，也不派，回答里写明是哪一件；那件活完了（或你用 `ccx stop 编号` 停掉它）就又能派；在那之前「接受」和「不接受」也不收，停掉它自己开的活可以。
+  分不清这个 AI 是不是正在做某件还没完的活时，也不派，回答里写明是哪一件；那件活完了（或你用 `ccx stop 编号` 停掉它）就又能派；在那之前「接受」和「不接受」也不收；停掉它自己开的活可以，带同一个 `request_id` 再问以前派过的活也照样回答。
   活还在做时才打开的客户端可能碰上，macOS 和 Linux 上比 Windows 上多；活开始前就开着的不受影响（Windows 和 macOS 上有两种少见的例外：旧版 ccx 开的活还没跑完，或者电脑时钟往回调了不少）。
   这能拦住照着工具用的 AI，拦不住存心绕过的程序：能跑命令的子 AI 要靠它自己的沙箱管；
 - 看到或叫停别的项目的活，叫停不是它自己开的活；
@@ -138,13 +141,16 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 `ccx autonomy set L2 --project 名字`。接着做一件旧活也一样。
 `plan_only` 这时仍会说打算交给谁，AI 可以先告诉你再由你定。仓库自带的设置会让选中的那家 AI 启动程序，
 因此被停下的活也先回答 `needs the person`：只读的活派给不能不加载这些设置的那家，或者之前的活改过这些设置（见[威胁模型](threat-model.zh.md#仓库自带的设置)）。
-这时 `for_the_person` 里是给你看的几行话，其中一行命令留给你自己输入。这样的只读活里，ccx 看不清设置时回答 `not started`：换一家 AI 做。很小的活可能回答 `not started`，理由是自己做更划算。
+这时 `for_the_person` 里是给你看的几行话，其中一行命令留给你自己输入。这样的只读活里，ccx 看不清设置时回答 `not started`：换一家 AI 做。活改了会让 git 启动程序的设置，
+就以 `failed` 结束，要你输入的命令写在 `git_settings` 的末尾；之后的每件活都先回答 `needs the person`，命令写在 `why` 的末尾。很小的活可能回答 `not started`，理由是自己做更划算。
 
 在这里说的接受或不接受只是一个看法，会跟活一起显示，不算人的结论。
 
 ## 接着它要花多少
 
 四个工具的说明约 3600 个字符，一次普通回答 200 到 600 个。结果只发一遍，是文字。每等 `--wait-limit` 秒才用一次调用，用 `since` 一次就能等所有的活。
+每次调用在 `<hub>/ccx/mcp-calls.jsonl` 里记一行：时间、谁问的、哪个工具、活的编号、用了几秒、来回各多少个字符，不记说了什么。看它就知道一件活被问了几次；问所有活的（`since`、清单）没有编号。
+文件到 5 MB 就挪到一边，只留一份旧的。
 
 ## 测到什么程度
 

@@ -91,7 +91,7 @@ from . import queue as wq
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .ledger import is_eval
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
-from .runners import exe_path, real_objects
+from .runners import git_exe, real_objects
 from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
 from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
 from .uiactions import ACT_TTL_S, SAY_MAX
@@ -380,6 +380,17 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         return None
     if verdict is not None or (rec.get("verdict") or {}).get("ok") is not None or rec.get("dismissed"):
         return None                                  # judged (by the person, the lead or ccx's soft verdict), dismissed
+    from . import gitconfig
+    unkept = gitconfig.not_kept(rec)                 # there is no hold to let go
+    if rec.get("git_held") and (kind == "env" or unkept):       # #1656: only a person at a terminal can say ok
+        ok = _btn("b_git_ok", "ccx held --kind git --ok", "primary")
+        if rec["git_held"][:1] == [gitconfig.NOT_READ]:
+            return {"kind": "decide", "what": "a_git_held_unread", "why": ["w_git_held_unread", {"rid": rid}],
+                    "buttons": [show, _btn("b_git_which", "ccx held"), ok]}
+        keys = rec["git_held"][1:] if unkept else rec["git_held"]
+        return {"kind": "decide", "what": "a_git_held",
+                "why": ["w_git_held_unkept" if unkept else "w_git_held", {"keys": ", ".join(keys[:10]), "rid": rid}],
+                "buttons": [show] if unkept else [show, ok]}
     if kind == "needs_write":
         return {"kind": "decide", "what": "a_needs_write", "why": ["w_needs_write", {}],
                 "buttons": [show, _btn("b_allow_write",
@@ -2007,7 +2018,7 @@ def _git_read(repo: str, args: list[str], cap: int) -> tuple[bytes, bool, bool]:
                         "PAGER": "cat"})
     flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        proc = subprocess.Popen([exe_path("git"), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
+        proc = subprocess.Popen([git_exe(repo), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env=env, **flags)
     except OSError:
