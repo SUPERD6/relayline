@@ -1279,8 +1279,8 @@ def _cmd_verify(a) -> int:
     with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
         queue.check_run_verdict(ledger.load_run(p, a.run_id), p)
         result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-        waits = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p)
-    _out({**result, "not_merged": waits} if waits else result)
+        more = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p) or {}
+    _out({**result, **more})
     return 0
 
 
