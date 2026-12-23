@@ -14,8 +14,8 @@ from pathlib import Path
 from unittest import mock
 
 from test_ccx import Env, ROOT
-from ccx import (archive_worker, board, cli, context, delegate, hookbudget, hooktimeout, learn, memory, memsuggest,
-                 project, projects, queue, relay_hint, startup_maintenance, ui, wake)
+from ccx import (archive_worker, board, cli, context, delegate, hookbudget, hooktimeout, learn, memory, memsuggest, needsyou,
+                 project, projects, queue, relay_hint, startup_maintenance, wake)
 from ccx import commands
 from ccx.ability import _lock
 from ccx.commands import memory as cmd_memory
