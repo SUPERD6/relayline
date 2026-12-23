@@ -167,6 +167,8 @@ def runs_on(entry: dict, seen: dict) -> dict[str, bool]:
         if isinstance(listed.get("omitted"), int):      # the list was cut short
             told["others"] = listed["omitted"] > 0
         return told
+    if str(pl.get("source") or item.get("source")).endswith("interaction"):     # an older one: a look at it, or words for it
+        return {}
     if kind == "exec_command_end" or kind == "item_completed" and item.get("type") == "CommandExecution":
         done = pl.get("process_id") or item.get("process_id")
         if done:
@@ -182,17 +184,18 @@ def runs_on(entry: dict, seen: dict) -> dict[str, bool]:
         return {}
     out, of, told = pl.get("output"), asked.pop(call, None), {}
     texts = [out] if isinstance(out, str) else [x.get("text") for x in out if isinstance(x, dict)] if isinstance(out, list) else []
-    late = {k for k, n in ended.items() if began.get(call, -1) < n}      # ended while this call was at work
+    def late(key: str) -> bool:                         # it ended while this call was at work
+        return began.get(call, -1) < ended.get(key, -1)
     for n, text in enumerate(x for x in texts if isinstance(x, str)):
         m = _RUNS.match(text) or _SCRIPT.match(text) if not n else None
         if m and m[1]:
-            told[m[1] if m.re is _RUNS else f"cell {m[1]}"] = m.re is _SCRIPT or m[1] not in late
+            told[m[1] if m.re is _RUNS else f"cell {m[1]}"] = m.re is _SCRIPT or not late(m[1])
         elif m and of and (m.re is _SCRIPT) == of.startswith("cell "):
             told[of] = False
         for got in _results(text):
             if type(got.get("session_id")) is int:
                 key = str(got["session_id"])
-                told[key] = got.get("exit_code") is None and key not in late
+                told[key] = got.get("exit_code") is None and not late(key)
     return told
 
 
