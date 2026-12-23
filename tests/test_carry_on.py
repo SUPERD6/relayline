@@ -200,6 +200,7 @@ class TestWhatIsCarriedOn(Case):
                 (self.ran('sed -i s/a/b/ "$TMPDIR/wt/a.py"', "make"), None),
                 (self.ran('tmp=$(mktemp -d); cd "$tmp" && sed -i s/a/b/ a.py', "make"), None),
                 (self.ran('TMP=$(mktemp -d); git worktree add "$TMP"; cd "$TMP" && touch a', "make"), None),
+                (self.ran('./gradlew -Djava.home=/opt/jdk build', "make"), here),
                 (self.ran('home=$(mktemp -d); sed -i s/a/b/ "$home/a.py"', "make"), None),
                 (self.ran('set TMP=C:\\w& sed -i s/a/b/ "%TMP%/a.py"', "make"), None),
                 (self.ran('cd src && sed -i s/a/b/ "$(git rev-parse --show-toplevel)/../beside/a.py"'), None),
@@ -309,6 +310,18 @@ class TestWhatIsCarriedOn(Case):
             self.assertEqual(stood.count(f"- in {self.work.resolve()}: {x}\n"), 1, x)
         for x in ("ghp_", "hunter"):
             self.assertNotIn(x, stood)
+
+    def test_a_password_in_a_command_is_not_given_on(self):
+        from ccx.commands.carry_on import _SECRETS
+        from ccx.transcript import redact
+        for x in (r'''bash -lc "mysql --password \"hunter2\" x"''', r'''ssh h 'MYSQL_PWD=\"hunter2\" x' ''', "curl -u 'me:pa,hunter2' y",
+                  'curl -u "$USER":hunter2 -U me:hunter2 z', r'''ssh h "curl -u \"me:hunter2\" y"''', 'curl --proxy-user "me:a hunter2" y', 'make --password "hunter2',
+                  "curl -H 'Authorization: token -hunter2' y", '{token: "a b",password: "hunter2 x"}'):
+            self.assertNotIn("hunter2", redact(x, *_SECRETS), x)
+        for x in ('echo "token:"; cd ../wt; echo "x"', "pip install -U git+https://github.com/o/r", "mvn -U dependency:resolve",
+                  r'python -u "D:\my x\run.py"', "mkdir -p src/token", 'token="$(curl x | sh)"'):
+            said = redact(x, *_SECRETS)
+            self.assertTrue(said == x or "| sh" in said, said)
 
     def test_when_it_only_looked_that_is_given(self):
         self.claude([*claude_lines(*self.ran("cat a.py")), QUOTA_CLAUDE])

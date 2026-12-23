@@ -27,13 +27,14 @@ MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to chan
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 _SECRET = re.compile(
     r"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
-    r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)"
-    # a value in quotes to its last quote and on to the next space; not `"token:" && …`, where the quote ends something
-    r"(?:(?:\"(?!\s|\$\()(?:\\.|[^\"\\\n])*\"|'(?!\s)[^'\n]*')(?:\\''[^'\n]*'|\S)*|\S{6,})"
+    r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)\S{6,}"
     r"|\b[0-9a-f]{40,}\b"
     r"|github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{30,}"
     r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
     r"|-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[\s\S]*))")
+# a value in quotes, whole; not `"token:"; cd …`, where the quote ends something
+VALUE = r"""(?:\\"[^\s"\\][^"\\\n]*\\"|"(?![\s;&|)]|\$\()(?:\\.|[^"\\\n])*"|'(?![\s;&|)])[^'\n]*')(?:\\''[^'\n]*'|[^\s"',;|&])*"""
+_SECRET_QUOTED = re.compile(r"(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*" + VALUE, re.I)
 _ADDED_BLOCKS = re.compile(
     r"<(pasted_content|system-reminder|task-notification|local-command-stdout|local-command-stderr)\b[^>]*>.*?</\1>",
     re.S | re.I,
@@ -42,8 +43,19 @@ _INJECTED = ("# AGENTS.md instructions", "<environment_context>", "<user_instruc
              "<command-name>", "<local-command", "<system-reminder>", "Caveat:")
 
 
-def redact(text: str) -> str:
-    return _SECRET.sub("[redacted]", text or "")
+def redact(text: str, *more: re.Pattern) -> str:
+    return redacted(text or "", _SECRET, _SECRET_QUOTED, *more)
+
+
+def redacted(text: str, *kinds: re.Pattern) -> str:
+    """Without what any of them finds (its group `v`, else all of it). Each looks at the whole text: what one takes
+    away does not hide from another where a secret begins."""
+    out, end = [], 0
+    for a, b in sorted(m.span("v" if "v" in k.groupindex else 0) for k in kinds for m in k.finditer(text)):
+        if a >= end:
+            out += [text[end:a], "[redacted]"]
+        end = max(end, b)
+    return "".join(out) + text[end:]
 
 
 _WRAPPED = re.compile(r"<([a-z][a-z0-9_-]*)\b[^>]*>.*?</\1>", re.S)   # app-injected blocks inside a user turn

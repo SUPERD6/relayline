@@ -15,6 +15,7 @@ from pathlib import Path
 
 from .. import folderhold, takeover, whereabouts
 from ..config import paths
+from ..transcript import VALUE, redact, redacted
 
 # with these the text of the task, or the folder it is done in, comes from somewhere else
 NOT_WITH = ("grant", "proposal", "role", "seat", "fork", "worktree")
@@ -22,16 +23,19 @@ ENV = "CCX_CARRY_ON_SESSION"        # the detached half of `--bg` goes on with t
 PAGE = 20_000                       # characters of the page about where it stood: more than it has, so nothing is cut
 WORDS, ONE = 24_000, 8_000          # characters of the person's own words given on, and of one message
 RAN, LINE = 20, 400                 # of its last commands, and characters of one
+_VALUE = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
 # secrets as a command line has them, besides those `transcript.redact` knows by their looks
-_SECRETS = re.compile(r"""(
-      (?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*
-    | \s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t]+
-    | \s(?:-u|--(?:proxy-)?user)[ \t=]*(?!["']?[a-z]:[\\/])(?:["'][^\s:"']+|(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+):
-    | \b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*
-    )(?:(?:"(?:\\.|[^"\\\n])*"|'[^'\n]*')(?:\\''[^'\n]*'|[^\s;|&])*|[^\s"',;|]+)""", re.I | re.X)
-# the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
-_AUTH = re.compile(r"""(\bauthorization["']?[ \t]*[=:][ \t]*["']?)[^\s"',;|]+(?:[ \t]+(?!https?:|[-&>])[^\s"',;|]+)?""", re.I)
-_IN_URL = re.compile(r"(?<=://)[^\s/@]+(?=@)")
+_SECRETS = tuple(re.compile(x, re.I) for x in (
+    r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
+    + _VALUE,
+    r"""\s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t]+""" + _VALUE,
+    r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + _VALUE,
+    # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
+    r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s"',;|]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|]+)?)""",
+    # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
+    *(at + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair for at in (r"\s(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
+      for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + _VALUE, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
+    r"(?<=://)[^\s/@]+(?=@)"))
 BY_HAND = ("read it with `ccx handoff --from-transcript {tool} --session {session} --to any --print` and give the task "
            "to `ccx run` in your own words")
 
@@ -100,7 +104,7 @@ def begin(p, a, held) -> dict | None:
         _not_yet(p, tool, session, takeover.stopped_at(st, f))
     if a.bg:
         os.environ[ENV] = session
-    a.brief, a.brief_file = [_task(tool, session, _masked(page) + _ran(st), said, words, sure)], None
+    a.brief, a.brief_file = [_task(tool, session, redacted(page, *_SECRETS) + _ran(st), said, words, sure)], None
     a.mode, a.new, a.force = a.mode or "write", True, True      # asked for by name: no advice to do it oneself instead
     return {"from": tool, "session": session, "words": words}
 
@@ -228,16 +232,11 @@ def _not_yet(p, tool: str, session: str, since: float) -> None:
                              "from the old conversation once more")
 
 
-def _masked(text: str) -> str:
-    return _IN_URL.sub("[redacted]", _SECRETS.sub(r"\1[redacted]", _AUTH.sub(r"\1[redacted]", text)))
-
-
 def _ran(st: dict | None) -> str:
-    from ..transcript import redact
     ran = whereabouts.commands(st) if st else []
     out = []
     for at, x in ran[-RAN:]:
-        x = _masked(redact(x))              # before a cut could hide what it is
+        x = redact(x, *_SECRETS)              # before a cut could hide what it is
         out.append(f"- in {at}: {x if len(x) <= LINE else x[:LINE // 2] + ' [...] ' + x[-LINE // 2:]}")
     more = f"; {len(ran) - RAN} before them left out" if len(ran) > RAN else ""
     return f"\n\n## The last commands it ran (those that only look are not here when there are others{more})\n" + "\n".join(out) if out else ""
@@ -257,7 +256,7 @@ def _task(tool: str, session: str, page: str, said: dict, words: str, sure: bool
 
 def _asked(tool: str, session: str, said: dict, words: str) -> tuple[str, bool]:
     """(the person's messages there, the first and then as many of the last as fit; whether any was cut or left out)"""
-    from ..transcript import goal_of, redact
+    from ..transcript import goal_of
     users = [redact(u).strip() for u in said.get("users") or []]
     before = said.get("continued_from")
     if before and before[2]:

@@ -106,6 +106,10 @@ class TestRead(unittest.TestCase):
             self.assertIn("make", said)
         for x in ("DB_PASSWORD='it'\\''s secret99'", 'PASSWORD="ab\\"cdefgh"', 'PASSWORD="$PRE"hunter2x', 'token = """abcdefgh"""'):
             self.assertRegex(transcript.redact(x + " make"), r"^(?:DB_)?\[redacted\] make$", x)
+        # as much is hidden as before the quotes were looked at, also where a quote ends something else
+        for x in (r'''curl -d "token="$TOKEN -H "X-Api-Key: abcdef123456" y''', '{token: "a b",password: "abcdef x"}',
+                  'echo "token:"; echo "password: abcdef22x"'):
+            self.assertNotIn("abcdef", transcript.redact(x))
         self.assertIn("cd ../wt", transcript.redact('echo "token:" && cd ../wt && echo "x"'))
         self.assertIn("| sh", transcript.redact('token="$(curl x | sh)"'))
 
