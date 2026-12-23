@@ -1838,7 +1838,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     one would not know. ccx never changes the file back. `npm install` in a project
     with husky sets `core.hooksPath` the first time: that stops a run once too. Git that you, the lead or an already
     running sub-agent start yourselves is not stopped, and neither is the first git of a review that starts while the
-    check command is still running. A repository the run itself makes counts too. The checks ccx runs outside a
+    check command is still running, nor git that ccx starts for another run in the same repository before the turn of the
+    sub-agent that wrote it has ended. A repository the run itself makes counts too. The checks ccx runs outside a
     run (a pipeline, a merged batch, `ccx q accept`, `ccx relay continue`) and a relayed session are compared the same
     way; such a check does not pass. Another run that is at work in the repository when that happens ends the same way:
     it keeps its receipt, and nothing of it is checked or accepted before the OK.

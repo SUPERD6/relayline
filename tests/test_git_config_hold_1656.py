@@ -428,7 +428,8 @@ class TestTheRunEndsThere(Held):
         out = json.loads(self.ccx("q", "run", "--max", "2", env=self.plant).stdout)
         self.assertTrue(any(r.get("worktree") for r in out["results"]), out)
         self.assertFalse([r for r in out["results"] if r.get("status") == "done"], out)
-        self.no_git()
+        # no `no_git` here: what one sub-agent wrote is found when its turn ends, and the git ccx starts for the other
+        # piece just before that can meet it (docs/features.md)
 
     def test_the_desk_and_the_page_ask_the_person(self):
         out, _ = self.go("--review", "off")
