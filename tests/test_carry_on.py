@@ -200,6 +200,8 @@ class TestWhatIsCarriedOn(Case):
                 (self.ran('sed -i s/a/b/ "$TMPDIR/wt/a.py"', "make"), None),
                 (self.ran('tmp=$(mktemp -d); cd "$tmp" && sed -i s/a/b/ a.py', "make"), None),
                 (self.ran('TMP=$(mktemp -d); git worktree add "$TMP"; cd "$TMP" && touch a', "make"), None),
+                (self.ran('home=$(mktemp -d); sed -i s/a/b/ "$home/a.py"', "make"), None),
+                (self.ran('set TMP=C:\\w& sed -i s/a/b/ "%TMP%/a.py"', "make"), None),
                 (self.ran('cd src && sed -i s/a/b/ "$(git rev-parse --show-toplevel)/../beside/a.py"'), None),
                 (self.ran("make", f"sed -i s/a/b/ {dots}/zshrc"), None),
                 (self.ran("make", f"cp a.py $(pwd)/{up}/"), None),
@@ -289,19 +291,30 @@ class TestWhatIsCarriedOn(Case):
             "curl --user me:hunter2 -H 'Authorization: Basic hunter2' x", "MYSQL_PWD=hunter2 mysql -u root -phunter2 x",
             "docker login -u me -p hunter2", "mysql -P 3306 -u root -phunter2 x", "make DB_PASSWORD='a b hunter2'",
             'curl -u "$USER":hunter2 y; touch c', "curl -H Authorization:hunter2 https://x.y/ok",
-            "python -u D:\\ok\\run.py", "cd src && make token=hunter2", "mkdir -p src/token", "ls src", "touch b", "touch b", "curl -u me:hunter2 y"), *told,
+            "curl -H 'Authorization: OAuth hunter2' y; touch d", "curl -U me:hunter2 --proxy-user me:hunter2 y; touch e",
+            "make --password 'it'\\''s hunter2' --key \"a\\\"hunter2\"", 'python -u "D:\\my x\\run.py"',
+            "python -u D:\\ok\\run.py", "cd src && make token=hunter2", "mkdir -p src/token", "ls src",
+            "touch b", "touch b", "curl -u me:hunter2 y"), *told,
             {"type": "user", "message": {"role": "user", "content": [
                 {"type": "tool_result", "tool_use_id": "b1", "is_error": True, "content": "no"}]}}), QUOTA_CLAUDE])
         self.go("--carry-on", "claude")
         said = self.calls()[-1]["prompt"]
         self.assertIn("change nothing and report that", said[:said.index("----- ASKED-")])
         stood = between(said, "STOOD") + "\n"
-        self.assertIn("## The last commands it ran, without those that only look (26 before them left out)\n", stood)
+        self.assertIn("## The last commands it ran (those that only look are not here when there are others; 30 before them "
+                      "left out)\n", stood)
         self.assertIn("Authorization:[redacted] https://x.y/ok", stood)
-        for x in ("python -u D:\\ok\\run.py", "cd src && make [redacted]", "make", "mkdir -p src/token", "touch b", "told a sub-agent: fix the lexer"):
+        for x in ("python -u D:\\ok\\run.py", 'python -u "D:\\my x\\run.py"', "cd src && make [redacted]", "make",
+                  "mkdir -p src/token", "touch b", "told a sub-agent: fix the lexer"):
             self.assertEqual(stood.count(f"- in {self.work.resolve()}: {x}\n"), 1, x)
         for x in ("ghp_", "hunter"):
             self.assertNotIn(x, stood)
+
+    def test_when_it_only_looked_that_is_given(self):
+        self.claude([*claude_lines(*self.ran("cat a.py")), QUOTA_CLAUDE])
+        self.go("--carry-on", "claude")
+        self.assertIn(f"when there are others)\n- in {self.work.resolve()}: cat a.py\n",
+                      between(self.calls()[-1]["prompt"], "STOOD") + "\n")
 
     def test_what_it_said_last_is_not_the_limit_notice(self):
         """#1809"""

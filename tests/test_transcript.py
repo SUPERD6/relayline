@@ -104,6 +104,10 @@ class TestRead(unittest.TestCase):
             said = transcript.redact(x)
             self.assertNotIn("horse", said)
             self.assertIn("make", said)
+        for x in ("DB_PASSWORD='it'\\''s secret99'", 'PASSWORD="ab\\"cdefgh"', 'PASSWORD="$PRE"hunter2x', 'token = """abcdefgh"""'):
+            self.assertRegex(transcript.redact(x + " make"), r"^(?:DB_)?\[redacted\] make$", x)
+        self.assertIn("cd ../wt", transcript.redact('echo "token:" && cd ../wt && echo "x"'))
+        self.assertIn("| sh", transcript.redact('token="$(curl x | sh)"'))
 
     def test_claude_plan_deltas(self):
         # the desktop app's plan tool sends the whole list once, then only changes (seen live, 2026-10-24)

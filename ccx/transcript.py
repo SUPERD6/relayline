@@ -27,7 +27,9 @@ MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to chan
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 _SECRET = re.compile(
     r"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
-    r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)(?:\"[^\"\n]*\"|'[^'\n]*'|\S{6,})"
+    r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)"
+    # a value in quotes to its last quote and on to the next space; not `"token:" && …`, where the quote ends something
+    r"(?:(?:\"(?!\s|\$\()(?:\\.|[^\"\\\n])*\"|'(?!\s)[^'\n]*')(?:\\''[^'\n]*'|\S)*|\S{6,})"
     r"|\b[0-9a-f]{40,}\b"
     r"|github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{30,}"
     r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"

@@ -1032,7 +1032,7 @@ when:
   (`cd $DIR`); when it did nothing at all since then, there is nothing to tell by. When you know it was here, name both: `--carry-on claude:SESSION --cwd .`. Not seen: a program that
   changes files elsewhere without its command saying so, a folder outside any repository that is only named by its path,
   what a sub-agent did beyond its brief, other tools that write (an MCP server's), and a place written without a slash
-  (`cp a.py $OUT`). So the next AI is given the last commands that may have changed something, with the folder each began in, and told to look at them and
+  (`cp a.py $OUT`). So the next AI is given the last commands that may have changed something (when there were none, the last that only looked), with the folder each began in, and told to look at them and
   at the folder first, and to change nothing when the work was somewhere else;
 - it does not say what the work is.
 

@@ -31,7 +31,8 @@ _QUOTED = re.compile(r""""([^"\n]+)"|'([^'\n]+)'""")
 _BARE = re.compile(r"""(?:\\ |[^\s"'`;&|()<>,=，。；：、！？（）“”])+""")
 _HOME = re.compile(r"^(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|%USERPROFILE%)(?=$|[\\/])", re.I)
 _TEMP = re.compile(r"^(?:\$(?:TMPDIR|TEMP|TMP)|\$\{(?:TMPDIR|TEMP|TMP)\}|(?i:\$env:(?:TEMP|TMP)|%(?:TEMP|TMP)%))(?=$|[\\/])")
-_SETS = re.compile(r"(?<![\w$])(?:HOME|TMPDIR|TEMP|TMP)=|(?i:\$env:(?:TEMP|TMP|USERPROFILE)\s*=)")
+_SETS = re.compile(r"(?<![\w$])(?:(?i:HOME)|TMPDIR|TEMP|TMP)=|(?i:\$env:(?:TEMP|TMP|USERPROFILE)\s*=|"
+                   r"\bset\s+\"?(?:TEMP|TMP|USERPROFILE)=)")
 _TOP = re.compile(r"\$\(git rev-parse --show-toplevel\)|`git rev-parse --show-toplevel`")
 _PWD = re.compile(r"\$\(pwd\)|`pwd`|\$PWD\b|\$\{PWD\}")
 # what a tool keeps for itself, named by a variable: no place of work

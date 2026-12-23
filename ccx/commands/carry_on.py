@@ -25,11 +25,12 @@ RAN, LINE = 20, 400                 # of its last commands, and characters of on
 # secrets as a command line has them, besides those `transcript.redact` knows by their looks
 _SECRETS = re.compile(r"""(
       (?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*
-    | \bauthorization["']?[ \t]*[=:][ \t]*["']?(?:(?:basic|bearer|digest|token|apikey|negotiate)[ \t]+)?
     | \s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t]+
-    | \s(?:(?-i:-u)|--user)[ \t=]*(?![a-z]:[\\/])(?:["'][^\s:"']+|(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+):
+    | \s(?:-u|--(?:proxy-)?user)[ \t=]*(?!["']?[a-z]:[\\/])(?:["'][^\s:"']+|(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+):
     | \b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*
-    )(?:"[^"\n]*"|'[^'\n]*'|[^\s"',;|]+)""", re.I | re.X)
+    )(?:(?:"(?:\\.|[^"\\\n])*"|'[^'\n]*')(?:\\''[^'\n]*'|[^\s;|&])*|[^\s"',;|]+)""", re.I | re.X)
+# the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
+_AUTH = re.compile(r"""(\bauthorization["']?[ \t]*[=:][ \t]*["']?)[^\s"',;|]+(?:[ \t]+(?!https?:|[-&>])[^\s"',;|]+)?""", re.I)
 _IN_URL = re.compile(r"(?<=://)[^\s/@]+(?=@)")
 BY_HAND = ("read it with `ccx handoff --from-transcript {tool} --session {session} --to any --print` and give the task "
            "to `ccx run` in your own words")
@@ -228,7 +229,7 @@ def _not_yet(p, tool: str, session: str, since: float) -> None:
 
 
 def _masked(text: str) -> str:
-    return _IN_URL.sub("[redacted]", _SECRETS.sub(r"\1[redacted]", text))
+    return _IN_URL.sub("[redacted]", _SECRETS.sub(r"\1[redacted]", _AUTH.sub(r"\1[redacted]", text)))
 
 
 def _ran(st: dict | None) -> str:
@@ -238,8 +239,8 @@ def _ran(st: dict | None) -> str:
     for at, x in ran[-RAN:]:
         x = _masked(redact(x))              # before a cut could hide what it is
         out.append(f"- in {at}: {x if len(x) <= LINE else x[:LINE // 2] + ' [...] ' + x[-LINE // 2:]}")
-    more = f" ({len(ran) - RAN} before them left out)" if len(ran) > RAN else ""
-    return f"\n\n## The last commands it ran, without those that only look{more}\n" + "\n".join(out) if out else ""
+    more = f"; {len(ran) - RAN} before them left out" if len(ran) > RAN else ""
+    return f"\n\n## The last commands it ran (those that only look are not here when there are others{more})\n" + "\n".join(out) if out else ""
 
 
 def _task(tool: str, session: str, page: str, said: dict, words: str, sure: bool) -> str:
