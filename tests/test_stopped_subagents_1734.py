@@ -109,8 +109,20 @@ class TestStoppedWithSubAgents(tr.RecoverEnv):
         _, a = self.ended(*CLAUDE, FAKE_STATUS="hang", FAKE_TRANSCRIPT_OUT="900", FAKE_FIRST_TURN="70000",
                           FAKE_CHILD_OUT="unreadable")
         self.assertEqual((a["kind"], a["usage"]["output_tokens"], a["usage_partial"]), ("timeout", 70000, True))
-        self.assertGreaterEqual(a["ae_usd"], 0.001)
         self.assertEqual(a["subagents_unread"]["n"], 1)
+
+    @pytest.mark.serial
+    def test_the_first_results_cost_is_only_its_own_vendors(self):
+        """Claude Code prices a DeepSeek run with Claude's table: that number is never the attempt's cost."""
+        self.tiers("[defaults]\ntimeout_sec = 5\n")
+        env = {"FAKE_STATUS": "hang", "FAKE_TRANSCRIPT_OUT": "900", "FAKE_FIRST_TURN": "70000", "FAKE_FIRST_COST": "9.0",
+               "FAKE_CHILD_OUT": "unreadable", "DEEPSEEK_API_KEY": "sk-test"}
+        self.assertEqual(self.ended(*CLAUDE, **env)[1]["ae_usd"], 9.0)
+        _, a = self.ended("run", "--from", "codex", "--to", "deepseek", "--model", "deepseek-flash", "--effort", "low",
+                          "--review", "off", "--no-escalate", "--no-fallback", "x", **env)
+        own = learn.price_usd(Paths(self.hub), "deepseek", "deepseek-flash", {"input_tokens": 1, "output_tokens": 70000})
+        self.assertEqual((a["kind"], a["usage"]["output_tokens"]), ("timeout", 70000))
+        self.assertAlmostEqual(a["ae_usd"], own, places=2)
 
     def test_an_odd_count_of_sub_agents_ends_nothing(self):
         for spawned in ("1", {"a": 1}, None, 0):

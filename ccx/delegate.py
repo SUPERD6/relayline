@@ -2179,7 +2179,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         ended_early = oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped")
         later_turn = (used and agents.get(cli).turns_after_result and (ended_early or oc.kind == "error")
                       and not livecap.over(cli, so))
-        first = (dict(oc.usage), oc.cost_usd or 0.0) if later_turn and not resume_id else None
+        first = (dict(oc.usage), oc.cost_usd) if later_turn else None
         lost = oc.kind == "error" and bool(oc.started_at) and (oc.cost_usd is None or later_turn)
         if (ended_early or lost) and (not used or later_turn):
             # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
@@ -2263,8 +2263,13 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 livecap.pricer(p, to, spec["model"], t0), missed)
             blind, partial = missed, partial or bool(missed)
             ae = None if ae is None else ae + extra_usd
+            if missed and first and resume_id:      # that result has the whole session: this attempt's part (#817)
+                from .agents.claude import claude_growth
+                first = claude_growth(*first, prior_total, oc.cumulative_from)
             if missed and first:            # a lower bound: not below what its first result said, sub-agents in it
-                oc.usage, ae = livecap.at_least(oc.usage, first[0]), None if ae is None else max(ae, first[1])
+                usd = None if extra else first[1]                   # through a provider: another vendor's prices
+                usd = learn.price_usd(p, to, spec["model"], first[0], ts=t0) if usd is None else usd
+                oc.usage, ae = livecap.at_least(oc.usage, first[0]), None if ae is None else max(ae, usd or 0.0)
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
             **({"receipt": record["receipt"]} if "receipt" in record else {}),
