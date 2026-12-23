@@ -209,7 +209,7 @@ def _table(tr) -> dict:
     cannot be parsed does: not later, in the middle of the work (#1757)."""
     pri = tr.load_priors()
     for r in pri["rungs"]:
-        r["agent"], r["model"], r["effort"], r["price"], float(r["theta"])
+        r["agent"], r["model"], r["effort"], r["price"], r["theta"] + 0.0
     pri["prices"].keys()
     return pri
 
@@ -731,12 +731,17 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     sub-agents' requests included, which are not itemised and so priced at the base rate). Without `requests`, or for
     an entry with no such tier, the result is exactly the flat price (#759)."""
     try:
-        tr = module(p, "routing")
-        # a report call reads the price table once (readscope: in memory, that call only); only read below
-        pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), lambda: _priors(p, tr))
-        mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
-    except Exception:  # noqa: BLE001
+        return _priced(p, agent, model, usage, ts, requests, estimate)
+    except Exception:  # noqa: BLE001 — a damaged table: unknown, not a crash after the work is done (#1757)
         return None
+
+
+def _priced(p: Paths, agent: str, model: str, usage: dict, ts: float | None, requests: list[dict] | None,
+            estimate: bool) -> float | None:
+    tr = module(p, "routing")
+    # a report call reads the price table once (readscope: in memory, that call only); only read below
+    pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), lambda: _priors(p, tr))
+    mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
     # price_assumed: a replacement (`ccx models use`) with an estimate for the pick; "agent_prices" says what is known
     rs = [r for r in pri["rungs"] if r["agent"] == agent]
     named = {**(pri.get("model_prices") or {}), **((pri.get("agent_prices") or {}).get(agent) or {})}
@@ -746,8 +751,6 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
                   and not r.get("guess_of")), None)                       # name is no such family: NEW-pro is another
     key = r["price"] if r else named.get(model or "")
     pr = pri["prices"].get(key) if key else None
-    if pr and (not isinstance(pr, dict) or any(type(pr.get(k)) not in (int, float) for k in ("input", "cached", "output"))):
-        return None                                     # a damaged row: unknown, not a crash after the work (#1757)
     if not pr:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
         pr = _own_prices(p)(agent, model or "")
         if not pr:

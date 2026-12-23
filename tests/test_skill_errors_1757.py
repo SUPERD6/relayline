@@ -113,20 +113,22 @@ class TestSkillErrors(SkillCopy):
             text = ""
         elif how == "a number":
             text = re.sub(r"\[prices\.gpt-6-luna\]\n(\w.*\n)+", "[prices]\ngpt-6-luna = 3\n", text)
+        elif how == "a word":
+            text = re.sub(r"theta = ([\d.]+)", r'theta = "\1"', text)
         else:
             text = re.sub(rf"\b{how} = [-\"\w.]+(, |\n)", "", text)
         table.write_text(text, encoding="utf-8", newline="")
         learn._load.cache_clear()
 
     def test_a_damaged_table_is_a_table_that_cannot_be_read(self):
-        for how in ("empty", "theta", "effort"):
+        for how in ("empty", "theta", "effort", "a word"):
             with self.subTest(how):
                 self.damage(how)
                 tr = learn.module(self.p, "routing")
                 tr.save_state({**tr.load_state(), "unavailable": {f"codex:{LUNA}": {"ts": time.time(), "cli": ""}}})
                 req = self.request(model=LUNA, effort="low")
                 self.assertEqual(self.first(req, 0)[0], [f"codex:{LUNA}:low"])
-                self.assertIn("cannot be used: KeyError", req.route["routing_error"])
+                self.assertIn("cannot be used: TypeError" if how == "a word" else "cannot be used: KeyError", req.route["routing_error"])
                 said = []
                 self.assertEqual(learn.not_routine(self.p, "codex", ASTRA, "low", said.append), "xhigh")     # ccx's own says
                 self.assertEqual(len(said), 1)
