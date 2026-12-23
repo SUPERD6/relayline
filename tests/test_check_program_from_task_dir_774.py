@@ -466,7 +466,8 @@ def test_the_piece_and_the_relay_say_when_the_work_began(tmp_path, monkeypatch):
 
 @pytest.fixture
 def planted(repo, tmp_path, began):
-    """The run began before the file was there. A check that is told no start only labels it."""
+    """The run began before the file was there. A check that is told no start cannot know that, and does not pass it over:
+    it runs, labelled when the command names it."""
     start = began()
     real = tmp_path / "realbin"
     real.mkdir()
