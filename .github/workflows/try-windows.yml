@@ -1,4 +1,5 @@
-# Not for main: a one-time run on Windows of a rehearsal with fake programs (no AI is started) for issues 1827 and 1828.
+# Not for main: a one-time run on Windows of the two real CLIs against a fake model (no AI is asked, no account is used),
+# for issues 1827 and 1828.
 name: try-windows
 on:
   push:
@@ -22,20 +23,27 @@ jobs:
       - run: |
           git config --global user.email "ci@example.com"
           git config --global user.name "ci"
-      - run: python -m pip install pytest pytest-xdist
+      - run: python -m pip install pytest
       - name: start, cut, stop
-        if: always()
         run: python try-handback/试起.py .
-      - name: which ccx
-        if: always()
+      - name: get the two official programs, checked against their published checksums
         run: |
-          python try-handback/起.py "$RUNNER_TEMP/exam/one" . 建
-          python try-handback/起.py "$RUNNER_TEMP/exam/one" . 看
-          python try-handback/起.py "$RUNNER_TEMP/exam/one" . 60 -- ccx handoff --unfinished --to antigravity
-          python try-handback/起.py "$RUNNER_TEMP/exam/one" . 60 -- "C:\Program Files\Git\bin\bash.exe" -lc "type -a ccx"
-      - name: 18 ways back, three times
-        if: always()
-        run: for i in 1 2 3; do python try-handback/假AI先走一遍.py . || exit 1; done
-      - name: related tests
-        if: always()
-        run: python -m pytest -q -rs -n auto tests/test_takeover.py tests/test_takeover_antigravity.py tests/test_start_notice_610.py tests/test_takeover_real_stops_1790.py tests/test_takeover_late_1741.py tests/test_carry_on.py
+          python - <<'PY'
+          import hashlib, json, os, urllib.request
+          from pathlib import Path
+          to = Path(os.environ["RUNNER_TEMP"]) / "programs"; to.mkdir()
+          get = lambda u: urllib.request.urlopen(urllib.request.Request(u, headers={"User-Agent": "curl/8"}), timeout=300).read()
+          base = "https://downloads.claude.ai/claude-code-releases"
+          v = get(base + "/latest").decode().strip()
+          want = json.loads(get(f"{base}/{v}/manifest.json"))["platforms"]["win32-x64"]["checksum"]
+          b = get(f"{base}/{v}/win32-x64/claude.exe")
+          assert hashlib.sha256(b).hexdigest() == want
+          (to / "claude.exe").write_bytes(b)
+          m = json.loads(get("https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/windows_amd64.json"))
+          b = get(m["url"])
+          assert hashlib.sha512(b).hexdigest() == m["sha512"]
+          (to / "agy.exe").write_bytes(b)
+          print("claude", v, "agy", m["version"])
+          PY
+      - name: both trips and what is allowed, real programs, fake model
+        run: python try-handback/真程序走一遍.py . "$RUNNER_TEMP/programs/claude.exe" "$RUNNER_TEMP/programs/agy.exe"

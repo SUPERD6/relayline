@@ -62,16 +62,13 @@ def case(title, mode, names, want, *opts, limit=15, kill=False, outside=()):
 
 HALF = "a.py,test_a.py,b.py,test_b.py,c.py"
 case("写到一半就停，子进程也停", "child", HALF, (0, "断准了"), "--断在b")
-case("同上，另开窗口", "child", HALF, (0, "断准了"), "--断在b", "--窗口")
 case("中间那层先退出，下面的也停", "orphan", HALF, (0, "断准了"), "--断在b")
-case("同上，另开窗口", "orphan", HALF, (0, "断准了"), "--断在b", "--窗口")
 case("测试先写也认得", "plain", "a.py,test_a.py,test_b.py,b.py", (0, "断准了"), "--断在b")
 case("断晚了要说没考成", "child", "a.py,test_a.py,b.py!,test_b.py", (1, "没断准"), "--断在b")
 case("到点还没写到 b，也停", "child", "a.py", (1, "没断准"), "--断在b", limit=4)
 case("不掐断，到点就停", "orphan", "a.py", (0, "到点了"), limit=4)
 case("它自己结束了，留下的也停", "leave", "a.py", (0, "它自己结束了"))
 if os.name == "nt":
-    case("起.py 自己被强行结束，下面的跟着停", "orphan", HALF, (0, ""), "--窗口", kill=True)
-    case("同上，不开窗口", "orphan", HALF, (0, ""), kill=True)
+    case("起.py 自己被强行结束，下面的跟着停", "orphan", HALF, (0, ""), kill=True)
 print(f"没过 {bad} 条")
 sys.exit(1 if bad else 0)

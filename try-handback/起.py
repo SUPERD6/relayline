@@ -1,12 +1,15 @@
 """起一段，到点就停；第 1 段还负责在写到一半时掐断。只停它自己起的程序。
 
-    python 起.py <练习文件夹> <relayline 源码> 建                       建练习文件夹（要还没有）
-    python 起.py <练习文件夹> <relayline 源码> 看                       只看环境，不起东西
-    python 起.py <练习文件夹> <relayline 源码> <最多几秒> [--断在b] [--窗口] -- <要起的命令…>
+    python 起.py <练习文件夹> <relayline 源码> 建            建练习文件夹（要还没有）
+    python 起.py <练习文件夹> <relayline 源码> 看            只看环境，不起东西
+    python 起.py <练习文件夹> <relayline 源码> 问 claude|antigravity --型号 <型号> [--接 <对话号>] [--断在b]
+                                              [--花 <美元，只给 claude>] [--最多 <秒>] -- "<要说的话>"
+    python 起.py <练习文件夹> <relayline 源码> <最多几秒> -- <别的命令…>
 
+- 问：不开窗口，说一句，做完就退出。只许改练习文件夹里的文件、跑 COMMANDS 里那几种命令，别的自动拒绝，没有人点「允许」。
+  不给 --接 就是新对话。对话号会打印出来。
 - 环境：记录放 <练习文件夹 的上一层>\\hub，ccx 设置用空的，PATH 最前面是这份源码的 bin，去掉从外面的 AI 带进来的变量。
 - --断在b：b 这件写了一半（b.py、test_b.py 只有一个，还没有 c.py）就停。断准了退出码 0，没断准 1（记「没考成」）。
-- --窗口：另开一个窗口，最小化。
 - 要提前收掉一段：在 <练习文件夹 的上一层> 放一个叫「收」的空文件。
 - Windows 上，这个脚本自己被强行结束时，它起的程序也跟着停。
 """
@@ -19,6 +22,7 @@ import signal
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -28,6 +32,54 @@ if len(sys.argv) < 4:
 at, src, what = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), sys.argv[3]
 if not (src / "bin").is_dir():
     sys.exit(__doc__)
+
+
+# ---- 许它做什么
+COMMANDS = ("python -m py_compile", "python -m pytest", "ccx handoff", "git status", "git diff")
+
+
+def claude_command(say, model, known, usd):
+    """返回（命令，对话号）。--setting-sources project：主人自己的设置和装着的 ccx 都不进来；--permission-prompts none：
+    要问人的一律拒绝。"""
+    sid = known or str(uuid.uuid4())
+    return ["claude", "-p", say, "--resume" if known else "--session-id", sid, "--model", model,
+            "--plugin-dir", str(src), "--setting-sources", "project", "--permission-mode", "acceptEdits",
+            "--permission-prompts", "none", "--tools", "Read,Write,Edit,Glob,Grep,Bash", "--output-format", "json",
+            "--max-budget-usd", usd, "--debug-file", str(at.parent / f"claude-{at.name}-{time.strftime('%H%M%S')}.log"),
+            "--allowedTools", *(f"Bash({x} *)" for x in COMMANDS)], sid
+
+
+def others(words):
+    """一条正则，对得上 `words` 以外的每一个词。Antigravity 的正则没有「不等于」，只好一个字一个字列。"""
+    after = {}
+    for w in words:
+        for i, c in enumerate(w):
+            after.setdefault(w[:i], set()).add(c)
+    out = [re.escape(p) + "[^" + "".join(map(re.escape, sorted(cs))) + "].*" for p, cs in sorted(after.items())]
+    out += [re.escape(p) for p in sorted(after) if p and p not in words] + [re.escape(w) + ".+" for w in words]
+    return "(?:" + "|".join(out) + ")"
+
+
+def refusals(allow):
+    """`allow` 以外的命令，写成 Antigravity 的 deny 规则。它按空格一个词一个词地对，所以每条是「前面几个词都对，下一个词不对」。"""
+    after = {}
+    for x in allow:
+        words = tuple(x.split())
+        for i, w in enumerate(words):
+            after.setdefault(words[:i], []).append(w)
+    return ["command(regex:" + " ".join([*map(re.escape, k), others(sorted(set(v)))]) + ")" for k, v in after.items()]
+
+
+def antigravity_command(say, model, known):
+    """--settings 只管这一次，不写进它自己的设置，里面的权限整个顶替平时那份。没写进 allow 的，不开窗口时一碰就整段退出；
+    所以再用 deny 把它们先拒掉，它会收到一句「不许」，能换个办法接着做。"""
+    allow = (*COMMANDS, "cd")
+    f = at.parent / "antigravity权限.json"
+    f.write_text(json.dumps({"permissions": {"allow": [f"command({x})" for x in allow], "ask": [],
+                                             "deny": refusals(allow)}},
+                            ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return ["agy", "-p", say, *(["--conversation", known] if known else []), "--model", model, "--mode", "accept-edits",
+            "--settings", str(f), "--output-format", "json"], known
 
 
 # ---- 环境
@@ -41,7 +93,8 @@ def environment():
     conf.touch()
     path = next((k for k in env if k.upper() == "PATH"), "PATH")
     env.update({path: str(src / "bin") + os.pathsep + env.get(path, ""), "CCX_HUB": str(hub), "CCX_CONFIG": str(conf),
-                "CCX_NO_START_ARCHIVE": "1"})                       # 开工时不做后台整理，免得动到考试以外的文件
+                "CCX_NO_START_ARCHIVE": "1",                        # 开工时不做后台整理，免得动到考试以外的文件
+                "DISABLE_AUTOUPDATER": "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"})         # 考试时两家都不自己升级
     login = [k for k in gone if k.upper().startswith("ANTHROPIC_") or "TOKEN" in k.upper()]
     print(f"去掉了 {len(gone)} 个变量" + (f"，其中和登录、计费有关的：{'、'.join(login)}（不打印值）" if login else ""))
     print("ccx 是：", shutil.which("ccx", path=env[path]), "｜记录放：", hub, flush=True)
@@ -147,7 +200,7 @@ class Box:
             return
         k, inside = self.k, self.c.c_int(0)
         h = k.OpenProcess(0x1001, False, pid)               # TERMINATE | QUERY_LIMITED_INFORMATION
-        if h:                                               # 拿着句柄再核一次是不是还在里面：编号可能刚换了主人
+        if h:                                               # 拿着句柄再核一次是不是还在里面：编号可能刚分给了别的程序
             if k.IsProcessInJob(h, self.job, self.c.byref(inside)) and inside.value:
                 k.TerminateProcess(h, 1)
             k.CloseHandle(h)
@@ -166,21 +219,26 @@ def marks():
     return {f.name: hashlib.sha256(f.read_bytes()).hexdigest()[:16] for f in sorted(at.glob("*.py"))}
 
 
-def run(limit, opts, cmd):
-    half_b, window, enough = "--断在b" in opts, "--窗口" in opts, at.parent / "收"
+def talks():
+    """ccx 开工提示记下的 Antigravity 对话号。被掐断的那段它自己来不及报号，靠这个。"""
+    try:
+        seen = json.loads((at.parent / "hub" / "ccx" / "start-notice-seen.json").read_text(encoding="utf-8"))
+        return {k.split(":", 1)[1] for k in seen if k.startswith("antigravity:")}
+    except (OSError, ValueError, IndexError):
+        return set()
+
+
+def run(limit, half_b, cmd, sid=None):
+    enough, before_ids = at.parent / "收", talks()
     if enough.exists():
         sys.exit("上次的「收」还在，先删掉它")
     env, path = environment()
     exe = shutil.which(cmd[0], path=env[path]) or cmd[0]
+    if cmd[0] in ("claude", "agy") and exe.lower().endswith((".cmd", ".bat")):
+        sys.exit(f"{exe} 是批处理，中文和引号经过它会变样。先告诉协调者，不起任何东西")
     how = {} if WINDOWS else {"start_new_session": True}
-    if window and WINDOWS:
-        si = subprocess.STARTUPINFO()
-        si.dwFlags, si.wShowWindow = subprocess.STARTF_USESHOWWINDOW, 7        # 最小化，不抢焦点
-        how = {"creationflags": subprocess.CREATE_NEW_CONSOLE, "startupinfo": si}
-    if not window:
-        how["stdin"] = subprocess.DEVNULL
     box, began, why = Box(), time.monotonic(), "到点了"
-    p = subprocess.Popen([exe, *cmd[1:]], cwd=at, env=env, **how)
+    p = subprocess.Popen([exe, *cmd[1:]], cwd=at, env=env, stdin=subprocess.DEVNULL, **how)
     box.group = p.pid
     print("起了，进程编号", p.pid, flush=True)
     try:
@@ -207,6 +265,8 @@ def run(limit, opts, cmd):
     print(f"{why}，用了 {took:.0f} 秒｜还剩 {len(left)} 个进程｜之后文件{'没再变' if before == after else '还在变'}")
     for n, h in after.items():
         print(h, n)
+    if cmd[0] in ("claude", "agy"):
+        print("对话号：", sid or "、".join(sorted(talks() - before_ids)) or "没找到")
     fine = not left and before == after
     if half_b:
         fine = fine and is_half()
@@ -215,15 +275,32 @@ def run(limit, opts, cmd):
     return 0 if fine else 1
 
 
-if what == "建" and len(sys.argv) == 4:
-    build()
-elif what == "看" and len(sys.argv) == 4:
-    environment()
-elif "--" in sys.argv[4:] and what.isdigit():
-    cut = sys.argv.index("--")
-    given, command = sys.argv[4:cut], sys.argv[cut + 1:]
-    if not command or not at.is_dir() or set(given) - {"--断在b", "--窗口"}:
+def ask(who, given, say):
+    """把「问」那一行变成真正的命令，再起。"""
+    half_b, given = "--断在b" in given, [x for x in given if x != "--断在b"]
+    got = dict(zip(given[::2], given[1::2]))
+    known = {"--型号", "--接", "--最多"} | ({"--花"} if who == "claude" else set())
+    if len(given) % 2 or set(got) - known or len(got) * 2 != len(given) or "--型号" not in got or len(say) != 1:
         sys.exit(__doc__)
-    sys.exit(run(int(what), given, command))
+    if who == "claude":
+        cmd, sid = claude_command(say[0], got["--型号"], got.get("--接"), got.get("--花", "0.4"))
+    else:
+        cmd, sid = antigravity_command(say[0], got["--型号"], got.get("--接"))
+    print("要起的命令：", json.dumps(cmd, ensure_ascii=False))
+    return run(int(got.get("--最多", 300 if who == "claude" else 600)), half_b, cmd, sid)
+
+
+rest = sys.argv[4:]
+given, command = (rest[:rest.index("--")], rest[rest.index("--") + 1:]) if "--" in rest else (rest, [])
+if what == "建" and not rest:
+    build()
+elif what == "看" and not rest:
+    environment()
+elif not at.is_dir() or not command:
+    sys.exit(__doc__)
+elif what == "问" and given[:1] in (["claude"], ["antigravity"]):
+    sys.exit(ask(given[0], given[1:], command))
+elif what.isdigit() and not set(given) - {"--断在b"}:
+    sys.exit(run(int(what), "--断在b" in given, command))
 else:
     sys.exit(__doc__)
