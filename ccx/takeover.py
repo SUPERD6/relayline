@@ -965,9 +965,9 @@ def late_line(me: str, p, hook: dict | None = None) -> str:
     return say("hint_takeover_late", p, cmds="; ".join(cmds))
 
 
-def _applies(me: str | None, cwd: Path, p, skip: bool = False) -> list[Path]:
+def _applies(me: str | None, cwd: Path, p) -> list[Path]:
     """The folders to search when the notice applies to `me` here, else []."""
-    if not receives(me) or os.environ.get("CCX_ROLE") == "subagent" or skip or not on(p):
+    if not receives(me) or os.environ.get("CCX_ROLE") == "subagent" or not on(p):
         return []
     here = scope(cwd)
     return here if here and _writable(p) else []

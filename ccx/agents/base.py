@@ -138,8 +138,3 @@ class Adapter:
     def capabilities(self) -> dict:
         return {k: getattr(self, k) for k in ("can_lead", "can_work", "can_resume", "builtin_subagents",
                                               "quota_readable", "live_cost", "turn_hook", "pay_per_token")}
-
-    def read_lead_events(self, since: float, exclude: set[str]) -> list[dict]:
-        """Its lead turns since `since`, through its `sessions` reader ([] when it has none)."""
-        s = _load(self.sessions)
-        return s.events(since, exclude)[0] if s else []
