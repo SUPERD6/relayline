@@ -177,6 +177,7 @@ def test_the_report_in_quota_units_does_not_say_0_dollars_either(tmp_path):
     s["billing"] = {"mode": "subscription"}
     page = report.render_html(s)
     assert "API-equivalent USD unknown" in page and "AE$ unknown" in page
+    assert "1 runs (1 not read, not in units/success)" in page
     assert page.count('<div class="v">unknown</div>') == 2                      # the quota units: from the same tokens
     assert page.count('<td class="r">unknown</td>') == 10                       # ... of its day, stream and row too
 

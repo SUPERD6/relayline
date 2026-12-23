@@ -700,11 +700,13 @@ def render_html(s: dict) -> str:
     ]
     if subscription:
         unread = sum(x.get("runs_usage_unread", 0) for x in s["streams"])
+        left_out = f" ({unread} not read, not in units/success)" if unread else ""
         tiles[:2] = [
             ("Total usage (quota units)", _part(_num(t["quota_units"]), t["quota_units"], unread),
              f"last {s['days']} days · API-equivalent USD {_part(_usd(t['ae']), t['ae'], gap)}"),
             ("Sub-agent usage (quota units)", _part(_num(t["sub_quota_units"]), t["sub_quota_units"], unread),
-             f"{t['runs']} runs · units/success {_num(t['quota_units_per_success'])}{'+' if unread else ''} · AE$ {_part(_usd(t['sub_ae']), t['sub_ae'], gap)}"),
+             f"{t['runs']} runs{left_out} · units/success {_num(t['quota_units_per_success'])} · "
+             f"AE$ {_part(_usd(t['sub_ae']), t['sub_ae'], gap)}"),
         ]
     tiles_html = "".join(f'<div class="tile"><div class="k">{_esc(k)}</div><div class="v">{_esc(v)}</div>'
                          f'<div class="n">{_esc(n)}</div></div>' for k, v, n in tiles)
