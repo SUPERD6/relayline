@@ -409,13 +409,14 @@ def code_context(cwd: Path | None, diff: str, budget: int, check_cmd: str = "") 
 
 
 def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd: Path | None = None,
-                actual: list[str] | None = None, diff: str = "", edited: list[str] | None = None) -> str | None:
+                actual: list[str] | None = None, diff: str = "", edited: list[str] | None = None,
+                before: list[str] | None = None) -> str | None:
     """H13: in `auto`, also review a write run when the evidence that the work is right is weak, up to `weak_daily`
     a day (`weak = false` in [review] switches this off). Weak, judged from this run alone (no history needed):
     no acceptance command; or it runs no tests; or its tests never name a changed file / public function. Also weak:
     this command let wrong work through before (J7, needs history). A passed command whose tests reach the change is
-    strong and not reviewed. Edited pre-existing tests (`edited`) make any check weak, and are reviewed even past the
-    daily cap. Each such review is logged, which is how the cap is counted."""
+    strong and not reviewed. Edited pre-existing tests (`edited`), or tests changed by the conversation this run carries
+    on (`before`), make any check weak, and are reviewed even past the daily cap. Each such review is logged, which is how the cap is counted."""
     import time
     if not rc.get("weak", True):
         return None
@@ -423,6 +424,8 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     if edited:
         why = "existing tests edited: " + ", ".join(edited[:3]) + (
             " (test settings)" if all(map(is_test_settings, edited)) else "")
+    elif before:
+        why = "tests changed before this run took over: " + ", ".join(before[:3])
     elif check.get("weak"):
         why = "weak check: this acceptance command let wrong work through before"
     elif task_program(check):
@@ -439,7 +442,7 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
     t = time.localtime(now)
     midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
     today = sum(1 for r in ledger.rows(p) if r.get("type") == "weak_review" and (r.get("ts") or 0) >= midnight)
-    if today >= int(rc.get("weak_daily", 20)) and not edited:
+    if today >= int(rc.get("weak_daily", 20)) and not edited and not before:
         return None
     ledger.append_event(p, {"type": "weak_review", "run_id": record.get("run_id"), "why": why, "ts": now})
     return why
@@ -1199,7 +1202,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     elif why and selfc:
         why += "; check basis self-authored"
     if not why and mode == "auto" and actual:
-        why = rv.weak_reason(p, rc, record, cwd=cwd, actual=actual, diff=diff, edited=edited or before)
+        why = rv.weak_reason(p, rc, record, cwd=cwd, actual=actual, diff=diff, edited=edited, before=before)
         weak = bool(why)
     if not why:
         return

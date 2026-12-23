@@ -116,7 +116,12 @@ class TestWhatIsCarriedOn(Case):
         both = [*named, "tests/conftest.py"]
         self.assertEqual(sorted(json.loads(self.ccx(*again).stdout)["edited_tests_before"]), sorted(both))
         rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
-        self.assertEqual(sorted(carry_on._tests(Paths(self.hub), rec["session_id"], [], self.work)), sorted(both))
+        f = self.hub / "ccx" / "runs" / out["run_id"]       # and when that run is long over
+        old = f.with_name("20200101-000000-" + f.name.rsplit("-", 1)[-1])
+        f.rename(old)
+        (old / "run.json").write_text(json.dumps({**rec, "run_id": old.name}), encoding="utf-8", newline="")
+        ledger.append(Paths(self.hub), {k: rec[k] for k in ("agent", "mode", "session_id", "ts")} | {"run_id": old.name})
+        self.assertEqual(sorted(carry_on._tests(Paths(self.hub), rec["session_id"], [], self.work, None, old / "run.json")), sorted(both))
         # one that only looks changes nothing that would have to be judged
         r = self.ccx(*TO_CODEX, "--mode", "read", "--again", "--carry-on", f"claude:{CSID}", "--cwd", self.cwd)
         self.assertNotIn("edited_tests_before", json.loads(r.stdout), r.stderr)
@@ -129,10 +134,12 @@ class TestWhatIsCarriedOn(Case):
         (self.work / ".git").mkdir()
         self.codex(codex_lines({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "apply_patch",
                                                                     "input": patch}}, QUOTA_CODEX, cwd=str(sub)))
-        r = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T1", "--review", "off", "--carry-on",
-                     f"codex:{SID}", "--cwd", str(sub))
-        out = json.loads(r.stdout)
-        self.assertEqual(out.get("edited_tests_before"), ["sub/tests/test_a.py", "sub/tests/test_b.py", "conftest.py"], r.stdout + r.stderr)
+        for here in (sub, self.work):
+            r = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T1", "--review", "off", "--again", "--carry-on",
+                         f"codex:{SID}", "--cwd", str(here))
+            out = json.loads(r.stdout)
+            self.assertEqual(out.get("edited_tests_before"), ["sub/tests/test_a.py", "sub/tests/test_b.py", "conftest.py"],
+                             r.stdout + r.stderr)
 
     def test_a_name_from_the_old_conversation_is_only_a_name(self):
         from ccx import review, testrules
@@ -142,10 +149,26 @@ class TestWhatIsCarriedOn(Case):
         for odd in ({}, {"route": "x"}, {"route": {"carried_on": "x"}}, {"route": {"carried_on": {"tests": 3}}}):
             self.assertEqual(testrules.edited_before(odd), [])
 
-    def test_a_strong_check_is_reviewed_when_tests_had_been_changed_before(self):
-        from ccx import review
-        rec = {"check": {"passed": True, "cmd": "pytest"}}
-        self.assertIn("tests edited: tests/test_a.py", review.weak_reason(Paths(self.hub), {}, rec, edited=["tests/test_a.py"]))
+    def test_a_review_is_due_when_tests_had_been_changed_before(self):
+        """With `--review auto` a check as strong as this one asks for none (the control: nothing but a.py changed)."""
+        (self.work / "tests").mkdir()
+        for x, text in (("a.py", "def parse():\n    return 1\n"),
+                        ("tests/test_a.py", "from a import parse\n\n\ndef test_parse():\n    assert parse()\n")):
+            (self.work / x).write_text(text, encoding="utf-8", newline="")
+        for args in (["init", "-q"], ["add", "a.py", "tests"],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "start"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True, capture_output=True)
+        for sid, files, due in ((CSID, ["a.py"], False), (OTHER, ["a.py", "tests/test_a.py"], True)):
+            self.claude(claude_lines(*self.edited(*files), QUOTA_CLAUDE), sid=sid)
+            self.env.update(FAKE_TOUCH="1", FAKE_WRITE=f"{self.work / 'a.py'}=def parse():\n    return {2 + due}\n")
+            r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T1", "--review", "auto", "--check",
+                         f'"{sys.executable}" -m pytest -q -p no:cacheprovider tests/test_a.py', "--carry-on",
+                         f"claude:{sid}", "--cwd", self.cwd)
+            out = json.loads(r.stdout)
+            with self.subTest(due=due):
+                rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
+                self.assertEqual((rec.get("review") or {}).get("reason"),
+                                 "tests changed before this run took over: tests/test_a.py" if due else None, r.stdout + r.stderr)
 
     def test_what_the_person_asked_is_given_whole_and_only_they_ask(self):
         long = "fix the parser. " + "Mind the tabs. " * 200 + "Do not push."

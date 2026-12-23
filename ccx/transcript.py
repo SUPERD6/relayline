@@ -103,7 +103,7 @@ def _append_user(d: dict, raw: str, delegated: bool = False) -> bool:
     return delegated
 
 
-_PATCHED = re.compile(r"\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)")
+_PATCHED = re.compile(r"^\s*\*\*\* (?:(?:Update|Add|Delete) File|Move to): (.+)", re.M)
 
 
 def read_codex(path: Path) -> dict:
@@ -124,6 +124,7 @@ def read_codex(path: Path) -> dict:
         if e.get("type") == "session_meta" and not d["session"]:
             from .usage import codex_parent
             d["session"] = pl.get("id") or pl.get("session_id")
+            d["cwd"] = pl.get("cwd")
             # These are the existing ccx session-discovery/usage signals for a
             # headless run or native spawned helper, not a guessed author field.
             delegated = pl.get("originator") == "codex_exec" or bool(codex_parent(pl))
@@ -159,7 +160,7 @@ def read_codex(path: Path) -> dict:
             if pl.get("name") == "update_plan" and isinstance(args.get("plan"), list):
                 d["plan"] = [{"step": s.get("step"), "status": s.get("status")} for s in args["plan"]]
             elif pl.get("name") == "apply_patch":
-                d["files"] += _PATCHED.findall(str(args.get("input") or args))
+                d["files"] += _PATCHED.findall(str(args.get("input") or args.get("patch") or ""))
     if not d["users"]:                        # very old format: user turns only as response_item messages
         for line in lines:
             try:
