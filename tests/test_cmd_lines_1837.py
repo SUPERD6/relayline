@@ -110,6 +110,7 @@ def test_what_python_was_given_ends_inside_a_quote(line, raw, args, want):
     ([f'{C} /c "ccx handoff --to claude "note %TEXT%""'], 'handoff --to claude "note ', ["handoff", "--to", "claude", "note "], CUT),
     # the inner line is what the outer cmd.exe left of it
     ([f'{C}  /S /D /c" ccx handoff "one"', f'{C} /c go.cmd'], 'handoff "one', ["handoff", "one"], CUT),
+    ([f'{C} /c ""{S}" handoff "one', f'{C} /c go.cmd'], "handoff one", ["handoff", "one"], CUT),       # /c took the last quote for its own
     ([f'{C} /c ccx handoff "one', C], 'handoff "one', ["handoff", "one"], CUT), ([f'{C} /K ccx.cmd handoff "one'], 'handoff "one', ["handoff", "one"], CUT),
     ([C], 'handoff "say \\"', ["handoff", 'say "'], CUT)])
 def test_the_cmd_that_started_this_one_is_looked_at(lines, raw, args, want):
