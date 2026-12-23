@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 import pytest
 
-from ccx import runners  # noqa: F401  import before agents
 from ccx import quota, workspace
 from ccx.config import codex_home, paths
 

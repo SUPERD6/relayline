@@ -9,7 +9,6 @@ from unittest import mock
 
 import pytest
 
-import ccx.runners  # noqa: F401  (import order: runners loads the adapters)
 from ccx.agents.claude import claude_invocation, SETTINGS_INLINE_MAX
 from ccx.credential_guard import protect
 from ccx.cliparts import Invocation

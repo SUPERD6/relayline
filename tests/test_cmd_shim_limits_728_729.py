@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 import pytest
 
-import ccx.runners  # noqa: F401  (import order: runners loads the adapters)
 from ccx import semantic_cli
 from ccx.agents.claude import claude_invocation
 from ccx.delegate import env_failure, env_hint
