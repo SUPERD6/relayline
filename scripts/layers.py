@@ -4,7 +4,8 @@ scripts/layers.toml puts every module in one layer. A module may import its own 
 later one. Imports written inside a function count too: they only hide the direction. The wrong-way imports that existed
 when the check was added are listed there under `known`; the list only gets shorter: a line whose import is gone is an
 error until it is deleted. `moving` holds the few an open pull request adds or removes: there or not, both are fine.
-Modules of one layer may not import each other in a circle either, however long it is.
+Modules of one layer may not import each other in a circle either, however long it is (one that needs an import listed
+under `known` or `moving` passes with it).
 
 Read from the source, nothing is imported or run; ccx/__init__.py goes by the name `__init__`. Not seen: a module
 loaded by a name in a string (importlib, an adapter's "module:NAME" fields) or reached as `ccx.x` after a bare
@@ -86,10 +87,15 @@ def check(modules: set[str], found: dict, table: dict) -> tuple[list[str], set[t
     wrong += [f"{line}: no longer a wrong-way import, delete its line under `known` in scripts/layers.toml "
               f"and lower the number in tests/test_layers.py by one"
               for line in sorted(known - {f"{a} -> {b}" for a, b in back})]
-    for group in knots(found.keys() - back):            # one that needs a wrong-way import is told by that line
-        ring = circle(group, found)
+    ways = {k: at for k, at in found.items() if k not in back}   # a circle by a wrong-way import: that line is enough
+    for (a, b), at in sorted(ways.items()):
+        package = b.rpartition(".")[0]                  # importing d.e from outside d runs d/__init__.py first
+        if package in modules and a != package and not a.startswith(package + "."):
+            ways.setdefault((a, package), at)
+    for group in knots(ways):
+        ring = circle(group, ways)
         wrong.append("these import each other in a circle: "
-                     + ", ".join(f"{a} imports {b} ({found[a, b]})" for a, b in zip(ring, [*ring[1:], ring[0]]))
+                     + ", ".join(f"{a} imports {b} ({ways[a, b]})" for a, b in zip(ring, [*ring[1:], ring[0]]))
                      + (f"; {len(group)} modules hang together by it" if len(group) > len(ring) else "")
                      + ". Move the part both need to a module that imports neither, or have the caller pass it in")
     return wrong, back

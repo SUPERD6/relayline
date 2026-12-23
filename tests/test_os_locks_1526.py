@@ -227,6 +227,14 @@ def test_without_os_locks_the_block_runs_and_says_so(tmp_path, capsys):
     assert (row["cmd"], row["step"], row["type"]) == ("turn", "the test state lock", "Unlockable")
 
 
+def test_a_lock_is_waited_for_shortly_also_while_a_hook_only_records():
+    """The start summary's own process has no time limit (hooktimeout.recording alone): still a hook's short wait."""
+    assert hookbudget.lock_wait(10.0) == 10.0
+    with hooktimeout.recording("start summary", paths()):
+        assert hookbudget.lock_wait(10.0) == hookbudget.HOOK_LOCK_WAIT_S
+    assert hookbudget.lock_wait(10.0) == 10.0
+
+
 def test_a_lock_file_that_cannot_be_opened_runs_the_block_without_a_lock(tmp_path, capsys):
     """The real way take() fails (open raises OSError: a read-only folder, a private path): Unlockable, so hold() runs
     the block without the lock and says so; a memory write still goes through."""

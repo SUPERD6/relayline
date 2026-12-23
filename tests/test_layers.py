@@ -130,7 +130,10 @@ class TheCheck(unittest.TestCase):
             "these import each other in a circle: a imports b (ccx/a.py:1), b imports a (ccx/b.py:2). "
             "Move the part both need to a module that imports neither, or have the caller pass it in"])
         said, = self.run_on({"c": "from .d.e import x\n", "d/e": "from .. import d\n", "d/__init__": "from .. import c\n"})[0]
-        self.assertIn("c imports d.e (ccx/c.py:1), d.e imports d (ccx/d/e.py:1), d imports c (ccx/d/__init__.py:1)", said)
+        self.assertIn("c imports d (ccx/c.py:1), d imports c (ccx/d/__init__.py:1); 3 modules hang together", said)
+        said, = self.run_on({"c": "from .d.e import x\n", "d/__init__": "from .. import c\n"})[0]
+        self.assertIn("c imports d (ccx/c.py:1), d imports c", said)    # importing d.e runs d/__init__.py too
+        self.assertEqual(self.run_on({"d/__init__": "from . import e\n", "c": "from .d.e import x\n"})[0], [])
         said, = self.run_on({"c": "from . import a, d\n", "a": "from . import c\n"})[0]
         self.assertIn("a (low) imports c (high)", said)                # one that needs a wrong-way import: told once
 
