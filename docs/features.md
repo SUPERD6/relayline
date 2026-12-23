@@ -1869,8 +1869,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     ones these commands, `git submodule` and editors write: it is in no diff, and `ccx undo` does not put it back. Names
     only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
     same minutes is named too, and so is a change in a file the config includes (not one
-    behind `includeIf`). Not compared: `.git/hooks` and a
-    submodule's own config (#1674), your global git config, and a run whose ccx was killed, closed with `--abandon`, or ended
+    behind `includeIf`). Not compared: your global git config, a script in a folder
+    below the hooks folder that a hook calls, and a run whose ccx was killed, closed with `--abandon`, or ended
     with Ctrl+C during its check or review.
   - Some of those settings make git **start a program by itself** or read from another place: `core.hooksPath`,
     `core.fsmonitor`, `core.sshCommand`, `credential.helper`, an alias, a filter, diff or merge driver, `include.path`,
@@ -1878,7 +1878,10 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     them was added, changed or taken out, the next git command there could run what the sub-agent wrote. So the run ends
     there with kind `env` and `git_held`: no check, no review, no other agent takes over, nothing is accepted or merged,
     and ccx starts **no git and no sub-agent in that repository** (its linked worktrees included) until a person has
-    looked. Open the file `ccx held` names, most often `.git/config`, in an editor (run no git there before), put right what you do not want, and type
+    looked. The same goes for the **hooks** git starts with no setting at all (#1674): a file added, changed or taken
+    out in `.git/hooks` or in the folder `core.hooksPath` names, samples aside, is named as `hooks/<name>`; and for the
+    settings and hooks of the submodules (kept in `.git/modules` or elsewhere) and of any other repository the index names, which `git status` out here goes into. Installing hooks
+    (`pre-commit install`, `git lfs install`) stops a run once. Open the file `ccx held` names, most often `.git/config`, in an editor (run no git there before), put right what you do not want, and type
     `ccx held --kind git --ok` in a terminal; `ccx resume <run>` then goes on and checks the work. An agent cannot say it for
     you: the command wants a terminal with no agent around it. When ccx can write nowhere in its hub that it stopped (a
     full disk), it says so at once and on the receipt: the process it happened in still starts no git there, but the next
