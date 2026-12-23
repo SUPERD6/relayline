@@ -41,6 +41,32 @@ def test_only_credential_targets_are_denied_and_normal_context_stays_readable(gu
     assert result["rules_added"] is True and result["status"] == "Unknown"
 
 
+def test_other_sign_ins_are_denied_where_they_exist(guarded, monkeypatch, tmp_path):
+    inv, cfg, env = guarded
+    home = tmp_path / "home"
+    slash = lambda p: str(p).replace("\\", "/")  # noqa: E731
+    before = protected_dirs(tmp_path, tmp_path, env, [])
+    assert not any(x in p for p in before for x in (".gemini", ".ssh", "hosts.yml", "git", ".claude.json"))
+    env.update(XDG_CONFIG_HOME=str(tmp_path / "xdg"), GH_CONFIG_DIR=str(tmp_path / "gh"), APPDATA=str(tmp_path / "Roaming"))
+    files = [home / ".claude.json", tmp_path / "claude/.claude.json", home / ".gemini/oauth_creds.json", home / ".gemini/.env",
+             home / ".git-credentials", home / ".config/git/credentials", home / ".config/gh/hosts.yml", tmp_path / "xdg/git/credentials",
+             tmp_path / "xdg/gh/hosts.yml", tmp_path / "gh/hosts.yml", tmp_path / "Roaming/GitHub CLI/hosts.yml", home / ".ssh/id_x"]
+    for f in files:
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("FAKE", encoding="utf-8")
+    monkeypatch.setattr(Path, "read_text", lambda *a, **k: pytest.fail("read a sign-in file"))
+    monkeypatch.setattr(os, "listdir", lambda *a: pytest.fail("listed a folder"))
+    monkeypatch.setattr(os, "scandir", lambda *a: pytest.fail("listed a folder"))
+    got = protected_dirs(tmp_path, tmp_path, env, [])
+    want = {slash(f) for f in files} - {slash(home / ".gemini/oauth_creds.json"), slash(home / ".ssh/id_x")}
+    assert want | {slash(home / ".gemini/oauth_creds*"), slash(home / ".ssh/id_*")} <= set(got) and set(before) <= set(got)
+    protect("claude", inv, cfg, inv.cwd, env)
+    rules = json.loads(inv.argv[-1])["permissions"]["deny"]
+    assert any(r.startswith("Read(") and r.endswith("/.gemini/oauth_creds*)") for r in rules)
+    assert "Bash(*~/.git-credentials*)" in rules and "Bash(*$HOME/.config/gh/hosts.yml*)" in rules
+    assert not any(r.endswith(("/.gemini)", "/.gemini/**)", "/.ssh)", "/.ssh/**)", "/.config)", "/.config/**)")) for r in rules)
+
+
 def test_windows_literals_cover_git_bash_and_common_case_spellings():
     # Literal expectations from Claude's official permissions docs, not a
     # reimplementation of the producer's Windows normalization formula.
@@ -136,6 +162,10 @@ def test_large_rule_list_is_rejected_before_mutating_launch(guarded):
 
 def test_regular_guard_fits_launch_length_limit(guarded):
     inv, cfg, env = guarded
+    home = Path.home()
+    for name in (".gemini/oauth_creds.json", ".ssh/id_x", ".claude.json", ".git-credentials", ".config/gh/hosts.yml", ".config/git/credentials"):
+        (home / name).parent.mkdir(parents=True, exist_ok=True)
+        (home / name).write_text("FAKE", encoding="utf-8")
     protect("claude", inv, cfg, inv.cwd, env)
     assert len(inv.argv[-1]) <= MAX_SETTINGS_CHARS
     assert len(subprocess.list2cmdline(inv.argv).encode("utf-16-le")) // 2 <= MAX_COMMAND_CHARS

@@ -16,7 +16,12 @@ Only credential targets are denied: `.credentials.json` and `auth*` in default
 and configured Claude homes; `auth*` (including `auth.json`) and root `*.sqlite*`
 databases/sidecars in default and configured Codex homes, and the same `*.sqlite*`
 in the database folder `CODEX_SQLITE_HOME` names when it is set; the entire project
-`.ccx/eval-codex-home`; and explicitly configured extra directories. Skills,
+`.ccx/eval-codex-home`; and explicitly configured extra directories. Of other sign-ins, those that are on the
+computer when the run starts: `~/.claude.json` (also in `CLAUDE_CONFIG_DIR`), Gemini CLI's `~/.gemini/oauth_creds*` and
+`~/.gemini/.env`, git's `~/.git-credentials` and `git/credentials`, GitHub CLI's `hosts.yml`, and `~/.ssh/id_*` (not for
+Codex on Windows, where the deny would stay on your key; a key only you can read is closed to its sandbox accounts
+already). Sign-ins kept in the system's keyring are no files and are not covered; name any other file or folder yourself
+in `security.credential_dirs`. A `git push`, `gh` or `ssh` in the job that needs one of these files then fails. Skills,
 `projects/*/memory`, tool-results and other home contents are not blanket-denied.
 Original and child homes are both included. Relative environment home paths use
 the original task cwd or worker cwd, respectively, never ccx's process cwd.

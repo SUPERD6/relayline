@@ -70,6 +70,22 @@ def test_profile_replaces_sandbox_mode_with_deny_entries(codex, mode, base, monk
     assert inv.argv[-3:-1] == ["-C", str(work)] and inv.argv[-1] == "-"
 
 
+@pytest.mark.parametrize("windows", [True, False])
+def test_other_sign_ins_are_in_the_profile_but_no_ssh_key_on_windows(codex, monkeypatch, windows):
+    monkeypatch.setattr(credential_guard, "IS_WINDOWS", windows)
+    build, chome, work = codex
+    (chome / "config.toml").write_text('[windows]\nsandbox = "elevated"\n', encoding="utf-8")
+    for name in (".gemini/oauth_creds.json", ".ssh/id_x"):
+        (Path.home() / name).parent.mkdir(parents=True)
+        (Path.home() / name).write_text("FAKE", encoding="utf-8")
+    inv, cfg, env = build()
+    protect("codex", inv, cfg, work, env)
+    fs = profile_of(inv.argv)["filesystem"]
+    assert any(p.endswith("/.gemini/oauth_creds*") for p in fs)
+    assert any(p.endswith("/.ssh/id_*") for p in fs) is not windows
+    assert not any(p.endswith(("/.git-credentials", "/hosts.yml")) for p in fs)       # not on this computer
+
+
 def test_resume_gets_the_profile_too(codex):
     build, _, work = codex
     inv, cfg, env = build(resume="thread-1")

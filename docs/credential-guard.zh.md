@@ -13,7 +13,11 @@
 默认只禁凭据：默认及配置的 Claude home 下 `.credentials.json`、`auth*`，默认及配置的 Codex home 下
 `auth*`（含 `auth.json`）、根目录 `*.sqlite*` 数据库与附属文件，设了 `CODEX_SQLITE_HOME` 时它指的数据库目录下的
 `*.sqlite*`，整个项目 `.ccx/eval-codex-home`，
-以及明确追加的目录。正常 skills、`projects/*/memory`、tool-results 等不再被整 home 禁读。
+以及明确追加的目录。别的登录文件，开工时电脑上有的才禁：`~/.claude.json`（`CLAUDE_CONFIG_DIR` 下的也算）、
+Gemini CLI 的 `~/.gemini/oauth_creds*` 和 `~/.gemini/.env`、git 的 `~/.git-credentials` 和 `git/credentials`、
+GitHub CLI 的 `hosts.yml`、`~/.ssh/id_*`（Windows 上派给 Codex 时不含它：禁读会一直留在你的钥匙文件上，而只有你能读的钥匙，
+它的沙箱账号本来就读不了）。存在系统钥匙串里的登录不是文件，管不到；别的文件或文件夹自己写进 `security.credential_dirs`。
+这些文件一禁，活里要靠它们登录的 `git push`、`gh`、`ssh` 就会失败。正常 skills、`projects/*/memory`、tool-results 等不再被整 home 禁读。
 原始和子进程 home 都纳入；相对环境 home 分别按原始任务 cwd、worker cwd 解析，不按 ccx 进程 cwd。
 通过 `resolve(strict=False)` 同时纳入原始写法和规范路径。它会查询文件系统元数据，并非纯字符串操作；
 用于解析链接、junction 和受平台支持的 Windows 短名，不读取文件内容、不列目录。

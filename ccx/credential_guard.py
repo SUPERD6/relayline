@@ -123,6 +123,20 @@ def _aliases(raw: str | Path, base: Path) -> list[Path]:
     return list(dict.fromkeys([path, resolved]))
 
 
+# Other sign-ins a computer often has, below the home folder. Claude Code's own ~/.claude.json holds keys of tool servers;
+# Antigravity keeps its sign-in in the system's keyring, dsh in a variable: no file. Read 2026-12-23: gh_help_environment
+# (cli.github.com), git-credential-store (git-scm.com), Gemini CLI's authentication page.
+OTHER_LOGINS = (".claude.json", ".gemini/oauth_creds*", ".gemini/.env", ".git-credentials", ".config/git/credentials",
+                ".config/gh/hosts.yml", ".ssh/id_*")
+LOGINS_BY_VARIABLE = (("CLAUDE_CONFIG_DIR", ".claude.json"), ("XDG_CONFIG_HOME", "git/credentials"),
+                      ("XDG_CONFIG_HOME", "gh/hosts.yml"), ("GH_CONFIG_DIR", "hosts.yml"), ("APPDATA", "GitHub CLI/hosts.yml"))
+
+
+def _there(path: Path) -> bool:
+    """The file, or for a pattern its folder, is on this computer. Asked of the file system; nothing is read or listed."""
+    return os.path.lexists(path.parent if "*" in path.name else path)
+
+
 def protected_dirs(project: Path, cwd: Path, env: dict, extra: list[str]) -> list[str]:
     """Sensitive file/pattern targets, not the entire CLI homes (name kept for callers)."""
     homes = [Path.home()]
@@ -136,7 +150,10 @@ def protected_dirs(project: Path, cwd: Path, env: dict, extra: list[str]) -> lis
         for key, paths in (("CODEX_HOME", codex), ("CLAUDE_CONFIG_DIR", claude), ("CODEX_SQLITE_HOME", sqlite)):
             if source.get(key):
                 paths.extend(_aliases(source[key], base))
-    targets = []
+    others = [h / name for h in homes for name in OTHER_LOGINS]
+    for source, base in ((os.environ, project), (env, cwd)):
+        others += [folder / name for key, name in LOGINS_BY_VARIABLE if source.get(key) for folder in _aliases(source[key], base)]
+    targets = [alias for path in dict.fromkeys(others) if _there(path) for alias in _aliases(path, cwd)]
     for paths, names in ((claude, (".credentials.json", "auth*")),
                          (codex, ("auth*", "*.sqlite*")), (sqlite, ("*.sqlite*",))):
         for home in dict.fromkeys(paths):
@@ -214,7 +231,7 @@ def protect(cli: str, inv, cfg: dict, project: Path, env: dict) -> dict | None:
         deny.extend(_rules(path, shell=not path.endswith("/.ccx/eval-codex-home")))
     # Keep shell variable forms specific to credentials, not home directories.
     for root in ("~", "$HOME", "${HOME}"):
-        for sub in (".claude/.credentials.json", ".claude/auth*", ".codex/auth*", ".codex/*.sqlite*"):
+        for sub in (".claude/.credentials.json", ".claude/auth*", ".codex/auth*", ".codex/*.sqlite*", *OTHER_LOGINS):
             deny.append(f"Bash(*{root}/{sub}*)")
     for root, names in (("$CODEX_HOME", ("auth*", "*.sqlite*")),
                         ("${CODEX_HOME}", ("auth*", "*.sqlite*")),
@@ -349,6 +366,10 @@ def _protect_codex(inv, project: Path, env: dict, extra: list[str]) -> dict:
         raise ValueError('credential guard needs Codex\'s elevated Windows sandbox (windows.sandbox = "elevated"); '
                          f"found {backend!r}: unelevated refuses deny-read entries and other values were not measured")
     paths = protected_dirs(project, inv.cwd, env, extra)
+    if IS_WINDOWS:
+        # the deny stays on the file, and ssh is strict about who is named on a key; the elevated sandbox runs as other
+        # accounts, to which a key that only you may read is closed anyway
+        paths = [p for p in paths if not p.endswith("/.ssh/id_*")]
     if any(GLOB_CHARS & set(p) for p in paths):
         raise ValueError("credential guard: a protected path contains [ ] ? { or }, which Codex reads as glob syntax")
     # JSON leaves DEL (0x7f) raw, which TOML forbids: escape it
