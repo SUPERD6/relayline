@@ -214,6 +214,15 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             except Exception:  # noqa: BLE001 — only refines the estimate; without it the flat price stays
                 req_usages = None
         ae = learn.price_usd(p, agent, model, u, ts=since, requests=req_usages) if u and agent and model else None
+        unread: list = []
+        if u:                                   # its own sub-agents' too, once: `codex_children` has what earlier attempts counted
+            from . import livecap
+            kids = rec.get("codex_children")
+            kids = {k: t for k, v in kids.items() if (t := _checked_total(v))} if isinstance(kids, dict) else {}
+            u, extra_usd = livecap.with_children(cli, u, sid, cwd, since, None, kids, livecap.pricer(
+                p, agent, model, since) if ae is not None else lambda part: None, unread)
+            ae = None if ae is None else ae + extra_usd
+            rec["codex_children"] = kids
         if not isinstance(rec.get("attempts"), list):
             rec["attempts"] = []        # #1140: a value of another shape (no attempt in it) gives way to this attempt
         rec["attempts"].append({
@@ -225,6 +234,8 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
             **({"seconds_unknown": True} if since is None else {}),
             "cost_usd": None, "ae_usd": round(ae, 6) if ae is not None else None, "error": why,
             "auth_problem": False, "retry_after": None, "session_id": sid, "recovered": True,
+            **({"usage_partial": True, "subagents_unread": {"n": len(unread), "note": livecap.blind_note(len(unread))}}
+               if unread else {}),
             **{k: cur[k] for k in ("vendor", "credential_guard", "env_rule", "env_withheld", "env_scrub", "env_note")
                if k in cur},
             **({"codex_total": total} if total else {})})

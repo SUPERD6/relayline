@@ -77,17 +77,27 @@ def children(cli: str, session: str, cwd: Path, since: float, home: Path | None 
 
 
 def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: float, home: Path | None, kids: dict,
-                  price, unread: list | None = None) -> tuple[dict, float]:
-    """(the usage read back for an attempt the cap stopped with its own sub-agents' added, their USD): the cap counted
-    them, so the receipt and the ledger do, at the same price: Claude's each at its own model's, Codex's (their files
-    are summed without a model) at the attempt's. Marks Codex's as counted in `kids`. With ids in `unread` the sum is a
-    lower bound."""
-    parts = children(cli, session, cwd, since, home, kids, counted=True, unread=unread) if session else []
+                  price, unread: list) -> tuple[dict, float]:
+    """(the usage read back for an attempt that ended without its final usage line, with its own sub-agents' added,
+    their USD): --max-usd counts them, and so does a normal end (#1734). The price is the cap's: Claude's each at its own
+    model's, Codex's (their files are summed without a model) at the attempt's. Marks Codex's as counted in `kids`. With
+    ids in `unread` the sum is a lower bound."""
+    try:
+        parts = children(cli, session, cwd, since, home, kids, counted=True, unread=unread) if session else []
+    except Exception:  # noqa: BLE001 — accounting must never break a run
+        parts = []
+        unread.append(session)
     out = dict(usage)
     for _model, u, _requests in parts:
         for k, v in u.items():
             out[k] = (out.get(k) or 0) + v
     return out, sum(price(x) or 0.0 for x in parts)
+
+
+def blind_note(n: int) -> str:
+    from .agents.codex_log import UNKNOWN_FORM
+    return (f"{n} session(s) of its own sub-agents record {UNKNOWN_FORM}: no spending cap counts them (nor does "
+            "--max-usd), and the cost of this attempt is unknown")
 
 
 def session_now(record: dict, resumed: str | None, forking: bool) -> str | None:
@@ -122,18 +132,23 @@ class Cap:
                            "what it changed is kept")
 
 
+def pricer(p, agent: str, model: str, since: float | None):
+    """The USD of a part of so_far or children, as the attempt is priced at its end: Haiku's long prompts, off-peak
+    hours."""
+    def price(part):
+        its_model, used, requests = part
+        usd = learn.price_usd(p, agent, its_model, used, ts=since, requests=requests) if its_model else None
+        # a sub-agent's model without a price counts at the attempt's own, never as nothing
+        return learn.price_usd(p, agent, model, used, ts=since, requests=requests) if usd is None else usd
+    return price
+
+
 def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model: str, usage, since: float | None = None,
                 unread=None) -> Cap | None:
     """None: no cap, a CLI that reports only at its end, or a model without a price (the receipt says both)."""
     if cap is None or not readable(cli) or learn.price_usd(p, agent, model, {"output_tokens": 1}) is None:
         return None
-
-    def price(part):                              # as the attempt is priced at its end: Haiku's long prompts, off-peak hours
-        its_model, used, requests = part
-        usd = learn.price_usd(p, agent, its_model, used, ts=since, requests=requests) if its_model else None
-        # a sub-agent's model without a price counts at the attempt's own, never as nothing
-        return learn.price_usd(p, agent, model, used, ts=since, requests=requests) if usd is None else usd
-    return Cap(cap, spent, price, usage, unread)
+    return Cap(cap, spent, pricer(p, agent, model, since), usage, unread)
 
 
 def together(cap: Cap | None, other, every: float):

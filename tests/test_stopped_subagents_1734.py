@@ -1,0 +1,99 @@
+"""#1734: an attempt that ended without its final usage line (its time limit, its sub-agents' cap, `ccx stop`, gone, its
+ccx killed) carries what its own sub-agents used, once, as a normal end does. Fake CLIs only."""
+import json
+from unittest import mock
+
+import pytest
+import test_recover as tr
+
+from ccx import learn, livecap
+from ccx.config import Paths
+
+CODEX = ("run", "--from", "claude", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low", "--no-fallback",
+         "--no-escalate", "x")
+CLAUDE = ("run", "--from", "codex", "--to", "claude", "--model", "sonnet", "--effort", "low", "--review", "off",
+          "--no-escalate", "--no-fallback", "x")
+HANG = {"FAKE_STATUS": "hang", "FAKE_HANG_S": "60"}
+KID = {"FAKE_BIG_CHILD": "1"}                                # 50M in, 1M out, in a session file of its own
+KID_OUT, OWN_OUT = 1_000_000, 100_000                       # its own: 120 every 2 s
+
+
+class TestStoppedWithSubAgents(tr.RecoverEnv):
+    start_and_kill_ccx = tr.TestSweep.start_and_kill_ccx
+    stop_claude = tr.TestKilledUsage.stop_claude
+
+    def ended(self, *cmd, **env):
+        out = json.loads(self.ccx(*cmd, env={**HANG, **env}).stdout)
+        return out, self.record(out["run_id"])["attempts"][0]
+
+    def counted(self, a, kid=KID_OUT):
+        self.assertGreater(a["usage"]["output_tokens"], kid)
+        self.assertLess(a["usage"]["output_tokens"], kid + OWN_OUT)
+        self.assertAlmostEqual(a["ae_usd"], learn.price_usd(Paths(self.hub), a["agent"], a["model"], a["usage"]), places=2)
+        self.assertNotIn("usage_partial", a)
+
+    @pytest.mark.serial
+    def test_the_time_limit_and_a_resume_counts_them_once(self):
+        self.tiers("[defaults]\ntimeout_sec = 5\n")
+        out, a = self.ended(*CODEX, **KID)
+        self.assertEqual(a["kind"], "timeout")
+        self.counted(a)
+        self.assertGreater(self.rows(out["run_id"])[0]["usage4"]["output_tokens"], KID_OUT)
+        r = json.loads(self.ccx("resume", out["run_id"], "go on", env={"FAKE_STATUS": "done", **KID}).stdout)
+        self.assertLess(r["tokens"]["output"], OWN_OUT)
+
+    @pytest.mark.serial
+    def test_one_that_cannot_be_read_makes_it_a_lower_bound(self):
+        self.tiers("[defaults]\ntimeout_sec = 5\n")
+        out, a = self.ended(*CODEX, **KID, FAKE_CHILD_RENAMED="1")
+        self.assertEqual((a["kind"], a["usage_partial"], a["subagents_unread"]["n"]), ("timeout", True, 1))
+        self.assertLess(a["usage"]["output_tokens"], OWN_OUT)
+        self.assertEqual(self.rows(out["run_id"])[0]["ae_unknown"], 1)
+
+    @pytest.mark.serial
+    def test_a_model_without_a_price_stays_unknown(self):
+        self.tiers("[defaults]\ntimeout_sec = 5\n")
+        _, a = self.ended(*[x if x != "gpt-6-luna" else "gpt-0-nobody" for x in CODEX], **KID)
+        self.assertGreater(a["usage"]["output_tokens"], KID_OUT)
+        self.assertIsNone(a["ae_usd"])
+
+    @pytest.mark.serial
+    def test_their_own_cap(self):
+        self.tiers("[subagents]\nwatch_every_sec = 3\n")
+        _, a = self.ended(*CODEX[:-1], "--budget", "0.5", "x", **KID)
+        self.assertEqual(a["kind"], "over_budget")
+        self.counted(a)
+
+    @pytest.mark.serial
+    def test_ccx_stop_and_one_that_disappeared(self):
+        env = {"FAKE_TRANSCRIPT_OUT": "900", "FAKE_CHILD_OUT": "9000"}
+        a = self.stop_claude(**env)[1]
+        self.assertEqual((a["kind"], a["usage"]["output_tokens"]), ("user_stopped", 9900))
+        self.counted(a, 9000)
+        _, b = self.ended(*CLAUDE, **{**env, "FAKE_STATUS": "vanish"})
+        self.assertEqual((b["kind"], b["usage"], b["ae_usd"]), ("error", a["usage"], a["ae_usd"]))
+
+    @pytest.mark.serial
+    def test_a_run_whose_ccx_was_killed(self):
+        for renamed in ({}, {"FAKE_CHILD_RENAMED": "1"}):
+            with self.subTest(renamed):
+                run_id, _ = self.start_and_kill_ccx(**KID, **renamed)
+                self.ccx("stats")                              # closes it
+                rec = self.record(run_id)
+                a = rec["attempts"][0]
+                self.assertEqual((rec["state"], a["recovered"]), ("interrupted", True))
+                if renamed:
+                    self.assertEqual((a["usage_partial"], a["subagents_unread"]["n"]), (True, 1))
+                    self.assertTrue(learn.cost_unknown(a))
+                else:
+                    self.counted(a)
+                    self.assertEqual([t["output"] for t in rec["codex_children"].values()], [KID_OUT])
+
+    def test_a_look_that_breaks_costs_the_figure_not_the_run(self):
+        own = {"input_tokens": 5, "output_tokens": 1}
+        for cli in ("claude", "codex"):
+            unread = []
+            with mock.patch("ccx.subagents.claude_children", side_effect=AttributeError), \
+                    mock.patch("ccx.usage.codex_children", side_effect=AttributeError):
+                got = livecap.with_children(cli, own, "s1", self.work, 0.0, None, {}, lambda part: 1.0, unread)
+            self.assertEqual((got, unread), ((own, 0), ["s1"]), cli)
