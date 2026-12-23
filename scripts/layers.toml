@@ -74,6 +74,7 @@ tools = [
     "agents.base",
     "agents.claude",
     "agents.codex",
+    "agents.codex_log",
     "agents.dsh",
     "agents.gemini",
     "agents.modelargs",

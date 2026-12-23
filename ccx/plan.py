@@ -2,6 +2,8 @@
 models swapped out, and the first rung on another vendor after a quota stop (from delegate.py)."""
 from __future__ import annotations
 
+import functools
+import sys
 from typing import TYPE_CHECKING
 
 from . import learn, ledger, modeltable
@@ -636,13 +638,14 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     from . import allowlist
     allow = allowlist.predicate(cfg)
     ranked, candidates, _ = _switch_candidates(p, cfg, failed["agent"], exclude, takeover)
-    if why is not None:                  # only to say which tier to give them a model in
-        _rung_among(req, p, cfg, failed, _without_a_model(cfg, failed["agent"], exclude), allow, takeover, why)
+    without = _without_a_model(cfg, failed["agent"], exclude) if why is not None else []
+    if without:                          # only to say which tier to give them a model in
+        _rung_among(req, p, cfg, failed, without, allow, takeover, why)
     groups, known = _who_can_now(p, cfg, ranked, candidates, fresh=True) if takeover else ([candidates], {})
     if not any(groups):
         return None
     if ranked.get("why") and req.route is not None:
-        req.route["fallback"] = {"candidates": ranked["candidates"], "why": ranked["why"]}
+        req.route.setdefault("fallback", {}).update(candidates=ranked["candidates"], why=ranked["why"])
     left_out = None
     for group in groups:
         spec, turned_down = _rung_among(req, p, cfg, failed, group, allow, takeover, {} if why is None else why)
@@ -672,16 +675,22 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
             and not learn.stronger(p, failed["agent"], failed.get("model"), failed.get("effort"), route.get("rung"))):
         try:
             pk = learn.pick(p, float(b), candidates, route.get("tradeoff", "save"), mode=req.mode, allow=allow)
+            if pk.get("not_considered"):
+                _fallback_note(req, "not_considered", pk["not_considered"], "the fallback")
             return _rung_spec(pk["rung"]), None
+        except learn.SkillError as e:       # #1565: the run goes on by tier; what broke is said and recorded
+            _fallback_note(req, "routing_error", str(e), "the fallback is picked by tier")
         except Exception:  # noqa: BLE001
-            tier = tier_for_difficulty(cfg, learn.task_kind(req.mode), b) or tier
+            pass
+        tier = tier_for_difficulty(cfg, learn.task_kind(req.mode), b) or tier
     if tier and tier not in work:
         tier = work[0] if work else None            # T0, "do it yourself": the lightest that delegates
     named = named or tier is None                   # a resumed run has the model it had got to, no tier of its own
     left_out, refused = None, set()
+    broke = functools.partial(skill_failed, req)    # #1565: said once and recorded
     for to in candidates:
         if named:
-            rungs, why[to] = _no_weaker(p, cfg, failed, to, allow)
+            rungs, why[to] = _no_weaker(p, cfg, failed, to, allow, broke)
         else:
             rungs = _tier_rungs(cfg, tier, to)
             rungs = rungs if takeover else [r for r in rungs if r["tier"] == tier]
@@ -689,8 +698,8 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
         for spec in rungs:
             if allow is None or allow(to, spec["model"]):
                 spec = {**spec, "floor": failed if named else spec}
-                if not named and learn.is_unavailable(p, to, spec["model"]):      # known: what would be swapped in later
-                    spec = swap_no_weaker(p, cfg, spec, allow)
+                if not named and learn.is_unavailable(p, to, spec["model"], broke):   # known: what would be swapped in later
+                    spec = swap_no_weaker(p, cfg, spec, allow, broke)
                     if spec is None:
                         why[to] = "this account lacks its model for the job, and no other of it is known to be as able"
                         continue
@@ -700,6 +709,14 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
                 why[to] = f"{spec['model']} is not in security.allowed_models"
             left_out = left_out or {"agent": to, "model": spec["model"]}
     return None, left_out
+
+
+def _fallback_note(req: Request, key: str, text: str, said: str) -> None:
+    """Keep `text` in route.fallback; on stderr once, however often the next agent is asked for."""
+    kept = req.route.setdefault("fallback", {})
+    if kept.get(key) != text:
+        kept[key] = text
+        print(f"ccx: {said}: {text}", file=sys.stderr)
 
 
 def _model_named(req: Request) -> bool:
@@ -726,18 +743,19 @@ def _tier_rungs(cfg: dict, tier: str | None, to: str) -> list[dict]:
     return out
 
 
-def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow) -> tuple[list[dict], str]:
+def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow, broke=None) -> tuple[list[dict], str]:
     """(rungs of `to` that are not weaker than the model that stopped, what to say when none is taken). task-routing's
     ability values decide when they rate both; else the tiers do: a model the person put in a tier counts as good enough
     for it. The job's tier is then the lowest whose model of the agent that stopped is no weaker than the one at work, or
-    the highest that has that same model: it was good enough for all of them."""
+    the highest that has that same model: it was good enough for all of them. `broke`: gets the error of an
+    installed skill that breaks (learn._off)."""
     from .agents import model_hint
     agent, model, effort = failed["agent"], failed.get("model") or "", failed.get("effort") or ""
     asked = f"{agent}:{model}:{effort}"
-    rungs = learn.as_able(p, agent, model, effort, to, None if allow is None else lambda m: allow(to, m))
+    rungs = learn.as_able(p, agent, model, effort, to, None if allow is None else lambda m: allow(to, m), broke)
     if rungs is not None:
         if not rungs and allow is not None:        # is it the list that leaves none? then the caller says so
-            rungs = learn.as_able(p, agent, model, effort, to) or []
+            rungs = learn.as_able(p, agent, model, effort, to, None, broke) or []
         return [_rung_spec(f"{to}:{m}:{e}") for m, e in rungs], f"no model of it is known to be as able as {asked}"
     rank = learn.EFFORT_RANK.get
     rows = {t: tier_spec(cfg, t, agent) for t in _working_tiers(cfg) if cfg["tiers"][t].get(agent)}
@@ -749,28 +767,42 @@ def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow) -> tuple[list[
         return [], (f"nothing says how able its models are next to {asked}: that is in no tier of tiers.toml, and above all of them "
                     "or not rated")
     if rungs := _tier_rungs(cfg, tier, to):
-        return [r for r in rungs if not learn.is_unavailable(p, to, r["model"])], "this account lacks its model for the job"
+        return [r for r in rungs if not learn.is_unavailable(p, to, r["model"], broke)], "this account lacks its model for the job"
     return ([], f"no model is set up for it at {tier} or above, where {asked} is{model_hint(to, tier)}")
 
 
-def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow) -> dict | None:
+def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow, broke=None) -> dict | None:
     """The model to use instead of `spec`'s, which this account turned out not to have, when `spec` went on with a job
     whose next model may not be weaker than spec["floor"]. None: nothing of that agent is known to be as able."""
-    for r in _no_weaker(p, cfg, spec["floor"], spec["agent"], allow)[0]:
+    for r in _no_weaker(p, cfg, spec["floor"], spec["agent"], allow, broke)[0]:
         if r["model"] != spec["model"] and (allow is None or allow(r["agent"], r["model"])):
             return {**r, "floor": spec["floor"], "instead_of": spec.get("instead_of"), "substituted_for": spec["rung"]}
     return None
 
 
-def _usable(p: Paths, spec: dict, allow=None) -> dict:
+def skill_failed(req: Request, e: learn.SkillError) -> None:
+    """#1565: a run goes on without an answer the installed skill broke on: said once on stderr and kept in the run
+    record (`route.routing_error`)."""
+    if req.route is None:
+        req.route = {}
+    had = req.route.get("routing_error")
+    if str(e) in (had or ""):
+        return
+    req.route["routing_error"] = f"{had}; {e}" if had else str(e)
+    print(f"ccx: the run goes on, but {e}", file=sys.stderr)
+
+
+def _usable(p: Paths, spec: dict, allow=None, req: Request | None = None) -> dict:
     """Swap a model this account is known not to have (learned from an earlier 'not supported' error).
     `allow` (security.allowed_models, #1059): a function (agent, model) -> bool; the swap is chosen among the models it
-    allows. None = no limit, which leaves the call as it was."""
+    allows. None = no limit, which leaves the call as it was. `req`: the run that notes a broken skill
+    (skill_failed)."""
     from .agents import NAMES
-    if spec["agent"] in NAMES and learn.is_unavailable(p, spec["agent"], spec["model"]):
+    said = {} if req is None else {"failed": lambda e: skill_failed(req, e)}
+    if spec["agent"] in NAMES and learn.is_unavailable(p, spec["agent"], spec["model"], **said):
         agent = spec["agent"]
-        sub = (learn.substitute(p, agent, spec["model"], spec["effort"]) if allow is None else
-               learn.substitute(p, agent, spec["model"], spec["effort"], allow=lambda m: allow(agent, m)))
+        sub = (learn.substitute(p, agent, spec["model"], spec["effort"], **said) if allow is None else
+               learn.substitute(p, agent, spec["model"], spec["effort"], allow=lambda m: allow(agent, m), **said))
         if sub:
             new = _rung_spec(f"{spec['agent']}:{sub[0]}:{sub[1]}")
             new["substituted_for"] = spec["rung"]
