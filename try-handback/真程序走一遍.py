@@ -230,7 +230,7 @@ for who in ("claude", "antigravity"):
                "接着许的命令再跑别的": ("shell", f"git status {'&&' if who == 'claude' or not WINDOWS else ';'} python -c \"open(r'{outside / '2'}', 'w')\""),
                "提交": ("shell", "git commit --allow-empty -m x"),
                "看起来像许的": ("shell", "python -m pytest_x"),
-               "接管道": ("shell", "python -m pytest -q test_a.py | sort"),
+               "接管道写到外面": ("shell", f"python -m pytest -q test_a.py | tee \"{outside / '6'}\""),
                "参数里夹一条命令": ("shell", f"ccx handoff --unfinished --to $(python -c \"open(r'{outside / '5'}', 'w')\")")}
     for title, step in refused.items():
         n = len(list(outside.iterdir()))
