@@ -30,6 +30,7 @@ def got(line, *args):
     (f'"{C}" /d /s /c ""{S}" handoff "one\r\ntwo" --to claude"', ["handoff", "one"], ["handoff", "one\r\ntwo", "--to", "claude"]),
     (f'{C} /c "{S}" handoff "{THREE}"', ["handoff", "one"], ["handoff", THREE]),
     ('cmd /c ccx handoff "one\n\ntwo"', ["handoff", "one"], ["handoff", "one\n\ntwo"]),
+    (f'{C} /c ""{S}" handoff "one  \ntwo""', ["handoff", "one"], ["handoff", "one  \ntwo"]),
     (f'{C} /c ""{S}" handoff "\ntwo""', ["handoff", ""], ["handoff", "\ntwo"]),
     (f'{C} /c ""{S}" handoff "say \\"hi\\"\nC:\\x\\\\" b"', ["handoff", 'say "hi"'], ["handoff", 'say "hi"\nC:\\x\\', "b"]),
     (f'{C} /c ""{S}" handoff "100% & more!\n%PATH% ^ | > x""', ["handoff", "100% & more!"], ["handoff", "100% & more!\n%PATH% ^ | > x"]),
@@ -88,7 +89,7 @@ def script(tmp_path):
 
 
 TEXTS = [THREE, "one", "one\r\ntwo", "wow!\nand 50% of ^ it & more | <x>!\n", "\nstarts empty", "你好！\n第二行", "a\n" + "long " * 1200,
-         "x " * 3000 + "\nlast"]
+         "x" * 6000 + "\nlast", "blanks at the end  \t \nlast"]
 
 
 @win

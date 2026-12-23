@@ -64,7 +64,8 @@ def whole(args: list[str], line: str | None) -> list[str]:
             if own := _SELF.match(text):
                 full, clean = split(own[1] or "")
                 n = len(args) - 1
-                if clean and args and full[:n] == args[:n] and len(full) > n and re.split(r"[\r\n]", full[n])[0] == args[n]:
+                if clean and args and full[:n] == args[:n] and len(full) > n \
+                        and re.split(r"[\r\n]", full[n])[0].rstrip() == args[n].rstrip():     # cmd.exe drops blanks at the end
                     return full
                 raise ValueError(_CUT)
     # ccx.cmd inside a longer command: its own part was cut when the break comes right after what arrived. Else the
