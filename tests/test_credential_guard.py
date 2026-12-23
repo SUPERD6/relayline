@@ -17,6 +17,8 @@ def launch(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+    for key in ("XDG_CONFIG_HOME", "GH_CONFIG_DIR", "APPDATA"):
+        monkeypatch.delenv(key, raising=False)
     inv = Invocation(["fake", "--settings", json.dumps({"permissions": {"deny": ["Bash(rm *)"]},
                                                        "ultracode": False})], "task", tmp_path)
     return inv, {"security": {"credential_guard": True}}, dict(os.environ)

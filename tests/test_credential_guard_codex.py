@@ -25,6 +25,8 @@ def codex(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
     for key in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(key, str(home))
+    for key in ("XDG_CONFIG_HOME", "GH_CONFIG_DIR", "APPDATA"):
+        monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("CODEX_HOME", str(chome))
     monkeypatch.setenv("CCX_CODEX_BIN", str(ROOT / "tests/fakes/fake_codex.py"))   # never the real CLI (CI has none)
     monkeypatch.setattr(credential_guard, "IS_WINDOWS", False)   # Windows-only checks opt in per test
@@ -84,6 +86,22 @@ def test_other_sign_ins_are_in_the_profile_but_no_ssh_key_on_windows(codex, monk
     assert any(p.endswith("/.gemini/oauth_creds*") for p in fs)
     assert any(p.endswith("/.ssh/id_*") for p in fs) is not windows
     assert not any(p.endswith(("/.git-credentials", "/hosts.yml")) for p in fs)       # not on this computer
+
+
+def test_ssh_keys_stay_out_on_windows_behind_a_link_too_but_not_when_named(codex, monkeypatch):
+    monkeypatch.setattr(credential_guard, "IS_WINDOWS", True)
+    build, chome, work = codex
+    (chome / "config.toml").write_text('[windows]\nsandbox = "elevated"\n', encoding="utf-8")
+    keys, real = Path.home() / ".ssh/id_*", Path.home() / "dotfiles/keys/id_*"
+    keys.parent.mkdir(parents=True)
+    resolve = Path.resolve                       # a stand-in for a linked ~/.ssh: no privilege needed
+    monkeypatch.setattr(Path, "resolve", lambda p, strict=False: real if p == keys else resolve(p, strict=strict))
+    inv, cfg, env = build()
+    protect("codex", inv, cfg, work, env)
+    assert not any("id_" in p for p in profile_of(inv.argv)["filesystem"])
+    inv, cfg, env = build(cfg_extra={"credential_dirs": [str(keys)]})
+    protect("codex", inv, cfg, work, env)
+    assert {keys.as_posix(), real.as_posix()} <= set(profile_of(inv.argv)["filesystem"])
 
 
 def test_resume_gets_the_profile_too(codex):

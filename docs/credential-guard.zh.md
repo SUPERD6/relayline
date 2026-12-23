@@ -15,9 +15,9 @@
 `*.sqlite*`，整个项目 `.ccx/eval-codex-home`，
 以及明确追加的目录。别的登录文件，开工时电脑上有的才禁：`~/.claude.json`（`CLAUDE_CONFIG_DIR` 下的也算）、
 Gemini CLI 的 `~/.gemini/oauth_creds*` 和 `~/.gemini/.env`、git 的 `~/.git-credentials` 和 `git/credentials`、
-GitHub CLI 的 `hosts.yml`、`~/.ssh/id_*`（Windows 上派给 Codex 时不含它：禁读会一直留在你的钥匙文件上，而只有你能读的钥匙，
-它的沙箱账号本来就读不了）。存在系统钥匙串里的登录不是文件，管不到；别的文件或文件夹自己写进 `security.credential_dirs`。
-这些文件一禁，活里要靠它们登录的 `git push`、`gh`、`ssh` 就会失败。正常 skills、`projects/*/memory`、tool-results 等不再被整 home 禁读。
+GitHub CLI 的 `hosts.yml`、`~/.ssh/id_*`，公钥也算在内（Windows 上派给 Codex 时不含它：禁读会一直留在你的钥匙文件上，
+而 ssh 对钥匙文件上写着谁很挑；没实测）。存在系统钥匙串里的登录不是文件，管不到；别的文件或文件夹自己写进 `security.credential_dirs`。
+这些文件一禁，活里要靠它们登录的 `git push`、`gh`、`ssh` 就会失败，Windows 上以后的 Codex 沙箱会话里也一样（见下）。正常 skills、`projects/*/memory`、tool-results 等不再被整 home 禁读。
 原始和子进程 home 都纳入；相对环境 home 分别按原始任务 cwd、worker cwd 解析，不按 ccx 进程 cwd。
 通过 `resolve(strict=False)` 同时纳入原始写法和规范路径。它会查询文件系统元数据，并非纯字符串操作；
 用于解析链接、junction 和受平台支持的 Windows 短名，不读取文件内容、不列目录。
@@ -47,8 +47,9 @@ Codex（#289 起）改用 **permission profile** 运行，不再用旧的沙箱�
 不覆盖：MCP 服务器、Codex 进程内的工具（如看图）以及 Codex 主进程自己的读取。Codex 文档说任何已加载配置文件里的
 `sandbox_mode` 会让它改用旧沙箱；实测 codex-cli 0.164.0 仍按 `-c` 的 profile 执行，所以 ccx 不拒绝，但记录
 `config_sets_sandbox_mode: true` 并在警告里说明。检查的配置文件按 Codex 的分层顺序（后面的优先）：`CODEX_HOME/config.toml`（`--ignore-user-config` 时跳过），
-然后是从仓库根到任务目录的 `.codex/config.toml`（Codex 不信任该项目时也读，只会多拒绝）；不检查托管（`requirements`）配置。Linux/macOS 的执行效果
-（按 Codex 文档是 bubblewrap / Seatbelt）**未在本机实测**。
+然后是从仓库根到任务目录的 `.codex/config.toml`（Codex 不信任该项目时也读，只会多拒绝）；不检查托管（`requirements`）配置。Linux 上用
+codex-cli 0.178.0 的 `codex sandbox` 加这些条目、拿假文件顶替上面那些别的登录文件试过：都读不到，普通文件照常能读（2026-12-23）；
+那里完整的 `ccx run`，以及 macOS（按 Codex 文档是 Seatbelt），**都没跑过**。
 
 Codex 记录 `credential_guard: {status: "Unknown", mechanism: "codex-permission-profile", rules_added: true,
 execpolicy_rules: "ignored"}`，Windows 上另记 `windows_sandbox: "elevated"`。非 Windows 平台的警告会说明 ccx 没在该平台实测。其他适配器在**启动前**警告，并记录

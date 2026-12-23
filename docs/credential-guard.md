@@ -18,10 +18,9 @@ databases/sidecars in default and configured Codex homes, and the same `*.sqlite
 in the database folder `CODEX_SQLITE_HOME` names when it is set; the entire project
 `.ccx/eval-codex-home`; and explicitly configured extra directories. Of other sign-ins, those that are on the
 computer when the run starts: `~/.claude.json` (also in `CLAUDE_CONFIG_DIR`), Gemini CLI's `~/.gemini/oauth_creds*` and
-`~/.gemini/.env`, git's `~/.git-credentials` and `git/credentials`, GitHub CLI's `hosts.yml`, and `~/.ssh/id_*` (not for
-Codex on Windows, where the deny would stay on your key; a key only you can read is closed to its sandbox accounts
-already). Sign-ins kept in the system's keyring are no files and are not covered; name any other file or folder yourself
-in `security.credential_dirs`. A `git push`, `gh` or `ssh` in the job that needs one of these files then fails. Skills,
+`~/.gemini/.env`, git's `~/.git-credentials` and `git/credentials`, GitHub CLI's `hosts.yml`, and `~/.ssh/id_*`, public keys included (not for
+Codex on Windows, where the deny would stay on your key and ssh is strict about who is named on it; not tried). Sign-ins kept in the system's keyring are no files and are not covered; name any other file or folder yourself
+in `security.credential_dirs`. A `git push`, `gh` or `ssh` in the job that needs one of these files then fails, on Windows in later Codex sandbox sessions too (below). Skills,
 `projects/*/memory`, tool-results and other home contents are not blanket-denied.
 Original and child homes are both included. Relative environment home paths use
 the original task cwd or worker cwd, respectively, never ccx's process cwd.
@@ -66,8 +65,9 @@ example image viewing), and reads by the Codex process itself. Codex docs say a 
 file selects the legacy sandbox instead of a profile; codex-cli 0.164.0 still applied the `-c` profile when checked,
 so ccx does not refuse but records `config_sets_sandbox_mode: true` and says so in the warning. Config files checked, in Codex's layering
 order (later wins): `CODEX_HOME/config.toml` (unless `--ignore-user-config`), then `.codex/config.toml` from the repository
-root down to the task directory (read even if Codex would not trust the project; that can only add refusals). Managed (`requirements`) config is not inspected. Linux/macOS enforcement (bubblewrap / Seatbelt per
-Codex docs) was **not** run here.
+root down to the task directory (read even if Codex would not trust the project; that can only add refusals). Managed (`requirements`) config is not inspected. On Linux, `codex sandbox` of
+codex-cli 0.178.0 with these entries refused to read made-up files in place of the other sign-ins above and still read an
+ordinary file (2026-12-23); a whole `ccx run` there, and macOS (Seatbelt per Codex docs), were **not** run.
 
 Codex records `credential_guard: {status: "Unknown", mechanism: "codex-permission-profile", rules_added: true,
 execpolicy_rules: "ignored"}`, plus `windows_sandbox: "elevated"` on Windows. Off Windows the warning says ccx did
