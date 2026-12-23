@@ -74,17 +74,17 @@ above has been hit by a real run yet. Deeper splits go through the queue (`SPLIT
 ccx runs DeepSeek through Claude Code as its own agent (`--to deepseek`), with its own rungs, prices and learning.
 It costs real money (a few tenths of a cent per small piece) instead of subscription quota, so:
 
-- **When.** Routing compares its real money with the subscriptions' quota at a shadow price (30% of the API
+- **When.** As shipped, only when the user names it (`--to deepseek`) or wrote it in `[review]`: `--to auto`, `ccx route`
+  and `ccx propose` leave it out. After `ccx config set routing.auto_paid true` routing compares its real money with the subscriptions' quota at a shadow price (30% of the API
   price while there is room, rising to the full price near the limit, double beyond; task-routing's method.md
   section 11). So it often wins mid-sized work even with quota to spare, and wins more as quota runs short
-  (ccx reads both quotas by itself and projects them to the reset — `ccx quota`; `--quota claude=0.8` overrides). Ask for it directly with `--to deepseek` when the user
-  wants it.
+  (ccx reads both quotas by itself and projects them to the reset — `ccx quota`; `--quota claude=0.8` overrides). Turning that on is the user's decision, not yours.
 - **What suits it.** Self-contained, checkable work: reformatting, adding tests, following an existing pattern,
   small fixes with a failing test, reading and summarising. Name the files and the check in the brief.
 - **What doesn't.** Design trade-offs, anything where a wrong answer is costly (security, data, money) unless a test
   pins it down, and work that needs the user's own MCP tools or settings (DeepSeek runs with `--bare`: no hooks,
   no CLAUDE.md, no MCP).
-- **Effort and failure.** Routing picks flash at low, high or max by difficulty; on failure low → high → max → Claude,
+- **Effort and failure.** With `routing.auto_paid` on, routing picks flash at low, high or max by difficulty; on failure low → high → max → Claude,
   each checked; Claude starts a fresh session on the user's own login. v4-pro is not used (weaker and pricier).
 - **Limits.** `daily_usd` in `[providers.deepseek]` (default $1) stops it for the day; `ccx report` shows its spend on
   its own line. Off-peak hours (outside UTC 01–04 and 06–10 on weekdays) are half price.
