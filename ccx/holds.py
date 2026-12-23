@@ -17,7 +17,8 @@ import re
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import suppress
 from pathlib import Path
 
 from .config import hub_dir
@@ -28,6 +29,8 @@ SHOWN = 10
 fingerprints: dict[str, Callable[[Path], str]] = {}
 # kind -> what is there now (folder, language), a line for each file, shown when a person is asked (else the names the hold was made with)
 now_there: dict[str, Callable[[Path, str], list[str]]] = {}
+FOLDERS = ("held", "held.more")         # below <hub>/ccx; the second for when the first cannot be written
+_unwritten: dict[Path, dict] = {}       # holds that could be written nowhere: they count as long as this process runs
 
 
 class Held(FileNotFoundError):
@@ -35,26 +38,28 @@ class Held(FileNotFoundError):
 
 
 def _path_in(f: Path) -> str:
-    text = os.fsdecode(f.read_bytes())
-    if "\0" in text:
-        raise ValueError(f"no path in {f}")
-    return text
+    """As git reads it: without the ends of line behind it, up to a NUL. A space is part of a path."""
+    return os.fsdecode(f.read_bytes().rstrip(b"\r\n").partition(b"\0")[0])
 
 
 def _follow(own: Path) -> tuple[Path, Path]:
     """(the git folder its worktrees share, this working tree's own one) for a `.git` folder or file, valid or not."""
     if own.is_file():
-        own = own.parent / _path_in(own).partition("gitdir:")[2].strip()
+        own = own.parent / _path_in(own).partition("gitdir: ")[2]
     own = own.resolve()
     link = own / "commondir"
-    return (own / _path_in(link).strip()).resolve() if link.is_file() else own, own
+    return (own / _path_in(link)).resolve() if link.is_file() else own, own
 
 
-def _git_dirs(top: Path) -> tuple[Path, Path] | None:
-    """`_follow` when `top` has a `.git`, or is a bare repository or a git folder itself."""
-    if os.path.lexists(top / ".git"):
-        return _follow(top / ".git")
-    return _follow(top) if (top / "HEAD").is_file() and (top / "objects").is_dir() and (top / "refs").is_dir() else None
+def _places(at: Path) -> Iterator[tuple[Path, Path]]:
+    """(folder, where its git folder would be) from `at` up, in the order git tries them: `.git`, and after one that git
+    passes over the folder itself (a bare repository, or a git folder)."""
+    for top in (at, *at.parents):
+        if os.path.lexists(top / ".git"):
+            yield top, top / ".git"
+        # a file called HEAD alone is nothing of git's
+        if os.path.lexists(top / "HEAD") and any(os.path.lexists(top / x) for x in ("refs", "commondir")):
+            yield top, top
 
 
 def _git_takes(common: Path, own: Path) -> bool:
@@ -62,8 +67,8 @@ def _git_takes(common: Path, own: Path) -> bool:
     try:
         head = own / "HEAD"
         ok = (os.readlink(head).startswith("refs/") if head.is_symlink() else
-              re.match(r"ref:\s*refs/|[0-9a-f]{40}", head.read_text(encoding="utf-8", errors="replace")))
-        return bool(ok) and (common / "objects").is_dir() and (common / "refs").is_dir()
+              re.match(rb"ref:[ \t\r\n]*refs/|[0-9a-fA-F]{40}", head.read_bytes()[:255]))
+        return bool(ok) and all(os.access(common / x, os.X_OK) for x in ("objects", "refs"))
     except (OSError, ValueError):
         return False
 
@@ -88,15 +93,55 @@ def _from_env(at: Path) -> list[Path]:
 def repo_dirs(cwd: Path | str) -> tuple[Path, Path, Path] | None:
     """(the folder with `.git`, the git folder its worktrees share, this working tree's own one) of the repository git
     would take from `cwd` up; None outside git."""
-    at = Path(cwd).resolve()
-    for top in (at, *at.parents):
-        try:
-            dirs = _git_dirs(top)
-        except (OSError, ValueError, RuntimeError):
-            continue
-        if dirs and _git_takes(*dirs):
-            return top, *dirs
+    for top, place in _places(Path(cwd).resolve()):
+        with suppress(OSError, ValueError, RuntimeError):
+            if _git_takes(*(dirs := _follow(place))):
+                return top, *dirs
     return None
+
+
+def git_folders(cwd: Path | str) -> list[tuple[Path, Path]]:
+    """Every git folder from `cwd` up, nearest first, as repo_dirs names them (without the first), and also those git
+    passes over: what is missing there can be put right later."""
+    out = []
+    for _, place in _places(Path(cwd).resolve()):
+        try:
+            out.append(_follow(place))
+        except (OSError, ValueError, RuntimeError):
+            out.append((place, place))
+    return out
+
+
+def leads(common: Path, more: Iterable[Path] = ()) -> dict[Path, tuple[Path, Path] | None]:
+    """Where the files that send git somewhere lead (None: nowhere): the one of the shared git folder, and for every
+    linked worktree its own folder's and the `.git` in its working tree. `more`: places to look at too, if they are
+    still there."""
+    places = [common, *more]
+    with suppress(OSError):
+        for own in sorted(common.glob("worktrees/*")):
+            places.append(own)
+            with suppress(OSError, ValueError, RuntimeError):
+                places.append(own / _path_in(own / "gitdir"))
+    out: dict[Path, tuple[Path, Path] | None] = {}
+    for place in places:
+        if os.path.lexists(place):
+            try:
+                out[place] = _follow(place)
+            except (OSError, ValueError, RuntimeError):
+                out[place] = None
+    return out
+
+
+def led_away(common: Path, before: dict[Path, tuple[Path, Path] | None]) -> list[tuple[Path, Path]]:
+    """Where git goes now from a working tree of `common`, when it takes that and it is another repository than `leads`
+    said before. Not one that leads back here (`git worktree repair`), nor half a folder (`git worktree add` at work)."""
+    def here(shared: Path, own: Path) -> bool:
+        with suppress(OSError):
+            return os.path.samefile(shared, common) and (
+                os.path.samefile(own, common) or os.path.samefile(own.parent, common / "worktrees"))
+        return False
+    return [dirs for place, dirs in leads(common, before).items()
+            if dirs and dirs != before.get(place) and _git_takes(*dirs) and not here(*dirs)]
 
 
 def _key(path: Path | str) -> str:
@@ -124,36 +169,42 @@ def _id(path: Path | str) -> str | None:
         return None
 
 
+def ids_of(folders: Iterable[Path]) -> set[str]:
+    return {i for x in folders if (i := _id(x))}
+
+
 def _write(f: Path, data: dict) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(f".{os.getpid()}.{time.monotonic_ns()}.tmp")
-    # as ASCII: a folder name on Linux can hold bytes that are no text
-    tmp.write_text(json.dumps({**data, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "nr": uuid.uuid4().hex}),
-                   encoding="utf-8")
-    try:
+    try:                                    # as ASCII: a folder name on Linux can hold bytes that are no text
+        tmp.write_text(json.dumps({**data, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "nr": uuid.uuid4().hex}),
+                       encoding="utf-8")
         os.replace(tmp, f)
-    except PermissionError:                 # Windows: somebody reads it. The name is made of what is in it: the same
-        if not f.is_file():
+    except OSError as e:
+        with suppress(OSError):             # a full disk leaves half of it
+            tmp.unlink()
+        # Windows: somebody reads it. The name is made of what is in it: the same
+        if not (isinstance(e, PermissionError) and f.is_file()):
             raise
-        tmp.unlink(missing_ok=True)
 
 
 def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], why: str, run_id: str | None = None,
-         repo: Path | str | None = None) -> None:
+         repo: Path | str | None = None, also: Iterable[Path] = (), ids: Iterable[str] = ()) -> None:
     """`look_at`: the file or folder a person opens. `names`: what in it, never a value (it can be a secret). `why`: one
     sentence on what happened, without the names. `repo`: the shared git folder as it was, when `cwd` may lead
-    elsewhere by now. Every hold is a record of its own; none replaces another one."""
+    elsewhere by now; `also`: other git folders this is about; `ids`: from `ids_of` before, for a folder that was
+    renamed. Every hold is a record of its own; none replaces another one. When it can be written in none of
+    FOLDERS this raises the OSError, and holds for as long as this process runs."""
     at = Path(cwd).resolve()
-    places = [Path(repo).resolve()] if repo else []
-    for top in (at, *at.parents):
+    places = [Path(x).resolve() for x in (repo, *also) if x]
+    for top, place in _places(at):
         try:
-            dirs = _git_dirs(top)
+            dirs = _follow(place)
         except (OSError, ValueError, RuntimeError):          # a `.git` that cannot be followed
             dirs = (top, top)
-        if dirs:
-            places += [dirs[0], top, dirs[1]]
-            if _git_takes(*dirs):
-                break
+        places += [dirs[0], top, dirs[1]]
+        if _git_takes(*dirs):
+            break
     try:
         places += _from_env(at)
     except (OSError, ValueError, RuntimeError):
@@ -161,9 +212,19 @@ def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], w
     # the git folders, and for a submodule the one its own is kept in
     git = {y for x in places for y in (x, *x.parents) if os.path.isdir(y / "refs") and os.path.isdir(y / "objects")}
     data = {"kind": kind, "cwd": str(at), "places": list(dict.fromkeys(map(str, [*places, at]))),
-            "ids": sorted({i for x in git if (i := _id(x))}),
+            "ids": sorted({*ids, *ids_of(git)}),
             "look_at": str(look_at), "names": sorted(set(names)), "why": why, "run_id": run_id}
-    _write(_record("held", json.dumps(data, sort_keys=True)), data)
+    for folder in FOLDERS:
+        f = _record(folder, json.dumps(data, sort_keys=True))
+        try:
+            _write(f, data)
+        except OSError as e:
+            failed = e
+        else:
+            _unwritten.pop(f.parent.with_name(FOLDERS[-1]) / f.name, None)      # an earlier look could write nowhere
+            return
+    _unwritten[f] = data
+    raise failed
 
 
 def _unreadable(f: Path) -> dict:
@@ -173,14 +234,16 @@ def _unreadable(f: Path) -> dict:
 
 def holds(kind: str | None = None) -> list[dict]:
     """Every hold, with its `file`. One that cannot be read still holds, for every kind and every repository."""
-    folder = hub_dir() / "ccx" / "held"
-    try:
-        files = sorted(folder / n for n in os.listdir(folder) if n.endswith(".json"))
-    except FileNotFoundError:
-        return []
-    except OSError:
-        return [_unreadable(folder)]
-    out = []
+    out, files = [], []
+    for folder in (hub_dir() / "ccx" / x for x in FOLDERS):
+        out += [{**h, "file": f, "unwritten": True} for f, h in list(_unwritten.items())
+                if f.parent == folder and kind in (None, h["kind"])]
+        try:
+            files += sorted(folder / n for n in os.listdir(folder) if n.endswith(".json"))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            out.append(_unreadable(folder))
     for f in files:
         try:
             h = json.loads(f.read_text(encoding="utf-8"))
@@ -204,12 +267,19 @@ def held_all(cwd: Path | str | None = None, kind: str | None = None) -> list[dic
         return []
     try:
         at = Path(cwd or ".").resolve()
-        git = set(_from_env(at))
-        for top in (at, *at.parents):
-            git |= set(_git_dirs(top) or ())
+        git, taken = set(_from_env(at)), False
+        for _, place in _places(at):
+            try:
+                dirs = _follow(place)
+            except (OSError, ValueError, RuntimeError):
+                if not taken:
+                    raise
+                dirs = place, place                          # above the one git takes: closed to us, and to git
+            git |= set(dirs)
+            taken = taken or _git_takes(*dirs)
     except (OSError, ValueError, RuntimeError):
         return found                                         # where it is cannot be told
-    here, ids = {_key(x) for x in (at, *at.parents, *git)}, {_id(x) for x in git}
+    here, ids = {_key(x) for x in (at, *at.parents, *git)}, ids_of(git)
     inside = tuple(_key(x) + os.sep for x in git)
     return [h for h in found if h["places"] is None or ids & set(h["ids"])
             or any(k in here or k.startswith(inside) for k in map(_key, h["places"]))]
@@ -228,17 +298,22 @@ def listed(names: list[str]) -> str:
     return plain(", ".join(names[:SHOWN])) + (f" and {len(names) - SHOWN} more" if len(names) > SHOWN else "")
 
 
-def said(h: dict) -> str:
+def said(h: dict, kind: str | None = None) -> str:
+    """`kind`: what was asked for; a record that cannot be read does not say its own."""
     names = f" ({listed(h['names'])})" if h["names"] else ""
     where = f' "{plain(h["cwd"])}"' if h["cwd"] else ""
+    of = f" --kind {plain(kind)}" if (kind := h["kind"] or kind) else ""
+    say = (f"see to it that ccx can write to {plain(str(h['file'].parent))}, where it could not say that it stopped, "
+           "and then start ccx again"
+           if h.get("unwritten") else f"type `ccx held{where}{of} --ok` in a terminal")
     return (f"held: {plain(h['why'])}{names}; a person has to look at {plain(h['look_at'])} first, put right what is "
-            f"not wanted, and type `ccx held{where} --ok` in a terminal")
+            f"not wanted, and {say}")
 
 
 def free(cwd: Path | str | None = None, kind: str | None = None) -> None:
     """Raises Held, with what to tell the person, while there is a hold."""
     if h := held(cwd, kind):
-        raise Held(said(h))
+        raise Held(said(h, kind))
 
 
 def content(h: dict) -> str | None:

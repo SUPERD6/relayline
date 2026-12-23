@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import queue as wq
+from ccx import holds, queue as wq
 from ccx.commands import workqueue
 from ccx.config import paths
 
@@ -240,13 +240,14 @@ def test_a_result_for_another_task_keeps_its_run_and_cost_through_a_refusal(root
     assert it["status"] == "todo" and it["run"] and it["cost_usd"] == 0.5
 
 
-def test_a_stopped_piece_that_cannot_be_put_back_says_so(root, monkeypatch):
+@pytest.mark.parametrize("stop", [workqueue.DispatchStopped, holds.Held])            # held: #1656
+def test_a_stopped_piece_that_cannot_be_put_back_says_so(root, monkeypatch, stop):
     block = refused("queue.jsonl")
     monkeypatch.setattr(workqueue, "resolve", lambda *a: ({"to": "codex"}, {}))
 
     def run(req, q):
         block.__enter__()
-        raise workqueue.DispatchStopped("stopped by ccx stop")
+        raise stop("stopped by ccx stop")
     monkeypatch.setattr(workqueue, "run", run)
     try:
         row = workqueue._one(items(root)["q1"], root, "claude", paths(), {})

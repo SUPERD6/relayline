@@ -27,11 +27,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace as _copy_request
+from dataclasses import dataclass, field, replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, livecap, plan_check, quota
-from . import lang, recover, repofiles, subagents
+from . import agents, allowlist, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
+from . import plan_check, quota, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -125,6 +125,7 @@ class Request:
     chain_tokens: int = 0           # as chain_usd, in tokens
     chain_cache_reads: int = 0      # how many of those were cache reads (for the receipt)
     chain_unknown: int = 0          # #1060: attempts of those earlier runs whose cost is unknown (learn.cost_unknown)
+    git_config_before: gitconfig.State | None = field(default=None, repr=False)     # #1656: before the first run
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
@@ -302,6 +303,19 @@ def _mark_stopped(oc: Outcome, record: dict) -> Outcome:
     """#828: the run ends as stopped by `ccx stop` after the sub-agent: the check and review results stay in the record."""
     record.update(ok=False, kind="user_stopped", state="stopped", error="stopped by `ccx stop`", stop_requested=True)
     return Outcome(**{**oc.__dict__, "ok": False, "kind": "user_stopped", "error": record["error"]})
+
+
+def _git_stop(oc: Outcome, record: dict) -> Outcome:
+    """#1656: the repository is held (gitconfig.settle). The work is neither accepted nor refused: like a machine
+    that has to be put right first (kind env), nothing more starts until a person has looked. A run that stopped for
+    a reason of its own (quota, `ccx stop`, a timeout) keeps that kind, so it goes on the same way afterwards."""
+    if oc.kind not in ("ok", "error"):
+        return oc
+    record.update(ok=False, kind="env", error=gitconfig.said_held(record["git_held"]))
+    record["env_error"] = record["error"]
+    if record.get("attempts"):
+        record["attempts"][-1]["kind"] = "env"
+    return Outcome(**{**oc.__dict__, "ok": False, "kind": "env", "error": record["error"]})
 
 
 def _start_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_dir: Path, result: dict | None) -> dict:
@@ -1169,6 +1183,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     max_esc = max_escalations(req, cfg)
 
     check_listed(req, p, cfg)    # #1059: before a run folder or a worktree is made
+    holds.free(req.cwd, "git")    # #1656: held until a person has looked: no sub-agent there either
     if req.before_start:
         req.before_start(req, prev, not_held)
         req.before_start = None
@@ -1457,6 +1472,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 return
     threading.Thread(target=_beat, name=f"ccx-beat-{run_id}", daemon=True).start()
     board_run({**record, "label": req.label or req.brief}, "started")      # as the UI shows it: what was asked
+    git_config = None
     repo_before = repofiles.before(cwd) if req.mode == "write" else None
 
     def look_at_repo_settings() -> None:
@@ -1467,6 +1483,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # e.g. the hub cannot be written: never the end of a finished run, but no next attempt starts
             record["repo_settings_not_compared"] = f"{type(e).__name__}: {e}"[:300]
     if req.mode == "write":
+        # #1656; there are values in it: never into the record
+        git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before
+        if git_config is None:
+            record["git_config_not_compared"] = True
         # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
         # from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
         # chain puts back what the chain changed. Before, a fix run had none: resuming it gave a review no diff.
@@ -1488,6 +1508,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if req.task and req.step:
         learn.checkpoint(p, cwd, "start", req.task, str(req.step), "--agent", plan[0]["agent"])
 
+    def look_at_git_config() -> bool:
+        """After anything that could have written it, and before ccx's own next git command there."""
+        return gitconfig.settle(git_config, cwd, run_id, record)
+
+    def check_and_look(*args, **kwargs) -> dict:
+        out = run_check(*args, **kwargs, watch_git=False)
+        look_at_git_config()
+        return out
+
     def on_session(sid: str) -> None:
         record["session_id"] = sid
         _write_record(run_dir, record)       # crash from here on -> `ccx resume <run_id>` still works
@@ -1504,7 +1533,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     if cheap_dispatch:
         record["dispatch"] = {"cheap_first": True, "first_rung": plan[0]["rung"], "requested_rung": requested["rung"]}
     stop_file = run_dir / "stop.request"         # written by `ccx stop <run_id>`
-    checks = Checks(dispatch.check_config(cfg, cheap_dispatch), cwd, run_dir, record, run_check,
+    checks = Checks(dispatch.check_config(cfg, cheap_dispatch), cwd, run_dir, record, check_and_look,
                     enabled=bool(req.check or str(req.label or "").startswith(("merge:", "eval-merge:"))),
                     stop_file=stop_file,
                     snapshot=_seen_tree if req.mode == "write" and worktree_repo(cwd) is not None else None)
@@ -1589,6 +1618,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             return _closed_by_another(p, run_id, run_dir)
         if stop_file.exists():                    # stopped between attempts: start nothing more
             oc = Outcome(ok=False, kind="user_stopped", error="stopped by `ccx stop`") if not (oc and oc.ok) else oc
+            break
+        if look_at_git_config():      # #1656: since the last look, a review may have been ended or a quota read
+            oc = _git_stop(oc or Outcome(ok=False, kind="error"), record)
+            _write_record(run_dir, record)
             break
         if record["attempts"] and _capped(req, record, "attempt"):   # --max-usd: no further attempt, the lead decides
             if not (oc and oc.ok):
@@ -1916,6 +1949,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Ctrl+C or a crash in ccx itself (execute has killed the tree): count what was spent, keep it resumable
             hb.close()
             try:
+                look_at_git_config()        # a resume starts from the config as it is then: said now or never
                 look_at_repo_settings()
                 _write_record(run_dir, record)
                 recover.close_dead(p, run_id, "killed", "interrupted",
@@ -1927,6 +1961,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         finally:
             hb.close()
             events.close()
+        git_held = look_at_git_config()
         look_at_repo_settings()           # before anything else starts here
         if (run_dir / "final.lock").exists():     # --abandon: leave the result alone and start no check or review
             return _closed_by_another(p, run_id, run_dir)
@@ -2103,13 +2138,16 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["tier"] = spec.get("tier", "rung")
         record.update(agent=to, model=spec["model"], effort=spec["effort"])
         record["actual_first_rung"] = actual_first_rung(record["attempts"])
-        _write_record(run_dir, record)
-        if oc.kind == "stale_receipt":
-            break
         if oc.kind == "max_usd":                 # #1616: stopped while it worked; what follows is the lead's to decide
             spent = (req.chain_tokens + _tokens(record)["tokens"] if cap.hit.get("unit")
                      else round(req.chain_usd + _spent(record), 4))
             record["max_usd"] = {**cap.hit, "spent": max(spent, cap.hit["spent"]), "stopped_before": livecap.REST}
+        _write_record(run_dir, record)
+        if git_held:
+            oc = _git_stop(oc, record)
+            _write_record(run_dir, record)
+            break
+        if oc.kind in ("stale_receipt", "max_usd"):
             break
         if oc.kind == "quota":
             try:                       # H2: what made this a quota stop, kept to check the call later
@@ -2290,7 +2328,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                    or checks(req.check, **({"tail_chars": CHECK_TAIL_CHARS} if focused else {})))
             _time_check(record["attempts"][-1], chk, chk_started)
             early_check = (len(record["attempts"]), chk, left)
-            if chk.get("stopped"):       # #828: `ccx stop` ended the check: no verdict, so no retry, no next rung
+            # #828: `ccx stop` ended the check: no verdict, so no retry, no next rung. Nor when the check changed git's
+            # settings (#1656)
+            if chk.get("stopped") or record.get("git_held"):
                 break
             insensitive_retry = (dispatch.sensitivity_retry(cfg, chk, cheap_dispatch, dispatch_phase)
                                  and spec["rung"] != requested["rung"])
@@ -2477,7 +2517,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         elif not check_passed and not record["check"].get("stopped"):
             # the sub-agent said it was done; the check says otherwise: that's a failure, and it is learned as one
             record["kind"] = BASELINE_FAILED if only_baseline(record["check"]) else "check_failed"
-    elif cheap_dispatch and same:
+    elif cheap_dispatch and same and not record.get("git_held"):
         record["check"] = early_check[1]
         check_passed = record["check"]["passed"]
         if not check_passed and not record["check"].get("stopped"):
@@ -2487,7 +2527,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # #828: `ccx stop` came after the sub-agent ended. A check still running was ended (no verdict); one that had
         # finished keeps its result. Start nothing more: no review, no fix round; the run ends as stopped
         oc, check_passed = _mark_stopped(oc, record), None
-    no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped")
+    if record.get("git_held") and oc.ok:          # the check did it
+        oc, check_passed = _git_stop(oc, record), None
+    no_review = ("check_failed", "check_broken", BASELINE_FAILED, "user_stopped", "env")
     if (run_dir / "final.lock").exists():
         if bg_review is not None:
             _finish_review(bg_review, record, p, keep=False)
@@ -2557,6 +2599,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         except Exception:  # noqa: BLE001 — learning is best effort
             pass
     if req.mode == "write":
+        if look_at_git_config() and oc.ok:         # during the review, or by something the sub-agent left running
+            oc = _git_stop(oc, record)
         snap = None
         try:                               # what changed, so the lead needs no `git diff --stat` of its own
             snap = run_snapshot(p, record)
@@ -2671,9 +2715,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               chain_usd=req.chain_usd + _spent(record),
                               max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
                               chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
-                              chain_unknown=req.chain_unknown + _unknown(record)), p)
+                              chain_unknown=req.chain_unknown + _unknown(record),
+                              git_config_before=git_config), p)
         except DispatchStopped:
             record["stop_requested"] = True
+            _write_record(run_dir, record)
+            return record
+        except holds.Held:                 # #1656: nothing started: the review's issues stay the final result
+            look_at_git_config()
             _write_record(run_dir, record)
             return record
         except ModelNotAllowed as e:       # #1059: the fix round's first rung is outside security.allowed_models

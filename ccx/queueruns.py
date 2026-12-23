@@ -8,8 +8,8 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import ledger, queue as wq
-from .osproc import exe_path, pid_alive
+from . import holds, ledger, queue as wq
+from .osproc import git_exe, pid_alive
 from .verdicts import receipt_matches
 from .workspace import canonical, worktree_repo
 
@@ -83,7 +83,11 @@ def _by_start(recs: list[dict]) -> list[dict]:
 
 @functools.lru_cache(maxsize=64)
 def _top(root: str) -> str | None:
-    r = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
+    try:
+        git = git_exe(root)
+    except holds.Held:                                    # #1656: found without starting git
+        return str(dirs[0]) if (dirs := holds.repo_dirs(root)) else None
+    r = subprocess.run([git, "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
                        encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
