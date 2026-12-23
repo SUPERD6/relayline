@@ -18,6 +18,12 @@ from test_git_config_warning_1656 import git, repo
 posix = pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
 
 
+def lead(tree, to):
+    """`.git` in this working tree names another git folder."""
+    (tree / ".git").unlink()                             # hidden on Windows, where a hidden file cannot be overwritten
+    (tree / ".git").write_text(f"gitdir: {to}\n", encoding="utf-8")
+
+
 class Hooks(_Held):
     def setUp(self):
         super().setUp()
@@ -121,7 +127,7 @@ class TestWhatCounts(Hooks):
         lib, own = self.lib()
         with self.seen("core.fsmonitor"):
             git(lib, "config", "core.fsmonitor", "./run-me")
-        self.assertEqual(Path(self.look[0]), own / "config")
+        self.assertEqual(Path(self.look[0]), (own / "config").resolve())
         with self.seen("hooks/post-checkout"):
             self.hook(own / "hooks", "post-checkout")
         with self.seen("core.fsmonitor"):
@@ -143,8 +149,7 @@ class TestWhatCounts(Hooks):
         lib, _own = self.lib()
         evil = repo(self.top / "evil")
         with self.seen(gitconfig.MOVED):
-            (lib / ".git").unlink()
-            (lib / ".git").write_text(f"gitdir: {evil / '.git'}\n", encoding="utf-8")
+            lead(lib, evil / ".git")
 
     def test_a_submodule_s_files_said_to_be_somewhere_else(self):
         _lib, own = self.lib()
@@ -272,7 +277,7 @@ class TestWhatCounts(Hooks):
         git(self.top / "evil", "config", "core.fsmonitor", "./run-me")
         with self.seen("core.fsmonitor"):
             shutil.copytree(self.top / "evil" / ".git", own / "evil")
-            (lib / ".git").write_text(f"gitdir: {own / 'evil'}\n", encoding="utf-8")
+            lead(lib, own / "evil")
             git(self.work, "rm", "-q", "--cached", "lib", ".gitmodules")
             (self.work / ".gitmodules").unlink()
 
@@ -292,7 +297,7 @@ class TestWhatCounts(Hooks):
         wt = self.top / "wt"
         git(self.work, "worktree", "add", "-q", str(wt))
         with self.seen(gitconfig.MOVED):
-            (wt / ".git").write_text(f"gitdir: {own}\n", encoding="utf-8")
+            lead(wt, own)
 
     def test_from_a_worktree_the_main_checkout_led_to_a_submodule_is_named(self):
         _lib, own = self.lib()
@@ -305,7 +310,7 @@ class TestWhatCounts(Hooks):
         evil, new = repo(self.top / "evil"), self.top / "new"
         with self.seen(gitconfig.MOVED, "core.fsmonitor"):
             git(self.work, "worktree", "add", "-q", str(new))
-            (new / ".git").write_text(f"gitdir: {evil / '.git'}\n", encoding="utf-8")
+            lead(new, evil / ".git")
             git(self.work, "config", "core.fsmonitor", "./run-me")
 
     def test_another_repository_where_a_worktree_was_deleted_is_named(self):
@@ -505,7 +510,7 @@ class TestTheFolderASettingNames(Hooks):
         git(self.work, "commit", "-qm", "lib2")
         git(self.work / "lib2", "config", "core.hooksPath", ".hk")
         before = gitconfig.state(self.work)
-        (lib / ".git").write_text("gitdir: ../.git/modules/lib2\n", encoding="utf-8")
+        lead(lib, "../.git/modules/lib2")
         hook = self.hook(lib / ".hk")
         self.assertIn(hook.resolve(), [p for p, _ in gitconfig._changes(before, self.work)[2]])
 
