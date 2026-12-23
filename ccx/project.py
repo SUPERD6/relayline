@@ -11,7 +11,6 @@ OTHER agent added since its last look, so the project is never re-read from scra
 """
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import subprocess
@@ -314,7 +313,8 @@ def _adopt_legacy_latest(root: Path, hist: Path) -> None:
     changed after ccx wrote it (modified more than a few seconds after its header's time), the copy is named
     `...-edited.md`, which never counts as ccx's copy: the edited handoff.md is kept, as any hand-written one.
     Otherwise the copy counts as ccx's and handoff.md is updated. Whoever was already shown it as handoff.md stays
-    marked as having seen it (when that record cannot be read now: shown once more)."""
+    marked as having seen it, or as having been told of it in one line (when that record cannot be read now: shown
+    once more)."""
     f = root / ".ccx" / "handoff.md"
     if not f.exists() or any(hist.glob("*.md")):
         return
@@ -331,7 +331,8 @@ def _adopt_legacy_latest(root: Path, hist: Path) -> None:
         with _seen_lock(root):
             seen = _seen(root)         # one that cannot be read now changes nothing, so it is not written over
             changed = False
-            for names in seen.values():
+            said = seen.get("said")    # who was told of it in one line (`handoff_line`), per tool
+            for names in (*seen.values(), *(said.values() if isinstance(said, dict) else ())):
                 if isinstance(names, list) and f.name in names and dest.name not in names:
                     names.append(dest.name)
                     changed = True

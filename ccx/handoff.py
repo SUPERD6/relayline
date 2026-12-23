@@ -14,7 +14,6 @@ The incoming lead reads the note (a few hundred tokens), can `ccx task resume` a
 """
 from __future__ import annotations
 
-import json
 import time
 from pathlib import Path
 

@@ -780,12 +780,6 @@ def commit_sha(wt: Path, message: str, ident: bool = False, *, approved: dict | 
     return sha, None
 
 
-def commit_worktree(wt: Path, message: str, ident: bool = False) -> str | None:
-    """Commit whatever the worktree still has uncommitted (a piece's work is normally committed already).
-    -> None, or why it could not."""
-    return commit_sha(wt, message, ident)[1]
-
-
 def committed_matches(wt: Path, sha: str, checked: str) -> bool | None:
     """#1077: is what commit `sha` holds the content the run's check and review saw (`checked` = checked_tree)?
     True / False, or None when git cannot say. Only the whole tree's id counts: `_unverified` has already refused

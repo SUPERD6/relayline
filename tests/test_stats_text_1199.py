@@ -41,10 +41,11 @@ def test_an_idle_third_tool_lead_with_its_own_file_is_a_real_zero(fake_tool):
 
 def test_a_lead_is_read_when_its_adapter_names_a_sessions_reader(fake_tool):
     """`sessions` alone (no older `lead_events`) is what makes the A/B self-run and the lead's quota read it."""
+    from ccx import sessions
     from ccx.agents import get, reads_lead
     assert get(TOOL).lead_events is None and reads_lead(TOOL)
     assert not reads_lead("dsh")
-    assert [e["agent"] for e in get(TOOL).read_lead_events(0, set())] == [TOOL]
+    assert [e["agent"] for e in sessions.events(TOOL, 0, set())[0]] == [TOOL]
 
 
 def test_one_broken_reader_does_not_take_the_lead_usage_down(fake_tool, monkeypatch):

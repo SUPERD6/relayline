@@ -23,14 +23,12 @@ class TestPlan(unittest.TestCase):
         given = subagents.plan("codex", "gpt-6-luna", "4", {"codex": 2.27}, LADDER)
         self.assertEqual((given["threads"], given["model"]), (4, None))           # already the cheapest rung
 
-    def test_spec_and_cap_and_parts(self):
+    def test_spec_and_cap(self):
         self.assertEqual(subagents.parse_spec("OFF"), "off")
         with self.assertRaises(ValueError):
             subagents.parse_spec("many")
         self.assertEqual(subagents.cap_usd(None, {}), 2.0)
         self.assertEqual(subagents.cap_usd(0.3, {"subagents": {"max_usd": 5}}), 0.3)
-        self.assertTrue(subagents.has_parts("Do these:\n1. a.py\n2. b.py\n3. c.py"))
-        self.assertFalse(subagents.has_parts("Fix the bug in a.py and add a test."))
 
 
 class TestRuns(Env):

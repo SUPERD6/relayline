@@ -7,9 +7,8 @@ over_budget and can be continued with more budget. F12: a Claude sub-run gets th
 sub-agents' spend shows up while it runs (stream events and <session>/subagents/*.jsonl, checked 2026-10-24 with
 Claude Code 2.1.309). F13: their model is the tool's default, one rung down only when quota is tight. F14: a piece
 run with `--parallel` says so in the words Codex's own instructions wait for ("explicitly asked ... sub-agents").
-Since 2026-10-26 a brief that merely lists 3+ items no longer gets them (`has_parts` is kept for callers that want
-the hint): in round 5, 40/100 first runs got the words, cost $0.007-0.024 more a run with no wall-clock gain, and
-3/100 stopped as blocked in 7-8 s.
+Since 2026-10-26 a brief that merely lists 3+ items no longer gets them: in round 5, 40/100 first runs got
+the words, cost $0.007-0.024 more a run with no wall-clock gain, and 3/100 stopped as blocked in 7-8 s.
 
 Measured caveat (PR #6, 2026-10-24): codex-cli 0.164 tells its model not to start sub-agents unless the user,
 AGENTS.md or a skill explicitly asks; gpt-6-luna/low started none in 5 runs, even when asked. So these limits have
@@ -17,7 +16,6 @@ not been hit by a real run yet."""
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 
 DEFAULT_CAP_USD = 2.0
@@ -34,7 +32,6 @@ PARALLEL = ("This task has parts that do not depend on each other. You are expli
 FORK_NONE = (" When you call spawn_agent, pass fork_turns=\"none\" and put in its message everything that part needs "
              "(the files, the goal, the constraints and how to check it): it starts without this conversation.")
 FORK_TURNS = ("all", "none")
-_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S", re.M)
 
 
 def fork_turns(cfg: dict) -> str:
@@ -42,11 +39,6 @@ def fork_turns(cfg: dict) -> str:
     v = (cfg.get("subagents") or {}).get("fork_turns", "all")
     v = v.strip().lower() if isinstance(v, str) else "all"
     return v if v in FORK_TURNS else "all"
-
-
-def has_parts(brief: str, minimum: int = 3) -> bool:
-    """A brief that lists at least `minimum` items (bullets or numbers) is taken to have separate parts."""
-    return len(_ITEM.findall(brief or "")) >= minimum
 
 
 def parse_spec(value: str | None) -> str:

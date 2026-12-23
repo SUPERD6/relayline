@@ -13,6 +13,8 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import hookbudget
+
 # What locking a byte another process holds raises: Windows _locking (EACCES, EDEADLOCK), POSIX flock (EWOULDBLOCK).
 # Anything else (ENOLCK, EOPNOTSUPP on a file system without locks, a read-only hub) means "cannot lock here".
 HELD_ERRNOS = {e for e in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getattr(errno, "EDEADLK", None),
@@ -148,7 +150,6 @@ def hold(path: Path, wait: float, what: str, legacy: Path | None = None):
     upgrade is under way, once the OS lock is held this also waits, within the same `wait`, while that file exists
     and is younger than LEGACY_FRESH_S (an older one is a crashed writer's: the older ccx takes those over too).
     One way only: an older ccx does not see the OS lock. The file is never deleted here."""
-    from . import hookbudget
     wait = hookbudget.lock_wait(wait)
     end = time.monotonic() + wait
 
@@ -159,8 +160,7 @@ def hold(path: Path, wait: float, what: str, legacy: Path | None = None):
         f = take(path, wait, busy)
     except Unlockable as e:
         print(f"ccx: {what}: no lock here ({e}); going on without it", file=sys.stderr)
-        from . import hooktimeout
-        hooktimeout.note("Unlockable", f"{what} lock")
+        hookbudget.note("Unlockable", f"{what} lock")
         f = None
     try:
         while legacy is not None and _fresh(legacy):
