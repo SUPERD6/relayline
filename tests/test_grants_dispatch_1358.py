@@ -137,11 +137,11 @@ class TestBatch(DispatchEnv):
             self.issue(self.batch("--retry", i))
 
     def test_the_page_asks_for_the_same_kind(self):
-        from ccx import ui
+        from ccx import pagebuttons
         self.add("alpha")
         for argv in (self.batch(), self.batch(cmd="resume")):
             self.assertEqual(self.op(argv)["kind"], "spend")
-        self.assertEqual(ui.person_kind(["ccx", *self.batch(cmd="resume")]), "spend")
+        self.assertEqual(pagebuttons.person_kind(["ccx", *self.batch(cmd="resume")]), "spend")
 
     def test_the_person_sees_the_pieces_and_the_limit(self):
         ids = [self.add("alpha"), self.add("beta")]
@@ -533,10 +533,10 @@ class TestRunAndResume(DispatchEnv):
         self.assertNotIn("changed on disk", prompt)
 
     def test_run_kinds(self):
-        from ccx import ui
+        from ccx import pagebuttons
         for extra, kind in ((("--mode", "read"), "spend"), (("--mode", "write"), "write_mode")):
             argv = self.run_argv(*extra)
-            self.assertEqual((self.op(argv)["kind"], ui.person_kind(["ccx", *argv])), (kind, kind))
+            self.assertEqual((self.op(argv)["kind"], pagebuttons.person_kind(["ccx", *argv])), (kind, kind))
 
     def test_run_once(self):
         argv = self.run_argv("--mode", "read")

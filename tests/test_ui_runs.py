@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from ccx import board, ledger, quotaview, reqstats, ui, viewdata
+from ccx import board, ledger, needsyou, quotaview, reqstats, ui, viewdata
 from ccx.config import Paths
 from ccx.workspace import canonical
 from test_ui import put_run
@@ -339,7 +339,7 @@ def test_daily_home_totals_use_local_midnight_and_waiting_without_replacing_week
     today = out["today"]
     assert today["date"] == time.strftime("%Y-%m-%d", day) and today["since"] == start
     assert today["usd"] == 0.5 and today["quota_units"] == 7 and today["runs"] == 1
-    assert today["waiting"] == ui.waiting(p) and today["scope"] == "delegated_runs"
+    assert today["waiting"] == needsyou.waiting(p) and today["scope"] == "delegated_runs"
     assert "week" in out and out["week"]["runs"] > today["runs"]
 
 
@@ -351,7 +351,7 @@ def test_daily_waiting_reuses_reader_and_invalidates_on_record_or_ledger_changes
     assert request(srv, "/api/data")[1]["today"]["waiting"] == 1
     with mock.patch.object(srv.reader, "json_file", side_effect=AssertionError("unchanged waiting records reread")), \
             mock.patch.object(srv.reader, "lines", side_effect=AssertionError("unchanged waiting ledger reread")):
-        assert ui.waiting(p, rd=srv.reader) == 1
+        assert needsyou.waiting(p, rd=srv.reader) == 1
     ledger.append_event(p, {"type": "verify", "run_id": "run-one", "ok": True, "ts": time.time()})
     assert request(srv, "/api/data")[1]["today"]["waiting"] == 0
     put_run(p.hub, "new-pending", root)

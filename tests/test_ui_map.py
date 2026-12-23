@@ -12,7 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import demo, ui  # noqa: E402
+from ccx import demo, needsyou, ui  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from fakes.ccx_wait import joined_children  # noqa: E402
 
@@ -166,7 +166,7 @@ def test_map_leaves_out_test_runs_and_the_week_counts_a_review_once():
                   "attempts": [{**src["attempts"][0], "ae_usd": 5.0}]}
             (p.runs / "eval-x").mkdir()
             (p.runs / "eval-x" / "run.json").write_text(json.dumps(ev), encoding="utf-8")
-            assert ui.is_test(ev, ui.scratch_roots(p))
+            assert needsyou.is_test(ev, ui.scratch_roots(p))
             d = ui.collect(p, quota_wait=False)
     finally:
         demo.remove(base)

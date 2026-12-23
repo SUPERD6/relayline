@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, grant_actions, grants, ledger, personcheck, queue, ui, ui_grants, workspace
+from ccx import config, grant_actions, grants, ledger, pagebuttons, personcheck, queue, ui, ui_grants, workspace
 from test_ccx import FAKES
 from test_ui import put_run
 from test_ui_agent_mode_1356 import agent_words, server  # noqa: F401
@@ -70,7 +70,7 @@ def rows(srv):
 
 
 def preview(srv, argv=VERIFY):
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", argv)):
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", argv)):
         code, r = post(srv, "/api/act/prepare", FORGED)
     assert code == 200, r
     return r
@@ -257,7 +257,7 @@ def test_role_preview_and_resume_buttons(page):
     assert r["target"]["mode"] == "read"
     (srv.p.runs / "one" / "brief.md").write_text("Read parser", encoding="utf-8")
     for label, extra in [("b_resume", []), ("b_more_budget", ["--budget", "{usd}"])]:
-        with mock.patch.object(srv, "find_button", return_value=ui._btn(label, ["ccx", "resume", "one", *extra])):
+        with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn(label, ["ccx", "resume", "one", *extra])):
             code, r = post(srv, "/api/act/prepare", {"fill": {"usd": "5"}})
         assert code == 200, r
         assert r["target"]["mode"] == "write" and "Continue the original task." in r["cmd"]
@@ -271,7 +271,7 @@ def test_only_held_pieces_cannot_be_drafted(page):
     queue.add(root, "alpha", "inspect alpha", to="codex", mode="read", minutes=5)
     queue.update(root, "q1", questions=[{"id": "q1.1", "question": "which?"}])
     queue.set_budget(root, 8)
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", ["ccx", "q", "--cwd", str(root), "resume"])):
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", ["ccx", "q", "--cwd", str(root), "resume"])):
         code, out = post(srv, "/api/act/prepare", {})
     assert code == 403 and "q ls" in out["why"] and out["copy"]
     assert not rows(srv)
@@ -279,11 +279,11 @@ def test_only_held_pieces_cannot_be_drafted(page):
 
 def test_unavailable_and_invalid_batch_are_copy_only(page):
     srv, root, check = page
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", ["ccx", "q", "--cwd", str(root), "resume"])):
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", ["ccx", "q", "--cwd", str(root), "resume"])):
         code, out = post(srv, "/api/act/prepare", {})
         assert code == 403 and "q budget" in out["why"] and out["copy"]
     check.available = False
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)):
         code, out = post(srv, "/api/act/prepare", {})
         assert code == 403 and out["copy"] and "nonce" not in out
     assert post(srv, "/api/chat/prepare", {"text": "hello"})[0] == 403
@@ -301,7 +301,7 @@ def test_ineligible_preview_records_a_refusal_without_command_data(page, kind):
     route = f"/api/{kind}/prepare"
     if kind == "act":
         argv = ["ccx", "q", "--cwd", str(root), "resume"]
-        with mock.patch.object(srv, "find_button", return_value=ui._btn("b", argv)):
+        with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", argv)):
             code, out = post(srv, route, {})
         assert "q budget" in out["why"] and out["copy"]
     else:
@@ -350,7 +350,7 @@ def test_queue_preview_made_before_protection_needs_a_new_snapshot(page, availab
 def test_unwritten_preview_never_offers_a_command_or_internal_error(page, route, err):
     srv, _, check = page
     with mock.patch.object(grants, "append_row", side_effect=err("private details")), \
-            mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+            mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)):
         code, out = post(srv, f"/api/{route}/prepare", {"text": "inspect alpha"})
     assert code == 409 and "preview again" in out["error"], out
     assert "copy" not in out and "private details" not in str(out)
@@ -610,7 +610,7 @@ def test_unsupported_routes_stay_copy_only(page):
 
 def test_classic_page_copies_without_drafting(page):
     srv, _, check = page
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)):
         for route, body, expected in (("act", FORGED, "ccx verify one"),
                                       ("chat", {"text": "inspect alpha"}, "ccx run")):
             code, out = classic_post(srv, f"/api/{route}/prepare", body)
@@ -807,7 +807,7 @@ def test_other_real_children(page, cmd):
     env.repo()
     if cmd == "resume":
         rid = env.written_run()
-        with mock.patch.object(srv, "find_button", return_value=ui._btn("b_resume", ["ccx", "resume", rid])):
+        with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b_resume", ["ccx", "resume", rid])):
             code, r = post(srv, "/api/act/prepare", {})
         assert code == 200 and "Continue the original task." in r["cmd"]
     else:
@@ -1309,7 +1309,7 @@ def undo_page(page, monkeypatch):
     monkeypatch.setattr(workspace, "undo", lambda *a, **k: dict(plan))
     monkeypatch.setattr(workspace, "_undo", lambda *a, **k: dict(plan))
     monkeypatch.setattr(grant_actions, "_undo_contents", lambda _: {"tree": "tree", "index": "index"})
-    monkeypatch.setattr(srv, "find_button", lambda _: ui._btn("b_undo", ["ccx", "undo", "one", "--apply"]))
+    monkeypatch.setattr(srv, "find_button", lambda _: pagebuttons._btn("b_undo", ["ccx", "undo", "one", "--apply"]))
     return srv, check, plan
 
 
@@ -1407,7 +1407,7 @@ def test_manual_undo_keeps_an_unchanged_plan(undo_page, available):
 @pytest.mark.parametrize("route", ["act", "chat"])
 def test_changed_during_preview_never_offers_a_command(page, route):
     srv, _, check = page
-    with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)), \
+    with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)), \
             mock.patch.object(ui_grants, "_row", return_value={"target": {"changed_during_preview": "q1"}}):
         code, out = post(srv, f"/api/{route}/prepare", {"text": "inspect alpha"})
     assert code == 409 and "preview again" in out["error"], out
@@ -1444,7 +1444,7 @@ def test_manual_copy_requires_a_readable_draft(page, route, step):
         check.available = False
     with mock.patch.object(ui_grants, "_row", side_effect=OSError("private details")):
         if step == "prepare":
-            with mock.patch.object(srv, "find_button", return_value=ui._btn("b", VERIFY)):
+            with mock.patch.object(srv, "find_button", return_value=pagebuttons._btn("b", VERIFY)):
                 code, out = post(srv, f"/api/{route}/prepare", {"text": "inspect alpha"})
         else:
             code, out = confirm(srv, r, route)
@@ -1501,7 +1501,7 @@ def test_last_preview_slot_is_reserved_before_drafting(page, monkeypatch, chat):
     srv, _, check = page
     jobs = srv.chats if chat else srv.pending
     jobs.update({str(i): {"until": float("inf")} for i in range(19)})
-    monkeypatch.setattr(srv, "find_button", lambda _: ui._btn("b", VERIFY))
+    monkeypatch.setattr(srv, "find_button", lambda _: pagebuttons._btn("b", VERIFY))
 
     def prepare():
         return (srv.prepare_chat({"text": "inspect alpha"}, preview=True) if chat

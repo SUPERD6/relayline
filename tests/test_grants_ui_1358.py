@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, personcheck, ui
+from ccx import config, pagebuttons, personcheck, ui
 from ccx import queue as wq
 from ccx.config import Paths
 from test_ccx import Env
@@ -75,7 +75,7 @@ class TestPersonCheckStatus(Env):
 class TestKinds(Env):
     def test_each_effect_point_has_its_kind(self):
         for argv, kind in KINDS.items():
-            self.assertEqual(ui.person_kind(list(argv)), kind, argv)
+            self.assertEqual(pagebuttons.person_kind(list(argv)), kind, argv)
 
     def test_kinds_are_the_guards_own(self):
         from ccx import grants
@@ -83,8 +83,8 @@ class TestKinds(Env):
             self.assertEqual(grants.NEEDS[kind], "verified", kind)
 
     def test_buttons_carry_their_kind_on_and_off(self):
-        self.assertEqual(ui._btn("b", ["ccx", "q", "accept", "q1"])["person"], "merge")
-        self.assertIsNone(ui._btn("b", ["ccx", "stop", "r1"])["person"])
+        self.assertEqual(pagebuttons._btn("b", ["ccx", "q", "accept", "q1"])["person"], "merge")
+        self.assertIsNone(pagebuttons._btn("b", ["ccx", "stop", "r1"])["person"])
 
 
 class Server(Env):
@@ -109,7 +109,7 @@ class Server(Env):
 
     def offer(self, argv):
         """find_button answers this one button, whatever the page asks for."""
-        b = ui._btn("b_x", argv)
+        b = pagebuttons._btn("b_x", argv)
         return mock.patch.object(ui.UI, "find_button", lambda self, want: b)
 
 
@@ -361,15 +361,15 @@ def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
 
 class TestReviewRound1(Server):
     def test_every_runnable_button_is_classified(self):
-        self.assertEqual(set(ui.PERSON_KINDS), set(ui.RUNS))
-        for key, kind in ui.PERSON_KINDS.items():
+        self.assertEqual(set(pagebuttons.PERSON_KINDS), set(pagebuttons.RUNS))
+        for key, kind in pagebuttons.PERSON_KINDS.items():
             self.assertTrue(kind is None or kind in ("verify", "accept", "merge", "undo", "spend"), key)
-        self.assertEqual({k for k, v in ui.PERSON_KINDS.items() if v is None},
+        self.assertEqual({k for k, v in pagebuttons.PERSON_KINDS.items() if v is None},
                          {("stop",), ("handoff",), ("q", "budget")})
 
     def test_an_unclassified_runnable_button_needs_a_person(self):
-        with mock.patch.dict(ui.RUNS, {("brandnew",): "record"}):
-            self.assertEqual(ui.person_kind(["ccx", "brandnew", "x"]), "spend")
+        with mock.patch.dict(pagebuttons.RUNS, {("brandnew",): "record"}):
+            self.assertEqual(pagebuttons.person_kind(["ccx", "brandnew", "x"]), "spend")
 
     def test_budget_nonce_from_before_the_switch_runs_lower_only(self):
         calls = []

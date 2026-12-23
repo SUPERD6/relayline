@@ -75,7 +75,7 @@ def same_work(observed):
     """Which runs are one piece of work: retries by explicit parent, or the exact checkpoint shared across
     checkouts (a run can link both). `observed` is {run_id: (project root, record)}, hidden ancestors and siblings
     included. Returns (side-derived run ids, [(run ids, latest)]): `latest` stands for its group, None when that
-    cannot be told. The workbench and the session-start count (ui.waiting) both use it. Reads `.git` files only."""
+    cannot be told. The workbench and the session-start count (needsyou.waiting) both use it. Reads `.git` files only."""
     leaders = {}
 
     def find(node):

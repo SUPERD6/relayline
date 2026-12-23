@@ -1,5 +1,6 @@
 """What the queue commands and a person's one-time grants must decide the same way: which project's queue is meant, whether
-a piece reads or writes, whether it may be started again, and what is written down when a person settles it."""
+a piece reads or writes, whether it may be started again, what is written down when a person settles it and what is said
+after."""
 from __future__ import annotations
 
 import os
@@ -104,4 +105,16 @@ def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[s
         raise ValueError(f"accepting several pieces at once needs evidence for each: {', '.join(lacking)} had no "
                          "passed check or review; add --note \"<id>: what you checked\" for each (nothing was "
                          "recorded)")
+    return out
+
+
+def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
+    out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
+    if loose:   # recorded as asked; but their work is still only on their branches
+        from .accept import merge_running
+        out["not_merged"] = {"ids": loose, "next": merge_running(root, loose) or (
+            "their branches are not in the checked-out branch: land them with `ccx q accept " + " ".join(loose) + "`")}
+    out.update(wq.settle(root))
+    from .ability import after_verdict
+    after_verdict(paths())
     return out

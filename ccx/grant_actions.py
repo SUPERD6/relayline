@@ -8,7 +8,6 @@ from pathlib import Path
 
 from . import (accept, autonomy, grant_dispatch, grants, ledger, oslock, plan_check, project, queue as wq,
                queuerules, unfinished, verdicts, workspace)
-from .commands import workqueue
 from .commands.common import _out
 from .config import load_config
 from .grantcheck import _items, _metadata, _record, _source, _tree
@@ -457,7 +456,7 @@ def _queue(p, gid, op):
             _judge_then_queue(p, root, raw, {i: runs.get(i) for i in payload["ids"]}, payload["ok"], notes, updates)
             judging.close()
             # no nested queue locks, including parent/dependency updates
-            return workqueue.finish_done(root, payload["ids"], loose), 0
+            return queuerules.finish_done(root, payload["ids"], loose), 0
 
         return _consume(p, gid, op, act, prepared=prepared, check=check)
 

@@ -2,7 +2,7 @@
 model. The run observer appends deduplicated lifecycle board notices while the UI is open (P2-12). Confirmed
 same-origin commands can start work; ordinary data GETs stay read-only. Existing controls include suggested notes
 (H5, POST /api/suggestion), and a button that runs one of a fixed set of ccx commands (stop, verify, resume, undo,
-q done / budget / accept / resume, run --mode write for a needs_write run; RUNS). Such a button is two requests: /api/act/prepare
+q done / budget / accept / resume, run --mode write for a needs_write run; pagebuttons.RUNS). Such a button is two requests: /api/act/prepare
 names the button (never a command), the server answers the exact command and a one-time nonce, the page shows it
 and asks again, and /api/act/run with the nonce runs it once (execute: argv, no shell, no window).
 In desktop agent mode, actions requiring a person check are copy-only while verification is unavailable.
@@ -90,7 +90,8 @@ from . import agents, board, console, grants, leadview, ledger, personcheck, pri
 from . import uiactions
 from . import queue as wq
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
-from .ledger import is_eval
+from .needsyou import _act, _who_rung, is_test, waiting
+from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
 from .runners import exe_path, real_objects
 from .quotaview import quota_view
@@ -98,7 +99,7 @@ from .runroot import project_root  # noqa: F401  (moved out so non-UI callers sk
 from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
 from .uiactions import ACT_TTL_S, SAY_MAX
 from .viewdata import (
-    CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, STALE_MIN, UNDO_LIST_MAX, _activity_ts,
+    CONV_FIELD, CONV_MSG_CHARS, CONV_MSGS_MAX, INTERNAL, JUDGE_FILES_MAX, UNDO_LIST_MAX, _activity_ts,
     _board_ts, _brief_of, _catalog, check_view, cli_of, _clip, _field, handoff_history, is_demo, is_scratch,
     _max_machine, month_start, _pid, _q, _reply_address, _resolved, run_activity, scratch_roots, _session_file,
     _short, shown_project, shown_root, ui_lang, _undo_state, _waits,
@@ -140,11 +141,6 @@ def _has_linked_worktrees(root: Path) -> bool:
     except OSError:                                    # no worktrees, or `root` is itself a linked one
         pass
     return False
-
-
-def is_test(rec: dict, roots: list[Path]) -> bool:
-    """A run that was a test, an evaluation, a probe or a dismissed leftover: nobody waits on it."""
-    return bool(is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}) or is_scratch(rec.get("cwd"), roots))
 
 
 def _sid(text: str) -> str:
@@ -251,35 +247,7 @@ def _manual_command(argv: list[str]) -> str | None:
     return " ".join(_q(x) for x in argv)
 
 
-# K6: the ccx commands a button may run from the page (`run: true`); anything else is shown to copy. Each spends
-# (starts a sub-agent: runs in the background) or only records something (runs at once, waits for its answer).
-# `undo` puts back the files of one write run (from ccx's own snapshot; new files are moved aside, never deleted)
-# and starts nothing; `q accept` merges finished worktree pieces and runs their checks, so it runs in the
-# background like a spending one, but it starts no agent (a demo hub may run it: it only touches demo data).
-RUNS = {("verify",): "record", ("stop",): "record", ("q", "done"): "record", ("q", "budget"): "record",
-        ("handoff",): "record",       # U7: the switch-lead panel; writes a note in the project, starts nothing
-        ("undo",): "record", ("q", "accept"): "long",
-        ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend"}
-PERSON_KINDS: dict[tuple, str | None] = {
-    ("verify",): "verify", ("q", "done"): "accept", ("q", "accept"): "merge", ("undo",): "undo",
-    ("resume",): "spend", ("run",): "spend", ("q", "resume"): "spend",
-    ("stop",): None, ("handoff",): None, ("q", "budget"): None,
-}
-FILLS = ("{reason}", "{note}", "{usd}")          # filled in by the page's form, checked by the server (fill())
 REASONS = ("unfinished", "wrong", "overreach", "other")
-
-
-def _button_key(argv: list[str]) -> tuple[str, ...]:
-    """The command words used for both the button allowlist and person checks."""
-    if not argv or argv[0] != "ccx":
-        return ()
-    words = [x for x in argv[1:] if not x.startswith("-")]
-    # Only a person at the CLI may lift a pause. argparse accepts abbreviated long options too.
-    if words[:1] == ["stop"] and any(arg in ("--l", "--li", "--lif", "--lift") for arg in argv):
-        return ()
-    if argv[1:3] == ["q", "--cwd"]:                  # ccx q --cwd ROOT resume
-        words = ["q", *argv[4:5]]
-    return tuple(words[:2] if words[:1] == ["q"] else words[:1])
 
 
 def _work_folders(p, argv: list[str]) -> list[str]:
@@ -306,11 +274,6 @@ def _work_folders(p, argv: list[str]) -> list[str]:
     return list(dict.fromkeys(str(x) for cwd in found for x in (cwd, worktree_repo(cwd)) if x))
 
 
-def _op(argv: list[str]) -> str | None:
-    """'record' | 'long' | 'spend' for a ccx command a button may run, else None (shown to copy only)."""
-    return RUNS.get(_button_key(argv))
-
-
 def _person_status() -> dict:
     """A failed provider probe is not consent. Both the page and the effect points use this result."""
     try:
@@ -320,40 +283,6 @@ def _person_status() -> dict:
     if not isinstance(status, dict) or not isinstance(status.get("available"), bool):
         return {"available": False, "why": "unavailable"}
     return status
-
-
-def person_kind(argv: list[str]) -> str | None:
-    """The verified grant kind for a button, independent of the current dashboard mode."""
-    key = _button_key(argv)
-    if key == ("run",):
-        for i, arg in enumerate(argv):
-            if arg == "--":
-                break
-            if arg == "--mode=write" or (arg == "--mode" and argv[i + 1:i + 2] == ["write"]):
-                return "write_mode"
-    # New runnable commands require verification until explicitly classified.
-    return PERSON_KINDS.get(key, "spend") if key in RUNS else None
-
-
-def _btn(label: str, cmd, style: str = "", prose: bool = False) -> dict:
-    """A button. cmd is an argv list (a ccx command: maybe runnable from the page) or a string (copy only). prose:
-    the string is a message for the person to give the lead, not a command (the page labels it so)."""
-    if isinstance(cmd, str):
-        out = {"label": label, "cmd": cmd, "style": style, "run": False}
-        if prose:
-            out["prose"] = True
-        return out
-    op = _op(cmd)
-    out = {"label": label, "cmd": " ".join(x if x in FILLS else _q(x) for x in cmd), "argv": cmd, "style": style,
-           "run": op is not None, "spends": op == "spend", "person": person_kind(cmd)}
-    if op == "long":
-        out["bg"] = True                             # runs in the background, spends nothing (q accept)
-    return out
-
-
-LEAD_FIXES = ("Run {rid} still fails its independent review after one fix round: check each [must] item in "
-              "`ccx show {rid}` (review.issues) against the diff, fix the real ones yourself and drop the wrong ones, "
-              "then `ccx verify {rid} --ok 1|0`.")
 
 
 _START: dict | None = None
@@ -366,107 +295,6 @@ def start_hint() -> dict:
         from .setup import first_command
         _START = {"first": first_command("codex"), "demo": "ccx demo"}
     return _START
-
-
-def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
-    """What the person is asked to do about this run, or None. kind: decide (red) | review (amber)."""
-    rid = rec["run_id"]
-    res = rec.get("result") or {}
-    kind = rec.get("kind")
-    show = _btn("b_see", f"ccx show {rid} --full")
-    if rec.get("state") == "running":
-        if beat and now - beat > STALE_MIN * 60:
-            return {"kind": "decide", "what": "a_stale", "why": ["w_stale", {"m": int((now - beat) // 60)}],
-                    "buttons": [show, _btn("b_stop", ["ccx", "stop", rid], "bad")]}
-        return None
-    if verdict is not None or (rec.get("verdict") or {}).get("ok") is not None or rec.get("dismissed"):
-        return None                                  # judged (by the person, the lead or ccx's soft verdict), dismissed
-    if kind == "needs_write":
-        return {"kind": "decide", "what": "a_needs_write", "why": ["w_needs_write", {}],
-                "buttons": [show, _btn("b_allow_write",
-                                       ["ccx", "run", "--mode", "write", "--cwd", rec.get("cwd") or ".",
-                                        f"Make the changes run {rid} listed as needed (see ccx show {rid} --full)"],
-                                       "primary"),
-                            _btn("b_not_needed", ["ccx", "verify", rid, "--ok", "0", "--reason", "other", "--note",
-                                                  "not needed"])]}
-    if kind == "review_failed":
-        issues = "; ".join((rec.get("review") or {}).get("issues") or [])[:300]
-        return {"kind": "decide", "what": "a_review_failed", "why": ["w_review_failed", {"by": _who_rung(
-            (rec.get("review") or {}).get("by"))}],
-                "issues": (rec.get("review") or {}).get("issues") or [],
-                # the same rule as the run's hint and the agent-delegate skill: the lead checks each [must] against
-                # the diff and fixes the real ones itself (a message to paste to the lead, copy only); another round
-                # is the secondary choice, as it costs a run. The person may also overrule the review: an ok verdict
-                # with a note saying so (ccx verify), which starts nothing
-                "buttons": [show, _btn("b_lead_fixes", LEAD_FIXES.format(rid=rid), "primary", prose=True),
-                            _btn("b_one_more", ["ccx", "resume", rid, "The review still finds: " + issues]),
-                            _btn("b_accept_anyway", ["ccx", "verify", rid, "--ok", "1", "--note",
-                                                     "review overruled: the person accepted it"], "good"),
-                            _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
-                                              "handled by hand"])]}
-    if kind == "check_broken":                       # the command tested nothing: fix the check, not the code
-        c = rec.get("check") or {}
-        return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
-                                                                                         "why": c.get("broken") or ""}],
-                "buttons": [show, _btn("b_new_check", f'ccx resume {rid} "what to test" --check "..."', "primary")]}
-    if kind == "no_changes":                         # said done/partial, changed nothing: met already, or not done
-        return {"kind": "decide", "what": "a_no_changes", "why": ["w_no_changes", {}],
-                "buttons": [show, _btn("b_make_change", ["ccx", "resume", rid, "nothing was changed: make the change"],
-                                       "primary"),
-                            _btn("b_already_met", ["ccx", "verify", rid, "--ok", "1", "--note",
-                                                   "the task was already met"])]}
-    if kind == "check_failed":
-        c = rec.get("check") or {}
-        return {"kind": "decide", "what": "a_check_failed", "why": ["w_check_failed", {"cmd": c.get("cmd") or "",
-                                                                                         "exit": c.get("exit")}],
-                "buttons": [show, _btn("b_fix_check", ["ccx", "resume", rid, "the check fails: fix it"], "primary")]}
-    if kind in ("quota", "capacity", "timeout"):
-        ra = ((rec.get("attempts") or [{}])[-1]).get("retry_after")
-        # a stalled run (run.stall_minutes, #339) is kept as kind "timeout": named as what stopped it (#343)
-        name = "stalled" if kind == "timeout" and rec.get("stalled") else kind
-        return {"kind": "decide", "what": "a_" + name,
-                "why": ["w_" + name, {"at": ra}],
-                "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
-    if kind in ("over_budget", "max_usd"):
-        return {"kind": "decide", "what": "a_over_budget", "why": ["w_" + kind, {}], "buttons": [show, _btn(
-            "b_more_budget", ["ccx", "resume", rid, "--budget" if kind == "over_budget" else "--max-usd", "{usd}"], "primary")]}
-    if rec.get("auth_problem"):
-        return {"kind": "decide", "what": "a_auth", "why": ["w_auth", {"agent": rec.get("to")}],
-                "buttons": [_btn("b_login", f"{rec.get('to')} login", "primary")]}
-    if kind == "env":
-        # the machine, not the task (envfail.env_failure): trying again meets the same wall, so no "Try again";
-        # the fix (envfail.env_hint's, in the page's language) says what to do, doctor checks the setup (copy only,
-        # not run from the page), and ccx resume continues once it is fixed
-        agent = rec.get("to") or ""
-        err = rec.get("env_error") or ""
-        if not err:                                  # no reason kept: the exit code, else no empty brackets
-            ex = ((rec.get("attempts") or [{}])[-1]).get("exit")
-            err = f"exit {ex}" if ex not in (None, "") else ""
-        why = (("w_env_codex" if agent == "codex" else "w_env") if err else
-               ("w_env_codex_noerr" if agent == "codex" else "w_env_noerr"))
-        from .envfail import disk_full, env_cause
-        if disk_full(err):
-            why = "w_env_disk"
-        elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
-            why = "w_env_codex_uac"
-        return {"kind": "decide", "what": "a_env",
-                "why": [why, {"agent": agent, "err": err, "rid": rid}],
-                "buttons": [show, _btn("b_doctor", "ccx doctor", "primary")]}
-    if words := leadview.waits_for_the_person(rec):
-        return {"kind": "decide", "what": "a_look", "why": ["w_look", {"s": words}], "buttons": [show]}
-    if not rec.get("ok") or res.get("status") in ("failed", "blocked"):
-        return {"kind": "decide", "what": "a_failed", "why": ["w_failed", {}],
-                "buttons": [show, _btn("b_retry", ["ccx", "resume", rid, "Try again: " + (
-                    res.get("summary") or rec.get("error") or "")[:200]], "primary")]}
-    if res.get("status") in ("done", "partial"):
-        # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
-        return {"kind": "review", "what": "a_review", "why": ["w_self_checked", {}] if kind == "ok_self_checked" else None,
-                "reasons": True,
-                "buttons": [_btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good"),
-                            _btn("b_bad", ["ccx", "verify", rid, "--ok", "0", "--reason", "{reason}", "--note",
-                                           "{note}"], "bad"),
-                            _btn("b_see_change", _diff_cmd(rec))]}
-    return None
 
 
 def fill(argv: list[str], given: dict | None) -> list[str]:
@@ -493,22 +321,6 @@ def fill(argv: list[str], given: dict | None) -> list[str]:
             x = f"{usd:.2f}"
         out.append(x)
     return out
-
-
-def _diff_cmd(rec: dict) -> str:
-    files = (rec.get("result") or {}).get("files_changed") or []
-    cwd = rec.get("cwd") or "."
-    words = [str(x) for x in (cwd, *files[:8])]                        # names must stay exact, or none is written
-    exact = all(printed.inside_quotes(x) == x and "\\\\" not in x for x in words) and "".join(words).count("%") < 2
-    return f"git -C {_q(cwd)} diff -- " + " ".join(_q(f) for f in files[:8]) if files and exact else \
-        f"ccx show {rec['run_id']} --full"
-
-
-def _who_rung(rung: str | None) -> str:
-    if not rung:
-        return ""
-    bits = str(rung).split(":")
-    return " · ".join(b for b in bits[:2] if b)
 
 
 STEP = {"sent": 0, "working": 1, "self": 2, "check": 3, "review": 4, "verdict": 5, "done": 6}
@@ -3664,133 +3476,6 @@ def export(p: Paths, out: Path, project: Path | None = None, days: float = 7) ->
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(page, encoding="utf-8")
     return out
-
-
-def _decided(rec: dict, row: dict | None) -> bool:
-    """Accepted or rejected by the person or the lead: not ccx's probable verdict, and not two that disagree."""
-    said = {v["ok"] for v in (rec.get("verdict"), row)
-            if isinstance(v, dict) and type(v.get("ok")) is bool and not v.get("soft")}
-    return len(said) == 1
-
-
-def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
-    """Run ids that a later run of the same work was accepted or rejected for: nobody waits on them any more
-    (#1195). "The same work" and "later" are the workbench's rule (workbench_history.same_work), over the runs the
-    workbench would show; a run that rule cannot place keeps waiting. No git, no writes."""
-    from . import workbench_history
-    from .workspace import worktree_repo
-    # Resolving folders is what costs (this runs at every session start): do it only where the records' own links
-    # join a waiting run to a judged one. These links are wider than the rule's, so nothing it would join is lost.
-    links: dict = {}
-    for rid, rec in recs.items():
-        keys = [x for x in (rec.get("resumed_from"), rec.get("review_of")) if x and isinstance(x, str)]
-        if rec.get("task") and rec.get("step"):
-            keys.append((str(rec["task"]), str(rec["step"])))
-        for key in keys:
-            links.setdefault(rid, []).append(key)
-            links.setdefault(key, []).append(rid)
-
-    def reached(start):
-        seen, todo = set(), list(start)
-        while todo:
-            x = todo.pop()
-            if x not in seen:
-                seen.add(x)
-                todo += links.get(x, ())
-        return seen
-
-    decided = {rid for rid, rec in recs.items() if _decided(rec, verdicts.get(rid))}
-    near = reached(open_ids) & reached(decided)
-    observed, roots = {}, {}
-    for rid, rec in recs.items():
-        cwd = rec.get("cwd")
-        if rid not in near or rec.get("run_id") != rid or rec.get("dismissed") \
-                or not isinstance(cwd, str) or not Path(cwd).is_absolute():
-            continue
-        try:
-            if cwd not in roots:
-                # a ccx worktree counts as its repository, so a redo done in one is still seen
-                roots[cwd] = None if is_scratch(worktree_repo(cwd) or cwd, scratch) else project_root(cwd)
-        except (OSError, ValueError, RuntimeError):
-            continue
-        if roots[cwd] and not is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}):
-            observed[rid] = roots[cwd], rec
-    _, groups = workbench_history.same_work(observed)
-    return {rid for group, latest in groups if latest in decided for rid in group if rid != latest}
-
-
-def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
-    """How many recent runs wait for the person (for the session-start line), evaluation runs left out, and runs a
-    later, judged run of the same work replaced. Reads run records and the ledger; only where a waiting run is linked
-    to a judged one does it also find their project roots and read `.git` files. Starts no git process."""
-    now = time.time()
-    once, rd = rd is None, rd or Reader(p)
-    files, stamps = [], []
-    for f in p.runs.glob("*/run.json"):
-        try:
-            st = f.stat()
-        except OSError:
-            continue
-        if st.st_mtime >= now - days * 86400:
-            files.append(f)
-            stamps.append((str(f), st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns))
-    try:
-        st = p.ledger.stat()
-        book = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
-    except OSError:
-        book = None
-    key = (days, book, tuple(sorted(stamps)))
-    if rd._waiting and rd._waiting[0] == key:
-        return rd._waiting[1]
-    verdicts = ledger.read_verdicts(p) if once else ledger.last_verdicts(rd.records(p.ledger, ledger.read_row))
-    scratch = scratch_roots(p)
-    recs, open_ = {}, []
-    for f in files:
-        rec = rd.json_file(f)
-        if not isinstance(rec, dict) or rec.get("ephemeral") or str(rec.get("label") or "").startswith(INTERNAL):
-            continue
-        recs[f.parent.name] = rec                    # a redo may still be running, or be judged: see _moved_on
-        if is_test(rec, scratch):
-            continue                                 # an evaluation, test or dismissed run: nobody waits on it
-        if rec.get("state") == "running" or not rec.get("run_id"):
-            continue
-        if _act(rec, verdicts.get(rec["run_id"]), now, None):
-            open_.append(f.parent.name)
-    gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
-    n = sum(rid not in gone for rid in open_)
-    if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
-        rd._waiting = (key, n)
-    return n
-
-
-WAITING_TTL_S = 600     # the session-start line may be this old: counting reads every recent run record
-
-
-def waiting_hint(p: Paths, ttl: float = WAITING_TTL_S) -> int:
-    """`waiting(p)` for the session-start line, from a small cache in the hub when it is younger than `ttl`.
-    Counting reads every run record of the last 7 days; several sessions starting at once on a cold disk ran past
-    the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the ledger changed
-    (a run ended, a verdict or a dismissal was recorded). Changes that touch run records but not the ledger show
-    up at most `ttl` late: a run folder deleted or edited by hand, a project root removed, a run passing 7 days, a
-    resume just started (its run.json is written at once, the ledger line only when it ends). Never raises on a broken cache: it is counted again."""
-    from .tailread import write_json
-    f = p.state / "waiting-count.json"
-    try:
-        st = p.ledger.stat()
-        book = [st.st_mtime_ns, st.st_size]
-    except OSError:
-        book = None
-    try:
-        c = json.loads(f.read_text(encoding="utf-8"))
-        n = c.get("n") if isinstance(c, dict) else None
-        if (type(n) is int and n >= 0 and c.get("ledger") == book
-                and 0 <= time.time() - float(c.get("at", 0)) < ttl):
-            return n
-    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
-        pass
-    n = waiting(p)
-    write_json(f, {"n": n, "at": time.time(), "ledger": book})
-    return n
 
 
 def open_browser(url: str) -> bool:

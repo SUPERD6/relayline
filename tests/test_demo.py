@@ -18,7 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import demo, quotaview, ui  # noqa: E402
+from ccx import demo, pagebuttons, quotaview, ui  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from fakes.ccx_wait import joined_children  # noqa: E402
 
@@ -794,7 +794,7 @@ def test_review_is_wrong_on_a_queue_piece_is_a_queue_verdict(tmp_path):
     bs = {b["label"]: b for b in pc["act"]["buttons"]}
     assert bs["b_accept_anyway"]["argv"][:6] == ["ccx", "q", "done", "q1", "--ok", "1"]
     assert bs["b_myself"]["argv"][:6] == ["ccx", "q", "done", "q1", "--ok", "0"]
-    assert "--cwd" in bs["b_accept_anyway"]["argv"] and ui._op(bs["b_accept_anyway"]["argv"]) == "record"
+    assert "--cwd" in bs["b_accept_anyway"]["argv"] and pagebuttons._op(bs["b_accept_anyway"]["argv"]) == "record"
     assert pc["act"]["then"] == "ccx q accept q1"
     q["items"]["q1"].update(status="done", verdict=True)            # what `ccx q done q1 --ok 1` writes
     rec["verdict"] = {"ok": True}
@@ -863,7 +863,7 @@ def test_merge_button_after_the_verdict_runs_q_accept_in_the_background(tmp_path
     pc = ui._queue_pieces(rd, tmp_path, q, {}, {}, time.time())[0]
     b = pc["ctl"][0]
     assert b["label"] == "b_q_merge" and b["argv"][:4] == ["ccx", "q", "accept", "q1"] and b["style"] == "primary"
-    assert b["run"] and not b["spends"] and b["bg"] and ui._op(b["argv"]) == "long"
+    assert b["run"] and not b["spends"] and b["bg"] and pagebuttons._op(b["argv"]) == "long"
     q["items"]["q1"]["merged"] = "abc"                               # merged: nothing more to press
     assert not ui._queue_pieces(rd, tmp_path, q, {}, {}, time.time())[0]["ctl"]
     q["items"]["q1"].pop("merged")

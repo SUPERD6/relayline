@@ -60,19 +60,19 @@ class TestVerdicts(Env):
 
     def test_dismissed_counts_neither_way_and_is_never_learned(self):
         from unittest import mock
-        from ccx import ledger, learn, ui, ways
+        from ccx import learn, ledger, needsyou, ui, ways
         from ccx.config import Paths
         p = Paths(self.hub)
         run = self.run_ccx("run", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off",
                            "--check", "exit 0", "--label", "two-way-x2c", "change x")["run_id"]
         real = self.run_ccx("run", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off",
                             "--check", "exit 0", "change y")["run_id"]
-        self.assertEqual(ui.waiting(p), 1)                       # a probe label: only the real run waits
+        self.assertEqual(needsyou.waiting(p), 1)                       # a probe label: only the real run waits
         bad = self.ccx("verify", real, "--dismiss", "--ok", "1")
         self.assertNotEqual(bad.returncode, 0)
         out = self.run_ccx("verify", real, "--dismiss", "--note", "a leftover of a test")
         self.assertTrue(out["dismissed"])
-        self.assertEqual(ui.waiting(p), 0)
+        self.assertEqual(needsyou.waiting(p), 0)
         with mock.patch.object(learn, "record_outcomes") as rec_out:
             from ccx.verdicts import soft_verdicts
             self.assertEqual(soft_verdicts(p, 0), [])            # the sweep skips it: no probable verdict

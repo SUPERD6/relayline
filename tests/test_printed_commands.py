@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from ccx import autonomy, board, ledger, ui
+from ccx import autonomy, board, ledger, pagebuttons
 from ccx.commands import workqueue
 from ccx.config import Paths
 from ccx.workspace import mark_run_end, undo, undo_snapshot
@@ -71,7 +71,7 @@ class TestSay(AdapterEnv):
 
 # ---------------------------------------------------------------- the page's copied commands
 def _copied(*argv):
-    button = ui._btn("b_see", ["ccx", *argv])
+    button = pagebuttons._btn("b_see", ["ccx", *argv])
     assert button["argv"] == ["ccx", *argv]                               # what a button runs is as given
     return button["cmd"]
 
@@ -112,7 +112,7 @@ def test_free_text_in_a_copied_command_has_no_character_a_shell_acts_on_inside_q
 
 def test_ordinary_changed_files_are_in_the_diff_command_as_before():
     rec = {"run_id": "r1", "cwd": ".", "result": {"files_changed": ["ccx/ui.py", "my file.txt"]}}
-    assert ui._diff_cmd(rec) == 'git -C . diff -- ccx/ui.py "my file.txt"'
+    assert pagebuttons._diff_cmd(rec) == 'git -C . diff -- ccx/ui.py "my file.txt"'
 
 
 @pytest.mark.parametrize("name", ["a$b.py", "a`b.py", 'a"b.py', "a!b.py", "%a%.py", "a\nb.py",
@@ -120,15 +120,15 @@ def test_ordinary_changed_files_are_in_the_diff_command_as_before():
 def test_a_name_that_cannot_be_written_as_it_is_leaves_the_whole_record_command(name):
     files = {"run_id": "r1", "cwd": ".", "result": {"files_changed": ["ok.py", name]}}
     folder = {"run_id": "r1", "cwd": name, "result": {"files_changed": ["ok.py"]}}
-    assert ui._diff_cmd(files) == ui._diff_cmd(folder) == "ccx show r1 --full"
+    assert pagebuttons._diff_cmd(files) == pagebuttons._diff_cmd(folder) == "ccx show r1 --full"
 
 
 def test_a_folder_with_two_backslashes_or_two_percent_signs_across_names_leaves_the_whole_record_command():
     share = {"run_id": "r1", "cwd": chr(92) * 2 + "host" + chr(92) + "x", "result": {"files_changed": ["ok.py"]}}
     both = {"run_id": "r1", "cwd": "a%", "result": {"files_changed": ["b%.py"]}}
     one = {"run_id": "r1", "cwd": ".", "result": {"files_changed": ["b%.py"]}}
-    assert ui._diff_cmd(share) == ui._diff_cmd(both) == "ccx show r1 --full"
-    assert ui._diff_cmd(one) == "git -C . diff -- b%.py"
+    assert pagebuttons._diff_cmd(share) == pagebuttons._diff_cmd(both) == "ccx show r1 --full"
+    assert pagebuttons._diff_cmd(one) == "git -C . diff -- b%.py"
 
 
 # ---------------------------------------------------------------- `ccx undo --piece`

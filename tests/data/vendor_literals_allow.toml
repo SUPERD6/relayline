@@ -327,6 +327,13 @@ kind = "own"
 why = "DeepSeek's spend is its own stream (billed per token)"
 
 [[allow]]
+file = "ccx/needsyou.py"
+code = '''agent == 'codex''''
+kind = "own"
+why = "the wording of Codex's Windows sandbox error"
+count = 2
+
+[[allow]]
 file = "ccx/quotaview.py"
 code = '''agent == 'claude''''
 kind = "own"
@@ -459,8 +466,8 @@ count = 2
 file = "ccx/ui.py"
 code = '''agent == 'codex''''
 kind = "own"
-why = "the wording of Codex's Windows sandbox error, and the title and model read out of its own rollout file"
-count = 4
+why = "the title and model read out of its own rollout file"
+count = 2
 
 [[allow]]
 file = "ccx/viewdata.py"

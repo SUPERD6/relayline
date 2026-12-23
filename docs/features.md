@@ -262,7 +262,7 @@ Only the `ccx.py` and `bin/` launchers suppress `__pycache__` writes for `now`.
 
 The home page's **Today** line keeps the weekly totals and adds recorded delegation spend in API-equivalent
 dollars (plus quota units in `[billing] mode = "subscription"`), each vendor's quota use, and the count from
-`ui.waiting()` (cached in the page's Reader until the ledger or recent run files change). Links open today's
+`needsyou.waiting()` (cached in the page's Reader until the ledger or recent run files change). Links open today's
 token view with **all projects** selected, quota details and the waiting-work overview. Totals cover all
 projects by the run's local start date, including its review; they exclude lead conversations, tests and
 evaluations and do not split a run across midnight.

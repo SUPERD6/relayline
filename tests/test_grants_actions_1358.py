@@ -103,13 +103,13 @@ class GrantEnv(AcceptEnv):
 
 class TestEveryCommand(GrantEnv):
     def test_the_kind_is_what_the_page_asks_for(self):
-        from ccx import ui
+        from ccx import pagebuttons
         for name, kind in ENTRY.items():
             with self.subTest(name):
                 argv = ["ccx", *self.argv(name)]
                 self.assertEqual(ui_grants.op_for(self.p, argv)["kind"], kind)
                 if name != "budget":                                # the page's budget button only ever lowers
-                    self.assertEqual(ui.person_kind(argv), kind)
+                    self.assertEqual(pagebuttons.person_kind(argv), kind)
                 self.assertEqual(grants.NEEDS[kind], "verified")
 
     def test_acts_once_and_never_again(self):

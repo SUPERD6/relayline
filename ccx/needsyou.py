@@ -1,0 +1,260 @@
+"""What waits for the person: whether a finished run asks something of them and which buttons answer it, and how many such
+runs there are (the line a session starts with). The web page and `ccx mem delta` both ask here. Reads only."""
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+from . import leadview, ledger
+from .config import Paths
+from .ledger import is_eval
+from .pagebuttons import _btn, _diff_cmd
+from .runroot import project_root
+from .viewdata import INTERNAL, STALE_MIN, is_scratch, scratch_roots
+from .viewreader import Reader
+
+
+def is_test(rec: dict, roots: list[Path]) -> bool:
+    """A run that was a test, an evaluation, a probe or a dismissed leftover: nobody waits on it."""
+    return bool(is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}) or is_scratch(rec.get("cwd"), roots))
+
+
+LEAD_FIXES = ("Run {rid} still fails its independent review after one fix round: check each [must] item in "
+              "`ccx show {rid}` (review.issues) against the diff, fix the real ones yourself and drop the wrong ones, "
+              "then `ccx verify {rid} --ok 1|0`.")
+
+
+def _who_rung(rung: str | None) -> str:
+    if not rung:
+        return ""
+    bits = str(rung).split(":")
+    return " · ".join(b for b in bits[:2] if b)
+
+
+def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dict | None:
+    """What the person is asked to do about this run, or None. kind: decide (red) | review (amber)."""
+    rid = rec["run_id"]
+    res = rec.get("result") or {}
+    kind = rec.get("kind")
+    show = _btn("b_see", f"ccx show {rid} --full")
+    if rec.get("state") == "running":
+        if beat and now - beat > STALE_MIN * 60:
+            return {"kind": "decide", "what": "a_stale", "why": ["w_stale", {"m": int((now - beat) // 60)}],
+                    "buttons": [show, _btn("b_stop", ["ccx", "stop", rid], "bad")]}
+        return None
+    if verdict is not None or (rec.get("verdict") or {}).get("ok") is not None or rec.get("dismissed"):
+        return None                                  # judged (by the person, the lead or ccx's soft verdict), dismissed
+    if kind == "needs_write":
+        return {"kind": "decide", "what": "a_needs_write", "why": ["w_needs_write", {}],
+                "buttons": [show, _btn("b_allow_write",
+                                       ["ccx", "run", "--mode", "write", "--cwd", rec.get("cwd") or ".",
+                                        f"Make the changes run {rid} listed as needed (see ccx show {rid} --full)"],
+                                       "primary"),
+                            _btn("b_not_needed", ["ccx", "verify", rid, "--ok", "0", "--reason", "other", "--note",
+                                                  "not needed"])]}
+    if kind == "review_failed":
+        issues = "; ".join((rec.get("review") or {}).get("issues") or [])[:300]
+        return {"kind": "decide", "what": "a_review_failed", "why": ["w_review_failed", {"by": _who_rung(
+            (rec.get("review") or {}).get("by"))}],
+                "issues": (rec.get("review") or {}).get("issues") or [],
+                # the same rule as the run's hint and the agent-delegate skill: the lead checks each [must] against
+                # the diff and fixes the real ones itself (a message to paste to the lead, copy only); another round
+                # is the secondary choice, as it costs a run. The person may also overrule the review: an ok verdict
+                # with a note saying so (ccx verify), which starts nothing
+                "buttons": [show, _btn("b_lead_fixes", LEAD_FIXES.format(rid=rid), "primary", prose=True),
+                            _btn("b_one_more", ["ccx", "resume", rid, "The review still finds: " + issues]),
+                            _btn("b_accept_anyway", ["ccx", "verify", rid, "--ok", "1", "--note",
+                                                     "review overruled: the person accepted it"], "good"),
+                            _btn("b_myself", ["ccx", "verify", rid, "--ok", "0", "--reason", "wrong", "--note",
+                                              "handled by hand"])]}
+    if kind == "check_broken":                       # the command tested nothing: fix the check, not the code
+        c = rec.get("check") or {}
+        return {"kind": "decide", "what": "a_check_broken", "why": ["w_check_broken", {"cmd": c.get("cmd") or "",
+                                                                                         "why": c.get("broken") or ""}],
+                "buttons": [show, _btn("b_new_check", f'ccx resume {rid} "what to test" --check "..."', "primary")]}
+    if kind == "no_changes":                         # said done/partial, changed nothing: met already, or not done
+        return {"kind": "decide", "what": "a_no_changes", "why": ["w_no_changes", {}],
+                "buttons": [show, _btn("b_make_change", ["ccx", "resume", rid, "nothing was changed: make the change"],
+                                       "primary"),
+                            _btn("b_already_met", ["ccx", "verify", rid, "--ok", "1", "--note",
+                                                   "the task was already met"])]}
+    if kind == "check_failed":
+        c = rec.get("check") or {}
+        return {"kind": "decide", "what": "a_check_failed", "why": ["w_check_failed", {"cmd": c.get("cmd") or "",
+                                                                                         "exit": c.get("exit")}],
+                "buttons": [show, _btn("b_fix_check", ["ccx", "resume", rid, "the check fails: fix it"], "primary")]}
+    if kind in ("quota", "capacity", "timeout"):
+        ra = ((rec.get("attempts") or [{}])[-1]).get("retry_after")
+        # a stalled run (run.stall_minutes, #339) is kept as kind "timeout": named as what stopped it (#343)
+        name = "stalled" if kind == "timeout" and rec.get("stalled") else kind
+        return {"kind": "decide", "what": "a_" + name,
+                "why": ["w_" + name, {"at": ra}],
+                "buttons": [_btn("b_resume", ["ccx", "resume", rid], "primary"), show]}
+    if kind in ("over_budget", "max_usd"):
+        return {"kind": "decide", "what": "a_over_budget", "why": ["w_" + kind, {}], "buttons": [show, _btn(
+            "b_more_budget", ["ccx", "resume", rid, "--budget" if kind == "over_budget" else "--max-usd", "{usd}"], "primary")]}
+    if rec.get("auth_problem"):
+        return {"kind": "decide", "what": "a_auth", "why": ["w_auth", {"agent": rec.get("to")}],
+                "buttons": [_btn("b_login", f"{rec.get('to')} login", "primary")]}
+    if kind == "env":
+        # the machine, not the task (envfail.env_failure): trying again meets the same wall, so no "Try again";
+        # the fix (envfail.env_hint's, in the page's language) says what to do, doctor checks the setup (copy only,
+        # not run from the page), and ccx resume continues once it is fixed
+        agent = rec.get("to") or ""
+        err = rec.get("env_error") or ""
+        if not err:                                  # no reason kept: the exit code, else no empty brackets
+            ex = ((rec.get("attempts") or [{}])[-1]).get("exit")
+            err = f"exit {ex}" if ex not in (None, "") else ""
+        why = (("w_env_codex" if agent == "codex" else "w_env") if err else
+               ("w_env_codex_noerr" if agent == "codex" else "w_env_noerr"))
+        from .envfail import disk_full, env_cause
+        if disk_full(err):
+            why = "w_env_disk"
+        elif env_cause(err, agent):                   # Codex's sandbox UAC prompt cancelled: named as the hint names it
+            why = "w_env_codex_uac"
+        return {"kind": "decide", "what": "a_env",
+                "why": [why, {"agent": agent, "err": err, "rid": rid}],
+                "buttons": [show, _btn("b_doctor", "ccx doctor", "primary")]}
+    if words := leadview.waits_for_the_person(rec):
+        return {"kind": "decide", "what": "a_look", "why": ["w_look", {"s": words}], "buttons": [show]}
+    if not rec.get("ok") or res.get("status") in ("failed", "blocked"):
+        return {"kind": "decide", "what": "a_failed", "why": ["w_failed", {}],
+                "buttons": [show, _btn("b_retry", ["ccx", "resume", rid, "Try again: " + (
+                    res.get("summary") or rec.get("error") or "")[:200]], "primary")]}
+    if res.get("status") in ("done", "partial"):
+        # P0-8: its check passed only on tests the sub-agent wrote or changed: say so where the person decides
+        return {"kind": "review", "what": "a_review", "why": ["w_self_checked", {}] if kind == "ok_self_checked" else None,
+                "reasons": True,
+                "buttons": [_btn("b_ok", ["ccx", "verify", rid, "--ok", "1"], "good"),
+                            _btn("b_bad", ["ccx", "verify", rid, "--ok", "0", "--reason", "{reason}", "--note",
+                                           "{note}"], "bad"),
+                            _btn("b_see_change", _diff_cmd(rec))]}
+    return None
+
+
+def _decided(rec: dict, row: dict | None) -> bool:
+    """Accepted or rejected by the person or the lead: not ccx's probable verdict, and not two that disagree."""
+    said = {v["ok"] for v in (rec.get("verdict"), row)
+            if isinstance(v, dict) and type(v.get("ok")) is bool and not v.get("soft")}
+    return len(said) == 1
+
+
+def _moved_on(open_ids: list, recs: dict, verdicts: dict, scratch: list) -> set:
+    """Run ids that a later run of the same work was accepted or rejected for: nobody waits on them any more
+    (#1195). "The same work" and "later" are the workbench's rule (workbench_history.same_work), over the runs the
+    workbench would show; a run that rule cannot place keeps waiting. No git, no writes."""
+    from . import workbench_history
+    from .workspace import worktree_repo
+    # Resolving folders is what costs (this runs at every session start): do it only where the records' own links
+    # join a waiting run to a judged one. These links are wider than the rule's, so nothing it would join is lost.
+    links: dict = {}
+    for rid, rec in recs.items():
+        keys = [x for x in (rec.get("resumed_from"), rec.get("review_of")) if x and isinstance(x, str)]
+        if rec.get("task") and rec.get("step"):
+            keys.append((str(rec["task"]), str(rec["step"])))
+        for key in keys:
+            links.setdefault(rid, []).append(key)
+            links.setdefault(key, []).append(rid)
+
+    def reached(start):
+        seen, todo = set(), list(start)
+        while todo:
+            x = todo.pop()
+            if x not in seen:
+                seen.add(x)
+                todo += links.get(x, ())
+        return seen
+
+    decided = {rid for rid, rec in recs.items() if _decided(rec, verdicts.get(rid))}
+    near = reached(open_ids) & reached(decided)
+    observed, roots = {}, {}
+    for rid, rec in recs.items():
+        cwd = rec.get("cwd")
+        if rid not in near or rec.get("run_id") != rid or rec.get("dismissed") \
+                or not isinstance(cwd, str) or not Path(cwd).is_absolute():
+            continue
+        try:
+            if cwd not in roots:
+                # a ccx worktree counts as its repository, so a redo done in one is still seen
+                roots[cwd] = None if is_scratch(worktree_repo(cwd) or cwd, scratch) else project_root(cwd)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if roots[cwd] and not is_eval({**rec, "no_ab": (rec.get("route") or {}).get("no_ab")}):
+            observed[rid] = roots[cwd], rec
+    _, groups = workbench_history.same_work(observed)
+    return {rid for group, latest in groups if latest in decided for rid in group if rid != latest}
+
+
+def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
+    """How many recent runs wait for the person (for the session-start line), evaluation runs left out, and runs a
+    later, judged run of the same work replaced. Reads run records and the ledger; only where a waiting run is linked
+    to a judged one does it also find their project roots and read `.git` files. Starts no git process."""
+    now = time.time()
+    once, rd = rd is None, rd or Reader(p)
+    files, stamps = [], []
+    for f in p.runs.glob("*/run.json"):
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        if st.st_mtime >= now - days * 86400:
+            files.append(f)
+            stamps.append((str(f), st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns))
+    try:
+        st = p.ledger.stat()
+        book = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+    except OSError:
+        book = None
+    key = (days, book, tuple(sorted(stamps)))
+    if rd._waiting and rd._waiting[0] == key:
+        return rd._waiting[1]
+    verdicts = ledger.read_verdicts(p) if once else ledger.last_verdicts(rd.records(p.ledger, ledger.read_row))
+    scratch = scratch_roots(p)
+    recs, open_ = {}, []
+    for f in files:
+        rec = rd.json_file(f)
+        if not isinstance(rec, dict) or rec.get("ephemeral") or str(rec.get("label") or "").startswith(INTERNAL):
+            continue
+        recs[f.parent.name] = rec                    # a redo may still be running, or be judged: see _moved_on
+        if is_test(rec, scratch):
+            continue                                 # an evaluation, test or dismissed run: nobody waits on it
+        if rec.get("state") == "running" or not rec.get("run_id"):
+            continue
+        if _act(rec, verdicts.get(rec["run_id"]), now, None):
+            open_.append(f.parent.name)
+    gone = _moved_on(open_, recs, verdicts, scratch) if open_ else set()
+    n = sum(rid not in gone for rid in open_)
+    if p.ledger not in rd.shut:                      # opened again, it may have the same size and times
+        rd._waiting = (key, n)
+    return n
+
+
+WAITING_TTL_S = 600     # the session-start line may be this old: counting reads every recent run record
+
+
+def waiting_hint(p: Paths, ttl: float = WAITING_TTL_S) -> int:
+    """`waiting(p)` for the session-start line, from a small cache in the hub when it is younger than `ttl`.
+    Counting reads every run record of the last 7 days; several sessions starting at once on a cold disk ran past
+    the start hook's 2 s on it (#1520). The cache is counted again when it is older, or when the ledger changed
+    (a run ended, a verdict or a dismissal was recorded). Changes that touch run records but not the ledger show
+    up at most `ttl` late: a run folder deleted or edited by hand, a project root removed, a run passing 7 days, a
+    resume just started (its run.json is written at once, the ledger line only when it ends). Never raises on a broken cache: it is counted again."""
+    from .tailread import write_json
+    f = p.state / "waiting-count.json"
+    try:
+        st = p.ledger.stat()
+        book = [st.st_mtime_ns, st.st_size]
+    except OSError:
+        book = None
+    try:
+        c = json.loads(f.read_text(encoding="utf-8"))
+        n = c.get("n") if isinstance(c, dict) else None
+        if (type(n) is int and n >= 0 and c.get("ledger") == book
+                and 0 <= time.time() - float(c.get("at", 0)) < ttl):
+            return n
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        pass
+    n = waiting(p)
+    write_json(f, {"n": n, "at": time.time(), "ledger": book})
+    return n

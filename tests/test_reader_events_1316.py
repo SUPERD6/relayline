@@ -5,7 +5,7 @@ import tempfile
 
 import pytest
 
-from ccx import cli, desk_seen, ledger, oslock, relay_state, runners, ui, workbench
+from ccx import cli, desk_seen, ledger, oslock, relay_state, runners, ui, viewdata, workbench
 from ccx.config import paths
 from test_workbench import _files, _run
 
@@ -255,7 +255,7 @@ def test_only_an_explicitly_independent_pass_upgrades_a_self_report(tmp_path, hu
 
 def test_only_evidence_of_exit_or_inactivity_means_stuck(tmp_path, hub, monkeypatch, capsys):
     now = 1_800_000_000
-    old = now - 60 * (ui.STALE_MIN + 1)
+    old = now - 60 * (viewdata.STALE_MIN + 1)
     collect = workbench.collect
     monkeypatch.setattr(workbench, "collect", lambda *a, **kw: collect(*a, **kw, now=now))
     monkeypatch.setattr(workbench.socket, "gethostname", lambda: "local")
@@ -275,7 +275,7 @@ def test_only_evidence_of_exit_or_inactivity_means_stuck(tmp_path, hub, monkeypa
 
 def test_new_period_of_inactivity_does_not_reuse_old_receipt(tmp_path, hub, monkeypatch, capsys):
     now = 1_800_000_000
-    old = now - ui.STALE_MIN * 60 - 1
+    old = now - viewdata.STALE_MIN * 60 - 1
     collect = workbench.collect
     monkeypatch.setattr(workbench, "collect", lambda *a, **kw: collect(*a, **kw, now=now))
     _run(hub, tmp_path / "a", "live", state="running", result=None, ts=old)
@@ -286,7 +286,7 @@ def test_new_period_of_inactivity_does_not_reuse_old_receipt(tmp_path, hub, monk
     (folder / "beat").write_text("1", encoding="utf-8")
     os.utime(folder / "beat", (now, now))
     assert by_id(poll(capsys))["live"]["state"] == "running"
-    now += ui.STALE_MIN * 60 + 1
+    now += viewdata.STALE_MIN * 60 + 1
     later = by_id(poll(capsys))["live"]
     assert later["state"] == "stuck" and first["event_id"] != later["event_id"]
     assert not poll(capsys, "--ack", first["event_id"], code=1)["marked"]
@@ -305,7 +305,7 @@ def test_late_running_ack_cannot_hide_recovery_after_confirmed_stall(tmp_path, h
         assert poll(capsys, "--ack", initial)["marked"]
     for reader in (None, "other"):
         assert poll(capsys, "--seen", reader=reader)["marked"]
-    now += ui.STALE_MIN * 60 + 1
+    now += viewdata.STALE_MIN * 60 + 1
     stalled = by_id(poll(capsys))["job"]
     assert stalled["state"] == "stuck"
     assert poll(capsys, "--ack", stalled["event_id"])["marked"]
