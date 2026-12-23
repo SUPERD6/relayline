@@ -105,7 +105,9 @@ def test_what_python_was_given_ends_inside_a_quote(line, raw, args, want):
     ([f'{C}  /S /D /c" "{S}" handoff "on " "', f'{C} /c ""{S}" handoff "on " | " it\ntwo""'], 'handoff "on " ', ["handoff", "on "], CUT),
     ([f'{C} /c ccx handoff "one"', f'{C} /c ""C:\\w\\my.cmd" "{THREE}""'], 'handoff "one"', ["handoff", "one"], CUT),
     ([f'{C} /c ccx now', f'{C} /c my.cmd', f'{C} /c "my.cmd "{THREE}""'], "now", ["now"], CUT),
-    ([f'{C}  /S /D /c" ccx now "', C], "now ", ["now"], ["now"]), ([f'{C} /c "ccx now"', f'{C} /c "x"\r\n'], "now", ["now"], ["now"]),
+    ([f'{C}  /S /D /c" ccx now "', C], "now ", ["now"], ["now"]),
+    ([f'{C} /c ""{S}" handoff "one two" --to claude"', C], 'handoff "one two" --to claude', ["handoff", "one two", "--to", "claude"], ["handoff", "one two", "--to", "claude"]),
+    ([f'{C} /c "{S}" handoff "one two"', C], 'handoff "one two"', ["handoff", "one two"], ["handoff", "one two"]), ([f'{C} /c "ccx now"', f'{C} /c "x"\r\n'], "now", ["now"], ["now"]),
     # nothing of what a variable held behind its first line is in the line
     ([f'{C} /c "ccx handoff --to claude "note %TEXT%""'], 'handoff --to claude "note ', ["handoff", "--to", "claude", "note "], CUT),
     # the inner line is what the outer cmd.exe left of it

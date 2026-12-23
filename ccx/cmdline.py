@@ -73,6 +73,13 @@ def _ran(line: str) -> str:
     return (_body(m[2].rstrip()) if m else line).rstrip()
 
 
+def _ends_inside(line: str) -> bool:
+    """Whether the line a cmd.exe gave to another one ends inside a quote. `/c` takes the first and the last quote off, so
+    with an even number the last one is then not at the end: `cmd /c ""C:\\ccx.cmd" handoff "one`."""
+    m = _CMD.match(line)
+    return bool(line.count('"') % 2 or m and _body(m[2]) != m[2] and m[2].rpartition('"')[2].strip())
+
+
 def whole(args: list[str], lines: list[str], raw: str = "") -> list[str]:
     """`args`, or all of what was given when cmd.exe cut it. ValueError when a part is lost, or may be. `lines`: what the
     cmd.exe that ran ccx was started with, then the cmd.exe that started that one, and so on; none: no cmd.exe took part,
@@ -81,7 +88,7 @@ def whole(args: list[str], lines: list[str], raw: str = "") -> list[str]:
         return args
     broken = [bool(re.search(r"[\r\n]", _ran(x))) for x in lines]
     if not broken[0]:
-        if any(broken) or any(x.count('"') % 2 for x in lines[:-1]):           # a cmd.exe wrote that line, and ended it inside a quote
+        if any(broken) or any(_ends_inside(x) for x in lines[:-1]):
             raise ValueError(_CUT.format(_MAYBE))
         raw = raw.strip()
         meant = re.search(r'(?:^|\s)"(?:\w:|\.{0,2}\\)[^"]*\\"\Z', raw)              # `--cwd "C:\x\"` was meant to be closed
