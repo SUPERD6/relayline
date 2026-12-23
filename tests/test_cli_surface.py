@@ -172,7 +172,7 @@ ROUTE_ADVANCED = ("--role --cwd --mode --to --parallel --files --independent-par
 ADVANCED = {"route": ROUTE_ADVANCED,
             "propose": ROUTE_ADVANCED + " --days",
             "way": "--kind --with --from --force --label --days --include-evals",
-            "handoff": ("--title --session --no-model --max-chars --minutes --difficulty --risk "
+            "handoff": ("--title --session --skip-session --no-model --max-chars --minutes --difficulty --risk "
                         "--handoff-id --wake --target-session --ack --state --step --reason "
                         "--write-receipt --receipt-status")}
 
