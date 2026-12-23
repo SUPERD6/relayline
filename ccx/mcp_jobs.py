@@ -1188,6 +1188,7 @@ class Jobs:
         if rec.get("kind") in NOTHING_RAN and not (rec.get("review_round") or rec.get("fixed_after_review_of")):
             return "not started"
         if state := {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
+                     "check_baseline_failed": "check failed",
                      "review_issues": "review found problems", "review_failed": "review found problems",
                      "gone": "failed"}.get(rec.get("kind")):
             return state

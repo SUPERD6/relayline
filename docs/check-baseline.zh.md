@@ -35,8 +35,8 @@ Git 显示干净仍可能有归一化后的 LF/CRLF 差别；只有开启功能�
 | 失败列表完整，有新增用例 | 按原阶梯修复；修复提示只列新增失败用例名，原始输出保存在日志 |
 | 无法比较 | `baseline_comparison=Unknown`；保留退出码，继续原失败与重试流程 |
 
-`check_baseline_failed` 和 `check_failed` 一样返回 `ok=true`、CLI 退出码 **0**，表示执行完成，但验收失败。
-脚本必须检查 `kind`、`check.passed` 和 `check.baseline_comparison`，不能仅凭进程退出码或 `ok` 接受结果。
+`check_baseline_failed` 和 `check_failed` 一样返回 `ok=false`、CLI 退出码 **0**，表示执行完成，但验收失败。
+脚本必须检查 `kind`、`check.passed` 和 `check.baseline_comparison`，不能仅凭进程退出码接受结果。（v0.8.2 及以前这里的 `ok` 是 true。）
 
 当前只解析 pytest 完整短摘要中的 `FAILED` / `ERROR` 用例标识，支持参数化用例；数量必须与末尾失败、错误总数
 一致。输出中断、收集失败、非结构化输出或数量不符都为 Unknown；仅凭相同非零退出码不判断“全是旧失败”。

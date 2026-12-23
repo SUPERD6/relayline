@@ -377,6 +377,8 @@ class TestCodexLead(AgyEnv):
         self.assertIn("Permission: read-only: do not modify files; " + prompts.READ_ANTIGRAVITY + ". If ", prompt)
         self.assertIn(prompts.NEEDS_WRITE, prompt)              # the way to ask for edits stays
         self.assertIn(prompts.SELFCHECK_READ_ANTIGRAVITY, prompt)
+        self.assertNotIn("find files, search text", prompt)         # agy starts with no such tool
+        self.assertIn("you cannot do either here", prompt)
         for wrong in ("your shell tool works", "run the relevant tests", "List what you ran"):
             self.assertNotIn(wrong, prompt)
         saved = (self.hub / "ccx" / "runs" / out["run_id"] / "prompt.md").read_text(encoding="utf-8")
@@ -446,6 +448,7 @@ class TestCodexLead(AgyEnv):
         from ccx import prompts
         prompt = self.agy_calls()[-1]["prompt"]
         self.assertIn("Permission: read-only review: modify nothing; " + prompts.READ_ANTIGRAVITY, prompt)
+        self.assertIn("rather than calling it missing", prompt)     # it cannot search, so "not seen" is no finding
         self.assertNotIn("your shell tool works", prompt)
 
     def test_resume_uses_the_conversation_id(self):

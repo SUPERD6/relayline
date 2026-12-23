@@ -133,7 +133,7 @@ def receipt_notes(res: dict) -> list[str]:
 
 
 def receipt_status(res: dict) -> str | None:
-    if not res.get("ok") or res.get("status") != "done":
+    if not (res.get("ok") or res.get("kind") in ("check_failed", "check_baseline_failed")) or res.get("status") != "done":
         return res.get("status")
     if res.get("max_usd"):
         return "stopped"
@@ -212,7 +212,7 @@ def receipt_headline(res: dict) -> str:
 
 def record_headline(record: dict) -> str:
     """Adapt a stored run to the same display rules as its compact receipt, without mutating it."""
-    from .assessment import exit_ok
+    from .assessment import receipt_ok
 
     check = dict(record.get("check") or {})
     covers = check.get("covers") or {}
@@ -226,7 +226,7 @@ def record_headline(record: dict) -> str:
     if check.get("unchanged_tree") and check.get("passed"):
         check["passed"] = None
     return receipt_headline({**record, "check": check, "edited_tests_before": edited_before(record),
-                             "ok": exit_ok({"ok": False, **record}) and record.get("kind") != "env",
+                             "ok": receipt_ok({"ok": False, **record}),
                              "status": "running" if record.get("state") == "running" else
                              (record.get("result") or {}).get("status"),
                              "assessment": assess(record)})
@@ -242,10 +242,14 @@ def with_assessment(res: dict, assessment: dict) -> dict:
 
 
 def with_headline(res: dict) -> dict:
-    """Add a display field; retain every existing value and keep recap last. A whole run record (`ccx show`) also
-    gets its `assessment`, computed now and never written back; a receipt has it from `receipt.compact`."""
+    """Add a display field; retain every existing value and keep recap last. A whole run record (`ccx show --full`)
+    also gets its `assessment` and the `ok` its receipt has, computed now and never written back; a receipt has both
+    from `receipt.compact`."""
     if "attempts" in res:
+        from .assessment import receipt_ok
         headline, res = record_headline(res), with_assessment(res, assess(res))
+        if res.get("ok") is True:
+            res["ok"] = receipt_ok(res)
     else:
         headline = receipt_headline(res)
     return {"headline": headline, **{k: v for k, v in res.items() if k != "headline"}}

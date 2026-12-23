@@ -89,7 +89,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import agents, board, console, grants, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
 from . import uiactions
 from . import queue as wq
-from .assessment import review_shown
+from .assessment import receipt_ok, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .metering import _is_finite_num, cost_unknown
 from .needsyou import _act, _who_rung, is_test, waiting
@@ -257,6 +257,11 @@ def _manual_command(argv: list[str]) -> str | None:
     return " ".join(_q(x) for x in argv)
 
 
+def _ok(rec: dict) -> bool | None:
+    """The `ok` of the run's receipt; what the record has when that is not true (none: still running)."""
+    return receipt_ok(rec) if rec.get("ok") is True else rec.get("ok")
+
+
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
@@ -275,7 +280,7 @@ def _work_folders(p, argv: list[str]) -> list[str]:
         root = Path(found[0])
         for it in wq.load(root)["items"].values():
             doing = it["status"] == "doing"
-            if doing or it.get("resume"):
+            if doing or it.get("resume") and (not wq.is_stopped(it) or it["id"] in argv):
                 runs = item_runs(p, root, it) if doing else []
                 if it.get("run"):
                     with suppress(OSError, ValueError):     # that piece cannot go on, the others can
@@ -865,12 +870,14 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_dep_blocked",
                                             "why": ["w_q_dep_blocked", {"s": ", ".join(it.get("blocked_by") or [])}],
                                             "buttons": [_btn("b_tree", "ccx q tree")]})
-        elif st in ("needs_write", "blocked", "failed") and not pc.get("act"):
+        elif st in ("needs_write", "blocked", "failed") and (not pc.get("act") or wq.is_stopped(it)):
+            # a stopped one goes on in the queue, by its name: `ccx resume` of its run would leave the piece as it is
             show = _btn("b_see", f"ccx show {it['run']} --full") if it.get("run") else _btn("b_tree", "ccx q tree")
+            go = ["run", "--retry", it["id"]] if wq.is_stopped(it) else ["resume"]
             pc.update(status="decide", act={"kind": "decide", "what": "a_q_" + st, "why": ["w_q_" + st,
                                                                                              {"s": it.get("summary") or ""}],
                                             "buttons": [show, _btn("b_q_resume", ["ccx", "q", "--cwd", str(root),
-                                                                                  "resume"], "primary")]})
+                                                                                  *go], "primary")]})
         act = pc.get("act")
         if act and act.get("what") == "a_review_failed" and it.get("verdict") is None:
             # overruling the review, or handling it by hand, is a verdict on the queue piece (`ccx q done`, which
@@ -979,7 +986,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
             "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"), "tier": last.get("tier") or rec.get("tier"),
             "rung": last.get("rung") or rec.get("first_rung"), "rounds": len(atts),
             "usd": _usd(rec), **_usd_unknown([rec]), "quota_units": _quota_units(rec, rd.cfg()),
-            "running": rec.get("state") == "running", "ok": rec.get("ok"), "kind": rec.get("kind"),
+            "running": rec.get("state") == "running", "ok": _ok(rec), "kind": rec.get("kind"),
             "headline": leadview.record_headline(rec),
             "check": check,
             # "skipped" (#427) is shown as such (map_rv_skipped), like the detail panel; only not-run means none
@@ -1648,7 +1655,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
                        "notes": review.get("notes") or [],
                        "fixes": fixes, "round": rec.get("review_round")},
             "receipt": {"requests": None, "prefix_tokens": None, "first_input": None,
-                        "headline": leadview.record_headline(rec), "ok": rec.get("ok"),
+                        "headline": leadview.record_headline(rec), "ok": _ok(rec),
                         **_run_notices(rec),
                         **run_fields(rec.get("attempts") or []), "usd": _usd(rec), **_usd_unknown([rec]),
                         "quota_units": units,

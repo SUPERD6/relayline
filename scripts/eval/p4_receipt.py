@@ -2,7 +2,7 @@
 
 ccx's existing leadview only compacts *clean* results. Attention-worthy successes
 can otherwise print details before the lead decides whether to read them. Keep
-the original run records; execution ok does not mean the check passed.
+the original run records. A run whose check failed is one line too: it ran to its end.
 """
 from __future__ import annotations
 import json
@@ -57,7 +57,7 @@ def bounded_args(args: list[str], env: dict, spent: float | None = None) -> list
 
 
 def render(result: dict) -> str:
-    if result.get("ok") is True:
+    if result.get("ok") is True or result.get("kind") in ("check_failed", "check_baseline_failed"):
         if result.get("check") is not None and result.get("run_id"):
             receipt = leadview.line(result)
         else:
