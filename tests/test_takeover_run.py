@@ -92,6 +92,19 @@ class TestRun(AdapterEnv):
         self.assertIn("[ccx relay:", kept.read_text(encoding="utf-8"))
         self.assertNotIn("[ccx relay:", (kept.parent / "prompt.md").read_text(encoding="utf-8"))
 
+    def test_critical_work_is_not_handed_over_at_an_effort_whose_ability_is_only_guessed(self):
+        self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
+        self.crashing("codex", "fake_codex.py", ())
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8", newline="") as f:
+            f.write('\n[tiers.T2]\ncodex = { model = "gpt-6.3-astra", effort = "medium" }\n')
+        for risk, effort in (("visible", "medium"), ("critical", "xhigh")):
+            r = self.ccx("run", "--from", "user", "--to", "claude", "--tier", "T2", "--risk", risk, "--mode", "write",
+                         "--no-worktree", "--new", "--review", "off", "--no-ab", "--cwd", str(self.repo), "write half.py")
+            rec = self.rec(json.loads(r.stdout)["run_id"])
+            last = rec["attempts"][-1]
+            self.assertEqual((rec["takeover"]["to"], last["rung"]), ("codex", f"codex:gpt-6.3-astra:{effort}"), r.stderr)
+
     def test_a_read_run_whose_settings_name_a_writing_tool_is_taken_over_too(self):
         """Claude's read run is refused that tool; the names of such tools were once taken for the reviewer's."""
         self.crashing("claude", "fake_claude.py", tuple(range(1, 9)))
