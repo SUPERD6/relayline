@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import childenv, learn, ledger
+from . import childenv, learn, ledger, livecap
 from .assessment import assess, exit_ok
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
@@ -35,6 +35,12 @@ def _spent(record: dict) -> float:
     """This run's own $: its attempts and its review (no fix round). An `attempts` of another shape is no attempts
     (#1140, #1153)."""
     return sum(a.get("ae_usd") or 0 for a in ledger.attempts_of(record)) + ((record.get("review") or {}).get("usd") or 0)
+
+
+def _tokens(record: dict) -> dict:
+    """The same in tokens (livecap.tokens); the review's are kept only when a cap was set."""
+    mine = livecap.tokens([a.get("usage") for a in ledger.attempts_of(record)])
+    return {k: v + int(((record.get("review") or {}).get("used") or {}).get(k) or 0) for k, v in mine.items()}
 
 
 def _unknown(record: dict) -> int:
@@ -352,10 +358,15 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["max_usd"] = {**m, "note": "budget cap reached"}
         out["needs_lead"] = (f"max_usd: budget cap reached, the {m['stopped_before']} did not run"
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
-        out["hint"] = (f"budget cap reached (${m['spent']:.4f} of ${m['cap']:g}): the {m['stopped_before']} did not "
+        out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                        "run; check the work yourself, or go on with "
-                       f"`ccx resume {record['run_id']} \"...\" --max-usd <USD for the follow-up>`"
+                       f"`ccx resume {record['run_id']} \"...\" {livecap.flag(m)} "
+                       f"<{'tokens' if m.get('unit') else 'USD'} for the follow-up>`"
                        + (f"; {out['hint']}" if out.get("hint") else ""))
+    if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
+        out["cap_used"] = {k: round((before.get(k) or 0) + v, 4) for k, v in
+                           # a stage of `ccx way` is told the dollars of the stages before it, not their tokens
+                           {"usd": _spent(record), **({} if record.get("pipeline") else _tokens(record))}.items()}
     unpriced = unpriced_cap(record)
     if unpriced:                                  # #1060: the cap cannot fully hold; nothing is stopped because of it
         out[KEY_UNPRICED] = unpriced
