@@ -5,7 +5,7 @@ change back.
   {"v": 1,
    "use": {"codex": {"gpt-6.1-sol": "gpt-6.5-sol"}},
    "seen": {"codex": {"gpt-6.5-sol": "gpt-6.1-sol"}},
-   "changes": [{"at": 1766400000, "agent": "codex", "before": {}}]}
+   "changes": [{"at": 1766400000, "agent": "codex", "before": {}, "look": {"n": 10, "bad": 5, ...}, "told": 0.5}]}
 
 `use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. `seen` keeps every model ever put in use, with
 the name in ccx's tables it ran for: `back` leaves it, so that what its runs cost can still be worked out. The tables that start a model follow it: [tiers],
@@ -147,7 +147,8 @@ def followed(p) -> bool:
 
 
 def _change(p, edit) -> dict:
-    """Read, `edit(table)`, save, under a lock: two sessions changing it at once do not lose one of the two."""
+    """Read, `edit(table)`, save (not when it returns False), under a lock: two sessions changing it at once do not
+    lose one of the two."""
     from . import oslock
     from .config import _write_settings
 
@@ -159,7 +160,8 @@ def _change(p, edit) -> dict:
         lock = None                        # a file system without locks: as if there were no second session
     try:
         table = read(p)
-        out = edit(table)
+        if (out := edit(table)) is False:
+            return out
         table["v"], table["changes"] = 1, table.get("changes", [])[-CHANGES_KEEP:]
         _write_settings(path(p), json.dumps(table, indent=1))
         return out
