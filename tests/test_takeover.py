@@ -230,8 +230,16 @@ class TestCodexToClaude(Base):
         self.codex(codex_lines(*WORK, DONE_CODEX, *q, cwd=self.cwd))
         self.assertNotIn("codex's session", self.delta("claude"))
 
-    def test_stopped_by_the_person_is_not_offered(self):
+    def test_cut_off_by_the_person_or_a_closed_window_is_offered_as_ask_first(self):
+        """Codex writes both as `interrupted` (#1790): never "stopped", and the notice says it cannot tell."""
         aborted = {"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "interrupted"}}
+        self.codex(codex_lines(*WORK, aborted, cwd=self.cwd))
+        out = self.delta("claude")
+        self.assertIn(OPEN_CODEX, out)
+        self.assertIn("the person stopped it or its window was closed", out)
+
+    def test_replaced_by_another_turn_is_not_offered(self):
+        aborted = {"type": "event_msg", "payload": {"type": "turn_aborted", "reason": "replaced"}}
         self.codex(codex_lines(*WORK, aborted, cwd=self.cwd))
         self.assertNotIn("codex's session", self.delta("claude"))
 
@@ -671,10 +679,12 @@ class TestClaudeToCodex(Base):
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="[ccx sub-task] fix the parser"))
         self.assertNotIn("claude's session", self.delta("codex"))
 
-    def test_newest_main_session_wins_over_a_newer_delegated_one(self):
+    def test_newest_main_session_wins_over_newer_ones_a_program_started(self):
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
-        self.claude(claude_lines(*TOOL, ask="Background (from the session that started this one): x"), age=60,
+        self.claude(claude_lines(*TOOL, ask="[ccx sub-task] fix the lexer"), age=60,
                     sid="77777777-1d2b-4c3d-9e4f-001122334455")
+        self.claude([{**x, "entrypoint": "sdk-cli"} for x in claude_lines(*TOOL, ask="fix the lexer")], age=60,
+                    sid="88888888-1d2b-4c3d-9e4f-001122334455")
         self.assertIn(STOPPED_CLAUDE, self.delta("codex"))
 
     def test_long_turn_beyond_the_tail_still_quotes_the_request(self):
@@ -771,14 +781,14 @@ class TestAnotherTool(Base):
         from ccx import takeover as tk
         store = self.store
 
-        def find(folders, deadline):
-            here = {str(Path(x).resolve()) for x in folders}
+        def find(folders, deadline, skip, above):
+            here = {str(Path(x).resolve()): x for x in (*above, *folders)}
             for mtime, size, f in tk.recent_files(tk.jsonl_entries(store), "", time.time()):
                 tk.check(deadline)
                 with open(f, encoding="utf-8") as fh:
-                    if json.loads(fh.readline()).get("cwd") in here:
-                        return f, f.stem, mtime, size
-            return None
+                    opened = here.get(json.loads(fh.readline()).get("cwd"))
+                if opened and f.stem not in skip:
+                    yield f, f.stem, mtime, size, opened
 
         def read(f, size, deadline):                    # {"ev": "ask" | "edit" | "read" | "limit" | "done"}
             st = tk.blank()
@@ -814,7 +824,7 @@ class TestAnotherTool(Base):
         mod = types.ModuleType("ccx.agents.tool3")
         mod.READER = self.reader()
         if reader == "raises":
-            def boom(folders, deadline):
+            def boom(folders, deadline, skip, above):
                 raise OSError("tool3 store unreadable")
             mod.READER = tk.Reader(find=boom, read=mod.READER.read)
         ref = {"yes": "ccx.agents.tool3:READER", "raises": "ccx.agents.tool3:READER",

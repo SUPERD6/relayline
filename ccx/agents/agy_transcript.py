@@ -53,11 +53,11 @@ def _log(store: str, cid: str) -> Path:
     return ns._agy_home() / store / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
 
 
-def conversations(folders, since: float) -> list[tuple[float, int, Path, str]]:
-    """(mtime, size, log, conversation id) of the main conversations opened in these folders whose log changed
-    since `since`, newest first. Sub-conversations (a parent id) are left out; an index that cannot be read hides
-    only itself."""
-    here = {Path(x).resolve() for x in folders}
+def conversations(folders, since: float) -> list[tuple[float, int, Path, str, Path]]:
+    """(mtime, size, log, conversation id, which of `folders`) of the main conversations opened in these folders
+    whose log changed since `since`, newest first. Sub-conversations (a parent id) are left out; an index that cannot
+    be read hides only itself."""
+    here = {Path(x).resolve(): x for x in folders}
     out = []
     for store in ns.AGY_STORES:
         db = ns._agy_home() / store / "conversation_summaries.db"
@@ -76,14 +76,15 @@ def conversations(folders, since: float) -> list[tuple[float, int, Path, str]]:
             if parent or not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", cid):
                 continue
             try:                                        # one damaged row hides only itself
-                if not any(ns._here(f, here) for f in ns._agy_folders(uris)):
+                opened = next((here[Path(f).resolve()] for f in ns._agy_folders(uris) if ns._here(f, here)), None)
+                if opened is None:
                     continue
                 f = _log(store, cid)
                 st = f.stat()
             except (OSError, ValueError, TypeError, RuntimeError):
                 continue
             if st.st_mtime >= since:
-                out.append((st.st_mtime, st.st_size, f, cid))
+                out.append((st.st_mtime, st.st_size, f, cid, opened))
     return sorted(out, key=lambda x: x[0], reverse=True)
 
 
@@ -92,8 +93,7 @@ def _records(text: str) -> list[dict]:
 
 
 def _started_by_ccx(f: Path) -> bool:
-    """Its first request is a task brief: a conversation ccx (or another agent) started, not the person's."""
-    from ..transcript import _TASK_BRIEF
+    """Its first request begins with ccx's own mark: a conversation ccx started, not the person's."""
     try:
         with open(f, "rb") as fh:
             head = fh.read(HEAD).decode("utf-8", "replace")
@@ -101,16 +101,15 @@ def _started_by_ccx(f: Path) -> bool:
         return True
     for e in _records(head):
         if e.get("type") == "USER_INPUT":
-            return bool(_TASK_BRIEF.search(request(e.get("content"))))
+            return tk.started_by_ccx(request(e.get("content")))
     return False
 
 
-def find(folders: list[Path], deadline: float, skip=frozenset()) -> tuple[Path, str, float, int] | None:
-    for mtime, size, f, cid in conversations(folders, time.time() - tk.MAX_AGE_S)[:MAX_ROWS]:
+def find(folders: list[Path], deadline: float, skip=frozenset(), above=()):
+    for mtime, size, f, cid, opened in conversations((*folders, *above), time.time() - tk.MAX_AGE_S)[:MAX_ROWS]:
         tk.check(deadline)
         if cid not in skip and not _started_by_ccx(f):
-            return f, cid, mtime, size
-    return None
+            yield f, cid, mtime, size, opened
 
 
 def _calls(e: dict) -> list[str]:
@@ -126,8 +125,7 @@ def state(lines: list[str], st: dict | None = None) -> dict:
         if kind == "USER_INPUT":
             ask = request(e.get("content"))
             if ask:
-                st.update(turn="open", work=False, ask=ask, why="",
-                          key=f"{e.get('step_index')}|{e.get('created_at') or ''}")
+                tk.begin(st, ask=ask, key=f"{e.get('step_index')}|{e.get('created_at') or ''}")
         elif kind == "PLANNER_RESPONSE":
             st["marks"] = True
             st["why"] = ""                              # the model went on: an earlier tool error was not where it ended
@@ -135,6 +133,7 @@ def state(lines: list[str], st: dict | None = None) -> dict:
             if calls:
                 st["work"] = st["work"] or any(c in WORK for c in calls)
                 st["turn"] = "open"
+                _where(st, e)
             elif e.get("status") == "DONE" and str(e.get("content") or "").strip():
                 st["turn"] = "done"
         elif kind == "GENERIC" and st["turn"] == "open":
@@ -148,6 +147,18 @@ def state(lines: list[str], st: dict | None = None) -> dict:
     return st
 
 
+def _where(st: dict, e: dict) -> None:
+    """The files a step changed and the folder its command ran in (`Cwd`, when the log gives one)."""
+    for c in e.get("tool_calls") or []:
+        args = c.get("args") if isinstance(c, dict) else None
+        if not isinstance(args, dict):
+            continue
+        if c.get("name") in FILES:
+            tk.changed(st, (args.get("Path"),))
+        elif isinstance(args.get("Cwd"), str) and args["Cwd"]:
+            st["cwd"] = args["Cwd"]
+
+
 def _prompt(line: bytes) -> bool:
     e = tk.parse_line(line.decode("utf-8", "replace"))
     return isinstance(e, dict) and e.get("type") == "USER_INPUT" and bool(request(e.get("content")))
@@ -159,23 +170,38 @@ def _work_line(line: bytes) -> bool:
 
 
 def read(f: Path, size: int, deadline: float) -> dict:
-    """The log's last TAIL bytes; with no request in them and the turn not settled, the last request further back
-    (at most SCAN) for the quote and the turn's key, and whether work was done in between."""
+    """Its last GLANCE bytes when they show the last turn over; else `_read` of the last TAIL bytes, and of LONG_TAIL
+    when those hold only requests that did no work."""
     with open(f, "rb") as fh:
-        start, lines = tk.tail(fh, size)
-        st = state(lines)
-        if start and not st["ask"] and st["turn"] in (None, "open"):
-            at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
-            if at is not None:
-                end = min(at + tk.WINDOW, start)
-                first = state(tk.lines_between(fh, at, end, True))
-                if first["ask"]:
-                    st = state(lines, first) if st["turn"] is None else st
-                    st.update(ask=first["ask"], key=first["key"], work=st["work"] or first["work"])
-                    if not st["work"] and st["turn"] == "open" and end < start:
-                        st["work"] = tk.rfind_back(fh, start, deadline, (b'"PLANNER_RESPONSE"',), _work_line,
-                                                   floor=at) is not None
-        return st
+        st = state(tk.tail(fh, size, tk.GLANCE)[1])
+        if tk.settled(st):
+            return st
+        st = _read(fh, size, deadline, tk.TAIL)
+        if tk.looks_back(st) and size > tk.TAIL:
+            st = _read(fh, size, deadline, tk.LONG_TAIL)
+    return tk.settle(st)
+
+
+def _read(fh, size: int, deadline: float, length: int) -> dict:
+    """The log's last `length` bytes; with no request in them and the turn not settled, the last request further back
+    (at most SCAN) for the quote and the turn's key, and whether work was done in between."""
+    start, lines = tk.tail(fh, size, length)
+    st = state(lines)
+    if start and not st["ask"] and st["turn"] in (None, "open"):
+        at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
+        if at is not None:
+            end = min(at + tk.WINDOW, start)
+            first = state(tk.lines_between(fh, at, end, True))
+            if first["ask"]:
+                work, files = st["work"] or first["work"], st["files"]
+                st = state(lines, dict(first)) if st["turn"] is None else st
+                st.update(ask=first["ask"], key=first["key"], work=st["work"] or work, files=first["files"],
+                          cwd=st["cwd"] or first["cwd"], before=first["before"], unseen=first["unseen"])
+                tk.changed(st, files)
+                if not st["work"] and st["turn"] == "open" and end < start:
+                    st["work"] = tk.rfind_back(fh, start, deadline, (b'"PLANNER_RESPONSE"',), _work_line,
+                                               floor=at) is not None
+    return st
 
 
 READER = tk.Reader(find=find, read=read)
@@ -183,14 +209,13 @@ READER = tk.Reader(find=find, read=read)
 
 # ------------------------------------------------------------------ `ccx handoff --from-transcript antigravity`
 def find_session(root: Path, exclude: set[str], session: str | None = None, **_) -> Path | None:
-    """The newest main conversation in this folder, or the one named `session` (any age)."""
-    for _, _, f, cid in conversations([root], 0 if session else time.time() - 30 * 86400):
-        if session and cid != session:
-            continue
-        if not session and (cid in exclude or _started_by_ccx(f)):   # a named one is read, as for the others
-            continue
-        return f
-    return None
+    """The newest main conversation in this folder, or the one named `session` (any age, whichever folder it was
+    opened in, as for the others)."""
+    if session:
+        ok = re.fullmatch(r"[A-Za-z0-9_-]+", session)
+        return next((f for f in (_log(s, session) for s in ns.AGY_STORES) if f.is_file()), None) if ok else None
+    return next((f for _, _, f, cid, _ in conversations([root], time.time() - 30 * 86400)
+                 if cid not in exclude and not _started_by_ccx(f)), None)
 
 
 def read_handoff(path: Path) -> dict:

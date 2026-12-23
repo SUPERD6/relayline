@@ -468,7 +468,8 @@ def find_claude_session(root: Path, exclude: set[str], session: str | None = Non
     for f in cands:
         if (session and f.stem == session) or (not session and f.stem not in exclude):
             return f
-    return None
+    # a session named by its id may have been opened in another folder (one further up, a project below)
+    return claude_session_file(session, home) if session and re.fullmatch(r"[A-Za-z0-9_-]+", session) else None
 
 
 def _git(root: Path, *args: str) -> str:
@@ -540,6 +541,8 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     """`continued_from` = (tool, session id, its goal or '', read): where a session whose first message only asked to
     continue took its work from (#1694); `read` False = that session's file could not be read here."""
     users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
+    while len(users) > 2 and only_continue(users[-1]) and only_continue(users[-2]):
+        users.pop()                               # tried again and again at a full limit: once says it (#1790)
     at = goal_of(users)
     if continued_from and continued_from[2]:
         tool, sid, was, _ = continued_from

@@ -9,16 +9,21 @@ sessions for a folder are, where the last turn of one stands, and which variable
 tool whose adapter names no reader is skipped quietly. Adding a tool = adding its reader; nothing here changes.
 Readers today: `ccx/agents/takeover_claude.py`, `ccx/agents/takeover_codex.py`, `ccx/agents/agy_transcript.py`.
 
-`ccx mem delta --as <tool>` (the session-start hook) calls `start_line`. When the newest main session of another tool
-in this folder has a last turn that changed files or ran commands and then either ended on a usage limit or an
-error, or has no finish mark at all, the new lead gets a short notice once, with the read-only command that
+`ccx mem delta --as <tool>` (the session-start hook) calls `start_line`. When a main session of another
+tool here has a last turn that changed files or ran commands and then either ended on a usage limit or an error, or
+has no finish mark at all, the new lead gets a short notice once, with the read-only command that
 assembles the handoff (`ccx handoff --from-transcript ... --print`). No finish mark is never taken as "stopped": the
 old session may still be running (waiting on a long command, a sub-agent or an approval), so that notice says to
 read only and ask first.
 
+What counts as here: a session opened in this folder, or one opened in a folder further up whose unfinished turn
+last worked in this one (or changed files in it), by where it worked, never by what was said (#1790).
+
 Rather no notice than a wrong one: a finished turn, a turn the person stopped themselves, a turn waiting on the
 person's answer, a turn that only read or answered, a stop older than MAX_AGE_S, or anything that cannot be read says
-nothing. The exception is time (#1741): a check that did not finish says so in one line (`late_line`). No model, no network, no git; at most STEP_S seconds, and a reader reads at most TAIL + SCAN bytes of a file.
+nothing. A stop that may be the person's or a closed window's (Codex writes both the same way) is offered as "ask
+first". The exception is time (#1741): a check that did not finish says so in one line (`late_line`). No model,
+no network, no git; at most STEP_S seconds, and a reader reads at most LONG_TAIL + SCAN bytes of a file.
 """
 from __future__ import annotations
 
@@ -38,11 +43,16 @@ from typing import Callable
 from . import hookbudget, hooktimeout
 
 TAIL = 256 * 1024           # bytes parsed from the end of a session file
+GLANCE = 16 * 1024          # bytes of it parsed first: most sessions end finished, and that is all there is to know
+LONG_TAIL = 8 * TAIL        # parsed when requests that did no work fill the tail: the unfinished turn is before them
 SCAN = 16 << 20             # bytes searched further back, only when the tail does not show where the turn began
 CHUNK = 1 << 20
 WINDOW = 64 * 1024          # bytes parsed around a mark found further back
 MAX_AGE_S = 72 * 3600       # a stop older than this is not mentioned (a weekend in between still counts)
 OWN_QUIET_S = 120                   # #1693: the same tool's own unfinished turn counts once quiet this long
+OLDER_QUIET_S = 30 * 60     # an unfinished turn with no stop mark, not in the newest session: counts once this quiet
+LOOK = 12                   # sessions here of one tool judged at most, newest first
+SHOW = 2                    # stops shown at one start at most: the person picks
 STEP_S = 1.0                # this step's own share of the session-start time limit (#1741: 0.03 s idle on a Windows
                             # desktop, up to 0.32 s with every core busy, so 0.5 s left too little margin)
 SEEN_DAYS = 14
@@ -50,26 +60,35 @@ SEEN_MAX = 200
 NOT_NEW = ("resume", "compact")     # hook sources that continue a conversation: no notice, nothing marked
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{7,79}")
 _QUOTA_WORDS = re.compile(r"usage limit|limit reached|hit your (?:\S+ )?limit|spend limit|quota", re.I)
-_pending: dict | None = None        # the notice computed last, marked as shown by commit()
+_pending: list[dict] = []           # the stops in the notice computed last, marked as shown by commit()
 
 
 @dataclass(frozen=True)
 class Reader:
     """What one tool tells the shared flow. Both functions may raise: a reader that fails is noted and skipped.
 
-    find(folders, deadline) -> (file, session id, mtime, size) | None: the tool's newest *main* session (not one
-        ccx or another agent started) belonging to one of these folders, written in the last MAX_AGE_S
-        (`recent_files` filters that). Call `check(deadline)` in loops. A `find` that also takes `skip` (session ids
-        to pass over, #1693) is asked about the tool's own earlier conversations too, for a new one of the same tool.
+    find(folders, deadline, skip, above) -> iterator of (file, session id, mtime, size, opened), newest first: the
+        tool's *main* sessions (not one ccx or another program started, told by a mark in the file, never by how
+        its first message reads) that were opened in one of `folders` or `above`, written in the last MAX_AGE_S
+        (`recent_files` filters that). `above` are the folders further up: such a session counts only when its
+        unfinished turn worked on this workspace (`projects`; the flow checks). `opened`: the folder it was opened
+        in, as `folders` / `above` give it. `skip`: session ids to pass over (#1693: the conversation now starting,
+        when the tool's own earlier ones are asked for). A generator, so that nothing is read past what the flow
+        looks at. Call `check(deadline)` in loops.
     read(file, size, deadline) -> dict: where its last turn stands, a `blank()` filled in:
         turn   None (not seen) | "open" (begun, no finish mark) | "asking" (waiting on the person's answer) |
-               "done" | "interrupted" (the person stopped it) | "stopped" (ended on a usage limit or an error)
+               "done" | "interrupted" (the person stopped it, for sure; a tool that writes a closed window the same
+               way says "open" with why "cut") | "stopped" (ended on a usage limit or an error)
         work   the turn changed files or ran commands (reading alone is not work)
-        why    "quota" | "error" when stopped;  ask  the person's last request (raw: the flow redacts it)
+        files  what it changed, as the tool wrote it (absolute, or from `cwd`);  cwd  the folder it last worked in
+        why    "quota" | "error" when stopped, "cut" (see interrupted)
+        ask    the person's last request (raw: the flow redacts it)
         marks  turn boundaries were seen at all (False = the format was not understood: no notice)
         key    what identifies this turn, so the same stop is shown once and a later one again
         at     the ISO time of the last record read ("" = the file's mtime is used)
-        `tail`, `rfind_back`, `lines_between` read a file's end and search back within TAIL + SCAN.
+        Start each turn with `begin` and end with `settle`: a request after an unfinished turn that did no work of
+        its own (the limit hit again at once) does not hide that turn.
+        `tail`, `rfind_back`, `lines_between` read a file's end and search back within LONG_TAIL + SCAN.
         `check` raises `Late` past the deadline: let it (and hookbudget.Exhausted) through, never catch it with a
         broad `except Exception`. `full` and `final` in `blank()` are free for a reader's own use.
     parent_env: variables set when this tool started the current process (its own session is then busy waiting
@@ -184,10 +203,10 @@ def split_lines(text: str) -> list[str]:
     return [x for x in text.split("\n") if x.strip()]
 
 
-def tail(fh, size: int) -> tuple[int, list[str]]:
-    """(where the whole lines of the file's last TAIL bytes begin, those lines). The line cut by the tail's start is
-    left to a search further back."""
-    start = max(0, size - TAIL)
+def tail(fh, size: int, length: int = 0) -> tuple[int, list[str]]:
+    """(where the whole lines of the file's last `length` (TAIL) bytes begin, those lines). The line cut by the
+    tail's start is left to a search further back."""
+    start = max(0, size - (length or TAIL))
     fh.seek(start)
     data = fh.read(size - start)
     if start:
@@ -232,13 +251,61 @@ def rfind_back(fh, end: int, deadline: float, needles: tuple[bytes, ...], wanted
 
 def blank() -> dict:
     return {"turn": None, "work": False, "ask": "", "why": "", "marks": False, "key": "", "at": "", "full": False,
-            "final": None}
+            "final": None, "files": [], "cwd": "", "before": None, "unseen": False}
+
+
+_LEFT = ("ask", "key", "why", "files", "cwd")          # what is kept of an unfinished turn when the next one begins
+
+
+def begin(st: dict, **turn) -> None:
+    """A new turn. The one before it, when it did work and has no finish, is kept in `before` (a turn without work
+    passes on what it was given); `unseen`: that part of the file was not read, so what was before is not known."""
+    left, unseen = None, st["turn"] is None
+    if st["turn"] in ("open", "stopped", "asking"):
+        left = {k: st[k] for k in _LEFT} if st["work"] else st["before"]
+        unseen = not left["ask"] if left else st["unseen"]
+    st.update(turn="open", work=False, ask="", why="", files=[], before=left, unseen=unseen)
+    st.update(turn)
+
+
+def settled(st: dict) -> bool:
+    """The last turn is over, whatever came before: nothing further back can change that."""
+    return st["marks"] and st["turn"] in ("done", "interrupted", "asking")
+
+
+def looks_back(st: dict) -> bool:
+    """The last turn stopped before it did any work, and what was before it was not read."""
+    return st["turn"] in ("open", "stopped") and not st["work"] and st["unseen"]
+
+
+def settle(st: dict) -> dict:
+    """A last turn that ended before it did any work, after an unfinished one: that one is what is left to do."""
+    if st["turn"] in ("open", "stopped") and not st["work"] and st["before"]:
+        left = st["before"]
+        st.update(left, work=True, key=left["key"] or st["key"], why=st["why"] or left["why"], before=None)
+    return st
+
+
+def changed(st: dict, names) -> None:
+    """Note the files a turn changed (the last 100)."""
+    for x in names:
+        if isinstance(x, str) and x and x not in st["files"]:
+            st["files"] = [*st["files"][-99:], x]
 
 
 def stamp(e: dict, st: dict) -> None:
     t = e.get("timestamp")
     if isinstance(t, str) and t:
         st["at"] = t
+
+
+CCX_MARK = "[ccx sub-task"         # how every prompt ccx sends begins (ccx/prompts.py)
+
+
+def started_by_ccx(text: str) -> bool:
+    """A session's first request is one ccx sent: told by ccx's own mark, never by how the words read (a person's
+    first message is often a pasted brief)."""
+    return (text or "").lstrip().startswith(CCX_MARK)
 
 
 def looks_like_quota(text: str) -> bool:
@@ -288,16 +355,16 @@ def _seen(p) -> dict:
 def commit(p) -> None:
     """Mark the notice computed last as shown, once it is in the hook's output. Never raises."""
     global _pending
-    rec, _pending = _pending, None
-    if not rec:
+    recs, _pending = _pending, []
+    if not recs:
         return
     try:
         with _locked(p):
             now = time.time()
             d = {k: v for k, v in _seen(p).items()
                  if isinstance(v, dict) and isinstance(v.get("at"), (int, float)) and now - v["at"] < SEEN_DAYS * 86400}
-            key = rec.pop("key")
-            d[key] = {**rec, "at": now}
+            for rec in recs:
+                d[rec.pop("key")] = {**rec, "at": now}
             d = dict(sorted(d.items(), key=lambda kv: kv[1]["at"])[-SEEN_MAX:])
             f = _seen_file(p)
             tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
@@ -342,11 +409,11 @@ def _locked(p, timeout: float = 1.0):
 
 
 def took_over_from(p, agent: str, session: str) -> dict | None:
-    """The notice that `agent` session `session` was opened with, if it is in the hub: {"from", "session"}."""
-    for v in _seen(p).values():
-        if isinstance(v, dict) and v.get("by") == agent and v.get("by_session") == session:
-            return {"from": v.get("from"), "session": v.get("session")}
-    return None
+    """The notice that `agent` session `session` was opened with, if it is in the hub: {"from", "session"}. None when
+    it named two stops: which one the person picked is not known."""
+    got = [v for v in _seen(p).values()
+           if isinstance(v, dict) and v.get("by") == agent and v.get("by_session") == session]
+    return {"from": got[0].get("from"), "session": got[0].get("session")} if len(got) == 1 else None
 
 
 # ------------------------------------------------------------------ the notice
@@ -405,98 +472,212 @@ def _quote(text: str) -> str:
     return t if len(t) <= 100 else t[:99] + "…"
 
 
-def _own_find(rd: Reader) -> bool:
-    """Can this reader's `find` leave out named sessions (`skip`)? Only then are a tool's own sessions looked at."""
-    import inspect
+@dataclass(frozen=True)
+class _Stop:
+    """One unfinished turn that may be offered."""
+    tool: str
+    file: Path
+    sid: str
+    mtime: float
+    verdict: str
+    st: dict
+    key: str
+    where: tuple                    # names of the projects it worked on, below the folder it was opened in
+    above: bool                     # opened further up than this workspace
+
+
+def _folder(text, base: str = "") -> Path | None:
     try:
-        return "skip" in inspect.signature(rd.find).parameters
-    except (TypeError, ValueError):
-        return False
+        p = Path(base, text) if base else Path(text)
+        return Path(os.path.realpath(p)) if p.is_absolute() else None
+    except (OSError, ValueError, TypeError):
+        return None
 
 
-def _stops(rds: list[tuple[str, Reader]], folders: list[Path], deadline: float, me: str = "",
-           current: Callable[[], str] | None = None):
-    """(other, file, session id, mtime, size, state) of each tool's newest main session here, newest first, whatever
-    its verdict. A tool that started this process, or whose reader fails, is left out. `me`'s own sessions (#1693) are
-    looked at only when `current()` names the conversation now starting (it is left out) and its reader can skip it:
-    its parent variables are then this very conversation's, so they do not leave it out."""
-    found = []
-    for name, rd in rds:
+def _within(d: Path, top: Path) -> bool:
+    a, b = os.path.normcase(d), os.path.normcase(top)
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+def _project_of(d: Path, opened: Path) -> Path:
+    """The project a folder below `opened` is in: the nearest folder holding `.git`, else the first one below
+    `opened` (`opened` itself when it is part of a repository)."""
+    x = d
+    while not _same(x, opened) and x != x.parent:
+        if (x / ".git").exists():
+            return x
+        x = x.parent
+    top = (scope(opened) or [opened])[-1]
+    if (top / ".git").exists() or _same(d, opened):
+        return opened
+    return Path(opened, d.parts[len(opened.parts)])
+
+
+def _same(a: Path, b: Path) -> bool:
+    return os.path.normcase(a) == os.path.normcase(b)
+
+
+def projects(st: dict, opened: Path) -> list[tuple[Path, Path]]:
+    """(folder worked in, its project) for what the unfinished turn worked on below the folder its session was opened
+    in: the folder it last worked in (of 160 real stops opened further up, all stood in the project itself or below it,
+    #1790); while that is still the folder it was opened in, where the files it changed are. What it said does not
+    count."""
+    opened = Path(os.path.realpath(opened))
+    cwd = _folder(st["cwd"]) if st["cwd"] else opened
+    if cwd and _within(cwd, opened) and not _same(cwd, opened):
+        dirs = [cwd]
+    else:
+        files = (_folder(x, str(cwd or opened)) for x in st["files"])
+        dirs = [d for d in dict.fromkeys(f.parent for f in files if f) if _within(d, opened)]
+    return [(d, _project_of(d, opened)) for d in dirs[-20:]]
+
+
+def _worked_here(folders: list[Path], worked: list[tuple[Path, Path]]) -> bool:
+    """Was it this workspace? Its own project, or a folder below the one we are in that is no project of its own."""
+    start, top = folders[0], folders[-1]
+    return any(_same(root, top) or _within(d, start) and _within(start, root) for d, root in worked)
+
+
+def _names(opened: Path, worked: list[tuple[Path, Path]]) -> tuple:
+    opened = Path(os.path.realpath(opened))
+    return tuple(dict.fromkeys(str(Path(*root.parts[len(opened.parts):])) for _, root in reversed(worked)
+                               if not _same(root, opened)))[:2]
+
+
+def above(folders: list[Path]) -> list[Path]:
+    """The folders further up than this workspace, up to the home folder (or the drive's top outside it): people open
+    a tool there and work on a project below."""
+    home, out = Path.home().resolve(), []
+    for x in folders[-1].parents:
+        if x in home.parents:
+            break
+        out.append(x)
+    return out
+
+
+def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, skip, own: bool,
+             found: list[_Stop], others: list[float]) -> None:
+    """Add this tool's unfinished turns here to `found`, newest first, and the times of its other sessions here to
+    `others`. The newest session counts with or without a stop mark; an older one without a mark only once it is
+    quiet for OLDER_QUIET_S (another window may still be working)."""
+    up = above(folders)
+    at_top = {os.path.normcase(x) for x in up}
+    newest, seen, mine, looked = True, _seen(p), 0, 0
+    for f, sid, mtime, size, opened in rd.find(folders, deadline, skip, up):
+        if looked >= LOOK or mine >= SHOW:
+            return
+        check(deadline)
+        f, sid = Path(f), str(sid or "")
         try:
-            if name == me:
-                sid = current() if current and _own_find(rd) else ""
-                if not sid:
-                    continue
-                hit = rd.find(folders, deadline, skip={sid})
-            elif any(os.environ.get(k) for k in rd.parent_env):
-                continue
-            else:
-                hit = rd.find(folders, deadline)
-            if hit:
-                f, sid, mtime, size = hit
-                found.append((name, rd, Path(f), str(sid or ""), float(mtime), int(size)))
+            st = rd.read(f, int(size), deadline)
         except (_Late, hookbudget.Exhausted):
             raise
-        except Exception as e:  # noqa: BLE001 — one tool's reader must not hide another's stop
-            hooktimeout.note(e, f"takeover find {name}")
-            continue
-    for name, rd, f, sid, mtime, size in sorted(found, key=lambda x: x[4], reverse=True):
-        try:
-            st = rd.read(f, size, deadline)
-        except (_Late, hookbudget.Exhausted):
-            raise
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:  # noqa: BLE001 — one damaged file must not hide the others
             hooktimeout.note(e, f"takeover read {name}")
             continue
-        yield name, f, sid, mtime, size, st
+        v, higher = verdict(st), os.path.normcase(opened) in at_top
+        worked = projects(st, opened) if v else []
+        if higher and not (v and _worked_here(folders, worked)):
+            continue                                    # opened further up, and not (or not known to be) about this
+        looked += 1
+        quiet = time.time() - mtime
+        first, newest = newest, False
+        if v is None or _age(st, mtime) > MAX_AGE_S \
+                or v == "open" and quiet < max(OWN_QUIET_S if own else 0, 0 if first else OLDER_QUIET_S):
+            others.append(mtime)
+            continue
+        key = digest(f"{name}|{sid or f.name}|{st['key'] or (size if v == 'stopped' else 'open')}"
+                     + ("|open" if own and v == "open" else ""))   # its own: a later stop of that turn is said again
+        if key in seen:
+            others.append(mtime)
+            continue
+        mine += 1
+        found.append(_Stop(name, f, sid, mtime, v, st, key, () if higher else _names(opened, worked), higher))
+
+
+def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[[], str]) -> tuple[list, list]:
+    """(the unfinished turns to offer, newest first and at most SHOW; the times of the other sessions here). A tool
+    that started this process, or whose reader fails, is left out. `me`'s own sessions (#1693) are looked at only when
+    `starting()` names the conversation now starting (it is left out): its parent variables are then this very
+    conversation's, so they do not leave it out. Out of time with something found: that is offered."""
+    found, others = [], []
+    try:
+        for name, rd in readers(me, own=True):
+            own = name == me
+            sid = starting() if own else ""
+            if not sid if own else any(os.environ.get(k) for k in rd.parent_env):
+                continue
+            try:
+                _of_tool(name, rd, folders, deadline, p, frozenset({sid} if own else ()), own, found, others)
+            except (_Late, hookbudget.Exhausted):
+                raise
+            except Exception as e:  # noqa: BLE001 — one tool's reader must not hide another's stop
+                hooktimeout.note(e, f"takeover find {name}")
+    except _Late:
+        if not found:
+            raise
+    found.sort(key=lambda x: (x.mtime, x.sid), reverse=True)
+    return found[:SHOW], others + [x.mtime for x in found[SHOW:]]
+
+
+def _note(s: _Stop, others: list[float], p, lang: str) -> str:
+    """What the person needs besides the quote: where it was opened or what it was changing, and that a newer
+    conversation here may have gone on with it."""
+    from .lang import say
+    out = [say("takeover_note_above", p, lang=lang)] if s.above else \
+        [say("takeover_note_where", p, lang=lang, where=_quote(", ".join(s.where)))] if s.where else []
+    if any(t > s.mtime for t in others):
+        out.append(say("takeover_note_newer", p, lang=lang))
+    return "".join(out)
+
+
+def _say(s: _Stop, me: str, others: list[float], p, lang: str, row: bool = False) -> str:
+    from .lang import say
+    cmd = f"ccx handoff --from-transcript {s.tool}" \
+        + (f" --session {s.sid}" if _SESSION_ID.fullmatch(s.sid) else "") + f" --to {me} --print"
+    why, stopped = s.st["why"], s.verdict == "stopped"
+    params = dict(other=s.tool, ago=_ago(_age(s.st, s.mtime), lang), ask=_quote(s.st["ask"]) or "?", cmd=cmd,
+                  note=_note(s, others, p, lang),
+                  why=say(f"takeover_why_{why or 'error'}", p, lang=lang) if stopped else "",
+                  maybe="" if stopped else say("takeover_open_maybe" + (f"_{why}" if why in ("quota", "cut") else ""),
+                                               p, lang=lang))
+    if row:
+        return say("takeover_row" if stopped else "takeover_row_open", p, lang=lang, **params)
+    hint = "hint_takeover" + ("" if stopped else "_open") + ("_self" if s.tool == me else "")
+    return say(hint, p, lang=lang, **params)
 
 
 def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: float | None = None) -> str:
-    """The notice for `me`, or ''. The newest session that stopped mid-task wins: another tool's, or `me`'s own earlier
-    one when a new conversation starts (#1693); `commit(p)` afterwards marks it as shown."""
+    """The notice for `me`, or ''. The sessions that stopped mid-task here: another tool's, or `me`'s own earlier ones
+    when a new conversation starts (#1693); one gets the full notice, two a line each for the person to pick from.
+    `commit(p)` afterwards marks them as shown."""
     global _pending
     from .lang import current, say
-    _pending = None
+    _pending = []
     from . import quota_signals, transcript  # noqa: F401 — imported before the clock starts
-    rds = readers(me, own=True)                         # the readers' modules too
+    readers(me, own=True)                               # the readers' modules too
     deadline = deadline if deadline is not None else time.monotonic() + STEP_S
     got: dict = {}
 
-    def starting() -> str:                              # this conversation's id, from the hook's input (read once)
+    def given() -> dict:                                # the hook's input (read once)
         if "in" not in got:
             got["in"] = _hook_input() if hook is None else hook
-        if str(got["in"].get("source") or "") in NOT_NEW:
-            return ""                                   # it continues: its own earlier turns are its own context
-        return str(got["in"].get("session_id") or "")
+        return got["in"]
 
-    for other, f, sid, mtime, size, st in _stops(rds, folders, deadline, me, starting):
-        v = verdict(st)
-        age = _age(st, mtime)
-        if v is None or age > MAX_AGE_S:
-            continue
-        own = other == me
-        if own and v == "open" and time.time() - mtime < OWN_QUIET_S:
-            continue                                    # written just now: likely another window, still working
-        key = digest(f"{other}|{sid or f.name}|{st['key'] or (size if v == 'stopped' else 'open')}"
-                     + ("|open" if own and v == "open" else ""))   # its own: a later stop of that turn is said again
-        if key in _seen(p):
-            continue
-        hook = got["in"] if "in" in got else _hook_input() if hook is None else hook
-        if str(hook.get("source") or "") in NOT_NEW:
-            return ""
-        _pending = {"key": key, "from": other, "session": sid, "by": me,
-                    "by_session": str(hook.get("session_id") or "")}
-        lang = current(p)
-        cmd = f"ccx handoff --from-transcript {other}" \
-            + (f" --session {sid}" if _SESSION_ID.fullmatch(sid or "") else "") + f" --to {me} --print"
-        params = dict(other=other, ago=_ago(age, lang), ask=_quote(st["ask"]) or "?", cmd=cmd)
-        self_ = "_self" if own else ""
-        if v == "stopped":
-            return say(f"hint_takeover{self_}", p, lang=lang, why=say(f"takeover_why_{st['why'] or 'error'}", p, lang=lang),
-                       **params)
-        maybe = say("takeover_open_maybe_quota" if st["why"] == "quota" else "takeover_open_maybe", p, lang=lang)
-        return say(f"hint_takeover_open{self_}", p, lang=lang, maybe=maybe, **params)
-    return ""
+    def starting() -> str:                              # this conversation's id
+        # one that continues: its own earlier turns are its own context
+        return "" if _continues(given()) else str(given().get("session_id") or "")
+
+    stops, others = _stops(me, folders, p, deadline, starting)
+    if not stops or _continues(given()):
+        return ""
+    _pending = [{"key": s.key, "from": s.tool, "session": s.sid, "by": me,
+                 "by_session": str(given().get("session_id") or "")} for s in stops]
+    lang = current(p)
+    if len(stops) == 1:
+        return _say(stops[0], me, others, p, lang)
+    one, two = (_say(s, me, others, p, lang, row=True) for s in stops)
+    return say("hint_takeover_two", p, lang=lang, one=one, two=two)
 
 
 def scope(cwd: Path) -> list[Path]:
@@ -575,7 +756,7 @@ def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict |
     workspace (`scope`), or on any failure (noted, never raised). `skip`: a handoff to me or a relay notice already
     covers it; nothing is shown or marked (it comes at a later start). `hook`: the hook's input if already read."""
     global _pending
-    _pending = None
+    _pending = []
     try:
         if not receives(me) or os.environ.get("CCX_ROLE") == "subagent" or not on(p):
             return ""
@@ -589,7 +770,7 @@ def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict |
     except hookbudget.Exhausted:
         raise
     except _Late:
-        _pending = None
+        _pending = []
         hooktimeout.note("Late", "takeover notice")      # counted in `ccx doctor`, as a step that ran out of time
         try:
             return "" if _continues(hook) else late_line(me, p, hook)
@@ -597,6 +778,6 @@ def start_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict |
             hooktimeout.note(e, "takeover late line")
             return ""
     except Exception as e:  # noqa: BLE001 — never break session start
-        _pending = None
+        _pending = []
         hooktimeout.note(e, "takeover notice")
         return ""

@@ -1,0 +1,389 @@
+"""#1790: what 256 real usage-limit stops looked like and the takeover notice missed: opened in a folder further up,
+a brief-like first message, the limit hit again at once, a newer conversation in the same folder. And what must stay
+silent around them. Synthetic session files only (an isolated CODEX_HOME, CLAUDE_CONFIG_DIR and hub)."""
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+from unittest import mock
+
+from test_takeover import (AFTER_CODEX, CSID, DONE_CLAUDE, DONE_CODEX, HOUR, QUOTA_CLAUDE, QUOTA_CODEX, SID, TOOL,
+                           WORK, Base, claude_lines, codex_lines, started, tool)
+from test_takeover_antigravity import CID, Base as AgyBase, result, step, user
+
+S2 = "66666666-1d2b-4c3d-9e4f-001122334455"
+S3 = "77777777-1d2b-4c3d-9e4f-001122334455"
+STOPPED = "claude's session in this folder stopped mid-task"
+OPEN = "claude's session in this folder is mid-task with no finish mark"
+ABOVE = "opened in a folder further up"
+NEWER = "There is a newer conversation here since"
+TWO = "two pieces of work stopped mid-task here"
+ESC = {"type": "user", "message": {"role": "user", "content": [
+    {"type": "text", "text": "[Request interrupted by user]"}]}}
+
+
+def edit(path, name="Edit"):
+    key = "notebook_path" if name == "NotebookEdit" else "file_path"
+    return [{"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "e1", "name": name, "input": {key: str(path)}}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "e1", "content": "ok"}]}}]
+
+
+def said(text, uuid):
+    return {"type": "user", "uuid": uuid, "message": {"role": "user", "content": text}}
+
+
+class Tree(Base):
+    """up/ (where the person opens their tools) holding the repositories up/one and up/two and a plain folder."""
+
+    def setUp(self):
+        super().setUp()
+        self.up = self.work.resolve() / "up"
+        self.one, self.two, self.plain = self.up / "one", self.up / "two", self.up / "plain"
+        for d in (self.one / "src", self.two, self.plain / "deep"):
+            d.mkdir(parents=True)
+        for d in (self.one, self.two):
+            (d / ".git").mkdir()
+
+    def at(self, folder, as_="codex", hook=None):
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "mem", "delta", "--as", as_], cwd=folder,
+                           env=self.env, capture_output=True, text=True, encoding="utf-8",
+                           input=json.dumps(hook) if hook else "")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def opened_up(self, *lines, cwd=None, ask="fix the parser", **kw):
+        """A session opened in up/; `cwd`: the folder its records after the first name."""
+        first, *rest = claude_lines(*lines, ask=ask)
+        rest = [{"cwd": str(cwd), **x} for x in rest] if cwd else rest
+        return self.claude([first, *rest], folder=self.up, **kw)
+
+
+class TestOpenedFurtherUp(Tree):
+    def test_work_in_this_project_is_offered_here(self):
+        self.opened_up(*edit(self.one / "src" / "parser.py"), QUOTA_CLAUDE)
+        out = self.at(self.one)
+        self.assertIn(STOPPED, out)
+        self.assertIn(ABOVE, out)
+        self.assertIn(f"--from-transcript claude --session {CSID} --to codex --print", out)
+        self.assertNotIn("claude's session", self.at(self.one))                  # once
+
+    def test_from_a_folder_inside_the_project_too(self):
+        self.opened_up(*edit(self.one / "README.md"), QUOTA_CLAUDE)
+        self.assertIn(STOPPED, self.at(self.one / "src"))
+
+    def test_the_other_project_is_told_nothing(self):
+        self.opened_up(*edit(self.one / "src" / "parser.py"), QUOTA_CLAUDE)
+        self.assertNotIn("claude's session", self.at(self.two))
+
+    def test_commands_alone_count_where_they_last_ran(self):
+        self.opened_up(*tool("Bash"), QUOTA_CLAUDE, cwd=self.one)
+        self.assertNotIn("claude's session", self.at(self.two))
+        self.assertIn(STOPPED, self.at(self.one))
+
+    def test_where_it_stood_decides_before_the_files_it_changed(self):
+        """A note written elsewhere on the way does not hide the project it was working in."""
+        self.opened_up(*edit(self.up / "notes" / "log.md"), *edit(self.two / "a.py"), QUOTA_CLAUDE, cwd=self.one)
+        self.assertNotIn("claude's session", self.at(self.two))
+        self.assertIn(STOPPED, self.at(self.one))
+
+    def test_standing_in_a_folder_inside_the_project(self):
+        self.opened_up(*tool("Bash"), QUOTA_CLAUDE, cwd=self.one / "src")
+        self.assertIn(STOPPED, self.at(self.one))
+
+    def test_only_the_unfinished_turn_counts(self):
+        """The turn before it changed project one and finished; the unfinished one is about project two."""
+        self.opened_up(*edit(self.one / "a.py"), DONE_CLAUDE, said("now the other one", "u-2"),
+                       *edit(self.two / "b.py"), QUOTA_CLAUDE)
+        self.assertNotIn("claude's session", self.at(self.one))
+        self.assertIn("now the other one", self.at(self.two))
+
+    def test_naming_reading_or_finishing_is_nothing_to_take_over(self):
+        read = tool("Read")
+        read[0]["message"]["content"][1]["input"]["file_path"] = str(self.one / "a.py")
+        for i, lines in enumerate(([*read, QUOTA_CLAUDE], [*edit(self.one / "a.py"), DONE_CLAUDE],
+                                   [*edit(self.one / "a.py"), ESC], [*tool("Bash"), QUOTA_CLAUDE])):
+            self.opened_up(*lines, ask=f"look at {self.one}")
+            self.assertNotIn("claude's session", self.at(self.one), i)
+
+    def test_a_folder_with_no_repository(self):
+        self.opened_up(*edit(self.plain / "deep" / "notes.md"), QUOTA_CLAUDE)
+        self.assertNotIn("claude's session", self.at(self.one))
+        self.assertIn(STOPPED, self.at(self.plain))
+
+    def test_a_worktree_inside_the_project_is_its_own(self):
+        wt = self.one / ".wt" / "w1"
+        wt.mkdir(parents=True)
+        (wt / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+        self.opened_up(*edit(wt / "a.py"), QUOTA_CLAUDE)
+        self.assertNotIn("claude's session", self.at(self.one))
+        self.assertIn(STOPPED, self.at(wt))
+
+    def test_stopped_and_opened_again_further_up_names_the_project(self):
+        """The usual way: both tools are opened in the folder further up. Offered, with what it was working on."""
+        self.opened_up(*edit(self.one / "src" / "parser.py"), QUOTA_CLAUDE)
+        out = self.at(self.up)
+        self.assertIn(STOPPED, out)
+        self.assertIn("it was working on: one.", out)
+        self.assertNotIn(ABOVE, out)
+
+    def test_so_does_the_same_tool(self):
+        self.opened_up(*tool("Bash"), QUOTA_CLAUDE, cwd=self.two)
+        out = self.at(self.up, "claude", hook={"source": "startup", "session_id": "new-conversation-0001"})
+        self.assertIn("an earlier claude conversation in this folder", out)
+        self.assertIn("it was working on: two.", out)
+
+    def test_opened_in_its_own_project_names_none(self):
+        self.claude(claude_lines(*edit(self.one / "src" / "parser.py"), QUOTA_CLAUDE), folder=self.one)
+        out = self.at(self.one)
+        self.assertIn(STOPPED, out)
+        self.assertNotIn("it was working on", out)
+
+    def test_work_in_a_project_below_is_not_looked_for_from_further_up(self):
+        self.claude(claude_lines(*edit(self.one / "a.py"), QUOTA_CLAUDE), folder=self.one)
+        self.assertNotIn("claude's session", self.at(self.up))
+
+    def test_the_read_command_finds_it_from_the_project(self):
+        self.opened_up(*edit(self.one / "src" / "parser.py"), QUOTA_CLAUDE)
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "handoff", "--from-transcript", "claude",
+                            "--session", CSID, "--to", "codex", "--print"], cwd=self.one, env=self.env,
+                           capture_output=True, text=True, encoding="utf-8", input="")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("fix the parser", r.stdout)
+
+    def test_codex_by_its_patch_and_by_its_working_folder(self):
+        patch = {"type": "response_item", "payload": {
+            "type": "custom_tool_call", "name": "apply_patch",
+            "input": f"*** Begin Patch\n*** Update File: {self.one / 'src' / 'a.py'}\n@@\n-a\n+b\n*** End Patch"}}
+        shell = {"type": "response_item", "payload": {
+            "type": "function_call", "name": "shell", "arguments": json.dumps({"command": ["ls"],
+                                                                               "workdir": str(self.two)})}}
+        self.codex(codex_lines(patch, QUOTA_CODEX, cwd=str(self.up)))
+        self.assertNotIn("codex's session", self.at(self.two, "claude"))
+        self.assertIn("codex's session in this folder stopped mid-task", self.at(self.one, "claude"))
+        meta, *rest = codex_lines(shell, QUOTA_CODEX, cwd=str(self.up))
+        meta["payload"]["id"] = S2
+        self.codex([meta, *rest], name=f"rollout-2-{S2}.jsonl")
+        self.assertIn("codex's session in this folder stopped mid-task", self.at(self.two, "claude"))
+
+    def test_above_ends_at_the_home_folder(self):
+        from ccx import takeover as tk
+        with mock.patch.object(Path, "home", return_value=self.up):
+            self.assertEqual(tk.above([self.one / "src", self.one]), [self.up])
+        home = self.up.parent / "home"
+        with mock.patch.object(Path, "home", return_value=home):             # not below home: up to the top
+            self.assertEqual(tk.above([self.one])[0], self.up)
+
+    def test_a_busy_folder_further_up_does_not_crowd_this_one_out(self):
+        self.claude(claude_lines(*edit(self.one / "a.py"), QUOTA_CLAUDE), folder=self.one, age=3 * HOUR)
+        for i in range(25):
+            self.opened_up(*TOOL, DONE_CLAUDE, sid=f"99999999-1d2b-4c3d-9e4f-0000000000{i:02d}", age=60 + i)
+        self.assertIn(STOPPED, self.at(self.one))
+
+
+class TestBriefLikeFirstMessage(Base):
+    def test_a_pasted_brief_is_the_persons_own_session(self):
+        for i, ask in enumerate(("# 任务\n把解析器修好", "你是这个项目的主统筹，接着做", "Task:\nfix the parser",
+                                 "Background (from the session that started this one): fix the parser")):
+            self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask=ask, uuid=f"u-{i}"))
+            self.assertIn(STOPPED, self.delta("codex"), ask)
+
+    def test_only_a_mark_leaves_it_out(self):
+        for name in ("cli", "claude-desktop", "claude-vscode", "remote_projects"):
+            self.claude([{**x, "entrypoint": name} for x in claude_lines(*TOOL, QUOTA_CLAUDE, uuid=name)])
+            self.assertIn(STOPPED, self.delta("codex"), name)
+        for name in ("sdk-cli", "sdk-ts", "sdk-py"):
+            self.claude([{**x, "entrypoint": name} for x in claude_lines(*TOOL, QUOTA_CLAUDE, uuid=name)])
+            self.assertNotIn("claude's session", self.delta("codex"), name)
+
+    def test_every_prompt_ccx_sends_first_carries_its_mark(self):
+        from ccx import prompts, takeover as tk
+        for text in (prompts.PROMPT, prompts.PROMPT_SLIM):
+            self.assertTrue(tk.started_by_ccx(text), text[:80])
+        self.assertFalse(tk.started_by_ccx("why does it say [ccx sub-task] here?"))
+
+
+class TestLimitHitAgainAtOnce(Base):
+    AGAIN = [said("still there? go on with it please", "u-2"), QUOTA_CLAUDE]
+
+    def test_the_unfinished_turn_before_is_offered_and_quoted(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, *self.AGAIN))
+        out = self.delta("codex")
+        self.assertIn(STOPPED, out)
+        self.assertIn("fix the parser and add tests", out)
+        self.assertNotIn("still there?", out)
+
+    def test_many_tries_are_one_stop(self):
+        f = self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        self.assertIn(STOPPED, self.delta("codex"))
+        self._append(f, [x for i in range(9) for x in (said("continue", f"u-{i + 2}"), QUOTA_CLAUDE)])
+        self.assertNotIn("claude's session", self.delta("codex"))                # already told
+        self._append(f, [said("now go on", "u-20"), *TOOL, QUOTA_CLAUDE])
+        self.assertIn("now go on", self.delta("codex"))                          # worked on and stopped again
+
+    def test_the_handoff_shows_what_was_asked_not_the_tries(self):
+        self.claude(claude_lines(*TOOL, DONE_CLAUDE, said("now port the lexer", "u-2"), *TOOL, QUOTA_CLAUDE,
+                                 *[x for i in range(9) for x in (said("continue", f"u-{i + 3}"), QUOTA_CLAUDE)]))
+        r = self.ccx("handoff", "--from-transcript", "claude", "--session", CSID, "--to", "codex", "--print")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        recent = r.stdout.partition("## The person's recent messages")[2].partition("\n## ")[0]
+        self.assertEqual(recent.split("\n")[1:4],
+                         ["- fix the parser and add tests", "- now port the lexer", "- continue"], recent)
+
+    def test_tries_that_fill_the_tail(self):
+        long = "x" * 9000
+        tries = [x for i in range(40) for x in (said(f"continue {long}", f"u-{i + 2}"), QUOTA_CLAUDE)]
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, *tries))
+        out = self.delta("codex")
+        self.assertIn(STOPPED, out)
+        self.assertIn("fix the parser and add tests", out)
+
+    def test_no_reply_at_all_yet(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, self.AGAIN[0]))
+        out = self.delta("codex")
+        self.assertIn(OPEN, out)
+        self.assertIn("fix the parser and add tests", out)
+
+    def test_finished_or_stopped_by_the_person_in_between_ends_it(self):
+        for i, end in enumerate((DONE_CLAUDE, ESC)):
+            self.claude(claude_lines(*TOOL, end, *self.AGAIN, uuid=f"a-{i}"))
+            self.assertNotIn("claude's session", self.delta("codex"), end)
+
+    def test_answered_after_the_stop_ends_it(self):
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, said("never mind, what is left?", "u-2"), DONE_CLAUDE,
+                                 said("ok", "u-3"), QUOTA_CLAUDE))
+        self.assertNotIn("claude's session", self.delta("codex"))
+
+    def test_the_very_first_message_hitting_the_limit_is_nothing(self):
+        self.claude(claude_lines(QUOTA_CLAUDE, *self.AGAIN))
+        self.assertNotIn("claude's session", self.delta("codex"))
+
+    def test_codex_too(self):
+        ask = {"type": "event_msg", "payload": {"type": "user_message", "message": "go on please"}}
+        again = [started("turn-2"), ask,
+                 {**QUOTA_CODEX, "payload": {**QUOTA_CODEX["payload"], "turn_id": "turn-2"}}, *AFTER_CODEX]
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, *again, cwd=self.cwd))
+        out = self.delta("claude")
+        self.assertIn("codex's session in this folder stopped mid-task", out)
+        self.assertIn("fix the parser and add tests", out)
+        self.codex(codex_lines(*WORK, DONE_CODEX, *again, cwd=self.cwd, ask="other"), name=f"rollout-3-{S3}.jsonl")
+        self.assertNotIn("codex's session", self.delta("claude"))
+
+
+class TestMoreThanOneConversation(Base):
+    def old(self, *tail, age=3 * HOUR):
+        return self.claude(claude_lines(*TOOL, *tail, ask="the older one: port the lexer"), age=age, sid=S2)
+
+    def test_an_older_stop_behind_a_finished_one_is_offered_with_a_word_of_care(self):
+        self.old(QUOTA_CLAUDE)
+        self.claude(claude_lines(*TOOL, DONE_CLAUDE), age=HOUR)
+        out = self.delta("codex")
+        self.assertIn(STOPPED, out)
+        self.assertIn("the older one: port the lexer", out)
+        self.assertIn(NEWER, out)
+        self.assertNotIn(TWO, out)
+
+    def test_no_word_of_care_without_a_newer_one(self):
+        self.claude(claude_lines(*TOOL, DONE_CLAUDE), age=9 * HOUR, sid=S2)
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+        self.assertNotIn(NEWER, self.delta("codex"))
+
+    def test_two_stops_are_listed_once_for_the_person_to_pick(self):
+        self.old(QUOTA_CLAUDE)
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=HOUR)
+        out = self.start_claude()
+        self.assertIn(TWO, out)
+        self.assertLess(out.index("1. codex"), out.index("2. claude"))           # newest first
+        self.assertIn("do not choose for them", out)
+        for sid, name in ((SID, "codex"), (S2, "claude")):
+            self.assertIn(f"`ccx handoff --from-transcript {name} --session {sid} --to claude --print`", out)
+        self.assertNotIn("mid-task", self.start_claude())                         # both marked as shown
+
+    def start_claude(self):
+        return self.delta("claude", hook={"source": "startup", "session_id": "new-conversation-0001"})
+
+    def test_three_stops_two_now_the_third_next_time(self):
+        self.old(QUOTA_CLAUDE)
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="the second"), age=2 * HOUR, sid=S3)
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="the newest"), age=HOUR)
+        first, second = self.delta("codex"), self.delta("codex")
+        self.assertIn("the newest", first)
+        self.assertIn("the second", first)
+        self.assertNotIn("the older one", first)
+        self.assertIn("the older one", second)
+        self.assertNotIn(TWO, second)
+        self.assertNotIn("mid-task", self.delta("codex"))
+
+    def test_an_older_one_with_no_stop_mark_counts_only_when_long_quiet(self):
+        self.claude(claude_lines(*TOOL, DONE_CLAUDE), age=60)
+        self.old(age=20 * 60)                                                    # another window may still be at it
+        self.assertNotIn("claude's session", self.delta("codex"))
+        self.old(age=40 * 60)
+        self.assertIn(OPEN, self.delta("codex"))
+
+    def test_which_of_two_was_taken_is_not_guessed(self):
+        from ccx import takeover as tk
+        from ccx.config import paths
+        self.old(QUOTA_CLAUDE)
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=HOUR)
+        self.start_claude()
+        with mock.patch.dict(os.environ, self.env):
+            self.assertIsNone(tk.took_over_from(paths(), "claude", "new-conversation-0001"))
+
+    def test_out_of_time_with_one_found_still_offers_it(self):
+        from ccx import takeover as tk
+        from ccx.config import paths
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=HOUR)
+        self.old(QUOTA_CLAUDE)
+        real = tk.readers
+
+        def slow(me, own=False):
+            def late(*a):
+                raise tk.Late()
+                yield
+            return [(n, r if n == "codex" else tk.Reader(find=late, read=r.read))
+                    for n, r in sorted(real(me, own), key=lambda x: x[0] != "codex")]
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(tk, "readers", slow):
+            out = tk.notice("claude", [self.work.resolve()], paths(),
+                            hook={"source": "startup", "session_id": "new-conversation-0001"},
+                            deadline=time.monotonic() + 30)
+        self.assertIn("codex's session in this folder stopped mid-task", out)
+
+
+class TestAntigravity(AgyBase):
+    def setUp(self):
+        super().setUp()
+        self.up = self.work.resolve() / "up"
+        self.one = self.up / "one"
+        (self.one / ".git").mkdir(parents=True)
+
+    def at(self, folder):
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "mem", "delta", "--as", "claude"], cwd=folder,
+                           env=self.env, capture_output=True, text=True, encoding="utf-8",
+                           input=json.dumps({"source": "startup", "session_id": "s-new"}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def test_opened_further_up_by_the_files_it_changed(self):
+        self.conversation(user("fix it"), step(("edit_file", {"Path": str(self.one / "a.py")})), result(),
+                          folder=self.up)
+        self.assertIn("antigravity's session in this folder is mid-task", self.at(self.one))
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "handoff", "--from-transcript", "antigravity",
+                            "--session", CID, "--to", "claude", "--print"], cwd=self.one, env=self.env,
+                           capture_output=True, text=True, encoding="utf-8", input="")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        self.assertIn("fix it", r.stdout)
+
+    def test_another_message_that_got_no_work_done(self):
+        self.conversation(user("add a delimiter"), step(("edit_file", {"Path": "a.py"})), result(), user("go on?", 5),
+                          result(6, error="usage limit reached"))
+        out = self.at(self.work)
+        self.assertIn("antigravity's session in this folder is mid-task", out)
+        self.assertIn("add a delimiter", out)
+
+    def test_a_pasted_brief_is_the_persons_own(self):
+        self.conversation(user("# Task\nadd a delimiter"), step(("edit_file", {"Path": "a.py"})), result())
+        self.assertIn("antigravity's session in this folder is mid-task", self.at(self.work))

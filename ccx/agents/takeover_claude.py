@@ -13,10 +13,11 @@ from pathlib import Path
 
 from .. import takeover as tk
 
-MAX_FILES = 20              # files looked at before giving up
+MAX_FILES = 20              # files looked at before giving up (as many again among those opened further up)
 HEAD = 64 * 1024            # bytes of a file's start read to tell a delegated session
 # what counts as work: changing files or running commands (or a sub-agent doing that); reading does not
 WORK = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "Task", "Agent"}
+CHANGES = {"Edit", "Write", "MultiEdit", "NotebookEdit"}       # those that name the file they change
 ASK = {"AskUserQuestion", "ExitPlanMode"}
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")   # set for a process Claude Code started (its Bash tool)
 
@@ -29,44 +30,51 @@ def _text(content) -> str:
     return ""
 
 
-def _main_here(f: Path, here: set[str]) -> bool:
-    """Is f a main session begun in exactly one of these folders? From its first HEAD bytes: the first record's `cwd`
-    must be one of them (the folder name Claude Code files it under is lossy: `a-b` and `a/b` share one; no `cwd` in
-    those bytes: not counted), and its first real user turn is not a task brief (a session another agent started)."""
-    from ..transcript import _TASK_BRIEF, _resolved, _user_text
+def _main_here(f: Path, here) -> str:
+    """The folder f was opened in, when it is a main session begun in exactly one of these; "" otherwise. From its
+    first HEAD bytes: the first record's `cwd` must be one of them (the folder name Claude Code files it under is
+    lossy: `a-b` and `a/b` share one; no `cwd` in those bytes: not counted), and no program started it: `entrypoint`
+    does not begin with "sdk-" (what `claude -p` and the Agent SDK write; a window a person opened says "cli",
+    "claude-desktop" and the like) and its first real user turn does not begin with ccx's own mark."""
+    from ..transcript import _resolved, _user_text
     try:
         with open(f, "rb") as fh:
             lines = tk.split_lines(fh.read(HEAD).decode("utf-8", "replace"))
     except OSError:
-        return False
-    cwd_seen = False
+        return ""
+    opened = ""
     for line in lines:
         e = tk.parse_line(line)
         if not isinstance(e, dict):
             continue
-        if not cwd_seen and isinstance(e.get("cwd"), str) and e["cwd"]:
-            if _resolved(e["cwd"]) not in here:
-                return False
-            cwd_seen = True
+        if str(e.get("entrypoint") or "").startswith("sdk-"):
+            return ""
+        if not opened and isinstance(e.get("cwd"), str) and e["cwd"]:
+            opened = _resolved(e["cwd"])
+            if opened not in here:
+                return ""
         if e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain"):
             continue
         msg = e.get("message") if isinstance(e.get("message"), dict) else {}
         text = _user_text(_text(msg.get("content")))
         if text:
-            return cwd_seen and not _TASK_BRIEF.search(text)
-    return cwd_seen
+            return "" if tk.started_by_ccx(text) else opened
+    return opened
 
 
-def find(folders: list[Path], deadline: float, skip=frozenset()) -> tuple[Path, str, float, int] | None:
+def find(folders: list[Path], deadline: float, skip=frozenset(), above=()):
     from ..config import claude_home
     from ..transcript import _resolved, claude_project_dirs
-    here = {_resolved(x) for x in folders}
-    dirs = list(dict.fromkeys(d for x in folders for d in claude_project_dirs(x, claude_home())))
-    for mtime, size, f in tk.recent_files((e for d in dirs for e in tk.jsonl_entries(d)), "", time.time())[:MAX_FILES]:
+    here = {_resolved(x): x for x in (*above, *folders)}
+    files, home, now = [], claude_home(), time.time()
+    for group in (folders, above):                      # apart: a busy folder further up does not crowd this one out
+        dirs = dict.fromkeys(d for x in group for d in claude_project_dirs(x, home))
+        files += tk.recent_files((e for d in dirs for e in tk.jsonl_entries(d)), "", now)[:MAX_FILES]
+    for mtime, size, f in sorted(dict.fromkeys(files), key=lambda x: x[0], reverse=True):
         tk.check(deadline)
-        if f.stem not in skip and _main_here(f, here):
-            return f, f.stem, mtime, size
-    return None
+        opened = "" if f.stem in skip else _main_here(f, here)
+        if opened:
+            yield f, f.stem, mtime, size, here[opened]
 
 
 def state(lines: list[str], st: dict | None = None) -> dict:
@@ -79,6 +87,7 @@ def state(lines: list[str], st: dict | None = None) -> dict:
         msg = e.get("message") if isinstance(e.get("message"), dict) else {}
         content = msg.get("content")
         blocks = [c for c in content if isinstance(c, dict)] if isinstance(content, list) else []
+        cwd = e.get("cwd") if isinstance(e.get("cwd"), str) else ""
         if e.get("type") == "user":
             raw = _text(content)
             if "[Request interrupted by user" in raw:
@@ -87,7 +96,7 @@ def state(lines: list[str], st: dict | None = None) -> dict:
                 continue
             ask = _user_text(raw)
             if ask:
-                st.update(turn="open", work=False, ask=ask, key=str(e.get("uuid") or e.get("timestamp") or ""))
+                tk.begin(st, ask=ask, key=str(e.get("uuid") or e.get("timestamp") or ""))
                 tk.stamp(e, st)
             elif any(c.get("type") == "tool_result" for c in blocks) and st["turn"] == "asking":
                 st["turn"] = "open"                     # the person answered; the agent goes on
@@ -103,8 +112,11 @@ def state(lines: list[str], st: dict | None = None) -> dict:
             elif uses:
                 st["work"] = st["work"] or any(u in WORK or u.endswith("apply_patch") for u in uses)
                 st["turn"] = "asking" if uses[-1] in ASK else "open"
+                tk.changed(st, (c["input"].get("file_path") or c["input"].get("notebook_path") for c in blocks
+                                if c.get("name") in CHANGES and isinstance(c.get("input"), dict)))
             elif text.strip():
                 st["turn"] = "done"
+        st["cwd"] = cwd or st["cwd"]                    # after `begin`, which keeps the folder of the turn before
     return st
 
 
@@ -128,26 +140,40 @@ def _work_line(line: bytes) -> bool:
 
 
 def read(f: Path, size: int, deadline: float) -> dict:
-    """The file's last TAIL bytes; when they hold no request and the turn is not already settled (finished, waiting
+    """Its last GLANCE bytes when they show the last turn over; else `_read` of the last TAIL bytes, and of LONG_TAIL
+    when those hold only requests that did no work."""
+    with open(f, "rb") as fh:
+        st = state(tk.tail(fh, size, tk.GLANCE)[1])
+        if tk.settled(st):
+            return st
+        st = _read(fh, size, deadline, tk.TAIL)
+        if tk.looks_back(st) and size > tk.TAIL:
+            st = _read(fh, size, deadline, tk.LONG_TAIL)
+    return tk.settle(st)
+
+
+def _read(fh, size: int, deadline: float, length: int) -> dict:
+    """The file's last `length` bytes; when they hold no request and the turn is not already settled (finished, waiting
     on the person, stopped by them), the last request further back (at most SCAN), for the quote and the turn's key,
     and whether the turn did any work between that request and the tail."""
-    with open(f, "rb") as fh:
-        start, lines = tk.tail(fh, size)
-        st = state(lines)
-        if start and not st["ask"] and st["turn"] in (None, "open", "stopped"):
-            at = tk.rfind_back(fh, start, deadline, (b'"user"',), _prompt)
-            if at is not None:
-                end = min(at + tk.WINDOW, start)
-                first = state(tk.lines_between(fh, at, end, True))
-                if first["ask"]:
-                    work = st["work"] or first["work"]
-                    if st["turn"] is None and first["turn"] is not None:
-                        st = state(lines, first)
-                    st.update(ask=first["ask"], key=first["key"], work=work or st["work"])
-                    if not st["work"] and st["turn"] in ("open", "stopped") and end < start:
-                        st["work"] = tk.rfind_back(fh, start, deadline, (b'"tool_use"',), _work_line,
-                                                   floor=at) is not None   # a line start; `end` may cut one
-        return st
+    start, lines = tk.tail(fh, size, length)
+    st = state(lines)
+    if start and not st["ask"] and st["turn"] in (None, "open", "stopped"):
+        at = tk.rfind_back(fh, start, deadline, (b'"user"',), _prompt)
+        if at is not None:
+            end = min(at + tk.WINDOW, start)
+            first = state(tk.lines_between(fh, at, end, True))
+            if first["ask"]:
+                work, files = st["work"] or first["work"], st["files"]
+                if st["turn"] is None and first["turn"] is not None:
+                    st = state(lines, dict(first))
+                st.update(ask=first["ask"], key=first["key"], work=work or st["work"], files=first["files"],
+                          cwd=st["cwd"] or first["cwd"], before=first["before"], unseen=first["unseen"])
+                tk.changed(st, files)
+                if not st["work"] and st["turn"] in ("open", "stopped") and end < start:
+                    st["work"] = tk.rfind_back(fh, start, deadline, (b'"tool_use"',), _work_line,
+                                               floor=at) is not None   # a line start; `end` may cut one
+    return st
 
 
 READER = tk.Reader(find=find, read=read, parent_env=PARENT_ENV)
