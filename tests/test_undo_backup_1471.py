@@ -180,7 +180,8 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
     def link_stat(path, *args, **kwargs):
         st = lstat(path, *args, **kwargs)
         if path in links:
-            return SimpleNamespace(st_mode=stat.S_IFLNK, st_dev=st.st_dev, st_ino=st.st_ino)
+            return SimpleNamespace(st_mode=stat.S_IFLNK, st_dev=st.st_dev, st_ino=st.st_ino, st_size=st.st_size,
+                                   st_mtime_ns=st.st_mtime_ns, st_ctime_ns=st.st_ctime_ns)
         return st
 
     def copy_link(source, tmp, *, follow_symlinks):
