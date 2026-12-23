@@ -5,6 +5,9 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from pathlib import Path
+
+from . import holds
 
 _WIN_PATHEXT = ".COM;.EXE;.BAT;.CMD"
 _LAUNCH_EXTS = (".exe", ".com")        # what CreateProcess itself adds to a bare name; .cmd/.bat go through cmd.exe
@@ -68,6 +71,13 @@ def exe_path(name: str) -> str:
         raise FileNotFoundError(f"{name} (.exe) not found on PATH")
     _EXE_CACHE[key] = found
     return found
+
+
+def git_exe(cwd: Path | str | None = None) -> str:
+    """`exe_path("git")` for a git command that runs in `cwd`: every one ccx starts in a project goes through here.
+    `holds.Held` while a person has to look at that repository's git settings first (#1656)."""
+    holds.free(cwd, "git")
+    return exe_path("git")
 
 
 def pid_alive(pid: int | None) -> bool:

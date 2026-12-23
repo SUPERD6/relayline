@@ -14,7 +14,7 @@ from pathlib import Path
 from .agents import all_adapters
 from .cliparts import Invocation, Outcome, decode_output, quota_hint
 from .config import loads_deep_safe
-from .osproc import exe_path, group_flags, kill_tree, pid_alive, which  # noqa: F401 — the names it had
+from .osproc import exe_path, git_exe, group_flags, kill_tree, pid_alive, which  # noqa: F401 — the names it had
 
 # what the adapters say, by agent name
 BUILDERS = {a.name: a.build for a in all_adapters()}
@@ -43,6 +43,18 @@ def real_objects(env: Mapping[str, str] | None = None, attrs: str | None = None)
     call that makes a run's worktree, records or compares its content, or merges it goes through here."""
     return {**(os.environ if env is None else env), "GIT_NO_REPLACE_OBJECTS": "1",
             **({"GIT_ATTR_SOURCE": attrs} if attrs else {})}
+
+
+class AsksFirst:
+    """`subprocess` for a skill script that ccx loads (the copy in the hub may be an older one): its git commands ask
+    first like ccx's own. `Held` is an OSError, which it takes for a missing git."""
+    def __getattr__(self, name: str):
+        return getattr(subprocess, name)
+
+    def run(self, argv, **kwargs):
+        if argv[0] == "git":
+            argv = [git_exe(kwargs.get("cwd")), *argv[1:]]
+        return subprocess.run(argv, **kwargs)
 
 
 def _first_session_id(agent: str, line: str) -> str | None:

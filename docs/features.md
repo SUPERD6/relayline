@@ -1766,8 +1766,8 @@ when, and at the end who can take work, with a reason. A share is always what is
   enough, but such a tool comes after those with a model in every tier).
 - What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
-  models in your settings count; when one of two is used up, it stays usable and `tight`, and when one could not be
-  read it is `unknown`. An Antigravity older than
+  models in your settings count; when one of two is used up, it stays usable and `tight` (whoever takes over there gets a
+  model of the other one), and when one could not be read it is `unknown`. An Antigravity older than
   1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
 - The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
@@ -1831,6 +1831,34 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - Gemini: `auto_edit` approval mode.
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its
     default session-log upload to DeepSeek and its telemetry for these runs.
+  - `.git/config` can still be written: `git push -u`, `git checkout --track` and `git branch -m` need it, so ccx does
+    not block it (Codex's `workspace-write` sandbox keeps `.git` read-only by itself). A write run compares it before and
+    after instead, and names the keys that changed in the receipt (`git_config_changed`, with `needs_lead`), without the
+    ones these commands, `git submodule` and editors write: it is in no diff, and `ccx undo` does not put it back. Names
+    only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
+    same minutes is named too, and so is a change in a file the config includes (not one
+    behind `includeIf`). Not compared: `.git/hooks` and a
+    submodule's own config (#1674), your global git config, and a run whose ccx was killed, closed with `--abandon`, or ended
+    with Ctrl+C during its check or review.
+  - Some of those settings make git **start a program by itself** or read from another place: `core.hooksPath`,
+    `core.fsmonitor`, `core.sshCommand`, `credential.helper`, an alias, a filter, diff or merge driver, `include.path`,
+    `url.*.insteadOf` and the others in git's documentation (the whole list is `RISKY` in `ccx/gitconfig.py`). When one of
+    them was added, changed or taken out, the next git command there could run what the sub-agent wrote. So the run ends
+    there with kind `env` and `git_held`: no check, no review, no other agent takes over, nothing is accepted or merged,
+    and ccx starts **no git and no sub-agent in that repository** (its linked worktrees included) until a person has
+    looked. Open the file `ccx held` names, most often `.git/config`, in an editor (run no git there before), put right what you do not want, and type
+    `ccx held --kind git --ok` in a terminal; `ccx resume <run>` then goes on and checks the work. An agent cannot say it for
+    you: the command wants a terminal with no agent around it. When ccx can write nowhere in its hub that it stopped (a
+    full disk), it says so at once and on the receipt: the process it happened in still starts no git there, but the next
+    one would not know. ccx never changes the file back. `npm install` in a project
+    with husky sets `core.hooksPath` the first time: that stops a run once too. Git that you, the lead or an already
+    running sub-agent start yourselves is not stopped, and neither is the first git of a review that starts while the
+    check command is still running, nor git that ccx starts for another run in the same repository before the turn of the
+    sub-agent that wrote it has ended. A repository the run itself makes counts too, and so do these settings in a repository around
+    this one, where git would go on to. The checks ccx runs outside a
+    run (a pipeline, a merged batch, `ccx q accept`, `ccx relay continue`) and a relayed session are compared the same
+    way; such a check does not pass. Another run that is at work in the repository when that happens ends the same way:
+    it keeps its receipt, and nothing of it is checked or accepted before the OK.
   - `--mode read` makes any of them analysis-only by request; Codex's is its read-only sandbox, Claude's is an allow-list with a pre-run command check (#706) and partial deny rules (#672), still not a write barrier (#650, #682); Gemini's plan mode and DeepSeek's read-only mode have not been tested as write barriers. Parallel writers go to separate git worktrees.
 - **Settings a repository brings itself** (hooks, MCP servers, command rules) can start programs. Read runs of Claude and
   Codex leave them out. Antigravity and Gemini cannot, so ccx does not start them in a read run there until you have

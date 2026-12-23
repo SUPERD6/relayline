@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
+from .. import allowlist, grants, holds, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
 from ..tiermodels import tier_spec_safe
@@ -23,7 +23,7 @@ from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, req
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
-from ..runners import exe_path
+from ..runners import git_exe
 from ..rungs import split_rung
 from ..stop import DispatchStopped, dispatch_guard
 from ..workspace import canonical, missing_test_paths
@@ -432,7 +432,7 @@ def _git_tops(start: Path) -> list[Path]:
     """The top folder of the working tree `start` is in and, for a linked worktree, its main checkout (one git call);
     [] outside git. Each may hold the project's own .ccx/autonomy.toml; the main checkout is also the catalog entry."""
     try:
-        r = subprocess.run([exe_path("git"), "rev-parse", "--path-format=absolute", "--show-toplevel",
+        r = subprocess.run([git_exe(start), "rev-parse", "--path-format=absolute", "--show-toplevel",
                             "--git-common-dir"], cwd=start, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, timeout=20)
     except (OSError, subprocess.TimeoutExpired):
@@ -1693,7 +1693,7 @@ def cmd_batch(a) -> int:
                 rec = run(r, p)
             except Exception as e:  # noqa: BLE001 — one piece's error must not stop its lane
                 bad.append(True)
-                return {"label": r.label, "ok": False, "error": f"{type(e).__name__}: {e}"[:300]}, None
+                return {"label": r.label, "ok": False, "error": _why(e)}, None
             bad.append(not exit_ok(rec))
             if rec.get("kind") == "env":
                 env_hit.append(rec["run_id"])
@@ -1701,13 +1701,19 @@ def cmd_batch(a) -> int:
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
         _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **extra})
         return 0 if not any(bad) and not absent else 2
+
+    def one(r) -> dict:
+        try:
+            return run(r, p)
+        except holds.Held as e:          # #1656: an earlier piece's doing; the others' receipts are still given
+            return {"label": r.label, "ok": False, "skipped": str(e)}
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources
-        recs, clash = resources.run_gated(p, req_tasks, reqs, lambda r: run(r, p), threads)
+        recs, clash = resources.run_gated(p, req_tasks, reqs, one, threads)
         extra = {**extra, **({"resource_clash": clash} if clash else {})}
     else:
         with ThreadPoolExecutor(max_workers=threads) as ex:
-            recs = list(ex.map(lambda r: run(r, p), reqs))
+            recs = list(ex.map(one, reqs))
     unrun = [r for r in recs if "run_id" not in r and r.get("skipped")]   # #1259: waited too long for a held resource
     results = [rec if rec in unrun else compact(rec, cfg) for rec in recs]       # the plan's order
     recs = [r for r in recs if r not in unrun]
@@ -1718,6 +1724,11 @@ def cmd_batch(a) -> int:
 def _absent(skipped: list[dict]) -> bool:
     """A task of the plan was left out because its agent's program is not on this machine (#1658)."""
     return any(s.get("refused") == "not_installed" for s in skipped)
+
+
+def _why(e: Exception) -> str:
+    """For a receipt; what a person has to do about held git settings (#1656) is not cut off."""
+    return str(e) if isinstance(e, holds.Held) else f"{type(e).__name__}: {e}"[:300]
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int) -> int:
@@ -1736,7 +1747,7 @@ def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, ex
             jobs_merged.append(got["merged"])
             return [(i, r, bool(r.get("ok"))) for i, r in zip(idx, got["results"])]
         except Exception as e:  # noqa: BLE001 — one group's error must not hide the others' results
-            why = f"{type(e).__name__}: {e}"[:300]
+            why = _why(e)
             return [(i, {"label": reqs[i].label, "ok": False, "error": why}, False) for i in idx]
 
     jobs_merged: list[dict] = []

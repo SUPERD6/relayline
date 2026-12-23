@@ -44,6 +44,17 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         return None
     if verdict is not None or (rec.get("verdict") or {}).get("ok") is not None or rec.get("dismissed"):
         return None                                  # judged (by the person, the lead or ccx's soft verdict), dismissed
+    from . import gitconfig
+    unkept = gitconfig.not_kept(rec)                 # there is no hold to let go
+    if rec.get("git_held") and (kind == "env" or unkept):       # #1656: only a person at a terminal can say ok
+        ok = _btn("b_git_ok", "ccx held --kind git --ok", "primary")
+        if rec["git_held"][:1] == [gitconfig.NOT_READ]:
+            return {"kind": "decide", "what": "a_git_held_unread", "why": ["w_git_held_unread", {"rid": rid}],
+                    "buttons": [show, _btn("b_git_which", "ccx held"), ok]}
+        keys = rec["git_held"][1:] if unkept else rec["git_held"]
+        return {"kind": "decide", "what": "a_git_held",
+                "why": ["w_git_held_unkept" if unkept else "w_git_held", {"keys": ", ".join(keys[:10]), "rid": rid}],
+                "buttons": [show] if unkept else [show, ok]}
     if kind == "needs_write":
         return {"kind": "decide", "what": "a_needs_write", "why": ["w_needs_write", {}],
                 "buttons": [show, _btn("b_allow_write",

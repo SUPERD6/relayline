@@ -21,7 +21,7 @@ import subprocess
 import time
 from pathlib import Path
 from .config import loads_deep_safe
-from .osproc import exe_path
+from .osproc import git_exe
 
 MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to change
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
@@ -478,7 +478,7 @@ def find_claude_session(root: Path, exclude: set[str], session: str | None = Non
 
 def _git(root: Path, *args: str) -> str:
     try:
-        r = subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, text=True, timeout=20,
+        r = subprocess.run([git_exe(root), *args], cwd=root, capture_output=True, text=True, timeout=20,
                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
         return r.stdout.rstrip().lstrip("\n") if r.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired):

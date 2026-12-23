@@ -93,7 +93,7 @@ from .config import Paths, claude_home, codex_home, display_snapshot, load_confi
 from .needsyou import _act, _who_rung, is_test, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
-from .runners import exe_path, real_objects
+from .runners import git_exe, real_objects
 from .quotaview import quota_view
 from .runroot import project_root  # noqa: F401  (moved out so non-UI callers skip this module; ui.project_root stays, #1527)
 from .stopreasons import NOT_WRONG  # stop reasons that say nothing about the work; ui.NOT_WRONG stays (#1527)
@@ -1659,7 +1659,7 @@ def _git_read(repo: str, args: list[str], cap: int) -> tuple[bytes, bool, bool]:
                         "PAGER": "cat"})
     flags = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
     try:
-        proc = subprocess.Popen([exe_path("git"), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
+        proc = subprocess.Popen([git_exe(repo), "-C", repo, "-c", "core.quotepath=off", "--no-pager", *args],
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env=env, **flags)
     except OSError:

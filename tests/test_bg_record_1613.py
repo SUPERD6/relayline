@@ -62,6 +62,16 @@ class TestBgRecord(AdapterEnv):
         self.show(rid)
         self.assertIn("DEEPSEEK_API_KEY", final_line(Paths(self.hub), rid))
 
+    def test_the_notice_of_a_hold_ends_with_what_to_type(self):
+        from ccx.wake import final_line
+        rid = json.loads(self.ccx(*RUN, "look at a.py", env=NO_KEY).stdout)["run_id"]
+        self.show(rid)
+        f = Paths(self.hub).runs / rid / "run.json"
+        rec = json.loads(f.read_text(encoding="utf-8"))
+        why = f"held: {'why ' * 120}type `ccx held --kind git --ok` in a terminal"
+        f.write_text(json.dumps({**rec, "error": why}), encoding="utf-8")
+        self.assertIn(why, final_line(Paths(self.hub), rid))
+
     def test_a_stop_that_is_no_error_gives_its_own_reason(self):
         # what `ccx ui` starts has no parent that looked first: it is told in the detached half
         for flags, why, then in ((("--autonomy", "L0", "--mode", "write", "add a.py"), "L0: the manager only proposes", "--approved"),

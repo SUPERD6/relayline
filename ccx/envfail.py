@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from . import gitconfig
 from .prompts import is_policy_line
 
 
@@ -79,6 +80,11 @@ def env_cause(err: str | None, agent: str | None = "codex") -> str:
 
 def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
+    if record.get("git_held"):
+        return ("the sub-agent's own answer is in the summary, its work is where it left it and nothing checked it; "
+                f"first a person {gitconfig.way_out(record)}; after that "
+                f"`ccx resume {rid}{' --env-fixed' if gitconfig.not_kept(record) else ''}` goes on and checks it, or "
+                f"`ccx verify {rid} --ok 1|0` says what came of it")
     why = record.get("env_error") or "a process could not be started"
     cause = env_cause(record.get("env_error"), agent)
     if disk_full(why):
@@ -114,14 +120,18 @@ def env_hint(record: dict) -> str:
 def env_refusal(prev: dict) -> dict | None:
     """`ccx resume` of a run that stopped on an environment failure (kind env), without --env-fixed: what it prints
     instead of paying for another attempt that meets the same wall (2026-10-31 eval pg1: the lead resumed twice on
-    "the shell failure may be transient. Retry."). None for any other run."""
-    if prev.get("kind") != "env":
+    "the shell failure may be transient. Retry."). The same for one, of any kind, whose hold could be written nowhere
+    (#1656; `holds.free` refuses the others that are held). None for any other run."""
+    unkept = gitconfig.not_kept(prev)
+    if not unkept and (prev.get("kind") != "env" or prev.get("git_held")):
         return None
     rid = prev["run_id"]
-    cause = env_cause(prev.get("env_error"), prev.get("to")) or "the sub-agent could not start a process here"
+    cause = ("ccx could not write down that git is held there until a person has looked" if unkept else
+             env_cause(prev.get("env_error"), prev.get("to")) or "the sub-agent could not start a process here")
     return {"run_id": rid, "ok": False, "kind": "env", "resumed": False, "env_error": prev.get("env_error"),
             "needs_lead": f"env: {cause}; not resumed (nothing was spent): tell the person, and once they fixed "
                           f"it, `ccx resume {rid} --env-fixed`",
             "hint": env_hint(prev),
-            "recap": f"ccx resume {rid}: refused, its run stopped on an environment problem (kind env); "
+            "recap": f"ccx resume {rid}: refused, its run stopped on "
+                     f"{'a changed git config' if unkept else 'an environment problem'} (kind {prev.get('kind')}); "
                      f"next: tell the person, after their fix `ccx resume {rid} --env-fixed`"}

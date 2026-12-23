@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 
 from .gitpaths import _readable, _unquote, z_names
-from .runners import exe_path, real_objects
+from .runners import git_exe, real_objects
 
 MARKS_MAX = 5000                # untracked files marked one by one; of the rest only a later write time counts
 MARK_HASH_BYTES = 1 << 20       # a longer file is marked by size and write time
@@ -21,7 +21,7 @@ def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
 
     Decoded as UTF-8 (git on Windows and macOS always emits UTF-8). A POSIX name that is not valid UTF-8 still
     cannot be restored; it failed before too (it was quoted), so this is a known limit, not a regression."""
-    r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
+    r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
                        stdin=subprocess.DEVNULL, env=real_objects())
     return r.returncode, z_names(r.stdout)
 

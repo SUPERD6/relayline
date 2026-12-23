@@ -219,7 +219,10 @@ def test_a_record_that_cannot_be_read_is_said_as_that(repo, monkeypatch):
     go(monkeypatch, "antigravity", "read", repo)
     record, = (Path(os.environ["CCX_HUB"]) / "ccx" / "held").glob("*.json")
     record.write_text("{", encoding="utf-8")
-    words = delegate.compact(go(monkeypatch, "antigravity", "write", repo)[0])["for_the_person"]
+    with pytest.raises(holds.Held) as refused:                       # #1656: it may be about git, so no run is made
+        go(monkeypatch, "antigravity", "write", repo)
+    assert "cannot read" in str(refused.value) and record.name in str(refused.value) and "--ok" in str(refused.value)
+    words = repofiles.for_the_person("antigravity", repo, repofiles.why_not("antigravity", repo, "write"), "en")    # later on
     assert "cannot read a record of its own" in words and record.name in words and "An earlier job" not in words
     asked = io.StringIO()
     assert yes(repo, "--kind", "antigravity", err=asked) == 0 and "hooks.json, starts: sh ./tools/hello.sh" in asked.getvalue()
@@ -584,8 +587,8 @@ def test_a_run_that_leaves_them_as_they_were_or_removes_them_holds_nothing(repo,
 def test_a_record_that_cannot_be_read_still_holds(repo, monkeypatch):
     write(repo, ".claude/settings.json", CLAUDE)
     write(Path(os.environ["CCX_HUB"]), "ccx/held/x.json", "{")
-    rec, starts = go(monkeypatch, "claude", "write", repo)
-    assert not starts and "cannot read" in rec["error"]
+    with pytest.raises(holds.Held, match="cannot read"):         # #1656: it may be about git, so not even a run folder
+        go(monkeypatch, "claude", "write", repo, does=lambda d: pytest.fail("started"))
 
 
 @pytest.mark.parametrize("times", [2, 10 ** 6], ids=["for a moment", "for good"])

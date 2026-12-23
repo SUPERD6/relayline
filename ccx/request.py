@@ -3,7 +3,7 @@ and as ccx/delegate.py runs it. Data only."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -65,6 +65,7 @@ class Request:
     chain_tokens: int = 0           # as chain_usd, in tokens
     chain_cache_reads: int = 0      # how many of those were cache reads (for the receipt)
     chain_unknown: int = 0          # #1060: attempts of those earlier runs whose cost is unknown (learn.cost_unknown)
+    git_config_before: dict | None = field(default=None, repr=False)     # #1656: before the first run (gitconfig.State)
     user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
     user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
     brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
@@ -79,4 +80,7 @@ class Request:
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
     restart_task: str | None = None  # original brief checked for a granted resume without a session
+    reviewed_by: tuple[str, ...] = ()   # a fix round: who reviewed the run it fixes (takeover_run.reviewers)
+    fix_writer: str | None = None       # #1687 ... and who wrote it last (it may have climbed away from `to`)
+    reviewer_rungs: list[str] | None = None     # #1687: the rungs first_plan left out of a fix round for that
     private: bool = False           # add nothing of the person's own (see delegate._asked_by): a review of such a run

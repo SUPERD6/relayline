@@ -650,8 +650,11 @@ class TestStartupAndHeartbeat(AdapterEnv):
             deadline = time.time() + 5          # slow CI machines: wait for the beat, don't assume 0.7 s
             while time.time() < deadline:
                 time.sleep(0.1)
-                if lock.exists() and json.loads(lock.read_text(encoding="utf-8")).get("heartbeat", 0) > before:
-                    break
+                try:
+                    if lock.exists() and json.loads(lock.read_text(encoding="utf-8")).get("heartbeat", 0) > before:
+                        break
+                except PermissionError:         # Windows: a beat is just replacing the file (#1781)
+                    pass
             hb.close()
         finally:
             os.environ.pop("CCX_BEAT_SEC", None)

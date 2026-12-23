@@ -519,7 +519,7 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
     def rank(agent: str, model: str, effort: str) -> tuple[int, str]:
         key = (agent, *available._groups(agent, [model]))    # judged for the quota this model uses, not the tiers'
         if key not in seen:
-            seen[key] = available.rows(p, {**cfg, "tiers": {"T1": {agent: {"model": model}}}}, [agent])[0]
+            seen[key] = available.row_for(p, cfg, agent, model)
         if seen[key]["usable"] == "no":
             return 2, seen[key]["why"]
         if not quota_routing(cfg) or not seen[key].get("tight") or f"{agent}:{model}:{effort}" in named:
