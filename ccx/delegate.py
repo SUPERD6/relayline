@@ -1355,6 +1355,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         # continued session (ccx run auto-continue, --seat) or a board message answered in its session is not: 0
         "resume_chain": (int(prev.get("resume_chain", 0)) + 1) if prev and not cont and not req.side_message else 0,
         "forked_from_lead": bool(req.fork_lead), "ephemeral": req.ephemeral,
+        **({"session_kept": True} if req.ephemeral and req.keep_session else {}),
         **({"pinned": True, "actual_model": None} if req.pinned else {}),
         "no_fallback": not req.fallback,       # always written: a resume may go to another vendor only when it is false
         **({"stays": req.stays} if req.stays else {}),
@@ -1741,7 +1742,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 named_tools = named_write_tools(perm)
                 add_disallowed(perm, READ_DENIED_TOOLS)
                 if shell_off := "--bare" in perm:
-                    no_shell(perm)
+                    no_shell(perm, run_dir, cwd)
                 record["read_deny_write_tools"] = ("on" if not named_tools else
                                                    f"on: denied although you named {', '.join(named_tools)} (tools_read or the permissions)")
                 if named_tools and record.get("read_deny_write_tools_warned") != named_tools:

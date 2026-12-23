@@ -177,7 +177,8 @@ SELFCHECK_READ_ANTIGRAVITY = (ANSWER + "Before you finish, re-read your answer a
 
 # A read run through a provider on Claude Code has no shell (agents/claude_start.py no_shell).
 READ_NO_SHELL = ("you have no shell here: run no command, git and tests included, even where the task asks for one. Read "
-                 "with Read, Grep and Glob, and say in verification what you could not check that way")
+                 "files with Read, find text and files with mcp__ccx_read__search and mcp__ccx_read__files, and say in "
+                 "verification what you could not check that way")
 
 
 def for_no_shell_read(prompt: str) -> str:

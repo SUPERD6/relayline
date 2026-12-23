@@ -21,9 +21,10 @@ from . import allowlist, fence, learn, ledger
 from .assessment import task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
                       diff_base, edited_tests, is_test_file)                      # (moved there, #1589)
-from .config import daily_cap, provider_env, provider_of
+from .config import provider_of
 from .fixrounds import fix_rounds
-from .receipt import _capped, _spent
+from .paidreview import limits, not_payable, per_token
+from .receipt import _capped
 from .request import Request
 from .review_task import find_task
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
@@ -499,7 +500,7 @@ def _cannot_review(cfg: dict, rung, installed, p: Paths | None = None) -> str:
         agent, model, _ = split_rung(rung)
     except ValueError:
         return "not written as agent:model:effort"
-    return _not_here(cfg, agent, installed) or _not_payable(cfg, agent, model, p)
+    return _not_here(cfg, agent, installed) or not_payable(cfg, agent, model, p)
 
 
 def _not_here(cfg: dict, agent: str, installed) -> str:
@@ -514,44 +515,6 @@ def _not_here(cfg: dict, agent: str, installed) -> str:
     if pv and review_tests.mode(cfg.get("review") or {}) == "tests":
         return "a provider reviews by reading only, and [review] mode = \"tests\" has the reviewer write tests"
     return "" if installed(cli) else f"{cli} is not installed here"
-
-
-def _not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
-    """Why an agent billed per token cannot be asked now: no key, no price, today's money spent; "" when it can."""
-    from .plan import _within_budget
-    try:
-        if provider_of(cfg, agent):
-            provider_env(cfg, agent)
-        if p is not None:
-            _within_budget(p, cfg, [{"agent": agent, "model": model}])
-    except ValueError as e:
-        return str(e)
-    return ""
-
-
-def _per_token(cfg: dict, rung) -> bool:
-    """Is this reviewer billed per token? Only one the person wrote is ever on the list, ccx ships none."""
-    from .agents import NAMES, get
-    agent = str(rung).split(":")[0]
-    return provider_of(cfg, agent) is not None or agent in NAMES and get(agent).pay_per_token
-
-
-def _may_cost(p: Paths, cfg: dict, agent: str, req: Request, record: dict, usd: float) -> float | None:
-    """What a review by `agent` may cost at most: what is left of its daily_usd, and of the run's --max-usd after its
-    attempts and `usd` for reviews so far; None for a subscription."""
-    cap = daily_cap(cfg, agent)
-    if cap is None:
-        return None
-    left = cap - ledger.spent_today(p, agent)
-    if req.max_usd is not None:
-        left = min(left, req.max_usd - req.chain_usd - _spent(record) - usd)
-    return max(left, 0.0)
-
-
-def _capped_at(usd: float | None) -> dict:
-    """The Request fields of such a review. Its session is kept: that is where ccx reads what it used while it works
-    (ccx/recover.py so_far), so that it can be stopped at the cap."""
-    return {} if usd is None else {"max_usd": usd, "keep_session": True}
 
 
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,
@@ -594,7 +557,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     if isinstance(also, str):
         told[also], also = 'written as one text; [review] also takes a list: also = ["agent:model:effort"]', []
     theirs = pinned | set(told) | (set(also) - _shipped_also(p) if unusable is not None else set())
-    also = [r for r in also if _per_token(cfg, r)] if cheapest else list(also)
+    also = [r for r in also if per_token(cfg, str(r).split(":")[0])] if cheapest else list(also)
     for rung in filter(None, rungs + also):
         if why := _cannot_review(cfg, rung, installed, p):
             told[rung] = why
@@ -630,8 +593,8 @@ def _shipped_also(p: Paths | None) -> set:
 
 def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, list[str]]:
     """(`cands` in the order to ask them now, why the first two of them lost their place). Those with quota left keep
-    their order; then the ones close to a limit, unless [review] by names them or quota.routing is off; last the ones
-    that cannot run (quota used up, logged out). Still asked when nobody else is there: what is on record can be old,
+    their order; then the ones close to a limit, unless [review] by names them or quota.routing is off; then the ones
+    billed per token, unless [review] by names them; last the ones that cannot run (quota used up, logged out). Still asked when nobody else is there: what is on record can be old,
     and the tool's refusal then says why nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now`
     without --refresh)."""
     from . import available
@@ -648,7 +611,9 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
         if key not in seen:
             seen[key] = available.row_for(p, cfg, agent, model)
         if seen[key]["usable"] == "no":
-            return 2, seen[key]["why"]
+            return 3, seen[key]["why"]
+        if per_token(cfg, agent) and f"{agent}:{model}:{effort}" not in named:
+            return 2, "billed per token, so asked after the subscriptions unless [review] by names it"
         if not quota_routing(cfg) or not seen[key].get("tight") or f"{agent}:{model}:{effort}" in named:
             return 0, ""
         return 1, available.why_tight(p, cfg, agent, model)
@@ -659,7 +624,7 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
         return cands, []
     order = sorted(range(len(cands)), key=lambda i: ranks[i][0])
     if order[:2] != [0, 1][:len(cands)]:       # two are asked at most: the second is of another vendor that can run
-        other = [i for i in order if vendors[i] != vendors[order[0]] and ranks[i][0] < 2][:1]
+        other = [i for i in order if vendors[i] != vendors[order[0]] and ranks[i][0] < 3][:1]
         order = list(dict.fromkeys([order[0], *other, *order]))
     return [cands[i] for i in order], [f"{cands[i][0]}:{cands[i][1]}: {ranks[i][1]}" for i in range(min(2, len(cands)))
                                        if ranks[i][1] and order.index(i) > i]
@@ -715,7 +680,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
             raise ValueError(f"{say}none of the models ccx would pick for {agent} is in security.allowed_models; "
                              f"name one that is: {agent}:MODEL")
         model = known[0][1]
-    if why := _not_payable(cfg, agent, model, paths()):
+    if why := not_payable(cfg, agent, model, paths()):
         raise ValueError(f"{say}{why}")
     default = next((k[2] for k in known if k[1] == model), known[0][2] if known else "default")
     return at_full_effort(paths(), cfg, [(agent, model, default)])[0] if effort is None else (agent, model, effort)
@@ -1272,13 +1237,15 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 break
         else:
             passed_over += _left_out(own, [], "--reviewer")
-    if not cands:
+
+    def not_run(error: str) -> None:
         passed_over = not_asked()
-        record["review"] = {"verdict": "not-run", "reason": why, "error": nobody,
+        record["review"] = {"verdict": "not-run", "reason": why, "error": error,
                             **({"passed_over": passed_over} if passed_over else {})}
         if edited:
             record["review"]["edited_tests"] = edited
-        return
+    if not cands:
+        return not_run(nobody)
     from . import namecheck as nck
     nc = record.get("namecheck")
     if nc is None and nck.mode(req, cfg) != "off":      # a review started before the run's own namecheck
@@ -1314,16 +1281,19 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     usd, tried, unknown, unread = 0.0, [], 0, 0
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
     for agent, model, effort in cands:
-        if len(tried) == 2:
-            break
+        if len(tried) == 3 or len(tried) == 2 and not per_token(cfg, agent):
+            continue                  # two, and the one billed per token that was written for when they cannot
         if cancel is not None and cancel.is_set():
             return
         if any(_same_quota(cfg, agent, model, *x) for x in spent):
             continue                  # another model on the quota that just ran out would stop the same way
+        within, nothing_left = limits(p, cfg, agent, model, req, record, usd)
+        if nothing_left:
+            unusable[f"{agent}:{model}:{effort}"] = nothing_left
+            continue
         rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
-                          **_capped_at(_may_cost(p, cfg, agent, req, record, usd)),
-                          pinned=bool(req.reviewer), ephemeral=True, private=record.get("shared_notes") == "left out",
+                          **within, pinned=bool(req.reviewer), ephemeral=True, private=record.get("shared_notes") == "left out",
                           label=f"review:{record['run_id']}"), p)
         attempts = attempts_of(rev)
         usd += sum(a.get("ae_usd") or 0 for a in attempts)
@@ -1331,6 +1301,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         unknown += sum(1 for a in attempts if learn.cost_unknown(a))
         unread += sum(1 for a in attempts if ledger.usage_unread(a))
         tried.append(f"{agent}:{model}:{effort}")
+        if rev.get("kind") == "max_usd" and within:        # its own words name --max-usd, which nobody may have set
+            rev["error"] = f"stopped at what a review by {agent} could still cost: ${within['max_usd']:.4f}"
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
                                                                  "summary": (rev.get("error") or "")[:300],
                                                                  "error": (rev.get("error") or "all reviewers failed")[:300]}
@@ -1338,6 +1310,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             break
         if rev.get("kind") == "quota":
             spent.append((agent, model))
+    if not tried:
+        return not_run("no reviewer was started: " + next(iter(unusable.values()), "none could be"))
     if spent and v["verdict"] == "not-run":
         v["error"] = (f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
                       + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) == 2 else
@@ -1353,7 +1327,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             also = {str(x) for x in (rc.get("also") or [])}
             others = [] if req.reviewer else rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
             others = [c for c in with_room_first(p, cfg, others)[0] if ":".join(c) in also]
-            more = [c for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried]
+            more = [c for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
+                    and not limits(p, cfg, c[0], c[1], req, record, usd)[1]]
             if more and not (cancel is not None and cancel.is_set()):
                 agent, model, effort = more[0]
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
@@ -1361,7 +1336,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
                 crev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
-                                   **_capped_at(_may_cost(p, cfg, agent, req, record, usd)),
+                                   **limits(p, cfg, agent, model, req, record, usd)[0],
                                    allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
                                    label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(crev)

@@ -99,7 +99,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   最终清单只经过检查函数加真 git 的验证（第三轮审查用最终版检查函数复核了表里每条命令，结论不变）。
   限制：只对 ccx 启动的 read 模式 Claude 生效；
   以下情况不生效（终端 stderr 有警告，run.json 的 `read_guard` 写明）：`CCX_CLAUDE_SETTINGS` 里的 `disableAllHooks`、Claude Code 低于 2.1.295 或取不到版本、`read_guard = false`；
-  provider 运行用 `--bare`，hook 也不生效，所以干脆不给它命令行：`--tools` 里去掉 `Bash`，并放进禁用名单，只能用 Read、Grep、Glob 读（设 `read_deny_write_tools = false` 会把命令行还回去）；
+  provider 运行用 `--bare`，hook 也不生效，所以干脆不给它命令行：`--tools` 里去掉 `Bash`，并放进禁用名单，`--bare` 下读文件的工具只剩 Read，所以 ccx 另给一个只读的搜索 `ccx/readsearch.py`；2026-12-23 用 Claude Code 2.1.357（Linux）接本机假接口核对过：`Bash`、`Write` 都是「没有这个工具」，搜索能用，项目外的路径它拒绝（设 `read_deny_write_tools = false` 会把命令行还回去，写文件的工具也不再拦）；
   其它平台测了什么、没测什么：`tests/test_readguard_exec.py`（#706、#650、#780）用一份确定性语料（约 59,900 条）喂给检查函数，把放行的输入用真 shell 在临时 Git 仓库里实际执行，前后比较整个目录树（工作区文件、`.git` 的 config / hooks / refs / index / objects、POSIX 上的权限位、HOME / TMPDIR / XDG 目录、仓库外的一个目录）。
   自检证明追加写已有文件、改 `.git/config`、放新 hook、`chmod +x`、删除、写到仓库外、`%G?` 格式（HEAD 带假签名加一个 gpg 探针）都抓得到，也证明 zsh 开 `extendedglob` 时 `^a.txt` 真会变成选项。
   这只是尽力检查：覆盖的是语料里的输入，不是 shell 语法的全部；
@@ -293,7 +293,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   代价：子 agent 的提示词里一开始没有分支、`git status --short`、最近几条提交和 `user.name`，需要时它自己跑 `git status` / `git log`（hook 都放行）。
   官方文档说这个变量同时去掉 Bash 工具描述里内置的 commit/PR 说明；
   read 模式不提交，这部分没有损失。
-  `--bare` 加 provider 时 hook 是关的（见上），这个变量加 #768 的环境条目是那条路径上仅有的保护。
+  `--bare` 加 provider 时 hook 是关的（见上），也没有命令行，子智能体要不来 `git`；这个变量加 #768 的环境条目管的是 Claude Code 自己启动的那次。
   没覆盖：Bash 工具里跑的 `git status` 仍会启动 `filter.<name>.clean` / `.process` 驱动（#765）。
   没验证：(a) 启动时的 git 命令清单（`git --no-optional-locks status --short`、`git --no-optional-locks log --oneline -n 5`、`git config user.name`）是读本机 `claude.exe` 2.1.316 的字符串得到的，没观察到它们运行，Claude Code 文档也没列；
   (b) `core.fsmonitor` 和 `post-index-change` 钩子在那一步是否运行：纯 git 下 `git status` 两者都运行，`git --no-optional-locks status` 只运行 fsmonitor、不运行钩子（git 2.54、Windows、2026-12-02），所以预计 fsmonitor 会运行、钩子多半不会，但都没在 Claude Code 里观察到；

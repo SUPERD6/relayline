@@ -1,9 +1,12 @@
 """A pay-per-token provider (DeepSeek through Claude Code) as the reviewer the person wrote, its read-only start without
 a shell, and routing.auto_paid. Fakes only: no real CLI, account, key or money."""
 import json
+import os
+import subprocess
 import sys
 import time
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -12,12 +15,14 @@ from test_allowlist_enforce_1059 import Base  # noqa: E402
 from test_ccx import FAKES  # noqa: E402
 from test_deepseek import DeepSeekEnv  # noqa: E402
 from test_review_who_can import CODEX, TestTheReceipt as _Receipt  # noqa: E402
+from test_third_vendor import _path_with_only_python_and_git  # noqa: E402
 from vendor_combo import installed  # noqa: E402
 
-from ccx import prompts, review  # noqa: E402
+from ccx import prompts, readsearch, review  # noqa: E402
 from ccx.agents.claude_start import no_shell  # noqa: E402
 from ccx.commands.common import cash_ready  # noqa: E402
-from ccx.config import load_config, paths  # noqa: E402
+from ccx.config import Paths, load_config, paths  # noqa: E402
+from ccx.paidreview import limits  # noqa: E402
 from ccx.request import Request  # noqa: E402
 
 FLASH = "deepseek:deepseek-flash:high"
@@ -64,6 +69,23 @@ def test_a_second_choice_moves_up_when_the_first_has_no_quota_left(cfg, monkeypa
     logged_in("codex", "claude")
     codex_quota(100)
     assert review.with_room_first(paths(), cfg, [CODEX, RUNG])[0] == [RUNG, CODEX]
+    codex_quota(90)                                              # little left, but it can: no money is spent for that
+    assert review.with_room_first(paths(), cfg, [CODEX, RUNG]) == ([CODEX, RUNG], [])
+    got, why = review.with_room_first(paths(), cfg, [RUNG, CODEX])
+    assert got == [CODEX, RUNG] and "billed per token" in why[0]
+    cfg["review"] = {"by": {"claude": FLASH}}                    # there the person put it first
+    assert review.with_room_first(paths(), cfg, [RUNG, CODEX])[0] == [RUNG, CODEX]
+
+
+def test_a_model_that_only_the_reviewer_line_names_is_no_reason_to_put_it_last(cfg, monkeypatch):
+    """[providers.openrouter] ships without models; and security.allowed_models may list just the one written."""
+    installed(monkeypatch, ["codex", "claude"])
+    monkeypatch.setenv("OPENROUTER_API_KEY", "k")
+    cfg["providers"]["openrouter"]["prices"] = {"some/model": {"input": 1, "cached": 0.1, "output": 2}}
+    cfg["security"] = {"allowed_models": ["deepseek:deepseek-v4-pro"]}
+    for agent, model in (("openrouter", "some/model"), ("deepseek", "deepseek-v4-pro")):
+        cfg["review"] = {"by": {"claude": f"{agent}:{model}:high"}}
+        assert review.with_room_first(paths(), cfg, [(agent, model, "high"), CODEX])[0][0][0] == agent
 
 
 def test_it_reviews_claudes_work_as_another_company_and_not_its_own(cfg):
@@ -113,14 +135,56 @@ def test_auto_paid_off_leaves_it_out_of_the_automatic_pick(cfg, monkeypatch):
     assert cash_ready(paths(), cfg, {}) == []
 
 
-def test_no_shell_in_every_way_the_tools_can_be_written():
+def test_no_shell_in_every_way_the_tools_can_be_written(tmp_path):
     for perm in (["--bare", "--tools", "Bash,Read,Grep"], ["--bare", "--tools=Read Bash,Grep"]):
-        no_shell(perm)
+        no_shell(perm, tmp_path, tmp_path)
         tools = perm[2] if perm[1] == "--tools" else perm[1].split("=", 1)[1]
-        assert tools == "Read,Grep" and "Bash" in perm[-1].split()
-    perm = ["--bare", "--disallowedTools", "Edit,Write"]
-    no_shell(perm)
-    assert perm == ["--bare", "--disallowedTools", "Edit,Write Bash"]
+        assert tools == "Read,Grep" and "Bash" in perm[perm.index("--disallowed-tools") + 1].split()
+        assert perm[perm.index("--allowed-tools") + 1].split() == readsearch.names()
+    perm = ["--bare", "--disallowedTools", "Edit,Write", "--allowedTools=Read Bash(git log:*)"]
+    no_shell(perm, tmp_path, tmp_path)
+    assert perm[:3] == ["--bare", "--disallowedTools", "Edit,Write Bash"]
+    assert perm[3].endswith("Bash(git log:*) " + " ".join(readsearch.names()))
+
+
+def served(folder: Path, *calls) -> list:
+    """What the search answers when started the way Claude Code starts it."""
+    server = json.loads(readsearch.write_config(folder.parent, folder).read_text(encoding="utf-8"))["mcpServers"]["ccx_read"]
+    asks = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"}, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}]
+    asks += [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": n, "arguments": a}}
+             for i, (n, a) in enumerate(calls, 2)]
+    r = subprocess.run([server["command"], *server["args"]], input="".join(json.dumps(a) + "\n" for a in asks),
+                       capture_output=True, text=True, timeout=60, encoding="utf-8")
+    got = [json.loads(x)["result"] for x in r.stdout.splitlines()]
+    assert [t["name"] for t in got[1]["tools"]] == ["search", "files"]
+    return [(g["content"][0]["text"], g["isError"]) for g in got[2:]]
+
+
+def test_the_search_finds_text_and_files_and_stays_in_the_project(tmp_path):
+    root = tmp_path / "项目"
+    (root / "src").mkdir(parents=True)
+    (root / ".git").mkdir()
+    (root / "src" / "a.py").write_text("x = 1\ndef 找(): pass\n", encoding="utf-8")
+    (root / "b.txt").write_text("def nothing\n", encoding="utf-8")
+    (root / "pic.bin").write_bytes(b"\0def ")
+    (root / ".git" / "config").write_text("def hidden\n", encoding="utf-8")
+    (tmp_path / "secret.txt").write_text("def secret\n", encoding="utf-8")
+    if os.name != "nt":
+        (root / "link.txt").symlink_to(tmp_path / "secret.txt")
+        (root / "out").symlink_to(tmp_path)
+    before = sorted(p.as_posix() for p in tmp_path.rglob("*"))
+    got = served(root, ("search", {"pattern": r"^def "}), ("search", {"pattern": "DEF", "ignore_case": True, "glob": "*.py"}),
+                 ("files", {}), ("files", {"glob": "**/*.py"}), ("files", {"glob": "*.rs"}), ("search", {"pattern": "secret"}),
+                 ("search", {"pattern": "def", "path": ".."}), ("files", {"path": str(tmp_path)}), ("search", {"pattern": "("}),
+                 ("search", {}), ("write", {"path": "x"}))
+    assert got[0] == ("b.txt:1: def nothing\nsrc/a.py:2: def 找(): pass", False)
+    assert got[1] == ("src/a.py:2: def 找(): pass", False)
+    assert got[2] == ("b.txt\npic.bin\nsrc/a.py", False)
+    assert [g[0] for g in got[3:6]] == ["src/a.py", "no file matches", "nothing found"]
+    assert all("outside the project" in text and bad for text, bad in got[6:8])
+    assert all(bad for _, bad in got[8:])
+    assert set(p.as_posix() for p in tmp_path.rglob("*")) - set(before) == {(tmp_path / "ccx-search.json").as_posix()}
 
 
 def test_the_prompt_asks_for_no_command():
@@ -135,6 +199,9 @@ def shell_less(call) -> None:
     assert "Bash" not in argv[argv.index("--tools") + 1].split(",")
     deny = next(argv[i + 1] for i, a in enumerate(argv) if a in ("--disallowedTools", "--disallowed-tools"))
     assert "Bash" in deny.replace(" ", ",").split(",")
+    allow = next(argv[i + 1] for i, a in enumerate(argv) if a in ("--allowedTools", "--allowed-tools"))
+    assert set(readsearch.names()) <= set(allow.split())
+    assert "--strict-mcp-config" in argv and [readsearch.is_own(a) for a in argv if a.startswith("--mcp-config")] == [True]
     assert prompts.READ_NO_SHELL in call["prompt"]
 
 
@@ -146,6 +213,7 @@ class TestAReadRun(DeepSeekEnv):
         rec = self.rec(out["run_id"])
         self.assertIn("the run has no shell", rec["read_guard"])
         self.assertNotIn("read_guard_warned", rec)
+        self.assertEqual(rec["read_mcp_tools"], "only ccx's own search, which reads")
         self.j("run", "--from", "codex", "--to", "deepseek", "--model", "deepseek-flash", "write it", env=KEY)
         argv = self.calls()[-1]["argv"]
         self.assertIn("Bash", argv[argv.index("--tools") + 1])
@@ -205,15 +273,40 @@ class TestAWholeReview(Base):
         [rec] = [r for r in (json.loads(f.read_text(encoding="utf-8")) for f in (self.hub / "ccx" / "runs").glob("*/run.json"))
                  if r["to"] == "deepseek"]
         self.assertEqual((rec["kind"], len(rec["attempts"])), ("max_usd", 1))
+        from ccx import archive, ledger
+        p = Paths(self.hub)
+        [row] = [r for r in ledger.rows(p) if r.get("run_id") == rec["run_id"]]
+        self.assertTrue(row["session_kept"])                    # `ccx archive` can put its session away
+        self.assertIn(rec["run_id"], archive.finished_runs(p))
         self.assertGreater(rec["attempts"][0]["ae_usd"], 0)
 
-    def test_and_what_is_left_of_the_runs_own_cap(self):
-        cfg = {"providers": {"deepseek": {"agent": "claude", "daily_usd": 1.0}}}
-        cap = lambda agent, max_usd, usd: review._may_cost(  # noqa: E731
-            paths(), cfg, agent, Request(to="claude", brief="x", max_usd=max_usd, chain_usd=0.05),
-            {"attempts": [{"ae_usd": 0.1}]}, usd)
-        self.assertAlmostEqual(cap("deepseek", 0.3, 0.02), 0.13)
-        self.assertEqual((cap("deepseek", 0.1, 0), cap("deepseek", None, 0), cap("claude", 0.3, 0)), (0.0, 1.0, None))
+    def test_the_second_model_is_not_started_on_an_empty_budget_and_what_the_first_cost_stays(self):
+        """Both of the one company: the first review uses the day up while it works (#1791 review)."""
+        spent(0.9999, self.hub)
+        for name in ("CCX_GEMINI_BIN", "CCX_CODEX_BIN"):
+            self.env.pop(name, None)
+        rv = self.of(f'by = {{ claude = "{FLASH}" }}\nalso = ["deepseek:deepseek-v4-pro:high"]', code=None,
+                     PATH=_path_with_only_python_and_git(), FAKE_REVIEW_HANG="1", FAKE_HANG_S="8", FAKE_TRANSCRIPT_OUT="900")
+        self.assertEqual((rv["verdict"], rv["by"]), ("not-run", FLASH))
+        self.assertGreater(rv["usd"], 0)
+        self.assertIn("could still cost", rv["error"])
+        self.assertIn("today's budget is used up", " ".join(rv["passed_over"]))
+        self.assertEqual(len(self.asked()), 1)
+
+    def test_nothing_left_of_the_runs_own_cap_starts_nobody(self):
+        cfg = load_config(paths())
+        rec = {"attempts": [{"ae_usd": 0.1, "agent": "claude"}, {"ae_usd": 0.02, "agent": "deepseek"}]}
+
+        def left(agent, max_usd, usd=0.0):
+            within, why = limits(paths(), cfg, agent, "deepseek-flash",
+                                 Request(to="claude", brief="x", max_usd=max_usd, chain_usd=0.05), rec, usd)
+            return within.get("max_usd"), why
+        with mock.patch.dict(os.environ, KEY):
+            self.assertAlmostEqual(left("deepseek", 0.3, 0.02)[0], 0.11)
+            self.assertAlmostEqual(left("deepseek", None)[0], 0.98)              # what this run gave it is counted too
+            self.assertEqual(left("deepseek", 0.1)[0], None)
+            self.assertIn("nothing is left of --max-usd 0.1", left("deepseek", 0.1)[1])
+            self.assertEqual(left("claude", 0.1), (None, ""))                      # a subscription: as before
 
     def test_without_its_key_the_next_one_reviews(self):
         rv = self.of(f'by = {{ claude = "{FLASH}" }}', DEEPSEEK_API_KEY="")

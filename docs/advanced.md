@@ -171,7 +171,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `defaults.tradeoff` (`save`) | `save`, `balanced`, `fast`, `cheapest`, or a 0..1 knob | `save` is the shipped default (no measurement compares it with the other tiers) |
 | `policy.picked` (empty) | the tier you pick for all work; pre-authorises what it delegates; empty offers first | Shipped |
 | `routing.require_ready` (`true`) | prefer installed CLIs with local login evidence | Shipped |
-| `routing.auto_paid` (`true`) | `--to auto` may pick an agent billed per token once its key is set (within its `daily_usd`); `false`: such an agent works only when you name it, or as a reviewer you wrote in `[review]` | Shipped |
+| `routing.auto_paid` (`true`) | `--to auto` may pick an agent billed per token once its key is set (within its `daily_usd`); `false`: such an agent works only when you name it, or as a reviewer you wrote in `[review]` | Experimental (fakes only) |
 | `routing.default` (`auto`) | `self_first`: self-first delegation gate ([self-first](self-first.md)) | Experimental (not measured) |
 | `routing.small_self` (`false`) | `route` and `propose` advise doing a small task yourself ([small tasks](small-tasks.md)) | Experimental (until a measured round backs it) |
 | `routing.small_self_by` (`files`), `routing.small_self_files` (1) | what "small" is sized by: files, or `cost` | `cost`: Experimental |
@@ -220,13 +220,16 @@ Experimental, all off: `fix_rereview = "focus"` (Fail: [replay, 40 pairs](featur
 `context = true` (replay: 11 of 28 known bugs caught, 19 without it), `must_needs_repro` (conclusion open),
 `cache_ttl` (not A/B measured); their evidence is the comments in `config/tiers.toml`, not the Features table.
 `by` and `also` take `agent:model:effort` with an agent that can review: `codex`, `claude`, `gemini`, `dsh`, `antigravity`
-or a `[providers.*]` name such as `deepseek:deepseek-flash:high`. One billed per token (`dsh`, every provider) reviews only
-where you wrote it, or named it with `--reviewer`: in `by` it goes first, in `also` it is asked when those before it cannot
-review. Each of its reviews may cost at most what is left of its `daily_usd` that day (and of the run's `--max-usd`; it is
-stopped after the request that reaches it, and two at the same moment each count what is left), and the diff goes to that company's
-servers. A provider that runs through Claude Code reviews by reading only, without a shell; with `mode = "tests"` no
-provider is asked. One you wrote that cannot be asked (misspelt, not installed, of the company that did the work, no key,
-today's budget used) stops nothing: the next one reviews, and `review.passed_over` and a line on stderr say why.
+or a `[providers.*]` name such as `deepseek:deepseek-flash:high` (experimental: fake CLIs, and the real Claude Code against
+a local fake API; no paid review yet). One billed per token (`dsh`, every provider) reviews only where you wrote it, or
+named it with `--reviewer`: written in `by`, for any writer, it goes first; in `also` it comes after every subscription
+that can still review, and is asked too when two of those could not. One review may cost at most what is left of its
+`daily_usd` that day and of the run's `--max-usd`: it is stopped after the request that reaches that, and not started with
+nothing left (two at the same moment each count what is left). The diff goes to that company's servers. A provider that
+runs through Claude Code only reads: it has no shell, but a search of ccx's own (`ccx/readsearch.py`); with
+`mode = "tests"` no provider is asked. One you wrote that cannot be asked (misspelt, not installed, of the company that did
+the work, no key, today's budget used) stops nothing: the next one reviews, and `review.passed_over` and a line on stderr
+say why.
 
 ### Limits, time and sessions
 

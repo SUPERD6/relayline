@@ -191,7 +191,7 @@ class TestTheReceipt(Base):
         who = who or ("--to", "claude", "--tier", "T2")
         r = self.ccx("run", "--from", "user", *who, "--mode", "write", "--review", how, "change x in a.py",
                      env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW_BY": "codex", **env})
-        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        self.assertIn(r.returncode, (0, 2) if code is None else (code,), r.stdout + r.stderr)
         return json.loads(r.stdout)
 
     def reviews(self):
