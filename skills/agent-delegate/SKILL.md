@@ -243,7 +243,7 @@ A printed result with a `run_id` means that delegation ran: do not send the same
 - `env` = the machine, not the model: the sub-agent's CLI could not start a process (e.g. Codex's Windows sandbox
   helper). ccx did not climb, retry or resume; pass its `hint` to the person (it is not transient: do not retry), and
   only after they fixed it run `ccx resume RID --env-fixed` (without the flag the resume is refused). A
-  `blocked` or `failed` status is never `ok`.
+  `blocked` or `failed` status, or a check that failed, is never `ok`.
 - `verification: not-run` = unverified — say so.
 - A `review` field is the independent review (unless it says `independent: false`: only one vendor was installed, so a
   fresh session of the same vendor read it; say so, it is not a cross-vendor review): `pass` (its notes are optional reading) or `issues` with

@@ -862,10 +862,9 @@ def _maybe_rejected(p, q: dict) -> bool:
 
 def _run_ok(record: dict) -> bool:
     """The `ok` of the run's receipt, as receipt.compact gives it (why_stop asks for it)."""
-    from .assessment import exit_ok
+    from .assessment import receipt_ok
     try:
-        return (exit_ok(record) and (record.get("result") or {}).get("status") not in ("blocked", "failed")
-                and record.get("kind") != "env")
+        return receipt_ok(record)
     except (KeyError, TypeError, AttributeError):
         return False
 

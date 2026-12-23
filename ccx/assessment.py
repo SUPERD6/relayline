@@ -64,6 +64,9 @@ why_stop(assessment, *, ok) -> str | None   "the previous step did not pass: doe
     provisional decision and an unknown revision do not stop it: this answers "did it fail or stay unfinished",
     not "was it verified".
 
+receipt_ok(record) -> bool           the `ok` of a receipt and of `ccx show`: may a reader who looks at nothing else take
+    the run as having gone well? False for whatever exit_ok refuses, a sub-agent that said blocked or failed, an
+    environment problem, and a check that failed (new or old failures) or tested nothing. True is still not a verdict.
 exit_ok(record) -> bool              does `ccx run` / `resume` exit with 0? The one function here that needs a record with
     an `ok` and raises without it.
 """
@@ -282,7 +285,7 @@ def why_stop(assessment: object, *, ok: object) -> str | None:
         return "the lead rejected the previous step"
     if a.get("decision") == "accepted":
         return None
-    if ok is not True:
+    if ok is not True and a.get("check") != "failed":            # that has words of its own, below
         return "the previous step did not end ok"
     if a.get("delivery") != "done":
         return f"the previous step was not done (delivery: {a.get('delivery')})"
@@ -291,6 +294,13 @@ def why_stop(assessment: object, *, ok: object) -> str | None:
     if a.get("review") not in _REVIEW_GOES:
         return f"the previous step's review did not pass (review: {a.get('review')})"
     return None
+
+
+def receipt_ok(record: dict) -> bool:
+    """See the module docstring. The record's own `ok` (the sub-agent ended well) and the exit codes stay as they were."""
+    said = (record.get("result") or {}).get("status")
+    return (exit_ok(record) and said not in ("blocked", "failed") and record.get("kind") != "env"
+            and check_status(record) not in ("failed", "broken"))
 
 
 def exit_ok(record: dict) -> bool:

@@ -492,7 +492,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    or a passing review is `UNVERIFIED`, never `DONE`. Self-authored checks remain `SELF_CHECKED`;
    weak, unknown-coverage or changed-basis checks alone do not establish `DONE`.
    `DONE` means the recorded check/review evidence passed, not proof of general correctness.
-   **`ok=true` only means execution completed; it does not mean the task was done correctly.**
+   **`ok=true` only means that nothing is known to have gone wrong; it does not mean the task was done correctly.**
    Edited existing tests or undefined-name hits do not support `DONE`. "Edited" (`edited_tests`) also covers a line that
    switches an existing test off (skip, xfail, `.only`) and test settings (`pytest.ini`, `pyproject.toml`,
    `conftest.py`, `package.json`, `jest.config.*` ...) where a line that chooses which tests run or what counts as a
@@ -505,12 +505,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    Check output retention is also a default addition: `stdout_path`, `stderr_path`, `stdout_truncated`,
    `stderr_truncated`, and `failed_cases`, with at most 2 × 256 KiB of stdout/stderr per check, even with
    baseline comparison off. The existing `tail` is unchanged; see [check records](check-baseline.md).
-   `ok` retains its execution meaning: `compact()` in `ccx/receipt.py` derives it from `exit_ok(record)`,
-   excluding worker statuses `blocked` / `failed` and environment failures. `exit_ok()` rejects review issues,
-   failed reviews, broken checks, no changes and no answer, but does **not** reject `check_failed`.
+   `ok` is false for whatever is known to have gone wrong: a failed check (`kind` `check_failed` or
+   `check_baseline_failed`) as well as review issues, failed reviews, broken checks, no changes, no answer, worker
+   statuses `blocked` / `failed` and environment failures (`receipt_ok()` in `ccx/assessment.py`). Until v0.8.2 a run
+   with a failed check still said `ok=true`. `ccx show`, with `--full` too, gives the same `ok` for old runs as well;
+   the stored `run.json` and the ledger keep what they had there: whether the sub-agent ended well.
    A run whose sub-agent reports that only part is done ends with exit code 0 and `"ok": true` in the JSON as well,
    but its last line says `status=partial ok?`, never `ok=true` (#826).
-   A run can therefore have `ok=true`, a failed check, and exit code 0. `status` is the worker's report with
+   The exit code of `ccx run` / `ccx resume` did not change: it is 0 for a run whose check failed, so a script reads
+   `ok` or `kind`, not only the exit code. `status` is the worker's report with
    existing receipt adjustments; it is not an independent correctness verdict either. Acceptance requires
    reading `check`, `kind`, review and outstanding work; `ok=true` alone never establishes it.
    The P4-only wrapper also puts the headline first in execution-ok task receipts; see the

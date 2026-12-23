@@ -89,7 +89,7 @@ from urllib.parse import parse_qs, urlsplit
 from . import agents, board, console, grants, leadview, ledger, personcheck, printed, quotaview, sessions, ui_grants
 from . import uiactions
 from . import queue as wq
-from .assessment import review_shown
+from .assessment import receipt_ok, review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
 from .metering import _is_finite_num, cost_unknown
 from .needsyou import _act, _who_rung, is_test, waiting
@@ -255,6 +255,11 @@ def _manual_command(argv: list[str]) -> str | None:
     if any(printed.inside_quotes(x) != x or "\\\\" in x for x in argv) or "".join(argv).count("%") >= 2:
         return None
     return " ".join(_q(x) for x in argv)
+
+
+def _ok(rec: dict) -> bool | None:
+    """The `ok` of the run's receipt; what the record has when that is not true (none: still running)."""
+    return receipt_ok(rec) if rec.get("ok") is True else rec.get("ok")
 
 
 REASONS = ("unfinished", "wrong", "overreach", "other")
@@ -979,7 +984,7 @@ def receipt_row(rd: Reader, p: Paths, rec: dict, verdict: dict | None, piece_run
             "from": rec.get("asked_by") or rec.get("caller"), "to": rec.get("to"), "tier": last.get("tier") or rec.get("tier"),
             "rung": last.get("rung") or rec.get("first_rung"), "rounds": len(atts),
             "usd": _usd(rec), **_usd_unknown([rec]), "quota_units": _quota_units(rec, rd.cfg()),
-            "running": rec.get("state") == "running", "ok": rec.get("ok"), "kind": rec.get("kind"),
+            "running": rec.get("state") == "running", "ok": _ok(rec), "kind": rec.get("kind"),
             "headline": leadview.record_headline(rec),
             "check": check,
             # "skipped" (#427) is shown as such (map_rv_skipped), like the detail panel; only not-run means none
@@ -1648,7 +1653,7 @@ def full_run(rd: Reader, rid: str, after: int = 0, source: str = "") -> dict:
                        "notes": review.get("notes") or [],
                        "fixes": fixes, "round": rec.get("review_round")},
             "receipt": {"requests": None, "prefix_tokens": None, "first_input": None,
-                        "headline": leadview.record_headline(rec), "ok": rec.get("ok"),
+                        "headline": leadview.record_headline(rec), "ok": _ok(rec),
                         **_run_notices(rec),
                         **run_fields(rec.get("attempts") or []), "usd": _usd(rec), **_usd_unknown([rec]),
                         "quota_units": units,

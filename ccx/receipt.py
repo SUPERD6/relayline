@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import childenv, gitconfig, learn, ledger, livecap
-from .assessment import assess, exit_ok, review_word
+from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
 from .config import load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
@@ -169,9 +169,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         "tier": record["tier"],
         "model": f"{model}/{effort}",
         "effort": effort,
-        # a sub-agent that answered blocked/failed did not do the task: never ok, whatever its CLI exited with
-        # (2026-10-29 walkthrough: status=blocked with ok:true)
-        "ok": exit_ok(record) and r.get("status") not in ("blocked", "failed") and record.get("kind") != "env",
+        "ok": receipt_ok(record),
         "status": r.get("status") or ("running" if record.get("state") == "running" else "error"),
         "summary": r.get("summary") or record.get("error"),
         "files_changed": r.get("files_changed", []),
@@ -449,7 +447,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said
     if words := (record.get("repo_settings_stop") or {}).get("for_the_person"):
         out["for_the_person"] = words          # to pass on as it is
-    if not out["ok"] and record.get("state") != "running":
+    if not out["ok"] and record.get("state") != "running" and record.get("kind") not in ("check_failed", BASELINE_FAILED):
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):
             try:
@@ -572,7 +570,7 @@ def human_summary(record: dict, res: dict) -> list[str]:
     said = said if len(said) <= 160 else said[:157] + "..."
     if res.get("kind") == "user_stopped":     # #848: a stop the person asked for, not a failure
         head = f"stopped by ccx stop (acceptance check: {stop_check_state(record)})"
-    elif not res.get("ok"):
+    elif not res.get("ok") and res.get("kind") not in ("check_failed", BASELINE_FAILED):
         head = f"not done (status {status}" + (f", {res['kind']}" if res.get("kind") else "") + ")"
     elif status in ("stopped", "partial") or res.get("kind") in ("check_failed", "check_broken", BASELINE_FAILED):
         head = f"{status} ({outcome})"

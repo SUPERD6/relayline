@@ -332,15 +332,16 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
    与执行状态分开。执行结束但没有独立检查通过、也没有审查通过时显示 `UNVERIFIED`，不显示 `DONE`。
    自写测试仍标 `SELF_CHECKED`；仅有弱检查、覆盖未知或依据已改动的检查也不足以显示 `DONE`。
    `DONE` 只表示记录中的检查或审查通过，不证明一般意义上的正确性。
-   **`ok=true` 只表示执行完成，不表示做对。** 修改过已有测试或存在未定义名称命中时，不据此显示 `DONE`。“修改过”（`edited_tests`）也包括：给已有测试加上关掉它的一行（skip、xfail、`.only`），以及测试设置（`pytest.ini`、`pyproject.toml`、`conftest.py`、`package.json`、`jest.config.*` 等）里决定跑哪些测试、什么算失败的行变了（新建的设置文件只看会排除测试的：pytest 选项、`collect_ignore`、收集和报告的钩子、对所有测试生效的跳过，以及 `testIgnore`、`grepInvert`），还有新测试文件里的 `.only`；这样的运行和改过测试的一样要审查。靠改动行里的字识别，写在别处的（Makefile、CI 文件、脚本）、跨多行的列表里增减一项、新文件 4000 字符以后的内容，都看不到。
+   **`ok=true` 只表示没有发现已知的问题，不表示做对。** 修改过已有测试或存在未定义名称命中时，不据此显示 `DONE`。“修改过”（`edited_tests`）也包括：给已有测试加上关掉它的一行（skip、xfail、`.only`），以及测试设置（`pytest.ini`、`pyproject.toml`、`conftest.py`、`package.json`、`jest.config.*` 等）里决定跑哪些测试、什么算失败的行变了（新建的设置文件只看会排除测试的：pytest 选项、`collect_ignore`、收集和报告的钩子、对所有测试生效的跳过，以及 `testIgnore`、`grepInvert`），还有新测试文件里的 `.only`；这样的运行和改过测试的一样要审查。靠改动行里的字识别，写在别处的（Makefile、CI 文件、脚本）、跨多行的列表里增减一项、新文件 4000 字符以后的内容，都看不到。
    UI 任务卡片优先显示明确的人工结论；推测的 `soft` 结论保留“大概率没问题”提示。
    默认还会新增日志保存行为与字段 `stdout_path`、`stderr_path`、`stdout_truncated`、`stderr_truncated`、
    `failed_cases`：每次检查的 stdout/stderr 合计最多 2 × 256 KiB，基线比较关闭时也生效。
    已有 `tail` 含义不变，详见[检查记录](check-baseline.zh.md)。
-   `ok` 保持执行层面的含义：`ccx/receipt.py` 的 `compact()` 根据 `exit_ok(record)` 计算，
-   再排除子智能体的 blocked/failed 状态和环境失败。`exit_ok()` 排除审查问题、审查失败、检查无法执行、
-   没有改动和没有回答，却不排除 `check_failed`。子智能体自己说只做了一部分时，退出码仍是 0、JSON 里仍是 `"ok": true`，
-   但最后一行写 `status=partial ok?`，不写 `ok=true`（#826）。所以 `ok=true`、检查失败和退出码 0 可以同时出现。
+   已知出了问题的，`ok` 一律是 false：检查没过（`kind` 为 `check_failed` 或 `check_baseline_failed`），以及审查问题、
+   审查失败、检查无法执行、没有改动、没有回答、子智能体的 blocked/failed 状态和环境失败（见 `ccx/assessment.py` 的
+   `receipt_ok()`）。v0.8.2 及以前，检查没过的运行仍写 `ok=true`。`ccx show`（含 `--full`）看旧的运行时也按现在的算法给 `ok`；
+   存下来的 `run.json` 和账本里仍是原来的意思：子智能体有没有正常结束。子智能体自己说只做了一部分时，退出码仍是 0、JSON 里仍是 `"ok": true`，
+   但最后一行写 `status=partial ok?`，不写 `ok=true`（#826）。`ccx run` / `ccx resume` 的退出码没变：检查没过也是 0，所以脚本要看 `ok` 或 `kind`，不能只看退出码。
    `status` 是子智能体报告加已有收据调整，也不代表独立正确性判定。验收须看 `check`、`kind`、审查和未完成事项，
    不能仅凭 `ok=true` 接受。P4 专用包装器也在执行成功的任务收据最前加入标签，见
    [8 单收据核查](research/2026-11-05-receipt-audit.zh.md)。
