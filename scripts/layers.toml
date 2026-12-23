@@ -266,9 +266,11 @@ shells = [
     "practice_ai",
     "setup",
     "start_notice",
+    "start_summary",
     "sync",
     "ui",
     "ui_grants",
+    "waitcount",
     "workbench_actions",
 ]
 # optional features that can be installed and removed: no earlier layer may import them, so that a missing or broken one
