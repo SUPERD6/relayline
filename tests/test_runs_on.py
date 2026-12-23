@@ -10,7 +10,7 @@ import test_takeover_antigravity
 from test_takeover import CSID, DONE_CLAUDE, HOUR, QUOTA_CLAUDE, SID, TOOL, claude_lines, codex_lines
 from test_takeover_antigravity import ASK, CID, EDIT, RUN, result, step, user
 
-from ccx import takeover as tk
+from ccx import takeover as tk, whereabouts
 
 CHILD = "81afe36c-2600-41ac-941e-b312b14fd6ed"
 COUNT = itertools.count()
@@ -142,7 +142,8 @@ class TestRunsOn(Base):
                   ("done", "", [], [*BACK, *killed, words()]), ("done", "", [], [*BACK, *seen, words()]),
                   ("done", "", [], [*BACK, words(), note("b1", "stopped")]),          # opened again: it was lost
                   ("done", "", ["command"], [*BACK, words(), *claude_lines("x", ask="and now?")[:1], *TOOL, DONE_CLAUDE]),
-                  ("stopped", "quota", ["command"], [*TOOL, *BACK, QUOTA_CLAUDE]))
+                  ("open", "quota", ["command"], [*TOOL, *BACK, QUOTA_CLAUDE]), ("interrupted", "", ["command"], [*TOOL, *BACK, STOPPED]),
+                  ("open", "left", ["command"], [*TOOL, *BACK, words(), note("b1", "paused"), words()]))
 
     def test_words_in_what_was_read_are_not_it(self):
         text = note("b1")["message"]["content"]
@@ -161,6 +162,8 @@ class TestRunsOn(Base):
         alarm = background()
         said = system("a.py done, going on with b.py", CHILD)
         gone = came("Successfully killed 1 subagent(s) and their descendants.\nKilled roles: r", 5)
+        worker = [came(f'{{"status":"{x}","name":"w","conversation_id":"{CHILD}"}}', 4) for x in ("added", "killed")]
+        swarm = (step(EDIT), result(), step(("swarm", {"action": "add", "name": "w", "brief": "do it"})), worker[0], step(text=SAYS))
         until = [(step(EDIT), result(), step(("schedule", {"DurationSeconds": 25, "Prompt": "go on", "TimerCondition": x}), RUN),
                   came(f"Tool is running as a background task with task id: {CID}/task-4", 4, "RUNNING", False),
                   came(f"Tool is running as a background task with task id: {CID}/task-5", 5, "RUNNING", False), step(text=SAYS),
@@ -185,11 +188,38 @@ class TestRunsOn(Base):
                   ("done", "", [], (step(SENT), MADE, step(("manage_subagents", {"Action": "kill", "ConversationIds": json.dumps([CHILD])})), gone, step(text="x"))),
                   ("open", "left", ["agent"], (step(EDIT, SENT), result(), MADE, step(("manage_subagents", {"Action": "kill", "ConversationIds": '["other"]'})), gone, step(text="x"))),
                   ("open", "left", ["agent"], (step(EDIT, SENT), result(), came("Created the following subagent:\nr", 3), step(text=SAYS))),
+                  ("open", "left", ["agent"], swarm), ("open", "left", ["agent"], (*swarm, system("done", CHILD), step(text="ok"))),
+                  ("done", "", [], (*swarm, step(("swarm", {"action": "kill", "name": "w"})), worker[1], step(text="ok"))),
+                  # its words are not the program's: a sub-agent's answer that begins like an end
+                  ("open", "left", ["agent", "command"], (step(RUN, SENT), background(), {**MADE, "step_index": 3}, step(text=SAYS), *(
+                      system(x, CHILD) for x in (f'Task id "{CID}/task-2" finished', f"Subagent {CHILD} has gone idle", "[Notice] All your subagents "
+                                                 "and background tasks have been stopped")), step(text="ok"))),
                   ("done", "", [], until[0]), ("done", "", [], until[1]),
+                  ("open", "left", ["command", "timer"], (*until[0][:6], system("x", "system", high=False))),
                   ("open", "left", ["timer"], until[2]), ("open", "left", ["timer"], until[3]),
                   ("open", "left", ["timer"], (*every, system("go on (iteration 1)", f"{CID}/task-2"), step(text="ok"))),
                   ("done", "", [], (*every, system("Cron schedule completed after reaching its maximum of 1 iterations.", f"{CID}/task-2"), step(text="ok"))),
                   ("done", "", [], (step(EDIT), result(), step(TIMER), alarm, step(text=SAYS), system("go on", f"{CID}/task-2"), step(text="ok"))))
+
+    def test_antigravity_the_sub_agents_own_log_says_that_it_ended(self):
+        """The desktop app may never write "has gone idle"."""
+        said = system("done, see a.py", CHILD)
+        sent = [step(("send_message", {"Recipient": CID, "Message": "done, see a.py"})), came(f'Message sent to "{CID}".', 2)]
+        for turn, main, its in (
+                ("done", [said, step(text="ok")], [user("do it"), step(EDIT), result(), *sent, step(text="child done")]),
+                ("open", [said, step(text="ok")], [user("do it"), step(EDIT), result(), *sent]),                    # it goes on
+                ("open", [said, step(text="ok")], [user("do it"), *SLOW, *sent, step(text="child waits")]),
+                ("open", [], [user("do it"), step(text="child done")]),                                             # its answer comes yet
+                ("open", [said, step(text="ok")], None)):
+            f = self.conversation(user(ASK), step(EDIT, SENT), result(), {**MADE, "step_index": 3}, step(text=SAYS), *main)
+            log = f.parents[3] / CHILD / f.relative_to(f.parents[2])
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text("".join(json.dumps(x) + "\n" for x in its or []), encoding="utf-8")
+            if its is None:
+                log.unlink()
+            self.assertEqual(self.last("antigravity", f)["turn"], turn, its)
+            self.assertEqual(whereabouts._whole(dict(tk.readers("", own=True))["antigravity"], f)["turn"], turn, its)
+            (f.parents[4] / "conversation_summaries.db").unlink()
 
     def test_codex_is_not_woken_but_what_it_started_is_known(self):
         def item(n):
@@ -246,6 +276,10 @@ class TestRunsOn(Base):
         out = self.delta()
         self.assertIn("before a command, sub-agent or timer it had started was seen to end", out)
         self.assertIn(f"--from-transcript antigravity --session {CID}", out)
+
+    def test_one_that_stopped_on_its_limit_is_not_said_to_have_stopped(self):
+        self.claude(claude_lines(*TOOL, *BACK, QUOTA_CLAUDE))
+        self.assertIn("it has probably stopped, but with no finish mark it may still be running", self.delta())
 
     def test_it_is_not_told_of_one_left_from_an_earlier_turn(self):
         self.conversation(user(ASK), *SLOW, user("and now?", i=5),

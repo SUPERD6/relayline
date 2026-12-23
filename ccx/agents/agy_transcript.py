@@ -148,9 +148,11 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every
 # What runs on by itself, and the end of it. Seen with the real CLI 1.6.3 and a made-up model (2026-12-23), and in shape in
 # 101 real logs: a command not over after `WaitMsBeforeAsync`, a sub-agent or a timer leaves a result that says so; when
 # it ends a SYSTEM_MESSAGE comes, and the model goes on with nobody asking. The result's own line never changes. A
-# sub-agent's own message is no end (it may go on), "has gone idle" is, and waits for the commands it left running.
+# sub-agent's own message is no end (it may go on), "has gone idle" is, and waits for the commands it left running; its
+# own log is asked as well (`_settle`). A workflow (`run_workflow`) reads like a command. A worker of a `swarm`, which
+# only the person calls for, rests and is woken by any post: only "killed" is an end.
 # Not seen: a `schedule` result that is DONE, as the desktop app writes most (its id is then taken from the step, as it
-# is for the CLI's), and whether that app writes "has gone idle". Where it does not, more is asked than needed.
+# is for the CLI's); that a timer with a `TimerCondition` ended early is what its description says, no record does.
 _HEAD = r"\A(?:(?:Created|Completed) At: .*\n)*"
 _RUNS_ON = re.compile(_HEAD + r"Tool is running as a background task with task id: (\S+)")
 _SUBAGENT = re.compile(_HEAD + r"Created the following subagents?:")
@@ -161,9 +163,11 @@ _KILLED = re.compile(_HEAD + r"Successfully killed \d+ subagent")
 _MESSAGE = re.compile(r"\[Message\] timestamp=\S+ sender=(\S+) priority=(\S+) content=([\s\S]*)")
 _ENDED = re.compile(r'Task id "(\S+)" (?:finished|was cancell?ed)')
 _IDLE = re.compile(r"Subagent (\S+) has gone idle")
+_WORKER = re.compile(_HEAD + r'\{"status":"(added|killed)"')
+_NAME = re.compile(r'"name"\s*:\s*"([^"]+)"')
 _LAST_TIME = re.compile(r"Cron schedule completed ")
 _ALL_STOPPED = re.compile(r"\[Notice\] All your subagents and background tasks have been stopped")
-WAITS = (b"running as a background task", b"Created the following subagent", b"Message sent to", b'"schedule"')
+WAITS = (b"running as a background task", b"Created the following subagent", b"Message sent to", b'"schedule"', b'"swarm"')
 
 
 def _runs_on(st: dict, e: dict) -> None:
@@ -190,18 +194,26 @@ def _runs_on(st: dict, e: dict) -> None:
             which = _told(args.get("ConversationIds")) or []
             for key in [k for k, x in st["going"].items() if x["kind"] == "agent" and (args.get("Action") == "kill_all" or k in which)]:
                 tk.over(st, key)
+        elif call.get("name") == "swarm" and (m := _WORKER.match(said)):
+            for worker in _NAME.findall(said):
+                tk.started(st, f"swarm {worker}", "agent") if m[1] == "added" else tk.over(st, f"swarm {worker}")
     elif kind == "SYSTEM_MESSAGE" and (m := _MESSAGE.search(said)):
-        by, words = m[1].rpartition("/")[2], m[3]
-        if m[2].endswith("HIGH"):                       # LOW (cancelled, stopped at a restart) wakes nobody
+        by, words, wakes = m[1].rpartition("/")[2], m[3], m[2].endswith("HIGH")
+        if wakes:                                       # LOW (cancelled, stopped at a restart) wakes nobody
             tk.woken(st)
-        for key in [k for k, x in st["going"].items() if x.get("until") in ("any", by) and k != by]:
+        for key in [k for k, x in st["going"].items() if wakes and x.get("again") is False and x["until"] in ("any", by) and k != by]:
             tk.over(st, key)                            # a timer set to end early when this comes: nothing says it did
-        if _ALL_STOPPED.match(words):
+        it, end = st["going"].get(by, {}), _ENDED.match(words)
+        if by == "system" and _ALL_STOPPED.match(words):
             st["going"].clear()
-        elif end := _ENDED.match(words) or by == "system" and _IDLE.match(words):
+        elif by == "system" and (idle := _IDLE.match(words)):
+            tk.over(st, idle[1])
+        elif end and by in (end[1].rpartition("/")[2], "system"):
             tk.over(st, end[1].rpartition("/")[2])
-        elif st["going"].get(by, {}).get("again") is False or _LAST_TIME.match(words):
+        elif it.get("again") is False or it.get("again") and _LAST_TIME.match(words):
             tk.over(st, by)                             # a timer that went off, once or for the last time
+        elif it.get("kind") == "agent":
+            it["said"] = True
 
 
 def _calls(e: dict) -> list[str]:
@@ -288,9 +300,28 @@ def _work_line(line: bytes) -> bool:
     return isinstance(e, dict) and e.get("type") == "PLANNER_RESPONSE" and any(c in WORK for c in _calls(e))
 
 
+def _settle(f: Path, st: dict, deadline: float) -> None:
+    """A sub-agent that has answered is over when its own log says so: it finished, and nothing it started runs on. For
+    the desktop app, which on one machine writes the answer (22 of 22) and at most twice "has gone idle"."""
+    own = f.parents[2]
+    for child in [k for k, x in st["going"].items() if x.get("said") and re.fullmatch(r"[\w-]+", k)]:
+        try:
+            log = own.parent / child / f.relative_to(own)
+            if log.stat().st_size > tk.SCAN:
+                continue
+            with open(log, "rb") as fh:
+                its = state(x.decode("utf-8", "replace") for x in fh if tk.check(deadline) is None)
+        except OSError:
+            continue
+        its["going"].pop(own.name, None)                # it wrote to this one: that is its answer
+        if its["turn"] == "done" and not its["going"]:
+            tk.over(st, child)
+
+
 def read(f: Path, size: int, deadline: float) -> dict:
     with open(f, "rb") as fh:
-        return tk.last_turn(fh, size, deadline, state, lambda end: _read(fh, end, deadline), WAITS)
+        return tk.last_turn(fh, size, deadline, state, lambda end: _read(fh, end, deadline), WAITS,
+                            lambda st: _settle(f, st, deadline))
 
 
 def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
@@ -314,7 +345,7 @@ def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
     return st, at
 
 
-READER = tk.Reader(find=find, read=read, state=state)
+READER = tk.Reader(find=find, read=read, state=state, settle=_settle)
 
 
 # ------------------------------------------------------------------ `ccx handoff --from-transcript antigravity`

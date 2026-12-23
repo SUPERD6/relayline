@@ -115,6 +115,7 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every
 # from the names in the program or taken to be like the others: a job of CronCreate that goes off, "remote_launched",
 # "teammate_spawned" (nor how those two end: they may be asked about for longer than needed).
 _NOTE = re.compile(r"<task-notification>\s*<task-id>([^<]+)</task-id>([\s\S]*?)(?=<summary>|</task-notification>)")
+_END = re.compile(r"<status>(?:completed|failed|stopped|killed|cancell?ed|timed_out)</status>")
 WAITS = (b'"backgroundTaskId"', b'_launched"', b'_spawned"', b'"resumedAgentId"', b'"persistent"', b'"scheduledFor"',
          b'"humanSchedule"')
 
@@ -143,7 +144,7 @@ def _runs_on(st: dict, e: dict) -> None:
         said = said if isinstance(said, str) else _text(said)
         if said.lstrip().startswith("<task-notification>"):
             for key, head in _NOTE.findall(said):
-                if "<status>" in head:                  # without one it is a monitor's news
+                if _END.search(head):                   # without a <status> it is a monitor's news
                     tk.over(st, key)
                 if "<status>stopped" not in head and "<status>killed" not in head:
                     tk.woken(st)

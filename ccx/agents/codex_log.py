@@ -126,7 +126,7 @@ _SCRIPT = re.compile(r"\AScript (?:running with cell ID (\S+)|\w+)\nWall time ")
 def _results(text: str) -> list[dict]:
     """The results of exec_command that a script printed, each whole and as JSON, alone or in a list."""
     found = []
-    for line in (x for x in text.splitlines() if x[:1] in ("{", "[") and '"wall_time_seconds"' in x):
+    for line in (x for x in (text.splitlines() if '"wall_time_seconds"' in text else ()) if x[:1] in ("{", "[") and '"wall_time_seconds"' in x):
         try:
             got = loads_deep_safe(line)
         except ValueError:
