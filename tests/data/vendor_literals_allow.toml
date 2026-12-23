@@ -644,12 +644,6 @@ why = "a Claude Code conversation whose files are gone is told by its own file l
 
 [[allow]]
 file = "ccx/ui.py"
-code = '''cli in ('codex', 'claude')'''
-kind = "own"
-why = "a run's own activity is read from these two logs' lines (reqstats.activity_event); another tool's run shows the stream ccx kept"
-
-[[allow]]
-file = "ccx/ui.py"
 code = '''dict keys 'claude', 'codex''''
 kind = "own"
 why = "the command that re-reads each tool's quota differs: Claude Code's is a probe, Codex's re-reads its own files"
