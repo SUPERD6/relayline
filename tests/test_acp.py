@@ -549,7 +549,7 @@ class TestThroughCcx(AgyEnv):
         out = json.loads(self.run_it("--check", "python check.py").stdout)
         self.assertEqual((out["ok"], out["model"], out["files_changed"]), (True, "default/default", ["agy.txt"]))
         self.assertEqual([c["state"]["model"] for c in self.agy_calls()], ["gemini-4-neon"])
-        self.assertIn("the account's own model", out["rung_why"]["model"])
+        self.assertIn("the account's own model", self.ccx("show", out["run_id"], "--full").stdout)
 
     def test_refused_requests_are_on_the_record(self):
         out = json.loads(self.run_it("--no-escalate", status="denied", code=2).stdout)

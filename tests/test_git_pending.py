@@ -9,7 +9,7 @@ import pytest
 from ccx import git_pending
 from ccx.config import git_auto_stage
 from ccx.git_pending import finish, inspect
-from ccx.leadview import clean, line, receipt_notes
+from ccx.leadview import _filled, clean, line, receipt_notes
 from test_ccx import Env
 
 
@@ -375,7 +375,7 @@ class TestReceiptCLI(Env):
         assert shown.returncode == 0, shown.stdout + shown.stderr
         assert json.loads(shown.stdout)["git_pending"] == out["git_pending"]
         stored = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
-        assert stored["git_pending"] == out["git_pending"]
+        assert _filled(stored["git_pending"]) == out["git_pending"]              # only what is empty is left out
 
 
 @pytest.mark.parametrize("text", ["Heading\n=========\n", "Heading\n======= xxx\n",

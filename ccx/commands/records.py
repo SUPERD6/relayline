@@ -251,7 +251,11 @@ def cmd_show(a) -> int:
         # #1132: it ended, but its ledger row could not be written: stats and the caps do not count it
         res["ledger_row_missing"] = recover.ROW_NOTE.format(dir=p.runs / rid, days=recover.SWEEP_DAYS)
     res["recap"] = recap(rec, res)                # pending fix-round flags must agree with the printed recap
-    _out(leadview.with_headline(res))
+    try:
+        cfg = load_config(p)
+    except (OSError, ValueError):                  # a damaged settings file does not keep a record from being shown
+        cfg = {}
+    _out(leadview.with_headline(leadview.whole(res, cfg)))
     return 0
 
 

@@ -471,8 +471,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    `rung_why`, and `actual_first_rung`: the first rung that really took the task. Attempts stopped by capacity,
    quota or a missing model, which ccx replaced with another rung, do not count, so the two differ after such a
    switch or a moved start (`null` when no rung took it); a climb after a failed attempt keeps them equal and shows
-   in `escalated`. The whole
-   result and `ccx show` carry all three; the one-line result adds only the two rungs, and only when they differ.
+   in `escalated`. The run's record and `ccx show --full` carry all three; the answer names the two rungs only when
+   they differ, and of `rung_why` only `changes`.
    A person's terminal also gets a `Rung: …` line. Nothing here changes a default or the pick itself.
 3. **Run headless.** ccx runs `codex exec -m gpt-6.1-sol -c model_reasoning_effort="medium" …`. The session id is
    saved the moment it appears. Codex reads the files, edits and runs the tests on Codex's own quota.
@@ -483,6 +483,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    the commit command in `next`, the first 5 uncommitted files and a count, with "N files uncommitted, see
    commit_state.next" at the end of the recap) instead of the whole result, which it re-reads on every later
    turn; `ccx show <run_id>` gives the whole one, and `ccx config set output.lead full` restores it everywhere.
+   The whole one leaves out what is empty, what only repeats another field and how the model was picked (#1852); a
+   failed or missing check, a missing review, something pending in git and every hint stay. `ccx show <run_id> --full`
+   prints the record with all of it, and `output.lead full` leaves nothing out either.
    By default, serialized one-line JSON starts with the new additive `headline` field, for example
    `{"headline":"DONE",...}`. `CHECK_FAILED` / `CHECK_BROKEN` take precedence over completion; other cues
    include `REVIEW_ISSUES`, `PARTIAL`, `STOPPED`, `SELF_CHECKED`, `UNVERIFIED` and `WAITING_FOR_YOU` (not started until you have looked, `ccx held`). They summarize existing

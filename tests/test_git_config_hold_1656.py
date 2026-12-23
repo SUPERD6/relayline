@@ -490,7 +490,7 @@ class TestAReadRun(Held):
     def test_with_only_a_new_hook_it_says_what_was_not_looked_at(self):
         out, rec = self.look(self.work / ".git" / "hooks" / "post-merge", "x")
         self.assertEqual((out["git_held"], out["changed_meanwhile"]),
-                         (["hooks/post-merge"], {"files": [], "count": 0, "known_only": True}))
+                         (["hooks/post-merge"], {"count": 0, "known_only": True}))
         self.assertTrue(readwatch.said(rec["changed_meanwhile"]).startswith("no file git knew of was written"))
 
     @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
