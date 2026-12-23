@@ -58,7 +58,7 @@ and macOS with Rust 1.100.1. Linux also runs `cargo deny check`. The Python pack
     inside a mock to widen a race window. Never sleep or raise a timeout to wait for a result or hide a race.
   - Assert on what happened, not on how long it took. A test may not assume nothing else runs on the machine,
     and it stops any background process it started before it ends.
-- **Compare paths through `workspace.canonical()`.** In this repo, canonicalize paths before comparing, printing
+- **Compare paths through `workspace.canonical()`** (`gitpaths.canonical()`, the same function, in a module of an earlier layer). In this repo, canonicalize paths before comparing, printing
   or saving them in run records; construct test expectations with it too, not raw `tmp_path` values. macOS has
   `/var` symlinks to `/private/var`; Windows has 8.3 short names and `\\?\` prefixes. CI runs on Linux, Windows
   and macOS, so local spelling alone is not portable.
@@ -131,6 +131,10 @@ Copy `ccx/agents/_template.py` (a working skeleton with notes) and `tests/fakes/
    when it stopped mid-task (`ccx/takeover.py`; `ccx/agents/takeover_codex.py` is an example). Without one the tool
    is skipped. Its read command (`ccx handoff --from-transcript`) reads the tool once `sessions` (step 8) is filled in, or
    `handoff` alone (an object with `find` / `read`, for a tool whose usage is not read yet; `ccx/agents/agy_transcript.py`).
+10. Optional: `context` in the adapter names a `ccx.context_share.Reader`, so the other tools can see what its open
+   session is about (`ccx run --context`, `ccx peek`, the per-turn line); `live_tokens` in its `sessions` gives the page
+   the tokens of a run still going. Without them `ccx peek` and the page say it is not supported
+   (`tests/test_tool_lists_1568.py` shows both on a made-up tool).
 
 ## Pull requests
 

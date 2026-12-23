@@ -6,7 +6,6 @@ import json
 import locale
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -16,6 +15,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 from .config import loads_deep_safe
+from .osproc import exe_path, git_exe, pid_alive, which
 
 
 LAUNCHER_VARS = ("CCX_RUN_ID", "CCX_LEAD_VIEW", "CCX_DISCUSS_ID")
@@ -129,68 +129,16 @@ def classify(text: str) -> str:
     return "error"
 
 
-_WIN_PATHEXT = ".COM;.EXE;.BAT;.CMD"
-_LAUNCH_EXTS = (".exe", ".com")        # what CreateProcess itself adds to a bare name; .cmd/.bat go through cmd.exe
+class AsksFirst:
+    """`subprocess` for a skill script that ccx loads (the copy in the hub may be an older one): its git commands ask
+    first like ccx's own. `Held` is an OSError, which it takes for a missing git."""
+    def __getattr__(self, name: str):
+        return getattr(subprocess, name)
 
-
-def which(name: str, path: str | None = None, exts: tuple[str, ...] | None = None) -> str | None:
-    """`shutil.which` that never finds a program through the current directory on Windows (#727).
-
-    A task repository is untrusted: a `node.exe` / `claude.cmd` / `git.exe` it carries must not win over the
-    program on PATH. `shutil.which` searches "." first on Windows in Python 3.11, and in 3.12+ unless
-    NeedCurrentDirectoryForExePath says no (that is the `NoDefaultCurrentDirectoryInExePath` environment variable,
-    which we cannot ask every user to set); passing `path=` does not help in any of them. So on Windows the PATH
-    directories are walked here and the answer is an absolute path. Only absolute PATH entries are searched: an
-    empty entry, "." , a relative directory, a drive-relative `C:bin`, a root-relative `\\bin` (no drive) and an unexpanded `%VAR%\\bin` would all
-    resolve against the current directory or its drive (and Python 3.11 and 3.13 disagree on whether `\\bin` is
-    absolute), so only an entry with a drive letter or a UNC share is searched and the rest are skipped.
-
-    Differences from `shutil.which`, besides the current directory: a PATHEXT that is unset or empty falls back to
-    `.COM;.EXE;.BAT;.CMD` (shutil's default is longer); a name that already ends in one of those extensions is tried
-    as written only; double quotes around a PATH entry are removed; and `exts`, when given, replaces PATHEXT
-    (`exe_path` passes `.exe`/`.com`). A name with a directory part or a drive (`.\\x`, `C:\\x`) is an explicit path
-    and goes to `shutil.which` unchanged, as does everything on Linux and macOS."""
-    if os.name != "nt" or os.path.isabs(name) or any(c in name for c in "/\\:"):
-        return shutil.which(name, path=path)
-    raw = os.environ.get("PATH", "") if path is None else path
-    wanted = exts if exts is not None else tuple((os.environ.get("PATHEXT") or _WIN_PATHEXT).split(";"))
-    wanted = tuple(e for e in wanted if e)
-    low = name.lower()
-    names = [name] if any(low.endswith(e.lower()) for e in wanted) else [name + e for e in wanted]
-    seen: set[str] = set()
-    for d in raw.split(os.pathsep):
-        d = d.strip().strip('"')
-        if not d or not (os.path.splitdrive(d)[0] and os.path.isabs(d)) or os.path.normcase(d) in seen:
-            continue
-        seen.add(os.path.normcase(d))
-        for n in names:
-            cand = os.path.join(d, n)
-            if os.path.isfile(cand) and os.access(cand, os.X_OK):
-                return cand
-    return None
-
-
-_EXE_CACHE: dict[tuple[str, str], str] = {}
-
-
-def exe_path(name: str) -> str:
-    """What to put first in an argv that starts a helper program by its bare name (`git`, `taskkill`...). On Windows
-    that is the absolute path of an `.exe`/`.com` on PATH: a bare name handed to `subprocess` is searched for in the
-    parent process's current directory too (measured: a planted `gh.exe` ran when the parent had no
-    `NoDefaultCurrentDirectoryInExePath` in its own environment), and a `.cmd`/`.bat` is never chosen, because Python
-    starts those through cmd.exe without escaping the arguments. Raises FileNotFoundError when there is none
-    (what `subprocess` would have raised). Elsewhere the name itself: nothing changes on Linux and macOS."""
-    if os.name != "nt":
-        return name
-    key = (name, os.environ.get("PATH", ""))
-    hit = _EXE_CACHE.get(key)
-    if hit and os.path.isfile(hit):
-        return hit
-    found = which(name, exts=_LAUNCH_EXTS)
-    if not found:
-        raise FileNotFoundError(f"{name} (.exe) not found on PATH")
-    _EXE_CACHE[key] = found
-    return found
+    def run(self, argv, **kwargs):
+        if argv[0] == "git":
+            argv = [git_exe(kwargs.get("cwd")), *argv[1:]]
+        return subprocess.run(argv, **kwargs)
 
 
 def _adapter(agent: str):
@@ -225,12 +173,19 @@ def find_bin(agent: str) -> str | None:
     return ad.locate() if ad and ad.locate else None
 
 
+def missing(agent: str) -> str | None:
+    """What to tell the person when this agent's program is not on this machine, else None. delegate.check_listed
+    asks here before a run writes, claims or starts anything (#1658)."""
+    if find_bin(agent):
+        return None
+    return f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN."
+
+
 def bin_argv(agent: str) -> list[str]:
     """argv prefix for the agent. Overrides may be 'python path/to/fake.py'."""
     b = find_bin(agent)
     if not b:
-        raise FileNotFoundError(
-            f"{command_name(agent)} CLI not found on PATH. Install it or set CCX_{agent.upper()}_BIN.")
+        raise FileNotFoundError(missing(agent))
     if b.endswith(".py"):
         import sys
         return [sys.executable, b]
@@ -982,30 +937,6 @@ def _tree_job_left(job, how: str) -> tuple[tuple[int, bool] | None, str]:
         return None, f"the look for processes it started that are still running failed ({type(e).__name__})"
 
 
-def pid_alive(pid: int | None) -> bool:
-    """Is this process still running? (Windows: os.kill(pid, 0) would terminate it, so ask the kernel instead.)"""
-    if not pid:
-        return False
-    if os.name == "nt":
-        import ctypes
-        k = ctypes.windll.kernel32
-        h = k.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
-        if not h:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            return bool(k.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259   # STILL_ACTIVE
-        finally:
-            k.CloseHandle(h)
-    try:
-        os.kill(int(pid), 0)
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
 def _win_start(pid: int) -> str | None:
     """Windows: the process's creation time (a FILETIME, fixed when it started: a changed clock does not move it)."""
     import ctypes
@@ -1026,6 +957,39 @@ def _win_start(pid: int) -> str | None:
         return f"nt:{(t[0].dwHighDateTime << 32) | t[0].dwLowDateTime}"
     finally:
         k.CloseHandle(h)
+
+
+def win_starts() -> dict[int, str]:
+    """Windows: {process number: its start, as proc_start gives it} for every process, also those this account may not
+    open, from one NtQuerySystemInformation list (kind 5). {} elsewhere and when it cannot be read."""
+    if os.name != "nt":
+        return {}
+    try:
+        import ctypes
+        import struct
+        ask = ctypes.WinDLL("ntdll").NtQuerySystemInformation
+        ask.argtypes = (ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_ulong))
+        size, need = 1 << 20, ctypes.c_ulong()
+        for _ in range(8):
+            buf = ctypes.create_string_buffer(size)
+            status = ask(5, buf, size, ctypes.byref(need)) & 0xffffffff
+            if status != 0xc0000004:                        # STATUS_INFO_LENGTH_MISMATCH: more processes than room
+                break
+            size = max(size * 2, need.value + 65536)
+        if status:
+            return {}
+        # each entry: how far the next one is at 0, CreateTime at 32, UniqueProcessId at 80 (68 in a 32-bit Python)
+        number, out, at = (("=Q", 80) if ctypes.sizeof(ctypes.c_void_p) == 8 else ("=I", 68)), {}, 0
+        while True:
+            began, = struct.unpack_from("=Q", buf, at + 32)
+            if began:
+                out[struct.unpack_from(number[0], buf, at + number[1])[0]] = f"nt:{began}"
+            step, = struct.unpack_from("=I", buf, at)
+            if not step:
+                return out
+            at += step
+    except Exception:  # noqa: BLE001 — not known, as in proc_start
+        return {}
 
 
 def _linux_start(pid: int) -> str | None:
@@ -1137,6 +1101,26 @@ def same_process(pid: int | None, recorded: str | None) -> bool:
     return True
 
 
+def _start_matches(recorded, now: str | None) -> bool | None:
+    """True when a recorded process start (proc_start) and the one read now prove the same process, False when
+    they prove another one, None when they cannot be compared (nothing recorded or readable, another reader or pid
+    namespace). Stricter than same_process, which answers True for "cannot tell"."""
+    if not (isinstance(recorded, str) and recorded and now):
+        return None
+    old, new = recorded.split(":"), now.split(":")
+    if old[0] != new[0]:
+        return None
+    if old[0] in ("nt", "mac"):
+        return recorded == now
+    if old[0] == "linux" and len(old) == 5 and len(new) == 5:
+        if old[1] != new[1]:
+            return False                 # another boot
+        if old[2] != new[2] or old[3] != new[3]:
+            return None
+        return old[4] == new[4]
+    return None
+
+
 def ccx_alive(rec: dict) -> bool:
     """Is the ccx process that owns this run record still there? Its number is alive and, where the record kept its
     start (`ccx_start`), the process holding it is the one that started the run. A number reused by an unrelated
@@ -1155,6 +1139,46 @@ def wall_now() -> str:
     come from a monotonic clock, time.perf_counter, which wall-clock changes cannot move on Windows or POSIX)."""
     from datetime import datetime, timezone
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def bind_receipt(inv, ids: dict) -> None:
+    """Add the per-launch receipt to the wire prompt and its schema. The reusable task
+    text (including a retry's original prompt) must never carry an earlier attempt's IDs."""
+    from .config import RESULT_SCHEMA
+
+    note = ("\nFor these IDs, use null if you do not know them. "
+            "Return these two fields unchanged in the final JSON result: " + json.dumps(ids) + "\n")
+    schema = RESULT_SCHEMA.read_text(encoding="utf-8")
+    extended = json.loads(schema)
+    fields = {k: {"type": ["string", "null"]} for k in ids}
+    extended["properties"].update(fields)
+    extended["required"].extend(ids)
+    encoded = json.dumps(extended)
+    # The adapters send the schema as a file, inline on argv, or in the task text.
+    for flag in ("--output-schema", "--json-schema"):
+        if flag not in inv.argv:
+            continue
+        i = inv.argv.index(flag) + 1
+        if inv.argv[i] == str(RESULT_SCHEMA):
+            directory = inv.last_message_file.parent if inv.last_message_file else inv.spill_dir
+            if directory is None:
+                continue  # no per-run file location: keep the original schema and still send the note
+            path = directory / "receipt.schema.json"
+            path.write_text(encoded, encoding="utf-8")
+            inv.argv[i] = str(path)
+        else:
+            # Keep the inline adapter's relaxed required list.
+            inline = json.loads(inv.argv[i])
+            inline["properties"].update(fields)
+            inv.argv[i] = json.dumps(inline)
+    if "--input-format" in inv.argv and inv.argv[inv.argv.index("--input-format") + 1] == "stream-json":
+        msg = json.loads(inv.stdin)
+        msg["message"]["content"] = msg["message"]["content"].removesuffix(schema) + encoded + note
+        inv.stdin = json.dumps(msg) + "\n"
+    else:
+        if inv.stdin.endswith(schema):
+            inv.stdin = inv.stdin.removesuffix(schema) + encoded
+        inv.stdin += note
 
 
 def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=None, watch=None,
@@ -1183,7 +1207,6 @@ def execute(agent: str, inv: Invocation, timeout: int, env: dict, on_session=Non
     try:
         from .semantic_cli import launch_argv
         if inv.receipt:
-            from .prompts import bind_receipt
             bind_receipt(inv, inv.receipt)
         argv = launch_argv(inv.argv)     # #713: a .cmd shim never gets an argument cmd.exe would re-interpret
     except ValueError as e:

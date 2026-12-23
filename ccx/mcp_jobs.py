@@ -18,8 +18,9 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, ledger, nested, runners
+from . import config, gitconfig, holds, ledger, nested, runners
 from .handoff_store import BODY, KEY, Mailbox, Rejected
+from .leadview import waits_for_the_person
 
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
@@ -80,10 +81,40 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
+def _not_started(why) -> dict:
+    """What ccx refused, in its words; those of a hold (ccx/holds.py) whole, because they end with what to type."""
+    if str(why).startswith("held: "):
+        return {"state": "needs the person", "why": _cut(why, 2000)}
+    return {"state": "not started", "why": _cut(why, 300)}
+
+
+def _to_look_at(rec: dict, first: dict | None = None) -> dict:
+    """What the person has to do about settings the repository brings itself (ccx/repofiles.py), and about git's own
+    (ccx/gitconfig.py), for the AI to pass on.
+    first: the record the job began with, where a correction after its review has one of its own."""
+    stop = rec.get("repo_settings_stop")
+    changed = list(dict.fromkeys(x for r in (first or {}, rec) for x in r.get("repo_settings_changed") or []))
+    unknown = rec.get("repo_settings_not_compared") or (first or {}).get("repo_settings_not_compared")
+    out = {}
+    if stop and stop.get("for_the_person"):
+        out = {"for_the_person": stop["for_the_person"],
+               "next": "show the person for_the_person as it is: the line in it is for them to type, not for you. Once they have, the task can be started again. Or give it to another AI"}
+    if changed or unknown:
+        out["settings_to_look_at"] = (f"this job changed {_cut(', '.join(changed), 200)}, which an AI tool loads from this repository: the "
+                                      "person looks at them before that tool is started here again (ccx held)" if changed else
+                                      "ccx could not tell whether this job changed settings that AI tools load from this repository: the "
+                                      f"person looks at them before the next job ({_cut(unknown, 200)})")
+    held = rec.get("git_held") or (first or {}).get("git_held")
+    if held or (names := list(dict.fromkeys(x for r in (first or {}, rec) for x in r.get("git_config_changed") or []))):
+        out["git_settings"] = gitconfig.said_held(held) if held else gitconfig.said(names)      # whole: it ends with what to type
+    return out
+
+
 def _cap(d: dict) -> str | None:
     """What the caller has to know of the job's cost cap: that it was reached, or that it cannot fully hold."""
     if hit := d.get("max_usd"):
-        return f"reached: about ${hit['spent']:.2f} of ${hit['cap']:g}, the {hit['stopped_before']} did not run"
+        from .livecap import amount                   # in tokens when it was the project's `[run] max_tokens`
+        return f"reached: about {amount(hit, 'spent', '.2f')} of {amount(hit)}, the {hit['stopped_before']} did not run"
     late, free = d.get("max_usd_late"), d.get("max_usd_unpriced") or d.get("max_usd_no_price")
     return "; ".join(filter(None, (
         f"{', '.join(late['agents'])} cannot be stopped by it while it works" if late else "",
@@ -159,9 +190,9 @@ class Jobs:
     def _db(self):
         return Mailbox(*self.where).db
 
-    def _may_start(self) -> None:
-        if why := nested.inside_job(self.p):                       # looked at again: the server may have started first
-            raise Rejected(f"no job started: {why}. Do the work yourself or say what is missing in your answer.")
+    def _may_start(self, answer: str = "no job started", *, sure: bool = False) -> None:
+        if why := nested.inside_job(self.p, lasting=sure):         # looked at again: the server may have started first
+            raise Rejected(f"{answer}: {why}. Do the work yourself or say what is missing in your answer.")
 
     def run(self, a: dict, cancel) -> dict:
         self._may_start()
@@ -210,6 +241,8 @@ class Jobs:
         except BaseException as exc:
             if not self._detached(rid):
                 self._forget(seq, rid)
+                if isinstance(exc, holds.Held):            # looking for a copy of its own needs git
+                    return _not_started(exc)
                 raise
             out = {"run_id": rid}                          # it did start; only what ccx said about it was lost
             if not isinstance(exc, Rejected):
@@ -224,7 +257,7 @@ class Jobs:
             finally:
                 self._ccx("stop", rid, "--wait", "10")
             raise Rejected("cancelled")
-        if out["state"] == "not started":                  # nothing ran: the same request_id may be sent again
+        if out["state"] != "running":                      # nothing ran: the same request_id may be sent again
             self._forget(seq, rid)
         return out
 
@@ -275,11 +308,12 @@ class Jobs:
                 db.execute("BEGIN IMMEDIATE")
                 old = db.execute("SELECT * FROM jobs WHERE room=? AND sender=? AND request_id=?",
                                  (self.room, self.actor, rid)).fetchone()
-                if old and old["digest"] != digest:
-                    raise Rejected("this request_id was used for another call; use a new one")
                 if old:
-                    if not self._nothing_ran(old["run_id"]) and not self._cancelled(old["run_id"]):
-                        return 0, "", {"id": old["run_id"], "state": "already started", "next": "ccx_show"}
+                    if not self._nothing_ran(old["run_id"]):       # else the id is free again
+                        if old["digest"] != digest:
+                            raise Rejected("this request_id was used for another call; use a new one")
+                        if not self._cancelled(old["run_id"]):
+                            return 0, "", {"id": old["run_id"], "state": "already started", "next": "ccx_show"}
                     db.execute("DELETE FROM jobs WHERE seq=?", (old["seq"],))
                 live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
                 if len(live) >= LIVE:
@@ -430,20 +464,9 @@ class Jobs:
         return ["--project", e["path"], "--rules-ok"] if e else ["--cwd", str(self.project)]    # asked in _consent, every job
 
     def _catalog(self) -> dict[str, dict]:
-        """The projects of the catalog by the folder they really are, a project's worktrees too (with their own rule
-        files): the catalog keeps a path as it was given, which may be a link, and `autonomy._entry` compares the text.
-        Its `also_at` is left out: those are other names of the same folder, and one that points elsewhere by now would
-        name the wrong project."""
+        """The projects of the catalog by the folder they really are."""
         from . import projects
-        out, listed = {}, (projects.load(self.p) or {}).get("projects") or []
-        for of in (lambda e: [e], lambda e: [projects._in_worktree(e, w) for w in e.get("worktrees") or []]):   # its own first
-            for e in listed:
-                try:
-                    for x in of(e):
-                        out.setdefault(os.path.normcase(Path(x["path"]).resolve()), x)
-                except (KeyError, OSError, TypeError, ValueError, AttributeError, RuntimeError):
-                    continue
-        return out
+        return projects.by_folder(projects.load(self.p) or {})
 
     def _ccx(self, *argv: str, rid: str | None = None) -> dict:
         env = {k: v for k, v in os.environ.items() if k not in ("CCX_RUN_ID", "CCX_BG_ID")}
@@ -472,7 +495,7 @@ class Jobs:
                     f"ask the person; they allow it with: ccx autonomy set L2"
                     + (f' --project "{own["project"]}"' if own.get("project") else "")}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
-        return _kept({"state": "not started", "why": _cut(why, 300), "next": _cut(out.get("next") or out.get("hint"), 200)})
+        return _kept({**_not_started(why), "next": _cut(out.get("next") or out.get("hint"), 200)})
 
     def _started(self, rid: str, mode: str, why: str) -> dict:
         rec, until = {}, time.time() + 4
@@ -487,7 +510,9 @@ class Jobs:
             if rec.get("state") != "running":
                 break
         if rec.get("kind") in NOTHING_RAN:
-            return {"state": "not started", "why": _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300)}
+            look = _to_look_at(rec)
+            said = _not_started(rec.get("error") or (rec.get("result") or {}).get("summary"))
+            return {**(said if "next" not in look else {"state": "needs the person", "why": None}), **look}
         return _kept({"id": rid, "state": "running", "by": rec.get("first_rung"), "why": self._reason(rec.get("rung_why")),
                       "mode": mode, "mode_why": why, "reviewer": rec.get("reviewer"),
                       "own_copy": self._apart(rec), "cost_cap": _cap(rec)})
@@ -612,6 +637,8 @@ class Jobs:
                           "step": "correcting what the review found" if rec.get("review_round") else None})
         if rec.get("kind") == "never_began":
             return {"id": rid, "state": "failed", "problem": rec["error"]}
+        if rec.get("kind") in NOTHING_RAN and (said := _not_started(rec.get("error")))["state"] == "needs the person":
+            return {"id": rid, **said}                     # refused after its id was given, by a hold
         res = compact(rec)
         review, check = res.get("review") or {}, res.get("check") or {}
         files, source = self._files(rec)
@@ -622,9 +649,14 @@ class Jobs:
         state = {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                  "review_issues": "review found problems",
                  "max_usd": "stopped at its cost cap"}.get(rec.get("kind"), state)
+        look = _to_look_at(rec, ledger.load_run(self.p, rid) if rec.get("run_id") != rid else None)
+        held = rec.get("git_held")                     # said whole by `git_settings`
+        if (asks := waits_for_the_person(rec)) or held:
+            state = "needs the person"
         return _kept({
-            "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
-            "summary": _cut(res.get("summary"), 400), "problem": _cut(rec.get("error"), 200) if not res["ok"] else None,
+            **look, "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
+            "summary": None if asks else _cut(res.get("summary"), 400),
+            "problem": _cut(rec.get("error"), 200) if not res["ok"] and not asks and not (held and rec["kind"] == "env") else None,
             "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "files_from": source,
             "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),
@@ -700,6 +732,8 @@ class Jobs:
                 return "none"
             if not Path(rec["cwd"]).is_dir():
                 return "the folder of this job is gone"
+            if hold := holds.held(Path(rec["cwd"]), "git"):
+                return "not read. " + holds.said(hold, "git")
             text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec))[1]
             text = self._later_edits(rec) + text if text else ""
         elif part == "check":
@@ -750,7 +784,8 @@ class Jobs:
         return [_cut(f"{r.get('by')}: {r.get('decision')} {r.get('note') or ''}", 160) for r in rows[-3:]]
 
     def decide(self, a: dict, cancel) -> dict:
-        self._may_start()
+        # stop: also while it is open whether this AI is in a job, as ending one it started may be what settles that
+        self._may_start("not done", sure=a["decision"] == "stop")
         self._sweep()
         rec, running = self._record(a["id"])
         if a["decision"] == "stop":

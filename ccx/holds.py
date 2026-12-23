@@ -18,6 +18,7 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 
 from .config import hub_dir
@@ -26,8 +27,10 @@ SHOWN = 10
 # kind -> what identifies the content there now (called with the folder the hold was made for). Only for a kind whose
 # yes is remembered; its own module puts it here
 fingerprints: dict[str, Callable[[Path], str]] = {}
-# kind -> what is there now, a line for each file, shown when a person is asked (else the names the hold was made with)
-now_there: dict[str, Callable[[Path], list[str]]] = {}
+# kind -> what is there now (folder, language), a line for each file, shown when a person is asked (else the names the hold was made with)
+now_there: dict[str, Callable[[Path, str], list[str]]] = {}
+FOLDERS = ("held", "held.more")         # below <hub>/ccx; the second for when the first cannot be written
+_unwritten: dict[Path, dict] = {}       # holds that could be written nowhere: they count as long as this process runs
 
 
 class Held(FileNotFoundError):
@@ -127,22 +130,24 @@ def _id(path: Path | str) -> str | None:
 def _write(f: Path, data: dict) -> None:
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_suffix(f".{os.getpid()}.{time.monotonic_ns()}.tmp")
-    # as ASCII: a folder name on Linux can hold bytes that are no text
-    tmp.write_text(json.dumps({**data, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "nr": uuid.uuid4().hex}),
-                   encoding="utf-8")
-    try:
+    try:                                    # as ASCII: a folder name on Linux can hold bytes that are no text
+        tmp.write_text(json.dumps({**data, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "nr": uuid.uuid4().hex}),
+                       encoding="utf-8")
         os.replace(tmp, f)
-    except PermissionError:                 # Windows: somebody reads it. The name is made of what is in it: the same
-        if not f.is_file():
+    except OSError as e:
+        with suppress(OSError):             # a full disk leaves half of it
+            tmp.unlink()
+        # Windows: somebody reads it. The name is made of what is in it: the same
+        if not (isinstance(e, PermissionError) and f.is_file()):
             raise
-        tmp.unlink(missing_ok=True)
 
 
 def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], why: str, run_id: str | None = None,
          repo: Path | str | None = None) -> None:
     """`look_at`: the file or folder a person opens. `names`: what in it, never a value (it can be a secret). `why`: one
     sentence on what happened, without the names. `repo`: the shared git folder as it was, when `cwd` may lead
-    elsewhere by now. Every hold is a record of its own; none replaces another one."""
+    elsewhere by now. Every hold is a record of its own; none replaces another one. When it can be written in none of
+    FOLDERS this raises the OSError, and holds for as long as this process runs."""
     at = Path(cwd).resolve()
     places = [Path(repo).resolve()] if repo else []
     for top in (at, *at.parents):
@@ -163,7 +168,17 @@ def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], w
     data = {"kind": kind, "cwd": str(at), "places": list(dict.fromkeys(map(str, [*places, at]))),
             "ids": sorted({i for x in git if (i := _id(x))}),
             "look_at": str(look_at), "names": sorted(set(names)), "why": why, "run_id": run_id}
-    _write(_record("held", json.dumps(data, sort_keys=True)), data)
+    for folder in FOLDERS:
+        f = _record(folder, json.dumps(data, sort_keys=True))
+        try:
+            _write(f, data)
+        except OSError as e:
+            failed = e
+        else:
+            _unwritten.pop(f.parent.with_name(FOLDERS[-1]) / f.name, None)      # an earlier look could write nowhere
+            return
+    _unwritten[f] = data
+    raise failed
 
 
 def _unreadable(f: Path) -> dict:
@@ -173,14 +188,16 @@ def _unreadable(f: Path) -> dict:
 
 def holds(kind: str | None = None) -> list[dict]:
     """Every hold, with its `file`. One that cannot be read still holds, for every kind and every repository."""
-    folder = hub_dir() / "ccx" / "held"
-    try:
-        files = sorted(folder / n for n in os.listdir(folder) if n.endswith(".json"))
-    except FileNotFoundError:
-        return []
-    except OSError:
-        return [_unreadable(folder)]
-    out = []
+    out, files = [], []
+    for folder in (hub_dir() / "ccx" / x for x in FOLDERS):
+        out += [{**h, "file": f, "unwritten": True} for f, h in list(_unwritten.items())
+                if f.parent == folder and kind in (None, h["kind"])]
+        try:
+            files += sorted(folder / n for n in os.listdir(folder) if n.endswith(".json"))
+        except FileNotFoundError:
+            continue
+        except OSError:
+            out.append(_unreadable(folder))
     for f in files:
         try:
             h = json.loads(f.read_text(encoding="utf-8"))
@@ -207,6 +224,8 @@ def held_all(cwd: Path | str | None = None, kind: str | None = None) -> list[dic
         git = set(_from_env(at))
         for top in (at, *at.parents):
             git |= set(_git_dirs(top) or ())
+            if (top / "HEAD").is_file():                     # git tries the folder itself after a `.git` that is none
+                git |= set(_follow(top))
     except (OSError, ValueError, RuntimeError):
         return found                                         # where it is cannot be told
     here, ids = {_key(x) for x in (at, *at.parents, *git)}, {_id(x) for x in git}
@@ -228,17 +247,22 @@ def listed(names: list[str]) -> str:
     return plain(", ".join(names[:SHOWN])) + (f" and {len(names) - SHOWN} more" if len(names) > SHOWN else "")
 
 
-def said(h: dict) -> str:
+def said(h: dict, kind: str | None = None) -> str:
+    """`kind`: what was asked for; a record that cannot be read does not say its own."""
     names = f" ({listed(h['names'])})" if h["names"] else ""
     where = f' "{plain(h["cwd"])}"' if h["cwd"] else ""
+    of = f" --kind {plain(kind)}" if (kind := h["kind"] or kind) else ""
+    say = (f"see to it that ccx can write to {plain(str(h['file'].parent))}, where it could not say that it stopped, "
+           "and then start ccx again"
+           if h.get("unwritten") else f"type `ccx held{where}{of} --ok` in a terminal")
     return (f"held: {plain(h['why'])}{names}; a person has to look at {plain(h['look_at'])} first, put right what is "
-            f"not wanted, and type `ccx held{where} --ok` in a terminal")
+            f"not wanted, and {say}")
 
 
 def free(cwd: Path | str | None = None, kind: str | None = None) -> None:
     """Raises Held, with what to tell the person, while there is a hold."""
     if h := held(cwd, kind):
-        raise Held(said(h))
+        raise Held(said(h, kind))
 
 
 def content(h: dict) -> str | None:
@@ -250,9 +274,9 @@ def content(h: dict) -> str | None:
         return None
 
 
-def there(h: dict) -> list[str]:
+def there(h: dict, lang: str = "en") -> list[str]:
     try:
-        return now_there[h["kind"]](Path(h["cwd"])) if h["kind"] in now_there else h["names"]
+        return now_there[h["kind"]](Path(h["cwd"]), lang) if h["kind"] in now_there else h["names"]
     except (OSError, ValueError, RuntimeError):
         return h["names"]
 

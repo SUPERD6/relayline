@@ -9,6 +9,7 @@ import sys
 import time
 import uuid
 
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import learn, ledger, modeltable, quota, router
@@ -63,17 +64,38 @@ def _caller(explicit: str | None) -> str:
     return explicit or lead_identity()
 
 
-def read_user_text(path) -> str:
+def read_user_text(path, option="", or_text=False) -> str:
     """Text from a file the person wrote by hand. Only a BOM at the very start is dropped (Windows PowerShell 5.1
-    adds one with `Set-Content -Encoding utf8` and `Out-File -Encoding utf8`); everything else is read as before."""
-    return Path(path).read_text(encoding="utf-8-sig")
+    adds one with `Set-Content -Encoding utf8` and `Out-File -Encoding utf8`); everything else is read as before.
+    `option` and `or_text`: see user_file."""
+    with user_file(path, option, or_text):
+        return Path(path).read_text(encoding="utf-8-sig")
+
+
+@contextmanager
+def user_file(path, option="", or_text=False):
+    """While a file the person named with `option` is read: when it is no file, one sentence. The usual slip is text
+    where the path belongs, as in `ccx run --brief "do it"` (argparse takes --brief for --brief-file).
+    `or_text`: the command also takes the text itself, without the option."""
+    try:
+        yield
+    except OSError as e:                        # not found, or no file name at all: too long, a character Windows refuses
+        folder = os.path.isdir(path)            # reading one is a PermissionError on Windows
+        if isinstance(e, PermissionError) and not folder:
+            raise                               # it is there: cli.main has its own words for that
+        name = " ".join(str(path).split())
+        name = name if len(name) <= 60 else name[:60] + "..."
+        why = "it is a folder" if folder else e.strerror or type(e).__name__
+        raise ValueError(f"cannot read a file named {name!r} ({why}). {option or 'This option'} takes the path of a file, "
+                         "not the text itself" + (f"; to give the text, write it in quotes without {option}" if or_text else "")
+                         ) from e
 
 
 def _brief(args) -> str:
     if getattr(args, "brief_file", None):
         if hasattr(args, "_grant_files"):
             return args._grant_files["brief_file"]
-        return read_user_text(args.brief_file)
+        return read_user_text(args.brief_file, "--brief-file", or_text=True)
     if args.brief and args.brief != ["-"]:
         return " ".join(args.brief)
     if not sys.stdin.isatty():
@@ -349,8 +371,8 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
 
 def _maybe_probe_claude(p, cfg: dict, agents: list[str], given: dict) -> None:
     """Legacy helper name; both subscriptions share the age gate, keeping the old Claude opt-outs."""
-    from .. import quota
-    quota.maybe_refresh(p, cfg, agents, given)
+    from .. import quotaprobe
+    quotaprobe.maybe_refresh(p, cfg, agents, given)
 
 
 def default_effort(cfg: dict, agent: str, fallback: str) -> str:
@@ -434,7 +456,10 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if spec.get("model"):
         agent = to if to != "auto" else (_agent_of_model(spec["model"], cfg) or _target("auto", caller, pool))
         route["source"] = "explicit"
-        return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort(cfg, agent, "medium"),
+        effort = spec.get("effort") or default_effort(cfg, agent, "medium")
+        if spec.get("risk") == "critical" and not spec.get("effort"):
+            effort = learn.not_routine(p, agent, spec["model"], effort)
+        return {"to": agent, "model": spec["model"], "effort": effort,
                 "tier": "auto", "route": route}, route
     agents = None
     named_tier = None
@@ -491,13 +516,17 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                           max_esc=int(cfg["defaults"].get("max_escalations", 1)))
         if cold:
             pk = {**pk, **{k: cold[k] for k in ("rung", "agent", "model", "effort", "ladder")}}
+            if spec.get("risk") == "critical":
+                pk["effort"] = learn.not_routine(p, pk["agent"], pk["model"], pk["effort"])
+                pk["rung"] = f"{pk['agent']}:{pk['model']}:{pk['effort']}"
         route.update(source="task-routing", rung=pk["rung"], ladder=pk["ladder"], p=pk["p"],
                      chain_p=pk["chain_p"], expected_usd=pk.get("expected_usd"))
         if cold:
             for key in ("p", "chain_p", "expected_usd"):          # task-routing's odds were for another rung
                 route.pop(key, None)
-        if pk.get("stale"):
-            route["stale"] = pk["stale"]
+        for key in ("stale", "not_considered"):
+            if pk.get(key):
+                route[key] = pk[key]
         if pk.get("advice") and not spec.get("force") and spec.get("person_to") \
                 and pk["advice"].startswith("do-it-yourself"):
             route["cheaper_self"] = PERSON_TO_NOTE

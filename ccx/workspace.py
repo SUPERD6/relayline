@@ -20,11 +20,11 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import ledger, printed
+from . import holds, ledger, printed
 from .config import Paths, check_no_cwd_exe, load_config, worktree_location
 from .gitpaths import SIBLING_WORKTREE_DIR, canonical, worktree_repo
 from .verdicts import _hard_verdict, verify
-from .runners import exe_path, real_objects
+from .runners import git_exe, real_objects
 
 # `git worktree add` reads every worktree already registered; one another `worktree add` is creating at that moment
 # has its .git/worktrees/<name>/ but no commondir yet, and git stops: "fatal: failed to read
@@ -81,7 +81,7 @@ def _upstream_state(root: Path, cfg: dict) -> dict | None:
         remote_branch = merge.removeprefix("refs/heads/")
         error = ""
         try:
-            proc = subprocess.Popen([exe_path("git"), "fetch", "--", remote, remote_branch], cwd=root,
+            proc = subprocess.Popen([git_exe(root), "fetch", "--", remote, remote_branch], cwd=root,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
                                     env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, **group_flags())
@@ -203,7 +203,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
     already made for it (deleting it first would read the worktrees again and meet the same race)."""
     from .config import WORKTREE_BASES, worktree_base
     cwd = canonical(cwd)
-    top = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=cwd, env=real_objects(),
+    top = subprocess.run([git_exe(cwd), "rev-parse", "--show-toplevel"], cwd=cwd, env=real_objects(),
                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     if top.returncode != 0:
         raise RuntimeError("--worktree needs a git repository")
@@ -229,7 +229,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
         # start is a commit, which never sets up tracking; --no-track stays as a guard (branch.autoSetupMerge)
         args = ["--no-track", "-b", branch, str(wt), start] if start else ["-b", branch, str(wt)]
         for n in range(tries):
-            r = subprocess.run([exe_path("git"), "worktree", "add", *args], cwd=root, env=real_objects(),
+            r = subprocess.run([git_exe(root), "worktree", "add", *args], cwd=root, env=real_objects(),
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode == 0:
                 return wt
@@ -839,15 +839,24 @@ def _left_hint(e) -> str:
 
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None,
-              stop_file: Path | None = None) -> dict:
+              stop_file: Path | None = None, watch_git: bool = True) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
     `broken` (status check_broken) = the command could not test anything, which is not a verdict on the work.
     `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000).
     `stop_file` (#828): once it is there the command is ended with its process tree, or not started; the result then
-    has no verdict (`passed` None, `stopped` True)."""
+    has no verdict (`passed` None, `stopped` True).
+    `watch_git` (#1656): a check that changed the repository's git config says so (`git_config_changed`), and does not
+    pass when git would start a program because of it (`git_held`). A run compares by itself, from its own start.
+    While the repository is held, whoever caused that, the command is not started and does not pass either."""
+    from . import gitconfig
     from .runners import without_launcher_vars
     from .check_shell import find_bash, needs_bash
 
+    not_run: dict = {}
+    if gitconfig.settle(None, cwd, None, not_run):              # #1656: a check may well start git
+        return {"cmd": cmd, "exit": -1, "passed": False, "seconds": 0.0, **not_run,
+                "tail": "not started: " + gitconfig.said_held(not_run["git_held"])}
+    git_config = gitconfig.state(cwd) if watch_git else None
     t0 = time.perf_counter()        # a duration: monotonic, unmoved by wall-clock changes (#392)
     ran = quote_k_expr(cmd)
     check_env = without_launcher_vars(os.environ if env is None else env)
@@ -914,6 +923,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         stderr = broken
     out = {"cmd": cmd, "exit": code, "passed": None if stopped else code == 0,
            "seconds": round(time.perf_counter() - t0, 1), "tail": tail}
+    if gitconfig.settle(git_config, cwd, None, out, by="a check command") and watch_git and not stopped:
+        out.update(passed=False, tail=(tail + "\n" + gitconfig.said_held(out["git_held"])).strip())
     if tree_job:
         out["tree_job"] = tree_job
     if stopped:                         # neither passed nor failed, and none of the judgements below apply
@@ -970,7 +981,7 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
 
 def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
     run = subprocess.run if timeout is None else _run_tree
-    r = run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    r = run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, r.stdout.strip()
 
@@ -978,8 +989,8 @@ def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]
 def _git_said(cwd: Path, *args: str) -> tuple[int, str]:
     """Like _git, for a command that changes files: (exit code, what git said on stderr and stdout), so that a failure
     can say why (#896: `git checkout failed: ` with nothing after it)."""
-    r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       stdin=subprocess.DEVNULL, env=real_objects())
+    r = subprocess.run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", stdin=subprocess.DEVNULL, env=real_objects())
     return r.returncode, "\n".join(x for x in (r.stderr.strip(), r.stdout.strip()) if x)
 
 
@@ -994,7 +1005,7 @@ def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
 
     Decoded as UTF-8 (git on Windows and macOS always emits UTF-8). A POSIX name that is not valid UTF-8 still
     cannot be restored; it failed before too (it was quoted), so this is a known limit, not a regression."""
-    r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
+    r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
                        stdin=subprocess.DEVNULL, env=real_objects())
     return r.returncode, z_names(r.stdout)
 
@@ -1112,12 +1123,12 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
     work = Path(tempfile.mkdtemp(prefix="ccx-ignore-"))
     clean = real_objects({k: v for k, v in os.environ.items() if k not in _REPO_VARS})
     try:
-        r = subprocess.run([exe_path("git"), "init", "-q", "--template=", str(work)], capture_output=True,
+        r = subprocess.run([git_exe(work), "init", "-q", "--template=", str(work)], capture_output=True,
                            stdin=subprocess.DEVNULL, env=clean)
         if r.returncode != 0:
             return everything
         for n in rules:
-            r = subprocess.run([exe_path("git"), "cat-file", "blob", f"{base}:{n}"], cwd=repo, capture_output=True,
+            r = subprocess.run([git_exe(repo), "cat-file", "blob", f"{base}:{n}"], cwd=repo, capture_output=True,
                                stdin=subprocess.DEVNULL, env=real_objects())
             if r.returncode != 0:
                 return everything
@@ -1135,7 +1146,7 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
         if exclude is not None and exclude.is_file():
             (work / ".git" / "info").mkdir(parents=True, exist_ok=True)
             shutil.copyfile(exclude, work / ".git" / "info" / "exclude")
-        r = subprocess.run([exe_path("git"), "check-ignore", "--no-index", "-z", "--stdin"], cwd=work,
+        r = subprocess.run([git_exe(work), "check-ignore", "--no-index", "-z", "--stdin"], cwd=work,
                            input=b"".join(b"./" + x.encode("utf-8") + b"\0" for x in paths), capture_output=True,
                            env=clean)
         if r.returncode not in (0, 1):
@@ -1161,7 +1172,7 @@ def _maybe_there_before(repo: Path, staged: list[str], before: set[str], at_star
     if rest:
         # check-ignore reads its input as pathspecs and has no --literal-pathspecs: `./` keeps a name that starts
         # with `:` from being read as pathspec magic; it matches no wildcard and says the path back as it was given
-        r = subprocess.run([exe_path("git"), "check-ignore", "--no-index", "-z", "--stdin"], cwd=repo,
+        r = subprocess.run([git_exe(repo), "check-ignore", "--no-index", "-z", "--stdin"], cwd=repo,
                            input=b"".join(b"./" + x.encode("utf-8") + b"\0" for x in rest), capture_output=True,
                            env=real_objects())
         ignored = ({n[2:] for n in z_names(r.stdout)} if r.returncode in (0, 1)
@@ -1183,7 +1194,7 @@ def _index_tree(top: Path) -> str | None:
     try:
         if src.is_file():
             shutil.copy2(src, Path(d) / "index")
-        r = subprocess.run([exe_path("git"), "write-tree"], cwd=top, capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run([git_exe(top), "write-tree"], cwd=top, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL,
                            env=real_objects({**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}))
         return r.stdout.strip() or None if r.returncode == 0 else None
@@ -1268,7 +1279,7 @@ def _untracked_record(repo: Path, timeout: float | None = None) -> tuple[int, li
     (U+2028, U+0085), and the same list whatever `core.quotepath` is set to. An old snapshot wrote the C-quoted
     form of every non-ASCII name; compare through `_known`, which reads both."""
     run = subprocess.run if timeout is None else _run_tree
-    r = run([exe_path("git"), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
+    r = run([git_exe(repo), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
             capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, [_record_name(x) for x in r.stdout.split(b"\0") if x]
 
@@ -1448,6 +1459,8 @@ def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = Fals
     removed and the answer is None. Without it the calls are as they always were and wait as long as git takes."""
     import shutil
     import tempfile
+    if holds.held(cwd, "git"):                           # #1656
+        return None
     deadline = None if timeout is None else time.monotonic() + timeout
 
     def left() -> float | None:
@@ -1459,7 +1472,7 @@ def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = Fals
         return rest
 
     def bounded(where: Path, env: dict | None, *args: str) -> tuple[int, str]:
-        r = _run_tree([exe_path("git"), *args], timeout=left(), cwd=where, text=True, encoding="utf-8",
+        r = _run_tree([git_exe(where), *args], timeout=left(), cwd=where, text=True, encoding="utf-8",
                       errors="replace", stdin=subprocess.DEVNULL, env=env)
         return r.returncode, r.stdout.strip()
 
@@ -1486,7 +1499,7 @@ def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = Fals
         def g(*args: str) -> tuple[int, str]:
             if deadline is not None:
                 return bounded(Path(top), env, *args)
-            r = subprocess.run([exe_path("git"), *args], cwd=top, capture_output=True, text=True, encoding="utf-8",
+            r = subprocess.run([git_exe(top), *args], cwd=top, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", stdin=subprocess.DEVNULL, env=env)
             return r.returncode, r.stdout.strip()
         # the glob alone: a literal ":(exclude).ccx" makes `git add` exit 1 when .ccx/ is ignored (#1054)
@@ -1529,7 +1542,7 @@ def fix_delta(p: Paths, prev_id: str | None, cwd: Path, attrs: str | None = None
         return None
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
     try:
-        r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", "diff", end["tree"], now],
+        r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", "diff", end["tree"], now],
                            cwd=top if rc == 0 and top else cwd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, env=real_objects(attrs=attrs))
     except OSError:
@@ -1726,8 +1739,8 @@ HANDOFF_TIMEOUT = 10.0  # seconds per bounded check when a different vendor take
 _HANDOFF_SCOPE = ("--", ":(top)**", ":(exclude,top).ccx")
 
 
-def _handoff_git(module: bool) -> tuple[list[str], dict[str, str]]:
-    git = [exe_path("git"), "--no-optional-locks"]
+def _handoff_git(module: bool, cwd: Path) -> tuple[list[str], dict[str, str]]:
+    git = [git_exe(cwd), "--no-optional-locks"]
     env = real_objects()
     if module:
         # Inspect only the validated checkout, even with a redirected core.worktree or parent index.
@@ -1746,7 +1759,7 @@ def handoff_content_matches(cwd: Path, tree: str, timeout: float, *, module: boo
     import tempfile
     deadline = time.monotonic() + timeout
     try:
-        git, env = _handoff_git(module)
+        git, env = _handoff_git(module, cwd)
         with tempfile.TemporaryDirectory(prefix="ccx-handoff-") as d:
             env["GIT_INDEX_FILE"] = str(Path(d) / "index")
             git.extend(("-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.ignoreStat=false",
@@ -1794,7 +1807,7 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
         return remaining
 
     def listing(*args: str, module: Path | None = None) -> bytes | None:
-        git, env = _handoff_git(module is not None)
+        git, env = _handoff_git(module is not None, module or cwd)
         r = _run_tree([*git, *args], cwd=module or cwd, timeout=left(), stdin=subprocess.DEVNULL, env=env)
         return r.stdout if not r.returncode and not r.stderr else None
 
@@ -1877,7 +1890,7 @@ def unchanged(snap: dict | None, since: float | None = None, *, timeout: float |
         if snap.get("head") and head != snap["head"]:
             return False
         run = subprocess.run if timeout is None else _run_tree
-        git = [exe_path("git"), "--no-optional-locks"] if require_content else [exe_path("git")]
+        git = [git_exe(repo), "--no-optional-locks"] if require_content else [git_exe(repo)]
         r = run([*git, "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
                 capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
         if r.returncode == 1:
@@ -2598,7 +2611,7 @@ def _save_index_entry(repo: Path, rel: str, dst: Path, leftovers: list[str]) -> 
 
 
 def _index_bytes(repo: Path, rel: str) -> bytes:
-    r = subprocess.run([exe_path("git"), "cat-file", "blob", f":0:{rel}"], cwd=repo, capture_output=True,
+    r = subprocess.run([git_exe(repo), "cat-file", "blob", f":0:{rel}"], cwd=repo, capture_output=True,
                        stdin=subprocess.DEVNULL, env=real_objects())
     if r.returncode != 0:
         raise OSError(f"git cannot read the index entry of {rel}")

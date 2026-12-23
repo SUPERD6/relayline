@@ -15,12 +15,12 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import allowlist, fence, learn, ledger
-from .runners import real_objects, without_launcher_vars
-from .runners import exe_path
+from .runners import git_exe, real_objects, without_launcher_vars
 
 if TYPE_CHECKING:
     from .config import Paths
@@ -142,7 +142,7 @@ def _told(failed: list[str] | None, args: tuple, why: str) -> None:
 def _git(cwd: Path, *args: str, attrs: str | None = None, failed: list[str] | None = None) -> str:
     """What git prints; "" on any failure, and then `failed` gets why."""
     try:
-        r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, timeout=30,
+        r = subprocess.run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, timeout=30,
                            stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace",
                            env=real_objects(without_launcher_vars(os.environ), attrs))
         if r.returncode == 0:
@@ -182,7 +182,7 @@ def changes(cwd: Path, snap: dict | None, failed: list[str] | None = None, *,
     def listed(*args: str, failed: list[str] | None) -> list[str]:
         """Names git lists with -z: the same 30 s limit, launcher variables and "no names on any failure" as _git."""
         try:
-            r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd,
+            r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd,
                                capture_output=True, timeout=30, stdin=subprocess.DEVNULL,
                                env=real_objects(without_launcher_vars(os.environ)))
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -691,7 +691,7 @@ def _failed_launch(a: dict) -> bool:
 
 def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool = False) -> list[dict]:
     """Latest first. An interrupted attempt can duplicate a saved one only if their identities agree."""
-    from .ledger import attempts_of
+    from .metering import attempts_of
     attempts = attempts_of(source)
     raw = source.get("attempts", [])
     if not isinstance(raw, list) or len(attempts) != len(raw):
@@ -903,11 +903,18 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
             rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
     if p is not None:
         from . import learn
+        older = set()
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
             try:
-                rungs.append(learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read")["rung"])
+                pk = learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read")
+                rungs.append(pk["rung"])
+                older.add(pk.get("not_considered"))
+            except learn.SkillError as e:       # #1565: a bug in the installed skill, not "no data": say it, go on
+                print(f"ccx: no routing pick for a {agent} reviewer: {e}", file=sys.stderr)
             except Exception:  # noqa: BLE001 — no routing data for it: the pinned ones still apply
                 pass
+        for line in sorted(filter(None, older)):
+            print(f"ccx: picking a reviewer: {line}", file=sys.stderr)
     out, pinned = [], set(filter(None, by.values()))
     allow = allowlist.predicate(cfg)       # #1059: a reviewer the list does not allow is not a candidate (the next is)
     for rung in filter(None, rungs + ([] if cheapest else list(rc.get("also") or []))):
@@ -935,6 +942,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also), those outside
     security.allowed_models left out. ValueError, in words for the person, when it cannot be used."""
     from .agents import NAMES
+    from .config import paths
     from .rungs import EFFORT_NAMES, split_rung, split_spec
     say = f"reviewer {spec!r}: "
     agent, model, effort = split_spec(str(spec).strip())
@@ -968,7 +976,16 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
                              f"name one that is: {agent}:MODEL")
         model = known[0][1]
     default = next((k[2] for k in known if k[1] == model), known[0][2] if known else "default")
-    return agent, model, effort or default
+    return at_full_effort(paths(), cfg, [(agent, model, default)])[0] if effort is None else (agent, model, effort)
+
+
+def at_full_effort(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """Reviewers ccx chose itself, none on a low effort whose ability is only guessed (`learn.not_routine`) unless
+    [review] writes that effort; two that become the same are one."""
+    from . import modeltable
+    return list(dict.fromkeys(
+        (a, m, e if modeltable.in_review(p, cfg, f"{a}:{m}:{e}") else learn.not_routine(p, a, m, e))
+        for a, m, e in cands))
 
 
 def check_reviewer(cfg: dict, req) -> str:
@@ -1358,7 +1375,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
     is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer."""
     from .delegate import Request, run
-    from .ledger import attempts_of
+    from .metering import attempts_of
     from .runners import find_bin
     import sys
     rv = sys.modules[__name__]
@@ -1434,11 +1451,13 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
     from .delegate import _capped
     if _capped(req, record, "review"):            # P0-15 --max-usd: a review was due; the lead does it instead
+        from .livecap import flag
+        said = f"budget cap reached ({flag(record['max_usd'])})"
         if review_tests.mode(rc) == "tests":
             record["review_test_mode"] = "tests"
-            record["review"] = review_tests.unknown("budget cap reached (--max-usd)", reason=why)
+            record["review"] = review_tests.unknown(said, reason=why)
             return
-        record["review"] = {"verdict": "not-run", "reason": why, "error": "budget cap reached (--max-usd)"}
+        record["review"] = {"verdict": "not-run", "reason": why, "error": said}
         if edited:
             record["review"]["edited_tests"] = edited
         return
@@ -1456,6 +1475,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     else:
         cands = rv.reviewers(cfg, worker, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted,
                              coauthors=writers[1:])
+        cands = at_full_effort(p, cfg, cands)
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
         return
@@ -1464,7 +1484,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             used = next((a["model"] for a in reversed(attempts_of(record))
                          if a.get("model") and a.get("agent", worker.agent) == writer.agent
                          and a.get("vendor", writer.vendor) == writer.vendor), req.model)
-            cands = same_vendor_reviewers(cfg, writer, find_bin, worker_model=used)
+            cands = at_full_effort(p, cfg, same_vendor_reviewers(cfg, writer, find_bin, worker_model=used))
             if cands:
                 break
     if not cands:
@@ -1505,6 +1525,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     repro=repro_mode != "off",
                     rubric=coverage_rubric(rc), self_checked=selfc,
                     covers=covers or _covers(chk or None, cwd, snap, edited, diff))
+    from .livecap import tokens
+    used = tokens([])                         # for --max-tokens and the receipt (#1616)
     usd, tried, unknown = 0.0, [], 0          # unknown (#1060, #1124): attempts with no price, learn.cost_unknown
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
     for agent, model, effort in cands:
@@ -1519,6 +1541,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                           pinned=bool(req.reviewer), ephemeral=True, label=f"review:{record['run_id']}"), p)
         attempts = attempts_of(rev)
         usd += sum(a.get("ae_usd") or 0 for a in attempts)
+        used = {k: used[k] + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
         unknown += sum(1 for a in attempts if learn.cost_unknown(a))
         tried.append(f"{agent}:{model}:{effort}")
         v = rv.verdict(rev.get("result")) if rev.get("ok") else {"verdict": "not-run", "issues": [],
@@ -1544,7 +1567,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             more = [] if req.reviewer else [c for c in rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
                     if f"{c[0]}:{c[1]}:{c[2]}" not in tried and f"{c[0]}:{c[1]}:{c[2]}" in also]
             if more and not (cancel is not None and cancel.is_set()):
-                agent, model, effort = more[0]
+                agent, model, effort = at_full_effort(p, cfg, more)[0]
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
                 head, sep, tail = text.rpartition("\n## Answer\n")
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
@@ -1553,6 +1576,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                    allow_subagents=False, ephemeral=True, label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(crev)
                 usd += sum(a.get("ae_usd") or 0 for a in attempts)
+                used = {k: used[k] + v for k, v in tokens([a.get("usage") for a in attempts]).items()}
                 unknown += sum(1 for a in attempts if learn.cost_unknown(a))
                 tried.append(f"{agent}:{model}:{effort}")
                 cv = rv.verdict(crev.get("result")) if crev.get("ok") else {
@@ -1567,7 +1591,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         v = rv.downgrade(v)               # whatever still has no repro does not start a fix round
         repro_note["downgraded"] = v.get("downgraded", 0)
     record["review"] = {**v, "reason": why, **(adopted or first), "run_id": reviewed["run_id"], "usd": round(usd, 4),
-                        **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {})}
+                        **({"usd_unknown": unknown} if unknown and req.max_usd is not None else {}),
+                        **({"used": used} if req.max_usd is not None or req.max_tokens is not None else {})}
     same, unknown_review = review_overlap(writers, reviewed, wrote_tests=False)
     if same:
         note = SAME_VENDOR_NOTE

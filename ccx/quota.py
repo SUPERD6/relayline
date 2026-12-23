@@ -6,7 +6,7 @@ Readings:
            are read as they come; the plan's name is never needed.
   Claude — its logs carry no quota. A Claude sub-agent's stream-json has rate_limit_event.rate_limit_info
            .unifiedWindows.{five_hour, seven_day}: utilization 0..1, resetsAt (Claude Code 2.1.309). ccx keeps each
-           one in <hub>/ccx/quota.jsonl when it runs Claude; `probe` asks a tiny question just to get one.
+           one in <hub>/ccx/quota.jsonl when it runs Claude; quotaprobe.py asks a tiny question just to get one.
 
 Pace: within the current window (readings since its reset only — a drop in use or a later reset time means a new
 window, e.g. after a plan change), the rate over the last 48 hours is projected to the reset. With less than six
@@ -230,16 +230,17 @@ def _sample_lines(f: Path):
 
 def _codex_sample(e, out: list, *, token_only=False) -> bool:
     """Append usable windows, returning False once for a damaged record (also used by the UI)."""
+    from .agents import codex_log
     from .usage import _ts
     payload = e.get("payload") if isinstance(e, dict) else None
     if not isinstance(payload, dict):
         return False
-    rl = payload.get("rate_limits")
-    if rl is None:                     # token_count without a quota snapshot
+    windows = codex_log.rate_windows(payload)
+    if windows is None:                # token_count without a quota snapshot
         return True
-    if not isinstance(rl, dict) or not isinstance(e.get("timestamp"), str):
+    if not isinstance(e.get("timestamp"), str):
         return False
-    if token_only and payload.get("type") != "token_count":
+    if token_only and codex_log.token_count(payload) is None:
         return True
     try:
         t = _ts(e["timestamp"])
@@ -248,23 +249,20 @@ def _codex_sample(e, out: list, *, token_only=False) -> bool:
     if not _unix_seconds(t):
         return False
     valid = True
-    for win in ("primary", "secondary"):
-        w = rl.get(win)
-        if w is None:                  # this plan may have only one window
-            continue
-        if (not isinstance(w, dict) or not _finite(w.get("used_percent"))
-                or w["used_percent"] < 0               # over 100 is real: the plan is overdrawn
-                or (w.get("resets_at") is not None and not _unix_seconds(w["resets_at"]))):
+    for win, used, minutes, resets in windows:         # a plan may have only one window, or none
+        if (not _finite(used) or used < 0              # over 100 is real: the plan is overdrawn
+                or (resets is not None and not _unix_seconds(resets))):
             valid = False
             continue
-        out.append({"ts": t, "agent": "codex", "window": win, "used": w["used_percent"] / 100,
-                    "resets_at": w.get("resets_at"), "window_minutes": window_minutes(w.get("window_minutes"))})
+        out.append({"ts": t, "agent": "codex", "window": win, "used": used / 100, "resets_at": resets,
+                    "window_minutes": window_minutes(minutes)})
     return valid
 
 
 def _tail_readings(f: Path, *, _source: _Source | None = None) -> list[dict]:
+    from .agents.codex_log import LIMITS_MARK
     out = []
-    bad = collect_lines((line for line in _sample_lines(f) if '"rate_limits"' in line),
+    bad = collect_lines((line for line in _sample_lines(f) if LIMITS_MARK in line),
                         lambda e: _codex_sample(e, out))
     if _source is not None:
         _source.bad_lines = bad
@@ -538,22 +536,6 @@ def claude_reading_age(p) -> float | None:
     return (time.time() - max(r["ts"] for r in rs)) if rs else None
 
 
-def probe(p) -> int:
-    """Legacy --probe: keep the option, using the same tiny Claude probe as --refresh."""
-    return (refresh(p, ["claude"]).get("claude") or {}).get("readings", 0)    # no Claude Code: nothing probed
-
-
-def _refresh_file(p) -> Path:
-    return p.state / "quota-refresh.json"
-
-
-def _refresh_state(p) -> dict:
-    try:
-        return loads_deep_safe(_refresh_file(p).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
-
-
 def subscription_env(env: dict, scrub: bool = True, cfg: dict | None = None) -> dict:
     """Use the CLI's own login, without inherited API endpoints or credentials from the lead: the suffixes and
     every name on the list (ccx/childenv.py, #907). scrub=False ([security] env_scrub): the set before #907."""
@@ -567,177 +549,11 @@ def subscription_env(env: dict, scrub: bool = True, cfg: dict | None = None) -> 
     return childenv.for_subscription(env, cfg)
 
 
-def _probe_agent(p, agent: str) -> dict:
-    """No project context or delegation; Claude has no tools, Codex is read-only.
-    Flags checked: Claude 2.1.316 / Codex 0.164.0 --help.
-    Cost is the CLI's reported cost or an API-equivalent estimate, never invented when unavailable."""
-    import os
-    import subprocess
-    import tempfile
-    from . import childenv, learn, tiermodels
-    from .runners import bin_argv, group_flags, kill_tree
-    from .agents.claude import parse_claude
-    from .agents.codex import parse_codex
-    from .config import load_config
-    cfg = load_config(p)
-    try:
-        timeout = float((cfg.get("quota") or {}).get("probe_timeout", 15))
-    except (TypeError, ValueError):
-        timeout = 15
-    if not 0 < timeout < float("inf"):
-        timeout = 15
-
-    row = {"ts": time.time(), "agent": agent, "source": "probe", "readings": 0,
-           "cost_usd": None, "ae_usd": None, "target_usd": 0.005}
-    model = tiermodels.model(cfg, "T1", agent)
-    from . import allowlist, modeltable
-    olds = [o for o, new in modeltable.in_use(p).get(agent, {}).items() if new == model]
-    if olds:                               # `ccx models use` may have named one this account does not have
-        tr = learn.module(p, "routing")
-        has = tr.listed_models(agent) if hasattr(tr, "listed_models") else None
-        if learn.is_unavailable(p, agent, model) or model not in (has or {model}):
-            weakest = sorted(tr.load_priors()["rungs"], key=lambda r: r["theta"])
-            model = next((r["model"] for r in weakest if r["agent"] == agent and r["model"] in olds), olds[0])
-    v = allowlist.verdict(cfg, agent, model)
-    if not v["allowed"]:       # #1059: a probe is a real request on the T1 model; no list entry for it, no probe
-        row["skipped"] = (f"the quota probe would use {agent}:{model}, which is not in security.allowed_models "
-                          f"({agent} allows: {', '.join(v['allowed_models'])}); not started, the reading stays as it was")
-        return row
-    try:
-        argv = bin_argv(agent)
-        if agent == "claude":
-            argv += ["-p", "--model", model, "--effort", "low", "--output-format", "stream-json", "--verbose",
-                     "--system-prompt", "Reply OK.", "--tools", "", "--strict-mcp-config",
-                     "--disable-slash-commands", "--setting-sources", "", "--no-session-persistence",
-                     "--max-budget-usd", "0.005"]
-        else:
-            argv += ["exec", "--json", "-m", model, "-s", "read-only", "--skip-git-repo-check",
-                     "--ignore-user-config", "-c", 'model_reasoning_effort="low"',
-                     "-c", 'web_search="disabled"', "-c", "features.multi_agent=false",
-                     "-c", "features.plugins=false", "-c", "features.apps=false", "-"]
-        env = subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
-        for name in childenv.INBOX:          # a probe never posts into the lead's conversation, switch or not
-            env.pop(name, None)
-        with tempfile.TemporaryDirectory(prefix="ccx-quota-") as tmp:
-            proc = subprocess.Popen(argv, cwd=tmp, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
-                                    **group_flags())
-            try:
-                stdout, stderr = proc.communicate("Reply OK. Do not use tools.", timeout=timeout)
-            except BaseException:
-                if not kill_tree(proc.pid):
-                    proc.kill()
-                proc.communicate(timeout=2)
-                raise
-            r = subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
-        events = []
-        for line in r.stdout.splitlines():
-            try:
-                ev = json.loads(line)
-            except (ValueError, RecursionError):    # RecursionError: a line nested too deeply (#1148)
-                continue
-            if isinstance(ev, dict):        # `[]`, `3`, `null` are not events (#1109)
-                events.append(ev)
-        if agent == "claude":
-            row["readings"] = save_claude(p, events)
-            oc = parse_claude(r.stdout, r.stderr, r.returncode)
-        else:
-            # The probe writes new session data: discard only that vendor's pre-probe readings.
-            cache = _READINGS.get()
-            if cache is not None:
-                cache.pop((p.state, "codex"), None)
-            row["readings"] = sum(r["ts"] >= row["ts"] for r in _readings(p, "codex"))
-            oc = parse_codex(r.stdout, r.stderr, r.returncode, None)
-        row.update(exit_code=r.returncode, usage=oc.usage, cost_usd=oc.cost_usd,
-                   # no `requests=` on purpose: the probe is one tiny request (no history, no tools, a prompt of
-                   # tens of thousands of tokens at most), far below Haiku's 100k-token long-prompt tier (#794)
-                   ae_usd=learn.price_usd(p, agent, model, oc.usage) if oc.usage else None)
-        if not row["readings"]:
-            row["error"] = "probe returned no quota windows; reading remains Unknown/stale"
-        if r.returncode:
-            row["error"] = oc.error or oc.kind
-    except (OSError, subprocess.SubprocessError) as e:
-        row["error"] = f"{type(e).__name__}: {e}"
-    return row
-
-
 def refresh_order() -> list[str]:
     """The subscriptions ccx reads quota for (adapter `quota_readable`), listed claude first as refresh, doctor and
     routing always have: the reverse of the adapter list, the order lead_identity checks leads in (#1199)."""
     from .agents import quota_readers
     return list(reversed(quota_readers()))
-
-
-def refresh(p, agents: list[str] | None = None, *, max_age_min: float | None = None) -> dict:
-    """Refresh each subscription once; Codex reuses current disk readings before spending a request.
-    Attempts, including failures, are recorded so an unreadable quota cannot cause a probe on every command."""
-    from .config import load_config
-    if max_age_min is None:
-        max_age_min = float((load_config(p).get("quota") or {}).get("auto_refresh_min", 60) or 60)
-    if max_age_min <= 0:
-        max_age_min = 60                       # explicit refresh still works with automatic refresh off
-    from .runners import find_bin
-    state, out = _refresh_state(p), {}
-    for agent in dict.fromkeys(agents if agents is not None else refresh_order()):
-        if agent not in refresh_order():
-            continue
-        rs = _readings(p, "codex") if agent == "codex" else []
-        windows = pace(rs)
-        current = bool(windows) and all(w.get("used") is not None and w["freshness"] <= max_age_min
-                                        for w in windows.values())
-        if not current and not find_bin(agent):
-            # #1199: no CLI to probe with: no probe, no warning. A current reading on disk is still reported (Codex's
-            # desktop app writes session files without a `codex` command on PATH); an old one gets a line saying why
-            # it was not refreshed, while a tool with no reading at all is simply not there
-            if rs:
-                import sys
-                why = (f"no `{agent}` command on PATH: the {agent} quota reading on disk is older than "
-                       f"{max_age_min:g} min and was not refreshed this time")
-                print(f"ccx: {why}", file=sys.stderr, flush=True)
-                out[agent] = {"agent": agent, "skipped": why, "readings": len(rs)}
-            continue
-        if not current:
-            import sys
-            print(f"refreshing {agent} quota…", file=sys.stderr, flush=True)
-        row = ({"ts": time.time(), "agent": agent, "source": "session_files", "readings": len(rs),
-                "cost_usd": 0.0, "ae_usd": 0.0} if current else _probe_agent(p, agent))
-        if row.get("error"):
-            import sys
-            print(f"ccx: warning: {agent} quota refresh failed: {row['error']}", file=sys.stderr, flush=True)
-        elif row.get("skipped"):         # #1059: not a failure: the person's model list leaves the probe out
-            import sys
-            print(f"ccx: {row['skipped']}", file=sys.stderr, flush=True)
-        state[agent] = row
-        out[agent] = row
-        p.state.mkdir(parents=True, exist_ok=True)
-        with open(p.state / "quota-refresh.jsonl", "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    f = _refresh_file(p)
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
-    return out
-
-
-def maybe_refresh(p, cfg: dict, agents: list[str] | None = None, given: dict | None = None) -> dict:
-    """Refresh only an existing reading older than the interval; unknown subscriptions need --refresh.
-    0/false disables automatic refresh; explicit --refresh still works."""
-    import os
-    from .runners import find_bin
-    minutes = (cfg.get("quota") or {}).get("auto_refresh_min", 60)
-    if not minutes or float(minutes) <= 0 or os.environ.get("CCX_NO_QUOTA_PROBE") == "1":
-        return {}
-    pr, state, due = pressure(p), _refresh_state(p), []
-    candidates = list(dict.fromkeys(agents if agents is not None else refresh_order()))
-    for ag in candidates:
-        if ag not in refresh_order() or ag in (given or {}) or not find_bin(ag):
-            continue
-        if ag == "claude" and not (cfg.get("quota") or {}).get("probe_claude", True):
-            continue                         # retain the existing opt-out
-        age = pr["freshness"].get(ag)
-        stale = age is not None and age > float(minutes)
-        if stale and time.time() - (state.get(ag) or {}).get("ts", 0) >= float(minutes) * 60:
-            due.append(ag)
-    return refresh(p, due, max_age_min=float(minutes)) if due else {}
 
 
 def at_start(p) -> dict:

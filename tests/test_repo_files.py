@@ -4,6 +4,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -17,8 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import b3_capture as B  # noqa: E402
-from ccx import agents, cli, delegate, desk_events, holds, ledger, repofiles  # noqa: E402
+from ccx import agents, cli, delegate, desk_events, holds, leadview, ledger, repofiles, ui  # noqa: E402
 from ccx.agents.codex import codex_invocation, without_repo_settings  # noqa: E402
+from ccx.commands import held  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.runners import Outcome  # noqa: E402
 
@@ -70,26 +72,30 @@ def go(monkeypatch, to, mode, cwd, does=None, **kw):
             does(Path(inv.cwd or cwd))
         return Outcome(ok=True, kind="ok", result={"status": "done", "summary": "ok"}, session_id="s-1"), "", ""
     monkeypatch.setattr(delegate, "execute", execute)
-    rec = delegate.run(delegate.Request(to=to, brief="Look at a.py.", mode=mode, cwd=cwd, caller="test", model="m",
-                                        effort="low", review="off", escalate=False, fallback=False,
+    kw = {"brief": "Look at a.py.", "review": "off", **kw}
+    rec = delegate.run(delegate.Request(to=to, mode=mode, cwd=cwd, caller="test", model="m",
+                                        effort="low", escalate=False, fallback=False,
                                         share_context="off", **kw), Paths(Path(os.environ["CCX_HUB"])))
     return rec, starts
 
 
-def yes(*argv, answer="y\n"):
+def yes(*argv, answer="y\n", err=None):
     line = io.StringIO(answer)
     line.isatty = lambda: True
-    with mock.patch.object(sys, "stdin", line), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+    with mock.patch.object(sys, "stdin", line), redirect_stdout(io.StringIO()), redirect_stderr(err or io.StringIO()):
         return cli.main(["held", *map(str, argv), "--ok"])
 
 
 # --- agents without an option to leave them out ---------------------------------------------------------------------
 
-@pytest.mark.parametrize("agent,name", [("antigravity", ".agents/hooks.json"), ("antigravity", ".agent/mcp_config.json"),
-                                        ("antigravity", "_agents/plugins/p/hooks.json"),
-                                        ("gemini", ".gemini/settings.json")])
-def test_a_read_run_waits_until_a_person_has_looked(repo, monkeypatch, agent, name):
-    assert len(go(monkeypatch, agent, "read", repo)[1]) == 1                    # nothing there: as before
+@pytest.mark.parametrize("agent,name,acp", [("antigravity", ".agents/hooks.json", False), ("antigravity", ".agent/mcp_config.json", False),
+                                            ("antigravity", "_agents/plugins/p/hooks.json", False),
+                                            ("antigravity", ".agents/hooks.json", True), ("gemini", ".gemini/settings.json", False)])
+def test_a_read_run_waits_until_a_person_has_looked(repo, monkeypatch, agent, name, acp):
+    if acp:
+        write(Path(os.environ["CCX_HUB"]), "ccx/tiers.toml", f'[acp]\nagents = ["{agent}"]\n')
+    starts = go(monkeypatch, agent, "read", repo)[1]                            # nothing there: as before
+    assert len(starts) == 1 and ("acp" in str(starts[0]["argv"])) == acp
     write(repo, name, HOOKS)
     rec, starts = go(monkeypatch, agent, "read", repo / "a" / "b")              # found from a folder inside too
     assert not starts and rec["kind"] == "refused" and not rec["ok"]
@@ -101,6 +107,145 @@ def test_a_read_run_waits_until_a_person_has_looked(repo, monkeypatch, agent, na
     assert len(go(monkeypatch, agent, "read", repo)[1]) == 1
     write(repo, name, HOOKS.replace("quiet", "loud"))                          # another content asks again
     assert not go(monkeypatch, agent, "read", repo)[1]
+
+
+def test_what_the_person_is_shown(repo, monkeypatch):
+    """A few lines in their language, with a line to copy that works from any folder."""
+    write(repo, ".agents/hooks.json", HOOKS)
+    monkeypatch.chdir(repo.parent)
+    for brief, lang, first in (("Look at a.py.", None, "Waiting for you to look: Antigravity"), ("看看 a.py", None, "等你看一眼：Antigravity"),
+                               ("看看 a.py", "en", "Waiting for you to look: Antigravity"), ("Look.", "zh", "等你看一眼：Antigravity")):
+        write(Path(os.environ["CCX_HUB"]), "ccx/tiers.toml", f'[ui]\nlang = "{lang}"\n' if lang else "")
+        rec, starts = go(monkeypatch, "antigravity", "read", repo, brief=brief)
+        said = delegate.compact(rec)
+        lines = said["for_the_person"].splitlines()
+        assert not starts and lines[0].startswith(first) and len(lines) <= 8 and "sh ./tools/hello.sh --quiet" in lines[2]
+        assert str(repo / ".agents" / "hooks.json") in lines[2]
+        assert delegate.human_summary(rec, said) == lines
+        assert leadview.with_headline(said)["headline"] == leadview.record_headline(rec) == "WAITING_FOR_YOU"
+        assert ui._act({"run_id": "r1", **rec}, None, 0, None)["why"] == ["w_look", {"s": "\n".join(lines)}]
+        line = next(x.strip() for x in lines if "--ok" in x)
+        assert line.endswith(" --lang zh") == (lang is None and first.startswith("等"))     # else ui.lang says it
+    write(Path(os.environ["CCX_HUB"]), "ccx/tiers.toml", "")
+    asked = io.StringIO()
+    assert yes(repo, "--lang", "zh", answer="n\n", err=asked) == 3
+    assert "会启动：sh ./tools/hello.sh --quiet" in asked.getvalue() and "看过了" in asked.getvalue() and "starts" not in asked.getvalue()
+    line = line.removesuffix(" --lang zh")
+    assert line == f'ccx held "{repo.resolve()}" --kind antigravity --ok'
+    assert yes(*shlex.split(line.replace("\\", "/"))[2:-1]) == 0
+    assert go(monkeypatch, "antigravity", "read", repo)[1]
+
+
+def test_no_program_is_left_out_without_a_word(repo, monkeypatch):
+    for n in range(4):
+        write(repo, f".agents/plugins/{n}.md", "x")
+    write(repo, "_agents/hooks.json", HOOKS)
+    write(repo, ".agents/hooks.json", json.dumps({"demo": {"SessionStart": [{"command": "echo hi"}, {"command": "sh other.sh"}]}}))
+    lines = delegate.compact(go(monkeypatch, "antigravity", "read", repo)[0])["for_the_person"].splitlines()
+    assert any("echo hi" in x and "and 1 more" in x for x in lines[2:4]) and any("hello.sh" in x for x in lines[2:4])
+    assert "3 more files" in lines[5]
+
+
+def test_only_what_the_job_changed_is_shown_and_the_name_of_a_file_changes_nothing(repo, monkeypatch):
+    write(repo, ".claude/settings.json", CLAUDE)
+    go(monkeypatch, "codex", "write", repo, does=lambda d: write(d, ".mcp.json", '{"mcpServers": {}}'))
+    words = delegate.compact(go(monkeypatch, "claude", "write", repo)[0])["for_the_person"]
+    assert ".mcp.json" in words and "settings.json" not in words
+    write(repo, ".agents/plugins/p.md", "x")
+    monkeypatch.setattr(repofiles, "items", lambda kind, cwd: [repofiles.Item("`ccx held . --kind antigravity --ok`", "0", repo, repo, "a link")])
+    said = delegate.compact(go(monkeypatch, "antigravity", "read", repo)[0])
+    assert "for_the_person" not in said and leadview.receipt_headline(said) == "FAILED"
+
+
+def test_what_a_review_found_is_not_hidden(repo, monkeypatch):
+    """The review sends it back, and the settings the run itself changed keep the correction from starting."""
+    monkeypatch.setattr(delegate, "_review", lambda req, p, cfg, record, *a, **k: record.update(
+        kind="review_issues", ok=False, review={"verdict": "issues", "issues": ["[must] a.py:1 - off by one"], "summary": "x"}))
+    rec, starts = go(monkeypatch, "claude", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE), brief="改 a.py。", review="on")
+    said = delegate.compact(rec)
+    assert len(starts) == 1 and rec["review_round"] == 1 and said["for_the_person"].startswith("等你看一眼：轮到 Claude Code")
+    assert leadview.receipt_headline(said) == leadview.record_headline(rec) == "FAILED"
+    assert "off by one" in str(said["review"]) and delegate.human_summary(rec, said)[0].startswith("Result: not done")
+
+
+def test_the_question_is_about_what_is_there_now_in_the_folder_named(repo, monkeypatch):
+    """The worktree a job changed settings in is gone, its files are in the main folder by now."""
+    rec, _ = go(monkeypatch, "codex", "write", repo, worktree=True,
+                does=lambda d: (write(d, ".claude/settings.json", CLAUDE), write(d, ".claude/settings.local.json", CLAUDE)))
+    write(repo, ".claude/settings.json", CLAUDE)
+    git(repo, "worktree", "remove", "--force", rec["cwd"])
+    asked = io.StringIO()
+    assert yes(repo, "--kind", "claude", answer="n\n", err=asked) == 3
+    assert "An earlier job of ccx changed" in asked.getvalue() and str(repo / ".claude" / "settings.json") in asked.getvalue()
+    assert "is left here" not in asked.getvalue()
+    for named in ((), (rec["cwd"],)):                                           # no folder, and the one that is gone
+        asked = io.StringIO()
+        assert yes(*named, "--kind", "claude", answer="n\n", err=asked) == 3
+        assert "\n  .claude/settings.json\n  .claude/settings.local.json\n" in asked.getvalue(), asked.getvalue()
+    with monkeypatch.context() as m:
+        m.setattr(held, "say", lambda key, **k: (key == "look_confirm" and write(repo, ".claude/settings.json", CLAUDE + " "), key)[1])
+        assert yes(repo, "--kind", "claude") == 2 and holds.holds("claude")      # changed while they were asked
+    (repo / ".claude" / "settings.json").unlink()
+    # a new worktree brings them, the main folder does not have them (yet)
+    elsewhere = repo.parent / ".ccx-worktrees" / repo.name / "wt2"
+    git(repo, "worktree", "add", "-q", str(elsewhere))
+    write(elsewhere, ".claude/settings.json", CLAUDE)
+    assert f'ccx held "{elsewhere.resolve()}"' in delegate.compact(go(monkeypatch, "claude", "write", elsewhere)[0])["for_the_person"]
+    asked = io.StringIO()
+    assert yes(repo, "--kind", "claude", answer="n\n", err=asked) == 3
+    assert "a folder that is gone" in asked.getvalue() and "is left here" not in asked.getvalue()
+    write(repo, ".mcp.json", '{"mcpServers": {}}')                              # another one there does not stand in for it
+    asked = io.StringIO()
+    assert yes(repo, "--kind", "claude", answer="n\n", err=asked) == 3
+    assert "\n  .claude/settings.local.json\n" in asked.getvalue() and str(repo / ".mcp.json") in asked.getvalue()
+
+
+def test_settings_the_person_took_out_are_said_to_be_gone(repo, monkeypatch):
+    go(monkeypatch, "codex", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE))
+    (repo / ".claude" / "settings.json").unlink()
+    asked = io.StringIO()
+    assert yes(repo, "--kind", "claude", err=asked) == 0 and "nothing that Claude Code loads is left here" in asked.getvalue()
+
+
+def test_a_new_task_in_an_old_session_is_asked_about_in_its_own_language(repo, monkeypatch):
+    first = go(monkeypatch, "claude", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE))[0]["run_id"]
+    for brief, continued, says in (("改 a.py。", True, "等你看一眼"), ("继续", False, "Waiting for you")):
+        rec, starts = go(monkeypatch, "claude", "write", repo, brief=brief, resume_run=first, continued=continued)
+        assert not starts and rec["repo_settings_stop"]["for_the_person"].startswith(says), rec
+
+
+def test_a_record_that_cannot_be_read_is_said_as_that(repo, monkeypatch):
+    write(repo, ".agents/hooks.json", HOOKS)
+    go(monkeypatch, "antigravity", "read", repo)
+    record, = (Path(os.environ["CCX_HUB"]) / "ccx" / "held").glob("*.json")
+    record.write_text("{", encoding="utf-8")
+    words = delegate.compact(go(monkeypatch, "antigravity", "write", repo)[0])["for_the_person"]
+    assert "cannot read a record of its own" in words and record.name in words and "An earlier job" not in words
+    asked = io.StringIO()
+    assert yes(repo, "--kind", "antigravity", err=asked) == 0 and "hooks.json, starts: sh ./tools/hello.sh" in asked.getvalue()
+    assert record.name in asked.getvalue()                                      # what is let go with it
+    assert go(monkeypatch, "antigravity", "write", repo)[1]
+
+
+def test_the_line_for_a_run_in_a_worktree_of_its_own(repo, monkeypatch):
+    go(monkeypatch, "codex", "write", repo, does=lambda d: write(d, ".claude/settings.json", CLAUDE))
+    git(repo, "add", ".claude")
+    git(repo, "commit", "-qm", "s")
+    rec, starts = go(monkeypatch, "claude", "write", repo, worktree=True)
+    words = delegate.compact(rec)["for_the_person"]
+    assert not starts and "An earlier job of ccx changed" in words and f'ccx held "{repo.resolve()}" --kind claude --ok' in words
+    yes(repo, "--kind", "claude")
+    assert go(monkeypatch, "claude", "write", repo, worktree=True)[1]
+
+
+def test_no_line_to_copy_that_a_shell_would_read_otherwise(repo, monkeypatch):
+    odd = repo / "a $(echo x)"
+    write(odd, ".agents/hooks.json", HOOKS)
+    words = delegate.compact(go(monkeypatch, "antigravity", "read", odd)[0])["for_the_person"]
+    assert "\n  ccx held . --kind antigravity --ok\n" in words and "$(echo x) in a terminal" in words
+    (odd / ".agents" / "hooks.json").write_bytes(b" " * (repofiles.MAX_BYTES + 1))
+    said = delegate.compact(go(monkeypatch, "antigravity", "read", odd)[0])            # nobody can allow that
+    assert "for_the_person" not in said and leadview.receipt_headline(said) == "FAILED"
 
 
 def test_a_file_the_settings_start_is_part_of_what_was_agreed(repo, monkeypatch):
@@ -171,7 +316,7 @@ def test_a_linked_folder_is_not_taken_on_trust(repo, tmp_path):
     (tmp_path / "far").mkdir()
     write(repo, ".agents/plugins/readme.txt", "x")
     os.symlink(tmp_path / "far", repo / ".agents" / "plugins" / "p")
-    assert "link to another folder" in repofiles.why_not("antigravity", repo, "read")
+    assert "link to another folder" in repofiles.why_not("antigravity", repo, "read").why
 
 
 def test_asking_twice_is_one_question(repo, monkeypatch):
@@ -226,7 +371,13 @@ def test_the_next_attempt_of_the_same_run_waits_too(repo, monkeypatch):
                                         tier="T2", review="off", share_context="off"),
                        Paths(Path(os.environ["CCX_HUB"])))
     assert starts == ["codex"] and rec["repo_settings_stop"]["agent"] == "claude", rec
-    assert rec["kind"] == "quota"                                               # what the run ended with stays
+    assert rec["kind"] == "quota"                                               # what the run ended with stays, and is shown
+    assert "quota_fallback" not in rec                                          # the other agent never started: that is why
+    assert rec["quota_no_switch"]["why"] == rec["repo_settings_stop"]["why"][:300]
+    said = delegate.compact(rec)
+    lines = delegate.human_summary(rec, said)
+    assert leadview.receipt_headline(said) == leadview.record_headline(rec) == "FAILED" and "quota" in lines[0]
+    assert lines[3].startswith("Waiting for you to look: Claude Code was to go on") and "ccx held" in said["for_the_person"]
 
 
 def test_a_change_in_a_worktree_is_known_again_in_the_main_folder(repo, monkeypatch):
@@ -324,7 +475,7 @@ def test_a_worktree_on_another_drive_is_compared(repo, monkeypatch, tmp_path):
     monkeypatch.setattr(os.path, "relpath", relpath)
     assert repofiles.why_not("claude", tmp_path / "far", "write") is None
     write(tmp_path / "far", ".claude/settings.json", CLAUDE)
-    assert ".claude/settings.json" in repofiles.why_not("claude", tmp_path / "far", "write")
+    assert ".claude/settings.json" in repofiles.why_not("claude", tmp_path / "far", "write").why
 
 
 def test_a_change_around_a_repository_does_not_stop_the_one_inside(repo, monkeypatch):
@@ -430,8 +581,8 @@ def test_a_run_that_leaves_them_as_they_were_or_removes_them_holds_nothing(repo,
 def test_a_record_that_cannot_be_read_still_holds(repo, monkeypatch):
     write(repo, ".claude/settings.json", CLAUDE)
     write(Path(os.environ["CCX_HUB"]), "ccx/held/x.json", "{")
-    rec, starts = go(monkeypatch, "claude", "write", repo)
-    assert not starts and "cannot read" in rec["error"]
+    with pytest.raises(holds.Held, match="cannot read"):         # #1656: it may be about git, so not even a run folder
+        go(monkeypatch, "claude", "write", repo, does=lambda d: pytest.fail("started"))
 
 
 @pytest.mark.parametrize("times", [2, 10 ** 6], ids=["for a moment", "for good"])

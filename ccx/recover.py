@@ -10,7 +10,6 @@ before its ledger row gets that row from `sweep` too (#1132).
 """
 from __future__ import annotations
 
-import json
 import os
 import socket
 import time
@@ -20,46 +19,10 @@ from pathlib import Path
 from . import ledger
 from .config import Paths, codex_home, loads_deep_safe
 from .ledger import recorded_name
-from .runners import ccx_alive, pid_alive, same_process, usage_dict
+from .runners import _start_matches, ccx_alive, pid_alive, same_process, usage_dict
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
 SWEEP_DAYS = 14            # only runs this young are looked at
-
-
-def _claude_usage(lines) -> dict:
-    """Sum of assistant messages' usage, each message once (one message spans several events/lines): its last line, which
-    in a transcript holds the final output count (#818; an early row has the stream's placeholder)."""
-    by_id, tot = {}, usage_dict()
-    for line in lines:
-        if '"usage"' not in line or '"assistant"' not in line:
-            continue
-        try:
-            e = loads_deep_safe(line)
-        except ValueError:
-            continue
-        if not isinstance(e, dict):
-            continue
-        m = e.get("message") or {}
-        u = m.get("usage")
-        if e.get("type") != "assistant" or not u:
-            continue
-        cc = u.get("cache_creation") or {}
-        by_id[m.get("id") or len(by_id)] = usage_dict(
-            fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
-            write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0, cached=u.get("cache_read_input_tokens", 0) or 0,
-            out=u.get("output_tokens", 0) or 0)
-    for one in by_id.values():
-        for k, v in one.items():
-            tot[k] += v
-    return tot
-
-
-def _reading(usage) -> dict | None:
-    from .agents.codex import _checked_total
-    if not isinstance(usage, dict):
-        return None
-    return _checked_total({"input": usage.get("input_tokens"), "cached": usage.get("cached_input_tokens", 0),
-                           "output": usage.get("output_tokens", 0)})
 
 
 def _session_window(readings, before, since):
@@ -90,63 +53,66 @@ def _session_window(readings, before, since):
 
 
 def _codex_attempt(sid: str, since: float, home: Path | None = None, *,
-                   before: dict | None = None) -> tuple[dict | None, dict | None]:
+                   before: dict | None = None, lost: list | None = None) -> tuple[dict | None, dict | None]:
     """From the session's rollout file(s): (what its requests since `since` cost, as {input, cached, output}; the
-    last reliable token_count for completed work). codex-cli 0.164 writes a
-    token_usage_record per request, also for a turn that never finished; its token_count total covers only what
-    got that far (a turn stopped during its first request was in no token_count at all: real run, 2026-10-25)."""
+    last reliable running total for completed work). codex-cli 0.164 writes a record per request, also for a turn that
+    never finished; its running total covers only what got that far (a turn stopped during its first request was in
+    none at all: real run, 2026-10-25). What cannot be read (#1564) leaves the
+    cost unknown (None), unless a running total written after it covers it; `lost` gets the times of what could not."""
+    from .agents import codex_log
+    from .agents.codex import _checked_total
     from .usage import _ts, walk
     root = (home or codex_home()) / "sessions"
-    spent, readings = None, []
+    spent, readings, lost = None, [], [] if lost is None else lost
     for f in walk(root, f"rollout-*{sid}.jsonl") if sid else []:
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
         for line in lines:
-            if '"token_usage_record"' in line or '"token_count"' in line:
+            if codex_log.REQUEST_MARK in line or codex_log.COUNT_MARK in line:
                 try:
                     e = loads_deep_safe(line)
                 except ValueError:
                     continue
                 if not isinstance(e, dict):
                     continue
-                pl = e.get("payload")
-                if not isinstance(pl, dict):
-                    continue
                 stamp = e.get("timestamp")
                 try:
                     t = _ts(stamp) if isinstance(stamp, str) else None
                 except (OSError, OverflowError):
                     t = None
-                if e.get("type") == "token_usage_record":
-                    u = _reading(pl.get("usage"))
-                    if t is not None and t < since:
-                        readings.append((t, None))  # there was a prior request, even without a session total
-                    elif t is not None and u is not None:
-                        spent = spent or dict.fromkeys(u, 0)
-                        for key, value in u.items():
+                count = codex_log.token_count(e.get("payload"))
+                if codex_log.REQUEST_MARK in line and t is not None and t < since:
+                    readings.append((t, None))      # there was a prior request, even without a session total
+                elif (used := codex_log.request(e)) is not None:
+                    if not used:
+                        lost.append(t)
+                    elif t is not None:
+                        spent = spent or dict.fromkeys(used, 0)
+                        for key, value in used.items():
                             spent[key] += value
-                elif pl.get("type") == "token_count" and isinstance(pl.get("info"), dict):
-                    readings.append((t, _reading(pl["info"].get("total_token_usage"))))
+                elif count and count != (None, None):
+                    readings.append((t, _checked_total(count[0])))
+                    if count[0] == {} and (t is None or t >= since):
+                        lost.append(t)
     growth, total = _session_window(readings, before, since)
+    if lost:
+        spent = None                                # without it the sum is too small
+        # the first time that total was written: Codex repeats the line, and a repeat holds nothing newer
+        covered = min((t for t, counts in readings if t is not None and counts and counts == total), default=None)
+        if covered is None or any(t is None or t > covered for t in lost):
+            growth = None
     # Interrupted requests can be absent from token_count. Do not add both sources together.
     return spent if spent is not None else growth, total
 
 
-def _claude_partial(sid: str | None, cwd: Path | None, since: float = 0.0,
-                    home: Path | None = None) -> tuple[dict, list[str]]:
-    """(usage summed from the assistant rows, the lines they were read from): the session's transcript, only the rows
-    stamped at or after `since` (this attempt's start; a resumed session's transcript also holds the earlier attempts,
-    #813; see reqstats.attempt_lines), `home` the CLI's config folder (CLAUDE_CONFIG_DIR) when not this process's.
-    Never the stream (#818): its output_tokens are placeholders written when a message starts. No transcript (no
-    session id, an ephemeral run, a file moved or gone) or nothing in the window: nothing, so the usage is unknown. The
-    lines also give each request's own usage (`close_dead` prices them per request)."""
-    if not (sid and cwd):
-        return usage_dict(), []
-    from .reqstats import attempt_lines
-    lines = attempt_lines("", sid, cwd, since, home)       # "": no stream to fall back on
-    return _claude_usage(lines), lines
+def unread(cli: str, sid: str | None, since: float) -> bool:
+    """Has this conversation itself (not its sub-agents) used something since then that its file records in a form ccx
+    does not know (#1564)? By the reader `partial_usage` has. False for a tool whose reader does not tell."""
+    lost: list = []
+    _partial(cli, sid, "", None, since, None, lost=lost)
+    return bool(lost)
 
 
 def stream_floor(cli: str, stdout: str) -> dict:
@@ -157,24 +123,18 @@ def stream_floor(cli: str, stdout: str) -> dict:
     return sessions.stream_floor(cli, stdout)
 
 
-def claude_stream_floor(stdout: str) -> dict:
-    """Claude's assistant events give the input and cache counts as they are; their output_tokens are placeholders
-    (#818), so output is left at 0."""
-    u = _claude_usage(stdout.splitlines())
-    u["output_tokens"] = 0
-    return u if any(u.values()) else {}
-
-
 def _partial(cli: str, sid: str | None, stdout: str, cwd: Path | None, since: float,
-             before: dict | None, home: Path | None = None) -> tuple[dict, dict | None, list[str]]:
+             before: dict | None, home: Path | None = None,
+             lost: list | None = None) -> tuple[dict, dict | None, list[str]]:
     """`partial_usage`'s result plus, for Claude, the lines the usage was read from (read once, not twice)."""
     if cli == "claude":
+        from .agents.sessions_claude import _claude_partial
         u, lines = _claude_partial(sid, cwd, since, home)
         return (u if any(u.values()) else {}), None, lines
     if cli == "codex" and sid:
         from .agents.codex import _checked_total
         start = _checked_total(before)
-        spent, reading = _codex_attempt(sid, since, before=before)
+        spent, reading = _codex_attempt(sid, since, before=before, lost=lost)
         total = _checked_total(reading, start)
         if spent and any(spent.values()):
             return usage_dict(fresh=max(0, spent["input"] - spent["cached"]), cached=spent["cached"],
@@ -285,26 +245,6 @@ def close_dead(p: Paths, run_id: str, kind: str, state: str, why: str, by: str,
     else:
         ledger.append(p, rec)
     return rec
-
-
-def _start_matches(recorded, now: str | None) -> bool | None:
-    """True when a recorded process start (runners.proc_start) and the one read now prove the same process, False when
-    they prove another one, None when they cannot be compared (nothing recorded or readable, another reader or pid
-    namespace). Stricter than runners.same_process, which answers True for "cannot tell"."""
-    if not (isinstance(recorded, str) and recorded and now):
-        return None
-    old, new = recorded.split(":"), now.split(":")
-    if old[0] != new[0]:
-        return None
-    if old[0] in ("nt", "mac"):
-        return recorded == now
-    if old[0] == "linux" and len(old) == 5 and len(new) == 5:
-        if old[1] != new[1]:
-            return False                 # another boot
-        if old[2] != new[2] or old[3] != new[3]:
-            return None
-        return old[4] == new[4]
-    return None
 
 
 class Left(tuple):

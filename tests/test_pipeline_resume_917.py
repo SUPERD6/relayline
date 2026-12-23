@@ -164,6 +164,10 @@ class TestCutOff(StopResume):
         self.wait_for(lambda: not pid_alive(pid), timeout=60)   # the fake builder ends after its wait
         saved = json.loads((self.hub / "ccx" / "ways" / wid / "pipeline.json").read_text(encoding="utf-8"))
         self.assertEqual((saved["state"], saved["progress"]["running"]["stage"]), ("running", "build"))
+        for f in (self.hub / "ccx" / "runs").glob("*/run.json"):     # #1656: what a run ended with Ctrl+C notes
+            rec = json.loads(f.read_text(encoding="utf-8"))
+            if (rec.get("pipeline") or {}).get("stage") == "build":
+                f.write_text(json.dumps({**rec, "git_config_changed": ["core.hookspath"]}), encoding="utf-8")
         # the builder wrote a.py before it was cut off: that is not as the pipeline left the tree, so it asks first
         ask = self.cli("resume", wid, code=1)
         self.assertEqual((ask["ran"], ask["needs_yes"]), (False, True))
@@ -174,6 +178,7 @@ class TestCutOff(StopResume):
         self.assertEqual(out["state"], "done")
         self.assertEqual(self.per_stage(wid), {"plan": 1, "build": 2, "review": 1, "docs": 1})
         cut = [s for s in out["stages"] if s.get("cut_off")]
+        self.assertEqual(cut[0]["git_config_changed"], ["core.hookspath"])
         self.assertEqual([s["stage"] for s in cut], ["build"])
         self.assertEqual(out["resumes"][0]["accepted_changes"], ["a.py"])
         self.assertTrue(out["outside_changes_accepted"])

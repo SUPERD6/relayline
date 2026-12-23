@@ -9,7 +9,7 @@ from unittest import mock
 
 from test_ccx import FAKES, Env
 
-from ccx import livecap
+from ccx import livecap, recover
 from ccx.agents import NAMES, get
 from ccx.config import Paths
 
@@ -24,7 +24,7 @@ CLI = {"claude": ("--to", "claude", "--model", "sonnet", "--effort", "low"),
 OTHERS = {f"CCX_{n.upper()}_BIN": str(FAKES / f"fake_{n}.py") for n in ("gemini", "antigravity", "dsh")}
 
 
-class TestStopped(Env):
+class CapEnv(Env):
     def setUp(self):
         super().setUp()
         self.env.update(OTHERS, DEEPSEEK_API_KEY="test-key")
@@ -40,6 +40,8 @@ class TestStopped(Env):
     def record(self, out):
         return json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
 
+
+class TestStopped(CapEnv):
     def test_it_is_stopped_after_the_request_that_reaches_the_cap(self):
         for who, env in (("claude", {"FAKE_TRANSCRIPT_OUT": "900"}), ("codex", {}), ("dsh", {}),
                          ("antigravity", {"FAKE_STATUS_ANTIGRAVITY": "timeout"})):       # works on for two minutes
@@ -97,6 +99,45 @@ class TestStopped(Env):
         self.assertAlmostEqual(a["ae_usd"], self.seen_while_working(a), places=2)
         self.assertAlmostEqual(a["ae_usd"], price_usd(Paths(self.hub), "codex", "gpt-6-luna", a["usage"]), places=2)
 
+    def test_a_sub_agent_whose_usage_cannot_be_read_makes_the_receipt_a_lower_bound(self):
+        """#1564: the cap stops it before the first look at its sub-agents' own spending (20 s)."""
+        out = self.go("codex", "0.0001", mode="write", env={"FAKE_BIG_CHILD": "1", "FAKE_CHILD_RENAMED": "1"})
+        self.assertEqual(out["kind"], "max_usd")
+        a = self.record(out)["attempts"][0]
+        self.assertGreater(a["ae_usd"], 0)
+        self.assertEqual((a["usage_partial"], a["subagents_unread"]["n"]), (True, 1))
+
+    def test_usage_it_cannot_read_is_said_once_while_it_works(self):
+        out = self.go("codex", "0.0001", env={"FAKE_HANG_S": "13", "FAKE_USAGE_RENAMED": "1"})      # two looks
+        self.assertEqual(out.get("max_usd"), None)
+        self.assertEqual(self.err.count("--max-usd cannot stop it"), 1)
+        self.assertEqual(self.record(out)["attempts"][0]["usage"], {})
+
+    def test_only_what_its_own_file_records_is_its_own_unread_usage(self):
+        from datetime import datetime, timezone
+        home = self.hub / "codex"
+        def write(sid, *rows, parent=None):
+            f = home / "sessions" / "2026" / "10" / "24" / f"rollout-x-{sid}.jsonl"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            src = {"source": {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}} if parent else {}
+            now = datetime.now(timezone.utc).isoformat()
+            f.write_text("".join(json.dumps(r) + "\n" for r in (
+                {"type": "session_meta", "payload": {"id": sid, **src}}, *({"timestamp": now, **r} for r in rows))),
+                encoding="utf-8")
+        bad = {"input_tokens": 5, "completion_tokens": 1}
+        record = {"type": "token_usage_record", "payload": {"usage": bad}}
+        total = {"type": "event_msg", "payload": {"type": "token_count", "info": {"total_token_usage": bad}}}
+        with mock.patch.dict("os.environ", {"CODEX_HOME": str(home), "CODEX_SQLITE_HOME": str(home)}):
+            write("s1")
+            write("s1-kid", total, parent="s1")
+            self.assertFalse(recover.unread("codex", "s1", 0.0))              # its sub-agent's, not its own
+            for row in (record, total):
+                write("s1", row)
+                self.assertTrue(recover.unread("codex", "s1", 0.0))
+                self.assertFalse(recover.unread("codex", "s1", time.time() + 60))      # before this attempt
+            self.assertFalse(recover.unread("codex", None, 0.0))
+            self.assertFalse(recover.unread("claude", "s1", 0.0))
+
     def test_a_sub_agent_of_another_model_costs_the_same_while_it_works_and_on_the_receipt(self):
         from ccx.learn import price_usd
         out = self.go("claude", "0.05", mode="write", env={"FAKE_TRANSCRIPT_OUT": "900", "FAKE_CHILD_OUT": "9000",
@@ -139,7 +180,7 @@ class TestCount(unittest.TestCase):
         own = {"input_tokens": 10, "cached_input_tokens": 5, "output_tokens": 1}
         kid = {"kid": {"input": 1000, "cached": 400, "output": 50}}
         with mock.patch("ccx.recover.partial_usage", lambda *a, **k: (own, None)), \
-                mock.patch("ccx.usage.codex_children", lambda *a: kid):
+                mock.patch("ccx.usage.codex_children", lambda *a, **k: kid):
             kids = {}
             parts = livecap.so_far("codex", "s", "", Path.cwd(), 0.0, kids=kids)
             self.assertEqual([p[1]["output_tokens"] for p in parts], [1, 50])
@@ -147,6 +188,20 @@ class TestCount(unittest.TestCase):
             self.assertEqual(len(livecap.so_far("codex", "s", "", Path.cwd(), 0.0)), 1)      # it may have none
             u, usd = livecap.with_children("codex", own, "s", Path.cwd(), 0.0, None, kids, lambda part: 0.25)
             self.assertEqual((u["output_tokens"], usd, list(kids)), (51, 0.25, ["kid"]))
+
+    def test_blindness_is_said_once_and_only_while_it_works(self):
+        import contextlib
+        import io
+        asked = []
+        cap = livecap.Cap(1.0, 0.0, lambda part: None, lambda text: [], lambda text: asked.append(text) or "end" not in text)
+        for lines, said in ((["end\n"], 0), (["work\n"], 1), (["work\n"], 0)):
+            cap.lines, err = lines, io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertIsNone(cap.watch())
+            self.assertEqual(err.getvalue().count("cannot stop it"), said)
+        self.assertEqual(len(asked), 2)                                  # not looked for again
+        self.assertTrue(livecap.over("codex", '{"type": "turn.completed"}\n'))
+        self.assertFalse(livecap.over("codex", '{"type": "item.completed"}\n'))
 
     def test_a_fork_never_reads_the_leads_own_session(self):
         self.assertIsNone(livecap.session_now({}, "lead", True))
@@ -180,6 +235,15 @@ class TestCount(unittest.TestCase):
             oc, _, _ = execute("codex", inv, 60, env, watch=lambda: said.append(1) or ("max_usd", "reached"), watch_every=0.1)
         self.assertEqual((said, oc.ok), ([1], True), oc)
         self.assertNotEqual(oc.kind, "max_usd")
+
+    def test_a_resumed_antigravity_conversation_counts_only_this_process(self):
+        """Its result has the whole conversation's total (#1691), and it can be slow to go after it."""
+        step = {"event": "step_update", "step_update": {"usage": {"input_tokens": 100, "cache_read_tokens": 50, "output_tokens": 7}}}
+        end = {"event": "result", "result": {"usage": {"input_tokens": 9000, "cache_read_tokens": 80000, "output_tokens": 700}}}
+        out = "".join(json.dumps(x) + "\n" for x in (step, end, {"event": "bye"}))
+        u = self.usage("antigravity", out)
+        self.assertEqual((u["input_tokens"], u["cached_input_tokens"], u["output_tokens"]), (100, 50, 7))
+        self.assertEqual(sum(self.usage("antigravity", json.dumps(end) + "\n{}\n").values()), 0)       # no step says it
 
     def test_antigravity_counts_each_finished_request(self):
         # the numbers of a real run (agy 1.6.2, 2026-12-22): cache reads are not in its own total_tokens
@@ -244,7 +308,7 @@ class TestCount(unittest.TestCase):
         self.assertIsNone(cap.watch())
         cap.add("x")
         self.assertEqual(cap.watch()[0], "max_usd")
-        self.assertEqual(cap.total, 1.0)
+        self.assertEqual(cap.hit, {"cap": 1.0, "spent": 1.0})
 
     def test_the_sub_agents_own_cap_is_looked_at_as_often_as_before(self):
         cap, now, seen = livecap.Cap(1.0, 0.0, lambda u: 1 / 0, lambda text: [1]), [0.0], []       # a look that fails, too

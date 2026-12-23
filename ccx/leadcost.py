@@ -21,7 +21,10 @@ import re
 from pathlib import Path
 
 from . import tiermodels
+from .agents import codex_log
 from .memory import log_lines
+from .metering import est_tokens
+from .tiermodels import LADDER, _rung_of  # noqa: F401 — LADDER: moved there, old name kept (#1589)
 
 CLAUDE_TTL_MIN = 5          # prompt-cache lifetime when the log doesn't say: 5 min is Claude Code's default
                             # except the main conversation on a subscription within plan usage (1 h); an API
@@ -30,12 +33,6 @@ CLAUDE_TTL_MIN = 5          # prompt-cache lifetime when the log doesn't say: 5 
 CODEX_TTL_MIN = 10          # OpenAI keeps cached prefixes for roughly 5–10 minutes of inactivity
 BREAK_MIN = 20_000          # a re-written prefix smaller than this is not worth reporting
 BIG_PART = 2_000            # parts above this get advice
-
-
-def est_tokens(text: str) -> float:
-    """Rough tokens: ~4 ASCII characters per token, ~1 token per other character (CJK)."""
-    a = sum(1 for c in text if ord(c) < 128)
-    return a / 4 + (len(text) - a)
 
 
 def _price_read(p, agent: str, model: str, tokens: float) -> float:
@@ -170,8 +167,8 @@ def _codex_parts(evs: list[dict]) -> tuple[list[dict], int | None, str]:
         t = e.get("type")
         if t == "session_meta":
             parts["system prompt (base instructions)"] = est_tokens(str(pl.get("base_instructions") or ""))
-        elif t == "turn_context" and not model:
-            model = pl.get("model") or ""
+        elif not model and (named := codex_log.turn_model(e)) is not None:
+            model = named
         elif t == "response_item" and pl.get("type") == "additional_tools" and measured is None:
             for ns in pl.get("tools") or []:
                 name = ns.get("name") or "functions"
@@ -189,11 +186,12 @@ def _codex_parts(evs: list[dict]) -> tuple[list[dict], int | None, str]:
             am = ((pl.get("state") or {}).get("agents_md")) or {}
             if am.get("text"):
                 parts[f"instruction file AGENTS.md ({am.get('directory')})"] = est_tokens(am["text"])
-        elif t == "event_msg" and pl.get("type") == "token_count" and measured is None:
-            last = ((pl.get("info") or {}).get("last_token_usage")) or {}
-            if last.get("input_tokens"):
-                measured = int(last["input_tokens"])
-    return [{"part": k, "est": v} for k, v in parts.items()], measured, model
+        elif t == "event_msg" and measured is None and (count := codex_log.token_count(pl)):
+            if count[1] == {}:
+                measured = 0           # the first request, but its size cannot be read: unknown, not a later one's
+            elif count[1] and count[1]["input"]:
+                measured = count[1]["input"]
+    return [{"part": k, "est": v} for k, v in parts.items()], measured or None, model
 
 
 def breakdown(p, agent: str, path: Path) -> dict:
@@ -266,18 +264,9 @@ def _advice(parts: list[dict], subscription: bool = False) -> list[str]:
 
 
 # ---------------------------------------------------------------- J5
-LADDER = tiermodels.ladder({})      # the table as shipped; callers with a config use tiermodels.ladder(cfg)
 RECENT_TURNS = 30
 SHELL_WRITES = re.compile(r"sed -i|write_text|open\([^)]*['\"][wa]['\"]|Set-Content|Out-File|tee|>>|[^-=2]> ?[\w./~$\"']|git (commit|apply|am)")
 DOC_EXT = (".md", ".txt", ".rst", ".adoc", ".json", ".toml", ".yml", ".yaml", ".csv", ".html")
-
-
-def _rung_of(agent: str, model: str, ladder: dict | None = None) -> str | None:
-    m = (model or "").lower()
-    # the longest match: names from a changed table may contain one another ("x-5" and "x-5-mini")
-    hits = [r for r in (ladder or LADDER).get(agent, [])
-            if r.lower() in m or r.lower().replace(".", "-") in m]
-    return max(hits, key=len) if hits else None
 
 
 def _claude_turns(evs: list[dict]) -> list[dict]:
@@ -371,7 +360,7 @@ def suggest(p, agent: str, path: Path, turns: int = RECENT_TURNS) -> dict:
 
 
 # ---------------------------------------------------------------- J2
-def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str]:
+def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
     breaks, prev, model, ttl = [], None, "", CLAUDE_TTL_MIN
     pending: list[str] = []
     shape = None
@@ -428,27 +417,28 @@ def _claude_breaks(evs: list[dict]) -> tuple[list[dict], str]:
             prev = (ts, m.get("model"), ctx)
             model = m.get("model") or model
             pending = []
-    return breaks, model
+    return breaks, model, 0
 
 
-def _codex_breaks(evs: list[dict]) -> tuple[list[dict], str]:
-    breaks, prev_ts, model, prev_model, pending = [], None, "", "", []
+def _codex_breaks(evs: list[dict]) -> tuple[list[dict], str, int]:
+    """-> (breaks, model, requests whose usage cannot be read)"""
+    breaks, prev_ts, model, prev_model, pending, unread = [], None, "", "", [], 0
     effort, prev_effort = "", ""
     from .usage import _ts
     for e in evs:
         pl = e.get("payload") or {}
         t = e.get("type")
-        if t == "turn_context":
-            model = pl.get("model") or model
+        if (named := codex_log.turn_model(e)) is not None:
+            model = named or model
             cm = pl.get("collaboration_mode") if isinstance(pl.get("collaboration_mode"), dict) else {}
             effort = str(pl.get("effort") or ((cm.get("settings") or {}).get("reasoning_effort")) or effort)
         elif t == "compacted":
             pending.append("the conversation was compacted")
-        elif t == "event_msg" and pl.get("type") == "token_count":
-            last = ((pl.get("info") or {}).get("last_token_usage")) or {}
-            inp, cached = int(last.get("input_tokens", 0) or 0), int(last.get("cached_input_tokens", 0) or 0)
-            if not inp:
+        elif t == "event_msg" and (count := codex_log.token_count(pl)):
+            unread += count[1] == {}
+            if not count[1] or not count[1]["input"]:
                 continue
+            inp, cached = count[1]["input"], count[1]["cached"]
             ts = _ts(e.get("timestamp"))
             fresh = inp - cached
             if prev_ts is not None and fresh >= BREAK_MIN and fresh > 0.5 * inp:
@@ -467,7 +457,7 @@ def _codex_breaks(evs: list[dict]) -> tuple[list[dict], str]:
                     b["effort_only"] = True       # the same model at another effort: only the effort broke it
                 breaks.append(b)
             prev_ts, prev_model, prev_effort, pending = ts, model, effort, []
-    return breaks, model
+    return breaks, model, unread
 
 
 def cause_key(why: str) -> str:
@@ -483,7 +473,7 @@ def cause_key(why: str) -> str:
 def cache_breaks(p, agent: str, path: Path) -> dict:
     from . import learn
     evs = _lines(path)
-    breaks, model = (_claude_breaks if agent == "claude" else _codex_breaks)(evs)
+    breaks, model, unread = (_claude_breaks if agent == "claude" else _codex_breaks)(evs)
     extra = 0.0
     for b in breaks:
         m = b.get("model") or model
@@ -499,6 +489,8 @@ def cache_breaks(p, agent: str, path: Path) -> dict:
             key = cause_key(w)
             causes[key] = causes.get(key, 0) + 1
     return {"agent": agent, "session_file": str(path), "breaks": breaks, "extra_usd": round(extra, 4),
-            "causes": causes,
+            "causes": causes, **({"unread_requests": unread} if unread else {}),
             "note": ("a break re-writes the whole conversation into the cache; reads are ~0.1× input, writes "
-                     "1.25–2× (Claude) or full input (Codex)")}
+                     "1.25–2× (Claude) or full input (Codex)"
+                     + (f"; {unread} request(s) record {codex_log.UNKNOWN_FORM}, a break there is not seen"
+                        if unread else ""))}

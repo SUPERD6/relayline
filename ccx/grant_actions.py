@@ -282,6 +282,8 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0):
         parts.append(f"{target.get('mode')} / {target.get('to') or args.get('to') or 'auto'}")
         if args.get("max_usd") is not None:
             parts.append(f"--max-usd {args['max_usd']}")
+        if args.get("max_tokens") is not None:
+            parts.append(f"--max-tokens {args['max_tokens']}")
         if args.get("budget") is not None:
             parts.append(f"--budget ${args['budget']} for its own sub-agents only")
     elif cmd == "q budget":
@@ -291,7 +293,7 @@ def _describe(op, target, *, ready_count=None, interrupted_count=0):
                      + (", mark the run wrong" if args.get("wrong") else ""))
     # Skip only structural fields and values already shown. New options count even if they do not fit.
     shown = {"cmd", "q_cmd", "cwd", "explicit", "run_id", "ok", "ids", "into_protected", "usd", "wrong",
-             "piece", "mode", "effective_mode", "to", "budget", "max_usd", "brief", "brief_file"}
+             "piece", "mode", "effective_mode", "to", "budget", "max_usd", "max_tokens", "brief", "brief_file"}
     priority = ("model", "effort", "tier", "review", "role", "reason", "note", "notes", "check", "effective_defaults")
     # The page says why a check does not run. Here the fact alone must fit.
     options = [f"{i} check NOT run" for i, it in pieces.items() if it.get("check_says") and not it.get("check")]
@@ -405,8 +407,7 @@ def _consume(p, gid, op, act, *, prepared=None, check=None, blocked=None):
 def _verify(p, gid, op):
     def act(args, live):
         result = verdicts.verify_locked(p, **args)
-        waits = wq.record_run_verdict(ledger.load_run(p, args["run_id"]), granted=True, p=p)
-        return ({**result, "not_merged": waits} if waits else result), 0
+        return {**result, **(wq.record_run_verdict(ledger.load_run(p, args["run_id"]), granted=True, p=p) or {})}, 0
 
     wq.check_run_verdict(ledger.load_run(p, op["payload"]["run_id"]), p)
     with verdicts.verdict_lock(p, op["payload"]["run_id"], required=True):

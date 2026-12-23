@@ -423,7 +423,7 @@ new alerts in one scan become one line of counts.
 
 If you already log Claude Code or Codex hook summaries, set `hook_file` to the absolute path of that
 local UTF-8 JSONL file. The default is `<hub>/ccx/notify-hooks.jsonl`. Each complete line needs `who`
-(`claude` or `codex`), `session` (an opaque ID), `t` (Unix seconds, a whole or decimal number) and `event` (`PermissionRequest`,
+(`claude` or `codex`: the tools whose adapter has a `start_hook`; other rows are skipped), `session` (an opaque ID), `t` (Unix seconds, a whole or decimal number) and `event` (`PermissionRequest`,
 `Stop`, `StopFailure` or `Notification` with `kind` set to `permission_prompt`, `elicitation_dialog` or
 `agent_needs_input`). The watcher does not install hooks. Omit body text and skip delegated sessions
 already covered by ccx run records.
@@ -485,7 +485,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    turn; `ccx show <run_id>` gives the whole one, and `ccx config set output.lead full` restores it everywhere.
    By default, serialized one-line JSON starts with the new additive `headline` field, for example
    `{"headline":"DONE",...}`. `CHECK_FAILED` / `CHECK_BROKEN` take precedence over completion; other cues
-   include `REVIEW_ISSUES`, `PARTIAL`, `STOPPED`, `SELF_CHECKED` and `UNVERIFIED`. They summarize existing
+   include `REVIEW_ISSUES`, `PARTIAL`, `STOPPED`, `SELF_CHECKED`, `UNVERIFIED` and `WAITING_FOR_YOU` (not started until you have looked, `ccx held`). They summarize existing
    evidence, not a new verdict. Native line mode still expands attention-worthy results into full JSON.
    Full run output, `ccx show` (including `--full`, `--wait` and `--any`) and `ccx ui` also expose
    `headline`, separately from execution status. A finished execution without an independent passing check
@@ -743,7 +743,11 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
      (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
-     price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's. `ccx run` / `ccx resume` read it, and `ccx way --preset`
+     price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's; an attempt that ends by itself is priced as a whole by its own model (#1650).
+     `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
+     cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
+     result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
+     `cap_used: {usd, tokens, cache_reads}`; `usd` counts only what has a price. `ccx run` and `ccx resume` take `--max-tokens`; `ccx way`, `batch`, `q run` and `task resume` do not. The amount in dollars, `[run] max_usd`, is read by `ccx run` / `ccx resume`, and `ccx way --preset`
      (experimental) takes `--max-usd` (else `[run] max_usd`) as the cap of the whole pipeline, looked at before each stage
      (`batch`, `q run`, `way` without `--preset`, which refuses `--max-usd`, and `task resume` do not). Not the same as `--budget`, which caps only the sub-agent's own sub-agents.
    - The queue's own budget (`ccx q budget USD`): while pieces run side by side (`ccx q run --max N`, `--lanes N`), what
@@ -1060,6 +1064,11 @@ Four commands read them into their numbers, when the machine can decode zstd (Py
 - A file that could not be read in full (damaged, cut off, over a limit, out of time, no decoder) is counted in
   `codex_compressed_unread`; what was read of a cut-off one is used. `ccx trial report` also lists a delegated run whose
   lead session was not read in full under `unmeasured` (that file is counted in `codex_compressed_unread` too).
+- A plain session file whose usage is in a form this ccx does not know (a newer Codex that renamed a field, #1564) is
+  counted in `codex_format_unread` by the same reports: what could be read is used, and the rest is said to be missing,
+  not counted as 0. A run with such usage is of unknown cost. When only a sub-agent of the run's own cannot be read, the
+  attempt keeps the known part, marked `usage_partial`, and the caps count that part; `subagents_unread` in the run's
+  record, and a line on stderr while it runs, say that no spending cap counts such a session.
 
 These outputs say how many compressed files they did not read in full (`codex_compressed_unread`):
 
@@ -1186,10 +1195,10 @@ requests are all a sub-agent's, like the three streams above, is not changed by 
 (`over_budget`, a timeout, `ccx stop`) or gone mid-run has its totals read back from the transcript only, never from
 the stream's placeholders. With no transcript (an ephemeral run, a review, `ccx ask`) its cost is unknown, not 0: the
 attempt keeps what its stream surely shows (input and cache counts; output 0) as a known lower bound, marked
-`usage_partial`; Codex with no session file has none. Spending caps (`--max-usd`, the queue's budget) count that lower
-bound and never stop a run because a cost is unknown; the receipt's `max_usd_unpriced` says the cap holds for the known
-part only. A failure the CLI itself explained (an API 400 at once) spent nothing, as before (#818, #1214; ledger rows
-count such attempts in `ae_unknown`; `ccx stats` shows `cost_unknown_runs`, runs of the whole ledger with some cost
+`usage_partial`; Codex with no session file has none (one whose own sub-agent's usage cannot be read is marked the
+same, #1564). Spending caps (`--max-usd`, the queue's budget) count that lower bound and never stop a run because a
+cost is unknown; the receipt's `max_usd_unpriced` says the cap holds for the known part only. A failure the CLI itself explained
+(an API 400 at once) spent nothing, as before (#818, #1214; ledger rows count such attempts in `ae_unknown`; `ccx stats` shows `cost_unknown_runs`, runs of the whole ledger with some cost
 unknown, and `--summary` `runs_cost_unknown`, the same count within `--days`), a process killed
 hard may not have flushed the transcript's last rows (that message is then missing from the count), the Claude Code versions checked are 2.1.308 to 2.1.316, and the
 real output of a long Haiku request was never checked against a retained transcript (none was kept).
@@ -1353,7 +1362,9 @@ codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart
 **Finding new models (experimental).** `ccx models --check` asks the tools' own programs which models your account has:
 Codex (`codex app-server`, model/list) and Antigravity 1.6.1 or newer (`agy models`). No model is asked. `ccx models` then
 shows under each tool a model that was not in an earlier list, or only hidden there, as "to try" for 30 days, and the
-other ones ccx does not use. Nothing found is ever used by itself: you try it with `--model` and put it in use with `ccx models use`.
+other ones ccx does not use. Nothing found is ever used by itself: you try it with `--model`, or on five fixed small
+tasks next to the old one ([bench/try_model.py](../bench/README.md#is-a-new-model-worth-using-experimental)), and put it in use with
+`ccx models use`.
 - `ccx config set routing.find_models on` does the check once a day at session start, in the background (the session does
   not wait), and the next session start says once that there is a new one (not with
   `lead.slim_context`: look at `ccx models` there). Off as shipped.
@@ -1795,6 +1806,32 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   - Gemini: `auto_edit` approval mode.
   - DeepSeek Harness: `DSH_PERMISSION_MODE=workspace-write` (`read-only` with `--mode read`); ccx also turns off its
     default session-log upload to DeepSeek and its telemetry for these runs.
+  - `.git/config` can still be written: `git push -u`, `git checkout --track` and `git branch -m` need it, so ccx does
+    not block it (Codex's `workspace-write` sandbox keeps `.git` read-only by itself). A write run compares it before and
+    after instead, and names the keys that changed in the receipt (`git_config_changed`, with `needs_lead`), without the
+    ones these commands, `git submodule` and editors write: it is in no diff, and `ccx undo` does not put it back. Names
+    only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
+    same minutes is named too, and so is a change in a file the config includes (not one
+    behind `includeIf`). Not compared: `.git/hooks` and a
+    submodule's own config (#1674), your global git config, and a run whose ccx was killed, closed with `--abandon`, or ended
+    with Ctrl+C during its check or review.
+  - Some of those settings make git **start a program by itself** or read from another place: `core.hooksPath`,
+    `core.fsmonitor`, `core.sshCommand`, `credential.helper`, an alias, a filter, diff or merge driver, `include.path`,
+    `url.*.insteadOf` and the others in git's documentation (the whole list is `RISKY` in `ccx/gitconfig.py`). When one of
+    them was added, changed or taken out, the next git command there could run what the sub-agent wrote. So the run ends
+    there with kind `env` and `git_held`: no check, no review, no other agent takes over, nothing is accepted or merged,
+    and ccx starts **no git and no sub-agent in that repository** (its linked worktrees included) until a person has
+    looked. Open `.git/config` in an editor (run no git there before), put right what you do not want, and type
+    `ccx held --kind git --ok` in a terminal; `ccx resume <run>` then goes on and checks the work. An agent cannot say it for
+    you: the command wants a terminal with no agent around it. When ccx can write nowhere in its hub that it stopped (a
+    full disk), it says so at once and on the receipt: the process it happened in still starts no git there, but the next
+    one would not know. ccx never changes the file back. `npm install` in a project
+    with husky sets `core.hooksPath` the first time: that stops a run once too. Git that you, the lead or an already
+    running sub-agent start yourselves is not stopped, and neither is the first git of a review that starts while the
+    check command is still running. A repository the run itself makes counts too. The checks ccx runs outside a
+    run (a pipeline, a merged batch, `ccx q accept`, `ccx relay continue`) and a relayed session are compared the same
+    way; such a check does not pass. Another run that is at work in the repository when that happens ends the same way:
+    it keeps its receipt, and nothing of it is checked or accepted before the OK.
   - `--mode read` makes any of them analysis-only by request; Codex's is its read-only sandbox, Claude's is an allow-list with a pre-run command check (#706) and partial deny rules (#672), still not a write barrier (#650, #682); Gemini's plan mode and DeepSeek's read-only mode have not been tested as write barriers. Parallel writers go to separate git worktrees.
 - **Settings a repository brings itself** (hooks, MCP servers, command rules) can start programs. Read runs of Claude and
   Codex leave them out. Antigravity and Gemini cannot, so ccx does not start them in a read run there until you have
@@ -1895,6 +1932,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   A dependency must still refer to the same delivery after the joint check. Queue decisions name the run
   they cover (`verdict_run`). A separate verdict on another run cannot transfer that approval. Older queue
   entries still apply to the original run. Check a replacement and use `ccx q done <id> --ok 1` to approve it.
+  One exception: a piece that was accepted and then rejected with `ccx verify` is also approved by
+  `ccx verify <the resumed run> --ok 1`. If a run between the two cannot be read, it stays rejected and
+  `not_updated` says so. A piece rejected with `ccx q done <id> --ok 0` needs `ccx q done <id> --ok 1`.
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.
   If another command cannot acquire a verdict lock, it reports

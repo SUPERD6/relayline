@@ -48,9 +48,9 @@ def _block(text, size: int, tail: bool = False) -> str:
 
 
 def _git(cwd: Path, *args: str) -> str | None:
-    from .runners import exe_path
+    from .runners import git_exe
     try:
-        r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, timeout=20)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
@@ -142,7 +142,7 @@ def build(p, record: dict, cwd, *, task: str | None = None, check: dict | None =
     does not hold them yet. Absent facts are absent keys. `job` and `spent_usd` are for the program that reads the
     packet; `render` leaves them out."""
     from .delegate import _task_text
-    from .ledger import attempts_of
+    from .metering import attempts_of
     cwd = Path(cwd)
     attempts = attempts_of(record)
     last = attempts[-1] if attempts else {}

@@ -10,7 +10,11 @@ import subprocess
 import time
 import uuid
 from datetime import datetime, timezone
-from .runners import exe_path
+from .runners import git_exe
+
+# The relay hands over between these two only (#1199). A list and not an adapter field: relay.continue_packet starts the
+# new lead with each one's own permission flags, so a third tool needs code there, not a "yes" in its adapter.
+RELAY_TOOLS = ("claude", "codex")
 
 
 def utc_now() -> str:
@@ -53,7 +57,7 @@ def git(cwd: Path, *args: str, timeout: float = 2) -> str:
     # Bytes, decoded here: text mode would turn a CR inside a `-z` name into LF (#1018, like #1007), so only the
     # other commands get the newline translation text mode did. Only a separate `-z` argument counts as the `-z`
     # kind (not `--null`, not a short option bundled as `-zs`).
-    r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout)
+    r = subprocess.run([git_exe(cwd), *args], cwd=cwd, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout)
     if r.returncode:
         raise ValueError("relay requires a Git workspace: " + _text(r.stderr).strip())
     return r.stdout.decode("utf-8", "replace") if "-z" in args else _text(r.stdout)
@@ -237,7 +241,7 @@ def ignore_warning(cwd: Path, *, mark: bool = True) -> str | None:
         marker = folder / ".ignore-warned"
         if marker.exists():
             return None
-        r = subprocess.run([exe_path("git"), "check-ignore", "-q", ".ccx"], cwd=cwd, capture_output=True,
+        r = subprocess.run([git_exe(cwd), "check-ignore", "-q", ".ccx"], cwd=cwd, capture_output=True,
                            stdin=subprocess.DEVNULL, timeout=2)
         if r.returncode != 1:        # 0 = ignored; 128/other = not a repo or Git trouble: stay quiet
             return None

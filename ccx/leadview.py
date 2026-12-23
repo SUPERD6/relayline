@@ -109,7 +109,8 @@ def receipt_notes(res: dict) -> list[str]:
         stopped = f"{step} not run" if review.get("verdict") in ("pass", "issues") else "review not run"
         if step != "review" and stopped == "review not run":
             stopped += f"; {step} not run"
-        notes.append(f"stopped: budget ${cap['cap']:g} reached, {stopped}")
+        from .livecap import amount
+        notes.append(f"stopped: budget {amount(cap)} reached, {stopped}")
     if review_not_run(res) and not (cap and cap.get("stopped_before") == "review"):
         why = " ".join(str(review.get("error") or review.get("reason") or "all reviewers failed").split())
         why = why if len(why) <= 80 else why[:77] + "..."
@@ -147,6 +148,14 @@ def receipt_outcome(res: dict) -> str:
     return "ok=true"
 
 
+def waits_for_the_person(rec: dict) -> str | None:
+    """The lines for the person when a run (its record or its receipt) ended before anything was started, because they
+    have to look first. None when an attempt was made, or this was to correct what a review found: that is the news then."""
+    if rec.get("kind") != "refused" or rec.get("review_round") or rec.get("fixed_after_review_of"):
+        return None
+    return (rec.get("repo_settings_stop") or rec).get("for_the_person")
+
+
 def receipt_headline(res: dict) -> str:
     """Display cue only: execution ok is not acceptance. Keep JSON values and gates intact.
     #1134: where the receipt carries `assessment` (assessment.assess of its run record), a failed or broken check,
@@ -163,6 +172,8 @@ def receipt_headline(res: dict) -> str:
         return "CHECK_BROKEN"
     if res.get("kind") == "check_failed" or check.get("passed") is False or said.get("check") == "failed":
         return "CHECK_FAILED"
+    if waits_for_the_person(res):
+        return "WAITING_FOR_YOU"
     if res.get("kind") == "user_stopped":          # #848: the person stopped it; a failed check above still shows
         return "STOPPED"
     if (res.get("review") or {}).get("verdict") in ("issues", "fail"):
@@ -242,7 +253,7 @@ def line(res: dict) -> dict:
            "status": receipt_status(res), "summary": said, "files_changed": res.get("files_changed", [])}
     for k in ("effort", "requested_agent", "requested_model", "substituted_for", "reported_status", "diffstat", "worktree",
               "continued_from", "chain", "escalated", "quota_fallback", "quota_no_switch", "takeover", "capacity_recovery", "role", "role_receipt",
-              "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "namecheck_not_checked"):
+              "credential_guard", "credential_guard_warnings", "max_usd_unpriced", "max_usd_late", "cap_used", "namecheck_not_checked"):
         if res.get(k):
             out[k] = res[k]
     if res.get("planned_first_rung") and res.get("actual_first_rung") and \

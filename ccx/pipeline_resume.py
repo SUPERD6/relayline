@@ -11,7 +11,7 @@ import socket
 import time
 from pathlib import Path
 
-from . import ledger, oslock
+from . import gitconfig, holds, ledger, oslock
 from .config import Paths
 from .pipeline import (DOC_PATHS, STOP_FILE, _drive, _finish, _kind_of, _record, _save, _seat_doc, _seat_of,
                        _spent, changes, head_of, keep_listing, load, lost, resolve)
@@ -452,10 +452,25 @@ def _settle(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> None:
                                   "headline": receipt_headline(compact(rec, cfg)), "ok": False,
                                   "status": rec.get("status"), "usd": round(usd, 6), "cut_off": True,
                                   **({"missing_cost_n": unknown} if unknown else {})})
+            gitconfig.note(out["stages"][-1], rec.get("git_config_changed"), rec.get("git_held"))
     runs = rs["docs"]["runs"]
     if runs and runs[-1][1] is None and rs["runs"].get("docs") and "docs" not in rs["done"]:
         runs[-1][1] = full_tree(cwd)
         keep_listing(p.state / "ways" / out["pipeline"], cwd, runs[-1][1])
+
+
+def _held_open(p: Paths, rs: dict, at: str) -> bool:
+    """Did the write stage it goes on with end with git held (#1656), so that nobody knows how its run left the
+    files?"""
+    runs = (rs.get("spans") or {}).get(at) or []
+    if not runs or runs[-1].get("to") or at in rs["done"]:
+        return False
+    if (rs.get("held") or {}).get(at) == runs[-1]["run"]:      # by somebody else's run, while this one worked
+        return True
+    try:
+        return bool(_record(p, runs[-1]["run"]).get("git_held"))
+    except (OSError, ValueError):
+        return False
 
 
 def _reseat(p: Paths, cfg: dict, out: dict, rs: dict, cwd: Path) -> tuple[list[str], list[str], dict]:
@@ -571,6 +586,9 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
             return {**base, "state": out.get("state"), "why": f"its {name} run {rid} is still open (its sub-agent "
                     f"may still be running): stop it first with `ccx stop {wid}`, then `ccx resume {wid}`. "
                     "Nothing ran"}
+        if h := holds.held(cwd, "git"):          # #1656: nothing can be compared yet, so nothing is agreed to either
+            return {**base, "state": out.get("state"), "stopped_at": at, "why": holds.said(h, "git"),
+                    "next": f"nothing ran, $0: after that, `ccx resume {wid}`"}
         cap = rs.get("max_usd") if max_usd is KEEP else max_usd
         spent = _spent(rs)
         if cap and spent["usd"] >= cap:
@@ -588,6 +606,7 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         keep_listing(folder, cwd, now)
         changed = changes(folder, cwd, rs["tree"], now) if rs.get("tree") and now else None
         judged = cut and cut in rs.get("judge", {})
+        held_open = _held_open(p, rs, at)
         if changed is None:
             asks.append({"what": "working tree", "why": "git could not compare the working tree with how the pipeline "
                          "left it" + (" (its listing of that tree is gone)" if rs.get("tree") and lost(
@@ -598,7 +617,8 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
                              f" (its {cut} stage had ended, but the pipeline had not written that down: these may be "
                              "its own changes)" if judged else
                              f" (its {cut} stage was cut off while it ran: some may be its own unfinished work)"
-                             if cut else "")})
+                             if cut else f" (git was held when its {at} stage stopped, so they could not be listed "
+                             "then: some may be its own unfinished work)" if held_open else "")})
         head = head_of(cwd)
         moved = _moved(cwd, rs.get("head"), head, changed == [])
         if moved:
@@ -639,7 +659,9 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
                                                                      + (f": {', '.join(a.get('files') or a.get('changes') or [])}"
                                                                         if a.get("files") or a.get("changes") else "")
                                                                      for a in asks])
-        if changed:
+        if changed and held_open:
+            entry["unclear_changes"] = changed            # #1656: the stage's own row says so too
+        elif changed:
             entry["accepted_changes"] = changed
             out["outside_changes_accepted"] = True        # "changes made outside the pipeline were accepted on resume"
         elif changed is None:
@@ -659,16 +681,22 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         else:
             out.pop("lock_note", None)
         out.setdefault("resumes", []).append(entry)
-        if (changed or changed is None) and out.get("check"):
+        out.pop("for_the_person", None)           # looked at by now, or asked again
+        # #1656: what a held stage left may be half done: it goes on first, and the check after it says how that is
+        if (changed or changed is None) and out.get("check") and not held_open:
             chk = run_check(out["check"], cwd, stop_file=folder / STOP_FILE)
             said = ("stopped" if chk.get("stopped") else "passed" if chk.get("passed") else
                     "broken" if chk.get("broken") else "failed")
             entry["check"] = said
+            git_said = f"; {gitconfig.said_held(chk['git_held'])}" if chk.get("git_held") else ""      # #1656
             if said == "stopped":
                 out.update(state="stopped", stopped_at=at, why="stopped by `ccx stop` during the check run before "
-                           "going on (no result): nothing went on")
+                           "going on (no result): nothing went on" + git_said)
                 return _finish(p, out, rs, folder, cap)
             if said != "passed":
+                if chk.get("git_held"):          # #1656
+                    out.update(state="failed", stopped_at=at, why=gitconfig.said_held(chk["git_held"]))
+                    return _finish(p, out, rs, folder, cap)
                 out.update(state="failed", stopped_at=at, why=(
                     f"the check could not test anything (check_broken, exit {chk.get('exit')})" if said == "broken"
                     else f"the check failed on the working tree with the changes made outside the pipeline (exit "

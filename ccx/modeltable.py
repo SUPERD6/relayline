@@ -58,6 +58,15 @@ def in_use(p) -> dict:
         return {}
 
 
+def in_review(p, cfg: dict, rung: str) -> bool:
+    """Whether [review] by or also names this rung as it was written there: one whose model runs in place of another is
+    not, its effort was written for the old one."""
+    rc = cfg.get("review") or {}
+    agent, _, rest = rung.partition(":")
+    return (rung in [*(rc.get("by") or {}).values(), *(rc.get("also") or [])]
+            and rest.rpartition(":")[0] not in in_use(p).get(agent, {}).values())
+
+
 def whose(p, cfg: dict, model: str) -> str | None:
     """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
     from . import tiermodels
