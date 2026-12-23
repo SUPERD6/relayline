@@ -102,6 +102,7 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
                 st.update(turn="interrupted", marks=True)
                 tk.stamp(e, st)
                 continue
+            st["command"] = "<command-name>" in raw
             ask = _user_text(raw)
             if ask:
                 tk.begin(st, ask=ask, key=str(e.get("uuid") or e.get("timestamp") or ""))
@@ -111,12 +112,14 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
                 tk.stamp(e, st)
         elif e.get("type") == "assistant":
             st["marks"] = True
+            st["command"] = bool(st.get("command") and e.get("isApiErrorMessage"))
             tk.stamp(e, st)
             text = _text(content)
             uses = [str(c.get("name") or "") for c in blocks if c.get("type") == "tool_use"]
             if e.get("isApiErrorMessage"):               # before "text only = done": an API error is text only too
                 quota = e.get("error") == "rate_limit" or tk.looks_like_quota(text)   # `error`: seen for real
-                if st["turn"] != "done":                 # finished, then a slash command hit it: nothing was cut off
+                if not (st["turn"] == "done" and st.get("command")):    # finished, then a slash command hit it:
+                    # nothing was cut off. Words alone before it are no finish: the reply may have broken off there
                     st.update(turn="stopped", why="quota" if quota else "error")
             elif uses:
                 st["work"] = st["work"] or any(u in WORK or u.endswith("apply_patch") for u in uses)

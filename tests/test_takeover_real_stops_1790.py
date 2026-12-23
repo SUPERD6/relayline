@@ -348,8 +348,18 @@ class TestLimitHitAgainAtOnce(Base):
         command = said("<command-name>/review</command-name><command-args></command-args>", "u-2")
         f = self.claude(claude_lines(*TOOL, DONE_CLAUDE) + [command, QUOTA_CLAUDE])
         self.assertNotIn("claude's session", self.delta("codex"))
+        self._append(f, [{**command, "uuid": "u-3"}, QUOTA_CLAUDE, QUOTA_CLAUDE])
+        self.assertNotIn("claude's session", self.delta("codex"))
         self._append(f, [*TOOL, QUOTA_CLAUDE])                                   # one that got to work and was cut off
         self.assertIn(STOPPED, self.delta("codex"))
+
+    def test_words_right_before_the_stop_are_not_a_finish(self):
+        woken = said("<task-notification>agent 1 is done</task-notification>", "u-2")
+        broke = {**QUOTA_CLAUDE, "error": "server_error", "message": {"role": "assistant", "content": [
+            {"type": "text", "text": "API Error: the response above may be incomplete"}]}}
+        for sid, end in ((S2, [DONE_CLAUDE, broke]), (S3, [DONE_CLAUDE, woken, QUOTA_CLAUDE])):
+            self.claude(claude_lines(*TOOL, *end), sid=sid)             # broke off mid-reply; woken, then cut off
+            self.assertIn(STOPPED, self.delta("codex"), end)
 
     def test_reopening_a_cut_off_session_does_not_finish_it(self):
         note = {"type": "assistant", "message": {"role": "assistant", "model": "<synthetic>", "content": [
