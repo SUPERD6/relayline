@@ -81,7 +81,7 @@ def whole(args: list[str], lines: list[str], raw: str = "") -> list[str]:
         return args
     broken = [bool(re.search(r"[\r\n]", _ran(x))) for x in lines]
     if not broken[0]:
-        if any(broken):
+        if any(broken) or any(x.count('"') % 2 for x in lines[:-1]):           # a cmd.exe wrote that line, and ended it inside a quote
             raise ValueError(_CUT.format(_MAYBE))
         raw = raw.strip()
         meant = re.search(r'(?:^|\s)"(?:\w:|\.{0,2}\\)[^"]*\\"\Z', raw)              # `--cwd "C:\x\"` was meant to be closed
