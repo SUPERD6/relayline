@@ -16,8 +16,9 @@
 以及明确追加的目录。别的登录文件，开工时电脑上有的才禁：`~/.claude.json`（`CLAUDE_CONFIG_DIR` 下的也算）、
 Gemini CLI 的 `~/.gemini/oauth_creds*` 和 `~/.gemini/.env`、git 的 `~/.git-credentials` 和 `git/credentials`、
 GitHub CLI 的 `hosts.yml`、`~/.ssh/id_*`，公钥也算在内（Windows 上派给 Codex 时不含它：禁读会一直留在你的钥匙文件上，
-而 ssh 对钥匙文件上写着谁很挑；没实测）。存在系统钥匙串里的登录不是文件，管不到；别的文件或文件夹自己写进 `security.credential_dirs`。
-这些文件一禁，活里要靠它们登录的 `git push`、`gh`、`ssh` 就会失败，Windows 上以后的 Codex 沙箱会话里也一样（见下）。正常 skills、`projects/*/memory`、tool-results 等不再被整 home 禁读。
+而 ssh 对钥匙文件上写着谁很挑；没实测）。存在系统钥匙串里的登录不是文件，管不到；别的文件或文件夹自己写进 `security.credential_dirs`
+（在 Windows 上也照禁，写的是 ssh 钥匙也一样）。这些文件一禁，活里要靠它们登录的 `git push`、`gh`、`ssh` 就会失败，
+Windows 上以后的 Codex 沙箱会话里也一样（见下）。正常 skills、`projects/*/memory`、tool-results 等不再被整 home 禁读。
 原始和子进程 home 都纳入；相对环境 home 分别按原始任务 cwd、worker cwd 解析，不按 ccx 进程 cwd。
 通过 `resolve(strict=False)` 同时纳入原始写法和规范路径。它会查询文件系统元数据，并非纯字符串操作；
 用于解析链接、junction 和受平台支持的 Windows 短名，不读取文件内容、不列目录。
@@ -34,7 +35,7 @@ Read 使用官方说明的 `//c/...` 盘符归一化；不能据此声称所有�
 Codex（#289 起）改用 **permission profile** 运行，不再用旧的沙箱模式：ccx 把自己传的
 `-c sandbox_mode="read-only"` / `"workspace-write"` 换成 `-c default_permissions="ccx-credential-guard"` 和内联的
 `-c permissions.ccx-credential-guard={extends=":read-only"|":workspace", filesystem={<目标>="deny", ...}}`，
-禁读目标与 Claude 相同，并加 `--ignore-rules`：execpolicy 的 `allow` 规则会让命令在沙箱外运行，deny 管不到（这也让本次运行的 `forbidden` 规则失效）。不写用户的 Codex 配置文件；`exec resume` 用同样的参数。
+禁读目标与 Claude 相同（Windows 上的 ssh 钥匙除外，见上），并加 `--ignore-rules`：execpolicy 的 `allow` 规则会让命令在沙箱外运行，deny 管不到（这也让本次运行的 `forbidden` 规则失效）。不写用户的 Codex 配置文件；`exec resume` 用同样的参数。
 参数无法检查或会让 profile 失效时，启动前拒绝（配置错误，不产生尝试）：`--sandbox`/`-s`、
 `--dangerously-bypass-approvals-and-sandbox`、`--approve-for-me`、`-p/--profile`、`--full-auto`、`--yolo`（含 `--参数=值` 和连写的 `-s值`）、
 `sandbox_mode="danger-full-access"`、已有 `default_permissions`/`permissions*`/`profile`/`profiles*`/`sandbox_workspace_write` 覆盖、

@@ -98,7 +98,7 @@ def test_ssh_keys_stay_out_on_windows_behind_a_link_too_but_not_when_named(codex
     monkeypatch.setattr(Path, "resolve", lambda p, strict=False: real if p == keys else resolve(p, strict=strict))
     inv, cfg, env = build()
     protect("codex", inv, cfg, work, env)
-    assert not any("id_" in p for p in profile_of(inv.argv)["filesystem"])
+    assert not any(p.endswith("/id_*") for p in profile_of(inv.argv)["filesystem"])
     inv, cfg, env = build(cfg_extra={"credential_dirs": [str(keys)]})
     protect("codex", inv, cfg, work, env)
     assert {keys.as_posix(), real.as_posix()} <= set(profile_of(inv.argv)["filesystem"])

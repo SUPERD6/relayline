@@ -45,6 +45,7 @@ def test_only_credential_targets_are_denied_and_normal_context_stays_readable(gu
     assert "Bash(*$CLAUDE_CONFIG_DIR*)" not in rules
     assert "Bash(*~/.claude*)" not in rules
     assert not any("/skills" in r or "/projects" in r or "/tool-results" in r for r in rules)
+    assert not any(r.endswith(("/.git-credentials*)", "/hosts.yml*)", "/id_**)")) for r in rules)   # none on this computer
     assert result["rules_added"] is True and result["status"] == "Unknown"
 
 

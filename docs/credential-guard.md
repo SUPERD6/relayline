@@ -18,9 +18,12 @@ databases/sidecars in default and configured Codex homes, and the same `*.sqlite
 in the database folder `CODEX_SQLITE_HOME` names when it is set; the entire project
 `.ccx/eval-codex-home`; and explicitly configured extra directories. Of other sign-ins, those that are on the
 computer when the run starts: `~/.claude.json` (also in `CLAUDE_CONFIG_DIR`), Gemini CLI's `~/.gemini/oauth_creds*` and
-`~/.gemini/.env`, git's `~/.git-credentials` and `git/credentials`, GitHub CLI's `hosts.yml`, and `~/.ssh/id_*`, public keys included (not for
-Codex on Windows, where the deny would stay on your key and ssh is strict about who is named on it; not tried). Sign-ins kept in the system's keyring are no files and are not covered; name any other file or folder yourself
-in `security.credential_dirs`. A `git push`, `gh` or `ssh` in the job that needs one of these files then fails, on Windows in later Codex sandbox sessions too (below). Skills,
+`~/.gemini/.env`, git's `~/.git-credentials` and `git/credentials`, GitHub CLI's `hosts.yml`,
+and `~/.ssh/id_*`, public keys included (not for Codex on Windows, where the deny would stay on your key and ssh is
+strict about who is named on it; not tried). Sign-ins kept in the system's keyring are no files and are not covered;
+name any other file or folder yourself in `security.credential_dirs` (denied on Windows too, ssh keys included).
+A `git push`, `gh` or `ssh` in the job that needs one of these files then fails, on Windows in later Codex sandbox
+sessions too (below). Skills,
 `projects/*/memory`, tool-results and other home contents are not blanket-denied.
 Original and child homes are both included. Relative environment home paths use
 the original task cwd or worker cwd, respectively, never ccx's process cwd.
@@ -47,7 +50,7 @@ OS isolation when these paths must be inaccessible to every process.
 Codex (since #289) runs under a **permission profile** instead of its legacy sandbox mode: ccx replaces its
 own `-c sandbox_mode="read-only"` / `"workspace-write"` with `-c default_permissions="ccx-credential-guard"` and
 an inline `-c permissions.ccx-credential-guard={extends=":read-only"|":workspace", filesystem={<target>="deny", ...}}`
-for the same targets as Claude, plus `--ignore-rules`: execpolicy `allow` rules run commands outside the sandbox, where the deny does not apply (this also drops `forbidden` rules for the run). Nothing is written to the user's Codex config; `exec resume` gets the same arguments.
+for the same targets as Claude (but for ssh keys on Windows, above), plus `--ignore-rules`: execpolicy `allow` rules run commands outside the sandbox, where the deny does not apply (this also drops `forbidden` rules for the run). Nothing is written to the user's Codex config; `exec resume` gets the same arguments.
 Launch is refused (configuration error, no attempt) when the arguments cannot be inspected or would defeat the
 profile: `--sandbox`/`-s`, `--dangerously-bypass-approvals-and-sandbox`, `--approve-for-me`, `-p/--profile`,
 `--full-auto`, `--yolo` (also as `--flag=value` or glued `-sVALUE`), `sandbox_mode="danger-full-access"`, an existing
