@@ -176,6 +176,7 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
                          gap=not st["begun"])           # it may be a word put in midway through a turn read in part
             elif (folder := codex_log.turn_folder(e)) is not None:
                 st["cwd"] = st["base"] = folder
+                st["reads"] = codex_log.turn_only_reads(e)
             else:
                 continue
         if isinstance(e, dict):

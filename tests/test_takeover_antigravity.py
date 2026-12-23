@@ -28,11 +28,13 @@ def user(text, i=0):
                        "</ADDITIONAL_METADATA>"}
 
 
-def step(*calls, text="", i=1, status="DONE"):
+def step(*calls, text="", i=1, status="DONE", bare=False):
+    """`bare`: the texts among the arguments without the JSON around each that the real logs have (2026-12-23)."""
     e = {"type": "PLANNER_RESPONSE", "status": status, "source": "MODEL", "step_index": i, "created_at": iso(),
          "model": "m", "input_tokens": 1, "output_tokens": 1, "cache_read_tokens": 0}
     if calls:
-        e["tool_calls"] = [{"name": n, "args": a} for n, a in calls]
+        e["tool_calls"] = [{"name": n, "args": {k: json.dumps(v) if isinstance(v, str) and not bare else v for k, v in a.items()}}
+                           for n, a in calls]
     if text:
         e["content"] = text
     return e
@@ -82,6 +84,39 @@ class Base(Env):
                      stdin=json.dumps({"hook_event_name": "SessionStart", "source": source, "session_id": "s-new"}))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
+
+
+class TestArguments(Base):
+    """What a step says it did, with and without the JSON around each text."""
+
+    def state(self, *calls, **more):
+        from ccx.agents import agy_transcript
+        return agy_transcript.READER.state(json.dumps(x) for x in (user(ASK), *(step(c, **more) for c in calls)))
+
+    def test_a_place_is_read_as_it_is(self):
+        win = "C:\\w\\new\\a.py"
+        for more in ({}, {"bare": True}):
+            for path in (win, "/w/a b.py"):
+                st = self.state(("edit_file", {"Path": path, "Target": 'say "hi"'}),
+                                ("run_command", {"Cwd": "/w", "CommandLine": '"/w/my tool" "a b"\nmake', "toolSummary": "x"}), **more)
+                self.assertEqual((st["files"], st["cwd"]), ([path], "/w"), more)
+                self.assertEqual(st["ran"], [("/w", '"/w/my tool" "a b"\nmake', True)], more)
+
+    def test_a_place_cut_off_is_not_known(self):
+        for call in (("edit_file", {"Path": '"/w/a'}), ("run_command", {"CommandLine": '"cd /w && ma'}),
+                     ("run_command", {"CommandLine": '"make"', "Cwd": '"/w/'}), ("edit_file", {"Target": '"x"'})):
+            self.assertIn(("", None, True), self.state(call, bare=True)["ran"], call)
+
+    def test_the_project_it_was_at_is_told(self):
+        import math
+        from ccx import takeover
+        up = Path(self.tmp.name).resolve() / "up"
+        for x in ("one", "two"):
+            (up / x / ".git").mkdir(parents=True)
+        one, two = up / "one", up / "two"
+        st = self.state(("edit_file", {"Path": str(two / "a.py")}), ("run_command", {"CommandLine": "make", "Cwd": str(two)}))
+        self.assertEqual(takeover.projects(st, up), [(two, two)])                   # opened further up
+        self.assertEqual(takeover._elsewhere(st, one, math.inf), two)               # opened in the one beside it
 
 
 class TestNotice(Base):

@@ -127,6 +127,8 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
             ask = _user_text(raw)
             if ask:
                 tk.begin(st, ask=ask, key=str(e.get("uuid") or e.get("timestamp") or ""))
+                # written with what the person sends (2.1.42); another mode asks, or not, but does not say "only read"
+                st["reads"] = True if e.get("permissionMode") == "plan" else None
                 tk.stamp(e, st)
             elif any(c.get("type") == "tool_result" for c in blocks) and st["turn"] == "asking":
                 st["turn"] = "open"                     # the person answered; the agent goes on
@@ -145,6 +147,8 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
             elif uses:
                 st["work"] = st["work"] or any(u in WORK or u.endswith("apply_patch") for u in uses)
                 st["turn"] = "asking" if uses[-1] in ASK else "open"
+                if "ExitPlanMode" in uses:              # the plan is given: whether it was let go on is not told
+                    st["reads"] = None
                 tk.changed(st, (c["input"].get("file_path") or c["input"].get("notebook_path") for c in blocks
                                 if c.get("name") in CHANGES and isinstance(c.get("input"), dict)))
                 if any(u not in ABOUT and u.endswith("apply_patch") for u in uses):

@@ -1012,7 +1012,9 @@ the conversation of Claude Code's that stopped midway in this folder. The task i
 there (secrets masked; over about 24,000 characters the middle is left out and it says so), then, as information only, the
 page the read-only command above makes, and your own words when you write some (as text, `--brief-file`, or without
 `--bg` also `-` for stdin).
-It is a write run like any other (check, review, `--bg`, undo). Rather than guess, it starts nothing and says what to give
+It is a run like any other (check, review, `--bg`, undo). When that conversation could only read (a read run of ccx's,
+Codex in its read-only mode, Claude Code's plan mode), the next one only reads too; else, or when it is not known, it may
+change files. ccx says which before it starts, and `--mode read` or `--mode write` decides it. Rather than guess, it starts nothing and says what to give
 when:
 - somebody is at work in the folder: another `--carry-on` (or `ccx resume` of one), a run that may change files, or an AI
   whose ccx was ended while it goes on by itself. Only one goes on in a folder at a time: a repository's working tree (a
