@@ -794,7 +794,7 @@ def repair(p: Paths, apply: bool = False) -> dict:
                 if sid in seen_try:
                     a["usage"] = _codex_growth(total, seen_try[sid])
                     ae = learn.price_usd(p, "codex", a.get("model"), a["usage"])
-                    unpriced |= ae is None and a.get("ae_usd") is not None
+                    unpriced |= learn._no_price(ae) and a.get("ae_usd") is not None
                     a["ae_usd"] = round(ae, 6) if ae is not None else None
                     touched = True
                 a["codex_total"] = total
