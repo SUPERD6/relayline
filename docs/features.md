@@ -565,7 +565,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      Exception (#827): if the check's first word is a program that is not on PATH, the check could not run, which says
      nothing about the work: the result is `check_broken` ("check program not found: <name>"), with no climb; see
      [check-shell.md](check-shell.md#check-program-not-found).
-   - Codex is out of quota: Claude takes over (experimental: tested with stand-ins only, no real quota stop seen yet).
+   - Codex is out of quota: Claude takes over (experimental: this way round tested with stand-ins only; the one real switch was Antigravity to Claude).
    - The account can't use a model: if the price table rates it, ccx remembers that and moves to the cheapest usable
      model of the same agent at least as able (the best one left when none is). If the price table does not rate it
      (a new or mistyped name, from `--model` or your own tiers.toml), ccx cannot tell what is as able, so it swaps
@@ -977,12 +977,15 @@ there the notice says it cannot tell and asks), one waiting on the
 person's answer, one that only read files, and a stop older than 72 hours say nothing. The notice quotes the person's
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
-git state; writes nothing, never starts a model; when that session's first message only said "continue", the goal is taken from the
+git state, and how to hand the work back when the person asks for that, #1828; writes nothing, never starts a model; when that session's first message only said "continue", the goal is taken from the
 session it continued, #1694). The same tool's own earlier conversation counts too when a new one starts: the one starting is left out by the
 id in the hook's input, so a run without one (by hand) looks only at other tools; its own unfinished turn counts
 only once its file was not written for 2 minutes (it may be another window still working), and the notice says it may
 be another window (#1693). So a conversation reopened within 2 minutes of a crash is not told; a later start is, once the
-crashed one is quiet for 30 minutes. A stop on a usage limit or an error is offered at once. Shown once per stopped turn, only when a conversation starts
+crashed one is quiet for 30 minutes. A stop on a usage limit or an error is offered at once. A stop is shown once to a conversation of the tool that stopped and once to one of another tool
+(#1827), whichever opens first. When the first was told of this one stop alone, the second is not told if the first one's tool has handed
+something over to it since (`ccx handoff`, whatever it is about), or if that first conversation has itself stopped midway:
+then that one is shown, and its page leads to the one before. Only when a conversation starts
 (not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
 `any`, or a relay notice, covers it leaves it for the next start); a
 sub-agent ccx started never sees it (a CLI started by hand inside a session is not one). This passes the person's words from one vendor's session to the other's model; switch it
@@ -1012,6 +1015,46 @@ stopped, 1 with no finish mark (older than 72 hours, so never shown), 527 finish
 person; under 6 ms a session. The notice reaching the model and the model acting on it were not tried in a real
 session. A terminal opened from inside the other tool's own session (a window its shell started) counts as started
 by it, so no notice.
+
+**Another AI goes on with it as a run (experimental).** `ccx run --carry-on claude --to codex` gives Codex, as its task,
+the conversation of Claude Code's that stopped midway in this folder. The task is put together by code: what you asked for
+there (secrets masked; over about 24,000 characters the middle is left out and it says so), then, as information only, the
+page the read-only command above makes, and your own words when you write some (as text, `--brief-file`, or without
+`--bg` also `-` for stdin).
+It is a run like any other (check, review, `--bg`, undo). What the check is marked with (`edited_tests` and the like), the
+review and the undo count from the moment it took over: what the conversation before it had changed is not in them. Test
+files and test settings that one had changed or written are named in the result (`edited_tests_before`, so no `DONE`),
+count as edited tests when ccx decides on a review, and are named to a reviewer who reads the change (not with `[review]
+mode = "tests"`); only those changed with an editing tool, since a command (`sed -i`) does not say which files it changed. When that conversation could only read (a read run of ccx's,
+Codex in its read-only mode, Claude Code's plan mode), the next one only reads too; else, or when it is not known, it may
+change files. ccx says which before it starts, and `--mode read` or `--mode write` decides it. Rather than guess, it starts nothing and says what to give
+when:
+- somebody is at work in the folder: another `--carry-on` (or `ccx resume` of one), a run that may change files, or an AI
+  whose ccx was ended while it goes on by itself. Only one goes on in a folder at a time: a repository's working tree (a
+  worktree is one of its own), else the folder with all below it. The hold ends with the process that has it, so a crash
+  keeps nobody out; where the folder cannot be locked, nothing starts. When ccx cannot tell whether a process left over
+  is such an AI, it names it: look, then add `--not-agent PID`;
+- it is not clear which conversation: none, several, or a newer one that may have gone on with it. The list comes with
+  the answer; name it as `--carry-on claude:SESSION`, with the whole id;
+- a run has gone on with it already: `ccx resume` that one, or add `--again`;
+- the conversation may not have stopped: no end is written (a killed window, too), or it waits for your answer. Make sure,
+  then add `--old-stopped`;
+- it was at work in another folder (another worktree of the same project is one): the answer names it and the command that
+  goes on there;
+- ccx cannot tell in which one folder it was at work. It looks at the files changed and the commands run since the last
+  turn that was finished, leaving out those that only look (`cat`, `rg`, `git status` and the like). They must all have
+  been in one folder, name nothing in another repository (one a tool lives in, such as `~/.nvm`, aside), and go nowhere that is gone or that only the shell knows
+  (`cd $DIR`); when it did nothing at all since then, there is nothing to tell by. When you know it was here, name both: `--carry-on claude:SESSION --cwd .`. Not seen: a program that
+  changes files elsewhere without its command saying so, a folder outside any repository that is only named by its path,
+  what a sub-agent did beyond its brief, other tools that write (an MCP server's), and a place written without a slash
+  (`cp a.py $OUT`). So the next AI is given the last commands that may have changed something (when there were none, the last that only looked), with the folder each began in, and told to look at them and
+  at the folder first, and to change nothing when the work was somewhere else;
+- it does not say what the work is.
+
+Ordinary `ccx run`s do not take the folder (several at once stay the lead's choice), and a window you open yourself is
+not known to ccx: keep the old one closed, since some tools go on by themselves when the limit is reset. Outside a
+repository, two that begin at the same moment in a folder and in one below it are not told apart. It does not go with
+`--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Tried with fake CLIs only.
 
 **Swallowed hook errors are counted.** A step of `ccx turn`, `ccx mem delta` or `ccx lead --hint` that fails and is
 skipped, and damaged records a hook skips, add one line to `ccx/hook-errors.jsonl` in the hub: time, hook command,
@@ -1448,13 +1491,13 @@ a quota fallback or as a reviewer on their own; only DeepSeek through Claude Cod
 calibration and prices), the others need `--provider` / `--to` until they are calibrated.
 
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
-1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613); write
-tasks, and anything over ACP, have not been run with an account. It can also be driven over ACP, off
+1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613) and
+a few small write tasks, given to it or taken over; nothing over ACP has been run with an account. It can also be driven over ACP, off
 as shipped ([what that is, how it differs, how to switch it on](acp.md)). Install and sign in to `agy` yourself, then
 `ccx run "task" --to antigravity`: it runs on the account's own model; `--model <slug>` (from `agy models`) picks one, and
 `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
 own tiers.toml set one for good. Without such rows ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
-selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
+selftest`); with a T1 row alone it may be asked to review, `ccx selftest` runs it, and it takes over T1 jobs (below). A row at a tier also lets it take over a job of that tier or below, write jobs included, when the agent that had it stops without a result or runs out of quota ([between whom](#quota-awareness)); to keep it to reviews, leave it out of `defaults.crash_fallback` and `quota.routing` on (`ccx config set defaults.crash_fallback false` stops every takeover after a sudden stop). Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
 read-only guarantee; ccx says so when files were written while a read run worked, see [below](#a-read-only-run-after-which-files-are-different)). In that mode `agy` refuses every
 command, `git status` included, and on its own flags stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
@@ -1494,8 +1537,9 @@ No command, option, JSON meaning, exit code or runtime default is changed by thi
 
 In a folder that another session also writes to, what it writes while a run works is in that run's diff too: git does not
 say who wrote a file. The review is told which changed files the sub-agent did not name in its `files_changed`, and that
-their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. To keep the
-two apart, start the run with `--worktree`.
+their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. It is not
+told so after the run moved to another agent or session, unless the one before is known to have changed nothing: it may
+have written them. To keep the two apart, start the run with `--worktree`.
 
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
@@ -1748,14 +1792,23 @@ other agent with its own reason. The rules:
   `ccx task resume` after a quota stop is a command to hand the step over: the other tool does it at T2, and `weaker` in
   the answer says when that is less able than who had it. Being your command, it does so for a step started with
   `--no-fallback` too; `--same` keeps the agent.
-- With `defaults.crash_fallback` on, a resume goes on elsewhere after a sudden stop as well, and a quota stop asks every
-  agent that can take work now, as a sudden stop does; off,
-  only Claude and Codex.
+- `defaults.crash_fallback` says between whom a job may move after a sudden stop, a resume included: as shipped Claude
+  and Antigravity (`["claude", "antigravity"]`), `true` for every agent, `false` for none. A quota stop then asks those
+  as well as Claude and Codex, whoever can take work now; with `false` only Claude and Codex
+  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves only when the
+  agent that writes it is named: after a sudden stop to another one named, after a quota stop to any of those a quota
+  stop asks.
+  Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
+  until you add one a job can move from Antigravity to Claude and not back. After one took over from the
+  other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
+  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` never takes over (it is paid per token). A
+  name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
 
-Auth errors, timeouts and other errors do not trigger this fallback. Every run stores a `quota_at_start`
+Auth errors, timeouts and other errors do not count as a quota stop; a sudden stop goes by
+`defaults.crash_fallback` above. Every run stores a `quota_at_start`
 snapshot only in `run.json`. Taking the snapshot adds no ledger row, edits no existing run and never writes the
 Codex reading cache. Route/run share readings for one call, dropping them at its end; a probe replaces the
 refreshed vendor's readings. Probes are
@@ -1802,7 +1855,7 @@ when, and at the end who can take work, with a reason. A share is always what is
 - The last line says when the one it names is only worth a try (`pick.usable: unknown`). An unknown one comes before
   a tight one, as in routing.
 - `ccx route` and `ccx run` still choose as before: they share the "tight" line and the login answers, not `usable`.
-  Only a takeover (`defaults.crash_fallback`) asks here, at the moment it happens: one with `usable: no` is not started,
+  Only a takeover (`defaults.crash_fallback`, with it a quota stop too) asks here, at the moment it happens: one with `usable: no` is not started,
   and one that is unknown or tight only when none with quota left can go on (a reviewer you named with `--reviewer`
   is asked last, whatever its quota). With `quota.routing` or `routing.require_ready` off it chooses as before. The
   result says what was known about the one chosen (`takeover.chosen`), or about each when nobody could.

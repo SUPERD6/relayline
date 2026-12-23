@@ -538,11 +538,6 @@ def recent_stops(p, n: int = 5) -> list[dict]:
     return out
 
 
-def claude_reading_age(p) -> float | None:
-    rs = claude_readings(p, days=8)
-    return (time.time() - max(r["ts"] for r in rs)) if rs else None
-
-
 def refresh_order() -> list[str]:
     """The subscriptions ccx reads quota for (adapter `quota_readable`), listed claude first as refresh, doctor and
     routing always have: the reverse of the adapter list, the order lead_identity checks leads in (#1199)."""

@@ -10,7 +10,9 @@ Through the real command line (`ccx run`, fake CLIs), real git, a repo whose fsm
 write marker files. The controls: with the switch off the fsmonitor program still runs, in a write run all three do."""
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from ccx import git_pending
+from test_takeover import CSID, QUOTA_CLAUDE, TOOL, claude_lines
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 FAKES = Path(__file__).resolve().parent / "fakes"
@@ -105,6 +108,21 @@ IDS = [f"{to}{'-' + extra[0].lstrip('-') if extra else ''}" for to, extra in RUN
 def test_a_read_run_starts_none_of_the_programs_the_folder_names(world, to, extra):
     r = world.run(to, "--mode", "read", *extra)
     assert r.returncode == 0, r.stderr
+    assert world.seen() == []
+
+
+@pytest.mark.parametrize("extra", [("--bg", "--wait", "60"), ()], ids=["background", "plain"])
+def test_reading_the_conversation_to_carry_on_starts_none_either(world, extra):
+    """The page about it once came with what `git status` and `git diff` say; the next AI looks at that itself."""
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(world.work.resolve()))
+    f = world.tmp / "claude" / "projects" / slug / f"{CSID}.jsonl"
+    f.parent.mkdir(parents=True)
+    f.write_text("".join(json.dumps({"cwd": str(world.work.resolve()), **x}) + "\n" for x in claude_lines(*TOOL, QUOTA_CLAUDE)),
+                 encoding="utf-8", newline="")
+    r = world.run("codex", "--mode", "read", "--carry-on", f"claude:{CSID}", *extra)
+    assert r.returncode == 0, r.stderr + r.stdout
+    (call,) = [x for x in (world.tmp / "calls.jsonl").read_text(encoding="utf-8").splitlines() if "ASKED-" in x]
+    assert "fix the parser and add tests" in call and "On disk now" not in call
     assert world.seen() == []
 
 

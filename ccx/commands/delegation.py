@@ -699,6 +699,8 @@ def _still_going(p, a, held) -> tuple[bool, str | None]:
 
 
 def _run_task(a, admission, held) -> int:
+    from . import carry_on
+    carry_on.check(a)
     p = paths()
     cfg = load_config(p)
     role = getattr(a, "role", None)
@@ -730,7 +732,7 @@ def _run_task(a, admission, held) -> int:
         auto = plain_l0(p, cfg, a.cwd or os.getcwd())
     if a.check:
         a.check = _check_names_real_tests(a.check, Path(a.cwd or os.getcwd()))
-    if a.bg and not a.brief and not a.brief_file:
+    if a.bg and not a.brief and not a.brief_file and not getattr(a, "carry_on", None):
         raise ValueError("--bg needs the task as text or --brief-file (stdin is not passed on)")
     if a.wait is not None and not a.bg:
         raise ValueError("--wait N goes with --bg (a foreground run already waits until it is done)")
@@ -738,6 +740,12 @@ def _run_task(a, admission, held) -> int:
     if dry_run and a.bg:
         raise ValueError("--dry-run only shows the plan, in the foreground: drop --bg")
     from .. import briefcheck
+    from ..delegate import SessionBusy
+    try:
+        carried = carry_on.begin(p, a, held)
+    except (SessionBusy, ValueError) as e:       # under --bg a finished record too, for whoever waits for it
+        _bg_refused(p, a, _caller(a.caller), str(e), next_step="put right what it names, then run it again")
+        raise
     text = _brief(a)
     # Cache stdin too; check the caller's task before role/project/context wrapping and before detaching.
     a.brief = [text]
@@ -751,7 +759,8 @@ def _run_task(a, admission, held) -> int:
     pre = getattr(a, "preflight_files", None)
     if pre is None:
         pre = str((cfg.get("run") or {}).get("preflight_files", False)).strip().lower() in ("true", "on", "yes", "1")
-    brief_warnings = briefcheck.check(text, apply_mode(_run_spec(a, text))["mode"],
+    # what the person wrote now: a file named in a conversation of before may well be gone
+    brief_warnings = briefcheck.check(carried["words"] if carried else text, apply_mode(_run_spec(a, text))["mode"],
                                      Path(a.cwd or os.getcwd()), a.check, named_files=bool(pre))
     # The foreground dispatcher already printed these; keep them in the detached child's record only.
     if not os.environ.get("CCX_RUN_ID"):
@@ -847,6 +856,8 @@ def _run_task(a, admission, held) -> int:
         _bg_refused(p, a, caller, str(e), next_step=f"fix that script ({learn.RELINK}), then run it again")
         raise
     route["mode"] = mode
+    if carried:
+        route["carried_on"] = {k: carried[k] for k in ("from", "session", "tests") if carried[k]}
     # Validate the command before admission consumes a one-use grant.
     fork = None
     if kw is not None:
@@ -948,7 +959,6 @@ def _run_task(a, admission, held) -> int:
                   progress=not os.environ.get("CCX_RUN_ID"), given=given, **kw)    # not the detached child of --bg
     if dry_run:
         return _dry_run(p, cfg, req, route)
-    from ..delegate import SessionBusy
     if preauth:
         try:         # #1059: before the one-run pre-authorisation is used up, not after run() refused the model
             check_listed(req, p, cfg)
@@ -1006,7 +1016,7 @@ def _run_task(a, admission, held) -> int:
 
 ROUTE_KEYS = ("source", "b", "rung", "p", "chain_p", "tier", "stale", "mode", "trial", "cheaper_self", "role",
               "role_effort_auto", "role_fallback", "why", "rubric", "difficulty", "role_effort_reason",
-              "strict_escalate", "self_first", "cold_start", "not_considered", "routing_error")
+              "strict_escalate", "self_first", "cold_start", "not_considered", "routing_error", "carried_on")
 
 
 def _not_considered(route: dict) -> list[str]:
@@ -1528,6 +1538,9 @@ def _cmd_resume(a, admission=None) -> int:
         # that exits without a record (plain --bg then printed `started` and `ccx show ID --wait` waited it out)
         from ..delegate import check_resumable, refuse_if_busy
         refuse_if_busy(p, prev, claims=True, not_agent=tuple(getattr(a, "not_agent", None) or ()))
+        from . import carry_on
+        with carry_on.resumed(p, a, prev, only_look=True):
+            pass
         check_resumable(p, prev)                     # #1215: a run that never had a session, as the child would
         _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("to"),
                         a.reviewer, a.review)
@@ -1547,8 +1560,10 @@ def _cmd_resume(a, admission=None) -> int:
         prev = ledger.load_run(p, a.run_id)
         req.check = _check_names_real_tests(a.check, Path(prev.get("cwd") or os.getcwd()))
     from ..delegate import ModelNotAllowed, NothingToResume, SessionBusy
+    from . import carry_on
     try:
-        rec = run(req, p)
+        with carry_on.resumed(p, a, _resumed(p, a)):
+            rec = run(req, p)
     except DispatchStopped as e:
         _bg_refused(p, a, req.caller, str(e), cwd=str(req.cwd), to=req.to, next_step=str(e))
         raise
@@ -2296,6 +2311,13 @@ def register(sub) -> None:
     r.add_argument("--preflight-files", action=argparse.BooleanOptionalAction, default=None,
                    help="refuse before any agent starts when a file the brief or --check names is missing "
                         "(default: run.preflight_files, off; --no-preflight-files skips it)")
+    r.add_argument("--carry-on", metavar="TOOL[:SESSION]", help="the task is a conversation of TOOL's that stopped "
+                   "midway in this folder (quota, crash, closed window): --to goes on with it. Only one at a time in a "
+                   "folder; text given besides is added")
+    r.add_argument("--old-stopped", action="store_true", help="with --carry-on: you made sure that conversation is "
+                   "stopped, although its file does not say so")
+    adv.add_argument("--not-agent", type=int, action="append", metavar="PID", help="with --carry-on: the process ccx "
+                     "named when it refused is not at work here, you looked; once for each number")
     r.add_argument("--user-task-file", help="UTF-8 original task for test review, preferred over the worker brief")
     r.add_argument("--to", choices=["auto", *DELEGATE_AGENTS, *PROVIDER_AGENTS], default="auto")
     adv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
@@ -2307,7 +2329,8 @@ def register(sub) -> None:
     adv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     r.add_argument("--mode", choices=["read", "write"],
                    help="read: analyse only; write: may edit files. Not given: inferred from the task text "
-                        "(analysis verbs -> read, edit verbs -> write, unclear -> write)")
+                        "(analysis verbs -> read, edit verbs -> write, unclear -> write); with --carry-on: read when that "
+                        "conversation was only to read, else write")
     r.add_argument("--cwd")
     adv.add_argument("--project", help="run in a project from the catalog: its name, an alias or a sentence "
                                      "(`ccx where`); several fit -> an error listing them")
@@ -2332,8 +2355,9 @@ def register(sub) -> None:
     adv.add_argument("--mcp", action="store_true", help="Claude sub-agent: also load MCP tools (bigger start-up)")
     adv.add_argument("--new", action="store_true", help="always a fresh sub-session (default: continue the last "
                    "one from this conversation, same folder and agent, if under 1 h old)")
-    adv.add_argument("--again", action="store_true", help="run it although a run of this same task is still going "
-                   "(default: nothing starts and that run is named)")
+    adv.add_argument("--again", action="store_true", help="run it although a run of this same task is still going, or "
+                   "with --carry-on has gone on with that conversation already (default: nothing starts and that run is "
+                   "named)")
     adv.add_argument("--fork", action="store_true", help="Claude lead -> Claude sub only: start from a copy of "
                    "your whole conversation (full context, costs more per turn)")
     r.add_argument("--worktree", action="store_true", help="isolate write task in a git worktree")
@@ -2382,9 +2406,9 @@ def register(sub) -> None:
                    "defines in the functions the run changed: warn = shown to you and the reviewer (default, "
                    "[defaults] namecheck); fail = a hit fails the work like a failed --check; off")
     adv.add_argument("--no-escalate", action="store_true")
-    adv.add_argument("--no-fallback", action="store_true", help="on quota/rate limit, stop instead of "
-                   "retrying on the other agent (it does not stop a model swap when the account cannot use the "
-                   "model; `ccx ask --no-fallback` does)")
+    adv.add_argument("--no-fallback", action="store_true", help="when its quota runs out or it stops "
+                   "without a result, stop instead of going on with another agent (it does not stop a model swap when "
+                   "the account cannot use the model; `ccx ask --no-fallback` does)")
     r.add_argument("--context", choices=["auto", "on", "off"], help="shared work context: attach what your "
                    "conversation has been about lately (the person's recent asks, what was settled, your plan, files "
                    "you changed), read by code from your session file. auto = write tasks only (default, "
@@ -2485,8 +2509,8 @@ def register(sub) -> None:
     radv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     radv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
     radv.add_argument("--no-escalate", action="store_true")
-    radv.add_argument("--no-fallback", action="store_true", help="stay with this agent when its quota runs out (also "
-                      "so when the resumed run was started with --no-fallback)")
+    radv.add_argument("--no-fallback", action="store_true", help="stay with this agent when its quota runs out or it "
+                      "stops without a result (also so when the resumed run was started with --no-fallback)")
     rs.add_argument("--model")
     rs.add_argument("--effort")
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "

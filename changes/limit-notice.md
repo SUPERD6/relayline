@@ -1,0 +1,2 @@
+- The handoff made from a Claude Code session that hit its limit gives what Claude said last, not the limit notice (#1809).
+- `ccx handoff --from-transcript` leaves out the whole of a password in quotes, not only its first word.

@@ -50,6 +50,15 @@ def is_test_settings(f: str) -> bool:
     return _settings(f) is not None
 
 
+def edited_before(record: dict) -> list[str]:
+    """Test files and test settings that the conversation this run carries on had changed (`ccx run --carry-on`): not
+    in `edited_tests`, as the run is compared with what it found."""
+    on = record.get("route")
+    for key in ("carried_on", "tests"):
+        on = on.get(key) if isinstance(on, dict) else None
+    return [f for f in on if isinstance(f, str)] if isinstance(on, list) else []
+
+
 def _files(diff: str) -> list[tuple[str | None, str | None, list[str]]]:
     """(old name, new name, lines) of each file of a diff; the name is None on the side where it is not there."""
     out: list[tuple[str | None, str | None, list[str]]] = []

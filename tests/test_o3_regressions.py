@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ccx import dispatch, relay, relay_state, receipt
+from ccx import dispatch, folderhold, relay, relay_state, receipt
 from ccx.relay_lock import WorkspaceLock, known_writers
 import test_relay
 import test_dispatch
@@ -67,6 +67,14 @@ class TestHookRegressions(test_relay.TestRelay):
                     relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
         finally:
             lock.release()
+
+    def test_it_does_not_start_where_another_goes_on_with_the_work(self):
+        self.enable()
+        packet = self.capture()
+        with patch("ccx.relay.folderhold.hold", side_effect=folderhold.InUse("another ccx is going on")), \
+                patch("ccx.relay._launch") as launch, pytest.raises(ValueError, match="another ccx is going on"):
+            relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
+        launch.assert_not_called()
 
 
 class TestIndependentDispatch(test_dispatch.TestDispatchCommand):

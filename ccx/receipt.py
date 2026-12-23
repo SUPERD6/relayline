@@ -13,6 +13,7 @@ from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
 from .metering import cost_words
 from .stop import stop_check_state, stopped_hint
+from .testrules import edited_before
 from .workspace import worktree_repo
 
 if TYPE_CHECKING:
@@ -383,6 +384,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
             out["namecheck_not_checked"] = missed
     if record.get("edited_tests") and "edited_tests" not in out:
         out["edited_tests"] = record["edited_tests"]
+    if before := edited_before(record):
+        out["edited_tests_before"] = before
     if worktree_repo(record["cwd"]) is not None:
         out["worktree"] = record["cwd"]
         cs = record.get("commit_state")

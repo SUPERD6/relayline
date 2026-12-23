@@ -10,7 +10,7 @@ import tomllib
 from functools import partial
 from pathlib import Path
 
-from .agents import acp
+from .agents import NAMES, acp
 from .config import WORKTREE_BASES, WORKTREE_LOCATIONS, Paths, check_names, worktree_fetch_timeout
 from .rungs import parse_list
 
@@ -70,6 +70,19 @@ def _acp_agents(raw: str) -> list[str]:
 
 
 _acp_agents.__name__ = "list of agent names"
+
+
+def _takeover(raw: str) -> bool | list[str]:
+    try:
+        return _bool(raw)
+    except ValueError:
+        names = path_list(raw)
+        if not names or any(x not in NAMES for x in names):
+            raise ValueError(f"{raw!r} is not true, false or names of {', '.join(NAMES)} separated by ';'") from None
+        return names
+
+
+_takeover.__name__ = "true | false | list of agent names"
 
 
 class Setting(tuple):
@@ -229,9 +242,12 @@ SETTINGS = {
     "defaults.ab_self_rate": (float, "share of routed tasks the lead does itself to measure savings (0 = off)"),
     "defaults.max_escalations": (int, "stronger rungs to try after a verified failure"),
     "defaults.capacity_fallback": (_bool, "true | false: skip models at capacity, at most two switches (default true)"),
-    "defaults.crash_fallback": (_bool, "true | false: when an agent's program ends without a result and it has no rung of "
-                                       "its own left, another vendor's agent goes on from its files, once; also when a "
-                                       "review's fix round stops, on its quota too (default false)"),
+    "defaults.crash_fallback": (_takeover, "true | false | agents separated by ';': when an agent's program ends without a "
+                                           "result and it has no rung of its own left, another vendor's agent goes on from its "
+                                           "files, once; also when a review's fix round stops, on its quota too. With names, only "
+                                           "from and to those after a sudden stop, and a fix round moves only when its writer is "
+                                           "named; after a quota stop those named are asked as well as claude and codex (default "
+                                           "claude;antigravity). An agent needs a model in tiers.toml to go on"),
     "defaults.focused_retry": (_bool, "true | false: when ccx's --check fails after the sub-agent said done, the next "
                                       "attempt on the same agent continues its session with the failing command and "
                                       "~2000 characters of its output, told to fix only that (default false: the "

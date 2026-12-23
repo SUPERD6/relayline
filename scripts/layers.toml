@@ -1,6 +1,6 @@
 # Which layer each module of ccx/ is in, first to last (scripts/layers.py, tests/test_layers.py). A module may import
-# its own layer and earlier ones. A new module: add one line to a layer. A name with no file yet belongs to an open pull
-# request and is not an error.
+# its own layer and earlier ones, but not in a circle. A new module: add one line to a layer. A name with no file yet
+# belongs to an open pull request and is not an error.
 
 # Wrong-way imports that existed on 2026-12-22 (#1589): 49 then, none now. Do not add one: move the part both sides need
 # to the earlier layer, or have the caller pass it in.
@@ -76,6 +76,7 @@ tools = [
     "deny_marks",
     "ghpriv",
     "gitconfig",
+    "handoff_files",
     "lead",
     "metering",
     "pickable",
@@ -108,7 +109,6 @@ records = [
     "decisions",
     "desk_seen",
     "grants",
-    "handoff_files",
     "handoff_items",
     "handoff_receipt_store",
     "handoff_store",
@@ -151,6 +151,8 @@ work = [
     "dispatch",
     "envfail",
     "fixrounds",
+    "folderhold",
+    "whereabouts",
     "git_pending",
     "grantcheck",
     "guardrails",
@@ -241,6 +243,7 @@ shells = [
     "commands.ability",
     "commands.autonomy",
     "commands.board",
+    "commands.carry_on",
     "commands.common",
     "commands.delegation",
     "commands.discuss",

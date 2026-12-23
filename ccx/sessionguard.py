@@ -69,6 +69,7 @@ def running_sessions(p, patience=None):
 # however often it asks (a review fix round inside its run, queue lanes in threads): only another process is turned
 # away.
 LOCK_WAIT_S = 1.0
+FOLDER = "folder:"                    # what a key begins with that is a folder's (ccx/folderhold.py), not a session's
 _sessions: dict = {}                  # key -> [the open lock file, how many holds of this process]
 _sessions_guard = threading.Lock()
 
@@ -102,6 +103,10 @@ def _session_holder(p, key: str) -> str:
                  f"{time.strftime('%H:%M:%S', time.localtime(float(w['since'])))})")
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         about = ""
+    if key.startswith(FOLDER):
+        return (f"another ccx{about} is going on with the work in {key[len(FOLDER):]} right now: two at once would "
+                "undo each other's edits. Wait until it has finished (`ccx now` lists it), then look at what is left. "
+                "Its hold ends when that process ends, however it ends.")
     return (f"another ccx{about} is starting or running a run in that session right now: two at once would both "
             "work in the same conversation and folder. Wait until it has finished (`ccx show RUN --wait` follows it "
             "once it has its record), then try again. Its hold ends when that process ends, however it ends.")

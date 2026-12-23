@@ -12,7 +12,7 @@ import time
 import uuid
 
 from .config import load_config, paths, relay_enabled
-from . import allowlist, childenv, lang, quota_signals, relay_state as state
+from . import allowlist, childenv, folderhold, lang, quota_signals, relay_state as state
 from .relay_lock import WorkspaceLock, known_writers
 from .agents import bin_argv
 from .runners import kill_tree, without_launcher_vars
@@ -214,13 +214,20 @@ def continue_packet(cwd: Path, packet_id: str, target: str, budget: float, old_s
         out["launch_requires"] = ["--force-unconfirmed", "--old-stopped", "--launch"]
     if not launch:
         return out
-    workspace_lock = WorkspaceLock(path.parent)
-    workspace_lock.acquire()
+    try:                        # the same folder as `ccx run --carry-on` takes: never one of each
+        let_go = folderhold.hold(paths(), cwd, f"relay {packet_id} to {target}", doubts=False)     # it never asked
+    except folderhold.InUse as e:
+        raise ValueError(str(e)) from None
     try:
-        return _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv, out)
+        workspace_lock = WorkspaceLock(path.parent)
+        workspace_lock.acquire()
+        try:
+            return _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv, out)
+        finally:
+            if out.get("child_stop") != "Unknown":
+                workspace_lock.release()
     finally:
-        if out.get("child_stop") != "Unknown":
-            workspace_lock.release()
+        let_go()
 
 
 def _child_env(target: str, argv: list[str], cfg: dict) -> tuple[dict, dict]:

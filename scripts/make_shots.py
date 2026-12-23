@@ -10,7 +10,6 @@ agent CLI; the demo folder is deleted afterwards (--keep keeps it)."""
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import shutil
