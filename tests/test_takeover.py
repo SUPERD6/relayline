@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
-from test_ccx import ROOT, Env
+from test_ccx import FAKES, ROOT, Env
 
 SID = "019a0000-1111-7222-8333-944445555666"
 CSID = "5f0c2a8e-1d2b-4c3d-9e4f-001122334455"
@@ -76,6 +76,8 @@ QUOTA_CLAUDE = {"type": "assistant", "isApiErrorMessage": True, "error": "rate_l
 
 
 class Base(Env):
+    ccx_entrypoint = FAKES / "ccx_in_no_hurry.py"
+
     def setUp(self):
         super().setUp()
         self.cwd = str(self.work.resolve())
@@ -448,6 +450,11 @@ class TestCodexToClaude(Base):
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
         self.assertEqual(self.hub_files(), before)
 
+    def test_a_step_out_of_time_says_nothing_and_does_not_use_it_up(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd))
+        self.assertNotIn("codex's session", self.delta("claude", env={"TEST_STEP_S": "-1"}))
+        self.assertIn(STOPPED_CODEX, self.delta("claude"))
+
     def test_the_hook_time_limit_ends_a_stuck_read(self):
         """A reader stuck in a read (a hung network drive): the session-start hook's own limit ends it, exit 0,
         nothing marked shown."""
@@ -816,7 +823,7 @@ class TestAnotherTool(Base):
         with mock.patch.dict(sys.modules, {"ccx.agents.tool3": mod}), \
                 mock.patch.object(agents, "NAMES", (*agents.NAMES, "tool3")), \
                 mock.patch.dict(os.environ, {**self.env, **(env or {})}, clear=True):
-            text = tk.notice("claude", [self.work.resolve()], paths(), hook={})
+            text = tk.notice("claude", [self.work.resolve()], paths(), hook={}, deadline=time.monotonic() + 30)
             tk.commit(paths())
             return text
 
