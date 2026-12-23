@@ -4,6 +4,8 @@ import json
 import threading
 from pathlib import Path
 
+import pytest
+
 from ccx import project
 
 SPLIT = Path(__file__).resolve().parent.parent / "skills" / "task-split" / "scripts" / "split_plan.py"
