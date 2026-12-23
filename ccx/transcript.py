@@ -345,7 +345,14 @@ def claude_session_file(session: str, home: Path | None = None) -> Path | None:
     hits = list(base.glob(f"*/{session}.jsonl"))
     if not hits and long_path(base, 260) != base:      # a session in a long-named folder: only seen with the prefix
         hits = list(long_path(base, 260).glob(f"*/{session}.jsonl"))
-    return hits[0] if hits else None
+    return max(hits, key=_written) if hits else None          # one id in two folders: the one still written to
+
+
+def _written(f: Path) -> float:
+    try:
+        return f.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _resolved(cwd) -> str:

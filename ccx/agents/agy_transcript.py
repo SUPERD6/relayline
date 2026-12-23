@@ -32,7 +32,7 @@ from pathlib import Path
 from .. import takeover as tk
 from . import now_sessions as ns
 
-MAX_ROWS = 20                       # conversations of this folder looked at, newest first
+MAX_ROWS = 20                       # conversations of this folder looked at, newest first; as many opened further up
 HEAD = 64 * 1024                    # bytes of a log's start read to tell a conversation ccx started
 WORK = {"edit_file", "write_file", "run_command", "invoke_subagent"}
 FILES = {"edit_file", "write_file"}
@@ -106,7 +106,12 @@ def _started_by_ccx(f: Path) -> bool:
 
 
 def find(folders: list[Path], deadline: float, skip=frozenset(), above=()):
-    for mtime, size, f, cid, opened in conversations((*folders, *above), time.time() - tk.MAX_AGE_S)[:MAX_ROWS]:
+    since, rows, seen = time.time() - tk.MAX_AGE_S, [], set()
+    for group in (folders, above):                      # apart: a busy folder further up does not crowd this one out
+        new = [x for x in conversations(group, since) if x[3] not in seen] if group else []
+        seen.update(x[3] for x in new)                  # opened in both: this workspace's own
+        rows += new[:MAX_ROWS]
+    for mtime, size, f, cid, opened in sorted(rows, key=lambda x: x[0], reverse=True):
         tk.check(deadline)
         if cid not in skip and not _started_by_ccx(f):
             yield f, cid, mtime, size, opened
@@ -170,38 +175,28 @@ def _work_line(line: bytes) -> bool:
 
 
 def read(f: Path, size: int, deadline: float) -> dict:
-    """Its last GLANCE bytes when they show the last turn over; else `_read` of the last TAIL bytes, and of LONG_TAIL
-    when those hold only requests that did no work."""
     with open(f, "rb") as fh:
-        st = state(tk.tail(fh, size, tk.GLANCE)[1])
-        if tk.settled(st):
-            return st
-        st = _read(fh, size, deadline, tk.TAIL)
-        if tk.looks_back(st) and size > tk.TAIL:
-            st = _read(fh, size, deadline, tk.LONG_TAIL)
-    return tk.settle(st)
+        return tk.last_turn(fh, size, deadline, state, lambda end: _read(fh, end, deadline))
 
 
-def _read(fh, size: int, deadline: float, length: int) -> dict:
-    """The log's last `length` bytes; with no request in them and the turn not settled, the last request further back
-    (at most SCAN) for the quote and the turn's key, and whether work was done in between."""
-    start, lines = tk.tail(fh, size, length)
+def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
+    """(where the last turn stands of a log `size` bytes long, where the earliest request it read begins), from the
+    last TAIL bytes; with no request in them and the turn not settled, the last request further back (at most SCAN)
+    for the quote and the turn's key, and whether work was done in between."""
+    start, lines = tk.tail(fh, size)
     st = state(lines)
-    if start and not st["ask"] and st["turn"] in (None, "open"):
-        at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
-        if at is not None:
-            end = min(at + tk.WINDOW, start)
-            first = state(tk.lines_between(fh, at, end, True))
-            if first["ask"]:
-                work, files = st["work"] or first["work"], st["files"]
-                st = state(lines, dict(first)) if st["turn"] is None else st
-                st.update(ask=first["ask"], key=first["key"], work=st["work"] or work, files=first["files"],
-                          cwd=st["cwd"] or first["cwd"], before=first["before"], unseen=first["unseen"])
-                tk.changed(st, files)
-                if not st["work"] and st["turn"] == "open" and end < start:
-                    st["work"] = tk.rfind_back(fh, start, deadline, (b'"PLANNER_RESPONSE"',), _work_line,
-                                               floor=at) is not None
-    return st
+    if st["begun"]:
+        return st, tk.find_on(fh, start, size, (b'"USER_INPUT"',), _prompt) if tk.looks_back(st) else None
+    if not start or tk.settled(st):
+        return st, None
+    at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
+    if at is None:
+        return st, None
+    end = min(at + tk.WINDOW, start)
+    st = state(lines, state(tk.lines_between(fh, at, end, True)))
+    if not st["work"] and st["turn"] == "open" and end < start:
+        st["work"] = tk.rfind_back(fh, start, deadline, (b'"PLANNER_RESPONSE"',), _work_line, floor=at) is not None
+    return st, at
 
 
 READER = tk.Reader(find=find, read=read)

@@ -23,7 +23,7 @@ Rather no notice than a wrong one: a finished turn, a turn the person stopped th
 person's answer, a turn that only read or answered, a stop older than MAX_AGE_S, or anything that cannot be read says
 nothing. A stop that may be the person's or a closed window's (Codex writes both the same way) is offered as "ask
 first". The exception is time (#1741): a check that did not finish says so in one line (`late_line`). No model,
-no network, no git; at most STEP_S seconds, and a reader reads at most LONG_TAIL + SCAN bytes of a file.
+no network, no git; at most STEP_S seconds; one search back in a file reads at most SCAN bytes.
 """
 from __future__ import annotations
 
@@ -44,7 +44,7 @@ from . import hookbudget, hooktimeout
 
 TAIL = 256 * 1024           # bytes parsed from the end of a session file
 GLANCE = 16 * 1024          # bytes of it parsed first: most sessions end finished, and that is all there is to know
-LONG_TAIL = 8 * TAIL        # parsed when requests that did no work fill the tail: the unfinished turn is before them
+STEPS_BACK = 8              # tails read one before the other while they hold only requests that did no work
 SCAN = 16 << 20             # bytes searched further back, only when the tail does not show where the turn began
 CHUNK = 1 << 20
 WINDOW = 64 * 1024          # bytes parsed around a mark found further back
@@ -86,9 +86,9 @@ class Reader:
         marks  turn boundaries were seen at all (False = the format was not understood: no notice)
         key    what identifies this turn, so the same stop is shown once and a later one again
         at     the ISO time of the last record read ("" = the file's mtime is used)
-        Start each turn with `begin` and end with `settle`: a request after an unfinished turn that did no work of
-        its own (the limit hit again at once) does not hide that turn.
-        `tail`, `rfind_back`, `lines_between` read a file's end and search back within LONG_TAIL + SCAN.
+        Start each turn with `begin` and read through `last_turn`: a request after an unfinished turn that did no
+        work of its own (the limit hit again at once) does not hide that turn.
+        `tail`, `rfind_back`, `lines_between` read a file's end and search back within TAIL + SCAN.
         `check` raises `Late` past the deadline: let it (and hookbudget.Exhausted) through, never catch it with a
         broad `except Exception`. `full` and `final` in `blank()` are free for a reader's own use.
     parent_env: variables set when this tool started the current process (its own session is then busy waiting
@@ -203,10 +203,10 @@ def split_lines(text: str) -> list[str]:
     return [x for x in text.split("\n") if x.strip()]
 
 
-def tail(fh, size: int, length: int = 0) -> tuple[int, list[str]]:
-    """(where the whole lines of the file's last `length` (TAIL) bytes begin, those lines). The line cut by the
-    tail's start is left to a search further back."""
-    start = max(0, size - (length or TAIL))
+def tail(fh, size: int, length: int = TAIL) -> tuple[int, list[str]]:
+    """(where the whole lines of the file's last `length` bytes begin, those lines). The line cut by the tail's start
+    is left to a search further back."""
+    start = max(0, size - length)
     fh.seek(start)
     data = fh.read(size - start)
     if start:
@@ -249,22 +249,39 @@ def rfind_back(fh, end: int, deadline: float, needles: tuple[bytes, ...], wanted
     return None
 
 
+def find_on(fh, start: int, end: int, needles: tuple[bytes, ...], wanted) -> int | None:
+    """The start of the first line between these byte offsets (`start` begins one) holding one of the needles for
+    which wanted(line) is true."""
+    fh.seek(start)
+    at = start
+    for line in fh.read(max(0, end - start)).split(b"\n"):
+        if any(n in line for n in needles) and wanted(line):
+            return at
+        at += len(line) + 1
+    return None
+
+
 def blank() -> dict:
     return {"turn": None, "work": False, "ask": "", "why": "", "marks": False, "key": "", "at": "", "full": False,
-            "final": None, "files": [], "cwd": "", "before": None, "unseen": False}
+            "final": None, "files": [], "cwd": "", "begun": False, "before": None, "unseen": True}
 
 
 _LEFT = ("ask", "key", "why", "files", "cwd")          # what is kept of an unfinished turn when the next one begins
 
 
 def begin(st: dict, **turn) -> None:
-    """A new turn. The one before it, when it did work and has no finish, is kept in `before` (a turn without work
-    passes on what it was given); `unseen`: that part of the file was not read, so what was before is not known."""
-    left, unseen = None, st["turn"] is None
-    if st["turn"] in ("open", "stopped", "asking"):
-        left = {k: st[k] for k in _LEFT} if st["work"] else st["before"]
-        unseen = not left["ask"] if left else st["unseen"]
-    st.update(turn="open", work=False, ask="", why="", files=[], before=left, unseen=unseen)
+    """A new turn (`begun`: its beginning was read). The one before it, when it did work and has no finish, is kept in
+    `before` (a turn without work passes on what it was given); `unseen`: whether there is one is not known, since
+    the file was read only from the middle of that turn on."""
+    left, unseen = None, False
+    if st["turn"] in (None, "open", "stopped", "asking"):
+        if not st["begun"]:
+            unseen = True
+        elif st["work"]:
+            left = {k: st[k] for k in _LEFT}
+        else:
+            left, unseen = st["before"], st["unseen"]
+    st.update(turn="open", work=False, ask="", why="", files=[], begun=True, before=left, unseen=unseen)
     st.update(turn)
 
 
@@ -274,15 +291,31 @@ def settled(st: dict) -> bool:
 
 
 def looks_back(st: dict) -> bool:
-    """The last turn stopped before it did any work, and what was before it was not read."""
-    return st["turn"] in ("open", "stopped") and not st["work"] and st["unseen"]
+    """The last turn stopped before it did any work, and whether an unfinished one is before it is not known."""
+    return st["turn"] in ("open", "stopped") and not st["work"] and not st["before"] and st["unseen"]
 
 
-def settle(st: dict) -> dict:
-    """A last turn that ended before it did any work, after an unfinished one: that one is what is left to do."""
-    if st["turn"] in ("open", "stopped") and not st["work"] and st["before"]:
-        left = st["before"]
-        st.update(left, work=True, key=left["key"] or st["key"], why=st["why"] or left["why"], before=None)
+def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callable) -> dict:
+    """What `Reader.read` returns, for a file of JSON lines. `state(lines)`: a reader's own parsing; `read_end(size)`
+    -> (state of the file's last turn, were it `size` bytes long; where the earliest turn begins of those it read,
+    needed only when that state `looks_back`). While it does, the file is read again as if it ended there."""
+    st = state(tail(fh, size, GLANCE)[1])
+    if settled(st):
+        return st
+    st, at = read_end(size)
+    left, seen = st["before"], st
+    for _ in range(STEPS_BACK):
+        if not at or not looks_back(seen):
+            break
+        check(deadline)
+        seen, at = read_end(at)
+        if seen["turn"] in ("open", "stopped", "asking"):
+            left = {k: seen[k] for k in _LEFT} if seen["work"] else seen["before"]
+    if left and not st["work"] and st["turn"] in ("open", "stopped"):
+        # that one is what is left to do; its key is the same however often it was tried again
+        cut = left["why"] == "cut"                      # maybe the person's own stop: a limit hit later changes nothing
+        st.update(left, work=True, key=left["key"] or "before", turn="open" if cut else st["turn"],
+                  why="cut" if cut else st["why"] or left["why"])
     return st
 
 
@@ -299,13 +332,14 @@ def stamp(e: dict, st: dict) -> None:
         st["at"] = t
 
 
-CCX_MARK = "[ccx sub-task"         # how every prompt ccx sends begins (ccx/prompts.py)
+_CCX_MARK = re.compile(r"\s*(?:/[\w-]+\s+)?\[ccx sub-task")      # how every prompt ccx sends begins (ccx/prompts.py);
+                                    # Antigravity's plan mode puts "/plan" before it
 
 
 def started_by_ccx(text: str) -> bool:
     """A session's first request is one ccx sent: told by ccx's own mark, never by how the words read (a person's
     first message is often a pasted brief)."""
-    return (text or "").lstrip().startswith(CCX_MARK)
+    return bool(_CCX_MARK.match(text or ""))
 
 
 def looks_like_quota(text: str) -> bool:
@@ -520,10 +554,10 @@ def _same(a: Path, b: Path) -> bool:
 def projects(st: dict, opened: Path) -> list[tuple[Path, Path]]:
     """(folder worked in, its project) for what the unfinished turn worked on below the folder its session was opened
     in: the folder it last worked in (of 160 real stops opened further up, all stood in the project itself or below it,
-    #1790); while that is still the folder it was opened in, where the files it changed are. What it said does not
-    count."""
+    #1790); while that is still the folder it was opened in, or one outside it, where the files it changed are. What
+    it said does not count."""
     opened = Path(os.path.realpath(opened))
-    cwd = _folder(st["cwd"]) if st["cwd"] else opened
+    cwd = _folder(st["cwd"] or ".", str(opened))
     if cwd and _within(cwd, opened) and not _same(cwd, opened):
         dirs = [cwd]
     else:
@@ -570,13 +604,14 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
         f, sid = Path(f), str(sid or "")
         try:
             st = rd.read(f, int(size), deadline)
+            v, higher = verdict(st), os.path.normcase(opened) in at_top
+            worked = projects(st, opened) if v else []
+            names = () if higher else _names(opened, worked)
         except (_Late, hookbudget.Exhausted):
             raise
         except Exception as e:  # noqa: BLE001 — one damaged file must not hide the others
             hooktimeout.note(e, f"takeover read {name}")
             continue
-        v, higher = verdict(st), os.path.normcase(opened) in at_top
-        worked = projects(st, opened) if v else []
         if higher and not (v and _worked_here(folders, worked)):
             continue                                    # opened further up, and not (or not known to be) about this
         looked += 1
@@ -592,15 +627,16 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
             others.append(mtime)
             continue
         mine += 1
-        found.append(_Stop(name, f, sid, mtime, v, st, key, () if higher else _names(opened, worked), higher))
+        found.append(_Stop(name, f, sid, mtime, v, st, key, names, higher))
 
 
-def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[[], str]) -> tuple[list, list]:
-    """(the unfinished turns to offer, newest first and at most SHOW; the times of the other sessions here). A tool
+def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[[], str]) -> tuple[list, list, bool]:
+    """(the unfinished turns to offer, newest first and at most SHOW; the times of the other sessions here; whether
+    time ran out before all were looked at, which with nothing found is raised as Late). A tool
     that started this process, or whose reader fails, is left out. `me`'s own sessions (#1693) are looked at only when
     `starting()` names the conversation now starting (it is left out): its parent variables are then this very
-    conversation's, so they do not leave it out. Out of time with something found: that is offered."""
-    found, others = [], []
+    conversation's, so they do not leave it out."""
+    found, others, late = [], [], False
     try:
         for name, rd in readers(me, own=True):
             own = name == me
@@ -616,8 +652,9 @@ def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[
     except _Late:
         if not found:
             raise
+        late = True
     found.sort(key=lambda x: (x.mtime, x.sid), reverse=True)
-    return found[:SHOW], others + [x.mtime for x in found[SHOW:]]
+    return found[:SHOW], others + [x.mtime for x in found[SHOW:]], late
 
 
 def _note(s: _Stop, others: list[float], p, lang: str) -> str:
@@ -665,19 +702,22 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
         return got["in"]
 
     def starting() -> str:                              # this conversation's id
-        # one that continues: its own earlier turns are its own context
-        return "" if _continues(given()) else str(given().get("session_id") or "")
+        return str(given().get("session_id") or "")
 
-    stops, others = _stops(me, folders, p, deadline, starting)
-    if not stops or _continues(given()):
+    if _continues(given()):                             # its own earlier turns are its own context
+        return ""
+    stops, others, late = _stops(me, folders, p, deadline, starting)
+    if not stops:
         return ""
     _pending = [{"key": s.key, "from": s.tool, "session": s.sid, "by": me,
                  "by_session": str(given().get("session_id") or "")} for s in stops]
     lang = current(p)
     if len(stops) == 1:
-        return _say(stops[0], me, others, p, lang)
-    one, two = (_say(s, me, others, p, lang, row=True) for s in stops)
-    return say("hint_takeover_two", p, lang=lang, one=one, two=two)
+        out = _say(stops[0], me, others, p, lang)
+    else:
+        one, two = (_say(s, me, others, p, lang, row=True) for s in stops)
+        out = say("hint_takeover_two", p, lang=lang, one=one, two=two)
+    return out + ("\n" + late_line(me, p, given()) if late else "")       # #1741: what was not looked at is said
 
 
 def scope(cwd: Path) -> list[Path]:

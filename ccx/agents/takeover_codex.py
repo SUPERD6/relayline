@@ -130,7 +130,8 @@ def state(lines: list[str], st: dict | None = None) -> dict:
             elif pl.get("reason") != "interrupted" and pl.get("error"):
                 st.update(turn="stopped", why=_why(pl["error"]))
             elif pl.get("reason") == "interrupted":     # the person stopped it, or Codex was closed: not told apart
-                st.update(turn="open", why="cut")
+                if st["turn"] != "asking":              # closed while it waited on the person: still waiting
+                    st.update(turn="open", why="cut")
             else:                                       # another turn replaced it, a review ended
                 st["turn"] = "interrupted"
         elif kind == "event_msg" and codex_log.token_count(pl):
@@ -159,12 +160,12 @@ def state(lines: list[str], st: dict | None = None) -> dict:
             elif kind == "response_item" and typ == "message" and pl.get("role") == "user":
                 raw = "".join(str(c.get("text") or "") for c in pl.get("content") or [] if isinstance(c, dict))
             ask = _user_text(raw) if isinstance(raw, str) else None
-            if ask:
+            if ask and st["turn"] in ("open", "asking") and st["why"] != "cut":
                 st["ask"] = ask
-                if st["turn"] not in ("open", "asking"):    # a turn begun by a message alone gets its own key
-                    tk.begin(st, ask=ask, full=False, key=tk.digest(f"{st['key']}|{ask}"))
+            elif ask:                                   # a turn begun by a message alone gets its own key
+                tk.begin(st, ask=ask, full=False, key=tk.digest(f"{st['key']}|{ask}"))
             elif kind == "turn_context" and isinstance(pl.get("cwd"), str):
-                st["cwd"] = pl["cwd"]
+                st["cwd"] = st["base"] = pl["cwd"]
             else:
                 continue
         if isinstance(e, dict):
@@ -187,8 +188,8 @@ def _where(st: dict, d: dict) -> None:
                 tk.changed(st, (m.strip() for m in _PATCHED.findall(x)))
     for src in (d, args if isinstance(args, dict) else {}):
         cwd = src.get("workdir") or src.get("cwd") or src.get("working_directory")
-        if isinstance(cwd, str) and cwd:
-            st["cwd"] = str(Path(st["cwd"], cwd)) if st["cwd"] else cwd
+        if isinstance(cwd, str) and cwd:                # from the turn's own folder, not the last command's
+            st["cwd"] = str(Path(st.get("base") or "", cwd))
 
 
 def _rate_full(windows: list | None) -> bool:
@@ -222,43 +223,40 @@ def _work_line(line: bytes) -> bool:
     return state([line.decode("utf-8", "replace")])["work"]
 
 
+def _begins(line: bytes) -> bool:
+    return state([line.decode("utf-8", "replace")])["begun"]
+
+
 def read(f: Path, size: int, deadline: float) -> dict:
-    """Its last GLANCE bytes when they show the last turn over; else `_read` of the last TAIL bytes, and of LONG_TAIL
-    when those hold only requests that did no work."""
     with open(f, "rb") as fh:
-        st = state(tk.tail(fh, size, tk.GLANCE)[1])
-        if tk.settled(st):
-            return st
-        st = _read(f, fh, size, deadline, tk.TAIL)
-        if tk.looks_back(st) and size > tk.TAIL:
-            st = _read(f, fh, size, deadline, tk.LONG_TAIL)
-    return tk.settle(st)
+        return tk.last_turn(fh, size, deadline, state, lambda end: _read(f, fh, end, deadline))
 
 
-def _read(f: Path, fh, size: int, deadline: float, length: int) -> dict:
-    """The file's last `length` bytes. When they hold no turn mark, or end a turn whose start (and request) they do
-    not hold, the last mark further back (at most SCAN); when that turn shows no work in what was read, a search for
-    work between its start and the tail."""
-    start, lines = tk.tail(fh, size, length)
-    st = state(lines)
-    if not start:
-        return st
+def _read(f: Path, fh, size: int, deadline: float) -> tuple[dict, int | None]:
+    """(where the last turn stands of a file `size` bytes long, where the earliest turn it read begins), from the
+    last TAIL bytes. When they hold no turn mark, or end a turn whose start (and request) they do not hold, the last
+    mark further back (at most SCAN); when that turn shows no work in what was read, a search for work between its
+    start and the tail."""
+    begin, lines = tk.tail(fh, size)
+    start, st = begin, state(lines)
     has_start = any(_start_mark(x.encode("utf-8")) for x in lines if '"task_started"' in x or '"turn_started"' in x)
     # its end (or its middle) here, its start and request before: look for the start. A turn whose start is
     # here but no request (a compaction, a picture only) is whole in the tail already.
     cut = st["marks"] and not has_start and not st["ask"] and st["turn"] in ("open", "stopped")
-    if st["marks"] and not cut:
-        return st
-    at = tk.rfind_back(fh, start, deadline, _STARTS if cut else _MARKS, _start_mark if cut else _any_mark)
-    if at is not None:
-        st = state(tk.lines_between(fh, max(0, at - tk.WINDOW), min(at + tk.WINDOW, start), at - tk.WINDOW <= 0))
-        st = state(lines, st)
-        if not st["work"] and st["turn"] in ("open", "stopped") and at + tk.WINDOW < start:
-            st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
-    elif not cut and start > tk.SCAN and st["work"] and st["turn"] is None:
-        # the search stopped at SCAN, not at the file's start: one turn longer than SCAN, still going
-        st.update(turn="open", marks=True, key=tk.digest(f.name))
-    return st
+    if start and (cut or not st["marks"]):
+        at = tk.rfind_back(fh, start, deadline, _STARTS if cut else _MARKS, _start_mark if cut else _any_mark)
+        if at is not None:
+            begin = max(0, at - tk.WINDOW)
+            st = state(tk.lines_between(fh, begin, min(at + tk.WINDOW, start), begin == 0))
+            st = state(lines, st)
+            if not st["work"] and st["turn"] in ("open", "stopped") and at + tk.WINDOW < start:
+                st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
+        elif not cut and start > tk.SCAN and st["work"] and st["turn"] is None:
+            # the search stopped at SCAN, not at the file's start: one turn longer than SCAN, still going
+            st.update(turn="open", marks=True, key=tk.digest(f.name))
+    if not tk.looks_back(st):
+        return st, None
+    return st, tk.find_on(fh, begin, size, (*_STARTS, b'"user_message"', b'"UserMessage"', b'"role"'), _begins)
 
 
 READER = tk.Reader(find=find, read=read, parent_env=RUN_VARS)

@@ -169,13 +169,27 @@ class TestOpenedFurtherUp(Tree):
         self.codex([meta, *rest], name=f"rollout-2-{S2}.jsonl")
         self.assertIn("codex's session in this folder stopped mid-task", self.at(self.two, "claude"))
 
+    def test_codex_working_folders_do_not_add_up(self):
+        run = lambda d: {"type": "response_item", "payload": {                   # noqa: E731
+            "type": "function_call", "name": "shell", "arguments": json.dumps({"command": ["ls"], "workdir": d})}}
+        for ctx in ([{"type": "turn_context", "payload": {"cwd": str(self.up)}}], []):
+            meta, *rest = codex_lines(*ctx, run("one"), run("two"), QUOTA_CODEX, cwd=str(self.up))
+            meta["payload"]["id"] = S3 if ctx else S2
+            self.codex([meta, *rest], name=f"rollout-5-{meta['payload']['id']}.jsonl")
+            self.assertNotIn("codex's session", self.at(self.one, "claude"))
+            self.assertIn("codex's session in this folder stopped mid-task", self.at(self.two, "claude"))
+
     def test_above_ends_at_the_home_folder(self):
         from ccx import takeover as tk
         with mock.patch.object(Path, "home", return_value=self.up):
             self.assertEqual(tk.above([self.one / "src", self.one]), [self.up])
         home = self.up.parent / "home"
         with mock.patch.object(Path, "home", return_value=home):             # not below home: up to the top
-            self.assertEqual(tk.above([self.one])[0], self.up)
+            got = tk.above([self.one])
+        self.assertEqual(got, [self.up])                                         # and never a folder holding the home
+        with mock.patch.object(Path, "home", return_value=Path(self.up.anchor) / "no-such" / "home"):
+            self.assertEqual(tk.above([self.one])[:2], [self.up, self.up.parent])
+            self.assertNotIn(Path(self.up.anchor), tk.above([self.one]))
 
     def test_a_busy_folder_further_up_does_not_crowd_this_one_out(self):
         self.claude(claude_lines(*edit(self.one / "a.py"), QUOTA_CLAUDE), folder=self.one, age=3 * HOUR)
@@ -195,6 +209,8 @@ class TestBriefLikeFirstMessage(Base):
         for name in ("cli", "claude-desktop", "claude-vscode", "remote_projects"):
             self.claude([{**x, "entrypoint": name} for x in claude_lines(*TOOL, QUOTA_CLAUDE, uuid=name)])
             self.assertIn(STOPPED, self.delta("codex"), name)
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="/plan [ccx sub-task] look at it"))
+        self.assertNotIn("claude's session", self.delta("codex"))
         for name in ("sdk-cli", "sdk-ts", "sdk-py"):
             self.claude([{**x, "entrypoint": name} for x in claude_lines(*TOOL, QUOTA_CLAUDE, uuid=name)])
             self.assertNotIn("claude's session", self.delta("codex"), name)
@@ -269,7 +285,67 @@ class TestLimitHitAgainAtOnce(Base):
         out = self.delta("claude")
         self.assertIn("codex's session in this folder stopped mid-task", out)
         self.assertIn("fix the parser and add tests", out)
-        self.codex(codex_lines(*WORK, DONE_CODEX, *again, cwd=self.cwd, ask="other"), name=f"rollout-3-{S3}.jsonl")
+        meta, *rest = codex_lines(*WORK, DONE_CODEX, *again, cwd=self.cwd)
+        meta["payload"]["id"] = S3                                               # another session: not "already told"
+        self.codex([meta, *rest], name=f"rollout-3-{S3}.jsonl")
+        self.assertNotIn("codex's session", self.delta("claude"))
+
+    LONG = [x for i in range(160) for x in tool("Read", f"r{i}")]                # filled out below to 2.4 MB
+
+    def long_turn(self, *work, ask="port the lexer"):
+        pad = [{**x, "pad": "x" * 7500} for x in self.LONG]
+        return claude_lines(*TOOL, DONE_CLAUDE) + claude_lines(*work, *pad, QUOTA_CLAUDE, ask=ask, uuid="long")
+
+    def test_a_very_long_unfinished_turn_is_quoted_and_told_once_however_often_it_is_tried_again(self):
+        for i, work in enumerate((TOOL, [*TOOL, *self.LONG])):
+            f = self.claude(self.long_turn(*work), sid=(S2, S3)[i])
+            self._append(f, [said("continue", "u-2"), QUOTA_CLAUDE])
+            out = self.delta("codex")
+            self.assertIn(STOPPED, out)
+            self.assertIn("port the lexer", out)
+            for n in range(3, 6):
+                self._append(f, [said("continue", f"u-{n}"), QUOTA_CLAUDE])
+                self.assertNotIn("claude's session", self.delta("codex"))
+
+    def test_a_long_turn_told_before_it_was_tried_again_stays_told(self):
+        f = self.claude(self.long_turn(*TOOL))
+        self.assertIn("port the lexer", self.delta("codex"))
+        self._append(f, [said("continue", "u-2"), QUOTA_CLAUDE])
+        self.assertNotIn("claude's session", self.delta("codex"))
+
+    def test_a_long_turn_that_only_read_is_nothing_even_before_a_retry(self):
+        f = self.claude(self.long_turn())
+        self._append(f, [said("continue", "u-2"), QUOTA_CLAUDE])
+        self.assertNotIn("claude's session", self.delta("codex"))
+
+    def test_codex_a_long_turn_and_turns_begun_by_a_message_alone(self):
+        view = {"type": "response_item", "payload": {"type": "function_call", "name": "view_image",
+                                                     "arguments": json.dumps({"path": "x" * 3000})}}
+        ask = lambda t: {"type": "event_msg", "payload": {"type": "user_message", "message": t}}   # noqa: E731
+        stop = {**QUOTA_CODEX, "payload": {**QUOTA_CODEX["payload"], "turn_id": None}}
+        for pad in (0, 900):                                                     # short, and 2.7 MB
+            meta, *rest = codex_lines(*WORK, *[view] * pad, stop, ask("go on please"), stop, cwd=self.cwd)
+            meta["payload"]["id"] = f"019a0000-0000-7000-8000-{pad:012d}"
+            f = self.codex([meta, *rest], name=f"rollout-4-{pad}.jsonl")
+            out = self.delta("claude")
+            self.assertIn("codex's session in this folder stopped mid-task", out, pad)
+            self.assertIn("fix the parser and add tests", out)
+            self._append(f, [ask("and now?"), stop])
+            self.assertNotIn("codex's session", self.delta("claude"), pad)
+
+    def test_codex_what_the_person_may_have_stopped_stays_ask_first(self):
+        esc = {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": "turn-1", "reason": "interrupted"}}
+        self.codex(codex_lines(*WORK, esc, started("turn-2"), {"type": "event_msg", "payload": {
+            "type": "user_message", "message": "something else"}}, QUOTA_CODEX, cwd=self.cwd))
+        out = self.delta("claude")
+        self.assertIn("codex's session in this folder is mid-task with no finish mark", out)
+        self.assertIn("the person stopped it or its window was closed", out)
+
+    def test_codex_closed_while_it_waited_on_the_person(self):
+        q = {"type": "response_item", "payload": {"type": "function_call", "name": "request_user_input",
+                                                  "arguments": "{}"}}
+        esc = {"type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": "turn-1", "reason": "interrupted"}}
+        self.codex(codex_lines(*WORK, q, esc, cwd=self.cwd))
         self.assertNotIn("codex's session", self.delta("claude"))
 
 
@@ -333,7 +409,24 @@ class TestMoreThanOneConversation(Base):
         with mock.patch.dict(os.environ, self.env):
             self.assertIsNone(tk.took_over_from(paths(), "claude", "new-conversation-0001"))
 
-    def test_out_of_time_with_one_found_still_offers_it(self):
+    def test_a_damaged_file_or_reader_hides_only_itself(self):
+        from ccx.agents import takeover_claude as cl
+        from ccx import takeover as tk
+        from ccx.config import paths
+        self.claude([{**claude_lines()[0], "cwd": "bad\0folder"}, *TOOL], cwd=False, age=60, sid=S3)
+        self.old(QUOTA_CLAUDE)
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=HOUR)
+        real = cl.READER
+
+        def breaks(*a):
+            yield from real.find(*a)
+            raise OSError("the store went away")
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(cl, "READER", tk.Reader(breaks, real.read)):
+            out = tk.notice("dsh", [self.work.resolve()], paths(), hook={}, deadline=time.monotonic() + 30)
+        self.assertIn("1. codex", out)
+        self.assertIn("2. claude", out)
+
+    def test_out_of_time_with_one_found_offers_it_and_says_the_rest_was_not_looked_at(self):
         from ccx import takeover as tk
         from ccx.config import paths
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=HOUR)
@@ -351,6 +444,7 @@ class TestMoreThanOneConversation(Base):
                             hook={"source": "startup", "session_id": "new-conversation-0001"},
                             deadline=time.monotonic() + 30)
         self.assertIn("codex's session in this folder stopped mid-task", out)
+        self.assertIn("did not finish checking", out)
 
 
 class TestAntigravity(AgyBase):
@@ -383,6 +477,15 @@ class TestAntigravity(AgyBase):
         out = self.at(self.work)
         self.assertIn("antigravity's session in this folder is mid-task", out)
         self.assertIn("add a delimiter", out)
+
+    def test_a_very_long_turn_before_a_retry(self):
+        pad = [x for i in range(500) for x in (step(("read_file", {"Path": "x" * 2500}), i=i), result(i))]
+        self.conversation(user("add a delimiter"), step(("edit_file", {"Path": "a.py"})), *pad, user("go on?", 5))
+        self.assertIn("add a delimiter", self.at(self.work))
+
+    def test_ccx_plan_runs_are_left_out(self):
+        self.conversation(user("/plan [ccx sub-task] look"), step(("run_command", {"CommandLine": "ls"})), result())
+        self.assertNotIn("antigravity's session", self.at(self.work))
 
     def test_a_pasted_brief_is_the_persons_own(self):
         self.conversation(user("# Task\nadd a delimiter"), step(("edit_file", {"Path": "a.py"})), result())

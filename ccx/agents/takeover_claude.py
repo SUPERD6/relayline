@@ -17,6 +17,7 @@ MAX_FILES = 20              # files looked at before giving up (as many again am
 HEAD = 64 * 1024            # bytes of a file's start read to tell a delegated session
 # what counts as work: changing files or running commands (or a sub-agent doing that); reading does not
 WORK = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "Task", "Agent"}
+_WORK = (*(f'"{x}"'.encode() for x in sorted(WORK)), b'apply_patch"')     # a line without one is not parsed
 CHANGES = {"Edit", "Write", "MultiEdit", "NotebookEdit"}       # those that name the file they change
 ASK = {"AskUserQuestion", "ExitPlanMode"}
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")   # set for a process Claude Code started (its Bash tool)
@@ -50,7 +51,10 @@ def _main_here(f: Path, here) -> str:
         if str(e.get("entrypoint") or "").startswith("sdk-"):
             return ""
         if not opened and isinstance(e.get("cwd"), str) and e["cwd"]:
-            opened = _resolved(e["cwd"])
+            try:
+                opened = _resolved(e["cwd"])
+            except ValueError:                          # a damaged record hides only its own file
+                return ""
             if opened not in here:
                 return ""
         if e.get("type") != "user" or e.get("isMeta") or e.get("isSidechain"):
@@ -140,40 +144,30 @@ def _work_line(line: bytes) -> bool:
 
 
 def read(f: Path, size: int, deadline: float) -> dict:
-    """Its last GLANCE bytes when they show the last turn over; else `_read` of the last TAIL bytes, and of LONG_TAIL
-    when those hold only requests that did no work."""
     with open(f, "rb") as fh:
-        st = state(tk.tail(fh, size, tk.GLANCE)[1])
-        if tk.settled(st):
-            return st
-        st = _read(fh, size, deadline, tk.TAIL)
-        if tk.looks_back(st) and size > tk.TAIL:
-            st = _read(fh, size, deadline, tk.LONG_TAIL)
-    return tk.settle(st)
+        return tk.last_turn(fh, size, deadline, state, lambda end: _read(fh, end, deadline))
 
 
-def _read(fh, size: int, deadline: float, length: int) -> dict:
-    """The file's last `length` bytes; when they hold no request and the turn is not already settled (finished, waiting
-    on the person, stopped by them), the last request further back (at most SCAN), for the quote and the turn's key,
-    and whether the turn did any work between that request and the tail."""
-    start, lines = tk.tail(fh, size, length)
+def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
+    """(where the last turn stands of a file `size` bytes long, where the earliest request it read begins), from the
+    last TAIL bytes; when they hold no request and the turn is not already settled (finished, waiting on the person,
+    stopped by them), the last request further back (at most SCAN), for the quote and the turn's key, and whether the
+    turn did any work between that request and the tail."""
+    start, lines = tk.tail(fh, size)
     st = state(lines)
-    if start and not st["ask"] and st["turn"] in (None, "open", "stopped"):
-        at = tk.rfind_back(fh, start, deadline, (b'"user"',), _prompt)
-        if at is not None:
-            end = min(at + tk.WINDOW, start)
-            first = state(tk.lines_between(fh, at, end, True))
-            if first["ask"]:
-                work, files = st["work"] or first["work"], st["files"]
-                if st["turn"] is None and first["turn"] is not None:
-                    st = state(lines, dict(first))
-                st.update(ask=first["ask"], key=first["key"], work=work or st["work"], files=first["files"],
-                          cwd=st["cwd"] or first["cwd"], before=first["before"], unseen=first["unseen"])
-                tk.changed(st, files)
-                if not st["work"] and st["turn"] in ("open", "stopped") and end < start:
-                    st["work"] = tk.rfind_back(fh, start, deadline, (b'"tool_use"',), _work_line,
-                                               floor=at) is not None   # a line start; `end` may cut one
-    return st
+    if st["begun"]:
+        return st, tk.find_on(fh, start, size, (b'"user"',), _prompt) if tk.looks_back(st) else None
+    if not start or tk.settled(st):
+        return st, None
+    at = tk.rfind_back(fh, start, deadline, (b'"user"',), _prompt)
+    if at is None:
+        return st, None
+    end = min(at + tk.WINDOW, start)
+    st = state(lines, state(tk.lines_between(fh, at, end, True)))
+    if not st["work"] and st["turn"] in ("open", "stopped") and end < start:
+        st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line,
+                                   floor=at) is not None   # a line start; `end` may cut one
+    return st, at
 
 
 READER = tk.Reader(find=find, read=read, parent_env=PARENT_ENV)

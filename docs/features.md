@@ -949,17 +949,17 @@ found through its summary index, which says which folder a conversation belongs 
 not yet seen on a real stop); never a session ccx or a headless run started, told by ccx's own prompt header or the `entrypoint` Claude Code writes, not by how its first message reads, #1790; not when this tool was started by the other one). This workspace is the folder itself and, inside a repository, the top of this working tree: never the
 main checkout of a worktree, another worktree, a repository further up, or the home folder. A session counts when it
 began in exactly one of those folders (its recorded `cwd`), or when it was opened in a folder further up (as far as the
-home folder) and its unfinished turn last worked in this workspace: the folder it stood in when it stopped, or, while
-that is still the folder it was opened in, where the files it changed are (#1790). When the new tool is opened in that
+home folder) and its unfinished turn last worked in this workspace: the folder it stood in when it stopped, or, when
+that is still the folder it was opened in or one outside it, where the files it changed are (#1790). When the new tool is opened in that
 folder further up as well, the notice names the project; conversations opened in a project below are not looked for from there. The deciding part at
-most 1 s and 16 MB, no model, no network; when that time (or the hook's own limit) runs out first, it says so in
+most 1 s, no model, no network (one search back in a file reads at most 16 MB); when that time (or the hook's own limit) runs out first, it says so (after a stop it did find, if any) in
 one line with the read-only `ccx handoff --from-transcript ... --print` commands to look, each ready to run, rather than nothing (#1741); for this tool's own earlier conversation the command adds `--skip-session <this conversation>`, so it reads that one and not the conversation just started. It speaks only when a session's last turn changed files or ran
 commands (Codex reads files by running commands, so a Codex turn that read files counts) and then ended on a
 usage limit or an error ("stopped mid-task": read, check `git status` / `git diff`, continue when the person says
 continue), or has no finish mark at all ("crashed, closed, or still running": read only, and ask whether that session
 is stopped before changing files; a full usage window is said, but without a finish mark it is never taken as
 stopped). Requests after that turn which did no work of their own (the limit hit again at once) do not hide it, unless one was
-answered or stopped by the person (#1790). Two such stops are listed in a line each and the person picks; more come at the next start. When a
+answered or stopped by the person (#1790; in Codex, where a stop by the person looks like a closed window, the notice asks). Two such stops are listed in a line each and the person picks; more come at the next start. When a
 newer conversation exists here, the notice says that it may have gone on with the work. An older conversation with no finish mark counts only
 once quiet for 30 minutes. A finished turn, a turn the person stopped (Esc / Ctrl+C; Codex writes a closed window the same way, so
 there the notice says it cannot tell and asks), one waiting on the
