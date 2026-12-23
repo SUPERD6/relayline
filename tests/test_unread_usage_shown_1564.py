@@ -207,7 +207,7 @@ def test_the_batch_a_person_approves_says_what_is_not_in_its_spending():
     op = {"kind": "dispatch", "executor": "q run", "project": "/p", "payload": {}}
     target = {"pieces": {"q1": {}}, "budget_usd": 1.0, "spent_usd": 0.0}
     said = grant_actions._describe(op, target, ready_count=1, spent_unknown=1)
-    assert "limit $1.0, spent $0.0 + unknown (1 pieces)" in said
+    assert "limit $1.0, spent $0.0 + unknown (1 piece(s))" in said
     assert "unknown" not in grant_actions._describe(op, target, ready_count=1)
 
 

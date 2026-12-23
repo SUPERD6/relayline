@@ -307,7 +307,7 @@ def _adopt_legacy_latest(root: Path, hist: Path) -> None:
                     changed = True
             if changed:
                 _write_seen(root, seen)
-    except OSError:                    # busy, or held by another program
+    except (OSError, oslock.Busy):     # held by another program, or its lock is busy
         pass      # the copy may be listed once more; failing here would stop the handoff being written
 
 
@@ -439,9 +439,8 @@ def pending_handoff(root: Path, me: str, advance: bool = True, *, max_older: int
             shown += "\n\n" + _others_line(root, others)
     else:
         shown = _others_line(root, others) if line_for_others else _build_others(root, others, max_older)
-    if advance and others:
-        later.append(lambda: _mark_seen(root, me, others))     # once for me; the addressee still gets them
-    if advance:
+    if advance:         # those to others once for me too: the addressee still gets them. All at once: one wait, if any
+        later.insert(0, lambda: _mark_seen(root, me, [*todo, *others]))
         if defer:
             _handoff_commit = later
         else:
@@ -476,7 +475,7 @@ def _said(seen: dict, me: str) -> list:
 def _write_seen(root: Path, seen: dict) -> None:
     """Under `_seen_lock`. A file another program holds open is given up on soon (this runs at a session start), and
     what was shown is shown again; a damaged one is kept beside the new one."""
-    tailread.save_json(root / ".ccx" / "handoff.seen.json", seen)
+    tailread.save_json(root / ".ccx" / "handoff.seen.json", seen, tries=3)
 
 
 def _mark_said(root: Path, me: str, todo: list) -> None:
@@ -557,9 +556,7 @@ def _build_others(root: Path, others: list, max_older: int | None) -> str:
 
 
 def _build_handoff(root: Path, me: str, todo: list, advance: bool, max_older: int | None, later: list) -> str:
-    """The start-up text for `todo`; what marks it as shown goes into `later` (when `advance`), not run here."""
-    if advance:
-        later.append(lambda: _mark_seen(root, me, todo))
+    """The start-up text for `todo`; its receipts go into `later` (when `advance`), not run here."""
     f, m, text = todo[-1]
     rel = f.relative_to(root).as_posix()
     head = f"[ccx handoff to you from {m.group(1)}] ({m.group(3)}, {rel})\n"

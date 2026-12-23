@@ -346,7 +346,8 @@ def _merge_side(p: Paths) -> int:
 def _to_disk(f) -> None:
     """The rows are on the disk before the files they came from are deleted (a power cut). OSError when they may not be
     (a full or failing disk): those files stay, and a later merge knows the rows by their `side_id`. A file system
-    that has no such call is not waited for."""
+    that has no such call is not waited for. (After an input/output error the next call may succeed all the same on
+    Linux; ccx cannot see that.)"""
     f.flush()
     try:
         os.fsync(f.fileno())

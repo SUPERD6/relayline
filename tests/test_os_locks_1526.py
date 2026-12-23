@@ -343,6 +343,7 @@ class TestHooksSkipABusyLock(Env):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertLess(took, 15)                            # a busy lock never waits out the old 10 s per step
         self.assertIn(say("hint_mem_busy", p), r.stdout)
+        self.assertNotIn("still running", r.stdout)              # that line is about the start-summary process
         self.assertIn(say("hint_project_busy", p), r.stdout)
         self.assertNotIn("hub note one", r.stdout)
         self.assertIn("shared memory notes skipped this time", r.stderr)

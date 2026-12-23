@@ -539,10 +539,10 @@ def cmd_mem(a) -> int:
             new = memory.delta(p, me, advance=not a.peek)
         except memory.Busy as e:        # #1526: cursor not moved, so these notes come at a later start
             hooktimeout.busy("shared memory notes", e)
-            new, busy = [], say("hint_mem_busy", p)
+            new, skipped = [], say("hint_mem_busy", p)
         else:
-            busy = ""
-        parts = [busy, memory.format_delta(new, project=(root or Path.cwd()).name, shown=shown,
+            skipped = ""
+        parts = [skipped, memory.format_delta(new, project=(root or Path.cwd()).name, shown=shown,
                                            kinds=memory.START_KINDS if by_kind else None)]
         hints(parts, a.as_)
         if memory.start_scene_on(p):            # L3: optional, this project's scene block only
