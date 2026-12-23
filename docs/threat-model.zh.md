@@ -255,12 +255,14 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   没实测：Linux、macOS、2.54.0 以外的 git。
 
 - **ccx 自己在任务目录里的 git 调用**（#766）：连同 `.git` 一起拿到的目录，可以在自己的配置和钩子里写上程序（`core.fsmonitor`、`post-index-change` 钩子），`git status` / `git diff` 会运行它们。
-  `ccx run --mode read`（Codex 或 Claude，带不带 `--check`、`--context` 都一样）期间，ccx 在任务目录里启动的 git 只有 `ccx/git_pending.py` 的冲突检查（`rev-parse`、`diff --name-only`、`status`、`check-attr`，子 agent 前后各一次；
-  用 `GIT_TRACE` 跟踪过），它们之前会运行这些程序。#1228 起，`ccx/readwatch.py` 也会问一次文件名（`rev-parse`、`ls-files`，每次尝试前后），不管开关怎么设都带着下面这些条目；`ls-files` 也不运行 `filter`。
-  现在它们拿到和 Claude read 模式子 agent 一样的环境条目（`readguard.git_guard_env`：`core.fsmonitor=false`、空钩子目录、不存在的 gpg 程序、`GIT_OPTIONAL_LOCKS=0` 等），开关也是同一个，`[claude_subagent] read_guard`（`false` 恢复旧行为）。
-  代价：read 运行里 ccx 自己的 `status` / `diff` 不再借用你的 fsmonitor 提速，也不刷新 index。
-  实测环境：git 2.54.0.windows.1、Windows 11、2026-12-01 至 2026-12-02（`tests/test_read_run_git_766.py`，真 git 经 `ccx run` 加假 CLI，仓库里的 fsmonitor 程序和钩子只写标记文件）：开关关闭时每种情况（Codex 和 Claude，普通、`--check`、`--context on`）两个标记都写出，打开后一个都没有。
-  没覆盖：`filter.<name>.clean` / `.process`（#765）：没有环境值能压住它们，所以 read 运行里 ccx 自己的 `git status` 仍可能运行其中一个。
+  `ccx run --mode read`（Codex 或 Claude，带不带 `--check`、`--context` 都一样）期间，ccx 自己在那里启动的 git 有：`rev-parse` 和 `symbolic-ref`；`ccx/git_pending.py` 的冲突检查，子 agent 前后各一次（`rev-parse`、`ls-files -u`，有冲突时加 `check-attr`）；#1228 起，`ccx/readwatch.py` 在每次尝试前后问一次文件名（`rev-parse`、`ls-files`）。
+  这份清单是在 git 前面放一个记录程序得到的（Linux，2026-12-23，`ccx/readwatch.py` 加入之前）。Windows 上带 `--check` 时还有 `rev-parse`、`diff`、`check-ignore`（`ccx/check_programs.py`，#774），不带下面这些条目：检查命令本身就会运行目录里的代码。
+  冲突检查和 `ccx/readwatch.py` 拿到和 Claude read 模式子 agent 一样的环境条目（`readguard.git_guard_env`：`core.fsmonitor=false`、空钩子目录、不存在的 gpg 程序、`GIT_OPTIONAL_LOCKS=0` 等）；冲突检查听同一个开关，`[claude_subagent] read_guard`，后者不管开关怎么设都带着。
+  冲突检查只读 index，不拿任何文件去比对，所以不启动 `filter.<name>.clean` / `.process` 程序（#765：没有环境值能压住它们；不带 `-m` 的 `ls-files` 不会启动，#792 实测）；它也不写 index，所以不触发 `post-index-change` 钩子。2026-12-23 之前用的是 `diff --name-only` 和 `status`，会启动。
+  读 index 仍会启动 `core.fsmonitor`，由这些条目关掉。`read_guard = false` 时它会启动，运行期间被暂存的冲突也照旧用 `git diff` 去找，和 write 运行一样，那条命令上面几种程序都可能启动。
+  代价：开关打开时，派发时就有的冲突，如果 read 运行期间有人暂存后又改了，不再报成待办（`resolved_unstaged`、`manual_paths` 和对应的 `steps`）；里面留着的冲突标记仍会报。
+  这些条目是配合之前的命令实测的，git 2.54.0.windows.1、Windows 11、2026-12-01 至 2026-12-02（当时的 `tests/test_read_run_git_766.py`：真 git 经 `ccx run` 加假 CLI，仓库里的 fsmonitor 程序和钩子只写标记文件）：开关关闭时每种情况（Codex 和 Claude，普通、`--check`、`--context on`）两个标记都写出，打开后一个都没有。
+  没覆盖：子 agent 自己跑的 `git status` 仍可能启动 filter（#765，见上）。
   有意不覆盖：write 运行（它的子 agent 本来就执行仓库代码，给 ccx 自己的调用加保护什么也保护不了；
   它的 undo 快照和树状态调用不变），以及不启动子 agent 的命令（`ccx ui`、项目列表；
   没有逐个跟踪）。
