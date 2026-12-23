@@ -44,4 +44,4 @@ jobs:
           print("claude", v, "agy", m["version"])
           PY
       - name: both trips and what is allowed, real programs, fake model
-        run: python try-handback/probe.py . "$RUNNER_TEMP/programs/claude.exe" "$RUNNER_TEMP/programs/agy.exe"
+        run: python try-handback/真程序走一遍.py . "$RUNNER_TEMP/programs/claude.exe" "$RUNNER_TEMP/programs/agy.exe"

@@ -49,35 +49,33 @@ def claude_command(say, model, known, usd):
             "--allowedTools", *(f"Bash({x} *)" for x in COMMANDS)], sid
 
 
-def others(words):
-    """一条正则，对得上 `words` 以外的每一个词。Antigravity 的正则没有「不等于」，只好一个字一个字列。"""
+def antigravity_rules():
+    """返回（许的，不许的）。Windows 上它只认整条命令一字不差，或者一条对得上整条命令的正则（官方权限页，1.5.8 起）。
+    许的：COMMANDS 里的开头，后面只跟普通的参数，不接第二条命令、不转存、不夹 $ 和反引号。
+    不许的：其余的尽量都列上。没列上也跑不了，但它一碰就整段退出；列上了，它会收到一句「不许」，能换个办法接着做。"""
+    if not WINDOWS:                                         # 别的系统只为在云端试：它认开头几个词
+        return [f"command({x})" for x in COMMANDS], []
+    def plain(x):                                           # 它不认 re.escape 写的「\\ 」
+        return re.escape(x).replace("\\ ", " ")
     after = {}
-    for w in words:
+    for w in COMMANDS:
         for i, c in enumerate(w):
             after.setdefault(w[:i], set()).add(c)
-    out = [re.escape(p) + "[^" + "".join(map(re.escape, sorted(cs))) + "].*" for p, cs in sorted(after.items())]
-    out += [re.escape(p) for p in sorted(after) if p and p not in words] + [re.escape(w) + ".+" for w in words]
-    return "(?:" + "|".join(out) + ")"
-
-
-def refusals(allow):
-    """`allow` 以外的命令，写成 Antigravity 的 deny 规则。它按空格一个词一个词地对，所以每条是「前面几个词都对，下一个词不对」。"""
-    after = {}
-    for x in allow:
-        words = tuple(x.split())
-        for i, w in enumerate(words):
-            after.setdefault(words[:i], []).append(w)
-    return ["command(regex:" + " ".join([*map(re.escape, k), others(sorted(set(v)))]) + ")" for k, v in after.items()]
+    begins = "|".join(plain(p) + "(?:[^" + "".join(map(plain, sorted(cs))) + "].*)?" for p, cs in sorted(after.items()))
+    begins += "|" + "|".join(plain(w) + r"[^\s;&|<>].*" for w in COMMANDS)      # 开头就不对，或者没写完
+    double, single, bad = "\"[^\"$`“”„]*\"", "'[^'‘’‚‛]*'", "$`;&|<>(){}“”„‘’‚‛\\n\\r"  # 弯引号在 PowerShell 里也算引号
+    piece = f"(?:{double}|{single}|[^\\s\"'{bad}])"
+    good = "(?:" + "|".join(map(plain, COMMANDS)) + f")(?:[ \\t]+{piece}+)*[ \\t]*"
+    wrong = [f"{piece}*[{bad}].*", piece + "*\"[^\"$`“”„]*[$`“”„].*", piece + "*'[^'‘’‚‛]*[‘’‚‛].*"]
+    return [f"command(regex:(?s){good})"], [f"command(regex:(?s)(?:{begins}))"] + [f"command(regex:(?s){good}{x})" for x in wrong]
 
 
 def antigravity_command(say, model, known):
-    """--settings 只管这一次，不写进它自己的设置，里面的权限整个顶替平时那份。没写进 allow 的，不开窗口时一碰就整段退出；
-    所以再用 deny 把它们先拒掉，它会收到一句「不许」，能换个办法接着做。"""
-    allow = (*COMMANDS, "cd")
+    """--settings 只管这一次，不写进它自己的设置，里面的权限整个顶替平时那份。"""
+    allow, deny = antigravity_rules()
     f = at.parent / "antigravity权限.json"
-    f.write_text(json.dumps({"permissions": {"allow": [f"command({x})" for x in allow], "ask": [],
-                                             "deny": refusals(allow)}},
-                            ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    f.write_text(json.dumps({"permissions": {"allow": allow, "ask": [], "deny": deny}}, ensure_ascii=False, indent=2) + "\n",
+                 encoding="utf-8")
     return ["agy", "-p", say, *(["--conversation", known] if known else []), "--model", model, "--mode", "accept-edits",
             "--settings", str(f), "--output-format", "json"], known
 
