@@ -288,9 +288,22 @@ class TestRunsOn(Base):
                 f = self.claude(claude_lines(*records))
                 st = self.last("claude", f)
                 self.assertEqual((st["turn"], st["why"], st["left"], st["ask"]), ("stopped", "quota", True, "fix the parser and add tests"))
-        self.assertIn("was not seen to end: that may still change files", self.delta())
+        self.assertIn("was not seen to end: that may still change files", out := self.delta())
+        self.assertIn('"continue" alone does not', out)
         self.claude(claude_lines(*TOOL, *BACK, note("b1"), QUOTA_CLAUDE))
         self.assertFalse(self.last("claude", f)["left"])
+
+    def test_one_from_a_turn_that_broke_off_counts_after_the_next_one_too(self):
+        """That turn went on with it; "I started the tests" and "I wait for them" can be two turns."""
+        self.claude(claude_lines(*TOOL, *BACK, QUOTA_CLAUDE, *claude_lines(ask="go on", uuid="u-2")[:1], *TOOL, words()))
+        self.assertIn("was seen to end", self.delta())
+
+    def test_a_workflow_and_a_swarm_are_work(self):
+        for name, args, said in (("swarm", {"action": "add", "name": "w", "brief": "do it"}, came('{"status":"added","name":"w"}')),
+                                 ("run_workflow", {"Script": "x"}, background())):
+            f = self.conversation(user(ASK), step((name, args)), said, step(text=SAYS))
+            self.assertEqual(tk.verdict(self.last("antigravity", f)), "open", name)
+            (f.parents[4] / "conversation_summaries.db").unlink()
 
     def test_it_is_not_told_of_one_left_from_an_earlier_turn(self):
         self.conversation(user(ASK), *SLOW, user("and now?", i=5),
