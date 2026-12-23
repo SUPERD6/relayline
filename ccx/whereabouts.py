@@ -244,7 +244,7 @@ def _named(said: str, stood: list[Path | None], shell: bool, fail: Callable[[str
                 fail("a folder that is not there" if d else "a folder only the shell knows")
             if d is None:                               # `../wt/*.py`, `$DIR/a.py`: as far as it can be told
                 known = re.split(r"[^\\/\s]*[$%*?`]", _spelt(bare), maxsplit=1)[0]
-                if not known.strip() and re.match(r"\$(?:\{[^}]*\}|\w+|env:\w+)[\\/]", bare):
+                if not known.strip() and re.match(r"\$(?:\{?\w+\}?|\{\w+[%#][^}]*\}|env:\w+)[\\/]", bare):
                     fail("a variable")
                 d = _path(known, base) if known.strip() else None
                 if d and re.match(r"\.\.(?![^\\/])", bare) and not tk._within(d, _top(base)):

@@ -133,6 +133,8 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
     a, rest = ap.parse_known_args(argv)
     normalized = _canonical_options(ap, a, argv)
     options = normalized[:normalized.index("--")] if "--" in normalized else normalized
+    if getattr(a, "carry_on", None):
+        a._typed = normalized                          # to be given back with the folder named (commands/carry_on.py)
     a._explicit = {x.split("=", 1)[0] for x in options if x.startswith("--")}
     if "--force" in a._explicit and getattr(a, "force", False) is True:
         a._user_force = True

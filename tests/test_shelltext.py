@@ -28,6 +28,9 @@ class TestFilled(unittest.TestCase):
                 (". .venv/bin/activate && X=/a && ls $X", ". .venv/bin/activate && X=/a && ls /a"),
                 ("cat <<'EOF' > f\nit's $X\nEOF\nX=/a; ls $X", "cat <<'EOF' > f\nit's $X\nEOF\nX=/a; ls /a"),
                 ("X=/a; if true; then ls $X; fi", "X=/a; if true; then ls /a; fi"),
+                ("cd b && X=/a && ls $X | tee $X/c\nls $X", "cd b && X=/a && ls /a | tee /a/c\nls $X"),
+                ("cat <<'END-X' > f\nX=/b\nEND-X\nX=/a &&\nls $X", "cat <<'END-X' > f\nX=/b\nEND-X\nX=/a &&\nls $X"),
+                ("cat <<'END-X' > f\nit's\nEND-X\nX=/a &&\nls $X", "cat <<'END-X' > f\nit's\nEND-X\nX=/a &&\nls /a"),
                 ("X=/a; echo $XY $X", "X=/a; echo $XY /a"), ("ls $X; X=/a; ls $X", "ls $X; X=/a; ls /a")):
             with self.subTest(said):
                 self.assertEqual(filled(said), out)
@@ -35,6 +38,8 @@ class TestFilled(unittest.TestCase):
     def test_what_is_not_certain_stays(self):
         for said in ("X=/a; X=/b; ls $X", "X=/a; X+=/b; ls $X", "if true; then X=/a; fi; ls $X", "f() { X=/a; }; ls $X",
                      "for X in 1 2; do ls $X; done", "X=/a; for X in 1; do ls $X; done", "X=/a; unset X; ls $X",
+                     '[ -z "$X" ] && X=/a; ls $X', '[ -n "$X" ] ||\nX=/a\nls $X', '[ -n "$X" ] || # so\n\nX=/a\nls $X',
+                     "X=/a; if b; then . ./c; fi; ls $X", "X=/a; { . ./c; }; ls $X", "X=/a; cat << (b; ls $X",
                      "X=/a ls $X/b", "false || X=/a; ls $X", "X=/a & ls $X", "X=/a | ls $X", "(X=/a); ls $X",
                      "X=$(mktemp -d); ls $X", "X=`pwd`; ls $X", "X=$1; ls $X", "X=/a*; ls $X", 'X="~/a"; ls $X',
                      "X=$PWD/../a; ls $X", "X='$HOME/a'; ls $X", "source x.sh; X=/a; ls $X", "X=/a; read X < f; ls $X",

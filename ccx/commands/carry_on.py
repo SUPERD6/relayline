@@ -302,29 +302,30 @@ def _of_here(a, tool: str, session: str, here: bool | None, place: Path | None, 
 def _line(a, tool: str, session: str, folder: Path) -> str:
     """The command as it was typed, with the conversation and the folder named, to be pasted into bash or PowerShell."""
     named = f'--carry-on {tool}:{session} --cwd {_quoted(str(folder), True) or chr(34) + str(folder) + chr(34)}'
-    typed, out, i = sys.argv[1:], [], 0
-    if "--carry-on" not in [x.partition("=")[0] for x in typed]:        # not typed so (an option cut short)
-        typed = ["run", "--carry-on", tool, "--to", a.to]
-    while i < len(typed):
-        name, given, _ = typed[i].partition("=")
-        if name in ("--carry-on", "--cwd"):
-            i += 1 if given else 2
+    out, words = [], iter(getattr(a, "_typed", None) or ["run", "--carry-on", tool, "--to", a.to])
+    for word in words:
+        name, given, _ = word.partition("=")
+        if word == "--":
+            out += [word, *map(_quoted, words)]
+        elif name in ("--carry-on", "--cwd", "--project"):      # a project is another way to name a folder
+            if not given:
+                next(words)
             out += [named] if name == "--carry-on" else []
-            continue
-        out.append(_quoted(typed[i]))
-        i += 1
-    if None in out or len(" ".join(x or "" for x in out)) > 600:
+        else:
+            out.append(_quoted(word))
+    line = "ccx " + " ".join(x or "" for x in out)
+    if None in out or len(line) > 600 or redact(line, *_SECRETS) != line:
         return f"ccx run {named} --to {a.to}    (add the rest of what you gave)"
-    return "ccx " + " ".join(out)
+    return line
 
 
 def _quoted(word: str, always: bool = False) -> str | None:
-    """`word` as bash and PowerShell both read it; None when there is no such way."""
+    """`word` as bash and PowerShell both read it and hand it on; None when there is no such way, or for `-` (stdin)."""
     if not always and re.fullmatch(r"[\w./:=+-]+", word):
-        return word
-    if not re.search(r'["$`!\n]|\\$|\\\\', word):
-        return f'"{word}"'
-    return None if re.search(r"['\n]", word) else f"'{word}'"
+        return word if word != "-" else None
+    if re.search("[\"'\n\u2018-\u201f]|\\s.*\\\\$", word):     # PowerShell takes the curly ones for quotes too
+        return None
+    return f"'{word}'" if re.search(r"[$`!]|\\$|\\\\", word) else f'"{word}"'
 
 
 def _not_yet(p, tool: str, session: str, since: float) -> None:
