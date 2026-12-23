@@ -93,6 +93,13 @@ def turn_model(entry: dict) -> str | None:
     return model if isinstance(model, str) else ""
 
 
+def turn_folder(entry: dict) -> str | None:
+    """The folder a turn_context line says the turn works in; None for any other line, or one that names none."""
+    payload = entry.get("payload") if entry.get("type") == "turn_context" else None
+    folder = payload.get("cwd") if isinstance(payload, dict) else None
+    return folder if isinstance(folder, str) else None
+
+
 def last_model(lines: list[str]) -> str:
     """The model of the last turn in these session lines, "" when there is none or it cannot be read."""
     for line in reversed(lines):

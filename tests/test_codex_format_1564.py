@@ -235,6 +235,15 @@ def test_older_logs_with_per_request_numbers_only_still_count():
     assert read()[1] == [f.name]
 
 
+def test_a_turn_folder_that_cannot_be_read_is_none():
+    from ccx.agents import codex_log
+    assert codex_log.turn_folder({"type": "turn_context", "payload": {"cwd": "/w"}}) == "/w"
+    for entry in ({"type": "turn_context", "payload": {"cwd": ["/w"]}}, {"type": "turn_context", "payload": {}},
+                  {"type": "turn_context", "payload": None}, {"type": "turn_context"},
+                  {"type": "session_meta", "payload": {"cwd": "/w"}}):
+        assert codex_log.turn_folder(entry) is None, entry
+
+
 def test_a_model_that_cannot_be_read_is_unknown():
     session(meta(), turn({"name": "gpt-6.1-sol"}), count(times(1)))
     assert [e["model"] for e in read()[0]] == ["?"]

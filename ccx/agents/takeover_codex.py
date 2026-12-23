@@ -169,8 +169,8 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
             elif ask:                                   # a turn begun by a message alone gets its own key
                 tk.begin(st, ask=ask, full=False, named=False, key=tk.digest(f"{st['key']}|{ask}"),
                          gap=not st["begun"])           # it may be a word put in midway through a turn read in part
-            elif kind == "turn_context" and isinstance(pl.get("cwd"), str):
-                st["cwd"] = st["base"] = pl["cwd"]
+            elif (folder := codex_log.turn_folder(e)) is not None:
+                st["cwd"] = st["base"] = folder
             else:
                 continue
         if isinstance(e, dict):
