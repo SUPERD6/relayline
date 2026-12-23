@@ -1607,7 +1607,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
             break
         to = spec["agent"]
-        record["to"] = to
         cli, extra = pv_env.get(to, (to, {}))       # a provider agent runs on another agent's CLI
         cfg_perm = list(cfg["permissions"][cli][req.mode])
         prov_args = [str(x) for x in (provider_of(cfg, to) or {}).get("args") or []]   # e.g. Codex's model provider
@@ -1861,6 +1860,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             else:
                 before_handoff = _handoff_state(cwd)
         t0 = time.time()
+        # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
+        record.update(to=to, session_id=session)
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
                              "tier": spec.get("tier"),
