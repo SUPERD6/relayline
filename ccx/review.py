@@ -485,6 +485,9 @@ def _routed(p: Paths, agent: str, allow) -> list[str]:
     return [x["rung"]]
 
 
+NOT_LISTED = "its model is not in security.allowed_models"
+
+
 def _cannot_review(cfg: dict, rung, installed) -> str:
     """Why a reviewer written in [review] by or also can never be asked as it stands, in words; "" when it can."""
     from .agents import NAMES
@@ -536,8 +539,11 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
             rungs += _routed(p, agent, allow)
     out, pinned = [], set(filter(None, by.values()))
     also = rc.get("also") or []
-    also = [] if cheapest else [also] if isinstance(also, str) else list(also)
-    theirs, told = pinned | (set(also) - _shipped_also(p) if unusable is not None else set()), {}
+    told: dict = {}
+    if isinstance(also, str):
+        told[also], also = 'written as one text; [review] also takes a list: also = ["agent:model:effort"]', []
+    theirs = pinned | set(told) | (set(also) - _shipped_also(p) if unusable is not None else set())
+    also = [] if cheapest else list(also)
     for rung in filter(None, rungs + also):
         if why := _cannot_review(cfg, rung, installed):
             told[rung] = why
@@ -551,7 +557,7 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
                 told[rung] = "of the company that did the work, so not an independent reviewer"
         elif (agent, model, effort) not in out:
             if allow is not None and not allow(agent, model):
-                told[rung] = "its model is not in security.allowed_models"
+                told[rung] = NOT_LISTED
                 if unlisted is not None:
                     unlisted.append(f"{agent}:{model}")
                 continue
@@ -632,7 +638,8 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
         raise ValueError(f"{say}{agent} is not installed here")
     rc = cfg.get("review") or {}
     t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
-    known = [split_rung(x) for x in (rc.get("by") or {}).values() if x and x.startswith(f"{agent}:")]
+    written = [x for x in (rc.get("by") or {}).values() if str(x).count(":") > 1]        # a wrong one stops nothing
+    known = [split_rung(x) for x in written if x.startswith(f"{agent}:")]
     if isinstance(t1, dict) and t1.get("model"):
         known.append((agent, t1["model"], t1.get("effort") or "low"))
     known += [split_rung(x) for x in (rc.get("also") or []) if x and x.startswith(f"{agent}:")]
@@ -1180,7 +1187,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         cands = at_full_effort(p, cfg, cands)
         if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):     # a named test reviewer stays that one
             cands, passed_over = with_room_first(p, cfg, cands)
-            said = {str(rung).split(":")[0] for rung in unusable}         # what the person wrote has its own line
+            said = {str(rung).split(":")[0] for rung, no in unusable.items() if no == NOT_LISTED}      # said there
             passed_over += _left_out([x for x in unlisted if x.split(":")[0] not in said], cands)
     nobody = "no reviewer from another vendor installed" if not unlisted else (
         f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
