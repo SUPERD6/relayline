@@ -956,6 +956,15 @@ class TestWhatCounts(Held):
             self.assertTrue(gitconfig.settle(before, wt, "r1", rec))    # it was read, and leads elsewhere: no second look
             self.assertEqual((self.waited.call_count, rec["git_held"]), (0, [gitconfig.MOVED]))
 
+    def test_one_that_was_unreadable_before_is_not_waited_for_afterwards(self):
+        self.config.write_text(self.plain + "[broken\n", encoding="utf-8")
+        hooks = mock.patch.object(gitconfig, "_hook_files", return_value=None)
+        with self.busy("_read", 0), hooks:
+            before, rec = gitconfig.state(self.work), {}
+            self.assertEqual(self.waited.call_count, 6)                 # the file, the hooks folder; git is not asked again
+            self.assertFalse(gitconfig.settle(before, self.work, "r1", rec), rec)
+            self.assertEqual((self.waited.call_count, rec), (6, {}))
+
     def test_ctrl_c_while_it_waits_holds_first(self):
         before, rec = gitconfig.state(self.work), {}
         with self.busy("_read", 99):
