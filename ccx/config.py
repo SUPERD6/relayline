@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import secrets
 import sys
 import time
@@ -20,6 +21,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
+
+from . import modelswaps
 
 if sys.version_info >= (3, 11):
     import tomllib
@@ -267,6 +270,16 @@ def current_snapshot(p: Paths) -> dict | None:
     return snapshot[1] if snapshot is not None and snapshot[0] == p else None
 
 
+def models_in_use(p) -> dict:
+    """{agent: {model a table names: the one that runs}}; {} for a damaged file (`ccx models` and `ccx doctor` say
+    so): a run goes on with the tables as they are."""
+    try:
+        return modelswaps.read(p).get("use") or {}
+    except (ValueError, OSError) as e:
+        _warn_once(f"{e}. Until then nothing is replaced")
+        return {}
+
+
 def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dict:
     p = p or paths()
     snapshot = current_snapshot(p)
@@ -283,8 +296,7 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
             if documents is not None:
                 documents[f] = over
             cfg = _deep_merge(cfg, over)
-    from . import modeltable
-    return modeltable.apply(cfg, modeltable.in_use(p))      # `ccx models use`
+    return modelswaps.apply(cfg, models_in_use(p))      # `ccx models use`
 
 
 def notify_settings(cfg: dict) -> dict:
@@ -405,11 +417,22 @@ def _quota_minutes(raw: str) -> float | bool:
     return False if raw.strip().lower() == "false" else float(raw)
 
 
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
+
+def check_names(names) -> None:
+    """security.env_pass: a list of variable names, no wildcards."""
+    if not isinstance(names, list):
+        raise ValueError("security.env_pass must be a list of variable names")
+    for name in names:
+        if not isinstance(name, str) or not _NAME.match(name):
+            raise ValueError(f"security.env_pass: {name!r} is not a variable name (no wildcards)")
+
+
 def _var_names(raw: str) -> list[str]:
     """`ccx config set` value for security.env_pass: variable names separated by ';'."""
-    from . import childenv
     names = path_list(raw)
-    childenv.check_names(names)
+    check_names(names)
     return names
 
 
@@ -419,9 +442,9 @@ _var_names.__name__ = "list of variable names"
 def _allowed_models(raw: str) -> list[str]:
     """`ccx config set` value for security.allowed_models: agent:model texts separated by ';'. Only the shape is checked
     here (no [providers] in reach); whether the agent is one ccx knows is checked when the list is read (allowlist.load)."""
-    from . import allowlist
+    from .rungs import parse_list
     items = path_list(raw)
-    allowlist.parse_list(items)
+    parse_list(items)
     return items
 
 
@@ -851,6 +874,13 @@ def tier_spec(cfg: dict, tier: str, agent: str) -> dict:
         from .agents import model_hint
         raise ValueError(f"tier {tier} has no model configured for {agent}{model_hint(agent)}")
     return spec
+
+
+def tier_spec_safe(cfg: dict, tier: str, agent: str) -> dict | None:
+    try:
+        return tier_spec(cfg, tier, agent)
+    except ValueError:
+        return None
 
 
 def next_tier(tier: str) -> str | None:

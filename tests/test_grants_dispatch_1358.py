@@ -13,7 +13,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
-from ccx import cli, decisions, grant_actions, grant_dispatch, grants, ledger
+from ccx import cli, decisions, grant_actions, grant_dispatch, grants, ledger, ui_grants
 from ccx import queue as wq
 from ccx.commands import workqueue
 from ccx.config import Paths
@@ -39,7 +39,7 @@ class DispatchEnv(QEnv):
         return ["q", cmd, "--max", "1", *LEAD, *extra, *self.here]
 
     def op(self, argv):
-        return grant_actions.op_for(self.p, ["ccx", *argv])
+        return ui_grants.op_for(self.p, ["ccx", *argv])
 
     def issue(self, argv, strength="verified", **change):
         g = grant_actions.guard(self.p)

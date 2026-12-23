@@ -144,8 +144,8 @@ def test_undoing_one_piece_leaves_the_other_pieces_entries(env, monkeypatch):
     stage_and_delete(repo, "a.txt")
     stage_and_delete(repo, "b.txt")
     end(repo, p, run_dir, ["a.txt", "b.txt"])
-    from ccx import merge
-    monkeypatch.setattr(merge, "piece_files", lambda rec, piece: ["a.txt"])
+    from ccx import pieces
+    monkeypatch.setattr(pieces, "piece_files", lambda rec, piece: ["a.txt"])
     out = undo(p, RID, apply=True, piece="a")
     assert out["unstage"] == ["a.txt"] and index(repo).count("b.txt") == 1 and "a.txt" not in index(repo)
 
@@ -233,7 +233,7 @@ def test_checkout_only_replaces_a_conflicting_index_entry_after_backup(env, monk
 
 @pytest.mark.parametrize("when", ["after-run", "other-piece"])
 def test_checkout_respects_a_conflicting_index_entry_outside_the_undo(env, monkeypatch, when):
-    from ccx import merge
+    from ccx import pieces
     repo, p, run_dir = env
     commit(repo, "d/a")
     start(repo, run_dir)
@@ -242,7 +242,7 @@ def test_checkout_respects_a_conflicting_index_entry_outside_the_undo(env, monke
     piece = None
     if when == "other-piece":
         piece = "one"
-        monkeypatch.setattr(merge, "piece_files", lambda rec, piece: ["d/a", "mine.py"])
+        monkeypatch.setattr(pieces, "piece_files", lambda rec, piece: ["d/a", "mine.py"])
         stage_and_delete(repo, "d", "another piece")
     end(repo, p, run_dir, [])
     if when == "after-run":

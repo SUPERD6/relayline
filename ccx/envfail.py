@@ -1,0 +1,137 @@
+"""When a run failed because of the machine, not the task: a process that could not be started, a full disk, a sandbox
+prompt that was cancelled (kind `env`). How it is told from the CLI's own output, and what the person is told to fix."""
+from __future__ import annotations
+
+import re
+
+from . import gitconfig
+from .prompts import is_policy_line
+
+
+# Environment failures: the agent CLI could not start a process on this machine. Seen on Windows (2026-10-29
+# new-user walkthrough, codex-cli 0.164): "orchestrator_helper_launch_canceled: ShellExecuteExW failed to launch setup
+# helper: 1223" (1223 = the operation was cancelled, e.g. a UAC prompt), and CreateProcessWithLogonW error 267 (the
+# folder name is invalid). Matched only on an attempt that already failed (blocked / failed / an error), and only in
+# the CLI's own stderr / error, never in the sub-agent's summary: a task *about* CreateProcess that a cheap model
+# fails must still climb. Only the launcher's own markers count; a generic "CreateProcess ... failed" (one command
+# the model picked that could not start, say a missing `rg`) is the model's problem and still climbs.
+# A full disk is the one plain error among them: every other rung would meet it too.
+DISK_FULL = ("no space left on device", "disk quota exceeded", "disc quota exceeded",      # ENOSPC, EDQUOT (macOS: Disc)
+             "[winerror 112]", "not enough space on the disk")            # Windows, as Python and as Rust print it
+ENV_MARKERS = ("shellexecuteexw", "createprocesswithlogonw", "orchestrator_helper_launch",
+               "failed to launch setup helper",
+               *DISK_FULL,
+               "ccx launch failed",      # runners.execute: the agent's own process could not be started (#585: WinError 206)
+               "ccx launch refused")     # runners.execute: a .cmd shim would hand cmd.exe text it re-interprets (#713, `!` #729) or a line past its length limit (#728)
+
+
+def env_failure(status: str | None, ok: bool, kind: str | None, *texts: str | None) -> str | None:
+    """The line of the CLI's own output (stderr, its error) that shows a failed attempt was the machine's doing (see
+    ENV_MARKERS), else None. A successful attempt that merely mentions such words is never one."""
+    if not ((not ok and kind == "error") or status in ("blocked", "failed")):
+        return None
+    for text in texts:
+        for line in (text or "").splitlines():
+            # "exec_command failed: CreateProcess { ... `cmd` rejected: blocked by policy }" (or "... `rg x` rejected:
+            # policy forbids commands starting with `rg`") is the sandbox's policy saying no, not a process that could
+            # not start. "Rejected(" alone is no such refusal (2026-10-31 eval pg1, codex-cli 0.164.0: the launcher's
+            # own failure comes wrapped the same way, 'CreateProcess { message: "Rejected(\"Failed to create unified
+            # exec process: orchestrator_helper_launch_canceled: ShellExecuteExW failed to launch setup helper:
+            # 1223\")" }'; skipping every "Rejected" let 13 units climb and be resumed)
+            if is_policy_line(line) or _POLICY_SHAPE.search(line):
+                continue
+            # the refused command's own text is the model's words (`rg CreateProcessWithLogonW src`): never a marker
+            hit = _ENV_RE.search(_QUOTED_CMD.sub("``", line))
+            if hit:
+                # a long router line (timestamp, CreateProcess wrapper) would lose its error code at 240 characters:
+                # keep from just before the launcher's own words, so "... setup helper: 1223" survives. Located on
+                # the line itself (case-insensitive regex), not on a lower-cased copy whose length may differ
+                found = _ENV_RE.search(line.strip())
+                line = line.strip()
+                start = max(0, found.start() - 60) if found and len(line) > 240 else 0
+                return line[start:start + 240]
+    return None
+
+
+_ENV_RE = re.compile("|".join(re.escape(m) for m in ENV_MARKERS), re.IGNORECASE)
+_QUOTED_CMD = re.compile(r"`[^`\n]*`")
+_POLICY_SHAPE = re.compile(r"`\s*rejected:\s", re.IGNORECASE)    # "`<command>` rejected: <the policy's reason>"
+# 1223 = Windows' ERROR_CANCELLED; named only as the launcher's code ("... setup helper: 1223", "ShellExecuteExW
+# failed: 1223": after a colon, on a line with a launcher marker), never a date, run id or timestamp holding it
+_UAC_CODE = re.compile(r":\s*1223(?![\w.])")
+
+
+def disk_full(err: str | None) -> bool:
+    return any(m in (err or "").lower() for m in DISK_FULL)
+
+
+def env_cause(err: str | None, agent: str | None = "codex") -> str:
+    """The receipt's name for a known environment failure ("" when ccx knows no name for it): a full disk, or Codex's
+    sandbox setup helper cancelled (orchestrator_helper_launch_canceled / "setup helper: 1223", Windows' "the operation
+    was cancelled by the user"), i.e. its elevation (UAC) prompt was cancelled. Those are Codex's own launcher words,
+    so other agents get no such name (the hint, needs_lead and `ccx ui` agree on this)."""
+    err = err or ""
+    if disk_full(err):
+        return "the disk, or this user's disk quota, is full"
+    if agent != "codex" or not ("launch_canceled" in err.lower() or (_UAC_CODE.search(err) and _ENV_RE.search(err))):
+        return ""
+    return "sub-agent environment problem: sandbox authorization was cancelled (Windows error 1223)"
+
+
+def env_hint(record: dict) -> str:
+    agent, rid = record.get("to") or "the agent", record["run_id"]
+    if record.get("git_held"):
+        return ("the sub-agent's own answer is in the summary, its work is where it left it and nothing checked it; "
+                f"first a person {gitconfig.way_out(record)}; after that "
+                f"`ccx resume {rid}{' --env-fixed' if gitconfig.not_kept(record) else ''}` goes on and checks it, or "
+                f"`ccx verify {rid} --ok 1|0` says what came of it")
+    why = record.get("env_error") or "a process could not be started"
+    cause = env_cause(record.get("env_error"), agent)
+    if disk_full(why):
+        fix = "free space (or raise the quota) where this folder, the hub and the temp folder are"
+    elif cause:
+        fix = ("the current (elevated) Windows sandbox mode needs one UAC approval: run `codex` once yourself in this "
+               "folder and allow the prompt, or switch Codex to `[windows] sandbox = \"unelevated\"`; keep CODEX_HOME "
+               "outside a temp folder")
+    elif "ccx launch refused" in why and "command line is too long" in why:
+        var = f"CCX_{agent.upper()}_BIN"
+        fix = (f"ccx did not start `{agent}` because it is only reachable through a `.cmd` shim and the command line "
+               f"is over what cmd.exe allows (about 8100 characters), nothing ran: set `{var}` to the native "
+               "executable (.exe), or shorten the arguments")
+    elif "ccx launch refused" in why:
+        var = f"CCX_{agent.upper()}_BIN"
+        fix = (f"ccx did not start `{agent}` because it is only reachable through a `.cmd` shim and an argument holds a "
+               f"character cmd.exe would re-interpret, nothing ran: set `{var}` to the native executable (.exe)")
+    elif "ccx launch failed" in why:
+        fix = (f"ccx could not start the `{agent}` process at all (see the error, e.g. Windows `[WinError 206]` = a "
+               "command line over 32767 characters): fix that, nothing ran")
+    elif agent == "codex":
+        fix = ("run `codex` once yourself in this folder and let it finish setting up its Windows sandbox (error 1223 "
+               "means its permission prompt was cancelled; 267, a working folder it cannot use), and keep CODEX_HOME "
+               "outside a temp folder")
+    else:
+        fix = f"check that `{agent}` can run shell commands in this folder on its own"
+    return ((cause[0].upper() + cause[1:] + ". " if cause else "") +
+            f"{agent} {'could not write' if disk_full(why) else 'could not start a process'} on this machine ({why}): an environment problem, not the task, so "
+            f"ccx did not move up to a pricier model, retry or resume. Tell the person; once they fixed it: "
+            f"{fix}; then `ccx resume {rid} --env-fixed`")
+
+
+def env_refusal(prev: dict) -> dict | None:
+    """`ccx resume` of a run that stopped on an environment failure (kind env), without --env-fixed: what it prints
+    instead of paying for another attempt that meets the same wall (2026-10-31 eval pg1: the lead resumed twice on
+    "the shell failure may be transient. Retry."). The same for one, of any kind, whose hold could be written nowhere
+    (#1656; `holds.free` refuses the others that are held). None for any other run."""
+    unkept = gitconfig.not_kept(prev)
+    if not unkept and (prev.get("kind") != "env" or prev.get("git_held")):
+        return None
+    rid = prev["run_id"]
+    cause = ("ccx could not write down that git is held there until a person has looked" if unkept else
+             env_cause(prev.get("env_error"), prev.get("to")) or "the sub-agent could not start a process here")
+    return {"run_id": rid, "ok": False, "kind": "env", "resumed": False, "env_error": prev.get("env_error"),
+            "needs_lead": f"env: {cause}; not resumed (nothing was spent): tell the person, and once they fixed "
+                          f"it, `ccx resume {rid} --env-fixed`",
+            "hint": env_hint(prev),
+            "recap": f"ccx resume {rid}: refused, its run stopped on "
+                     f"{'a changed git config' if unkept else 'an environment problem'} (kind {prev.get('kind')}); "
+                     f"next: tell the person, after their fix `ccx resume {rid} --env-fixed`"}

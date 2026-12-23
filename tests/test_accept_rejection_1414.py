@@ -840,10 +840,10 @@ class TestConcurrentDecision(RejectEnv):
         self.assertEqual(self.rec(child)["resumed_from"], first)
 
     def test_queue_resume_holds_parent_before_archive_but_not_during_execution(self):
-        from ccx import delegate, oslock, sessionguard
+        from ccx import archive, delegate, oslock
 
         _, _, first = self.first_done_second_waiting("--mode", "read")
-        start, execute = sessionguard.start, delegate.execute
+        start, execute = archive.start_resumed, delegate.execute
         observed = []
 
         def parent_locked():
@@ -863,7 +863,7 @@ class TestConcurrentDecision(RejectEnv):
             observed.append(("execute", parent_locked()))
             return execute(*args, **kwargs)
 
-        with (mock.patch.dict("os.environ", self.env), mock.patch.object(sessionguard, "start", publish),
+        with (mock.patch.dict("os.environ", self.env), mock.patch.object(archive, "start_resumed", publish),
               mock.patch.object(delegate, "execute", run_agent)):
             self.assertEqual(cli.main(["resume", first, "repair", "--review", "off"]), 0)
         self.assertEqual(observed, [("before archive", True), ("execute", False)])

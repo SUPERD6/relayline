@@ -1,7 +1,7 @@
 """#1229: a `ccx q accept` cut off (killed, window closed, power gone) between its merge and its last record leaves the
 merge on the project's branch, unchecked and unrecorded. Right before each merge, accept writes down which piece it
 lands, into which branch, and where that branch was (one small file per branch, next to its merge lock,
-autonomy.landing); when that piece's outcome is recorded, the file goes. A file still there at the next accept means
+landing.landing); when that piece's outcome is recorded, the file goes. A file still there at the next accept means
 the one that wrote it never finished: an accept into that branch stops and says so, with the two ways on, and the
 person chooses; an accept into another branch goes on and says in a line that the other branch has one. Nothing here
 changes a branch.
@@ -13,7 +13,7 @@ given `ccx q done --ok 1` before its accept is exactly the kind that gets cut of
 the branch that does), or the file cannot be read. Then it is dropped with a note; deleting the
 file always lets accepts through again, and the stop says where it is.
 #1254: `ccx autonomy merge --apply` (so L2's auto-merge) holds the same lock and looks at the same records before it
-commits or merges anything: it stops where an accept would (autonomy.merge)."""
+commits or merges anything: it stops where an accept would (automerge.merge)."""
 from __future__ import annotations
 
 import hashlib
@@ -22,11 +22,11 @@ import os
 import time
 from pathlib import Path
 
-from . import autonomy
+from . import autonomy, landing
 
 
 def _stem(top: Path) -> str:
-    return autonomy._landing_name(top).removesuffix(".lock")
+    return landing._landing_name(top).removesuffix(".lock")
 
 
 def record_file(p, top: Path, ref: str) -> Path:
@@ -121,7 +121,7 @@ def settle(p, root: Path, top: Path, cut: dict, items: dict) -> bool:
 def _judge(p, root: Path, top: Path, f: Path, items: dict, now: str) -> tuple[dict | None, str]:
     """(what the record `f` says is unsettled, None when it does not hold any more; why not). `now`: the branch the
     project is on, which a renamed branch's record speaks for when that branch has the merge."""
-    from .accept import _came_in, _taken_out
+    from .stillthere import _came_in, _taken_out
     who = "a piece"
 
     def gone(why: str) -> tuple[None, str]:

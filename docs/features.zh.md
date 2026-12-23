@@ -337,7 +337,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
    默认还会新增日志保存行为与字段 `stdout_path`、`stderr_path`、`stdout_truncated`、`stderr_truncated`、
    `failed_cases`：每次检查的 stdout/stderr 合计最多 2 × 256 KiB，基线比较关闭时也生效。
    已有 `tail` 含义不变，详见[检查记录](check-baseline.zh.md)。
-   `ok` 保持执行层面的含义：`ccx/delegate.py` 的 `compact()` 根据 `exit_ok(record)` 计算，
+   `ok` 保持执行层面的含义：`ccx/receipt.py` 的 `compact()` 根据 `exit_ok(record)` 计算，
    再排除子智能体的 blocked/failed 状态和环境失败。`exit_ok()` 排除审查问题、审查失败、检查无法执行、
    没有改动和没有回答，却不排除 `check_failed`。所以 `ok=true`、检查失败和退出码 0 可以同时出现。
    `status` 是子智能体报告加已有收据调整，也不代表独立正确性判定。验收须看 `check`、`kind`、审查和未完成事项，
@@ -436,7 +436,15 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
 卡在哪一步）。`ccx doctor` 显示最近 7 天的硬超时次数。开局归档改由脱离钩子的无窗口后台进程执行；
 重叠进程用 OS 锁，遇忙跳过，失败不影响提示。开局收尾里要读全部历史的两步（给没人判的旧运行记“大概率对”，
 以及 `ccx ability` 的表）每个 hub 最多每 10 分钟做一次（#1288）：它们的耗时随账本增长。唯一看得见的差别：刚过 12 小时线的运行，会比以前多算 10 分钟以内“等你处理”
-（开局那句“N 件等你处理”和页面里），要马上判就跑 `ccx verify --sweep`。`CCX_NO_AUTO_ARCHIVE=1` 只关闭运行后归档；
+（开局那句“N 件等你处理”和页面里），要马上判就跑 `ccx verify --sweep`。从 #1689 起，这两步（连同清理过期的 `ccx now` 读取记录）、跑分、项目目录和新型号的检查，
+以及开局的两个数（等你处理的件数、目录里的项目数）改由另一个带自己锁的小后台进程做，hook 一开始就启动它；
+hook 只读它写的文件（等你处理件数的缓存和 `ccx/start-summary.json`），每个数都标明是几点算的（“14:05 统计”），
+所以数字可能晚一次开工。和 #1520 一样，账本变过、或者超过 10 分钟，等你处理的件数当场重算（后台进程每次开工后都会重算，
+所以很少过期；从 #1746 起，在这次开工之后有后台进程接着算、而且以前算过的情况下，当场重算最多占 2 秒里的 0.6 秒，超了就显示上一次的数和它的时间，新数由后台进程写给下一次；2026-12-22 在真实 hub 的副本上真跑过，数字见 `changes/fix-1746-waiting-share.decision.md`）；项目目录变过、或者摘要超过 6 小时，项目数当场重算（收尾仍在后台进程里做）。进程还在算时，下一次开工不另起、
+不打扰它。它最多跑 5 分钟就自己退出；上一次开工起的进程没写出结果就退了时，hook 像以前一样自己做收尾。这三种情况下开局会
+用一行说明原因，以及这次当场统计了哪些数。进程的出错和写不进的文件都记进 `ccx/hook-errors.jsonl`
+（“start summary”，`ccx doctor` 能看到）；第二个进程等半秒仍拿不到锁就直接退出，不算出错。
+`CCX_NO_START_SUMMARY=1` 让这些全部留在 hook 里。`CCX_NO_AUTO_ARCHIVE=1` 只关闭运行后归档；
 `CCX_NO_START_ARCHIVE=1` 关闭会话启动的归档 worker。设置、命令选项和 JSON 字段不变。
 这些路径只有离线 engineering check，尚未验证真实客户端行为。用 `python scripts/benchmark_hook_report.py`
 复现合成计时，见[结果](research/hook-report-speed.zh.md)。
@@ -641,7 +649,7 @@ long_prompt_mult`）。运行内部子智能体的请求没有逐条记录，仍
 不存在、读不开或窗口里没有行；Windows 路径太长、普通 `open` 打不开的，现在经 `usage._scan_path` 打开）、走 provider
 的运行、Codex 和 DeepSeek、其他 Claude 模型，以及 10 万 token 以下的 Haiku 请求。仍有的限制：内置子 agent 的请求不
 逐条加价（它们在别的文件里，按统一价算；Haiku 请求全是子 agent 的运行，如上面那三条流，不会因这次改动而变，#814）；
-被截停（`over_budget`、超时、`ccx stop`）或中途消失的尝试，用量只从 transcript 读回，不用 stream 的占位值；
+被截停（`over_budget`、超时、`ccx stop`、中途额度用完）或中途消失的尝试，用量只从 transcript 和它自己的子智能体的文件读回，不用 stream 的占位值（#1734）；
 没有 transcript（ephemeral 运行、审查、`ccx ask`）时花费记「未知」，不记 0：这次尝试保留输出流里确定的部分（输入和
 缓存数；输出记 0）作为已知下限，标 `usage_partial`；没有会话文件的 Codex 没有下限（自己的子智能体用量读不懂的 Codex 尝试也这样标，#1564）。花费上限（`--max-usd`、队列预算）
 按这个已知下限算，不会因为花费未知就停下；回执里的 `max_usd_unpriced` 写明上限只按已知部分算。CLI 自己说明了原因

@@ -536,19 +536,6 @@ def claude_reading_age(p) -> float | None:
     return (time.time() - max(r["ts"] for r in rs)) if rs else None
 
 
-def subscription_env(env: dict, scrub: bool = True, cfg: dict | None = None) -> dict:
-    """Use the CLI's own login, without inherited API endpoints or credentials from the lead: the suffixes and
-    every name on the list (ccx/childenv.py, #907). scrub=False ([security] env_scrub): the set before #907."""
-    from . import childenv
-    if not scrub:
-        return {k: v for k, v in env.items()
-                if k not in childenv.SUBSCRIPTION_OLD and not k.endswith(childenv.SUBSCRIPTION_SUFFIXES)}
-    if cfg is None:
-        from .config import load_config
-        cfg = load_config()
-    return childenv.for_subscription(env, cfg)
-
-
 def refresh_order() -> list[str]:
     """The subscriptions ccx reads quota for (adapter `quota_readable`), listed claude first as refresh, doctor and
     routing always have: the reverse of the adapter list, the order lead_identity checks leads in (#1199)."""

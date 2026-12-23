@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
 
-from ccx import autonomy, cli  # noqa: E402
+from ccx import automerge, autonomy, cli  # noqa: E402
 from ccx.config import paths  # noqa: E402
 import ccx.workspace as workspace  # noqa: E402
 
@@ -31,7 +31,7 @@ def stub_full_tree(monkeypatch, exc):
 def test_a_fingerprint_that_cannot_be_taken_refuses_the_preview(tmp_path, monkeypatch):
     repo, run_id = repo_with_run(tmp_path)
     calls = stub_full_tree(monkeypatch, OSError("no space left on device"))
-    out = autonomy.merge(paths(), run_id, L2)
+    out = automerge.merge(paths(), run_id, L2)
     assert calls, "the failure was not injected"
     assert out["can_merge"] is False and not out["merged"], out
     why = " ".join(out["why_not"])
@@ -44,7 +44,7 @@ def test_a_fingerprint_that_cannot_be_taken_does_not_commit_or_merge(tmp_path, m
     wt = Path(record_of(run_id)["cwd"])
     before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
     stub_full_tree(monkeypatch, OSError("no space left on device"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] is False and out["can_merge"] is False and out["why_not"], out
     assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip   # nothing committed
     assert "y2 = 2" not in (repo / "a.py").read_text(encoding="utf-8")
@@ -64,7 +64,7 @@ def test_the_second_look_before_the_commit_is_covered_too(tmp_path, monkeypatch)
         return real(cwd)
 
     monkeypatch.setattr(workspace, "full_tree", second_fails)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert len(n) == 2, n
     assert not out["merged"] and not out["can_merge"] and "temp folder is read-only" in " ".join(out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before and git(wt, "rev-parse", "HEAD") == tip
@@ -75,13 +75,13 @@ def test_interrupts_are_not_swallowed(tmp_path, monkeypatch, exc):
     repo, run_id = repo_with_run(tmp_path)
     stub_full_tree(monkeypatch, exc())
     with pytest.raises(exc):
-        autonomy.merge(paths(), run_id, L2)
+        automerge.merge(paths(), run_id, L2)
 
 
 def test_the_normal_path_is_unchanged(tmp_path):
     repo, run_id = repo_with_run(tmp_path)
-    assert autonomy.merge(paths(), run_id, L2)["can_merge"] is True
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    assert automerge.merge(paths(), run_id, L2)["can_merge"] is True
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"] and "y2 = 2" in (repo / "a.py").read_text(encoding="utf-8")
 
 
@@ -90,7 +90,7 @@ def test_a_run_with_no_fingerprint_keeps_its_old_reason(tmp_path):
     rec = record_of(run_id)
     rec["checked_tree"] = None
     (paths().runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
-    out = autonomy.merge(paths(), run_id, L2)
+    out = automerge.merge(paths(), run_id, L2)
     why = " ".join(out["why_not"])
     assert not out["can_merge"] and "cannot tell whether the content changed since the check" in why, out
     assert "read error" not in why
@@ -115,7 +115,7 @@ def test_an_unusable_temp_folder_refuses_instead_of_raising(tmp_path, monkeypatc
     wt = Path(record_of(run_id)["cwd"])
     before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
     calls = unusable_temp(monkeypatch)
-    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    out = automerge.merge(paths(), run_id, L2, apply=apply)
     assert calls, "the failure was not injected"
     why = " ".join(out["why_not"])
     assert out["can_merge"] is False and out["merged"] is False, out
@@ -135,7 +135,7 @@ def test_a_change_that_cannot_be_measured_is_refused_even_when_the_fingerprint_i
         raise OSError("no space left on device")
 
     monkeypatch.setattr(autonomy, "_numstat", broken)
-    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    out = automerge.merge(paths(), run_id, L2, apply=apply)
     why = " ".join(out["why_not"])
     assert out["can_merge"] is False and out["merged"] is False, out
     assert "cannot measure the change" in why and "no space left on device" in why, out
@@ -151,7 +151,7 @@ def test_an_interrupt_while_measuring_is_not_swallowed(tmp_path, monkeypatch):
 
     monkeypatch.setattr(autonomy, "_numstat", interrupted)
     with pytest.raises(KeyboardInterrupt):
-        autonomy.merge(paths(), run_id, L2)
+        automerge.merge(paths(), run_id, L2)
 
 
 def test_the_command_line_refuses_with_the_usual_exit_code_and_no_traceback(tmp_path, monkeypatch, capsys):

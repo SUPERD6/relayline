@@ -1,7 +1,7 @@
 """#1082: `repair` skips a run.json that is valid JSON but not an object; the other runs are still counted."""
 import json
 
-from ccx import ledger
+from ccx import ledger_repair
 from ccx.config import Paths
 from test_ccx import Env
 
@@ -29,13 +29,13 @@ class TestRepairNonObjectRunJson(Env):
         return folder / "run.json"
 
     def test_non_object_run_json_is_skipped(self):
-        good = ledger.repair(self.p, apply=False)
+        good = ledger_repair.repair(self.p, apply=False)
         bads = {f"bad{i}": self.add_bad(f"bad{i}", text)
                 for i, text in enumerate(["[]", "3", '"text"', "null", "[1, 2]", "true"])}
         before = {n: f.read_bytes() for n, f in bads.items()}
         for apply in (False, True):
             with self.subTest(apply=apply):
-                out = ledger.repair(self.p, apply=apply)
+                out = ledger_repair.repair(self.p, apply=apply)
                 self.assertEqual(out["applied"], apply)        # --apply really rewrote, not a silent preview
                 self.assertEqual(out["runs_fixed"], good["runs_fixed"])
                 self.assertEqual(out["runs"], good["runs"])

@@ -8,7 +8,7 @@ import time
 
 from test_recover_final_lock_1132 import FinalLockEnv
 
-from ccx import delegate, ledger, recover
+from ccx import delegate, ledger, receipt, recover
 
 GOOD = {"agent": "codex", "rung": "codex:m:low", "model": "m", "ok": True, "kind": "ok", "seconds": 2.0,
         "usage": {"input_tokens": 10, "cached_input_tokens": 4, "output_tokens": 5, "cache_write_tokens": 1},
@@ -151,8 +151,8 @@ class TestMaxUsdPart(AttemptsEnv):
         for name, (att, n) in {**SHAPES, "usual": ([GOOD, GOOD], 2)}.items():
             with self.subTest(name):
                 rec = {"attempts": att, "review": {"usd": 0.002}}
-                self.assertAlmostEqual(delegate._usd(rec, rec), 0.001 * n + 0.002)
-                self.assertAlmostEqual(delegate._spent(rec), 0.001 * n + 0.002)
+                self.assertAlmostEqual(receipt._usd(rec, rec), 0.001 * n + 0.002)
+                self.assertAlmostEqual(receipt._spent(rec), 0.001 * n + 0.002)
 
 
 class TestShowAny(AttemptsEnv):

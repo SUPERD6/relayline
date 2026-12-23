@@ -14,7 +14,7 @@ from test_autonomy import L2, git as agit, repo_with_run
 from test_ccx import FAKES
 from test_queue_accept import AcceptEnv, git
 
-from ccx import autonomy, ledger, queue as wq
+from ccx import automerge, autonomy, landing, ledger, queue as wq
 from ccx.accept import _top
 from ccx.config import Paths, paths
 from ccx.runners import pid_alive
@@ -173,7 +173,7 @@ class TestHolderGone(LockEnv):
         q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
         p = Paths(self.hub)
         p.state.mkdir(parents=True, exist_ok=True)
-        (p.state / (autonomy._landing_name(_top(self.work)) + ".who")).write_text(
+        (p.state / (landing._landing_name(_top(self.work)) + ".who")).write_text(
             json.dumps({"pid": os.getpid(), "since": time.time(), "what": "ccx q accept q9"}), encoding="utf-8")
         out = self.accept(q1, "--check", f'"{sys.executable}" -c "pass"')
         self.assertEqual([x["id"] for x in out["accepted"]], [q1], out)
@@ -227,12 +227,12 @@ class TestCannotLock(LockEnv):
         refused = OSError(getattr(en, "ENOLCK", en.EINVAL), "No locks available")
         target = "msvcrt.locking" if os.name == "nt" else "fcntl.flock"
         with mock.patch(target, side_effect=refused):
-            with self.assertRaises(autonomy._Unlockable):
-                autonomy._take_landing(p, autonomy._landing_name(self.work), 0.1)
+            with self.assertRaises(landing._Unlockable):
+                landing._take_landing(p, landing._landing_name(self.work), 0.1)
         for held in (en.EACCES, en.EWOULDBLOCK):            # what another holder looks like
             with mock.patch(target, side_effect=OSError(held, "held")):
-                with self.assertRaises(autonomy.Busy):
-                    autonomy._take_landing(p, autonomy._landing_name(self.work), 0.05)
+                with self.assertRaises(landing.Busy):
+                    landing._take_landing(p, landing._landing_name(self.work), 0.05)
 
     def test_a_lock_file_that_cannot_be_written_is_cannot_lock_not_a_crash(self):
         """A full disk (or a read-only share) while the lock file gets its first byte: as a file system without
@@ -258,9 +258,9 @@ class TestCannotLock(LockEnv):
             def __exit__(self, *exc):
                 return self.f.__exit__(*exc)
         with mock.patch("ccx.oslock.open", lambda *a, **k: Full(real(*a, **k)), create=True):
-            with self.assertRaises(autonomy._Unlockable):
-                autonomy._take_landing(p, autonomy._landing_name(self.work), 0.1)
-            with autonomy.landing(p, self.work, "x") as why:
+            with self.assertRaises(landing._Unlockable):
+                landing._take_landing(p, landing._landing_name(self.work), 0.1)
+            with landing.landing(p, self.work, "x") as why:
                 self.assertIn("no space left on device", why)
                 self.assertIn("do not start two accepts", why)
 
@@ -271,8 +271,8 @@ class TestCannotLock(LockEnv):
         self.repo()
         q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
         p = Paths(self.hub)
-        why = autonomy._Unlockable("OSError: [Errno 37] No locks available")
-        with mock.patch.object(autonomy, "_take_landing", side_effect=why):
+        why = landing._Unlockable("OSError: [Errno 37] No locks available")
+        with mock.patch.object(landing, "_take_landing", side_effect=why):
             out, code = accept(p, load_config(p), self.work, [q1], check=f'"{sys.executable}" -c "pass"')
         self.assertEqual(code, 0, out)
         self.assertEqual([x["id"] for x in out["accepted"]], [q1])
@@ -285,12 +285,12 @@ class TestCannotLock(LockEnv):
         self.repo()
         q1 = self.piece("one", {"a.txt": "a\n"}, check=None, record={"check": {"cmd": "x", "passed": True}})
         p = Paths(self.hub)
-        with autonomy.landing(p, self.work, "x"):           # the lock file exists from an earlier merge
+        with landing.landing(p, self.work, "x"):           # the lock file exists from an earlier merge
             pass
-        lock = p.state / autonomy._landing_name(_top(self.work))
+        lock = p.state / landing._landing_name(_top(self.work))
         lock.chmod(stat.S_IREAD)
         try:
-            self.assertIsNone(autonomy.landing_busy(p, _top(self.work)))
+            self.assertIsNone(landing.landing_busy(p, _top(self.work)))
             dry = self.accept(q1, "--dry-run")
             self.assertEqual([x["id"] for x in dry["plan"]], [q1])
             from ccx.ui import merge_preview
@@ -301,14 +301,14 @@ class TestCannotLock(LockEnv):
     def test_two_looks_at_once_do_not_call_each_other_busy(self):
         import threading
         p = Paths(self.hub)
-        name = autonomy._landing_name(self.work)
-        with autonomy.landing(p, self.work, "x"):           # the lock file exists
+        name = landing._landing_name(self.work)
+        with landing.landing(p, self.work, "x"):           # the lock file exists
             pass
-        mine = autonomy._take_landing(p, name, 0)           # another look, holding it for a moment
+        mine = landing._take_landing(p, name, 0)           # another look, holding it for a moment
         said = []
-        t = threading.Thread(target=lambda: said.append(autonomy.landing_busy(p, self.work)))
+        t = threading.Thread(target=lambda: said.append(landing.landing_busy(p, self.work)))
         t.start()
-        autonomy._let_go(mine)
+        landing._let_go(mine)
         t.join(timeout=30)
         self.assertEqual(said, [None])
 
@@ -316,9 +316,9 @@ class TestCannotLock(LockEnv):
 HOLD ="""import sys, time
 sys.path.insert(0, {root!r})
 from pathlib import Path
-from ccx import autonomy
+from ccx import automerge, autonomy, landing
 from ccx.config import paths
-with autonomy.landing(paths(), Path({repo!r}), "ccx q accept q1"):
+with landing.landing(paths(), Path({repo!r}), "ccx q accept q1"):
     open({gate!r} + ".held", "w").close()
     end = time.monotonic() + 60
     while not Path({gate!r}).exists() and time.monotonic() < end:
@@ -330,7 +330,7 @@ def test_autonomy_merge_meets_the_same_hold(tmp_path):
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(ledger.load_run(paths(), run_id)["cwd"])
     # the same name from either side: accept's project folder and autonomy's repository of the run's worktree
-    assert autonomy._landing_name(_top(repo)) == autonomy._landing_name(autonomy._repo_of(wt))
+    assert landing._landing_name(_top(repo)) == landing._landing_name(autonomy._repo_of(wt))
     gate = tmp_path / "gate"
     script = tmp_path / "hold.py"
     script.write_text(HOLD.format(root=str(ROOT), repo=str(repo), gate=str(gate)), encoding="utf-8")
@@ -338,16 +338,16 @@ def test_autonomy_merge_meets_the_same_hold(tmp_path):
     try:
         assert wait_for(lambda: Path(f"{gate}.held").exists() or h.poll() is not None) and h.poll() is None
         head = agit(repo, "rev-parse", "HEAD")
-        out = autonomy.merge(paths(), run_id, L2, apply=True)
+        out = automerge.merge(paths(), run_id, L2, apply=True)
         assert out["merged"] is False and out["can_merge"] is False, out
         assert BUSY in out["why_not"][0] and "ccx q accept q1" in out["why_not"][0], out
         assert agit(repo, "rev-parse", "HEAD") == head
         assert agit(wt, "status", "--porcelain")            # its edits were not even committed
-        assert autonomy.merge(paths(), run_id, L2)["can_merge"]     # the preview does not hold
+        assert automerge.merge(paths(), run_id, L2)["can_merge"]     # the preview does not hold
     finally:
         gate.write_text("go")
         h.wait(timeout=60)
-    done = autonomy.merge(paths(), run_id, L2, apply=True)
+    done = automerge.merge(paths(), run_id, L2, apply=True)
     assert done["merged"], done
 
 
@@ -355,15 +355,15 @@ def test_the_lock_is_kept_by_the_hub_not_the_project(tmp_path):
     # the project folder gets nothing new from it, so `git status` stays as it was
     repo, _ = repo_with_run(tmp_path)
     before = agit(repo, "status", "--porcelain", "--ignored")
-    with autonomy.landing(paths(), repo, "ccx q accept q7"):
-        said = autonomy.landing_busy(paths(), repo)
+    with landing.landing(paths(), repo, "ccx q accept q7"):
+        said = landing.landing_busy(paths(), repo)
         assert BUSY in said and f"process {os.getpid()}" in said and "ccx q accept q7" in said
         # a note a killed holder left behind names nobody
         gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True)
-        note = paths().state / (autonomy._landing_name(repo) + ".who")
+        note = paths().state / (landing._landing_name(repo) + ".who")
         note.write_text(json.dumps({"pid": int(gone.stdout), "since": time.time(), "what": "ccx q accept q9"}),
                         encoding="utf-8")
-        said = autonomy.landing_busy(paths(), repo)
+        said = landing.landing_busy(paths(), repo)
         assert BUSY in said and "q9" not in said and "process" not in said
-    assert autonomy.landing_busy(paths(), repo) is None
+    assert landing.landing_busy(paths(), repo) is None
     assert agit(repo, "status", "--porcelain", "--ignored") == before

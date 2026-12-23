@@ -235,7 +235,7 @@ def test_doctor_needs_one_tool_that_takes_work_not_both_official_ones(tmp_path, 
 def test_doctor_is_not_ready_when_auto_would_pick_a_tool_that_is_not_there(tmp_path, monkeypatch, capsys, only, says):
     """#1253 review: doctor asked "is anything installed that can work" while `--to auto` asks "is anything installed
     it may pick by itself". With only dsh, or only Antigravity without a model, doctor said ready (exit 0) and
-    `--to auto` went to the Codex that is not there. Now both ask commands.common.auto_installed: the official tools
+    `--to auto` went to the Codex that is not there. Now both ask pickable.auto_installed: the official tools
     fail as before, and the installed one says how to use it."""
     from ccx.commands.common import auto_pool
     from ccx.config import load_config, paths

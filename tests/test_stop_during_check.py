@@ -10,7 +10,7 @@ from unittest import mock
 
 from test_stop import StopEnv, wait_for
 
-from ccx import autonomy, ledger, stop as stop_mod
+from ccx import automerge, ledger, stop as stop_mod
 from ccx.config import Paths
 from ccx.runners import pid_alive
 
@@ -141,7 +141,7 @@ class TestStopDuringCheck(StopEnv):
         self.assertEqual(len(self.codex_calls()), 1, "a fix round started after the stop")
         self.assertEqual(len(self.reviews()), 1)
         self.assertEqual([x["kind"] for x in self.ledger_rows(run_id)], ["user_stopped"])
-        m = autonomy.merge(Paths(self.hub), run_id, {"level": "L2", "auto_merge": True}, {})
+        m = automerge.merge(Paths(self.hub), run_id, {"level": "L2", "auto_merge": True}, {})
         self.assertFalse(m["can_merge"])
         self.assertTrue(any("stop was requested" in w for w in m["why_not"]), m["why_not"])
 
@@ -198,7 +198,7 @@ class TestStopDuringCheck(StopEnv):
         self.assertEqual([x["kind"] for x in self.ledger_rows(run_id)], ["review_issues"])
         self.assertNotIn("stop_requested", self.ledger_rows(run_id)[0])   # the row's fields are as they always were
         self.assertEqual(len(self.codex_calls()), 1)                      # no fix round
-        m = autonomy.merge(Paths(self.hub), run_id, {"level": "L2", "auto_merge": True}, {})
+        m = automerge.merge(Paths(self.hub), run_id, {"level": "L2", "auto_merge": True}, {})
         self.assertFalse(m["can_merge"])
 
 
@@ -241,10 +241,10 @@ class TestStopFileAndNoReview(StopEnv):
                                 "attempts": [], "check": {"passed": True}, "review": {"verdict": "pass"},
                                 "ts": time.time()})
         info = {"level": "L2", "auto_merge": True}
-        before = autonomy.merge(Paths(self.hub), run_id, info, {})
+        before = automerge.merge(Paths(self.hub), run_id, info, {})
         self.assertFalse(any("stop was requested" in w for w in before["why_not"]), before["why_not"])
         (d / "stop.request").write_text("{}", encoding="utf-8")
-        after = autonomy.merge(Paths(self.hub), run_id, info, {})
+        after = automerge.merge(Paths(self.hub), run_id, info, {})
         self.assertFalse(after["can_merge"])
         self.assertTrue(any("stop was requested" in w for w in after["why_not"]), after["why_not"])
 

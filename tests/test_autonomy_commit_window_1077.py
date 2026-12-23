@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
 
-from ccx import autonomy  # noqa: E402
+from ccx import automerge, autonomy  # noqa: E402
 from ccx.config import paths  # noqa: E402
 from ccx.workspace import full_tree, undo_snapshot  # noqa: E402
 
@@ -35,7 +35,7 @@ def test_a_write_between_the_comparison_and_the_commit_is_not_merged(tmp_path, m
     wt = Path(record_of(run_id)["cwd"])
     before = git(repo, "rev-parse", "HEAD")
     done = write_during(monkeypatch, wt, ("add", "-A"), lambda: (wt / "late.py").write_text("z = 1\n", encoding="utf-8"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert done and not out["merged"] and not out["can_merge"], out
     assert any("提交的内容和检查过的不一致" in x and "what was committed is not what the check" in x for x in out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before                       # the target branch did not move
@@ -54,7 +54,7 @@ def test_a_write_after_the_add_stays_out_of_the_commit_and_the_merge_is_of_the_c
         with (wt / "a.py").open("a", encoding="utf-8") as f:
             f.write("z = 1\n")
     done = write_during(monkeypatch, wt, ("commit",), edit)     # after `git add -A`: committed only if it was staged
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert done, "the write was not injected"
     # the edit came after the add, so the commit still holds the checked content: merged without it
     assert out["merged"], out
@@ -75,7 +75,7 @@ def test_a_failed_git_add_is_not_committed_or_merged(tmp_path, monkeypatch):
         return real(cwd, *args, **kw)
 
     monkeypatch.setattr(autonomy, "_git", failing)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert seen, "the failure was not injected"
     assert not out["merged"] and not out["can_merge"], out
     assert any("could not commit the worktree" in x and "git add -A failed" in x for x in out["why_not"]), out
@@ -94,7 +94,7 @@ def test_only_untracked_files_are_committed_and_merged_even_when_git_hides_them(
     (paths().runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
     git(repo, "config", "status.showUntrackedFiles", "no")   # shared with the worktree through the common config
     assert git(wt, "status", "--porcelain") == ""             # what the old check looked at: nothing to commit
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"], out
     assert (repo / "new.py").read_text(encoding="utf-8") == "n = 1\n" * 5
 
@@ -116,7 +116,7 @@ def test_work_committed_already_is_merged_at_the_commit_that_was_checked(tmp_pat
         return ok
 
     monkeypatch.setattr(autonomy, "committed_matches", late_commit)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert injected, "the later commit was not injected"
     assert out["merged"], out
     assert not (repo / "later.py").exists()                                      # not merged
@@ -133,7 +133,7 @@ def test_work_committed_already_but_changed_by_a_later_commit_is_not_merged(tmp_
     git(wt, "add", "later.py")
     git(wt, "commit", "-qm", "after the check")
     before = git(repo, "rev-parse", "HEAD")
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert not out["merged"], out
     assert git(repo, "rev-parse", "HEAD") == before
 
@@ -159,7 +159,7 @@ def test_a_ccx_folder_the_run_did_not_touch_does_not_stop_the_merge(tmp_path, tr
     wt = Path(record_of(run_id)["cwd"])
     if tracked:
         track_ccx_file(repo, run_id, wt)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert out["merged"], out
 
 
@@ -170,7 +170,7 @@ def test_a_write_to_a_tracked_ccx_file_in_the_window_is_not_merged(tmp_path, mon
     before = git(repo, "rev-parse", "HEAD")
     done = write_during(monkeypatch, wt, ("add", "-A"),
                         lambda: (wt / ".ccx" / "notes.md").write_text("changed in the window\n", encoding="utf-8"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert done, "the write was not injected"
     assert not out["merged"] and any("not what the check and review saw" in x for x in out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before and git(repo, "show", "HEAD:.ccx/notes.md") == "n"
@@ -185,7 +185,7 @@ def test_a_new_ccx_file_in_the_window_is_not_merged(tmp_path, monkeypatch):
         (wt / ".ccx").mkdir(exist_ok=True)
         (wt / ".ccx" / "autonomy.toml").write_text('level = "L2"\n', encoding="utf-8")
     done = write_during(monkeypatch, wt, ("add", "-A"), write)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert done, "the write was not injected"
     assert not out["merged"] and any("not what the check and review saw" in x for x in out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before and not (repo / ".ccx").exists()
@@ -206,7 +206,7 @@ def test_a_commit_that_fails_without_a_word_is_an_error_not_a_success(tmp_path, 
     monkeypatch.setattr(autonomy, "_git", silent)
     err = autonomy.commit_worktree(wt, "x")                  # what `ccx q accept` calls
     assert seen and err and "git commit failed" in err, err
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert len(seen) == 2, "the commit was not stubbed in the merge"
     assert not out["merged"] and any("could not commit the worktree" in x and "git commit failed" in x
                                      for x in out["why_not"]), out
@@ -221,7 +221,7 @@ def test_a_commit_that_came_and_went_on_the_branch_while_committing_is_not_merge
     def other_commit():     # plumbing, so the staged files stay staged: an empty commit on top of HEAD
         git(wt, "update-ref", "HEAD", git(wt, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "someone else's"))
     done = write_during(monkeypatch, wt, ("commit",), other_commit)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert done, "the commit was not injected"
     assert not out["merged"] and any("the branch moved while the worktree was being committed" in x
                                      for x in out["why_not"]), out
@@ -240,7 +240,7 @@ def test_a_commit_with_two_parents_is_not_merged(tmp_path):
     rec = record_of(run_id)
     rec["checked_tree"] = full_tree(wt)
     (paths().runs / run_id / "run.json").write_text(json.dumps(rec), encoding="utf-8")
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     assert not out["merged"] and not out["can_merge"], out
     assert any("parents" in x for x in out["why_not"]), out
     assert git(repo, "rev-parse", "HEAD") == before
@@ -251,7 +251,7 @@ def test_the_next_step_after_a_mismatch_keeps_the_reminder_that_a_resume_does_no
     repo, run_id = repo_with_run(tmp_path)
     wt = Path(record_of(run_id)["cwd"])
     done = write_during(monkeypatch, wt, ("add", "-A"), lambda: (wt / "late.py").write_text("z = 1\n", encoding="utf-8"))
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     why = " ".join(out["why_not"])
     assert done and "#1071" in why and "show " in why and " diff " in why and "commit hook" in why, out
 
@@ -260,7 +260,7 @@ def test_git_that_cannot_read_the_commit_is_not_reported_as_a_change(tmp_path, m
     repo, run_id = repo_with_run(tmp_path)
     real = autonomy.committed_matches                                # kept before the stand-in goes in
     monkeypatch.setattr(autonomy, "committed_matches", lambda *a: None)
-    out = autonomy.merge(paths(), run_id, L2, apply=True)
+    out = automerge.merge(paths(), run_id, L2, apply=True)
     why = " ".join(out["why_not"])
     assert not out["merged"] and "cannot tell what was committed" in why and "changed while" not in why, out
     assert " diff " not in why                                       # no diff to point at when nothing was read

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import accept, autonomy, delegate, leadview
+from ccx import accept, automerge, delegate, leadview
 from ccx.assessment import assess, why_stop
 from ccx.commands import workqueue
 from ccx.config import Paths, paths
@@ -174,7 +174,7 @@ def rewrite(run_id, **kw):
 
 def test_a_clean_merge_preview_only_gains_the_field(tmp_path):
     repo, run_id = repo_with_run(tmp_path)
-    out = autonomy.merge(paths(), run_id, L2)
+    out = automerge.merge(paths(), run_id, L2)
     said = out.pop("assessment")
     assert said == {"version": 1, "execution": "finished", "delivery": "done", "check": "passed",
                     "review": "passed", "decision": "pending", "revision": "same"}
@@ -199,7 +199,7 @@ def test_a_clean_merge_preview_only_gains_the_field(tmp_path):
 def test_the_merge_preview_refuses_what_assess_refuses(tmp_path, change, why):
     repo, run_id = repo_with_run(tmp_path)
     rewrite(run_id, **change)
-    out = autonomy.merge(paths(), run_id, L2)
+    out = automerge.merge(paths(), run_id, L2)
     assert not out["can_merge"] and any(why in x for x in out["why_not"]), out["why_not"]
     assert out["assessment"]["version"] == 1
 
@@ -213,7 +213,7 @@ def test_the_merge_preview_refuses_what_assess_refuses(tmp_path, change, why):
 def test_one_reason_each_where_the_records_fields_said_it_already(tmp_path, change, said):
     repo, run_id = repo_with_run(tmp_path)
     rewrite(run_id, **change)
-    why = autonomy.merge(paths(), run_id, L2)["why_not"]
+    why = automerge.merge(paths(), run_id, L2)["why_not"]
     key = "check" if "check" in change else "review" if "review" in change else "sub-agent"
     assert any(said in x for x in why) and sum(key in x for x in why) == 1, why
 
@@ -221,7 +221,7 @@ def test_one_reason_each_where_the_records_fields_said_it_already(tmp_path, chan
 def test_a_check_on_edited_tests_still_merges_as_before(tmp_path):
     repo, run_id = repo_with_run(tmp_path)
     rewrite(run_id, check={"cmd": "true", "passed": True, "exit": 0, "covers": EDITED})
-    out = autonomy.merge(paths(), run_id, L2)
+    out = automerge.merge(paths(), run_id, L2)
     assert out["assessment"]["check"] == "weak" and out["can_merge"], out.get("why_not")
 
 

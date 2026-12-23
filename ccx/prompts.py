@@ -300,10 +300,13 @@ POLICY_MARKERS = ("blocked by policy",)
 
 def is_policy_line(line: str) -> bool:
     """A line of the CLI's own output saying its sandbox policy refused a command (any case: the policy retry and
-    delegate.env_failure read the same lines the same way)."""
+    envfail.env_failure read the same lines the same way)."""
     low = line.lower()
     return any(m in low for m in POLICY_MARKERS)
 
 
 def _policy_rejections(text: str) -> list[str]:
     return [ln.strip()[:300] for ln in text.splitlines() if is_policy_line(ln)][:3]
+
+# ccx batch --merge: added to the fix round of a merged run (`Request.finish_note`)
+REVIEW_LINE = " Begin the summary with one `[id] done|partial|failed: ...` line for each piece the fix touched."

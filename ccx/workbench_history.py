@@ -7,6 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import ledger, workspace
+from .gitpaths import _owner
 
 
 def is_side(rec):
@@ -34,25 +35,6 @@ def side_derived(rid, observed):
         if is_side(rec):
             return True
     return False
-
-
-def _owner(cwd: Path) -> Path:
-    """Read the common directory of ordinary linked Git worktrees without running Git on a poll. Each run's own
-    folder decides: never this process's CHECKPOINT_ROOT, which names one project for a whole command."""
-    for base in (cwd, *cwd.parents):
-        marker = base / ".git"
-        if marker.is_dir():
-            return base.resolve()
-        if marker.is_file():
-            line = marker.read_text(encoding="utf-8").strip()
-            if not line.startswith("gitdir: "):
-                raise ValueError("invalid worktree")
-            gitdir = (base / line[8:]).resolve()
-            common = gitdir / "commondir"
-            if common.is_file():
-                gitdir = (gitdir / common.read_text(encoding="utf-8").strip()).resolve()
-            return gitdir.parent
-    return cwd.resolve()
 
 
 def checkpoint(rec):

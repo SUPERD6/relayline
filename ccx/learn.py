@@ -12,19 +12,21 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
-import json
 import math
 import os
 import sys
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
 from . import holds, readscope, tailread
 from .config import Paths, data_dir
-from .runners import AsksFirst, cli_version, git_exe
+from .ledger import Patience, read_record
+from .metering import REFUSED_ON_THE_SPOT, _no_price, cost_unknown, used_tokens_unpriced  # noqa: F401 — moved there, old names kept (#1589)
+from .runners import cli_version, AsksFirst, git_exe
 from .rungs import split_rung
 
 REPO_SKILLS = data_dir("skills")
@@ -69,20 +71,27 @@ RUBRIC_KEYS = ("files", "coupling", "clarity", "risk", "novelty")
 
 
 def difficulty(p: Paths, rubric: dict) -> int:
-    tr = module(p, "routing")
-    return tr.difficulty(int(rubric.get("files", 1)), rubric.get("coupling", "one"),
-                         rubric.get("clarity", "spec"), rubric.get("risk", "low"),
-                         rubric.get("novelty", "pattern"))
+    with _asking(p):
+        tr = module(p, "routing")
+        points = getattr(tr, "POINTS", {})
+    said = [rubric.get(k, d) for k, d in (("coupling", "one"), ("clarity", "spec"), ("risk", "low"), ("novelty", "pattern"))]
+    for k, v in zip(("coupling", "clarity", "risk", "novelty"), said):    # a batch file's own value: no broken skill
+        if k in points and v not in points[k]:
+            raise ValueError(f"{k} is one of {', '.join(points[k])}, not {v!r}")
+    return _call(tr.difficulty, int(rubric.get("files", 1)), *said)[0]
 
 
 def combine_difficulty(p: Paths, b_rubric, minutes, lead: str | None) -> dict:
     """b from the rubric and/or human minutes plus the lead's learned bias (older skill copy: rubric only)."""
-    tr = module(p, "routing")
-    if not hasattr(tr, "combine_difficulty"):
+    with _asking(p):
+        tr = module(p, "routing")
+        knows = hasattr(tr, "combine_difficulty")
+        bias = tr.lead_bias(tr.load_state(), lead) if knows else 0.0
+    if not knows:
         if b_rubric is None:
             raise ValueError("this task-routing copy needs the rubric (no --minutes support)")
         return {"b": float(b_rubric), "parts": {"rubric": float(b_rubric)}}
-    return tr.combine_difficulty(b_rubric, minutes, tr.lead_bias(tr.load_state(), lead))
+    return _call(tr.combine_difficulty, b_rubric, minutes, bias)[0]
 
 
 def model_tradeoff(tradeoff):
@@ -103,8 +112,33 @@ RELINK = "`ccx skills install --replace --apply` links ccx's own copy"
 
 
 class SkillError(RuntimeError):
-    """A TypeError inside the installed skill script (#1565). A RuntimeError, so a command line prints it as its error
-    (cli.main); the TypeError is its __cause__."""
+    """An error inside the installed skill script (#1565). A RuntimeError, so a command line prints it as its error
+    (cli.main); the first error is its __cause__."""
+
+
+@contextmanager
+def _asking(p: Paths | None) -> Iterator[None]:
+    """Around a question to task-routing that no error answers: whatever is raised comes out as a SkillError that names the
+    script (#1757)."""
+    script = "task-routing"
+    try:
+        script = _skill_file(p, "routing")
+        yield
+    except SkillError:
+        raise
+    except Exception as e:
+        at = traceback.extract_tb(e.__traceback__)[-1]
+        relink = "" if isinstance(e, OSError) else f"; {RELINK}"
+        raise SkillError(f"the installed skill script {script} cannot be used: {type(e).__name__}: {e} "
+                         f"(at {Path(at.filename).name}:{at.lineno}){relink}") from e
+
+
+def _say(e: SkillError, failed=None) -> None:
+    """What broke goes to `failed`, the caller that notes it; without one, to stderr."""
+    if failed:
+        failed(e)
+    else:
+        print(f"ccx: {e}", file=sys.stderr)
 
 
 def _skill_path(fn) -> str:
@@ -120,7 +154,7 @@ def _call(fn, *args, **kw) -> tuple:
     """Call a skill function with those of `kw` its signature takes -> (result, names left out). An older installed
     copy takes fewer; no error is read as a sign of that, so the function is called once and its own error comes out
     (#1565). One without a readable signature gets everything. None, {} or a default (_NOT_SAID) says nothing, so leaving
-    it out is not named."""
+    it out is not named. A ValueError is an answer (no rung is left), any other error a broken copy (#1757)."""
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
@@ -130,10 +164,12 @@ def _call(fn, *args, **kw) -> tuple:
     left_out = [k for k, v in kw.items() if k not in params and v not in (None, {}, _NOT_SAID.get(k))]
     try:
         return fn(*args, **{k: v for k, v in kw.items() if k in params}), left_out
-    except TypeError as e:
+    except ValueError:
+        raise
+    except Exception as e:
         at = traceback.extract_tb(e.__traceback__)[-1]
         raise SkillError(f"the installed skill script {_skill_path(fn)} failed in {getattr(fn, '__name__', fn)}(): "
-                         f"TypeError: {e} (at {Path(at.filename).name}:{at.lineno}); {RELINK}") from e
+                         f"{type(e).__name__}: {e} (at {Path(at.filename).name}:{at.lineno}); {RELINK}") from e
 
 
 def _not_considered(fn, left_out: list[str]) -> dict:
@@ -145,19 +181,39 @@ def _not_considered(fn, left_out: list[str]) -> dict:
                               f"skill copy {_skill_path(fn)} is older and does not take them; {RELINK})"}
 
 
-def not_routine(p: Paths, agent: str, model: str, effort: str) -> str:
+def not_routine(p: Paths, agent: str, model: str, effort: str, failed=None) -> str:
     """The effort for a review or for work at risk critical: `effort`, or the model's weakest one, no weaker, that
-    priors.toml does not mark `routine` (a low effort whose ability is only guessed) when it is."""
-    try:
-        rows = [r for r in module(p, "routing").load_priors()["rungs"] if (r["agent"], r["model"]) == (agent, model)]
-    except Exception:  # noqa: BLE001 — no routing skill, or a broken copy: nothing is marked
-        return effort
+    priors.toml does not mark `routine` (a low effort whose ability is only guessed) when it is. Where the installed
+    table cannot be read (`failed`: see _say) or does not have that effort (an older copy), ccx's own table says (#1759)."""
+    rows = []
+    for at in (p, None):                         # the installed one, ccx's own
+        try:
+            with _asking(at):
+                own = _skill_file(None, "routing")
+                if not at and _skill_file(p, "routing").samefile(own):
+                    break
+                tr = module(p, "routing") if at else _load(str(own), str(p.hub))
+                rows = [r for r in _table(tr)["rungs"] if (r["agent"], r["model"]) == (agent, model)]
+                if any(r["effort"] == effort for r in rows):
+                    break
+        except SkillError as e:
+            _say(e, failed)
     marked = max((r["theta"] for r in rows if r["effort"] == effort and r.get("routine")), default=None)
     if marked is None:
         return effort
     # a model that replaced two old ones (`ccx models use`) has the rungs of both: never down to the weaker one's
     return min((r for r in rows if not r.get("routine") and r["theta"] >= marked), key=lambda r: r["theta"],
                default={"effort": effort})["effort"]
+
+
+def _table(tr) -> dict:
+    """The price table. One without rungs, or with a rung that lacks what every reader needs, raises here, as one that
+    cannot be parsed does: not later, in the middle of the work (#1757)."""
+    pri = tr.load_priors()
+    for r in pri["rungs"]:
+        r["agent"], r["model"], r["effort"], r["theta"] + 0.0
+    pri["prices"].keys()
+    return pri
 
 
 def _own_prices(p: Paths) -> Callable[[str, str], dict | None]:
@@ -179,7 +235,7 @@ def _own_prices(p: Paths) -> Callable[[str, str], dict | None]:
 def _priors(p: Paths, tr) -> dict:
     """The price table, with the price a person wrote ([providers.<name>] prices) for a model `ccx models use` put in use:
     it comes before the published one, and a model with one is no longer estimated."""
-    pri = tr.load_priors()
+    pri = _table(tr)
     put_in_use = pri.get("agent_prices")
     if not put_in_use:
         return pri
@@ -216,8 +272,10 @@ def pick(p: Paths, b: float, agents: list[str], tradeoff: str, verifiable: bool 
     """-> {rung, agent, model, effort, ladder:[rung...], p, advice, b}, and `not_considered` (a sentence) when an older
     installed skill copy could not take everything. With `allow`, raises ValueError when no allowed rung is left for
     `agents`. At risk critical never a `routine` rung (see `not_routine`)."""
-    tr = module(p, "routing")
-    pri, st = _listed(_priors(p, tr), allow, careful=risk == "critical"), tr.load_state()
+    with _asking(p):
+        tr = module(p, "routing")
+        pri, st = _priors(p, tr), tr.load_state()
+    pri = _listed(pri, allow, careful=risk == "critical")
     res, left_out = _call(tr.route, b, pri, st, agents, tradeoff=model_tradeoff(tradeoff), verifiable=verifiable,
                           max_escalations=max_escalations, mode=mode, kind=kind or task_kind(mode),
                           quota=known_quota(quota, p), risk=risk or "low")
@@ -251,8 +309,9 @@ def self_vs_delegate(p: Paths, b: float, lead: str, best_rung: str, ctx_tokens: 
                      tradeoff: str = "balanced", lead_ctx: int = 0) -> dict:
     """Section 4.4 of the plan: what doing it yourself costs (context you'd carry for the rest of the session)
     vs delegating (brief + sub cost + read-back/review). Uses the routing skill's estimates."""
-    tr = module(p, "routing")
-    pri, st = _priors(p, tr), tr.load_state()
+    with _asking(p):
+        tr = module(p, "routing")
+        pri, st = _priors(p, tr), tr.load_state()
     agent = best_rung.split(":", 1)[0]
     tradeoff = model_tradeoff(tradeoff)
     res, no_route = _call(tr.route, b, pri, st, [agent], tradeoff=tradeoff)
@@ -268,12 +327,14 @@ def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tok
               kind: str = "code", risk: str = "low", lead_ctx: int = 0, allow=None) -> dict | None:
     """Self / the lead's built-in sub-agent / ccx (task-routing's three_way). Codex's quota is read from its own
     session logs unless given; Claude Code's logs carry no quota %, so it comes only from --quota."""
-    tr = module(p, "routing")
-    if not hasattr(tr, "three_way"):
-        return None                                      # an older installed skill copy
+    with _asking(p):
+        tr = module(p, "routing")
+        if not hasattr(tr, "three_way"):
+            return None                                  # an older installed skill copy
+        table, st = _priors(p, tr), tr.load_state()
     q = known_quota(quota, p)
     tradeoff = model_tradeoff(tradeoff)
-    pri, st = _listed(_priors(p, tr), allow, lead, risk == "critical"), tr.load_state()
+    pri = _listed(table, allow, lead, risk == "critical")
     out, left_out = _call(tr.three_way, b, pri, st, lead, delegate_agents, ctx_tokens, remaining_turns,
                           tradeoff=tradeoff, needs=tuple(needs), quota=q, kind=kind, risk=risk,
                           lead_ctx=lead_ctx)
@@ -353,9 +414,13 @@ def rated(p: Paths, agents: list[str]) -> list[str]:
 
 def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     """Next n stronger rungs of the same agent (escalation path for an explicit --model/--effort), then of the
-    agent it escalates to."""
-    tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    agent it escalates to. SkillError when the installed skill breaks."""
+    with _asking(p):
+        return _ladder_after(module(p, "routing"), rung, n)
+
+
+def _ladder_after(tr, rung: str, n: int) -> list[str]:
+    pri, st = _table(tr), tr.load_state()
     agent = rung.split(":", 1)[0]
     th = lambda r: r["theta"] + st["offsets"].get(tr.rung_key(r), 0.0)   # noqa: E731
     start_model = rung.split(":")[1] if rung.count(":") >= 2 else ""
@@ -392,34 +457,39 @@ def _with_cli(fn, *args, cli: str):
 
 
 def mark_unavailable(p: Paths, agent: str, model: str) -> None:
-    tr = module(p, "routing")
-    with tr._Lock(tr.state_path()):
-        st = tr.load_state()
-        _with_cli(tr.mark_unavailable, st, agent, model, cli=cli_version(agent))
-        tr.save_state(st)
+    with _asking(p):
+        tr = module(p, "routing")
+        with tr._Lock(tr.state_path()):
+            st = tr.load_state()
+            _with_cli(tr.mark_unavailable, st, agent, model, cli=cli_version(agent))
+            tr.save_state(st)
 
 
-def _off(tr, st: dict, agent: str, model: str, failed=None, **cli) -> bool:
+def _off(p: Paths, tr, st: dict, agent: str, model: str, failed=None, **cli) -> bool:
     """The skill's `unavailable`. When it breaks (#1565) nobody knows whether a mark still counts, so every mark does:
-    a model this account was seen not to have is not started on a guess. `failed` gets the error; without it, stderr."""
+    a model this account was seen not to have is not started on a guess. `failed`: see _say."""
     try:
-        return _call(tr.unavailable, st, agent, model, **cli)[0]
+        with _asking(p):
+            return _call(tr.unavailable, st, agent, model, **cli)[0]
     except SkillError as e:
-        if failed:
-            failed(e)
-        else:
-            print(f"ccx: {e}", file=sys.stderr)
+        _say(e, failed)
         return f"{agent}:{model}" in (st.get("unavailable") or {})
 
 
 def is_unavailable(p: Paths, agent: str, model: str, failed=None) -> bool:
     """A mark made under another CLI version is dropped here, so routing stops skipping the model too. `failed`: see
-    _off."""
+    _say."""
     try:
-        tr = module(p, "routing")
-        st, cli = tr.load_state(), cli_version(agent)
+        with _asking(p):
+            tr = module(p, "routing")
+            st = tr.load_state()
+    except SkillError as e:
+        _say(e, failed)
+        return False
+    try:
+        cli = cli_version(agent)
         key = f"{agent}:{model}"
-        off = _off(tr, st, agent, model, failed, cli=cli)
+        off = _off(p, tr, st, agent, model, failed, cli=cli)
         if key in (st.get("unavailable") or {}) and not off:
             with tr._Lock(tr.state_path()):
                 st = tr.load_state()
@@ -458,9 +528,21 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None, failed
     An agent the table rates under another name (`rated_as`, dsh: #885) is looked up there; which models this account
     can use is still its own (`unavailable` is keyed by `agent`).
     `allow` (security.allowed_models, #1059): a function model -> bool; a model it refuses is not a candidate, and the
-    order of the others is as it was. None = every model may be. `failed`: see _off."""
-    tr = module(p, "routing")
-    pri, st = tr.load_priors(), tr.load_state()
+    order of the others is as it was. None = every model may be. `failed`: see _say. No swap without the price table;
+    without the learned state (which other models are missing) there still is one: this model does not run at all."""
+    st: dict = {}
+    try:
+        with _asking(p):
+            tr = module(p, "routing")
+            pri = _table(tr)
+    except SkillError as e:
+        _say(e, failed)
+        return None
+    try:
+        with _asking(p):
+            st = tr.load_state()
+    except SkillError as e:
+        _say(e, failed)
     rows = _rated_rungs(pri, agent)
     base = next((r["theta"] for r in rows if r["model"] == model and r["effort"] == effort),
                 next((r["theta"] for r in rows if r["model"] == model), None))
@@ -470,7 +552,7 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None, failed
         return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
 
     def there(m):
-        return not _off(tr, st, agent, m, failed) and (allow is None or allow(m))
+        return not _off(p, tr, st, agent, m, failed) and (allow is None or allow(m))
 
     def usable(r):                                  # a replaced model only where the one that runs instead cannot
         new = r.get("replaced_by")
@@ -515,7 +597,7 @@ def stronger(p: Paths, agent: str, model: str | None, effort: str | None, rung: 
     it does not say."""
     try:
         tr = module(p, "routing")
-        pri, (ag, m, e) = tr.load_priors(), split_rung(rung or "")
+        pri, (ag, m, e) = _table(tr), split_rung(rung or "")
         got, was = _ability(_rated_rungs(pri, agent), model or "", effort or ""), _ability(_rated_rungs(pri, ag), m, e)
     except Exception:  # noqa: BLE001 — no rung, no routing skill or a broken copy
         return False
@@ -527,12 +609,14 @@ def as_able(p: Paths, agent: str, model: str, effort: str, to: str, allow=None,
     """The rungs of `to` in the price table that are at least as able as agent:model:effort and think at least as hard,
     the least able first: who may go on with a job without being weaker. None = the table does not rate one of the two
     agents' models, so they cannot be compared. `allow`: a function model -> bool (security.allowed_models).
-    `failed`: see _off."""
+    `failed`: see _say."""
     try:
-        tr = module(p, "routing")
-        pri, st = tr.load_priors(), tr.load_state()
-        rows, mine = _rated_rungs(pri, to), _rated_rungs(pri, agent)
-    except Exception:  # noqa: BLE001 — no routing skill, or a broken copy: nothing is rated
+        with _asking(p):
+            tr = module(p, "routing")
+            pri, st = _table(tr), tr.load_state()
+            rows, mine = _rated_rungs(pri, to), _rated_rungs(pri, agent)
+    except SkillError as e:                         # nothing is rated
+        _say(e, failed)
         return None
     base, need = _ability(mine, model, effort), EFFORT_RANK.get(effort)
     if not rows or base is None:
@@ -542,7 +626,7 @@ def as_able(p: Paths, agent: str, model: str, effort: str, to: str, allow=None,
         return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
 
     def there(m):
-        return not _off(tr, st, to, m, failed) and (allow is None or allow(m))
+        return not _off(p, tr, st, to, m, failed) and (allow is None or allow(m))
     good = [r for r in rows if r["theta"] >= base and EFFORT_RANK.get(r["effort"], 9) >= (need or 0) and there(r["model"])
             and not (r.get("replaced_by") and there(r["replaced_by"]))]      # what `ccx models use` put in its place runs
     return [(r["model"], r["effort"]) for r in sorted(good, key=lambda r: not fresh(r))]
@@ -568,7 +652,7 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
                 + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
     try:
         tr = module(p, "routing")
-        pri, st = tr.load_priors(), tr.load_state()
+        pri, st = _table(tr), tr.load_state()
         rated = sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])
         if not rated or model in [r["model"] for r in rated]:
             return None
@@ -582,59 +666,12 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
             + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
 
 
-def _no_price(ae) -> bool:
-    """`ae_usd` gives no price: None, or a bad number (`inf`, `NaN`, too large for a float), which #1158 reads as "not
-    known" as well (#1240)."""
-    from .metering import _bad_num
-    return ae is None or _bad_num(ae)
-
-
-def used_tokens_unpriced(attempt: dict) -> bool:
-    """#1060: an attempt that used tokens (some usage number above 0) but has no API-equivalent price (`ae_usd` None).
-    One that never started, or reported no usage or only zeros, is not one: there was nothing to price."""
-    use = attempt.get("usage") or {}
-    return _no_price(attempt.get("ae_usd")) and any(
-        isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 for v in use.values())
-
-
-# #1124: attempt `kind`s meant for "the service turned the request away, so no model work was done and the cost is
-# 0" (the lead session's call). Read from the code: `runners.classify` looks for keywords in the CLI's own error
-# text (it does not look at a status code): "quota" (rate or usage limit, 429, exhausted credits) and "auth"
-# (unauthorized, not logged in, api key), and the Claude parser sets "quota" on a rejected rate-limit event. Not in
-# it, so counted unknown when the attempt ran and has no usage (not sure that nothing was done): "model" (also a
-# keyword match, and a first match over the others), "capacity" (an overloaded model can answer after some work),
-# "error", "timeout", "over_budget", "user_stopped", "killed", "interrupted" (a run was cut), "ok", "split",
-# "needs_write", "env" (a result came back). Gaps: for each kind in it, a refusal that came after the CLI had worked
-# for a while, whose usage was not read back, looks the same as one on the spot and is not counted unknown; and a
-# kind judged wrong from the keywords counts a run that ran with no usage as known (#1153).
-REFUSED_ON_THE_SPOT = ("quota", "auth")
-
-
-def cost_unknown(attempt: object) -> bool:
-    """#1124: the one rule for "this attempt's cost is unknown", for a record read off disk (`ccx way`'s
-    `missing_cost_n`, the queue's mark, the `--max-usd` receipt). `ae_usd` is None (the price could not be worked out)
-    and either (a) usage has a number above 0 (`used_tokens_unpriced`), or (b) the attempt ran (`started_at`, written
-    only when the CLI was launched, or `recovered`, which ccx writes on an attempt of a run that died and on a timed
-    out, over-budget or stopped one whose partial usage it read back) and its `kind` is not one the
-    service refused on the spot (`REFUSED_ON_THE_SPOT`): it may have cost something we could not read back. An attempt
-    that never started (no `started_at`; a launch that failed, or a `ccx stop` before launch) is not unknown: there was
-    nothing to price. A ledger row (the queue reads rows too) has no `started_at`: its `startup_seconds` key, written
-    only when some attempt of the run started, stands for it, and its `kind` is the run's last one (a row of a run
-    that died has neither, so it is judged by its usage only). An item that is not an object is not an attempt. A
-    `usage` that is present but not an object cannot be read, so it counts as unknown (`ae_usd` None); a missing or
-    None one is read as empty usage. An attempt marked `usage_partial` (#1240: stopped with no transcript to read, its
-    usage and `ae_usd` only what its stream surely showed) is unknown too: its `ae_usd` is a floor, which the caps count."""
-    if isinstance(attempt, dict) and attempt.get("usage_partial"):
-        return True                     # #1240: its ae_usd is only the known lower bound (what the stream surely showed)
-    if not isinstance(attempt, dict) or not _no_price(attempt.get("ae_usd")):
-        return False
-    use = attempt.get("usage")
-    if use is not None and not isinstance(use, dict):
-        return True
-    if used_tokens_unpriced(attempt):
-        return True
-    ran = bool(attempt.get("started_at")) or "startup_seconds" in attempt or bool(attempt.get("recovered"))
-    return ran and attempt.get("kind") not in REFUSED_ON_THE_SPOT
+def _is_price(row) -> bool:
+    """Has it the numbers `price_usd` counts with? The multipliers may be left out."""
+    need, may = ("input", "cached", "output"), ("cache_write_5m_mult", "cache_write_1h_mult", "long_prompt_tokens",
+                                                "long_prompt_mult")
+    return (isinstance(row, dict) and all(k in row for k in need)
+            and all(isinstance(row.get(k, 1), (int, float)) for k in need + may))
 
 
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
@@ -652,23 +689,22 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
         tr = module(p, "routing")
         # a report call reads the price table once (readscope: in memory, that call only); only read below
         pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), lambda: _priors(p, tr))
+        mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
+        named = {**(pri.get("model_prices") or {}), **((pri.get("agent_prices") or {}).get(agent) or {})}
     except Exception:  # noqa: BLE001
         return None
-    mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
     # price_assumed: a replacement (`ccx models use`) with an estimate for the pick; "agent_prices" says what is known
     rs = [r for r in pri["rungs"] if r["agent"] == agent]
-    named = {**(pri.get("model_prices") or {}), **((pri.get("agent_prices") or {}).get(agent) or {})}
     r = next((r for r in rs if r["model"] == model and (estimate or not r.get("price_assumed"))), None)
     if not r and (model or "") not in named:
         r = next((r for r in rs if r["model"] in (model or "")            # "claude-opus-5-5" -> opus; a replacement's
                   and not r.get("guess_of")), None)                       # name is no such family: NEW-pro is another
-    key = r["price"] if r else named.get(model or "")
-    if key and key in pri["prices"]:
-        pr = pri["prices"][key]
-    else:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
+    key = r.get("price") if r else named.get(model or "")
+    pr = pri["prices"].get(key) if isinstance(key, str) else None
+    if not pr:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
         pr = _own_prices(p)(agent, model or "")
-        if not pr:
-            return None
+    if not _is_price(pr):           # unknown, not a crash after the work is done (#1757). Bad `usage` still raises: the
+        return None                 # ledger's repair leaves such a record out by it
 
     def flat(u: dict) -> float:
         w = u.get("cache_write_tokens", 0) or 0
@@ -781,7 +817,6 @@ def backfill_kinds(p: Paths) -> dict:
     kind_counts), so nothing counts twice. Never more per rung than the skill counted. Done once (`kind_backfill` marks it).
     Run records are read before the state lock is taken (a lock held over 10 s is taken for stale by other writers);
     inside it only load, count and save."""
-    from .ledger import Patience, read_record       # a function import: ledger imports this module
     tr = module(p, "routing")
 
     def settled(st):
@@ -864,6 +899,8 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool) -> list[dict]:
     out = []
     if b is None:
         return out
+    if all(a.get("kind") in NOT_ABILITY for a in record.get("attempts", [])):
+        return out                        # nothing to learn: nothing is asked
     tr = module(p, "routing")
     pri, st = _priors(p, tr), tr.load_state()
     sp = None

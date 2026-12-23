@@ -19,7 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import cli, delegate, gitconfig, holds, ledger, runners, ui, workspace  # noqa: E402
+from ccx import cli, delegate, gitconfig, holds, ledger, receipt, runners, ui, workspace  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -278,7 +278,7 @@ class TestTheRunEndsThere(Held):
             hint, page = delegate.env_hint(rec), ui._act(rec, None, time.time(), None)
             self.assertIn(has, hint)
             self.assertNotIn(lacks, hint)
-            self.assertIn(has.replace("`", ""), delegate._next(rec))
+            self.assertIn(has.replace("`", ""), receipt._next(rec))
             what, (why, values) = page["what"], page["why"]
             for lang in ("zh", "en"):
                 text = words[lang][why].format(**values)
