@@ -983,8 +983,9 @@ id in the hook's input, so a run without one (by hand) looks only at other tools
 only once its file was not written for 2 minutes (it may be another window still working), and the notice says it may
 be another window (#1693). So a conversation reopened within 2 minutes of a crash is not told; a later start is, once the
 crashed one is quiet for 30 minutes. A stop on a usage limit or an error is offered at once. A stop is shown once to a conversation of the tool that stopped and once to one of another tool
-(#1827), whichever opens first; not to the second when the first has handed the work over to it since (`ccx handoff`), or has
-itself stopped midway (then that one is shown, and its page leads to the one before). Only when a conversation starts
+(#1827), whichever opens first. The second is not told when the first one's tool has handed something over to it since (`ccx
+handoff`, whatever it is about), or when that conversation, told of this one stop alone, has itself stopped midway: then
+that one is shown, and its page leads to the one before. Only when a conversation starts
 (not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
 `any`, or a relay notice, covers it leaves it for the next start); a
 sub-agent ccx started never sees it (a CLI started by hand inside a session is not one). This passes the person's words from one vendor's session to the other's model; switch it

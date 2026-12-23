@@ -10,6 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
+from ccx import takeover
+from ccx.config import Paths
 from test_ccx import FAKES, ROOT, Env
 
 SID = "019a0000-1111-7222-8333-944445555666"
@@ -959,6 +961,7 @@ class TestThereAndBack(Base):
         return (self.OWN if as_ == "claude" else self.THEIR) in out
 
     def hand(self, by, to):
+        time.sleep(1.01 - time.time() % 1)                      # a handoff names whole seconds: later than what was told
         r = self.ccx("handoff", "--by", by, "--to", to, "parser done; tests next")
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
 
@@ -990,8 +993,55 @@ class TestThereAndBack(Base):
         out = self.start("claude")
         self.assertIn(STOPPED_CODEX, out)
         self.assertNotIn(CSID, out)
+        out = self.start("claude", sid="new-claude-0002")       # nor later: it was told with that one
+        self.assertNotIn("stopped mid-task", out)
+        self.assertEqual(takeover.took_over_from(Paths(self.hub), "claude", "new-conversation-0001"),
+                         {"from": "codex", "session": SID})
         page = self.ccx("handoff", "--from-transcript", "codex", "--session", SID, "--to", "claude", "--print").stdout
         self.assertIn(f"--from-transcript claude --session {CSID}", page)       # its page leads to the one before it
+
+    def test_one_told_of_two_that_stops_hides_neither(self):
+        """Which of them it went on with is not known, and its page names none."""
+        other = "bbbbbbbb-1d2b-4c3d-9e4f-001122334455"
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, uuid="u-2"), sid=other)
+        out = self.start("codex", sid=SID)
+        self.assertTrue(CSID in out and other in out, out)
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=HOUR)
+        said = self.start("claude", sid="new-claude-0001") + self.start("claude", sid="new-claude-0002")
+        for x in (SID, CSID, other):
+            self.assertIn(x, said)
+
+    def test_an_old_handoff_checked_out_again_hides_nothing(self):
+        self.hand("codex", "claude")
+        self.start("claude", sid="new-claude-0001")             # shows the handoff
+        (f,) = (self.work / ".ccx" / "handoffs").glob("*.md")
+        f.write_text(re.sub(r"ts=\S+", "ts=2026-01-02T03:04:05", f.read_text(encoding="utf-8")), encoding="utf-8")
+        self.assertTrue(self.says("codex", 1))
+        later = time.time() + 100
+        os.utime(f, (later, later))
+        self.assertTrue(self.says("claude", 2))
+
+    def test_an_open_turn_handed_back_is_not_told_again(self):
+        self.claude(claude_lines(*TOOL), age=20 * HOUR)
+        self.start("codex", sid="new-codex-0001")
+        self.hand("codex", "claude")
+        self.start("claude", sid="new-claude-0001")             # shows the handoff
+        self.assertNotIn("earlier claude conversation", self.start("claude", sid="new-claude-0002"))
+
+    def test_a_handoff_kept_in_a_worktree_of_its_own_counts(self):
+        """The project's files may be in git, then a worktree has them too and what is handed over there stays there."""
+        main = self.work.parent / "main"
+        (main / ".git" / "worktrees" / "wt").mkdir(parents=True)
+        (self.work / ".git").write_text(f"gitdir: {main}/.git/worktrees/wt", encoding="utf-8")
+        folders = [self.work.resolve()]
+        self.assertFalse(takeover._handed_over("codex", "claude", time.time(), folders))
+        for root in (self.work, main):
+            f = root / ".ccx" / "handoffs" / "2027-01-01T000000-codex-to-claude.md"
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text("<!-- ccx:handoff from=codex to=claude ts=2027-01-01T00:00:00 -->\n", encoding="utf-8")
+            self.assertTrue(takeover._handed_over("codex", "claude", 1_700_000_000, folders))
+            self.assertFalse(takeover._handed_over("codex", "antigravity", 1_700_000_000, folders))
+            f.unlink()
 
     def test_one_that_stopped_without_having_been_told_hides_nothing(self):
         self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=HOUR)

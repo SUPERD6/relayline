@@ -36,7 +36,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Callable
@@ -579,7 +579,8 @@ class _Stop:
     here: bool                      # it stood in the very folder that is starting now, not in one below it
     second: bool                    # offered only when a place is left (`_of_tool`)
     told: dict | None = None        # who was told of this stop before: a conversation of another tool when `me` made it,
-                                    # one of its own tool else (`_went_on`)
+                                    # one of its own tool else (`_taken_over`)
+    before: list = field(default_factory=list)      # the stops this one went on with, which its page leads to
 
 
 def _folder(text, base: str = "") -> Path | None:
@@ -784,34 +785,43 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
                 others.append(mtime - TOGETHER_S)       # unfinished too: what stopped together with it did not go on
             continue
         second = bool(away) or v == "open" and not first
-        told = seen.get(theirs if own else mine_key) if v == "stopped" else None
-        if not second and not told:                     # one told before may yet be left out (`_went_on`)
+        told = seen.get(theirs if own else mine_key)
+        if not second and not told:                     # one told before may yet be left out (`_taken_over`)
             mine, last = mine + 1, mtime
         found.append(_Stop(name, f, sid, mtime, v, st, key, names, higher, str(away or ""),
                            bool(stood) and _same(stood, folders[0]), second, told if isinstance(told, dict) else None))
     return lost
 
 
-def _went_on(s: _Stop, found: list[_Stop], me: str, folders: list[Path]) -> bool:
-    """Whether what became of this stop is known from elsewhere: the conversation that was told of it has stopped too (it
-    is offered itself, and its page names the one before it), or its tool has handed over to `me` since."""
-    by, at = (s.told or {}).get("by"), (s.told or {}).get("at")
-    if not by or not isinstance(at, (int, float)):
-        return False
-    return any(x is not s and x.tool == by and x.sid and x.sid == s.told.get("by_session") for x in found) \
-        or _handed_over(by, me, at, _main_tree(folders[-1]))
+def _taken_over(found: list[_Stop], me: str, folders: list[Path], p) -> list[_Stop]:
+    """Those told of before to a conversation (of another tool when `me` made the stop, of its own tool else) that need
+    not be told again. That tool has handed over to `me` since; or that conversation, told of this one stop alone, has
+    itself stopped here: it is offered, its page names this one, and both are marked when it is shown (`before`)."""
+    out = []
+    for s in found:
+        by, at = (s.told or {}).get("by"), (s.told or {}).get("at")
+        if not by or not isinstance(at, (int, float)):
+            continue
+        on = next((x for x in found if x is not s and x.tool == by and x.sid and x.sid == s.told.get("by_session")), None)
+        if on and not on.away and not on.second and took_over_from(p, by, on.sid):
+            on.before.append(s)
+            out.append(s)
+        elif _handed_over(by, me, at, folders):
+            out.append(s)
+    return out
 
 
-def _handed_over(by: str, me: str, since: float, root: Path) -> bool:
-    """A handoff from `by` to `me` (or to any) written after `since`."""
+def _handed_over(by: str, me: str, since: float, folders: list[Path]) -> bool:
+    """A handoff from `by` to `me` (or to any) that says it was written after `since`. The file's own time says nothing:
+    git writes it anew at a checkout."""
     try:
-        for f in (root / ".ccx" / "handoffs").glob("*.md"):
-            if f.stat().st_mtime > since:
+        for root in dict.fromkeys((*folders, _main_tree(folders[-1]))):         # where `project.find_root` may keep them
+            for f in (f for to in (me, "any") for f in (root / ".ccx" / "handoffs").glob(f"*-{by}-to-{to}*.md")):
                 with open(f, encoding="utf-8", errors="replace") as fh:
                     m = handoff_files._HEAD.match(fh.readline(400))
-                if m and m[1] == by and m[2] in (me, "any"):
+                if m and m[1] == by and m[2] in (me, "any") and datetime.fromisoformat(m[3]).timestamp() > since:
                     return True
-    except OSError as e:
+    except (OSError, ValueError, OverflowError) as e:
         hooktimeout.note(e, "takeover handoffs")        # not known: the stop is told
     return False
 
@@ -857,7 +867,7 @@ def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[
         if not found:
             raise
         late = True
-    gone = [s for s in found if _went_on(s, found, me, folders)]
+    gone = _taken_over(found, me, folders, p)
     others += [s.mtime - TOGETHER_S for s in gone if not s.away]         # as in _of_tool
     found = _ranked([s for s in found if s not in gone])
     shown, rest = (found, []) if every is not None else (found[:SHOW], found[SHOW:])
@@ -920,6 +930,8 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
         return ""
     _pending = [{"key": s.key, "from": s.tool, "session": s.sid, "by": me,
                  "by_session": str(given().get("session_id") or "")} for s in stops]
+    # no `by_session`: this conversation goes on with the last one of them (`took_over_from`)
+    _pending += [{"key": x.key, "from": x.tool, "session": x.sid, "by": me} for s in stops for x in s.before]
     lang = current(p)
     if len(stops) == 1:
         out = _say(stops[0], me, others, p, lang)
