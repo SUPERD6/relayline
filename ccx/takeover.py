@@ -1,6 +1,7 @@
 """Session start: another tool's session in this folder stopped mid-task (#1201), or this tool's own earlier
 conversation there (#1693). Experimental: Claude Code's format was compared with real usage-limit stops
-(#1790), Codex's with a few (agents/takeover_codex.py); Antigravity's with source code and synthetic files only.
+(#1790), Codex's with a few (agents/takeover_codex.py), Antigravity's only with how a real log writes a tool's
+arguments (2026-12-23), the rest of it with source code and synthetic files.
 
 Two layers. This module is the one shared flow: what counts as stopped mid-task (`verdict`), how old is too old,
 showing a stop once (`commit`), what the new lead is told (`notice`), and when to say nothing at all (`start_line`).
