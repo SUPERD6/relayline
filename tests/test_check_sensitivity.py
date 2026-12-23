@@ -218,7 +218,7 @@ def test_warn_starts_review_before_check_in_both_delegate_paths(monkeypatch, esc
             return object()
         def finish(future, record, paths, keep=True):
             record["review"] = {"verdict": "pass"}
-        def deferred(req, paths, cfg, record, *args):
+        def deferred(req, paths, cfg, record, *args, **kwargs):
             events.append("review")
             record["review"] = {"verdict": "pass"}
         actual_check = baseline.Checks.__call__

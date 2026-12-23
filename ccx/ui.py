@@ -656,9 +656,6 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
     return rd.every(f"lead:{sid}", 30, look)
 
 
-# ------------------------------------------------------------------ quota (readings only, never the probe)
-
-
 # ------------------------------------------------------------------ K6: across projects, this month
 
 

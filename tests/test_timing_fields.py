@@ -134,7 +134,8 @@ class TestTimedReview:
         return record
 
     def test_sync_review_is_timed(self, monkeypatch):
-        rec = self.call(monkeypatch, lambda req, p, cfg, record, *a: record.update(review={"verdict": "pass"}))
+        rec = self.call(monkeypatch, lambda req, p, cfg, record, *a, **k: record.update(review={"verdict": "pass"}))
+        assert rec["review"]["verdict"] == "pass"
         assert rec["review"]["background"] is False
         assert when(rec["review"]["started_at"]) <= when(rec["review"]["ended_at"])
 
