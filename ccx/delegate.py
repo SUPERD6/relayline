@@ -1519,9 +1519,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
     quota_move = None                    # how many attempts there were when a quota stop moved the job to another agent
     moving: dict | None = None           # a takeover decided on; written to the record once the new agent starts
 
-    def next_agent(wide: bool, tried: tuple[str, ...] = ()) -> tuple[dict | None, dict | None, dict]:
+    def next_agent(wide: str, tried: tuple[str, ...] = ()) -> tuple[dict | None, dict | None, dict]:
         """(who goes on with this job, what security.allowed_models turned down when that is why nobody does, the agents
-        with no model fit for it and why). wide: any agent, not only those a quota stop may switch between."""
+        with no model fit for it and why). wide: "crash" = the agents defaults.crash_fallback names, "quota" = those and
+        the ones a quota stop may always switch between, "" = only the latter."""
         fb, unfit = None, {}
         for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
             unfit = {}
@@ -2201,7 +2202,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             i += 1
             continue
         if oc.kind == "quota":
-            wide = takeover.enabled(cfg)
+            wide = "quota" if takeover.enabled(cfg) else ""
             fb, listed, unfit = (None, None, {}) if stays or fell_back else next_agent(wide)
             next_prompt = takeover_prompt(oc) if fb else None
             if listed:
@@ -2412,14 +2413,14 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             dispatch_phase = "escalation"
             i += 1
             continue
-        if not req.ephemeral and takeover.enabled(cfg) and takeover.stopped_midway(oc) and not stop_file.exists():
+        if not req.ephemeral and takeover.enabled(cfg, to) and takeover.stopped_midway(oc) and not stop_file.exists():
             # the agent's program ended without a result and no rung of its own is left: once, another vendor's agent
             # goes on from the files as they are
             note = {"from": to, "to": None, "why": (oc.error or "ended without a result")[:200]}
             tried = tuple(dict.fromkeys(a["agent"] for a in record["attempts"]))
             stay = stays or (takeover.MOVED if fell_back else None)
             left = None if stay else takeover.still_running(*ended)
-            fb, listed, unfit = (None, None, {}) if left or stay else next_agent(True, tried)
+            fb, listed, unfit = (None, None, {}) if left or stay else next_agent("crash", tried)
             next_prompt = takeover_prompt(oc) if fb else None
             if next_prompt:
                 fell_back, moving = True, {**note, "to": fb["agent"], **({"chosen": fb["why"]} if fb.get("why") else {})}

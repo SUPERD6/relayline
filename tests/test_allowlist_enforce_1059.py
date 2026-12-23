@@ -232,9 +232,12 @@ class TestOtherVendorTargets(Base):
         # the fallback would be claude's T2 model; gemini is limited too, since the fallback now looks past an unlisted
         # first choice to any agent whose model is listed (#1059)
         self.allow(f"codex:{SOL}", "claude:opus", "gemini:an-unpriced-model")
-        out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", *QUIET,
-                     "x", env={"FAKE_STATUS_CODEX": "quota"}, code=2)
-        self.assertEqual(self.models("claude"), [])
+        ask = ("run", "--from", "user", "--to", "codex", "--tier", "T2", "--mode", "read", *QUIET, "x")
+        out = self.j(*ask, env={"FAKE_STATUS_CODEX": "quota"})             # as shipped: the listed one of a higher tier
+        self.assertEqual((out["agent"], self.models("claude")), ("claude", ["opus"]))
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "false").returncode, 0)
+        out = self.j(*ask, env={"FAKE_STATUS_CODEX": "quota"}, code=2)
+        self.assertEqual(self.models("claude"), ["opus"])                  # not started again
         self.assertEqual(out["kind"], "quota")
         self.assertNotIn("quota_fallback", self.rec(out["run_id"]))
 

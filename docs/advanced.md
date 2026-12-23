@@ -181,7 +181,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `routing.cold_start` (`false`) | with no learned outcome for the candidates, the first tier comes from `[cold_start]` | Experimental (bounds provisional) |
 | `defaults.ab_self_rate` (0: off), env `CCX_AB_RATE` | share of routable tasks the lead does itself to measure savings; 0 = off | Shipped |
 | `defaults.max_escalations` (1) | stronger rungs to try after a verified failure | Shipped |
-| `defaults.crash_fallback` (`false`) | an agent whose program ends without a result: another vendor goes on once, a review's fix round included; a quota stop then asks every agent that can take work now | Experimental (fake CLIs only) |
+| `defaults.crash_fallback` (`["claude", "antigravity"]`) | an agent whose program ends without a result: another vendor goes on once, a review's fix round included, between the agents named (`true`: all, `false`: none); a quota stop then asks these as well as Claude and Codex. Antigravity goes on only with a model for it in `tiers.toml`, at the job's tier or above | Experimental (Claude and Antigravity ran for real, three small jobs each way, cut off on purpose; the rest fake CLIs only) |
 | `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches | Experimental (model-busy switching: fake CLIs only) |
 | `defaults.focused_retry` (`false`) | a retry after a failed `--check` resumes the session with the failing output | Experimental (the r6a retries were slow; waits for a measured round) |
 | `defaults.max_parallel` (3) | parallel sub-agents in `ccx batch` | Shipped |

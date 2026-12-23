@@ -312,11 +312,11 @@ there. The task timeline shows which lead worked when.
 | Claude Code | yes | yes |
 | Codex | yes | yes |
 | DeepSeek (`dsh`, or through Claude Code; as a sub-agent also through Codex) | yes | yes |
-| Antigravity CLI (`agy`) | no | experimental: a few read-only runs with an account |
+| Antigravity CLI (`agy`) | no | experimental: a few read-only runs and small write tasks with an account |
 | Gemini CLI; Kimi, GLM, Qwen, OpenRouter through Claude Code | no | experimental: adapted, not run for real |
 
 All "yes" cells ran for real on one Windows machine. **Experimental**, the main ones (not run for real; said so where
-each is described, and STATUS says how each is tested): Gemini CLI, a real quota stop, macOS and Linux (CI only, no real
+each is described, and STATUS says how each is tested): Gemini CLI, a real quota stop (one real switch so far, Antigravity to Claude), macOS and Linux (CI only, no real
 agent CLIs), using the skills of the Codex plugin installed from GitHub (the install itself ran for real, 2026-11-28; a session using them needs login, not run), H11 (`memory.by_kind=false`, off by default; original trial voided), `ccx intake` against real GitHub; the full list is
 in STATUS. Still work in progress (the release badge above says which version): what is verified and how is in
 [docs/STATUS.md](https://github.com/SUPERD6/relayline/blob/main/docs/STATUS.md).

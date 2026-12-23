@@ -179,7 +179,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 | `routing.cold_start`（`false`） | 候选都没有学到的结果时，首档从 `[cold_start]` 查 | 实验性（阈值是暂定值） |
 | `defaults.ab_self_rate`（0，即关），环境变量 `CCX_AB_RATE` | 可派任务里让主导自己做、用来量节省的比例；0 = 关 | 普通功能 |
 | `defaults.max_escalations`（1） | 验证失败后最多再升几档 | 普通功能 |
-| `defaults.crash_fallback`（`false`） | 程序没给结果就断掉时，换另一家接着做一次，返修那一轮也算；额度用完时也改为问每一家现在能接活的 | 实验性（只用假 CLI 测过） |
+| `defaults.crash_fallback`（`["claude", "antigravity"]`） | 程序没给结果就断掉时，换另一家接着做一次，返修那一轮也算，只在写了名字的几家之间换（`true` 都换，`false` 不换）；额度用完时，除了 Claude、Codex，也问这几家。Antigravity 要先在 `tiers.toml` 里填上型号（和这件活同一档或更高）才接得了 | 实验性（Claude 和 Antigravity 真跑过，人为切断，每个方向三件小活；其余只用假 CLI 测过） |
 | `defaults.capacity_fallback`（`true`） | 跳过容量不足的模型，最多换两次 | 实验性（模型忙时切换：只用假 CLI 测过） |
 | `defaults.focused_retry`（`false`） | `--check` 没过后的重试续同一会话，带上失败输出 | 实验性（r6a 里这类重试很慢；等实测一轮） |
 | `defaults.max_parallel`（3） | `ccx batch` 的并行子智能体数 | 普通功能 |

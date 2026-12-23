@@ -17,6 +17,7 @@
   otherwise nothing says how strong the next one has to be, and it stays, with that reason.
 - When nobody goes on after a quota stop, `quota_no_switch` always says why, in the record, the receipt and the answer of
   the MCP job tools (`not_moved`), each agent with its own reason.
-- With `defaults.crash_fallback` on, a quota stop asks every agent that can take work now, not only Claude and Codex.
+- With `defaults.crash_fallback` on, a quota stop asks the agents it names as well (`true`: every agent that can
+  take work now), not only Claude and Codex.
 - An automatic review whose reviewer is out of quota asks the next vendor's reviewer instead of another model on the same
   quota; without one it is `not-run` and says so (not yet with `[review] mode = "tests"`).
