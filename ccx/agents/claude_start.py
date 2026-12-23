@@ -79,6 +79,18 @@ def add_disallowed(perm: list[str], tools: tuple[str, ...]) -> None:
     perm[i] = f"{flag}={value}" if joined else value
 
 
+def no_shell(perm: list[str]) -> None:
+    """Take the shell from a read run that goes through a provider: its `--bare` start runs no hook, so nothing looks at
+    a command before it runs (read_guard_state). It reads with Read, Grep and Glob; `Bash` on the deny list also outranks
+    an allow rule in the person's own settings."""
+    if hit := _flag_at(perm, ("--tools",)):
+        i, flag, joined = hit
+        value = perm[i][len(flag) + 1:] if joined else perm[i]
+        value = ",".join(t for t in re.split(r"[\s,]+", value) if t and t != "Bash")
+        perm[i] = f"{flag}={value}" if joined else value
+    add_disallowed(perm, ("Bash",))
+
+
 def named_write_tools(perm: list[str]) -> list[str]:
     """The file-writing tools (READ_DENIED_TOOLS) that perm itself names in `--tools` or `--allowed-tools`
     (`--allowedTools`, `--flag=value` too), which a read run is about to lose to the deny (#734)."""

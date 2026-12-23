@@ -180,7 +180,7 @@ def test_a_model_the_tiers_do_not_name_is_judged_by_its_quota_not_by_the_tiers(m
 
 
 class TestTheReceipt(Base):
-    def reviewed(self, used, *who, how="on", **env):
+    def reviewed(self, used, *who, how="on", code=0, **env):
         """The receipt of a run (by claude, or `who`), reviewed, with this much of Codex's week used."""
         g = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run(["git", "init", "-q"], cwd=self.work, check=True)
@@ -191,7 +191,7 @@ class TestTheReceipt(Base):
         who = who or ("--to", "claude", "--tier", "T2")
         r = self.ccx("run", "--from", "user", *who, "--mode", "write", "--review", how, "change x in a.py",
                      env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = 2\n", "FAKE_REVIEW_BY": "codex", **env})
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
         return json.loads(r.stdout)
 
     def reviews(self):

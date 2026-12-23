@@ -98,7 +98,8 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   这次真机实测是在清单收窄之前的版本上做的；
   最终清单只经过检查函数加真 git 的验证（第三轮审查用最终版检查函数复核了表里每条命令，结论不变）。
   限制：只对 ccx 启动的 read 模式 Claude 生效；
-  以下情况不生效（终端 stderr 有警告，run.json 的 `read_guard` 写明）：provider 运行的 `--bare`、`CCX_CLAUDE_SETTINGS` 里的 `disableAllHooks`、Claude Code 低于 2.1.295 或取不到版本、`read_guard = false`；
+  以下情况不生效（终端 stderr 有警告，run.json 的 `read_guard` 写明）：`CCX_CLAUDE_SETTINGS` 里的 `disableAllHooks`、Claude Code 低于 2.1.295 或取不到版本、`read_guard = false`；
+  provider 运行用 `--bare`，hook 也不生效，所以干脆不给它命令行：`--tools` 里去掉 `Bash`，并放进禁用名单，只能用 Read、Grep、Glob 读（设 `read_deny_write_tools = false` 会把命令行还回去）；
   其它平台测了什么、没测什么：`tests/test_readguard_exec.py`（#706、#650、#780）用一份确定性语料（约 59,900 条）喂给检查函数，把放行的输入用真 shell 在临时 Git 仓库里实际执行，前后比较整个目录树（工作区文件、`.git` 的 config / hooks / refs / index / objects、POSIX 上的权限位、HOME / TMPDIR / XDG 目录、仓库外的一个目录）。
   自检证明追加写已有文件、改 `.git/config`、放新 hook、`chmod +x`、删除、写到仓库外、`%G?` 格式（HEAD 带假签名加一个 gpg 探针）都抓得到，也证明 zsh 开 `extendedglob` 时 `^a.txt` 真会变成选项。
   这只是尽力检查：覆盖的是语料里的输入，不是 shell 语法的全部；

@@ -21,8 +21,9 @@ from . import allowlist, fence, learn, ledger
 from .assessment import task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
                       diff_base, edited_tests, is_test_file)                      # (moved there, #1589)
+from .config import daily_cap, provider_env, provider_of
 from .fixrounds import fix_rounds
-from .receipt import _capped
+from .receipt import _capped, _spent
 from .request import Request
 from .review_task import find_task
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
@@ -491,35 +492,82 @@ def _routed(p: Paths, agent: str, allow) -> list[str]:
 NOT_LISTED = "its model is not in security.allowed_models"
 
 
-def _cannot_review(cfg: dict, rung, installed) -> str:
-    """Why a reviewer written in [review] by or also can never be asked as it stands, in words; "" when it can."""
-    from .agents import NAMES
+def _cannot_review(cfg: dict, rung, installed, p: Paths | None = None) -> str:
+    """Why a reviewer written in [review] by or also cannot be asked as it stands, in words; "" when it can."""
     from .rungs import split_rung
     try:
-        agent = split_rung(rung)[0]
+        agent, model, _ = split_rung(rung)
     except ValueError:
         return "not written as agent:model:effort"
-    if agent in NAMES:
-        return "" if installed(agent) else f"{agent} is not installed here"
-    can = f"these can: {', '.join(NAMES)}"
-    if agent in (cfg.get("providers") or {}):
-        return f"{agent} is a provider: ccx can give it work, but it cannot review yet; {can}"
-    return f"ccx knows no tool named {agent!r} that can review; {can}"
+    return _not_here(cfg, agent, installed) or _not_payable(cfg, agent, model, p)
+
+
+def _not_here(cfg: dict, agent: str, installed) -> str:
+    """Why nobody of that name can review here; "" when there is one. A provider runs on another agent's program."""
+    from . import review_tests
+    from .agents import NAMES
+    pv = provider_of(cfg, agent)
+    cli = pv.get("agent", "claude") if pv else agent
+    if cli not in NAMES:
+        names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
+        return f"ccx knows no tool named {cli!r} that can review; these can: {names}"
+    if pv and review_tests.mode(cfg.get("review") or {}) == "tests":
+        return "a provider reviews by reading only, and [review] mode = \"tests\" has the reviewer write tests"
+    return "" if installed(cli) else f"{cli} is not installed here"
+
+
+def _not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
+    """Why an agent billed per token cannot be asked now: no key, no price, today's money spent; "" when it can."""
+    from .plan import _within_budget
+    try:
+        if provider_of(cfg, agent):
+            provider_env(cfg, agent)
+        if p is not None:
+            _within_budget(p, cfg, [{"agent": agent, "model": model}])
+    except ValueError as e:
+        return str(e)
+    return ""
+
+
+def _per_token(cfg: dict, rung) -> bool:
+    """Is this reviewer billed per token? Only one the person wrote is ever on the list, ccx ships none."""
+    from .agents import NAMES, get
+    agent = str(rung).split(":")[0]
+    return provider_of(cfg, agent) is not None or agent in NAMES and get(agent).pay_per_token
+
+
+def _may_cost(p: Paths, cfg: dict, agent: str, req: Request, record: dict, usd: float) -> float | None:
+    """What a review by `agent` may cost at most: what is left of its daily_usd, and of the run's --max-usd after its
+    attempts and `usd` for reviews so far; None for a subscription."""
+    cap = daily_cap(cfg, agent)
+    if cap is None:
+        return None
+    left = cap - ledger.spent_today(p, agent)
+    if req.max_usd is not None:
+        left = min(left, req.max_usd - req.chain_usd - _spent(record) - usd)
+    return max(left, 0.0)
+
+
+def _capped_at(usd: float | None) -> dict:
+    """The Request fields of such a review. Its session is kept: that is where ccx reads what it used while it works
+    (ccx/recover.py so_far), so that it can be stopped at the cap."""
+    return {} if usd is None else {"max_usd": usd, "keep_session": True}
 
 
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,
               unlisted: list | None = None, coauthors: tuple[str | Writer, ...] = (),
               unusable: dict | None = None) -> list[tuple[str, str, str]]:
     """(agent, model, effort) candidates for reviewing `worker`'s work, best first: models of another vendor (I3),
-    never a cash provider. Order: what the person pinned in [review] by; then, per installed agent of another
-    vendor, the rung routing finds cheapest for an easy read (I4: from data, not a fixed table); then
-    [review] also. The next one is tried when a review can't finish (haiku ran out of structured-output retries
-    twice in the 2026-10-24 trial). `cheapest`: only the pinned and T1 rungs, no routing pick and no [review] also.
+    one billed per token only where the person wrote it. Order: what the person pinned in [review] by; then, per
+    installed agent of another vendor, the rung routing finds cheapest for an easy read (I4: from data, not a fixed
+    table); then [review] also. The next one is tried when a review can't finish (haiku ran out of structured-output retries
+    twice in the 2026-10-24 trial). `cheapest`: only the pinned and T1 rungs, no routing pick, and of
+    [review] also those billed per token: the person put them there for when nobody else can.
     security.allowed_models (#1059) leaves out the candidates it does not allow; their names go to `unlisted`. A vendor
     whose T1 model it does not allow is asked with the cheapest model it does (routing's pick; needs `p`).
     `unusable` gets each reviewer the person wrote that cannot be asked, and why (#1791); not one of the writer's vendor
     that is written for another writer or in `also` (nothing is wrong with it), nor `also` as shipped."""
-    from .agents import NAMES, get, others, vendor
+    from .agents import others, vendor
     from .rungs import split_rung
     rc = cfg.get("review") or {}
     by = rc.get("by") or {}
@@ -546,16 +594,13 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     if isinstance(also, str):
         told[also], also = 'written as one text; [review] also takes a list: also = ["agent:model:effort"]', []
     theirs = pinned | set(told) | (set(also) - _shipped_also(p) if unusable is not None else set())
-    also = [] if cheapest else list(also)
+    also = [r for r in also if _per_token(cfg, r)] if cheapest else list(also)
     for rung in filter(None, rungs + also):
-        if why := _cannot_review(cfg, rung, installed):
+        if why := _cannot_review(cfg, rung, installed, p):
             told[rung] = why
             continue
         agent, model, effort = split_rung(rung)
-        cash = get(agent).pay_per_token and rung not in pinned   # real money: only if pinned
-        if cash:
-            told[rung] = "it costs money per token, so it reviews only when [review] by names it"
-        elif writer_vendor(agent, writers, cfg) is not False:
+        if writer_vendor(agent, writers, cfg) is not False:
             if rung == by.get(worker):
                 told[rung] = "of the company that did the work, so not an independent reviewer"
         elif (agent, model, effort) not in out:
@@ -636,10 +681,12 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     from .rungs import EFFORT_NAMES, split_rung, split_spec
     say = f"reviewer {spec!r}: "
     agent, model, effort = split_spec(str(spec).strip())
-    if agent not in NAMES:
-        raise ValueError(f"{say}no such tool; one of {', '.join(NAMES)}, optionally AGENT:MODEL[:EFFORT]")
-    if not installed(agent):
-        raise ValueError(f"{say}{agent} is not installed here")
+    pv = provider_of(cfg, agent)
+    if agent not in NAMES and not pv:
+        names = ", ".join((*NAMES, *(cfg.get("providers") or {})))
+        raise ValueError(f"{say}no such tool; one of {names}, optionally AGENT:MODEL[:EFFORT]")
+    if why := _not_here(cfg, agent, installed):
+        raise ValueError(f"{say}{why}")
     rc = cfg.get("review") or {}
     t1 = ((cfg.get("tiers") or {}).get("T1") or {}).get(agent)
     written = [x for x in (rc.get("by") or {}).values() if str(x).count(":") > 1]        # a wrong one stops nothing
@@ -647,6 +694,7 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     if isinstance(t1, dict) and t1.get("model"):
         known.append((agent, t1["model"], t1.get("effort") or "low"))
     known += [split_rung(x) for x in (rc.get("also") or []) if x and x.startswith(f"{agent}:")]
+    known += [(agent, m, "high") for m in reversed((pv or {}).get("models") or [])]       # a provider has no tier row
     # a mistyped effort ends up in the model (`claude:opus:hihg`): seen when the rest is a model of the settings
     parts, tiers = (model or "").split(":"), [t.get(agent) for t in (cfg.get("tiers") or {}).values() if isinstance(t, dict)]
     models = {k[1] for k in known} | {t.get("model") for t in tiers if isinstance(t, dict)}
@@ -667,6 +715,8 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
             raise ValueError(f"{say}none of the models ccx would pick for {agent} is in security.allowed_models; "
                              f"name one that is: {agent}:MODEL")
         model = known[0][1]
+    if why := _not_payable(cfg, agent, model, paths()):
+        raise ValueError(f"{say}{why}")
     default = next((k[2] for k in known if k[1] == model), known[0][2] if known else "default")
     return at_full_effort(paths(), cfg, [(agent, model, default)])[0] if effort is None else (agent, model, effort)
 
@@ -1272,6 +1322,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             continue                  # another model on the quota that just ran out would stop the same way
         rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
+                          **_capped_at(_may_cost(p, cfg, agent, req, record, usd)),
                           pinned=bool(req.reviewer), ephemeral=True, private=record.get("shared_notes") == "left out",
                           label=f"review:{record['run_id']}"), p)
         attempts = attempts_of(rev)
@@ -1310,6 +1361,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
                 crev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
+                                   **_capped_at(_may_cost(p, cfg, agent, req, record, usd)),
                                    allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
                                    label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(crev)

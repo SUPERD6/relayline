@@ -175,15 +175,26 @@ SELFCHECK_READ_ANTIGRAVITY = (ANSWER + "Before you finish, re-read your answer a
                               "anything you are unsure of, or that the lead must decide, in open_questions.")
 
 
-def for_antigravity_read(prompt: str) -> str:
+# A read run through a provider on Claude Code has no shell (agents/claude_start.py no_shell).
+READ_NO_SHELL = ("you have no shell here: run no command, git and tests included, even where the task asks for one. Read "
+                 "with Read, Grep and Glob, and say in verification what you could not check that way")
+
+
+def for_no_shell_read(prompt: str) -> str:
+    """The same for a read run through a provider on Claude Code."""
+    return for_antigravity_read(prompt, READ_NO_SHELL)
+
+
+def for_antigravity_read(prompt: str, how: str = READ_ANTIGRAVITY) -> str:
     """A read-mode prompt as Antigravity is sent it: the Permission line and the Finish text ask for no command. Made
     from the common prompt for each attempt, so a run that changes agent, either way, gets the text of the CLI it is on.
     What does not carry those texts (a follow-up in the same conversation) is returned as it is."""
     line = "\nPermission: "
     for old, new in ((READ_PERMISSION, "read-only: do not modify files; "),
-                     (REVIEW_PERMISSION, "read-only review: modify nothing; ")):
-        prompt = prompt.replace(line + old, line + new + READ_ANTIGRAVITY, 1)
-    if READ_ANTIGRAVITY in prompt:
+                     (REVIEW_PERMISSION, "read-only review: modify nothing; "),
+                     (REVIEW_PERMISSION_CLAUDE, "read-only review: modify nothing; ")):
+        prompt = prompt.replace(line + old, line + new + how, 1)
+    if how in prompt:
         prompt = prompt.replace(READ_GIT_NOTE, "", 1)             # written for a first attempt on Claude
     for old in (SELFCHECK, SELFCHECK_SLIM):
         before, found, after = prompt.rpartition("\n" + old)      # the last one: a task may quote it
