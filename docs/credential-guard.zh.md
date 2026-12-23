@@ -13,7 +13,12 @@
 默认只禁凭据：默认及配置的 Claude home 下 `.credentials.json`、`auth*`，默认及配置的 Codex home 下
 `auth*`（含 `auth.json`）、根目录 `*.sqlite*` 数据库与附属文件，设了 `CODEX_SQLITE_HOME` 时它指的数据库目录下的
 `*.sqlite*`，整个项目 `.ccx/eval-codex-home`，
-以及明确追加的目录。正常 skills、`projects/*/memory`、tool-results 等不再被整 home 禁读。
+以及明确追加的目录。别的登录文件，开工时电脑上有的才禁：`~/.claude.json`（`CLAUDE_CONFIG_DIR` 下的也算）、
+Gemini CLI 的 `~/.gemini/oauth_creds*` 和 `~/.gemini/.env`、git 的 `~/.git-credentials` 和 `git/credentials`、
+GitHub CLI 的 `hosts.yml`、`~/.ssh/id_*`，公钥也算在内（Windows 上派给 Codex 时不含它：禁读会一直留在你的钥匙文件上，
+而 ssh 对钥匙文件上写着谁很挑；没实测）。存在系统钥匙串里的登录不是文件，管不到；别的文件或文件夹自己写进 `security.credential_dirs`
+（在 Windows 上也照禁，写的是 ssh 钥匙也一样）。这些文件一禁，活里要靠它们登录的 `git push`、`gh`、`ssh` 就会失败，
+Windows 上以后的 Codex 沙箱会话里也一样（见下）。正常 skills、`projects/*/memory`、tool-results 等不再被整 home 禁读。
 原始和子进程 home 都纳入；相对环境 home 分别按原始任务 cwd、worker cwd 解析，不按 ccx 进程 cwd。
 通过 `resolve(strict=False)` 同时纳入原始写法和规范路径。它会查询文件系统元数据，并非纯字符串操作；
 用于解析链接、junction 和受平台支持的 Windows 短名，不读取文件内容、不列目录。
@@ -30,7 +35,7 @@ Read 使用官方说明的 `//c/...` 盘符归一化；不能据此声称所有�
 Codex（#289 起）改用 **permission profile** 运行，不再用旧的沙箱模式：ccx 把自己传的
 `-c sandbox_mode="read-only"` / `"workspace-write"` 换成 `-c default_permissions="ccx-credential-guard"` 和内联的
 `-c permissions.ccx-credential-guard={extends=":read-only"|":workspace", filesystem={<目标>="deny", ...}}`，
-禁读目标与 Claude 相同，并加 `--ignore-rules`：execpolicy 的 `allow` 规则会让命令在沙箱外运行，deny 管不到（这也让本次运行的 `forbidden` 规则失效）。不写用户的 Codex 配置文件；`exec resume` 用同样的参数。
+禁读目标与 Claude 相同（Windows 上的 ssh 钥匙除外，见上），并加 `--ignore-rules`：execpolicy 的 `allow` 规则会让命令在沙箱外运行，deny 管不到（这也让本次运行的 `forbidden` 规则失效）。不写用户的 Codex 配置文件；`exec resume` 用同样的参数。
 参数无法检查或会让 profile 失效时，启动前拒绝（配置错误，不产生尝试）：`--sandbox`/`-s`、
 `--dangerously-bypass-approvals-and-sandbox`、`--approve-for-me`、`-p/--profile`、`--full-auto`、`--yolo`（含 `--参数=值` 和连写的 `-s值`）、
 `sandbox_mode="danger-full-access"`、已有 `default_permissions`/`permissions*`/`profile`/`profiles*`/`sandbox_workspace_write` 覆盖、
@@ -39,15 +44,24 @@ Codex（#289 起）改用 **permission profile** 运行，不再用旧的沙箱�
 开着禁读时，这类机器上 Claude 换到 Codex 的回退会以退出码 3 结束运行，而不是不受保护地继续跑。
 实测（见下）：unelevated 沙箱遇到禁读条目直接拒绝启动会话；**elevated** 沙箱给匹配的文件和目录加
 `CodexSandboxUsers:(DENY)(R)` ACL 来执行禁读，**运行结束后这些 ACL 仍然保留**，并作用于这台机器之后所有 Codex 沙箱命令（其他项目、你自己的 Codex 会话、关掉禁读后的运行）。它们只影响 Codex 的沙箱账户，
-不影响你本人和 Codex 主进程，可用 `icacls <路径> /remove:d CodexSandboxUsers` 去掉。Codex 的 permission profile 仍是 **beta**。
+不影响你本人和 Codex 主进程。
+`ccx config set security.credential_guard false` 会把它们撤掉：第一次点到一个路径时，ccx 在自己的 hub 里记下（只记路径）
+哪些文件在 Windows 上当时已经有这种条目；原来就有的不动、列出来，改了的、没改成的、没找到的也都列出来。第一次之后你自己加的条目，会当成 ccx 加的。
+文件夹只撤它自己那一条，里面的文件是从它继承的。还在跑的 Codex 活可能把条目又加回来，也可能有盘没接上：那时再打一次这条命令。
+为了知道是哪些文件，ccx 在 Windows 上会列出带 `*` 的写法对应的文件名；第一次点到时就超过 200 个，会在 Codex 启动前拒绝这次运行（改写成文件夹）。手改设置文件不会撤。ccx 开始记之前留下的、以及别的，用
+`icacls <路径> /remove:d CodexSandboxUsers`。撤这件事在 Windows 电脑上试过：先用 `codex sandbox`（0.177.3）给假文件加上，再撤，
+它加的都没了，原来就有的那条还在。测试用顶替 `icacls` 的假程序，在 Windows 上另用真的 `icacls` 和 `Guests` 组。完整跑一次 `ccx run` 再关开关，没试过。**只把开工时就在的文件告诉 Codex**，免得在不存在的位置上造出东西来
+（带 `*` 的写法，看它开头那个文件夹在不在）；**拦的是开工那一刻的那些文件：干活途中被程序换成新文件的登录文件，从那时起就管不到了；途中才出现的也管不到**，带 `*` 的写法也一样。`codex login`、`git credential-store`、Claude Code（`~/.claude.json`，`claude mcp add`）保存时都是换成新文件；`gh config set -h <host>` 是在原来的 `hosts.yml` 里改；别的命令没看。写在 `security.credential_dirs` 里的**文件夹**，里面途中新写的、换掉的也管得到。**在 Windows 上，从文件夹外面搬进来的文件管不到**：它保留原来的权限，以后再跑也不会补上；Linux 上搬进来的管得到。默认名单不写整个文件夹：`~/.codex`、`~/.claude`、`~/.gemini` 里还有活要用的技能、规则和程序，别的文件就在用户文件夹里或和设置放在一起。所以只有里面没有活要用的东西时才写整个文件夹；长活途中会更新的登录文件，别指望它挡住。以上都是 2026-12-23 用假文件试出来的，Linux（codex-cli 0.178.0）和一台真的 Windows 电脑（0.177.3）都试了；哪些命令会换新文件只在 Linux 上看过。Claude 那边按文件名拦，换成新文件也照样管；上面那些别的登录文件里，途中才出现的管不到，除非有带 `*` 的写法对得上、它的文件夹开工时就在。
+`security.credential_dirs` 里写了却不存在的，会在提醒里点名。Codex 的 permission profile 仍是 **beta**。
 不覆盖：MCP 服务器、Codex 进程内的工具（如看图）以及 Codex 主进程自己的读取。Codex 文档说任何已加载配置文件里的
 `sandbox_mode` 会让它改用旧沙箱；实测 codex-cli 0.164.0 仍按 `-c` 的 profile 执行，所以 ccx 不拒绝，但记录
 `config_sets_sandbox_mode: true` 并在警告里说明。检查的配置文件按 Codex 的分层顺序（后面的优先）：`CODEX_HOME/config.toml`（`--ignore-user-config` 时跳过），
-然后是从仓库根到任务目录的 `.codex/config.toml`（Codex 不信任该项目时也读，只会多拒绝）；不检查托管（`requirements`）配置。Linux/macOS 的执行效果
-（按 Codex 文档是 bubblewrap / Seatbelt）**未在本机实测**。
+然后是从仓库根到任务目录的 `.codex/config.toml`（Codex 不信任该项目时也读，只会多拒绝）；不检查托管（`requirements`）配置。Linux 上用
+codex-cli 0.178.0 的 `codex sandbox` 加这些条目、拿假文件顶替上面那些别的登录文件试过：都读不到，普通文件照常能读（2026-12-23）；
+那里完整的 `ccx run`，以及 macOS（按 Codex 文档是 Seatbelt），**都没跑过**。
 
 Codex 记录 `credential_guard: {status: "Unknown", mechanism: "codex-permission-profile", rules_added: true,
-execpolicy_rules: "ignored"}`，Windows 上另记 `windows_sandbox: "elevated"`。非 Windows 平台的警告会说明 ccx 没在该平台实测。其他适配器在**启动前**警告，并记录
+execpolicy_rules: "ignored"}`，Windows 上另记 `windows_sandbox: "elevated"`。非 Windows 平台的警告会说明 ccx 没在该平台实测（指完整的 `ccx run`；Linux 见上）。其他适配器在**启动前**警告，并记录
 `{status: "Unknown", mechanism: "unverified"}`，保留现有沙箱参数。
 Claude 记录 `status: "Unknown"`、`mechanism: "claude-permissions-deny"`，不把注入规则当作已验证隔离。
 `rules_added` 仅表示规则已注入启动设置。

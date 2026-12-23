@@ -215,11 +215,11 @@ def test_no_direct_shutil_which_left_outside_the_helper():
 
 
 def test_no_helper_program_started_by_bare_name():
-    """`git`, `taskkill`, `tasklist` are started through runners.exe_path, never as a bare name in an argv.
+    """`git`, `taskkill`, `tasklist`, `icacls` are started through runners.exe_path, never as a bare name in an argv.
     Only the literal `run([...` / `Popen([...` / `call([...` / `check_output([...` form is seen: an argv first put in a
     variable, a tuple or a different helper name is not caught (a line break after `(` is; reviewing new launches is
     still a human job)."""
-    pattern = re.compile(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["'](git|taskkill|tasklist)["']""")
+    pattern = re.compile(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["'](git|taskkill|tasklist|icacls)["']""")
     offenders = []
     for f in sorted((ROOT / "ccx").rglob("*.py")):
         text = f.read_text(encoding="utf-8")
