@@ -617,6 +617,18 @@ def test_what_is_said_when_the_model_list_and_the_quota_each_leave_one_out(tmp_p
         assert "gemini-3-pro: " in said and "used up" in said
 
 
+def test_the_quota_is_still_named_when_the_account_lacks_the_next_model(tmp_path, monkeypatch):
+    agy_quota(tmp_path, 1.0, 0.1)
+    monkeypatch.setattr("ccx.learn.is_unavailable", lambda p, agent, model, *a: model == "claude-gone")
+    from ccx import plan
+    _, req, (p, cfg, unfit) = target(tmp_path, monkeypatch, tool="antigravity",
+                                     tiers={"T1": OPUS, "T2": PRO, "T3": {**OPUS, "model": "claude-gone"}, "T4": PRO})
+    got = plan._fallback_plan(req, p, cfg, {"agent": "claude", "model": "sonnet", "effort": "medium", "tier": "T2"},
+                              takeover=True, why=unfit)
+    said = takeover_run.why_not(p, cfg, "claude", unfit=unfit)
+    assert got is None and "this account lacks its model" in said and "gemini-3-pro: " in said and "used up" in said, said
+
+
 @pytest.mark.parametrize("gemini, others", [(0.1, 1.0), (1.0, 0.1)])
 def test_the_accounts_own_model_is_on_a_quota_nobody_knows(tmp_path, monkeypatch, gemini, others):
     agy_quota(tmp_path, gemini, others)

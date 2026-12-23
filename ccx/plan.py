@@ -695,6 +695,10 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     named = named or tier is None                   # a resumed run has the model it had got to, no tier of its own
     left_out, refused = None, {}
     broke = functools.partial(skill_failed, req)    # #1565: said once and recorded
+
+    def leave_out(to: str, kind: str, text: str) -> None:       # not its ability is what left it out: the first of each kind
+        refused.setdefault(to, {}).setdefault(kind, text)
+        why[to] = "; ".join(refused[to][k] for k in ("list", "quota", "account") if k in refused[to])
     for to in candidates:
         if named:
             rungs, why[to] = _no_weaker(p, cfg, failed, to, can, broke)
@@ -708,16 +712,13 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
                 if not named and learn.is_unavailable(p, to, spec["model"], broke):   # known: what would be swapped in later
                     spec = swap_no_weaker(p, cfg, spec, allow, broke)
                     if spec is None:
-                        why[to] = "this account lacks its model for the job, and no other of it is known to be as able"
+                        leave_out(to, "account", "this account lacks its model for the job, and no other of it is known to be as able")
                         continue
                 return told(spec), None
-            by_list = allow is not None and not allow(to, spec["model"])
-            # not its ability is what left it out: the first model the list refused, and the first out of quota
-            refused.setdefault((to, by_list), f"{spec['model']} is not in security.allowed_models" if by_list else
-                               f"{spec['model']}: {own(to, spec['model'])['why']}")
-            why[to] = "; ".join(refused[k] for k in ((to, True), (to, False)) if k in refused)
-            if not by_list:
+            if allow is None or allow(to, spec["model"]):
+                leave_out(to, "quota", f"{spec['model']}: {own(to, spec['model'])['why']}")
                 continue
+            leave_out(to, "list", f"{spec['model']} is not in security.allowed_models")
             left_out = left_out or {"agent": to, "model": spec["model"]}
     return None, left_out
 
