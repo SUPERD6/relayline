@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from statistics import median
 
-from . import agents, allowlist, ledger, livecap, roles
+from . import agents, allowlist, learn, ledger, livecap, roles
 from .config import Paths, provider_env, provider_of
 from .rungs import split_rung
 
@@ -281,6 +281,8 @@ class _Settle:
                 model, effort = _default(self.cfg, tier, agent)
                 model = choice["model"] if choice["model"] != "auto" else model
                 effort = choice["effort"] if choice["effort"] != "auto" else effort
+                if kind == "review" and choice["effort"] == "auto" and model and effort:
+                    effort = learn.not_routine(self.p, agent, model, effort)
                 if not model or not effort:
                     skipped.append(f"{agent}: tier {tier} configures no {'model' if not model else 'effort'} for it; "
                                    "write agent:model:effort")
@@ -792,7 +794,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
     from . import review as rv
     from .assessment import why_stop
     from .delegate import compact
-    from .leadview import receipt_headline
+    from .leadview import receipt_headline, waits_for_the_person
     from .ways import _attempts, _diff, _save_record, _unknown_n, _usd
     from .workspace import full_tree
     if runner is None:
@@ -1053,6 +1055,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if s.kind == "review":
             row["executed"] = "nothing: a read-only review judges from the diff and the files"
         out["stages"].append(row)
+        if words := waits_for_the_person(rec):
+            out["for_the_person"] = words
         why = inspect(rec, row) if inspect else ""
         if why and rec.get("kind") != "user_stopped":    # a stopped run goes on later and is looked at again then
             rs["recheck"].append(name)            # `ccx resume` looks again instead of running it again
@@ -1494,6 +1498,7 @@ def receipt_lines(out: dict) -> list[str]:
         if s.get("undo_note"):
             tail.append(f"{s['stage']} {s['run_id']}: {s['undo_note']}")
     tail += [f"look at: {x}" for x in out.get("look_at") or []]
+    tail += (out.get("for_the_person") or "").splitlines()
     if out.get("resume"):
         tail.append(f"go on: {out['resume']}")
     if out.get("undo") and out["state"] != "done":
