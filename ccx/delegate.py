@@ -1959,9 +1959,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         used = any((oc.usage or {}).values())
         # #1616, #1734: one that prints a result and goes on for another turn, or for its own sub-agents (Claude), can end
         # in it: that result's usage is the first turn's.
-        # One that ran out of quota on the way may have done a lot before it (Codex names no usage then); refused at once,
-        # nothing is found and it stays at nothing
-        refused = oc.kind in ("quota", "capacity")
+        # One that ran out of quota (or lost its login or model, #1755) on the way may have done a lot before it (Codex names no usage
+        # then); refused at once, nothing is found and it stays at nothing
+        refused = oc.kind in ("quota", "capacity", "auth", "model")
         ended_early = oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or refused
         later_turn = (used and agents.get(cli).turns_after_result and (ended_early or oc.kind == "error")
                       and not livecap.over(cli, so))

@@ -134,19 +134,24 @@ class TestTokens(CapEnv):
         self.assertEqual(len(self.record(out)["attempts"]), 1)
 
     def test_a_refusal_in_a_resumed_session_keeps_its_total(self):
-        """A run, a resume refused at once, a resume of that one: the last pays for its own part only."""
-        first = self.go("codex", None, env={"FAKE_STATUS": "done"})
-        own = self.record(first)["attempts"][0]
-        rid = first["run_id"]
-        for status in ("quota", "done"):
-            r = self.ccx("resume", rid, "go on", "--no-fallback", "--max-tokens", "900000", env={"FAKE_STATUS": status})
-            out = json.loads(r.stdout)
-            rid = out["run_id"]
-            last = self.record(out)["attempts"][-1]
-            if status == "quota":
-                self.assertEqual((last["kind"], last["codex_total"]), ("quota", own["codex_total"]))
-        self.assertEqual(last["usage"], own["usage"])
-        self.assertEqual(out["cap_used"]["tokens"], livecap.tokens([own["usage"]])["tokens"])
+        """A run, a resume refused at once (its quota, its login or its model: #1755), a resume of that one: the last pays for its
+        own part only."""
+        for refusal in ("quota", "auth", "model"):
+            with self.subTest(refusal):
+                first = self.go("codex", None, env={"FAKE_STATUS": "done"})
+                own = self.record(first)["attempts"][0]
+                rid = first["run_id"]
+                for status in (refusal, "done"):
+                    env = ({"FAKE_UNSUPPORTED": "gpt-old", "FAKE_STATUS": "done"} if status == "model" else {"FAKE_STATUS": status})
+                    r = self.ccx("resume", rid, "go on", "--no-fallback", "--max-tokens", "900000",
+                                 "--model", "gpt-old" if status == "model" else own["model"], env=env)
+                    out = json.loads(r.stdout)
+                    rid = out["run_id"]
+                    last = self.record(out)["attempts"][-1]
+                    if status == refusal:
+                        self.assertEqual((last["kind"], last["codex_total"]), (refusal, own["codex_total"]))
+                self.assertEqual(last["usage"], own["usage"])
+                self.assertEqual(out["cap_used"]["tokens"], livecap.tokens([own["usage"]])["tokens"])
 
     def test_a_quota_refusal_at_once_used_nothing(self):
         out = self.go("codex", None, "--max-tokens", "1", "--no-fallback", env={"FAKE_STATUS_CODEX": "quota"})
