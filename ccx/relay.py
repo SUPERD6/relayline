@@ -1,6 +1,7 @@
 """Experimental explicit cross-vendor continuation, not transparent takeover."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -285,9 +286,12 @@ def _launch(cwd, packet_id, target, budget, path, packet, current, prompt, argv,
     from . import check_programs, gitconfig
     from .workspace import full_tree
     git_config = gitconfig.state(cwd)       # #1656: never into the record, there are values in it
-    # #774: with what was changed and not committed yet, so that isn't laid at the new writer's door
-    start = check_programs.begin(cwd, full_tree(cwd, out["git_timeout_seconds"], tracked_only=True) or current["head"])
+    tree = None
     try:
+        with contextlib.suppress(OSError):      # e.g. no room for its temporary index: only a label depends on it
+            tree = full_tree(cwd, out["git_timeout_seconds"], tracked_only=True)
+        # #774: with what was changed and not committed yet, so that isn't laid at the new writer's door
+        start = check_programs.begin(cwd, tree or current["head"])
         with run_path.with_suffix(".stdout.log").open("wb") as stdout, run_path.with_suffix(".stderr.log").open("wb") as stderr:
             child = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=stdout, stderr=stderr,
                                      start_new_session=os.name != "nt",
