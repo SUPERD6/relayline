@@ -54,7 +54,7 @@ def judge(rid, ok, capsys):
 def test_a_clearly_worse_model_is_said_once_and_stays_in_use(swapped, capsys):
     did(OLD, 36, 4, 30)
     did(NEW, 5, 4, 5)
-    assert compared()["worse"] is None and "compared with the one before it after 10 judged" in shown(capsys)
+    assert compared()["worse"] is None and "compared with the one before it after 10 judged pieces of work like it did" in shown(capsys)
     last = did(NEW, 1, 0, 1, judged=False)
     note = judge(last, "0", capsys)
     assert note == (f"{NEW} looks worse than {OLD}. Not right the first time: 5 of 10 pieces, {OLD} before it 4 of "
@@ -194,11 +194,25 @@ def test_after_a_second_change_it_is_compared_with_the_one_before(capsys):
     got = compared()
     assert (got["new"], got["before"], got["worse"]) == ("gpt-8-sol", NEW, True)
     note = judge(did("gpt-8-sol", 0, 1, 7, judged=False), "0", capsys)
-    assert note.endswith(f"Go back: ccx models use {NEW} --for gpt-8-sol --agent codex")      # `back` would undo luna's
-    assert note.split("Go back: ")[1] in shown(capsys)
-    assert cli.main(note.split("Go back: ccx ")[1].split()) == 0
-    use = modeltable.in_use(p)["codex"]
-    assert use.get(OLD) == NEW and use["gpt-6-luna"] == "gpt-7-luna" and use.get("gpt-8-sol") == NEW
+    go_back = note.split("Go back: ")[1]
+    assert go_back == "ccx models back --agent codex, 2 times: takes back 1 later change of codex too"       # luna's
+    assert go_back in shown(capsys)
+    assert [cli.main(["models", "back", "--agent", "codex"]) for _ in range(2)] == [0, 0]
+    assert modeltable.in_use(p)["codex"] == {OLD: NEW}
+
+
+def test_the_way_back_gives_each_name_its_own_model_again():
+    """One model in place of two, or one the tables name anyway: `use OLD --for NEW` would move the other names too."""
+    p = paths()
+    for new, old in ((NEW, OLD), (NEW, "gpt-6-astra"), ("gpt-6-terra", "gpt-6-luna")):
+        modeltable.use(p, load_config(p), new, old)
+    table = modeltable.read(p)
+    for old, times in ((OLD, 3), ("gpt-6-astra", 2), ("gpt-6-luna", 1)):
+        said = newmodels.undo(table, "codex", old)
+        assert said.startswith("ccx models back --agent codex") and (f" {times} times" in said) == (times > 1), old
+    for left in ({OLD: NEW, "gpt-6-astra": NEW}, {OLD: NEW}, {}):
+        modeltable.back(p, load_config(p), "codex")
+        assert modeltable.in_use(p).get("codex", {}) == left
 
 
 def test_a_damaged_run_record_is_left_out(swapped, capsys):

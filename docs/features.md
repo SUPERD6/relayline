@@ -1350,11 +1350,12 @@ codex` limits it to one tool. The choice lives in `<hub>/ccx/models.json`, apart
   change, next to the old model's in the 90 days before it, each kind of work and effort with its like. `ccx verify`
   looks once at every tenth judged piece, needs 20 of the old model, waits for work from the last 12 hours that nobody
   judged yet, and warns when equally good models would differ that much less than one time in 20 (`model_note`; again
-  only when a larger share went wrong). `ccx models` shows the last look and the command that goes back; ccx never does
-  that by itself. All work of the new model counts, also what the tables gave it before the change. Computed for one
-  kind of work, not measured: by chance alone, up to about 1 in 10 equally good models is called worse within 200 pieces
-  (40 old pieces; about 3 in 20 with several hundred); one that fails 30 % instead of 10 % is caught within 60 pieces in
-  about 6 of 10 cases (20 old pieces) to 8 of 10 (40).
+  only when a larger share went wrong). Finished work older than those 12 hours is first given the same "probably right"
+  verdicts a session start gives (other runs of the project too). `ccx models` shows the last look and how to go back;
+  ccx never does that by itself. All work of the new model counts, also what the tables gave it before the change.
+  Computed for one kind of work, not measured: by chance alone, up to about 1 in 10 equally good models is called worse
+  within 200 pieces (40 old pieces; about 3 in 20 with several hundred); one that fails 30 % instead of 10 % is caught
+  within 60 pieces in about 6 of 10 cases (20 old pieces) to 8 of 10 (40).
 - A model you name yourself (`--model`, a role) runs as named. Where you set `security.allowed_models`, only a model on
   that list can be put in use, and only you add one to it; without the list, an agent can run `ccx models use` too.
 - Not followed: `[lead]` and `[lead_by_task]` (what your own conversation runs on) and task-split's time estimates per

@@ -42,7 +42,7 @@ def cmd_models(a) -> int:
                 for old, new in r["replaced"].items():
                     print(f"  {new} runs in place of {old} ({r['undo'][old]})")
                     print("    " + (newmodels.said(got, r["undo"][old]) if (got := r["compared"].get(old)) else
-                                    f"compared with the one before it after {newmodels.LOOK_EVERY} judged pieces of such work"))
+                                    f"compared with the one before it after {newmodels.LOOK_EVERY} judged pieces of work like it did"))
                 left = r["not_used"] or {}
                 for m, at in (left.get("new") or {}).items():
                     how = (f"Try it: ccx run --to {r['agent']} --model {m}; put it in use: ccx models use {m} --for OLD"

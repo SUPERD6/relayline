@@ -152,11 +152,14 @@ def _number(x) -> float:
 
 
 def undo(table: dict, agent: str, old: str) -> str:
-    """The command that makes the model before it run for `old` again: `back` takes the tool's last change back only."""
-    found = _since(table, agent, old)
-    if found and next(c for c in reversed(table["changes"]) if c["agent"] == agent) is found[0]:
-        return f"ccx models back --agent {agent}"
-    return f"ccx models use {found[1] if found else old} --for {table['use'][agent][old]} --agent {agent}"
+    """How to make the model before it run for `old` again. `back` takes the tool's last change back, so later changes go
+    with it; `use BEFORE --for NEW` is no way around that, it moves every other name NEW runs for too."""
+    if not (found := _since(table, agent, old)):
+        return "too many changes since to take it back"
+    mine = [c for c in table["changes"] if c["agent"] == agent]
+    later = len(mine) - 1 - next(i for i, c in enumerate(mine) if c is found[0])
+    return f"ccx models back --agent {agent}" + (
+        f", {later + 1} times: takes back {later} later change{'s' * (later > 1)} of {agent} too" if later else "")
 
 
 def said(got: dict, go_back: str) -> str:
