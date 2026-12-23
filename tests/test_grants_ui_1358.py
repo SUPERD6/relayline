@@ -6,6 +6,7 @@ is only shown to copy, and a direct call to its /api route is refused and record
 clicks. A budget button may still lower the limit, never raise it (checked in the queue's own lock). Desktop-agent
 mode can be turned on from the page, but only turned off from a terminal. With the switch off nothing changes.
 """
+import contextlib
 import json
 import os
 import platform
@@ -15,7 +16,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, config, pagebuttons, personcheck, settings, ui
+from ccx import cli, config, oslock, pagebuttons, personcheck, settings, ui
 from ccx import queue as wq
 from ccx.config import Paths
 from test_ccx import Env
@@ -471,19 +472,21 @@ class TestSettingsWriteEdges(Env):
 
     def test_windows_retries_a_busy_file_then_gives_up(self):
         import os
+        def unlocked(*_):                    # the name alone gives this machine no Windows lock (#1401)
+            return contextlib.nullcontext()
         real, tries = os.replace, []
         def busy_twice(src, dst):
             tries.append(1)
             if len(tries) <= 2:
                 raise PermissionError("in use")
             return real(src, dst)
-        with mock.patch.object(settings.os, "name", "nt"), mock.patch.object(settings.time, "sleep"), \
-                mock.patch.object(settings.os, "replace", side_effect=busy_twice):
+        with mock.patch.object(oslock, "hold", unlocked), mock.patch.object(settings.os, "name", "nt"), \
+                mock.patch.object(settings.time, "sleep"), mock.patch.object(settings.os, "replace", side_effect=busy_twice):
             settings.set_setting(self.p, "ui.lang", "zh")
         self.assertEqual(len(tries), 3)
         self.assertEqual(config.load_config(self.p)["ui"]["lang"], "zh")
-        with mock.patch.object(settings.os, "name", "nt"), mock.patch.object(settings.time, "sleep"), \
-                mock.patch.object(settings.os, "replace", side_effect=PermissionError("in use")):
+        with mock.patch.object(oslock, "hold", unlocked), mock.patch.object(settings.os, "name", "nt"), \
+                mock.patch.object(settings.time, "sleep"), mock.patch.object(settings.os, "replace", side_effect=PermissionError("in use")):
             with self.assertRaises(PermissionError):
                 settings.set_setting(self.p, "ui.lang", "en")
         self.assertEqual(config.load_config(self.p)["ui"]["lang"], "zh")
