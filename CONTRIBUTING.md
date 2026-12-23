@@ -144,6 +144,27 @@ maintainer checks main's run (`gh run list --branch main --workflow tests -L 3`)
 request reverted, before anything else is merged. A change to platform-specific code (paths, processes, signals,
 worktrees, encodings) runs the full matrix before it is merged: `gh workflow run tests --ref <branch>`.
 
+Main has one full run at a time. A run that has started is never cancelled; of the merges waiting behind it only the
+newest keeps its run, and the others show as `cancelled`. So a red run can come from any merge since the last run that
+passed:
+
+1. List them: `git log --oneline <last green commit>..<red commit>`; the last green commit is the one in
+   `gh run list --branch main --workflow tests --event push --status success -L 1`. The failed test and the files each
+   merge changed usually name the one.
+2. If not, run that test file on your machine at each of those commits, or ask for a full run of one commit (below).
+3. Fix it, or revert that one commit; the others stay.
+
+A full run of one chosen commit (before a release or an evaluation, or to find a red merge): `--ref` takes only a branch
+or a tag, so give the commit a branch for as long as the run takes. Don't re-run an older run of main instead,
+cancelled or red: it goes back into main's queue, where it could take the place of the newest merge or lose its own to
+the next one. A version tag gets its own full run by itself.
+
+```bash
+git push origin <commit>:refs/heads/check-<short commit>
+gh workflow run tests --ref check-<short commit>
+git push origin --delete check-<short commit>      # after the run has ended
+```
+
 The `closing-keywords` check (in the `hygiene` workflow) fails a PR whose body says `Refs #N` while its title or a commit
 message would close #N on merge. When it is red, look for a closing keyword (close, fix, resolve and their forms) in the
 title and the commit messages first; its log names the place.
