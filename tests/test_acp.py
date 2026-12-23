@@ -289,11 +289,13 @@ class TestSilence(Direct):
         self.assertGreaterEqual(len(self.asked()), 3)
 
     def test_a_running_tool_is_not_silence(self):
-        self.assertTrue(self.silent("silent_tool", self.SPENT).ok)
+        reported = self.state / "reported"
+        self.assertTrue(self.silent("silent_tool", self.SPENT, FAKE_FROM_TOOL=str(reported)).ok)
+        self.assertGreater(time.time() - reported.stat().st_mtime, 1)            # told first, then silent for 3 s
         self.assertEqual(self.asked(), [])
 
     def test_a_tool_that_is_done_is_not_running_any_more(self):
-        oc = self.silent("tool_then_silent", self.SPENT)
+        oc = self.silent("tool_then_silent", self.SPENT, FAKE_FROM_TOOL=str(self.state / "reported"))
         self.assertEqual((oc.ok, oc.kind), (False, "quota"), oc.error)
         self.all_gone()
 
@@ -349,7 +351,7 @@ class TestRefusedByTheService(Direct):
         for words in ("Too many requests", "Rate limit reached for tokens per minute. Please add a payment method",
                       "Allocated quota exceeded, please increase your quota limit.", "Quota exceeded, retry in 20s", ""):
             with self.subTest(words=words):
-                self.assertTrue(self.told("busy_once", FAKE_WORDS=words).ok)
+                self.assertTrue(self.told("busy_once", FAKE_WORDS=words, FAKE_RATE_LIMIT_S="30").ok)
 
     def test_but_not_for_ever(self):
         oc = self.told("retries")

@@ -582,10 +582,18 @@ class TestJobs(AdapterEnv):
         """Else the same request_id would start a second job beside what may still run."""
         jobs, cancel, real = self._jobs(), threading.Event(), mcp_jobs.Jobs._ccx
 
+        def wait_for(what, there):                                         # a busy machine is slow to start and end it (#1801)
+            until = time.monotonic() + 60
+            while not there():
+                self.assertLess(time.monotonic(), until, f"no {what} of the job after a minute")
+                time.sleep(0.1)
+
         def stop(this, *argv, **more):
             if argv[0] != "stop":
                 out = real(this, *argv, **more)
-                cancel.set()
+                if more.get("rid"):
+                    wait_for("record", (jobs.p.runs / more["rid"] / "run.json").exists)
+                    cancel.set()
                 return out
             real(this, *argv, **more)
             return {"stopped": True, "status": "stop_unknown"}             # it stopped, a job it had started maybe not
@@ -593,6 +601,7 @@ class TestJobs(AdapterEnv):
         with mock.patch.dict(os.environ, {**self.env, "FAKE_STATUS_CODEX": "hang", "FAKE_HANG_S": "20"}, clear=True):
             with mock.patch.object(mcp_jobs.Jobs, "_ccx", stop), self.assertRaisesRegex(Rejected, "cancelled"):
                 jobs.run(ask, cancel)
+            wait_for("ledger row", self.runs)
             rid, = (r["run_id"] for r in self.runs())
             self.assertEqual(jobs.run(ask, threading.Event())["id"], rid)
         self.assertEqual([r["run_id"] for r in self.runs()], [rid])
