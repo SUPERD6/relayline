@@ -147,12 +147,13 @@ def test_lines_without_a_blank(script, shell, tmp_path):
 
 
 @win
-@pytest.mark.parametrize("n", [7000, 7600, 7800, 7900, 8000, 8050, 8100])
+@pytest.mark.parametrize("n", [7000, 7800, 7900, 7950, 8000, 8020, 8040, 8060, 8080, 8100])
 def test_a_long_single_line_arrives_as_before(script, n):
     """The line is read once more (CMDCMDLINE); that must not make the limit lower than it was."""
     text = "x" * (n - len(str(script)))
-    before = script.with_name("before.cmd")
-    before.write_text('@echo off\r\n"%s" "%%~dp0..\\ccx.py" %%*\r\n' % sys.executable, encoding="utf-8")
+    before = script.with_name("before.cmd")               # the same file without what this was fixed with
+    kept = [x for x in script.read_text(encoding="utf-8").splitlines() if "CMDLINE" not in x and "EnableDelayed" not in x]
+    before.write_text("\r\n".join(kept).replace("setlocal DisableDelayedExpansion", "setlocal") + "\r\n", encoding="utf-8", newline="")
     old, now = (subprocess.run([str(x), "handoff", text], capture_output=True, text=True, encoding="utf-8") for x in (before, script))
     if old.stdout.strip():
         assert now.stdout.strip() and json.loads(now.stdout) == ["handoff", text], (n, now.returncode, now.stdout[:200], now.stderr[:300])
