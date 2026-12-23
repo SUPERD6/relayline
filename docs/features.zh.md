@@ -332,7 +332,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
    与执行状态分开。执行结束但没有独立检查通过、也没有审查通过时显示 `UNVERIFIED`，不显示 `DONE`。
    自写测试仍标 `SELF_CHECKED`；仅有弱检查、覆盖未知或依据已改动的检查也不足以显示 `DONE`。
    `DONE` 只表示记录中的检查或审查通过，不证明一般意义上的正确性。
-   **`ok=true` 只表示执行完成，不表示做对。** 修改过已有测试或存在未定义名称命中时，不据此显示 `DONE`。
+   **`ok=true` 只表示执行完成，不表示做对。** 修改过已有测试或存在未定义名称命中时，不据此显示 `DONE`。“修改过”（`edited_tests`）也包括：给已有测试加上关掉它的一行（skip、xfail、`.only`），以及测试设置（`pytest.ini`、`pyproject.toml`、`conftest.py`、`package.json`、`jest.config.*` 等）里决定跑哪些测试、什么算失败的行变了（新建的设置文件只看会排除测试的：pytest 选项、`collect_ignore`、收集和报告的钩子、对所有测试生效的跳过，以及 `testIgnore`、`grepInvert`），还有新测试文件里的 `.only`；这样的运行和改过测试的一样要审查。靠改动行里的字识别，写在别处的（Makefile、CI 文件、脚本）、跨多行的列表里增减一项、新文件 4000 字符以后的内容，都看不到。
    UI 任务卡片优先显示明确的人工结论；推测的 `soft` 结论保留“大概率没问题”提示。
    默认还会新增日志保存行为与字段 `stdout_path`、`stderr_path`、`stdout_truncated`、`stderr_truncated`、
    `failed_cases`：每次检查的 stdout/stderr 合计最多 2 × 256 KiB，基线比较关闭时也生效。

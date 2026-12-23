@@ -99,7 +99,7 @@ sub-agent. The extra requests came from the habits below.
 - **A write task: write a failing check first.** Before you send a piece that adds or fixes behaviour, turn the
   request into at least one test (or a command whose output you can check) aimed at the new requirement, run it to
   see it fail now, and pass it as `--check`; put the concrete inputs and expected outputs in the brief, and tell the
-  sub-agent not to edit that test (if it does, the result shows `edited_tests` / `check.basis_changed`). Read only
+  sub-agent not to edit that test (if it does, or changes which tests run, the result shows `edited_tests` / `check.basis_changed`). Read only
   the interface the test needs, not the code base. The existing test suite passes before the change, so as a check
   it cannot see the new requirement: in the 2026-11 unified test a cheap first rung missed exactly the cases the
   hidden tests checked, and that check let it through. Example: brief "`FilePerms.from_int(0o007).to_int()`

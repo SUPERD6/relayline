@@ -493,7 +493,14 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    weak, unknown-coverage or changed-basis checks alone do not establish `DONE`.
    `DONE` means the recorded check/review evidence passed, not proof of general correctness.
    **`ok=true` only means execution completed; it does not mean the task was done correctly.**
-   Edited existing tests or undefined-name hits do not support `DONE`. In UI task cards, an explicit
+   Edited existing tests or undefined-name hits do not support `DONE`. "Edited" (`edited_tests`) also covers a line that
+   switches an existing test off (skip, xfail, `.only`) and test settings (`pytest.ini`, `pyproject.toml`,
+   `conftest.py`, `package.json`, `jest.config.*` ...) where a line that chooses which tests run or what counts as a
+   failure changed (in a new settings file: only what leaves tests out: a pytest option, `collect_ignore`,
+   a collecting or reporting hook, a skip for every test, `testIgnore`, `grepInvert`), and an `.only` in a new test file; such a
+   run is reviewed like one that edited a test. It is recognised by the words in the changed lines, so a rule kept
+   elsewhere (a Makefile, a CI file, a script), a changed entry of a list over several lines and what is past the first
+   4000 characters of a new file are not seen. In UI task cards, an explicit
    human verdict takes precedence; probable (`soft`) verdicts retain their qualified label.
    Check output retention is also a default addition: `stdout_path`, `stderr_path`, `stdout_truncated`,
    `stderr_truncated`, and `failed_cases`, with at most 2 × 256 KiB of stdout/stderr per check, even with
