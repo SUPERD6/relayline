@@ -58,7 +58,7 @@ def only_recorded(got, new: set[str]):
 def installed(monkeypatch, names) -> None:
     """Only `names` are installed: find_bin answers from this list in every module that imported it by name."""
     names = tuple(names)
-    import ccx.cli  # noqa: F401 — load the modules first, so each `from .runners import find_bin` is there to patch
+    import ccx.cli  # noqa: F401 — load the modules first, so each `from .agents import find_bin` is there to patch
 
     def find_bin(agent: str):
         return str(FAKES / f"fake_{agent}.py") if agent in names else None

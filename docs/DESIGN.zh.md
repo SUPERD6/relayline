@@ -59,7 +59,7 @@
      `ccx trial report` 这样要。钩子、路由、A/B 和 relay 记账、判定、`ccx ui` 保持默认的 `False`：`.zst` 文件什么都
      不算，也不起解码器。只解窗口内改过的文件；明文文件旁边的压缩文件从不解；文件名里是 ccx 子运行会话 id 的整个跳过
      （明文文件是逐行过滤的，所以一个文件里还有第二个会话时两边会不同）。
-   - 两种文件用同一套折叠（`usage.RolloutFolder`）：每条用量带上它上面那条 `session_meta` 的会话和父会话（一个 rollout
+   - 两种文件用同一套折叠（`agents.rollout_codex.RolloutFolder`）：每条用量带上它上面那条 `session_meta` 的会话和父会话（一个 rollout
      可以有两条）；按时间和排除会话过滤放在折叠之后，所以一份缓存服务所有窗口。没有 `session_meta`（`no_meta`）或记录
      形状不对（`bad_record`）的压缩文件算没读。
    - 缓存：`<hub>/ccx/codex-zst-usage/<sessions/ 下相对路径的 sha1>.json`，路径、文件修改时间和大小、折叠版本、上限版本
