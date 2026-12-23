@@ -1061,8 +1061,8 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
 所有候选都紧时，建议自己做或等最早已知可用的重置时间；没有重置时间就写 Unknown。
 显式指定的目标或模型保持原选择；`--quota` 优先于文件读数。关闭新增排序不影响原成本模型已有的
 配额影子定价。
-配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选及
-已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
+配额压力不会自动启用 Gemini 或 dsh；dsh 仍须显式 `--to dsh`。自动选择仅使用原有 Claude/Codex 候选；打开
+`routing.auto_paid = true` 后，还包括已配置且符合原付费路由规则的 provider。关键词路由保留原候选集合；`quota.routing = "off"` 恢复原选择行为。
 
 运行撞到被分类为配额的停止时，记录 `quota_stop` 证据，只向另一家可用候选改派一次；
 `--no-fallback` 仍关闭回退。完整和精简收据中的 `quota_fallback` 都写明两家及已知重置时间。
@@ -1083,8 +1083,8 @@ run 和 route 不带 `--to` 时，按 Claude、Codex 的顺序刷新两家，即
   （`["claude", "antigravity"]`），`true` 是都换，`false` 是不换。额度用完时，除了 Claude、Codex，也问这几家里现在能接活的；
   `false` 时只在 Claude、Codex 之间换（`quota.routing` 关着时，不管这里写了谁，都会问所有能接的）。审查后的返修那一轮，写的那家写了名字才换：突然断掉时只换给另一家写了名字的，额度用完时换给上面说的会问的任何一家。
   Antigravity 要 `tiers.toml` 里有它的型号（和这件活同一档或更高）才接得了；出厂没有填，所以在你填上之前，只能从 Antigravity
-  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh` 从不接手
-  （它按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。
+  换到 Claude，不能反过来。一家接手另一家之后，通常两家都写过一部分，由这两家来审都会标成不独立。改写哪几家：`ccx config set defaults.crash_fallback "claude;antigravity;codex"`。`dsh` 和 `[providers.*]`
+  里的各家从不接手（它们按 token 付费）。手写了 ccx 不认识的名字不算数，`ccx doctor` 会说出来。
 - **自动审查**的审查者额度用完时，不再试共用同一份额度的另一个型号，直接问下一家的审查者；没有别家时审查记 `not-run` 并写明原因。
   （Antigravity 的两份额度算两份。）`[review] mode = "tests"` 时还没做到：那里只问第一个审查者。
 
