@@ -27,6 +27,8 @@ class Going(Exception):
 
 def key(a, text: str) -> str:
     what = {k: getattr(a, k, None) or None for k in NAMED}
+    if os.environ.get("CCX_COPY_ADDED"):    # `--worktree` came from the MCP job tools (another job writes there), not from
+        what["worktree"] = None             # whoever asked: it is the same task as without
     what |= {"cwd": os.path.normcase(os.path.realpath(a.cwd or os.getcwd())), "text": text.strip()}
     return hashlib.sha256(json.dumps(what, sort_keys=True, default=str).encode("utf-8", "replace")).hexdigest()[:24]
 
