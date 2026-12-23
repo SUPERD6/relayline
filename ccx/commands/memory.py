@@ -156,6 +156,8 @@ def _printed(text: str, agent: str, f: Path) -> str:
     from .. import sessions
     reader = sessions.of(agent)             # the session's id, as its adapter reads it from the file (#1199 step 4)
     sid = reader.session_id(f) if reader and reader.session_id else ""
+    if not reader and handoff_only(agent):
+        sid = str(handoff_only(agent).read(f).get("session") or "")
     before = takeover.took_over_from(paths(), agent, sid) if sid else None
     if before and takeover.known(before.get("from")) and takeover._SESSION_ID.fullmatch(str(before.get("session"))):
         text += (f"\n\n## Before this session\nIt was opened after {before['from']} session {before['session']} "
@@ -170,7 +172,7 @@ def _way_back(first: str, me: str | None) -> str:
     return "" if me in (None, "any", first) else (
         f"\n\n## To hand it back\nOnly when the person asks for the work to go back to {first}: finish the piece in hand, run "
         f"`ccx handoff --by {me} --to {first} \"what is done; what is next; what not to do again\"`, and leave the rest "
-        f"to it. The next {first} conversation in this folder is shown it.")
+        f"to it. A new {first} conversation in this folder is shown it where ccx's start hook is on.")
 
 
 def _missed(unread: list) -> str:

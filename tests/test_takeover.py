@@ -1011,6 +1011,43 @@ class TestThereAndBack(Base):
         for x in (SID, CSID, other):
             self.assertIn(x, said)
 
+        # nor when it hands one of them back: what became of the other is not said
+        (self.hub / "ccx" / "takeover-seen.json").unlink()
+        (self.home_codex / "sessions").rename(self.home_codex / "old")
+        self.start("codex", sid="new-codex-0001")
+        self.hand("codex", "claude")
+        self.start("claude", sid="new-claude-0003")             # shows the handoff
+        out = self.start("claude", sid="new-claude-0004")
+        self.assertTrue(CSID in out and other in out, out)
+
+    def test_three_in_a_row_that_stopped_are_told_as_the_last(self):
+        """claude, then codex, then codex again: each page leads to the one before."""
+        self.start("codex", sid=SID)
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=HOUR)
+        last = "019a0000-1111-7222-8333-aaaaaaaaaaaa"
+        self.start("codex", sid=last)
+        f = self.codex([{**x, "payload": {**x["payload"], "id": last}} if x["type"] == "session_meta" else x
+                        for x in codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd)], age=HOUR // 2, name=f"rollout-2026-01-01T00-00-00-{last}.jsonl")
+        self.assertTrue(f.exists())
+        out = self.start("claude", sid="new-claude-0001")
+        self.assertIn(last, out)
+        for x in (SID, CSID):
+            self.assertNotIn(x, out)
+        self.assertNotIn("stopped mid-task", self.start("claude", sid="new-claude-0002"))
+
+    def test_a_receipt_hands_nothing_back(self):
+        self.assertTrue(self.says("codex", 1))
+        self.hand("codex", "claude")
+        (f,) = (self.work / ".ccx" / "handoffs").glob("*.md")
+        f.write_text(f.read_text(encoding="utf-8").replace("# Handoff ", "# Handoff Receipt "), encoding="utf-8")
+        self.start("claude", sid="new-claude-0001")             # shows the receipt
+        self.assertTrue(self.says("claude", 2))
+
+    def test_when_time_runs_out_and_the_rest_needs_no_telling_that_is_said(self):
+        with mock.patch.object(takeover, "_stops", return_value=([], [], True, None)):
+            out = takeover.notice("codex", [self.work], Paths(self.hub), hook={"source": "startup", "session_id": SID})
+        self.assertIn("--from-transcript claude --to codex --print", out)
+
     def test_an_old_handoff_checked_out_again_hides_nothing(self):
         self.hand("codex", "claude")
         self.start("claude", sid="new-claude-0001")             # shows the handoff

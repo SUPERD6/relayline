@@ -795,15 +795,16 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
 
 def _taken_over(found: list[_Stop], me: str, folders: list[Path], p) -> list[_Stop]:
     """Those told of before to a conversation (of another tool when `me` made the stop, of its own tool else) that need
-    not be told again. That tool has handed over to `me` since; or that conversation, told of this one stop alone, has
-    itself stopped here: it is offered, its page names this one, and both are marked when it is shown (`before`)."""
+    not be told again. It was told of this one stop alone (of two, which it went on with is not known), and since then its
+    tool has handed over to `me`, or it has itself stopped here: then it is offered, its page names this one, and both are
+    marked when it is shown (`before`)."""
     out = []
     for s in found:
-        by, at = (s.told or {}).get("by"), (s.told or {}).get("at")
-        if not by or not isinstance(at, (int, float)):
+        by, at, sid = ((s.told or {}).get(k) for k in ("by", "at", "by_session"))
+        if not by or not sid or not isinstance(at, (int, float)) or (took_over_from(p, by, sid) or {}).get("session") != s.sid:
             continue
-        on = next((x for x in found if x is not s and x.tool == by and x.sid and x.sid == s.told.get("by_session")), None)
-        if on and not on.away and not on.second and took_over_from(p, by, on.sid):
+        on = next((x for x in found if x is not s and x.tool == by and x.sid == sid), None)
+        if on and not on.away and not on.second:
             on.before.append(s)
             out.append(s)
         elif _handed_over(by, me, at, folders):
@@ -819,6 +820,8 @@ def _handed_over(by: str, me: str, since: float, folders: list[Path]) -> bool:
             for f in (f for to in (me, "any") for f in (root / ".ccx" / "handoffs").glob(f"*-{by}-to-{to}*.md")):
                 with open(f, encoding="utf-8", errors="replace") as fh:
                     m = handoff_files._HEAD.match(fh.readline(400))
+                    if fh.readline(400).startswith("# Handoff Receipt "):       # says only that it was read
+                        continue
                 if m and m[1] == by and m[2] in (me, "any") and datetime.fromisoformat(m[3]).timestamp() > since:
                     return True
     except (OSError, ValueError, OverflowError) as e:
@@ -926,12 +929,15 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
     if continues(given()):                             # its own earlier turns are its own context
         return ""
     stops, others, late, more = _stops(me, folders, p, deadline, starting)
-    if not stops:
-        return ""
+    if not stops:                                       # late: what was found needs no telling, the rest was not seen
+        return late_line(me, p, given()) if late else ""
     _pending = [{"key": s.key, "from": s.tool, "session": s.sid, "by": me,
                  "by_session": str(given().get("session_id") or "")} for s in stops]
     # no `by_session`: this conversation goes on with the last one of them (`took_over_from`)
-    _pending += [{"key": x.key, "from": x.tool, "session": x.sid, "by": me} for s in stops for x in s.before]
+    behind = [x for s in stops for x in s.before]
+    for x in behind:                                    # it grows: one of them may itself have gone on with another
+        behind += x.before
+    _pending += [{"key": x.key, "from": x.tool, "session": x.sid, "by": me} for x in behind]
     lang = current(p)
     if len(stops) == 1:
         out = _say(stops[0], me, others, p, lang)
