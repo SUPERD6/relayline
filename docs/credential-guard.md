@@ -77,7 +77,7 @@ nothing is made in the place of a missing one (for a pattern, the folder it star
 deny is on the files as they were at the start. A sign-in file that a program replaces with a new one while the job runs
 is not covered from then on, nor is one that first appears then**, also where a pattern names it. `codex login`,
 `git credential-store` and Claude Code (`~/.claude.json`, `claude mcp add`) replaced the file when they saved; `gh config
-set` wrote into the same `hosts.yml`; other commands were not looked at. On Linux a **folder** named in
+set -h <host>` wrote into the same `hosts.yml`; other commands were not looked at. On Linux a **folder** named in
 `security.credential_dirs` also covered what was made or replaced inside it. The default list names no whole folders:
 `~/.codex`, `~/.claude` and `~/.gemini` also hold skills, rules and programs that jobs use, and the other files are in
 your home folder or beside settings. So name a folder only if it holds nothing a job needs, and do not count on the

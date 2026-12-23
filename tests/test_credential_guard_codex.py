@@ -328,7 +328,8 @@ def test_run_records_the_profile_and_the_denied_read(tmp_path):
 
 
 def test_the_warning_says_what_is_not_covered():
-    assert "made or replaced while the job runs is not covered" in credential_guard.launch_warning("codex")
+    warning = credential_guard.launch_warning("codex")
+    assert "made or replaced while the job runs is not covered" in warning and "not tried on Windows" in warning
 
 
 def test_project_elevated_over_user_unelevated_is_accepted(codex, monkeypatch):
