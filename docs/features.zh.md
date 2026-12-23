@@ -1078,7 +1078,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   取给那家配的型号（配了一档就够，但排在每档都配了的后面）。
 - 发给它的原文存成 `prompt-takeover.md`，和这次运行的 `prompt.md` 放在一起，密钥已遮掉（`takeover.prompt`、`quota_fallback.prompt`）。
 - Antigravity 有两份额度，Gemini 型号一份、其他型号一份（数据里的 `group`）。只算你设置里那些型号用到的；两份里用完
-  一份时仍算能用，标 `tight`；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
+  一份时仍算能用，标 `tight`（换给它接手时用另一份额度的型号）；有一份读不到就写不明。早于 1.6.1 的 Antigravity 只问版本，Gemini CLI 没有这类命令，都写不明。
 - 模型来自你的设置；`verified` 表示每个型号都在官方工具自己的型号表里，或在这台电脑上跑成功过；`at` 是读到那张表的时间。一个都没配时列出官方
   工具给的型号（`source: official_cli`），`usable` 仍是 `no`，直到你配好或派活时写 `--model`。这时那一行写「还没配型号」，
   不写「用不了」，下面附上怎么配（数据里的 `set_model`；只有几档没配时写「型号没配全」）。Antigravity 没配型号时也能点名用，跑的是账号自己的型号（数据里标 `by_name`，

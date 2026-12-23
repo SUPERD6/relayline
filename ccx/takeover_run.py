@@ -134,8 +134,10 @@ def why_not(p, cfg: dict, agent: str, *, left: list[str] | None = None, listed: 
         return "it is not known who reviewed this job, so it could be the one that would go on"
     from .plan import no_switch_reason
     off_list = f"{listed.get('wanted') or 'its model'} is not in security.allowed_models" if listed else ""
-    why = no_switch_reason(p, cfg, agent, tried + reviewed, takeover,
-                           {**(unfit or {}), **({listed["agent"]: off_list} if listed and listed.get("agent") else {})})
+    unfit = dict(unfit or {})
+    if off_list and listed.get("agent") and off_list not in unfit.get(listed["agent"], ""):      # there: with what else left it out
+        unfit[listed["agent"]] = off_list
+    why = no_switch_reason(p, cfg, agent, tried + reviewed, takeover, unfit)
     if off_list and off_list not in (why or ""):
         why = "; ".join(x for x in (f"{listed.get('agent') or 'the other tool'}: {off_list}", why) if x)
     if why:
