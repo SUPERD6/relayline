@@ -859,6 +859,7 @@
     let h = `<tr><td><span class="mono">${esc(r.run_id)}</span>${tag}<br>${who(r.agent, r.model)} <span class="cost">${esc(r.status)}${r.ts ? " · " + clock(r.ts) : ""}${r.requests ? " · " + t("tok_req", {n: r.requests}) + (r.first_input ? " · " + t("tok_req_first", {f: tok(r.first_input)}) : "") + (r.prefix_tokens ? " · " + t("tok_req_each", {k: tok(r.prefix_tokens)}) : "") : ""}</span>`
       + (r.children_share != null ? `<br><span class="cost">${t("tok_kids", {n: (r.children || []).length + (r.children_more || 0), s: pct(r.children_share)})}</span>` : "")
       + (r.children_unknown ? `<br><span class="warn">${t("tok_kids_unknown")}</span>` : "")
+      + (r.usage_unread ? `<br><span class="warn">${t("tok_unread")}</span>` : "")
       + (r.children_share > 1 ? `<br><span class="warn">${t("tok_kids_over")}</span>` : "")
       + `</td>${tokCells(r.tokens)}<td>${money(r.usd)}</td></tr>`;
     for (const c of r.children || []) h += `<tr class="kid"><td>↳ <span class="mono">${esc(c.id)}</span> · ${esc(agentName(c.vendor))}</td>${tokCells(c.tokens)}<td>${money(c.usd)}</td></tr>`;
@@ -869,7 +870,7 @@
     let h = `<h2>${t("tok_flow_title")}</h2><p class="lead">${t("tok_flow_lead")}</p>`;
     const T = d.totals || {};
     if (!T.runs) return h + `<p class="lead">${t("tok_empty", {cmd: raw("<code>ccx demo</code>")})}</p>`;
-    h += `<p class="stat">${t("tok_total", {n: T.runs, t: tok((T.tokens || {}).total), u: usd(T.usd || 0)})}</p>`;
+    h += `<p class="stat">${t("tok_total", {n: T.runs, t: tok((T.tokens || {}).total), u: usd(T.usd || 0)})}${T.usage_unread ? ` <span class="warn">${t("tok_unread_n", {n: T.usage_unread})}</span>` : ""}</p>`;
     h += `<div class="twrap"><table class="ttab">${tokHead(t("tok_col_agent"))}<tbody>`;
     for (const [a, b] of Object.entries(T.by_agent || {})) h += `<tr><td>${who(a)} <span class="cost">${t("tok_task_runs", {n: +b.runs || 0})}${b.requests_per_run ? " · " + t("tok_req_avg", {n: b.requests_per_run, m: b.measured_runs}) + (b.first_input_median ? " · " + t("tok_req_first_med", {f: tok(b.first_input_median)}) : "") + (b.prefix_median ? " · " + t("tok_req_each_med", {k: tok(b.prefix_median)}) : "") : ""}</span></td>${tokCells(b.tokens)}<td>${money(b.usd)}</td></tr>`;
     h += `</tbody></table></div><p class="cost">${t("tok_by_agent_note")}</p>`;
@@ -1122,7 +1123,7 @@
     h += `<dl class="dl"><dt>${t("d_who")}</dt><dd>${p.worker ? who(p.worker, p.model) : esc(t("notyet"))}${p.effort ? ` <span style="color:var(--muted)">${esc(p.effort)}</span>` : ""}</dd>`;
     h += `<dt>${t("d_state")}</dt><dd>${statusHTML(p)}</dd>`;
     if (p.secs) h += `<dt>${t("d_time")}</dt><dd>${dur(p.secs)}${p.rounds > 1 ? " · " + t("rounds", {n: p.rounds}) : ""}</dd>`;
-    if (p.usd || p.tokens) h += `<dt>${t("d_cost")}</dt><dd>${usd(p.usd || 0)}${p.tokens ? " · " + tok(p.tokens) + " tokens" : ""}${p.live ? " · " + t("live") : ""}</dd>`;
+    if (p.usd || p.tokens || p.usage_unread) h += `<dt>${t("d_cost")}</dt><dd>${p.usd || !p.usage_unread ? usd(p.usd || 0) : ""}${p.tokens ? " · " + tok(p.tokens) + " tokens" : ""}${p.usage_unread ? ` <span class="warn">${t("tok_unread")}</span>` : ""}${p.live ? " · " + t("live") : ""}</dd>`;
     if (p.no_live_tokens) h += `<dt>tokens</dt><dd>${t("no_live_tokens", {tool: p.no_live_tokens})}</dd>`;
     if (p.check) h += `<dt>${t("ev_check")}</dt><dd><span class="${p.check.passed ? "pass" : p.check.stopped ? "cost" : "fail"}">${t(p.check.passed ? "passed" : p.check.stopped ? "check_stopped" : "failed")}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
     /* "skipped" (#427 [review] skip_when_clean): no review ran because the run was clean; neutral, with why */

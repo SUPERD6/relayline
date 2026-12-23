@@ -281,7 +281,8 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         b = _difficulty(r.get("b"))
         saving = None
         # a lead with its model in [lead] (claude, codex as shipped; #1199: no names here); a failed run saved nothing
-        if isinstance(data["lead_models"].get(caller), str) and ok:
+        # one of unknown cost is left out: its tokens or its price would count as 0 (#1564)
+        if isinstance(data["lead_models"].get(caller), str) and ok and not ledger.row_cost_unknown(r):
             lead_model = data["lead_models"].get(caller, "")
             # the lead doing it itself pays for the task (what was read fresh and written), not for a second agent's
             # start-up and re-reading: pricing all of the sub-agent's tokens at the lead's price put the estimate at
@@ -299,7 +300,8 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                          **({"role": r["role"]} if r.get("role") else {}),
                          "task": r.get("task") or "", "caller": caller, "agent": r["to"],
                          "rungs": r.get("rungs") or [], "status": r.get("status"), "kind": r.get("kind"),
-                         "verdict": verdict, "tokens": sum(e["usage"].values()), "ae": round(e["ae"], 5),
+                         "verdict": verdict,
+                         "tokens": None if ledger.row_usage_unread(r) else sum(e["usage"].values()), "ae": round(e["ae"], 5),
                          "quota_units": e.get("quota_units", ledger.row_quota(r)),
                          "saving": None if saving is None else round(saving, 5), "b": b})
 
@@ -352,7 +354,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     for e in data["events"]:
         if e["role"] == "builtin":
             builtin[(e["agent"], e["session"])] += e["ae"]
-        elif e["role"] == "sub":
+        elif e["role"] == "sub" and e["run"]["run_id"] not in unsure:
             per_task[f"ccx → {e['agent']}"].append(e["ae"])
     for (agent, _), v in builtin.items():
         per_task[f"{agent.capitalize()} built-in sub-agent"].append(v)

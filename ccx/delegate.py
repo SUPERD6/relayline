@@ -41,7 +41,7 @@ from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_st
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
-from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
+from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _tokens, _unknown, _unread, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim_flags, named_write_tools, read_guard_state,
                                   repo_settings_state, setting_sources_check)
@@ -1341,7 +1341,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         **({"max_usd_cap": req.max_usd, "max_usd_chain": [req.chain_usd, req.chain_unknown]}
            if req.max_usd is not None else {}),
         # #1616: with either cap, for the receipt's `cap_used`
-        **({"cap_chain": {"usd": req.chain_usd, "tokens": req.chain_tokens, "cache_reads": req.chain_cache_reads}}
+        **({"cap_chain": {"usd": req.chain_usd, "tokens": req.chain_tokens, "cache_reads": req.chain_cache_reads,
+                          **({"unknown_attempts": req.chain_unread} if req.chain_unread else {})}}
            if req.max_usd is not None or req.max_tokens is not None else {}),
         **({"max_usd_late": late_cap} if late_cap else {}),
         **({"max_usd_no_price": no_price["unpriced"]} if no_price else {}),
@@ -2663,6 +2664,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                               max_tokens=req.max_tokens, chain_tokens=req.chain_tokens + _tokens(record)["tokens"],
                               chain_cache_reads=req.chain_cache_reads + _tokens(record)["cache_reads"],
                               chain_unknown=req.chain_unknown + _unknown(record),
+                              chain_unread=(req.chain_unread + _unread(record)
+                                            + int((record.get("review") or {}).get("used_unknown") or 0)),
                               git_config_before=git_config), p)
         except DispatchStopped:
             record["stop_requested"] = True

@@ -240,7 +240,7 @@ class Flow:
             b["usd"] = round(b["usd"], 4)
 
         # 2: totals across vendors, every run in the filter
-        totals = {"runs": len(runs), "tokens": _zero(), "usd": 0.0, "by_agent": {}}
+        totals = {"runs": len(runs), "tokens": _zero(), "usd": 0.0, "usage_unread": 0, "by_agent": {}}
         reqs: dict[str, list[tuple]] = {}        # agent -> (requests, input a request, first input) of the runs that have them
         for r in runs:
             t = tokens_of(r)
@@ -248,6 +248,9 @@ class Flow:
             totals["usd"] += float(r.get("ae_usd") or 0.0)
             a = totals["by_agent"].setdefault(str(r.get("to") or "?"), {"runs": 0, "tokens": _zero(), "usd": 0.0})
             a["runs"] += 1
+            if ledger.row_usage_unread(r):           # #1564: the sums leave its tokens out, and say so
+                totals["usage_unread"] += 1
+                a["usage_unread"] = a.get("usage_unread", 0) + 1
             _add(a["tokens"], t)
             if r.get("requests"):
                 reqs.setdefault(str(r.get("to") or "?"), []).append((int(r["requests"]), r.get("prefix_tokens"),
@@ -419,7 +422,7 @@ class Flow:
         return {"run_id": clip(r.get("run_id"), 80), "agent": clip(r.get("to"), 40), "model": clip(model, 60),
                 "status": clip(r.get("status"), 40), "ok": bool(r.get("ok")), "ts": r.get("ts"),
                 "mode": clip(r.get("actual_mode") or r.get("mode"), 20), "review": _is_review(r) is not None,
-                "label": clip(r.get("label")), "tokens": t,
+                "label": clip(r.get("label")), "tokens": t, "usage_unread": ledger.row_usage_unread(r),
                 # B3 ruler (ccx/reqstats.py): requests this run made and the median input of one; null for a run
                 # that recorded none (older runs, gemini / dsh, a session file that was gone)
                 "requests": int(r["requests"]) if r.get("requests") else None,

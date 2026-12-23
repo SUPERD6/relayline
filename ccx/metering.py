@@ -160,3 +160,14 @@ def cost_unknown(attempt: object) -> bool:
         return True
     ran = bool(attempt.get("started_at")) or "startup_seconds" in attempt or bool(attempt.get("recovered"))
     return ran and attempt.get("kind") not in REFUSED_ON_THE_SPOT
+
+
+def usage_unread(attempt: object) -> bool:
+    """#1564: whether the tokens this attempt used are not (all) known: it ran and no usage could be read back, or only
+    a part (`usage_partial`). Its numbers are then missing, not 0. Not the same as `cost_unknown`, which is also true of
+    an attempt whose tokens are known and whose model has no price. A ledger row may be asked too (row_usage_unread)."""
+    if not cost_unknown(attempt):
+        return False
+    if attempt.get("usage_partial") or not isinstance(attempt.get("usage") or {}, dict):
+        return True
+    return not used_tokens_unpriced(attempt)

@@ -187,7 +187,9 @@ def samples(p: Paths, t: dict, now: float | None = None, compressed: bool = Fals
                         "minutes": round((end_ts - TAIL_S - float(r["ts"])) / 60, 1), "ok": bool(ok),
                         "judged": ("soft" if v.get("soft") else "lead") if v else "none",
                         "agent": r.get("caller"), "run_id": r["run_id"],
-                        **({"unmeasured": lead["unmeasured"]} if lead.get("unmeasured") else {}),
+                        **({"unmeasured": lead["unmeasured"]} if lead.get("unmeasured") else
+                           # as $0, or as its known part, it would make handing over look cheaper (#1564)
+                           {"unmeasured": "what the sub-agent cost is unknown"} if ledger.row_cost_unknown(r) else {}),
                         **({"unread_files": lead["unread"]} if lead.get("unread") else {})})
         elif r.get("type") == "trialtag" and r.get("trial") == t["id"]:
             out.append({k: r.get(k) for k in ("arm", "bucket", "lead_tokens", "lead_usd", "sub_usd", "minutes",

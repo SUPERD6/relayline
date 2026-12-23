@@ -23,7 +23,7 @@ from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
 from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
-                       attempts_of, billing_config, cost_unknown, quota_units)
+                       attempts_of, billing_config, cost_unknown, quota_units, usage_unread)
 from .rungs import model_of
 
 
@@ -480,6 +480,8 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
     unknown = sum(1 for a in atts if cost_unknown(a))
     if unknown:              # #1214: attempts whose cost is unknown (ae_usd above leaves them out: a floor, not the sum)
         slim["ae_unknown"] = unknown
+    if unread := sum(1 for a in atts if usage_unread(a)):       # #1564: `usage` below leaves their tokens out
+        slim["usage_unread"] = unread
     by: dict[str, float] = {}
     for a in atts:
         if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"]):
@@ -592,6 +594,7 @@ def chain_cost(p: Paths, run_ids: list[str]) -> dict:
         return round(sum(known), nd) if known else None
     return {"runs": ids, "reviews": sum(r.get("label") in labels for r in mine), "tokens": tok,
             "ae_usd": total("ae_usd", 6), "cost_usd": total("cost_usd", 5),
+            **({"cost_unknown_runs": n} if (n := sum(1 for r in mine if row_cost_unknown(r))) else {}),
             "quota_units": round(sum(row_quota(r) for r in mine), 6)}
 
 
@@ -911,7 +914,8 @@ def stats(p: Paths) -> list[dict]:
     agg: dict[tuple, dict] = defaultdict(lambda: {"runs": 0, "done": 0, "escalated": 0,
                                                  "input": 0, "cached": 0, "output": 0,
                                                  "seconds": 0.0, "cost_usd": 0.0, "cost_known": 0,
-                                                 "quota_units": 0.0, "ae_usd": 0.0, "ae_known": 0, "unknown": 0})
+                                                 "quota_units": 0.0, "ae_usd": 0.0, "ae_known": 0, "unknown": 0,
+                                                 "unread": 0})
     for r in rows(p):
         if r.get("type"):
             continue
@@ -919,8 +923,11 @@ def stats(p: Paths) -> list[dict]:
         a["runs"] += 1
         a["done"] += r.get("status") == "done"
         a["escalated"] += r.get("attempts", 1) > 1
-        for k in ("input", "cached", "output"):
-            a[k] += _ok_num(r["usage"].get(k, 0))          # a bad number in a damaged row is not summed (#1158)
+        if row_usage_unread(r):                            # not 0 tokens: left out of the averages (#1564)
+            a["unread"] += 1
+        else:
+            for k in ("input", "cached", "output"):
+                a[k] += _ok_num(r["usage"].get(k, 0))      # a bad number in a damaged row is not summed (#1158)
         a["seconds"] += _ok_num(r.get("seconds", 0))
         a["quota_units"] += row_quota(r)
         if r.get("ae_usd") is not None and not _bad_num(r["ae_usd"]):
@@ -932,14 +939,15 @@ def stats(p: Paths) -> list[dict]:
             a["cost_known"] += 1
     out = []
     for (agent, tier), a in sorted(agg.items()):
-        n = a["runs"]
+        n, read = a["runs"], a["runs"] - a["unread"]
         out.append({"agent": agent, "tier": tier, "runs": n,
                     "done_rate": round(a["done"] / n, 2), "escalated": a["escalated"],
-                    "avg_input": a["input"] // n, "avg_cached": a["cached"] // n,
-                    "avg_output": a["output"] // n, "avg_seconds": round(a["seconds"] / n, 1),
+                    **{f"avg_{k}": a[k] // read if read else None for k in ("input", "cached", "output")},
+                    "avg_seconds": round(a["seconds"] / n, 1),
                     "cost_usd": round(a["cost_usd"], 4) if a["cost_known"] else None,
                     "ae_usd": round(a["ae_usd"], 6) if a["ae_known"] else None,
-                    "quota_units": round(a["quota_units"], 6), "cost_unknown_runs": a["unknown"]})
+                    "quota_units": round(a["quota_units"], 6), "cost_unknown_runs": a["unknown"],
+                    "usage_unread_runs": a["unread"]})
     return out
 
 
@@ -947,6 +955,12 @@ def row_cost_unknown(r: dict) -> bool:
     """#1214: some of this run's cost is unknown: an attempt of it (`ae_unknown`, rows written since), or, for an older
     row, the row itself by metering.cost_unknown. Its ae_usd counts only the rest."""
     return bool(r.get("ae_unknown")) or cost_unknown(r)
+
+
+def row_usage_unread(r: dict) -> bool:
+    """#1564: some of the tokens of this run are not known, so its `usage` is at most a part: an attempt of it
+    (`usage_unread`, rows written since), or, for an older row, one of unknown cost that names no tokens at all."""
+    return bool(r.get("usage_unread")) or row_cost_unknown(r) and not _token_total(r.get("usage4") or r.get("usage") or {})
 
 
 def claim_final(run_dir: Path, by: str) -> bool:

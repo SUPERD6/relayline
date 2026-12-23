@@ -434,6 +434,7 @@ def merge_preview(p: Paths, argv: list[str]) -> None:
 def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title: str) -> dict:
     atts = rec.get("attempts") or []
     last = atts[-1] if atts else {}
+    unread = sum(1 for a in atts if ledger.usage_unread(a))
     first = rec.get("first_rung") or ""
     model = last.get("model") or (first.split(":")[1] if first.count(":") >= 1 else "")
     res = rec.get("result") or {}
@@ -467,7 +468,9 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         "headline": leadview.record_headline(rec),
         "model": model, "effort": last.get("effort"), "mode": rec.get("mode"), "status": status, "step": step,
         "skip": skip, "secs": secs, "usd": _usd(rec), "quota_units": _quota_units(rec, rd.cfg()),
-        "tokens": lv["tokens"] if running else _tokens(rec),       # running: None = unknown, not the attempts before
+        # running: None = unknown, not the attempts before; ended: None when none of its usage could be read (#1564)
+        "tokens": lv["tokens"] if running else (_tokens(rec) or None) if unread else _tokens(rec),
+        **({"usage_unread": unread} if unread and not running else {}),
         "live": running, "beat": lv["beat"], "ts": rec.get("ts"),
         **({"no_live_tokens": lv["unsupported"]} if lv.get("unsupported") else {}),     # said, not left blank (#1568)
         "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
