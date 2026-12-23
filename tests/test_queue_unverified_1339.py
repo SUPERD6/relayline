@@ -118,6 +118,8 @@ class TestUnverified(QEnv):
                 ({**rec, "check": {**ok, "programs_passed_over": ["ruff.exe"]}}, True, False),    # it did not run
                 ({**rec, "check": {**ok, "weak": "tests nothing new"}}, True, False),
                 ({**rec, "check": {**ok, "unchanged_tree": True}}, True, False),
+                ({**rec, "edited_tests": ["pytest.ini"], "check": {**ok, "covers": {                 # shown, not failed
+                    "files": ["tests/test_a.py"], "edited": ["pytest.ini"], "basis_changed": True}}}, True, False),
                 ({**rec, "kind": "ok_self_checked"}, True, False),
                 ({**rec, "check": {**ok, "covers": "?"}}, False, False),                          # it cannot be read
                 ({**rec, "check": None}, False, False), ({**rec, "check": {}}, False, False),
