@@ -3,7 +3,7 @@
 English · [中文](features.zh.md) · back to the [README](../README.md)
 
 Experimental, off by default: [carry original user wording to sub-agents](user-words.md).
-Also experimental and off by default: [quota handoff and explicit cross-vendor continuation](relay.md).
+Not recommended, off by default: [quota handoff](relay.md); use `ccx run --carry-on` instead.
 
 Receipts also report [pending Git steps](git-pending.md); optional parent-side conflict staging is experimental
 and off by default.

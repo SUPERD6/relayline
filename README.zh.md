@@ -267,7 +267,7 @@ package job 也跑同一流程。这些是无凭据的工程检查，不是真�
 | [高级](docs/advanced.zh.md) | 所有命令和配置开关集中一页，每个标上实测 / 实验性 / 已测不推荐 |
 | [实测](docs/measured.zh.md) | 全部测量和局限（留出集运行、第 5 轮对比、单个功能的最好情况 A/B）、省了多少怎么估、核对过的外部事实 |
 | [公开基准](bench/README.zh.md) | 留出集和开发集的题、隐藏测试和我们的结果行：自己重跑这组对比 |
-| [额度接力（实验性）](docs/relay.zh.md) · [取舍地图](docs/map.zh.md) | 额度用完时怎么办（实验性）；把活交给另一个智能体什么时候划算、什么时候不划算 |
+| [额度接力（不推荐）](docs/relay.zh.md) · [取舍地图](docs/map.zh.md) | 额度用完时接着做的旧办法（改用 `ccx run --carry-on`）；把活交给另一个智能体什么时候划算、什么时候不划算 |
 | [共享工作上下文](docs/shared-context.zh.md) · [留言板](docs/board.zh.md) | 开着的会话之间共享什么、怎么共享 |
 | [常见问题和同类项目](docs/faq.zh.md) | 花费、订阅、安全、哪些工具能用；和同类项目有什么不同 |
 | [设计](docs/DESIGN.zh.md) · [决策](docs/DECISIONS.md) · [变更](CHANGELOG.md) | 内部 |

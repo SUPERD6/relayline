@@ -1,6 +1,11 @@
-# Experimental quota relay
+# Experimental quota relay (not recommended)
 
 [中文](relay.zh.md)
+
+**Use `ccx run --carry-on` instead** ([features](features.md)): it goes on with a session that stopped for any reason,
+needs no goal registered beforehand and nothing turned on. It starts a run of the other agent, not a new lead
+conversation. Tried on real sessions of Claude Code and Antigravity that were cut off; for Codex so far with fake CLIs
+and a look at a real old session (`--dry-run`). The relay stays off by default and is to be removed.
 
 ## Three steps
 

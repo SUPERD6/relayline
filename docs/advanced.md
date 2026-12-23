@@ -95,7 +95,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `models` | which model each tool runs; `use MODEL --for OLD` (`--agent`), `back` (`--agent`), `--check` (ask the tools for new ones), `--json`: [details](features.md#tiers-configtierstoml-override-in-hubccxtierstoml) | Experimental (engineering checks only) |
 | `ability` | (`set` not recommended: it does not steer routing, pick with `run --to` / `--model`) task-specific model evidence and your preferences: `show`, `rebuild`, `set VENDOR.MODEL TASK prefer\|avoid\|clear`, `--json`; advisory only | Shipped (preferences do not steer routing yet) |
 | `roles` | opt-in role assignments: `show`, `set`, `unset`, `--cwd`, `--project`, `--ability` | Experimental (fake CLIs only); empty by default |
-| `relay` | quota handoff: `capture` and `continue` (`capture`: `--hook`, `--source`, `--session-id`, `--goal`, `--progress`, `--next-step`, `--check`; `continue`: `--to`, `--budget-seconds`, `--old-stopped`, `--launch`, `--force-unconfirmed`, `--check`, `--use-packet-check`, `--check-timeout-seconds`; both: `--cwd`, `--git-timeout-seconds`) | Experimental (opt-in, no transparent takeover; see [relay](relay.md)) |
+| `relay` | quota handoff: `capture` and `continue` (`capture`: `--hook`, `--source`, `--session-id`, `--goal`, `--progress`, `--next-step`, `--check`; `continue`: `--to`, `--budget-seconds`, `--old-stopped`, `--launch`, `--force-unconfirmed`, `--check`, `--use-packet-check`, `--check-timeout-seconds`; both: `--cwd`, `--git-timeout-seconds`) | Not recommended: use `ccx run --carry-on` (experimental, opt-in; see [relay](relay.md)) |
 | `ask` | quick read-only second opinion (`--to`, `--from`, `--cwd`, `--brief-file`, `--model`, `--effort`, `--no-fallback`: hard pin, no model swap and no other vendor, it stops with an error instead) | Shipped |
 | `now` | show open work in this project, read-only | Experimental |
 | `held` | what ccx stopped until a person has looked, and where to look; `--ok`: you looked, it goes on (for a person in a terminal, [how far that is checked](threat-model.md#settings-a-repository-brings-itself)). `--kind`, a folder: only that; `--lang zh\|en`: the language it asks in | Shipped |
@@ -317,7 +317,7 @@ say why.
 | `projects.roots` (empty) | where `ccx projects scan` looks | Shipped |
 | `projects.exclude` (empty) | folders the scan leaves out, with everything under them (`;`-separated; absolute paths, `~` expands; a relative one is not used; letter case matters outside Windows, so on macOS write the folder's exact case). Always skipped: folders under the system temp folder (unless a root is itself inside it), `pytest-of-*`, and `tmp` followed by exactly 8 letters, digits or `_` with at least one digit. If you run pytest with a custom `--basetemp` outside the system temp folder, add that folder to `projects.exclude`: its subfolders are not recognised by name | Shipped |
 | `autonomy.level` (`L1`) | L0 advise only, L1 read-only alone, L2 may merge small branches (file: `max_lines` 80, `max_files` 5, `protected`) | Shipped (L0/L1); L2 Experimental (auto-merge end to end is not verified) |
-| `relay.enabled` (`false`) | quota capture and explicit continuation | Experimental |
+| `relay.enabled` (`false`) | quota capture and explicit continuation | Not recommended: use `ccx run --carry-on` |
 | env `CCX_HUB`, `CCX_CONFIG` | use another hub, or another personal config file | Shipped |
 
 ### Sub-agent switches (file only; none has a per-run flag)
