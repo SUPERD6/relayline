@@ -11,7 +11,6 @@ OTHER agent added since its last look, so the project is never re-read from scra
 """
 from __future__ import annotations
 
-import json
 import re
 import shutil
 import subprocess
@@ -301,7 +300,8 @@ def _adopt_legacy_latest(root: Path, hist: Path) -> None:
         with _seen_lock(root):
             seen = _seen(root)         # one that cannot be read now changes nothing, so it is not written over
             changed = False
-            for names in seen.values():
+            said = seen.get("said")    # who was told of it in one line (`handoff_line`), per tool
+            for names in (*seen.values(), *(said.values() if isinstance(said, dict) else ())):
                 if isinstance(names, list) and f.name in names and dest.name not in names:
                     names.append(dest.name)
                     changed = True

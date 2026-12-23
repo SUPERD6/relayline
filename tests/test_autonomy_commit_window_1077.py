@@ -204,7 +204,7 @@ def test_a_commit_that_fails_without_a_word_is_an_error_not_a_success(tmp_path, 
         return real(cwd, *args, **kw)
 
     monkeypatch.setattr(autonomy, "_git", silent)
-    err = autonomy.commit_worktree(wt, "x")                  # what `ccx q accept` calls
+    err = autonomy.commit_sha(wt, "x")[1]                # what `ccx q accept` calls
     assert seen and err and "git commit failed" in err, err
     out = automerge.merge(paths(), run_id, L2, apply=True)
     assert len(seen) == 2, "the commit was not stubbed in the merge"

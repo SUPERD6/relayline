@@ -1,6 +1,6 @@
 """Session start: another tool's session in this folder stopped mid-task (#1201), or this tool's own earlier
-conversation there (#1693). Experimental: the formats read
-were checked against source code and synthetic files, not yet against a real stop of either tool.
+conversation there (#1693). Experimental: Claude Code's format was compared with real usage-limit stops
+(#1790); Codex's and Antigravity's were checked against source code and synthetic files, not yet against a real stop.
 
 Two layers. This module is the one shared flow: what counts as stopped mid-task (`verdict`), how old is too old,
 showing a stop once (`commit`), what the new lead is told (`notice`), and when to say nothing at all (`start_line`).
@@ -965,7 +965,7 @@ def late_line(me: str, p, hook: dict | None = None) -> str:
     return say("hint_takeover_late", p, cmds="; ".join(cmds))
 
 
-def _applies(me: str | None, cwd: Path, p, skip: bool) -> list[Path]:
+def _applies(me: str | None, cwd: Path, p, skip: bool = False) -> list[Path]:
     """The folders to search when the notice applies to `me` here, else []."""
     if not receives(me) or os.environ.get("CCX_ROLE") == "subagent" or skip or not on(p):
         return []
@@ -978,12 +978,12 @@ def continues(hook: dict | None) -> bool:
     return str((hook or {}).get("source") or "") in NOT_NEW
 
 
-def pending_line(me: str | None, cwd: Path, p, skip: bool = False, *, hook: dict | None = None) -> str:
+def pending_line(me: str | None, cwd: Path, p, *, hook: dict | None = None) -> str:
     """What a hook cut off at its own limit during this step prints in its place (saved before the step runs, #1741):
     `late_line` when the notice applies here, else ''. `hook`: the hook's input, read already by the caller (it can
     be read only once); a continuing conversation gets nothing. Never raises."""
     try:
-        return late_line(me, p, hook) if not continues(hook) and _applies(me, cwd, p, skip) else ""
+        return late_line(me, p, hook) if not continues(hook) and _applies(me, cwd, p) else ""
     except hookbudget.Exhausted:
         raise
     except Exception as e:  # noqa: BLE001 — never break session start

@@ -277,11 +277,8 @@ def _archived_ids(state, after_run=True):
             and all((agent, sid) in available for agent, sid, _ in e["sessions"])}
 
 
-def finished_runs(p: Paths, older_than_h: float = 0) -> list[str]:
-    return _finished_runs(p, older_than_h, archived_ids(p))
-
-
-def _finished_runs(p, older_than_h, done):
+def finished_runs(p: Paths, older_than_h: float = 0, done=None) -> list[str]:
+    done = archived_ids(p) if done is None else done
     cutoff = time.time() - older_than_h * 3600
     return [r["run_id"] for r in ledger.rows(p)
             if not r.get("type") and r["run_id"] not in done
@@ -815,7 +812,7 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
         if apply:
             state.pin_observed(p)
         if run_ids is None:
-            run_ids = _finished_runs(p, older_than_h, done_ids)
+            run_ids = finished_runs(p, older_than_h, done_ids)
             if startup:
                 run_ids = [rid for rid in run_ids if state.runs.get(rid, {}).get("tries", 0) < AUTO_TRIES]
         else:

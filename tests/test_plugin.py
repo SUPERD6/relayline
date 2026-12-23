@@ -13,8 +13,8 @@ from test_ccx import ROOT, Env  # noqa: E402
 
 import ccx  # noqa: E402
 from ccx.config import Paths  # noqa: E402
-from ccx.doctor import (plugin_ccx, plugin_copy_versions, plugin_version_drift,  # noqa: E402
-                        plugin_version_row, standalone_ccx_version)
+from ccx.doctor import (plugin_ccx, plugin_copy_versions, plugin_version_row,  # noqa: E402
+                        standalone_ccx_version)
 from ccx.sync import plugin_tools, sync_all  # noqa: E402
 
 
@@ -131,20 +131,23 @@ class TestPluginVersionDrift(Env):
     def test_different_versions_warn_same_do_not(self):
         root = self.make_copy(self.home_claude, "0.7.0")
         copies = plugin_copy_versions([self.home_claude])
-        msg = plugin_version_drift("0.8.0", copies, "/elsewhere/ccx/doctor.py")
+        status, msg = plugin_version_row("0.8.0", copies, "/elsewhere/ccx/doctor.py", standalone="0.8.0")
+        self.assertEqual(status, "WARN")
         self.assertIn("0.7.0", msg)
         self.assertIn("same hub", msg)
-        self.assertIsNone(plugin_version_drift("0.7.0", copies, "/elsewhere/ccx/doctor.py"))
-        self.assertIsNone(plugin_version_drift("0.8.0", {}, "/elsewhere/ccx/doctor.py"))
-        # running from the plugin copy itself: nothing separate to compare with
-        self.assertIsNone(plugin_version_drift("0.8.0", copies, str(root / "ccx" / "doctor.py")))
+        for running, found, at in (("0.7.0", copies, "/elsewhere/ccx/doctor.py"),
+                                   ("0.8.0", {}, "/elsewhere/ccx/doctor.py"),
+                                   # running from the plugin copy itself, and the ccx on PATH is the same version
+                                   ("0.8.0", copies, str(root / "ccx" / "doctor.py"))):
+            self.assertEqual(plugin_version_row(running, found, at, standalone=running)[0], "ok", (running, at))
 
     def test_sibling_prefix_is_not_the_running_copy(self):
         a = self.make_copy(self.home_claude, "0.7.0")
         b = self.make_copy(self.home_claude, "0.7.0-rc1")
         copies = {str(a.resolve()): "0.7.0"}
         # running from .../0.7.0-rc1 is not running from .../0.7.0: the terminal direction applies and warns
-        msg = plugin_version_drift("0.8.0", copies, str(b / "ccx" / "doctor.py"))
+        status, msg = plugin_version_row("0.8.0", copies, str(b / "ccx" / "doctor.py"), standalone="0.8.0")
+        self.assertEqual(status, "WARN")
         self.assertIn("0.7.0", msg)
 
     def test_cache_is_only_a_fallback(self):

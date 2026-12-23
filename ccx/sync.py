@@ -204,10 +204,6 @@ def lead_memory_block(p: Paths, agent: str) -> str:
             + ("\n" + slim if slim else "") + "\n\n" + _defang_block_markers(snap.strip(), "memory"))
 
 
-def codex_memory_block(p: Paths) -> str:
-    return lead_memory_block(p, "codex")
-
-
 def minimal_memory_block() -> str:
     from .lead_slim import MINIMAL_CONTEXT
     return MINIMAL_CONTEXT.replace("`ccx ", f"`{ccx_command().rstrip()} ")

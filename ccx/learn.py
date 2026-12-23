@@ -380,16 +380,6 @@ def _how(choice: dict, b: float) -> str:
     return f'ccx run --to {agent} --model {model} --effort {effort} "<brief>"  (then ccx verify <run_id> --ok 1|0)'
 
 
-def codex_quota(days: float = 7) -> float | None:
-    """Latest share of Codex's primary (weekly) quota used, 0..1, from its session logs."""
-    from .quota import codex_readings
-    try:
-        prim = [s for s in codex_readings(days) if s.get("window") == "primary"]
-    except Exception:  # noqa: BLE001
-        return None
-    return round(max(prim, key=lambda s: s["ts"])["used"], 3) if prim else None
-
-
 def refresh_benchmarks_later(p: Paths) -> bool:
     """At session start: if the public benchmark cache is a week old, refresh it in a detached process (a few
     seconds of downloads; the session never waits for it). Returns whether one was started."""

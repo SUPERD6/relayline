@@ -488,16 +488,6 @@ def is_doc(path: str, patterns, *, windows: bool | None = None) -> bool:
     return any(fnmatch.fnmatchcase(rel if "/" in q else name, q) for q in map(norm, patterns))
 
 
-def tree_changes(cwd: Path, before: str, after: str) -> list[str] | None:
-    """Every path that differs between two `workspace.full_tree` trees, from the repository root: added, changed and
-    deleted, a rename as its old and its new path (no rename detection). None: git could not say."""
-    from .workspace import _git_z
-    if before == after:
-        return []
-    rc, names = _git_z(cwd, "diff-tree", "-r", "--no-renames", "--name-only", before, after)
-    return sorted(set(names)) if rc == 0 else None
-
-
 def _cut(text, n: int) -> str:
     text = str(text or "").strip()
     return text if len(text) <= n else f"{text[:n]} [cut: {len(text)} characters, {n} shown]"
@@ -727,8 +717,8 @@ def _listing(folder: Path, cwd: Path, tree: str) -> dict | None:
 
 
 def changes(folder: Path, cwd: Path, before: str, after: str) -> list[str] | None:
-    """Every path that differs between two trees, as `tree_changes` says it, from their listings. None: one of them
-    is neither written down nor still in git."""
+    """Every path that differs between two trees, from their listings, from the repository root: added, changed
+    and deleted, a rename as its old and its new path. None: one of them is neither written down nor still in git."""
     if before == after:
         return []
     a, b = _listing(folder, cwd, before), _listing(folder, cwd, after)
