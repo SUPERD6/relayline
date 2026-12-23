@@ -113,7 +113,8 @@ def register(sub) -> None:
     capture = actions.add_parser("capture", help="capture workspace metadata; no private transcript is read")
     capture.add_argument("--hook", action="store_true", help="read Claude StopFailure JSON on stdin")
     capture.add_argument("--cwd", default=".")
-    capture.add_argument("--source", choices=("claude", "codex"), default="claude")
+    capture.add_argument("--source", choices=state.RELAY_TOOLS, default="claude",
+                         help="the tool that stopped (the relay hands over between these two; no other tool is supported)")
     capture.add_argument("--session-id", help="save context for this source session's later hook")
     for key in ("goal", "progress", "next-step"):
         capture.add_argument("--" + key)
@@ -121,7 +122,8 @@ def register(sub) -> None:
     cont = actions.add_parser("continue", help="prepare another vendor's new lead; --launch starts it")
     cont.add_argument("packet", help="packet id from capture")
     cont.add_argument("--cwd", default=".")
-    cont.add_argument("--to", required=True, choices=("codex", "claude"))
+    cont.add_argument("--to", required=True, choices=state.RELAY_TOOLS,
+                      help="the new lead (the relay can start these two; no other tool is supported)")
     cont.add_argument("--budget-seconds", required=True, type=float, help="hard wall-time budget; not a dollar cap")
     cont.add_argument("--old-stopped", action="store_true", help="attest old session and native auto-resume are stopped")
     cont.add_argument("--launch", action="store_true", help="explicitly start supervised codex exec / claude -p")

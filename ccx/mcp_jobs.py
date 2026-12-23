@@ -178,9 +178,9 @@ class Jobs:
     def _db(self):
         return Mailbox(*self.where).db
 
-    def _may_start(self) -> None:
-        if why := nested.inside_job(self.p):                       # looked at again: the server may have started first
-            raise Rejected(f"no job started: {why}. Do the work yourself or say what is missing in your answer.")
+    def _may_start(self, answer: str = "no job started", *, sure: bool = False) -> None:
+        if why := nested.inside_job(self.p, lasting=sure):         # looked at again: the server may have started first
+            raise Rejected(f"{answer}: {why}. Do the work yourself or say what is missing in your answer.")
 
     def run(self, a: dict, cancel) -> dict:
         self._may_start()
@@ -765,7 +765,8 @@ class Jobs:
         return [_cut(f"{r.get('by')}: {r.get('decision')} {r.get('note') or ''}", 160) for r in rows[-3:]]
 
     def decide(self, a: dict, cancel) -> dict:
-        self._may_start()
+        # stop: also while it is open whether this AI is in a job, as ending one it started may be what settles that
+        self._may_start("not done", sure=a["decision"] == "stop")
         self._sweep()
         rec, running = self._record(a["id"])
         if a["decision"] == "stop":
