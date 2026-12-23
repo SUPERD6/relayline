@@ -5,6 +5,7 @@ The words live in one table with the page's: ccx/ui_static/strings.json (keys hi
 from __future__ import annotations
 
 import json
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -25,6 +26,12 @@ def current(p=None) -> str:
     except Exception:  # noqa: BLE001 — a hint must never fail for want of a setting
         v = None
     return v if v in LANGS else "en"
+
+
+def of_task(cfg: dict, text: str) -> str:
+    """For a message to the person about one task: the configured language, else Chinese for a task written in it."""
+    v = (cfg.get("ui") or {}).get("lang")
+    return v if v in LANGS else "zh" if re.search("[\u4e00-\u9fff]", text or "") else "en"
 
 
 def say(key: str, p=None, lang: str | None = None, **params) -> str:

@@ -768,6 +768,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             return stale()
         out = {"id": it["id"], "status": attempt, "run": rec["run_id"],
                "assessment": res.get("assessment") or assess(rec), **_retry_hint(fields, cfg)}
+        if res.get("for_the_person"):
+            out["for_the_person"] = res["for_the_person"]
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
         if unknown or it.get("cost_unknown"):
@@ -1388,6 +1390,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         out["restored"] = back
     kept = [r["id"] for r in done if r.get("not_recorded") and q["items"].get(r["id"], {}).get("status") == "doing"]
     actions = [f"{', '.join(kept)}: how it ended was not written to the queue; {LEFT_DOING}"] if kept else []
+    if waits := [r["id"] for r in done if r.get("for_the_person")]:
+        actions.append(f"{', '.join(waits)}: a person has to look first: show them for_the_person of that result, as it is")
     actions += [f"answer: ccx q decide {question['id']} --answer <text>" for question in questions.values()]
     if batch:
         need = {r["id"] for r in done if r.get("skipped") == "needs approval"}

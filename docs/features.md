@@ -485,7 +485,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    turn; `ccx show <run_id>` gives the whole one, and `ccx config set output.lead full` restores it everywhere.
    By default, serialized one-line JSON starts with the new additive `headline` field, for example
    `{"headline":"DONE",...}`. `CHECK_FAILED` / `CHECK_BROKEN` take precedence over completion; other cues
-   include `REVIEW_ISSUES`, `PARTIAL`, `STOPPED`, `SELF_CHECKED` and `UNVERIFIED`. They summarize existing
+   include `REVIEW_ISSUES`, `PARTIAL`, `STOPPED`, `SELF_CHECKED`, `UNVERIFIED` and `WAITING_FOR_YOU` (not started until you have looked, `ccx held`). They summarize existing
    evidence, not a new verdict. Native line mode still expands attention-worthy results into full JSON.
    Full run output, `ccx show` (including `--full`, `--wait` and `--any`) and `ccx ui` also expose
    `headline`, separately from execution status. A finished execution without an independent passing check
