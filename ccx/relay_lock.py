@@ -35,6 +35,22 @@ def known_writers(cwd: Path) -> dict:
             "untracked_native_processes": "Unknown: native Claude/Codex processes and auto-resume cannot be excluded"}
 
 
+def held(root: Path) -> str | None:
+    """What keeps a new writer out of `root`: the claim of a relay another process started (it leaves the claim when it
+    is killed, or cannot end its AI). The relay writes no run record, so this file is all there is to see of it."""
+    path = root / ".ccx" / "relay" / "workspace.launch-lock"
+    try:
+        owner = json.loads(path.read_text(encoding="utf-8"))
+        if owner.get("pid") == os.getpid():
+            return None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, AttributeError, RecursionError):
+        pass
+    return (f"a relay started an AI in this folder and has not said that it ended ({path}). Look whether it is still "
+            "at work; when it is not, remove that file")
+
+
 class WorkspaceLock:
     """Do not auto-delete stale claims: an orphan child may still own the workspace."""
     def __init__(self, folder: Path):

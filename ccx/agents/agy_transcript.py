@@ -156,6 +156,8 @@ def _where(st: dict, e: dict) -> None:
     """The files a step changed and the folder its command ran in (`Cwd`, when the log gives one)."""
     for c in e.get("tool_calls") or []:
         args = c.get("args") if isinstance(c, dict) else None
+        if isinstance(c, dict) and c.get("name") in FILES and not (isinstance(args, dict) and args.get("Path")):
+            tk.did(st, "", None)
         if not isinstance(args, dict):
             continue
         if c.get("name") in FILES:
@@ -165,6 +167,9 @@ def _where(st: dict, e: dict) -> None:
         else:                                           # a command; a sub-agent or a search is where this one is
             to = args["Cwd"] if isinstance(args.get("Cwd"), str) else ""
             tk.ran_in(st, to, str(args.get("CommandLine") or ""))
+            if c.get("name") in WORK:
+                words = args.get("CommandLine")
+                tk.did(st, to, words if isinstance(words, str) else json.dumps(args), isinstance(words, str))
             st["cwd"] = to or st["cwd"]
 
 
@@ -204,7 +209,7 @@ def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
     return st, at
 
 
-READER = tk.Reader(find=find, read=read)
+READER = tk.Reader(find=find, read=read, state=state)
 
 
 # ------------------------------------------------------------------ `ccx handoff --from-transcript antigravity`

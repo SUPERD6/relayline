@@ -138,7 +138,7 @@ Pass / Fail 的说法沿用[功能详解「实验性、已测不推荐」](featu
 
 | 分组 | 选项 | 标签 |
 |---|---|---|
-| 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok` | 普通功能 |
+| 任务 | `brief ...`（或 `--brief-file`、标准输入）、`--user-task-file`、`--label`、`--cwd`、`--project`、`--rules-ok`、`--carry-on 哪家[:会话]`、`--old-stopped`、`--not-agent 编号`（接着做停在这里的一段对话，见[功能](features.zh.md)） | 普通功能；这三个实验性（只有假 CLI） |
 | 做什么、在哪做 | `--mode read\|write`、`--worktree`、`--no-worktree`、`--base head\|upstream`、`--new`、`--fork`、`--seat 名字`、`--mcp` | 普通功能；`--seat` 实验性（seat：只有假 CLI） |
 | 验收 | `--check CMD`、`--review auto\|on\|off`、`--reviewer 哪家[:型号[:强度]]`、`--namecheck warn\|fail\|off`、`--strict-brief` | `--reviewer`（目前只用假 CLI 测过）和 `--strict-brief` 实验性；其余普通功能 |
 | 后台 | `--bg`、`--wait 秒` | 普通功能 |

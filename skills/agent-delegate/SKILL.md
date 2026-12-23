@@ -271,7 +271,9 @@ Handing the rest of the work to the other tool as the new lead: `ccx handoff --b
 (done · decisions and why · where it stopped · next · key files · open questions; ≤ 1 page) and `--next "…"` per
 remaining task. The other side's next session start shows it once.
 "交接给 X" / "hand over to X": you can still write → the command above. The old lead can't (quota out, crashed,
-window closed) → `ccx handoff --from-transcript <old lead> --to <X>`: built from its session file by code. Whoever
+window closed) → `ccx handoff --from-transcript <old lead> --to <X>`: built from its session file by code. To have X
+finish it as a run instead of opening X: `ccx run --carry-on <old lead> --to <X>` (one at a time in a folder; it says
+what is missing when it is not clear which conversation, or whether that one has stopped). Whoever
 takes over checks its claims (files exist, tests pass) before trusting them.
 Your own conversation got long (the per-turn hint says so) and the next piece is new work: ask the person, then
 `ccx fresh` — the handoff comes from this conversation's file and a new conversation of the same tool here starts

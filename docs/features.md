@@ -1007,6 +1007,40 @@ person; under 6 ms a session. The notice reaching the model and the model acting
 session. A terminal opened from inside the other tool's own session (a window its shell started) counts as started
 by it, so no notice.
 
+**Another AI goes on with it as a run (experimental).** `ccx run --carry-on claude --to codex` gives Codex, as its task,
+the conversation of Claude Code's that stopped midway in this folder. The task is put together by code: what you asked for
+there (secrets masked; over about 24,000 characters the middle is left out and it says so), then, as information only, the
+page the read-only command above makes, and your own words when you write some (as text, `--brief-file`, or without
+`--bg` also `-` for stdin).
+It is a write run like any other (check, review, `--bg`, undo). Rather than guess, it starts nothing and says what to give
+when:
+- somebody is at work in the folder: another `--carry-on` (or `ccx resume` of one), a run that may change files, or an AI
+  whose ccx was ended while it goes on by itself. Only one goes on in a folder at a time: a repository's working tree (a
+  worktree is one of its own), else the folder with all below it. The hold ends with the process that has it, so a crash
+  keeps nobody out; where the folder cannot be locked, nothing starts. When ccx cannot tell whether a process left over
+  is such an AI, it names it: look, then add `--not-agent PID`;
+- it is not clear which conversation: none, several, or a newer one that may have gone on with it. The list comes with
+  the answer; name it as `--carry-on claude:SESSION`, with the whole id;
+- a run has gone on with it already: `ccx resume` that one, or add `--again`;
+- the conversation may not have stopped: no end is written (a killed window, too), or it waits for your answer. Make sure,
+  then add `--old-stopped`;
+- it was at work in another folder (another worktree of the same project is one): the answer names it and the command that
+  goes on there;
+- ccx cannot tell in which one folder it was at work. It looks at the files changed and the commands run since the last
+  turn that was finished, leaving out those that only look (`cat`, `rg`, `git status` and the like). They must all have
+  been in one folder, name nothing in another repository (one a tool lives in, such as `~/.nvm`, aside), and go nowhere that is gone or that only the shell knows
+  (`cd $DIR`); when it did nothing at all since then, there is nothing to tell by. When you know it was here, name both: `--carry-on claude:SESSION --cwd .`. Not seen: a program that
+  changes files elsewhere without its command saying so, a folder outside any repository that is only named by its path,
+  what a sub-agent did beyond its brief, other tools that write (an MCP server's), and a place written without a slash
+  (`cp a.py $OUT`). So the next AI is given the last commands that may have changed something, with the folder each began in, and told to look at them and
+  at the folder first, and to change nothing when the work was somewhere else;
+- it does not say what the work is.
+
+Ordinary `ccx run`s do not take the folder (several at once stay the lead's choice), and a window you open yourself is
+not known to ccx: keep the old one closed, since some tools go on by themselves when the limit is reset. Outside a
+repository, two that begin at the same moment in a folder and in one below it are not told apart. It does not go with
+`--worktree`, `--role`, `--seat`, `--fork`, `--proposal` or `--grant`. Tried with fake CLIs only.
+
 **Swallowed hook errors are counted.** A step of `ccx turn`, `ccx mem delta` or `ccx lead --hint` that fails and is
 skipped, and damaged records a hook skips, add one line to `ccx/hook-errors.jsonl` in the hub: time, hook command,
 step, exception type name, count. Never the exception's words, the record or a path. `ccx doctor` then shows a

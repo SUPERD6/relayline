@@ -95,10 +95,13 @@ class Reader:
         `check` raises `Late` past the deadline: let it (and hookbudget.Exhausted) through, never catch it with a
         broad `except Exception`. `full` and `final` in `blank()` are free for a reader's own use.
     parent_env: variables set when this tool started the current process (its own session is then busy waiting
-        on this one, not stopped): that tool is skipped."""
+        on this one, not stopped): that tool is skipped.
+    state(lines) -> dict: `read`'s answer from these lines alone, for ccx/whereabouts.py, which reads a file whole.
+        It notes with `did` what the turn did and where. Without it `ccx run --carry-on` refuses the tool."""
     find: Callable
     read: Callable
     parent_env: tuple = ()
+    state: Callable | None = None
 
 
 class _Late(Exception):
@@ -281,11 +284,11 @@ def find_on(fh, start: int, end: int, needles: tuple[bytes, ...], wanted) -> int
 
 def blank() -> dict:
     return {"turn": None, "work": False, "ask": "", "why": "", "marks": False, "key": "", "at": "", "full": False,
-            "final": None, "files": [], "dirs": [], "said": [], "cwd": "", "base": "",
+            "final": None, "files": [], "dirs": [], "said": [], "ran": [], "past": [], "cwd": "", "base": "",
             "gap": False, "begun": False, "before": None, "unseen": True}
 
 
-_LEFT = ("ask", "key", "why", "files", "dirs", "said", "cwd", "base",
+_LEFT = ("ask", "key", "why", "files", "dirs", "said", "ran", "cwd", "base",
          "gap")     # kept of an unfinished turn when the next begins
 
 
@@ -301,8 +304,10 @@ def begin(st: dict, **turn) -> None:
             left = {k: st[k] for k in _LEFT}
         else:
             left, unseen = st["before"], st["unseen"]
-    st.update(turn="open", work=False, ask="", why="", files=[], dirs=[], said=[], gap=False, begun=True,
-              before=left, unseen=unseen)
+    # for ccx/whereabouts.py: what was done since the last turn that was finished
+    past = [] if st["turn"] == "done" else [*st["past"], {k: st[k] for k in ("files", "dirs", "ran", "base", "gap")}]
+    st.update(turn="open", work=False, past=past, ask="", why="", files=[], dirs=[], said=[], ran=[], gap=False,
+              begun=True, before=left, unseen=unseen)
     st.update(turn)
 
 
@@ -359,6 +364,12 @@ def ran_in(st: dict, folder: str, said: str = "") -> None:
         st["dirs"].append(folder)
 
 
+def did(st: dict, start: str, said: str | None, shell: bool = True) -> None:
+    """Note something this turn did: the folder it began in ("" as for `ran_in`) and the command; `shell` False: words
+    for a sub-agent, which are no command; None: done somewhere that is not said."""
+    st["ran"].append((start, said, shell))
+
+
 def stamp(e: dict, st: dict) -> None:
     t = e.get("timestamp")
     if isinstance(t, str) and t:
@@ -404,6 +415,12 @@ def _age(st: dict, mtime: float) -> float:
     except ValueError:
         t = mtime
     return max(0.0, time.time() - min(t, mtime))
+
+
+def stopped_at(st: dict | None, f: Path) -> float:
+    """When the last thing was written into this session, as it says itself, else when its file was."""
+    mtime = f.stat().st_mtime
+    return time.time() - _age(st, mtime) if st else mtime
 
 
 # ------------------------------------------------------------------ shown once
@@ -880,18 +897,23 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
     return out + ("\n" + late_line(me, p, given()) if late else "")       # #1741: what was not looked at is said
 
 
+def every_stop(to: str, skip: frozenset, cwd: Path, p) -> tuple[list[_Stop], list[float], bool]:
+    """(all unfinished turns here of the last 72 hours, of every tool, newest first; the times of the other sessions
+    here; whether some could not be looked at). For a command a person waits for: it looks at everything."""
+    folders = scope(cwd)
+    try:
+        return _stops(to, folders, p, time.monotonic() + LIST_S, str, skip)[:3] if folders else ([], [], False)
+    except _Late:
+        return [], [], True
+
+
 def unfinished(to: str, skip: frozenset, cwd: Path, p) -> str:
     """`ccx handoff --unfinished`: every unfinished turn of the last 72 h about this folder, shown before or not, a line
     each; read-only, marks nothing. `to`: who will take one over; `skip`: the ids of sessions to leave out: the one
     asking, which when its id is not known is told by having been written to just now."""
     from .lang import current, say
     lang = current(p)
-    folders = scope(cwd)
-    try:
-        stops, others, late, _ = _stops(to, folders, p, time.monotonic() + LIST_S, str, skip) \
-            if folders else ([], [], False, 0)
-    except _Late:
-        stops, others, late = [], [], True
+    stops, others, late = every_stop(to, skip, cwd, p)
     to = to if known(to) else "any"
     out = [f"{i}. " + _say(s, to, others, p, lang, row=True) for i, s in enumerate(stops, 1)]
     return "\n".join([say("takeover_list" if out else "takeover_list_none", p, lang=lang, n=len(out)), *out,

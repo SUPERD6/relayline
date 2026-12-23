@@ -149,7 +149,12 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
             st["work"] = st["work"] or name not in NOT_WORK
             named = _where(st, pl)
             if name not in NOT_WORK and name != "apply_patch":
-                tk.ran_in(st, named, str(pl.get("arguments") or pl.get("input") or pl.get("action") or ""))
+                said = pl.get("arguments") or pl.get("input") or pl.get("action") or ""
+                tk.ran_in(st, named, str(said))
+                tk.did(st, named, said if isinstance(said, str) else json.dumps(said))
+            elif name == "apply_patch":
+                if named or not _PATCHED.search(str(pl.get("arguments") or pl.get("input")).replace("\\n", "\n")):
+                    tk.did(st, named, "" if named else None)
             if name in ASK and st["turn"] == "open":
                 st["turn"] = "asking"
         elif kind == "response_item" and typ in ("function_call_output", "custom_tool_call_output"):
@@ -277,4 +282,4 @@ def _read(f: Path, fh, size: int, deadline: float) -> tuple[dict, int | None]:
     return st, tk.find_on(fh, begin, size, (*_STARTS, b'"user_message"', b'"UserMessage"', b'"role"'), _begins)
 
 
-READER = tk.Reader(find=find, read=read, parent_env=RUN_VARS)
+READER = tk.Reader(find=find, read=read, parent_env=RUN_VARS, state=state)

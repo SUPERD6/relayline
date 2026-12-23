@@ -147,10 +147,16 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
                 st["turn"] = "asking" if uses[-1] in ASK else "open"
                 tk.changed(st, (c["input"].get("file_path") or c["input"].get("notebook_path") for c in blocks
                                 if c.get("name") in CHANGES and isinstance(c.get("input"), dict)))
+                if any(u not in ABOUT and u.endswith("apply_patch") for u in uses):
+                    tk.did(st, "", None)
                 for c in blocks:
                     if c.get("name") in ABOUT and isinstance(c.get("input"), dict):
                         tk.ran_in(st, os.path.join(cwd or st["cwd"], ABOUT[c["name"]](c["input"])),
                                   str(c["input"].get("command") or ""))
+                    if c.get("name") in WORK - CHANGES:
+                        told = c["input"] if isinstance(c.get("input"), dict) else {}
+                        tk.did(st, cwd or st["cwd"], None if told.get("isolation") else
+                               str(told.get("command") or told.get("prompt") or ""), "command" in told)
             elif text.strip() and not (text.strip() == NO_REPLY and msg.get("model") == "<synthetic>"):
                 st["turn"] = "done"
         st["cwd"] = cwd or st["cwd"]                    # after `begin`, which keeps the folder of the turn before
@@ -203,4 +209,4 @@ def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
     return st, at
 
 
-READER = tk.Reader(find=find, read=read, parent_env=PARENT_ENV)
+READER = tk.Reader(find=find, read=read, parent_env=PARENT_ENV, state=state)
