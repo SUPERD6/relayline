@@ -102,6 +102,22 @@ class TestStoppedWithSubAgents(tr.RecoverEnv):
         _, a = self.ended(*CLAUDE, FAKE_FIRST_TURN="7", FAKE_STATUS="vanish")            # no transcript: a lower bound
         self.assertEqual((a["usage"]["output_tokens"], a["usage_partial"]), (7, True))
 
+    @pytest.mark.serial
+    def test_an_unread_file_does_not_go_below_the_first_result(self):
+        """That result counts its sub-agents: what is read back without one of them must not be less."""
+        self.tiers("[defaults]\ntimeout_sec = 5\n")
+        _, a = self.ended(*CLAUDE, FAKE_STATUS="hang", FAKE_TRANSCRIPT_OUT="900", FAKE_FIRST_TURN="70000",
+                          FAKE_CHILD_OUT="unreadable")
+        self.assertEqual((a["kind"], a["usage"]["output_tokens"], a["usage_partial"]), ("timeout", 70000, True))
+        self.assertGreaterEqual(a["ae_usd"], 0.001)
+        self.assertEqual(a["subagents_unread"]["n"], 1)
+
+    def test_an_odd_count_of_sub_agents_ends_nothing(self):
+        for spawned in ("1", {"a": 1}, None, 0):
+            line = json.dumps({"type": "result", "subagent_stats": {"spawned": spawned}})
+            self.assertTrue(livecap.over("claude", line), spawned)
+        self.assertFalse(livecap.over("claude", json.dumps({"type": "result", "subagent_stats": {"spawned": 1}})))
+
     def test_claudes_files_a_workflows_too_and_one_that_cannot_be_opened(self):
         folder = self.work / "s1" / "subagents"
         for n, where in enumerate((folder, folder / "workflows" / "wf_1")):
