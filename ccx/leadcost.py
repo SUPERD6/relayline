@@ -22,6 +22,8 @@ from pathlib import Path
 
 from . import tiermodels
 from .memory import log_lines
+from .metering import est_tokens
+from .tiermodels import LADDER, _rung_of  # noqa: F401 — LADDER: moved there, old name kept (#1589)
 
 CLAUDE_TTL_MIN = 5          # prompt-cache lifetime when the log doesn't say: 5 min is Claude Code's default
                             # except the main conversation on a subscription within plan usage (1 h); an API
@@ -30,12 +32,6 @@ CLAUDE_TTL_MIN = 5          # prompt-cache lifetime when the log doesn't say: 5 
 CODEX_TTL_MIN = 10          # OpenAI keeps cached prefixes for roughly 5–10 minutes of inactivity
 BREAK_MIN = 20_000          # a re-written prefix smaller than this is not worth reporting
 BIG_PART = 2_000            # parts above this get advice
-
-
-def est_tokens(text: str) -> float:
-    """Rough tokens: ~4 ASCII characters per token, ~1 token per other character (CJK)."""
-    a = sum(1 for c in text if ord(c) < 128)
-    return a / 4 + (len(text) - a)
 
 
 def _price_read(p, agent: str, model: str, tokens: float) -> float:
@@ -266,18 +262,9 @@ def _advice(parts: list[dict], subscription: bool = False) -> list[str]:
 
 
 # ---------------------------------------------------------------- J5
-LADDER = tiermodels.ladder({})      # the table as shipped; callers with a config use tiermodels.ladder(cfg)
 RECENT_TURNS = 30
 SHELL_WRITES = re.compile(r"sed -i|write_text|open\([^)]*['\"][wa]['\"]|Set-Content|Out-File|tee|>>|[^-=2]> ?[\w./~$\"']|git (commit|apply|am)")
 DOC_EXT = (".md", ".txt", ".rst", ".adoc", ".json", ".toml", ".yml", ".yaml", ".csv", ".html")
-
-
-def _rung_of(agent: str, model: str, ladder: dict | None = None) -> str | None:
-    m = (model or "").lower()
-    # the longest match: names from a changed table may contain one another ("x-5" and "x-5-mini")
-    hits = [r for r in (ladder or LADDER).get(agent, [])
-            if r.lower() in m or r.lower().replace(".", "-") in m]
-    return max(hits, key=len) if hits else None
 
 
 def _claude_turns(evs: list[dict]) -> list[dict]:

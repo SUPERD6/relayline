@@ -327,7 +327,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
    `review not run (<原因>)`，这些摘要使用 `stopped` / `partial` 和 `ok?`，保留原有 `ok_self_checked` 措辞及命令退出码。
    序列化的一行 JSON 默认新增首字段 `headline`，例如 `{"headline":"DONE",...}`。
    `CHECK_FAILED` / `CHECK_BROKEN` 优先于完成状态；其他提示包括 `REVIEW_ISSUES`、`PARTIAL`、
-   `STOPPED`、`SELF_CHECKED`、`UNVERIFIED`。标签只概括已有证据，不新增判定；原生 line 模式仍把需关注的结果展开为完整 JSON。
+   `STOPPED`、`SELF_CHECKED`、`UNVERIFIED`、`WAITING_FOR_YOU`（等你看过才开工，`ccx held`）。标签只概括已有证据，不新增判定；原生 line 模式仍把需关注的结果展开为完整 JSON。
    完整运行结果、`ccx show`（含 `--full`、`--wait`、`--any`）和 `ccx ui` 也显示 `headline`，
    与执行状态分开。执行结束但没有独立检查通过、也没有审查通过时显示 `UNVERIFIED`，不显示 `DONE`。
    自写测试仍标 `SELF_CHECKED`；仅有弱检查、覆盖未知或依据已改动的检查也不足以显示 `DONE`。
@@ -1163,6 +1163,9 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   联合检查前后，每个依赖项都必须对应同一次交付。队列会记下实际判定的运行编号（`verdict_run`）。
   另一次运行单独获得的好评不能替代队列对它的批准。旧队列的批准对原运行仍然有效。
   如果要换成修复版，请先核对它的内容，再用 `ccx q done <id> --ok 1` 确认。
+  只有一个例外：已经批准过、后来又用 `ccx verify` 判为不通过的项，`ccx verify <续跑的运行编号> --ok 1` 也会批准它。
+  中间某次运行的记录读不了时，这一项仍然是不通过，`not_updated` 会说明原因。
+  用 `ccx q done <id> --ok 0` 判为不通过的项，仍要用 `ccx q done <id> --ok 1` 批准。
   最后写入时，ccx 会锁定当前项和依赖项的判定，包括这些任务的续跑，然后再核对队列和运行记录。
   其他命令没能拿到锁时，会提示对应运行的判定没有写入。请核对现状后重试。后台检查会跳过正在写入的运行。
   如果保存判定失败，ccx 会在解锁前核对记录。记录没变时会尝试撤回本次合并。若可能只写了一部分，

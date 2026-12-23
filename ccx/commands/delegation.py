@@ -14,10 +14,11 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, router, usage
+from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
-from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run
+from ..delegate import (ModelNotAllowed, NotInstalled, Request, check_listed, compact, exit_ok, human_summary, recap,
+                        require_installed, run)
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import exe_path, find_bin
 from ..rungs import split_rung
@@ -793,6 +794,8 @@ def _run_task(a, admission, held) -> int:
                                  "only be copied within the same tool); other directions get the context via the brief")
             fork = os.environ["CLAUDE_CODE_SESSION_ID"]
         subagents = "off" if a.no_subagents else subagents_spec(a.subagents)
+        if not dry_run:
+            require_installed(cfg, kw.get("provider") or kw["to"])       # #1658: also before a yes is used up
     # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
     person_proposal = a.proposal if not preauth and not tier_self else None
     approved = bool(admission or a.approved or person_proposal)
@@ -1066,8 +1069,10 @@ def cmd_ask(a) -> int:
     rec = run(req, p)
     c = compact(rec)
     _out({**{k: c.get(k) for k in ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens", "kind",
-                                   "hint", "quota_no_switch") if k in c or k not in ("kind", "hint", "quota_no_switch")},
+                                   "hint", "for_the_person", "quota_no_switch")
+             if k in c or k not in ("kind", "hint", "for_the_person", "quota_no_switch")},
           **({"note": note} if note else {})})
+    human_tail(c.get("for_the_person", "").splitlines())
     return 0 if c["ok"] else 2
 
 
@@ -1083,12 +1088,14 @@ def _run_records(p, unread: list):
 
 
 def _review_asked(p, row: dict) -> dict:
-    """The review a run was started with, for the run that goes on for it. From its record: a ledger row lacks both."""
+    """The review and the risk a run was started with, for the run that goes on for it. From its record: a ledger row
+    lacks them."""
     try:
         row = ledger.load_run(p, row["run_id"])
     except (OSError, ValueError, KeyError):
         pass
-    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer"), "reviewer_kept": True}
+    return {"review": row.get("review_mode") or "auto", "reviewer": row.get("reviewer"), "reviewer_kept": True,
+            "risk": row.get("risk")}
 
 
 def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
@@ -1105,7 +1112,8 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
                   model=model, effort=effort, provider=provider(last),
                   pinned=bool(last.get("pinned")), model_named=bool(model),
-                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True)
+                  review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True,
+                  risk=last.get("risk"))
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
     inherit(req, last)
@@ -1275,13 +1283,13 @@ def _cmd_verify(a) -> int:
         queue.check_run_verdict(ledger.load_run(p, a.run_id), p)
         result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
         record = ledger.load_run(p, a.run_id)
-        waits = queue.record_run_verdict(record, p=p)
+        more = queue.record_run_verdict(record, p=p) or {}
     try:
         from .. import newmodels
         worse = newmodels.after_verdict(p, record)
     except Exception:  # noqa: BLE001 — a remark; the verdict is already recorded
         worse = None
-    _out({**result, **({"not_merged": waits} if waits else {}), **({"model_note": worse} if worse else {})})
+    _out({**result, **more, **({"model_note": worse} if worse else {})})
     return 0
 
 
@@ -1596,6 +1604,9 @@ def cmd_batch(a) -> int:
         except ModelNotAllowed as e:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
+        except NotInstalled as e:                # #1658: the same for one whose program is not here
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "not_installed"})
+            continue
         if r.reviewer:
             from ..review import check_reviewer
             try:
@@ -1606,6 +1617,7 @@ def cmd_batch(a) -> int:
         r.worktree = isolate(i, t)
         req_tasks.append(t)
         reqs.append(r)
+    absent = _absent(skipped)                    # asked for and not run: exit 2 as before, also when the rest went well
     extra = {"shared_folder": {"ids": shared, "why": SHARED_WHY}} if shared else {}
     if stale:
         extra["stale_base"] = {"ids": stale, "why": STALE_WHY}
@@ -1648,7 +1660,7 @@ def cmd_batch(a) -> int:
             return compact(rec, cfg), rec
         results = lanes.run_lanes(lane_list, step, lanes.limits(cfg), threads)
         _out({"results": results, "do_yourself": skipped, "lanes": len(lane_list), **extra})
-        return 0 if not any(bad) else 2
+        return 0 if not any(bad) and not absent else 2
     if any(t.get("uses") for t in req_tasks):       # #1259: a port, database or file two tasks name: not at once
         from .. import resources
         recs, clash = resources.run_gated(p, req_tasks, reqs, lambda r: run(r, p), threads)
@@ -1660,7 +1672,12 @@ def cmd_batch(a) -> int:
     results = [rec if rec in unrun else compact(rec, cfg) for rec in recs]       # the plan's order
     recs = [r for r in recs if r not in unrun]
     _out({"results": results, "do_yourself": skipped, **extra})
-    return 0 if all(exit_ok(rec) for rec in recs) and not unrun else 2
+    return 0 if all(exit_ok(rec) for rec in recs) and not unrun and not absent else 2
+
+
+def _absent(skipped: list[dict]) -> bool:
+    """A task of the plan was left out because its agent's program is not on this machine (#1658)."""
+    return any(s.get("refused") == "not_installed" for s in skipped)
 
 
 def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, extra: dict, threads: int) -> int:
@@ -1689,7 +1706,7 @@ def _batch_merged(p, cfg: dict, reqs: list, tasks: list[dict], skipped: list, ex
     merged_runs = sorted(jobs_merged, key=lambda m: m["run_id"])
     _out({"results": [r for _, r, _ in done], "do_yourself": skipped,
           **({"merged": merged_runs} if merged_runs else {}), **extra})
-    return 0 if all(ok for _, _, ok in done) else 2
+    return 0 if all(ok for _, _, ok in done) and not _absent(skipped) else 2
 
 
 @quota.reading_scope()
@@ -1700,12 +1717,12 @@ def cmd_quota(a) -> int:
     if a.backfill:
         extra["backfilled"] = quota.backfill(p)
     if a.refresh:
-        extra["refresh"] = quota.refresh(p)
+        extra["refresh"] = quotaprobe.refresh(p)
         if a.probe:
             # the probe reads Claude Code's quota; without it installed there is nothing to probe (#1199)
             extra["probe_readings"] = (extra["refresh"].get("claude") or {}).get("readings", 0)
     elif a.probe:
-        extra["probe_readings"] = quota.probe(p)
+        extra["probe_readings"] = quotaprobe.probe(p)
     pr = quota.pressure(p)
     lam = {}
     try:
@@ -1895,7 +1912,7 @@ def _route_pick(a) -> dict:
     pool_note = pool_note if a.to == "auto" else None
     candidates = [ag for ag in pool if t.get(ag)] if a.to == "auto" else [a.to]
     given = parse_quota(a.quota)
-    quota.maybe_refresh(p, cfg, quota.refresh_order() if a.to == "auto" else [a.to], given)
+    quotaprobe.maybe_refresh(p, cfg, quota.refresh_order() if a.to == "auto" else [a.to], given)
     out = r.as_dict() | {"label": tier_words(p, t, r.tier, "label"), "when": tier_words(p, t, r.tier, "when"),
                          "note": "keyword heuristic; give the rubric flags for a calibrated pick",
                          "mode": apply_mode({"brief": " ".join(a.text or []), "mode": getattr(a, "mode", None)})}

@@ -349,8 +349,8 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
 
 def _maybe_probe_claude(p, cfg: dict, agents: list[str], given: dict) -> None:
     """Legacy helper name; both subscriptions share the age gate, keeping the old Claude opt-outs."""
-    from .. import quota
-    quota.maybe_refresh(p, cfg, agents, given)
+    from .. import quotaprobe
+    quotaprobe.maybe_refresh(p, cfg, agents, given)
 
 
 def default_effort(cfg: dict, agent: str, fallback: str) -> str:
@@ -434,7 +434,10 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if spec.get("model"):
         agent = to if to != "auto" else (_agent_of_model(spec["model"], cfg) or _target("auto", caller, pool))
         route["source"] = "explicit"
-        return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort(cfg, agent, "medium"),
+        effort = spec.get("effort") or default_effort(cfg, agent, "medium")
+        if spec.get("risk") == "critical" and not spec.get("effort"):
+            effort = learn.not_routine(p, agent, spec["model"], effort)
+        return {"to": agent, "model": spec["model"], "effort": effort,
                 "tier": "auto", "route": route}, route
     agents = None
     named_tier = None
@@ -491,6 +494,9 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                           max_esc=int(cfg["defaults"].get("max_escalations", 1)))
         if cold:
             pk = {**pk, **{k: cold[k] for k in ("rung", "agent", "model", "effort", "ladder")}}
+            if spec.get("risk") == "critical":
+                pk["effort"] = learn.not_routine(p, pk["agent"], pk["model"], pk["effort"])
+                pk["rung"] = f"{pk['agent']}:{pk['model']}:{pk['effort']}"
         route.update(source="task-routing", rung=pk["rung"], ladder=pk["ladder"], p=pk["p"],
                      chain_p=pk["chain_p"], expected_usd=pk.get("expected_usd"))
         if cold:
