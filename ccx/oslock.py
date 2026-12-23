@@ -8,6 +8,7 @@ is the same function) is a separate one: it waits up to its timeout and raises T
 It lives here, not in ability, so that taking it does not import ability and the web UI (#1527)."""
 import errno
 import os
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,6 +22,11 @@ HELD_ERRNOS = {e for e in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getatt
 class Unlockable(Exception):
     """The lock file could not be made, written or locked for a reason other than another holder (the text says
     which)."""
+
+
+class Busy(RuntimeError):
+    """`hold`: another process held the lock for the whole wait; nothing was done under it. A RuntimeError, so a
+    command line prints it as its error (cli.main)."""
 
 
 def lock_step(f) -> None:
@@ -117,3 +123,54 @@ def wait_lock(p, *, name: str = "ability.lock", timeout: float = 10.0):
                 msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
             else:
                 fcntl.flock(f, fcntl.LOCK_UN)
+
+
+LEGACY_FRESH_S = 10.0       # an older ccx's lock file younger than this is taken as held (it takes over older ones)
+
+
+@contextmanager
+def hold(path: Path, wait: float, what: str, legacy: Path | None = None):
+    """A with-block under the lock at `path` for files several ccx processes write (#1526: shared and project memory,
+    the board, the routing state). Waits up to `wait` seconds, inside a session hook far less (hookbudget.lock_wait),
+    then raises Busy: never takes the lock away from its holder, never goes on without it because it was busy. A lock
+    this file system cannot give (Unlockable) is said in one stderr line and the block runs without it, as with the
+    other callers of take().
+
+    `legacy`: the file an older ccx creates as its lock and deletes when done (memory.lock, board.lock). While the
+    upgrade is under way, once the OS lock is held this also waits, within the same `wait`, while that file exists
+    and is younger than LEGACY_FRESH_S (an older one is a crashed writer's: the older ccx takes those over too).
+    One way only: an older ccx does not see the OS lock. The file is never deleted here."""
+    from . import hookbudget
+    wait = hookbudget.lock_wait(wait)
+    end = time.monotonic() + wait
+
+    def busy():
+        return Busy(f"{what} is busy: another ccx process held {path.name} for {wait:g}s; nothing was written, "
+                    "try again")
+    try:
+        f = take(path, wait, busy)
+    except Unlockable as e:
+        print(f"ccx: {what}: no lock here ({e}); going on without it", file=sys.stderr)
+        from . import hooktimeout
+        hooktimeout.note("Unlockable", f"{what} lock")
+        f = None
+    try:
+        while legacy is not None and _fresh(legacy):
+            if time.monotonic() >= end:
+                raise Busy(f"{what} is busy: an older ccx holds {legacy.name}; nothing was written, try again")
+            time.sleep(0.02)
+        yield
+    finally:
+        if f is not None:
+            let_go(f)
+
+
+def _fresh(f: Path) -> bool:
+    """Made within LEGACY_FRESH_S seconds of now, either way: a few seconds ahead (a network drive's clock a little
+    off) still counts as held; further ahead (a clock set back) does not, or it would be waited for until the clock
+    caught up."""
+    try:
+        age = time.time() - f.stat().st_mtime
+    except OSError:                       # gone (released), or not there at all
+        return False
+    return -LEGACY_FRESH_S < age < LEGACY_FRESH_S

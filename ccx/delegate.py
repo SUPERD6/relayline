@@ -383,6 +383,8 @@ def board_run(record: dict, phase: str) -> None:
             return
         lab = str(record.get("label") or "").strip()      # a brief that starts with a blank line
         board.post_run(root, {**record, "label": lab or None}, phase)
+    except board.Busy as e:     # #1526: a view; the run goes on, and says the notice is missing
+        print(f"ccx: run notice not posted on the board ({e})", file=sys.stderr)
     except Exception:  # noqa: BLE001 — the board is a view; it never fails the run
         pass
 
@@ -417,7 +419,10 @@ def _brief_notes(p: Paths, cfg: dict, to: str, brief: str, cwd: Path) -> str:
         return ""
     if not notes:
         return ""
-    memory.mark_used(p, [e["seq"] for e in notes], by=to, project=cwd.name, via="brief")   # via brief: a sub-agent
+    try:
+        memory.mark_used(p, [e["seq"] for e in notes], by=to, project=cwd.name, via="brief")   # via brief: a sub-agent
+    except memory.Busy as e:    # #1526: the notes still go into the brief; only their use count is missing
+        print(f"ccx: memory use not recorded ({e})", file=sys.stderr)
     return "Shared notes that may bear on this task (facts recorded earlier; check before relying on them):\n" + \
         "".join(f"- #{e['seq']} ({memory.defang(memory.topic_line(e.get('topic')))}): {e['text']}\n" for e in notes)
 
@@ -2201,6 +2206,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                     learn.mark_unavailable(p, to, spec["model"])
                 except learn.SkillError as e:       # #1565: the swap below needs no mark; the next run asks again
                     skill_failed(req, e)
+                except learn.Busy as e:     # #1526: the swap below needs no mark; only the next run asks again
+                    print(f"ccx: {to}:{spec['model']} not remembered as unavailable ({e})", file=sys.stderr)
                 listed = allowlist.predicate(cfg)
                 new = swap_no_weaker(p, cfg, spec, listed, lambda e: skill_failed(req, e)) if spec.get("floor") else None
                 sub = None if req.pinned or spec.get("floor") else learn.substitute(
@@ -2531,6 +2538,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         try:
             learn.record_outcomes(p, record, final_ok=oc.ok and status == "done" and check_passed is not False)
             record["learned"] = "auto" if (record.get("route") or {}).get("b") is not None else None
+        except learn.Busy:
+            # #1526: nothing learned; `learned` stays unset, so the lead's `ccx verify` learns it. The sweep only judges
+            # runs that ended ok and done: a failed run is learned only when someone gives it a verdict.
+            print(f"ccx: run {record.get('run_id')} written, its outcome not learned (routing state busy); "
+                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
         except Exception:  # noqa: BLE001 — learning is best effort
             pass
     if req.mode == "write":

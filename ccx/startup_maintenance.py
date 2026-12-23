@@ -6,7 +6,7 @@ import re
 import stat as statmod
 import time
 
-from . import hooktimeout
+from . import hooktimeout, oslock
 
 # #1288: the two steps below read the whole history of runs (each unjudged run's record; two `stat`s per run), so
 # their time grows without limit with the ledger, and they ran at every session start. The ability table is
@@ -95,9 +95,16 @@ def _verdicts(p) -> bool:
         due = _claim_upkeep(p)
         if due:
             from .delegate import soft_verdicts
+            from .verdicts import learn_pending_sweep
+            try:                    # #1526: lead verdicts left unlearned (busy state); still busy: they wait
+                learn_pending_sweep(p)
+            except Exception as e:  # noqa: BLE001 — a bad pending record never stops the probable verdicts
+                hooktimeout.note(e, "pending learning")
             soft_verdicts(p)
             from .ability import after_verdict
             after_verdict(p)
+    except oslock.Busy as e:    # #1526: the learned state was busy: that run and the rest wait for a later sweep
+        hooktimeout.busy("implicit verdicts", e)
     except Exception as e:  # noqa: BLE001 — never break session start
         hooktimeout.note(e, "implicit verdicts")
     return due

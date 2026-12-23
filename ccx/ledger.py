@@ -752,8 +752,10 @@ def verdict_lock(p: Paths, run_id: str, *, required=False):
         if required:
             raise oslock.Unlockable("missing run")
         raise FileNotFoundError(f"no ccx run {run_id!r} under {p.runs}")
-    try:
-        f = oslock.take(p.runs / run_id / "verdict.lock", 2, lambda: oslock.Unlockable("busy"))
+    from . import hookbudget
+    try:      # in a session hook (the start upkeep's sweeps) far shorter than 2 s (hookbudget.lock_wait)
+        f = oslock.take(p.runs / run_id / "verdict.lock", hookbudget.lock_wait(2),
+                        lambda: oslock.Unlockable("busy"))
     except oslock.Unlockable as exc:
         if required:
             raise
