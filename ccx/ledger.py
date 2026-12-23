@@ -844,12 +844,15 @@ def rows(p: Paths) -> list[dict]:
 
 def read_row(line: str) -> dict | None:
     """One ledger line, the only place that knows its shape (#1567): a row, or None when it is blank, damaged, not an
-    object, or a verdict or dismissal that names no run."""
+    object, names its run by anything but text (#1667), or is a verdict or dismissal that names no run."""
     try:
         row = loads_line(line.strip())
     except ValueError:  # includes JSONDecodeError and integers over Python's digit limit
         return None
-    if not isinstance(row, dict) or row.get("type") in ("verify", "dismiss") and not isinstance(row.get("run_id"), str):
+    if not isinstance(row, dict):
+        return None
+    run_id = row.get("run_id")
+    if not isinstance(run_id, str) and (run_id is not None or row.get("type") in ("verify", "dismiss")):
         return None
     return row
 
