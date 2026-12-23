@@ -12,6 +12,10 @@ import uuid
 from datetime import datetime, timezone
 from .runners import exe_path
 
+# The relay hands over between these two only (#1199). A list and not an adapter field: relay.continue_packet starts the
+# new lead with each one's own permission flags, so a third tool needs code there, not a "yes" in its adapter.
+RELAY_TOOLS = ("claude", "codex")
+
 
 def utc_now() -> str:
     """UTC ISO 8601 in a fixed form, `YYYY-MM-DDTHH:MM:SSZ`, for event times in packets and continue records."""

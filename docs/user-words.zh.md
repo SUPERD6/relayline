@@ -13,7 +13,7 @@ ccx run --user-words-file request.txt --mode write "实现要求的接口"
 
 `--user-words-file PATH` 显式为本次运行开启功能，不受 `delegate.user_words` 关闭影响。
 UTF-8 文件优先于自动读取；相对路径从调用 `ccx run` 的目录解析，后台运行也一样。
-来源不存在或不可读时，不加原话段，也不让派活报错。
+来源不存在或不可读时，不加原话段，也不让派活报错；如果是你指定的文件，stderr 会说明。
 
 配置 `delegate.user_words = true` 且主导是 Claude Code 时，用已有 transcript 定位器找到主导会话，
 读取最近一条真实用户消息。已知主导会话 ID 时优先按 ID 查；没有 ID 时，从任务项目查近期主会话，
