@@ -62,6 +62,18 @@ def agent_of(cfg: dict, name: str) -> str | None:
     return found[0] if want and found and len({vendor(a) for a in found}) == 1 else None
 
 
+LADDER = ladder({})      # the table as shipped; callers with a config use ladder(cfg)
+
+
+def _rung_of(agent: str, model: str, ladder: dict | None = None) -> str | None:
+    """The rung of `ladder` this model name means, or None."""
+    m = (model or "").lower()
+    # the longest match: names from a changed table may contain one another ("x-5" and "x-5-mini")
+    hits = [r for r in (ladder or LADDER).get(agent, [])
+            if r.lower() in m or r.lower().replace(".", "-") in m]
+    return max(hits, key=len) if hits else None
+
+
 def by_name(model: str) -> str | None:
     """Whose model a name in no table is, guessed from how it starts."""
     m = model.lower()

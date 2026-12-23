@@ -171,7 +171,7 @@ def _gone_process(c: dict) -> bool:
         return False
     if not pid_alive(pid):
         return True
-    from .recover import _start_matches
+    from .runners import _start_matches
     return _start_matches(c.get("start"), proc_start(pid)) is False
 
 
@@ -210,7 +210,7 @@ def _state(p, c: dict, f: Path, chains: dict | None = None) -> tuple[str, str]:
     if type(pid) is not int or pid <= 0:
         return "unknown", "the claim names no process"
     if pid_alive(pid):
-        from .recover import _start_matches
+        from .runners import _start_matches
         same = _start_matches(c.get("start"), proc_start(pid))
         if same is True:
             return "live", ""
