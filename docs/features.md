@@ -517,10 +517,9 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    merged dispatch (`ccx batch --merge`) has no run record of its own, so its result has no `assessment`: read its
    `ok`, `piece_state` and `check`; a piece run again on its own (`spun_off`) carries its own run's. The
    queue, both merge previews and `headline` take their reading from it as well as from their own fields, the
-   stricter of the two, so a clean run's output gains only this field. Kept as before on purpose: the queue asks
-   no evidence (no check or review still settles `done`), a check on tests the sub-agent wrote or edited still
-   counts for `q accept`, and one on tests it edited still counts for the automatic merge. A probable (`soft`) verdict is shown as `provisional` and moves
-   nothing. For a step that should run only after the previous one passed, `assessment.why_stop(assessment,
+   stricter of the two, so a clean run's output gains only this field. Kept as before on purpose: a check
+   on tests the sub-agent wrote or edited still counts for the queue and `q accept`, and one on tests it edited still
+   counts for the automatic merge. A probable (`soft`) verdict is shown as `provisional` and moves nothing. For a step that should run only after the previous one passed, `assessment.why_stop(assessment,
    ok=receipt_ok)` gives `None` or the reason to stop.
    Claude reads only that, glances at `git diff`, and records its verdict with `ccx verify <run_id> --ok 1`.
    A passed check says what it passed on: `check passed (covers: tests/test_x.py)` lists the test files the

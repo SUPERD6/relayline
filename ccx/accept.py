@@ -7,8 +7,9 @@ fails, or when somebody switched the project or committed meanwhile (#1112). A m
 done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is released) and the merge goes into the
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
---all-ready skips unverified pieces. Naming one in `q accept` manually accepts it and lands its branch, if any.
-Alternatively, `ccx verify <run_id> --ok 1` confirms the run first. Use `q accept` for any branch still outstanding.
+--all-ready skips unverified pieces and names them (`left_unverified`). Naming one in `q accept` manually accepts it
+and lands its branch, if any. Alternatively, `ccx verify <run_id> --ok 1` confirms the run
+first. Use `q accept` for any branch still outstanding.
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
 todo), a done piece with no evidence (older queues), a piece whose review is still running, whose branch is
 missing, whose run was said to be wrong or that builds on such a
@@ -23,9 +24,10 @@ import time
 from pathlib import Path
 
 from . import autonomy, check_programs, gitconfig, landing, ledger, plan_check, queue as wq, unfinished
-from .assessment import assess, review_status, task_program
+from .assessment import assess
 from .config import paths
 from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
+from .verdicts import check_not_counted, evidence
 from .workspace import canonical, full_tree, run_check, worktree_repo
 
 FAILED_WHY = {
@@ -48,24 +50,6 @@ def review_running(p, run_id: str, scan: int = 80) -> bool:
         if rec.get("label") == f"review:{run_id}" and rec.get("state") == "running":
             return True
     return False
-
-
-def evidence(rec: dict) -> str | None:
-    """What says the piece's work is right: its check passed, its review passed, or your verdict. None = nothing."""
-    v = rec.get("verdict") or {}
-    if v.get("ok") is True and not v.get("soft"):
-        return "your verdict: ok"
-    if rec.get("max_usd"):              # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
-        return None
-    c = rec.get("check") or {}
-    # #774: a check that may have run a program the run brought in is none
-    if c.get("passed") and not c.get("broken") and not c.get("program_from_task_dir"):
-        from .coverage import text
-        cov, note = text(c.get("covers")), task_program(c)
-        return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}{f' ({note})' if note else ''}"
-    if review_status(rec) == "passed":     # an independent one: the writer's own vendor is no evidence (#1796)
-        return "review passed"
-    return None
 
 
 def _assessment(p, it: dict | None) -> dict:
@@ -163,12 +147,9 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     branch, why = autonomy.run_branch(p, rec, Path(it["worktree"]), rec["run_id"])   # #384: what accept merges
     if not branch:
         return off_branch(p, it, why)
-    passed = (said["decision"] == "accepted" or said["review"] == "passed"
-              or said["check"] in ("passed", "self_checked", "weak"))
-    if st != "unverified" and not joint and not (passed and evidence(now)):
-        # #1134: evidence() as before, and assessment.assess must say so too (a check it cannot read is none).
-        # A self-written or edited check stays evidence here, as before: an ordinary run
-        return ("not verified: no check passed, no review passed and no verdict of yours; look at the diff and "
+    if st != "unverified" and not joint and evidence(now) is None:
+        lacks = check_not_counted(now) or "no check passed, no review passed and no verdict of yours"
+        return (f"not verified: {lacks}; look at the diff and "
                 f"`ccx verify {now['run_id']} --ok 1 --note \"...\"`, or give --check here")
     start = autonomy.upstream_start(p, rec)
     if start and start.get("unknown"):      # #349: never guess head for a chain that breaks
@@ -647,6 +628,10 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
     running = [i for i in q["order"] if items[i]["status"] == "doing"]
     if all_ready and running:
         out["running"] = running                     # not refused: they are simply not finished yet
+    if all_ready:                                    # left out, not refused; said, or they would wait unseen
+        out["left_unverified"] = [
+            {"id": i, "why": (check_not_counted(_rec(p, items[i].get("run"))) or "it is not verified yet")
+             + f"; read its changes, then `ccx q accept {i}`"} for i in q["order"] if items[i]["status"] == "unverified"]
     ok_ids: list[str] = []
     for i in asked:
         tree = pinned["pieces"][i].get("tree") if pinned is not None else None
