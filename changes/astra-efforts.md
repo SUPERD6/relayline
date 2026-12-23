@@ -7,7 +7,6 @@
   review and work at `--risk critical` never run on one of the three, however ccx got to the model (a tier, a pick, a
   replacement, a climb): they get `xhigh`, unless the effort is named for them (`--effort`, a role, `--reviewer` with
   an effort, `[review] by` or `also`, a preset); one that `[review]` names for a model `ccx models use` has replaced
-  does not count. `ccx task resume` keeps the risk of the run it goes on for, so its work is reviewed as that was.
-  With only this model on the list, a review of Claude's work by Codex still needs `[review] by` to name it. As for
-  every model, a run picked at `low` starts lean, without most of your own Codex settings. A lead on one of the three
-  efforts now gets the do-it-yourself comparison too.
+  does not count. `ccx task resume` keeps the risk of the run it goes on for, so its work is reviewed as that was. As
+  for every model, a run picked at `low` starts lean, without most of your own Codex settings. A lead on one of the
+  three efforts now gets the do-it-yourself comparison too.
