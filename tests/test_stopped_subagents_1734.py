@@ -3,7 +3,6 @@ ccx killed) carries what its own sub-agents used, once, as a normal end does. Fa
 import json
 import os
 import re
-from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -155,8 +154,8 @@ class TestStoppedWithSubAgents(tr.RecoverEnv):
                  {"type": "assistant", "session_id": "s1", "message": {"id": "m", "usage": {"input_tokens": 50, "output_tokens": 1}}}]
 
         def row(n):
-            return json.dumps({"type": "assistant", "sessionId": "s1", "timestamp": datetime.now(timezone.utc).isoformat(),
-                               "message": {"id": f"m{n}", "model": "claude-sonnet", "usage": {"output_tokens": n}}}) + "\n"
+            return json.dumps({"type": "assistant", "sessionId": "s1", "message": {
+                "id": f"m{n}", "model": "claude-sonnet", "usage": {"output_tokens": n}}}) + "\n"
 
         def execute(agent, inv, timeout, env, **_):
             if transcript:
