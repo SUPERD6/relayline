@@ -26,6 +26,15 @@ NOT_FOLLOWED = ("it is older than `ccx models` (`ccx skills install --replace --
                 "elsewhere")
 
 
+def in_review(p, cfg: dict, rung: str) -> bool:
+    """Whether [review] by or also names this rung as it was written there: one whose model runs in place of another is
+    not, its effort was written for the old one."""
+    rc = cfg.get("review") or {}
+    agent, _, rest = rung.partition(":")
+    return (rung in [*(rc.get("by") or {}).values(), *(rc.get("also") or [])]
+            and rest.rpartition(":")[0] not in in_use(p).get(agent, {}).values())
+
+
 def _named(p, cfg: dict) -> dict[str, set]:
     """{agent: the models ccx's tables name for it}, as they stand (replacements included)."""
     from . import learn

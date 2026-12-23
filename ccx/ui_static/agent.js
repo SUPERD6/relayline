@@ -271,6 +271,7 @@
       if (out.started && out.confirmed === false) {
         return {message: t("af_pending", {where: out.run_id ? "ccx show " + out.run_id : out.log})};
       }
+      if (out.left) return {message: t("af_ran") + "\n" + t("af_left") + "\n" + out.left};
       return {started: out.started, action: t(out.started ? "af_launch" : kind === "say" ? "af_sent" : "af_ran"),
               id: out.run_id || out.posted?.id || out.action || out.pid};
     }, {keep: true});

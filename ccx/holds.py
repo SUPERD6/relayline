@@ -26,8 +26,8 @@ SHOWN = 10
 # kind -> what identifies the content there now (called with the folder the hold was made for). Only for a kind whose
 # yes is remembered; its own module puts it here
 fingerprints: dict[str, Callable[[Path], str]] = {}
-# kind -> what is there now, a line for each file, shown when a person is asked (else the names the hold was made with)
-now_there: dict[str, Callable[[Path], list[str]]] = {}
+# kind -> what is there now (folder, language), a line for each file, shown when a person is asked (else the names the hold was made with)
+now_there: dict[str, Callable[[Path, str], list[str]]] = {}
 
 
 class Held(FileNotFoundError):
@@ -250,9 +250,9 @@ def content(h: dict) -> str | None:
         return None
 
 
-def there(h: dict) -> list[str]:
+def there(h: dict, lang: str = "en") -> list[str]:
     try:
-        return now_there[h["kind"]](Path(h["cwd"])) if h["kind"] in now_there else h["names"]
+        return now_there[h["kind"]](Path(h["cwd"]), lang) if h["kind"] in now_there else h["names"]
     except (OSError, ValueError, RuntimeError):
         return h["names"]
 
