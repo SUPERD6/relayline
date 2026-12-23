@@ -69,6 +69,16 @@ def _usd(v: float) -> str:
     return f"${v:.2f}" if v >= 0.01 or v == 0 else f"${v:.4f}"
 
 
+def _known(rows: list[dict]) -> int:
+    """How many of these runs have a cost that is all known."""
+    return sum(r.get("ae_usd") is not None and not ledger.row_cost_unknown(r) for r in rows)
+
+
+def _known_usd(v: float, known: int, n: int) -> str:
+    """The sum of `n` runs of which `known` have a cost: what is missing is said, never a $0 for it (#1564)."""
+    return _usd(v) if known >= n else f"{_usd(v)} + 未知" if v else "未知"
+
+
 def _secs(s: float) -> str:
     s = int(round(s))
     return f"{s // 3600}h{s % 3600 // 60:02d}m" if s >= 3600 else f"{s // 60}m{s % 60:02d}s"
@@ -128,7 +138,7 @@ def build(p: Paths, day: str | None = None, tz: timezone | None = None, include_
             runs.append(r)
     out = {"day": day, "tz": "local" if tz is None else str(tz), "ledger_rows": len(all_rows),
            "evals_excluded": evals, "internal_excluded": internal, "reviews": len(reviews),
-           "review_cost": {"ae_usd": sum(r.get("ae_usd") or 0 for r in reviews), "seconds": sum(r.get("seconds") or 0 for r in reviews)}}
+           "review_cost": {"ae_usd": sum(r.get("ae_usd") or 0 for r in reviews), "ae_known": _known(reviews), "seconds": sum(r.get("seconds") or 0 for r in reviews)}}
 
     def group(rs: list[dict]) -> dict:
         n = len(rs)
@@ -142,7 +152,7 @@ def build(p: Paths, day: str | None = None, tz: timezone | None = None, include_
                                    and (soft.get(r.get("run_id")) or {}).get("ok") is False),
              "seconds": sum(r.get("seconds") or 0 for r in rs),
              "ae_usd": sum(r.get("ae_usd") or 0 for r in rs),
-             "ae_known": sum(r.get("ae_usd") is not None and not ledger.row_cost_unknown(r) for r in rs),
+             "ae_known": _known(rs),
              "cost_usd": sum(r.get("cost_usd") or 0 for r in rs),
              "cost_known": sum(r.get("cost_usd") is not None for r in rs),
              "quota_units": sum(ledger.row_quota(r) for r in rs),
@@ -221,7 +231,7 @@ def _real_use(all_rows: list[dict], runs: list[dict], hard: dict[str, dict], day
 def _row(name: str, g: dict) -> str:
     n = g["runs"]
     return (f"| {name} | {n} | {_frac(g['right'], n)} | {_frac(g['failed'], n)} | {_frac(g['unverified'], n)} "
-            f"| {_usd(g['ae_usd'])} ({g['ae_known']}/{n}) | {_secs(g['seconds'])} |")
+            f"| {_known_usd(g['ae_usd'], g['ae_known'], n)} ({g['ae_known']}/{n}) | {_secs(g['seconds'])} |")
 
 
 def render(d: dict) -> str:
@@ -231,7 +241,7 @@ def render(d: dict) -> str:
     L = [f"# relayline 每日使用记录 {d['day']}", "",
          f"时区 {d['tz']}。来源：账本 {d['ledger_rows']} 行和各运行的 run.json；只读，没调用任何 CLI，没读组长自己的会话日志。",
          f"当天排除评测/忽略的运行 {d['evals_excluded']} 个，内部运行（ask、discuss、way、交接、探测）{d['internal_excluded']} 个，ccx 自己起的审查运行 {d['reviews']} 个"
-         f"（审查花费 {_usd(d['review_cost']['ae_usd'])}、{_secs(d['review_cost']['seconds'])}，不计入下面的派活数）。", "",
+         f"（审查花费 {_known_usd(d['review_cost']['ae_usd'], d['review_cost']['ae_known'], d['reviews'])}、{_secs(d['review_cost']['seconds'])}，不计入下面的派活数）。", "",
          "## 总览", ""]
     if not n:
         L += ["当天没有派活记录（0/0）。", ""]
@@ -240,7 +250,7 @@ def render(d: dict) -> str:
               f"- 做对 {_frac(t['right'], n)}（有人或组长的判定）；失败 {_frac(t['failed'], n)}"
               f"（其中人判失败 {t['failed_by_verdict']}，其余是运行本身没做完）；未验证 {_frac(t['unverified'], n)}"
               f"（其中 ccx 自动判“大概率对” {t['probable_right']}、“大概率错” {t['probable_wrong']}，自动判定不算做对）",
-              f"- 花费：API 等价 {_usd(t['ae_usd'])}（{t['ae_known']}/{n} 次有记录）；实付 {_usd(t['cost_usd'])}"
+              f"- 花费：API 等价 {_known_usd(t['ae_usd'], t['ae_known'], n)}（{t['ae_known']}/{n} 次有记录）；实付 {_known_usd(t['cost_usd'], t['cost_known'], n)}"
               f"（{t['cost_known']}/{n} 次有记录）；额度单位 {t['quota_units']:.0f}",
               f"- 墙钟：{_secs(t['seconds'])}（各次相加；并行的运行会重叠，不等于实际用掉的时间）"]
         if t["running"]:

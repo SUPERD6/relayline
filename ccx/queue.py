@@ -508,10 +508,16 @@ def spent(q: dict) -> float:
     return round(sum(float(it.get("cost_usd") or 0) for it in q["items"].values()), 6)
 
 
+def cost_open(q: dict) -> int:
+    """How many pieces have a cost that is not (all) known (#1564)."""
+    return sum(bool(it.get("cost_unknown")) for it in q["items"].values())
+
+
 def spent_unknown(q: dict) -> dict:
-    """Beside `spent`: how many pieces have a cost that is not (all) known, so that a $0 is not read as free (#1564)."""
-    n = sum(bool(it.get("cost_unknown")) for it in q["items"].values())
-    return {"spent_unknown_pieces": n} if n else {}
+    """What an answer adds after its `spent_usd` when some pieces' cost is not (all) known: how many, and null instead
+    of a $0 that would read as free."""
+    n = cost_open(q)
+    return {**({} if spent(q) else {"spent_usd": None}), "spent_unknown_pieces": n} if n else {}
 
 
 def awaiting_merge(it: dict) -> bool:

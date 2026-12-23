@@ -19,6 +19,11 @@ HELD_ERRNOS = {e for e in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, getatt
                            getattr(errno, "EDEADLOCK", None)) if e is not None}
 
 
+class NoLocks(TimeoutError):
+    """`wait_lock`: this file system refuses locks, so the wait ended at once. A TimeoutError: what a caller does when
+    the lock stays busy is right here as well."""
+
+
 class Unlockable(Exception):
     """The lock file could not be made, written or locked for a reason other than another holder (the text says
     which)."""
@@ -97,8 +102,8 @@ def take(path: Path, wait: float, held):
 @contextmanager
 def wait_lock(p, *, name: str = "ability.lock", timeout: float = 10.0):
     """An OS lock on `p.state / name` (p: config.Paths): concurrent commands cannot lose a verdict or an override; a
-    crash releases it. TimeoutError after `timeout` seconds of another holder; another OSError at once when the file
-    cannot be opened or locked at all."""
+    crash releases it. TimeoutError after `timeout` seconds of another holder; NoLocks (one too) at once when the file
+    system refuses locks; another OSError when the file cannot be opened."""
     p.state.mkdir(parents=True, exist_ok=True)
     with open(p.state / name, "a+b") as f:
         deadline = time.monotonic() + timeout
@@ -113,8 +118,8 @@ def wait_lock(p, *, name: str = "ability.lock", timeout: float = 10.0):
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
             except OSError as e:
-                if e.errno not in HELD_ERRNOS:      # this file system refuses locks: waiting changes nothing
-                    raise
+                if e.errno not in HELD_ERRNOS:      # waiting changes nothing
+                    raise NoLocks(f"no lock here ({type(e).__name__}: {e})") from None
                 if time.monotonic() >= deadline:
                     raise TimeoutError("ability table is busy; try again")
                 time.sleep(0.02)

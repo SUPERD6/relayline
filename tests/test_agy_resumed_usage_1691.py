@@ -73,7 +73,7 @@ class TestRuns(AgyEnv):
                              env={"FAKE_STATUS_ANTIGRAVITY": "silent_total", "FAKE_AGY_ERROR": error})
                 self.assertTrue(r.stdout, r.stderr)
                 a = self.record(json.loads(r.stdout)["run_id"])["attempts"][0]
-                self.assertEqual(of(a["usage"]), (0, 0, 0))
+                self.assertEqual(a["usage"], {})                    # nothing known of its own, not 0 (#1564)
                 self.assertTrue(learn.cost_unknown(a), a)
         _, rec = self.delegate(status="silent_total", code=2)
         self.assertEqual(of(rec["attempts"][0]["usage"]), ONE)          # a first run: the total is its own

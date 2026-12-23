@@ -110,9 +110,13 @@ class TestThroughTheCommands(Env):
         self.assertEqual([x["runs_usage_unread"] for x in s["streams"] if "runs_usage_unread" in x], [1])
         page = report.render_html(s)
         self.assertEqual(page.count('<div class="v">unknown</div>'), 2)            # total spend, sub-agent spend
-        self.assertEqual(page.count('<td class="r">unknown</td>'), 2)              # the run's tokens and dollars
+        self.assertEqual(page.count('<td class="r">unknown</td>'), 8)      # the run (2), its stream (4 kinds, dollars), the day
+        self.assertNotIn("$0", page.split("</script>")[-1].split("Success rate")[0])
         day = daily.build(p, now=time.time())
         self.assertEqual((day["total"]["runs"], day["total"]["ae_known"]), (1, 0))
+        said = daily.render(day)
+        self.assertIn("API 等价 未知（0/1 次有记录）", said)
+        self.assertEqual(said.count("| 未知 (0/1) |"), 2)                          # by project, by agent
 
     def test_the_run_pages_and_the_board(self):
         out = self.run_one()
@@ -132,6 +136,47 @@ class TestThroughTheCommands(Env):
 ])
 def test_an_answer_is_never_made_of_no_tokens(usage, gap):
     assert metering.missing_usage(usage) == gap
+
+
+def test_a_model_without_a_price_did_not_cost_nothing_on_the_tokens_page(tmp_path):
+    """Its tokens were read, so it is no "usage not read"; the page's cost() goes by `usd_unknown`."""
+    p = Paths(tmp_path / "hub")
+    p.state.mkdir(parents=True)
+    ledger.append(p, record({**GOOD, "ae_usd": None}, ts=time.time()))
+    d = tokenflow.Flow(p).tokens(ledger.rows(p), "all")
+    [task] = d["tasks"]
+    for one in (d["totals"], d["totals"]["by_agent"]["codex"], task, task["runs"][0]):
+        assert (one["usd_unknown"], bool(one.get("usage_unread")), one["usd"] or 0) == (1, False, 0)
+
+
+def test_a_cost_the_cli_itself_gave_stays_in_the_recap():
+    rec = {"attempts": [{**attempt(), "cost_usd": 0.0123}]}
+    assert receipt._cli_cost_suffix(rec) == " (cli $0.0123)"
+
+
+def test_a_discussion_says_which_turns_have_no_known_cost(tmp_path):
+    from ccx import discuss
+    p = Paths(tmp_path / "hub")
+    p.state.mkdir(parents=True)
+
+    def runner(agent, text, label, resume=None):
+        one = attempt() if agent == "codex" else GOOD
+        return {"ok": True, "run_id": "r", "attempts": [one], "result": {
+            "status": "done", "summary": "CRITIQUE: agree", "key_facts": ["RECOMMENDATION: x"]}}
+    d = discuss.run(p, "which one?", ["claude", "codex"], runner=runner, rounds=1)
+    seen = discuss.view(d)
+    assert seen["usd_unknown"] >= 1 and seen["usd"] > 0
+    assert [bool(t.get("usd_unknown")) for t in seen["turns"]] == [t["agent"] == "codex" for t in seen["turns"]]
+
+
+def test_the_report_in_quota_units_does_not_say_0_dollars_either(tmp_path):
+    p = Paths(tmp_path / "hub")
+    p.state.mkdir(parents=True)
+    ledger.append(p, record(attempt(), ts=time.time()))
+    s = report.summarize(p, report.collect(p, include_lead=False))
+    s["billing"] = {"mode": "subscription"}
+    page = report.render_html(s)
+    assert "API-equivalent USD unknown" in page and "AE$ unknown" in page
 
 
 def test_a_report_row_keeps_the_part_that_is_known(tmp_path):
@@ -180,7 +225,8 @@ def test_a_cost_only_partly_known_teaches_no_price(monkeypatch, tmp_path):
 
 def test_the_queue_says_its_spending_is_not_all_known():
     assert queue.spent_unknown({"items": {"q1": {"cost_usd": 0, "cost_unknown": True}, "q2": {}}}) == {
-        "spent_unknown_pieces": 1}
+        "spent_usd": None, "spent_unknown_pieces": 1}
+    assert queue.spent_unknown({"items": {"q1": {"cost_usd": 0.2, "cost_unknown": True}}}) == {"spent_unknown_pieces": 1}
     assert queue.spent_unknown({"items": {"q2": {}}}) == {}
 
 
@@ -239,6 +285,7 @@ def test_the_page_has_words_for_it():
     assert all({"tok_unread", "tok_unread_n", "cost_unknown"} <= set(strings[lang]) for lang in ("zh", "en"))
     app = (folder / "app.js").read_text(encoding="utf-8")
     for one in ("r", "b", "g", "T"):                # a run, an agent, a task, the total
-        assert f"{one}.usage_unread" in app and f"flowCost({one})" in app
+        assert f"{one}.usage_unread" in app and f"cost({one})" in app
+    assert not re.findall(r"usd\((?:x|tn|tk|T|c|g|b)\.(?:usd|spent)\b", app)        # talks, tasks, the tokens page
     # the places that show what runs cost go through cost(), which knows "unknown"
     assert not re.findall(r"usd\((?:w|d|r|s|p|receipt)\.usd\b", app)

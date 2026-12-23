@@ -1094,7 +1094,7 @@ def project_map(rd: Reader, p: Paths, pr: dict, runs: list[dict], verdicts: dict
         "agents": sorted(names), "edges": edges[:12],
         "threads": threads[:MAP_THREADS_MAX], "threads_total": len(threads),
         "todos": todos,
-        "talks": [{k: x.get(k) for k in ("id", "question", "state", "usd", "ts")} | {"turns": len(x.get("turns") or [])}
+        "talks": [{k: x.get(k) for k in ("id", "question", "state", "usd", "usd_unknown", "ts")} | {"turns": len(x.get("turns") or [])}
                   for x in talks if shown_root(x.get("cwd")) == root][:MAP_THREADS_MAX],
         "memory": {"total": len(live), "here": sum(memory.relevant(e, root.name) for e in live),
                    "carried": sum(1 for row in rows if row["notes"]), "notes": notes},
@@ -1199,7 +1199,7 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
             "asked": min(float(it.get("added") or now) for it in q["items"].values()), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
-            "spent": wq.spent(q), "budget": q.get("budget_usd"), "pieces": pieces,
+            "spent": wq.spent(q), "spent_unknown": wq.cost_open(q), "budget": q.get("budget_usd"), "pieces": pieces,
             "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
@@ -1247,7 +1247,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "title": lead.get("title") or pieces[0]["title"],     # no lead title: its first piece's (never blank)
             "asked": min(float(shown[h].get("ts") or now) for h in heads), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
-            "spent": round(sum(x["usd"] for x in pieces), 6), "budget": None, "pieces": pieces, "ctl": [],
+            "spent": round(sum(x["usd"] for x in pieces), 6), "spent_unknown": sum(x.get("usd_unknown", 0) for x in pieces),
+            "budget": None, "pieces": pieces, "ctl": [],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
     current = [{**x, "test": is_scratch(x.get("cwd"), scratch)} for x in leads(rd, mine)]

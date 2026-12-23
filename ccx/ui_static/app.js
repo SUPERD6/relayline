@@ -459,7 +459,7 @@
       `<li><a href="${convHref(th.conv || m.id, th.key)}">${esc(th.name)}</a> ${(th.who || []).map(whoOrYou).join("")} <span class="cost">${t("conv_msgs", {n: th.n})}${th.last ? " · " + ago(th.last) : ""}</span>`
       + `${th.wait ? ` <span class="kchip k-answer">${t(th.wait === "stuck" ? "map_stuck" : "conv_asks_badge")}</span>` : ""}<div class="said">${esc(th.text)}</div></li>`).join("") + `</ul>`;
     if (talks.length) h += `<h3 class="tok-h3">${t("disc_nav")}</h3><ul class="mlist">` + talks.map(x =>
-      `<li><a href="#/discuss/${encodeURIComponent(x.id)}">${esc(x.question)}</a> <span class="cost">${t("disc_state_" + (x.state || "running"))} · ${x.turns} ${t("disc_turns")} · ${usd(x.usd || 0)}</span></li>`).join("") + `</ul>`;
+      `<li><a href="#/discuss/${encodeURIComponent(x.id)}">${esc(x.question)}</a> <span class="cost">${t("disc_state_" + (x.state || "running"))} · ${x.turns} ${t("disc_turns")} · ${cost(x)}</span></li>`).join("") + `</ul>`;
     if (!ths.length && !talks.length) h += `<p class="cost">${t("map_talk_none")}</p>`;
     return h;
   }
@@ -652,7 +652,7 @@
   function discListHTML(cur) {
     const talks = (D && D.discussions) || [];
     if (!talks.length) return `<p class="lead">${t("disc_none")}</p>`;
-    return `<div class="todo talks">` + talks.map(x => `<a class="${x.id === cur ? "cur" : ""}" href="#/discuss/${encodeURIComponent(x.id)}"><b>${esc(x.question)}</b><span>${t("disc_state_" + (x.state || "running"))} · ${(x.turns || []).length} ${t("disc_turns")} · ${usd(x.usd || 0)}</span><span class="where">${clock(x.ts)}</span></a>`).join("") + `</div>`;
+    return `<div class="todo talks">` + talks.map(x => `<a class="${x.id === cur ? "cur" : ""}" href="#/discuss/${encodeURIComponent(x.id)}"><b>${esc(x.question)}</b><span>${t("disc_state_" + (x.state || "running"))} · ${(x.turns || []).length} ${t("disc_turns")} · ${cost(x)}</span><span class="where">${clock(x.ts)}</span></a>`).join("") + `</div>`;
   }
   function discHTML(id) {
     const talks = (D && D.discussions) || [];
@@ -664,7 +664,7 @@
     let rnd = 0;
     for (const tn of x.turns || []) {
       if (tn.round !== rnd && tn.role !== "judge") { rnd = tn.round; h += `<div class="rnd">${t("disc_round", {n: rnd})}</div>`; }
-      h += `<div class="msg ${esc(tn.role)}"><div class="hd">${who(tn.agent, tn.model)} <span>${t("role_" + tn.role)}</span><span class="cost">${usd(tn.usd || 0)}</span>${tn.unparsed ? ` <span class="warn">${t("disc_unparsed")}</span>` : ""}</div>
+      h += `<div class="msg ${esc(tn.role)}"><div class="hd">${who(tn.agent, tn.model)} <span>${t("role_" + tn.role)}</span><span class="cost">${cost(tn)}</span>${tn.unparsed ? ` <span class="warn">${t("disc_unparsed")}</span>` : ""}</div>
         <p>${esc(tn.summary)}</p>${(tn.points || []).length ? `<ul>${tn.points.map(pt => `<li>${esc(pt)}</li>`).join("")}</ul>` : ""}</div>`;
     }
     if (x.state === "running" || x.state === "starting") h += `<div class="rnd">${t("disc_state_" + x.state)}…</div>`;
@@ -679,7 +679,7 @@
       h += `</div>`;
     }
     if (x.error) h += `<p class="lead"><span class="warn">${esc(x.error)}</span></p>`;
-    h += `<p class="cost">${t("disc_total", {u: usd(x.usd || 0)})} · <code class="mono">ccx discuss --show ${esc(x.id)}</code></p>`;
+    h += `<p class="cost">${t("disc_total", {u: cost(x)})} · <code class="mono">ccx discuss --show ${esc(x.id)}</code></p>`;
     if (talks.length > 1) h += `<h2>${t("disc_others")}</h2>` + discListHTML(x.id);
     return h;
   }
@@ -856,7 +856,6 @@
     return `<thead><tr><th>${first}</th><th>${t("tok_fresh")}</th><th>${t("tok_cached")}</th><th>${t("tok_cw")}</th><th>${t("tok_out")}</th><th>${t("tok_usd")}</th></tr></thead>`;
   }
   function money(x) { return x == null ? "–" : usd(+x); }
-  function flowCost(o) { return cost({usd: +o.usd || 0, usd_unknown: o.usage_unread}); }     /* a run, a sum of runs */
   function runRows(r) {
     const tag = r.review ? ` <span class="cost">${t("tok_review")}</span>` : "";
     let h = `<tr><td><span class="mono">${esc(r.run_id)}</span>${tag}<br>${who(r.agent, r.model)} <span class="cost">${esc(r.status)}${r.ts ? " · " + clock(r.ts) : ""}${r.requests ? " · " + t("tok_req", {n: r.requests}) + (r.first_input ? " · " + t("tok_req_first", {f: tok(r.first_input)}) : "") + (r.prefix_tokens ? " · " + t("tok_req_each", {k: tok(r.prefix_tokens)}) : "") : ""}</span>`
@@ -864,7 +863,7 @@
       + (r.children_unknown ? `<br><span class="warn">${t("tok_kids_unknown")}</span>` : "")
       + (r.usage_unread ? `<br><span class="warn">${t("tok_unread")}</span>` : "")
       + (r.children_share > 1 ? `<br><span class="warn">${t("tok_kids_over")}</span>` : "")
-      + `</td>${tokCells(r.usage_unread && !(r.tokens || {}).total ? null : r.tokens)}<td>${flowCost(r)}</td></tr>`;
+      + `</td>${tokCells(r.usage_unread && !(r.tokens || {}).total ? null : r.tokens)}<td>${cost(r)}</td></tr>`;
     for (const c of r.children || []) h += `<tr class="kid"><td>↳ <span class="mono">${esc(c.id)}</span> · ${esc(agentName(c.vendor))}</td>${tokCells(c.tokens)}<td>${money(c.usd)}</td></tr>`;
     if (r.children_more) h += `<tr class="kid"><td colspan="6">${t("tok_kids_more", {n: r.children_more})}</td></tr>`;
     return h;
@@ -873,20 +872,20 @@
     let h = `<h2>${t("tok_flow_title")}</h2><p class="lead">${t("tok_flow_lead")}</p>`;
     const T = d.totals || {};
     if (!T.runs) return h + `<p class="lead">${t("tok_empty", {cmd: raw("<code>ccx demo</code>")})}</p>`;
-    h += `<p class="stat">${t("tok_total", {n: T.runs, t: tok((T.tokens || {}).total), u: flowCost(T)})}${T.usage_unread ? ` <span class="warn">${t("tok_unread_n", {n: T.usage_unread})}</span>` : ""}</p>`;
+    h += `<p class="stat">${t("tok_total", {n: T.runs, t: tok((T.tokens || {}).total), u: cost(T)})}${T.usage_unread ? ` <span class="warn">${t("tok_unread_n", {n: T.usage_unread})}</span>` : ""}</p>`;
     h += `<div class="twrap"><table class="ttab">${tokHead(t("tok_col_agent"))}<tbody>`;
-    for (const [a, b] of Object.entries(T.by_agent || {})) h += `<tr><td>${who(a)} <span class="cost">${t("tok_task_runs", {n: +b.runs || 0})}${b.usage_unread ? ` · <span class="warn">${t("tok_unread_n", {n: b.usage_unread})}</span>` : ""}${b.requests_per_run ? " · " + t("tok_req_avg", {n: b.requests_per_run, m: b.measured_runs}) + (b.first_input_median ? " · " + t("tok_req_first_med", {f: tok(b.first_input_median)}) : "") + (b.prefix_median ? " · " + t("tok_req_each_med", {k: tok(b.prefix_median)}) : "") : ""}</span></td>${tokCells(b.usage_unread && !(b.tokens || {}).total ? null : b.tokens)}<td>${flowCost(b)}</td></tr>`;
+    for (const [a, b] of Object.entries(T.by_agent || {})) h += `<tr><td>${who(a)} <span class="cost">${t("tok_task_runs", {n: +b.runs || 0})}${b.usage_unread ? ` · <span class="warn">${t("tok_unread_n", {n: b.usage_unread})}</span>` : ""}${b.requests_per_run ? " · " + t("tok_req_avg", {n: b.requests_per_run, m: b.measured_runs}) + (b.first_input_median ? " · " + t("tok_req_first_med", {f: tok(b.first_input_median)}) : "") + (b.prefix_median ? " · " + t("tok_req_each_med", {k: tok(b.prefix_median)}) : "") : ""}</span></td>${tokCells(b.usage_unread && !(b.tokens || {}).total ? null : b.tokens)}<td>${cost(b)}</td></tr>`;
     h += `</tbody></table></div><p class="cost">${t("tok_by_agent_note")}</p>`;
     const kt = (d.children_shown || {}).total || 0;
     h += `<p class="cost">${t("tok_kids_shown", {t: tok(kt)})} ${t("tok_kids_codex_note")}</p>`;
     (d.tasks || []).forEach((g, i) => {
       const open = TOKOPEN[g.key] !== undefined ? TOKOPEN[g.key] : i < 3;
-      h += `<details class="tflow" data-tok="${esc(g.key)}"${open ? " open" : ""}><summary><b>${esc(g.title)}</b>${g.kind === "task" && g.name !== g.title ? ` <span class="cost mono">${esc(g.name)}</span>` : ""}<span class="cost">${t("tok_task_runs", {n: +g.runs_total || 0})}${g.usage_unread ? ` · <span class="warn">${t("tok_unread_n", {n: g.usage_unread})}</span>` : ""} · ${tok((g.tokens || {}).total)} · ${flowCost(g)} · ${ago(g.last)}</span></summary>`
+      h += `<details class="tflow" data-tok="${esc(g.key)}"${open ? " open" : ""}><summary><b>${esc(g.title)}</b>${g.kind === "task" && g.name !== g.title ? ` <span class="cost mono">${esc(g.name)}</span>` : ""}<span class="cost">${t("tok_task_runs", {n: +g.runs_total || 0})}${g.usage_unread ? ` · <span class="warn">${t("tok_unread_n", {n: g.usage_unread})}</span>` : ""} · ${tok((g.tokens || {}).total)} · ${cost(g)} · ${ago(g.last)}</span></summary>`
         + `<div class="twrap"><table class="ttab">${tokHead(t("tok_col_run"))}<tbody>${(g.runs || []).map(runRows).join("")}</tbody></table></div>`
         + (g.runs_cut ? `<p class="cost">${t("tok_runs_cut", {n: g.runs_cut})}</p>` : "") + `</details>`;
     });
     const c = d.cut || {};
-    if (c.tasks) h += `<p class="cost">${t("tok_cut", {n: (d.tasks || []).length, t: c.tasks, r: c.runs, k: tok(c.tokens || 0), u: usd(+c.usd || 0)})}</p>`;
+    if (c.tasks) h += `<p class="cost">${t("tok_cut", {n: (d.tasks || []).length, t: c.tasks, r: c.runs, k: tok(c.tokens || 0), u: cost(c)})}</p>`;
     return h;
   }
   function wantLead(key) {
@@ -1062,7 +1061,8 @@
       const sent = list.filter(p => p.worker).length;
       const lead = tk.lead && tk.lead.agent ? who(tk.lead.agent, null).replace(/>[^<]*<\/span>$/, ">" + t("boss", {m: agentName(tk.lead.agent) + (tk.lead.model ? " · " + tk.lead.model : "")}) + "</span>") : `<span class="who">${t("boss_unknown")}</span>`;
       h += `<div class="box boss"><div>${lead}</div><div class="t">${t("boss_sum", {n: list.length, s: sent})}</div>`;
-      if (tk.spent || tk.budget) h += `<div class="cost">${tk.budget ? t("spent_budget", {u: usd(tk.spent || 0), b: usd(tk.budget)}) : t("spent", {u: usd(tk.spent)})}</div>`;
+      const gone = cost({usd: tk.spent, usd_unknown: tk.spent_unknown});
+      if (tk.spent || tk.spent_unknown || tk.budget) h += `<div class="cost">${tk.budget ? t("spent_budget", {u: gone, b: usd(tk.budget)}) : t("spent", {u: gone})}</div>`;
       const tkey = pr.id + "|" + tk.id + "|_";
       if ((tk.ctl || []).length) h += `<div class="acts tctl">${tk.ctl.map((b, i) => `<button class="btn" data-tbtn="c${i}" data-key="${esc(tkey)}">${t(b.label)}</button>`).join("")}</div><div class="cmd" data-actbox="${esc(tkey)}" hidden></div>`;
       if (tk.helpers && tk.helpers.length) h += `<div class="helper">${t("helper", {n: tk.helpers.length})}</div>`;
@@ -1077,8 +1077,8 @@
       const urgent = ps.filter(p => p.act || p.status === "run" || p.id === sel), rest = ps.filter(p => !(p.act || p.status === "run" || p.id === sel));
       const key = (node ? node.id : tk.id) + ":" + w;
       const shown = expanded[key] ? rest : rest.slice(0, Math.max(0, SHOW - urgent.length)), folded = rest.length - shown.length;
-      const spent = ps.reduce((a, p) => a + (p.usd || 0), 0);
-      h += `<div class="col ${w === "_wait" ? "wait" : ""}" style="border-top-color:${c ? `var(--c-${c})` : "var(--muted)"}"><div class="head">${head}<span class="cnt">${t("count", {n: ps.length})}</span></div>${spent ? `<div class="spent">${t("col_spent", {u: usd(spent)})}</div>` : ""}
+      const spent = ps.reduce((a, p) => ({usd: a.usd + (p.usd || 0), usd_unknown: a.usd_unknown + (p.usd_unknown || 0)}), {usd: 0, usd_unknown: 0});
+      h += `<div class="col ${w === "_wait" ? "wait" : ""}" style="border-top-color:${c ? `var(--c-${c})` : "var(--muted)"}"><div class="head">${head}<span class="cnt">${t("count", {n: ps.length})}</span></div>${spent.usd || spent.usd_unknown ? `<div class="spent">${t("col_spent", {u: cost(spent)})}</div>` : ""}
         ${urgent.concat(shown).map(p => pieceHTML(p, base)).join("")}${folded ? `<button class="more" data-more="${esc(key)}">${t("more_done", {n: folded})}</button>` : ""}</div>`;
     }
     h += `</div></div></div><div class="legend">${t("legend")}</div>`;

@@ -228,7 +228,7 @@ def waiting(p: Paths, days: float = 7, rd: Reader | None = None) -> int:
     if rd._waiting and rd._waiting[0] == key:
         return rd._waiting[1]
     check()
-    verdicts = ledger.read_verdicts(p) if once else ledger.last_verdicts(rd.records(p.ledger, ledger.read_row))
+    verdicts = ledger.read_verdicts(p) if once else ledger.last_verdicts(rd.ledger_rows())
     scratch = scratch_roots(p)
     recs, open_ = {}, []
     for f in files:

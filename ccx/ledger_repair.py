@@ -199,6 +199,8 @@ def repair(p: Paths, apply: bool = False) -> dict:
             why = ""
             try:
                 stack.enter_context(oslock.wait_lock(p, name="ledger.lock", timeout=REPAIR_LOCK_TIMEOUT))
+            except oslock.NoLocks as e:
+                why = f"the ledger lock could not be taken: {e}"
             except TimeoutError:
                 why = "the ledger is busy (another ccx process holds its lock)"
             except OSError as e:

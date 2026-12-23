@@ -6,8 +6,10 @@
   as not read. A failed attempt that reports zeros keeps them.
 - What a success costs (`ccx report`, `ccx stats`, the tokens page) comes from the runs whose cost is known, and is
   empty when there is none; before, an unread run counted as a free one and made it lower. `ccx report`'s page, the
-  board's "finished" line, `ccx ui`'s runs, months and totals, `ccx pipeline`, `ccx discuss`, `ccx q` and the MCP
-  `ccx_show` (`usd: null`) say "unknown" (or "$0.0100 + unknown") instead of $0; `ccx daily` counts them as not known.
+  board's "finished" line, `ccx ui`'s runs, months, tasks, discussions and totals, `ccx pipeline` and `ccx report
+  --daily` say "unknown" (or "$0.0100 + unknown") instead of $0. `ccx q` answers `spent_usd: null` with
+  `spent_unknown_pieces`, a discussion has `usd_unknown`, and the MCP `ccx_show` leaves `usd` out and gives
+  `steps_without_price`.
 - The routing skill no longer learns a price from an attempt whose cost is only partly known.
 - `ccx report` made up a saving, and `ccx trial` a cheaper hand-over, from a run whose cost is unknown, as if it had
   been free; such a run is now left out of both.

@@ -22,6 +22,7 @@ from statistics import median
 from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, roles
 from .assessment import review_word
 from .config import Paths, provider_env, provider_of
+from .metering import cost_words
 from .pipeline_lock import _Lock
 from .rungs import split_rung
 
@@ -1508,7 +1509,7 @@ def receipt_lines(out: dict) -> list[str]:
         ran = (f"{s['actual_model']}{' MISMATCH' if s.get('model_mismatch') else ''}"
                f"{' (not checkable)' if s.get('model_check') else ''}" if s.get("actual_model")
                else "unknown")
-        cost = f"${s['usd']:.4f}" + (" + unknown" if s.get("missing_cost_n") else "")
+        cost = cost_words(s["usd"], s.get("missing_cost_n"))
         said = f"  review {review_word(s)}, nothing executed" if s.get("executed") and s.get("verdict") else ""
         cont = "  (continued)" if s.get("continued_from") else "  (cut off)" if s.get("cut_off") else ""
         rows.append(f"{s['stage']:<16}{s['who']} (model ran: {ran})  {s['headline']}{said}  {cost}  {s['run_id']}{cont}")

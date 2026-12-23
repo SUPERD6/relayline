@@ -5,6 +5,7 @@ routing can be tuned from real numbers instead of guesses.
 """
 from __future__ import annotations
 
+import errno
 import hashlib
 import itertools
 import json
@@ -233,6 +234,8 @@ def _placed(main: list[str], side: list[str]) -> list[tuple[int, str]]:
     for line in side:
         row = read_row(line)
         sid = row.get("side_id") if row is not None else None
+        if not isinstance(sid, str) and _merged_line(line) in main:         # merged before, its file not deleted
+            continue
         if isinstance(sid, str):
             if sid in merged or sid in seen:        # `seen`: a copy of a side file (a sync tool's) is the same row
                 continue
@@ -338,12 +341,14 @@ def _merge_side(p: Paths) -> int:
 
 
 def _to_disk(f) -> None:
-    """The rows are on the disk before the files they came from are deleted (a power cut)."""
+    """The rows are on the disk before the files they came from are deleted (a power cut). OSError when they may not be
+    (a full or failing disk): those files stay, and a later merge knows the rows by their `side_id`."""
     f.flush()
     try:
         os.fsync(f.fileno())
-    except OSError:                     # a file system without it
-        pass
+    except OSError as e:
+        if e.errno not in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):     # else: a file system without it
+            raise
 
 
 def _merge_soon(p: Paths) -> None:
@@ -396,6 +401,8 @@ def _append_row(p: Paths, row: dict) -> None:
         why = ""
         try:
             stack.enter_context(oslock.wait_lock(p, name="ledger.lock", timeout=hookbudget.lock_wait(LOCK_WAIT_S)))
+        except oslock.NoLocks as e:
+            why = f"could not be taken ({e})"
         except TimeoutError:
             # A finalized run has no later retry. Only lock acquisition falls back (TimeoutError is an OSError: first).
             why = "was busy"

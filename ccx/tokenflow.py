@@ -113,6 +113,12 @@ def _model(row: dict) -> str:
     return ""
 
 
+def _usd_unknown(rows) -> dict:
+    """Beside the `usd` of these ledger rows: how many of them have a cost that is not (all) known, when any (#1564)."""
+    n = sum(map(ledger.row_cost_unknown, rows))
+    return {"usd_unknown": n} if n else {}
+
+
 def _request_stats(rows: list[tuple]) -> dict:
     """Over the runs that recorded their requests: how many there are, the mean requests a run, the median over
     runs of the input per request, and of the first request's input. {} when none did, so the page shows nothing
@@ -244,7 +250,7 @@ class Flow:
             b["usd"] = round(b["usd"], 4)
 
         # 2: totals across vendors, every run in the filter
-        totals = {"runs": len(runs), "tokens": _zero(), "usd": 0.0, "usage_unread": 0, "by_agent": {}}
+        totals = {"runs": len(runs), "tokens": _zero(), "usd": 0.0, "usage_unread": 0, "by_agent": {}, **_usd_unknown(runs)}
         reqs: dict[str, list[tuple]] = {}        # agent -> (requests, input a request, first input) of the runs that have them
         for r in runs:
             t = tokens_of(r)
@@ -255,6 +261,8 @@ class Flow:
             if ledger.row_usage_unread(r):           # #1564: the sums leave its tokens out, and say so
                 totals["usage_unread"] += 1
                 a["usage_unread"] = a.get("usage_unread", 0) + 1
+            if ledger.row_cost_unknown(r):           # no price for the model is one more reason
+                a["usd_unknown"] = a.get("usd_unknown", 0) + 1
             _add(a["tokens"], t)
             if r.get("requests"):
                 reqs.setdefault(str(r.get("to") or "?"), []).append((int(r["requests"]), r.get("prefix_tokens"),
@@ -328,7 +336,7 @@ class Flow:
             tasks.append({"key": clip(k, 200), "kind": kind, "name": clip(name), "title": clip(title), "runs": list(reversed(items)),
                           "runs_total": len(rs), "runs_cut": len(rs) - len(shown), "tokens": gt,
                           **({"usage_unread": unread} if unread else {}),
-                          "usd": round(gusd, 4), "last": max(x.get("ts") or 0 for x in rs)})
+                          "usd": round(gusd, 4), **_usd_unknown(rs), "last": max(x.get("ts") or 0 for x in rs)})
         if project and project not in projects:      # filtered on a project with no runs in this period
             projects[project] = project
         out = {"period": period, "project": project or None,
@@ -339,7 +347,8 @@ class Flow:
                        "runs": sum(len(groups[k]) for k in order[TASKS_MAX:]),
                        "tokens": sum(tokens_of(r)["total"] for k in order[TASKS_MAX:] for r in groups[k]),
                        "usd": round(sum(float(r.get("ae_usd") or 0.0) for k in order[TASKS_MAX:]
-                                        for r in groups[k]), 4)},
+                                        for r in groups[k]), 4),
+                       **_usd_unknown(r for k in order[TASKS_MAX:] for r in groups[k])},
                "leads": self.leads(runs), "caps": {"tasks": TASKS_MAX, "runs": RUNS_PER_TASK_MAX, "kids": KIDS_MAX}}
         while len(json.dumps(out, ensure_ascii=False)) > BODY_MAX and out["tasks"]:
             dropped = out["tasks"].pop()
@@ -347,6 +356,8 @@ class Flow:
             out["cut"]["runs"] += dropped["runs_total"]
             out["cut"]["tokens"] += dropped["tokens"]["total"]
             out["cut"]["usd"] = round(out["cut"]["usd"] + dropped["usd"], 4)
+            if dropped.get("usd_unknown"):
+                out["cut"]["usd_unknown"] = out["cut"].get("usd_unknown", 0) + dropped["usd_unknown"]
         return out
 
     def record(self, run_id) -> tuple[dict, bool]:
@@ -433,7 +444,7 @@ class Flow:
                 "requests": int(r["requests"]) if r.get("requests") else None,
                 "prefix_tokens": int(r["prefix_tokens"]) if r.get("prefix_tokens") else None,
                 "first_input": int(r["first_input"]) if r.get("first_input") else None,
-                "usd": None if r.get("ae_usd") is None else round(float(r["ae_usd"]), 5),
+                "usd": None if r.get("ae_usd") is None else round(float(r["ae_usd"]), 5), **_usd_unknown([r]),
                 "children_unknown": unknown,
                 "children": shown, "children_more": max(0, len(kids) - KIDS_MAX), "children_tokens": ct,
                 # not capped: above 1 the counts disagree, and the page says so

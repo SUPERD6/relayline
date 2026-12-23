@@ -234,10 +234,11 @@ def _label(s: tuple[str, str]) -> str:
 @once
 def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
     def blank() -> dict:
-        return {"ae": 0.0, "quota_units": 0.0, "n": 0, "unread": 0, **{k: 0 for k, _ in BUCKETS}}
+        return {"ae": 0.0, "quota_units": 0.0, "n": 0, "unread": 0, "open": 0, **{k: 0 for k, _ in BUCKETS}}
     by_stream = {s: blank() for s in STREAMS}
     by_day: dict[str, dict] = defaultdict(lambda: {s: 0.0 for s in STREAMS})
     quota_by_day: dict[str, dict] = defaultdict(lambda: {s: 0.0 for s in STREAMS})
+    open_days: dict[str, dict] = defaultdict(dict)        # day -> stream -> runs whose cost is not all known (#1564)
     cfg = load_config(p)
     billing = ledger.billing_config(cfg)
     from .agents import NAMES
@@ -256,6 +257,9 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         b["n"] += 1
         if e["role"] == "sub" and ledger.row_usage_unread(e["run"]):
             b["unread"] += 1
+        if e["role"] == "sub" and e["run"].get("run_id") in data["cost_open"]:
+            b["open"] += 1
+            open_days[_day(e["ts"])][s] = open_days[_day(e["ts"])].get(s, 0) + 1
         for k, _ in BUCKETS:
             b[k] += e["usage"].get(k, 0)
         day = by_day[_day(e["ts"])]
@@ -437,9 +441,12 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
         "streams": [{"agent": s[0], "role": s[1], "label": _label(s), "ae": round(v["ae"], 5),
                      "quota_units": round(v["quota_units"], 6),
                      "events": v["n"], **{k: v[k] for k, _ in BUCKETS},
-                     **({"runs_usage_unread": v["unread"]} if v["unread"] else {})} for s, v in by_stream.items()],
+                     **({"runs_usage_unread": v["unread"]} if v["unread"] else {}),
+                     **({"runs_cost_open": v["open"]} if v["open"] else {})} for s, v in by_stream.items()],
         "days_series": [{"day": d, **{f"{a}:{r}": round(v.get((a, r), 0.0), 5) for a, r in streams}}
                         for d, v in sorted(by_day.items())],
+        **({"days_cost_open": {d: {f"{a}:{r}": n for (a, r), n in v.items()} for d, v in sorted(open_days.items())}}
+           if open_days else {}),
         "quota_days_series": [{"day": d, **{f"{a}:{r}": round(v.get((a, r), 0.0), 6) for a, r in streams}}
                               for d, v in sorted(quota_by_day.items())],
         "runs": sorted(run_rows, key=lambda r: r["run_id"], reverse=True),
@@ -692,9 +699,9 @@ def render_html(s: dict) -> str:
     if subscription:
         tiles[:2] = [
             ("Total usage (quota units)", _num(t["quota_units"]),
-             f"last {s['days']} days · API-equivalent USD {_usd(t['ae'])}"),
+             f"last {s['days']} days · API-equivalent USD {_part(_usd(t['ae']), t['ae'], gap)}"),
             ("Sub-agent usage (quota units)", _num(t["sub_quota_units"]),
-             f"{t['runs']} runs · units/success {_num(t['quota_units_per_success'])} · AE$ {_usd(t['sub_ae'])}"),
+             f"{t['runs']} runs · units/success {_num(t['quota_units_per_success'])} · AE$ {_part(_usd(t['sub_ae']), t['sub_ae'], gap)}"),
         ]
     tiles_html = "".join(f'<div class="tile"><div class="k">{_esc(k)}</div><div class="v">{_esc(v)}</div>'
                          f'<div class="n">{_esc(n)}</div></div>' for k, v, n in tiles)
@@ -704,14 +711,18 @@ def render_html(s: dict) -> str:
                       for i in shown)
     legend2 = "".join(f'<span><i style="background:var(--t{i + 1})"></i>{_esc(n)}</span>'
                       for i, (_, n) in enumerate(BUCKETS))
+
+    def day_cell(d: dict, key: str) -> str:
+        v = d.get(key, 0.0)
+        return _num(v) if subscription else _part(_usd(v), v, s.get("days_cost_open", {}).get(d["day"], {}).get(key))
     day_rows = "".join(f"<tr><td>{d['day']}</td>" + "".join(
-        f'<td class="r">{(_num if subscription else _usd)(d.get(f"{keys[i][0]}:{keys[i][1]}", 0.0))}</td>'
-        for i in shown) + "</tr>" for d in days)
+        f'<td class="r">{day_cell(d, f"{keys[i][0]}:{keys[i][1]}")}</td>' for i in shown) + "</tr>" for d in days)
     quota_head = '<th class="r">quota units</th>' if subscription else ""
     stream_rows = "".join(
-        f"<tr><td>{_esc(x['label'])}</td>" + "".join(f'<td class="r">{_num(x[k])}</td>' for k, _ in BUCKETS)
+        f"<tr><td>{_esc(x['label'])}</td>" + "".join(
+            f'<td class="r">{_part(_num(x[k]), x[k], x.get("runs_usage_unread"))}</td>' for k, _ in BUCKETS)
         + (f'<td class="r">{_num(x["quota_units"])}</td>' if subscription else "")
-        + f'<td class="r">{_usd(x["ae"])}</td></tr>' for x in s["streams"] if x["events"])
+        + f'<td class="r">{_part(_usd(x["ae"]), x["ae"], x.get("runs_cost_open"))}</td></tr>' for x in s["streams"] if x["events"])
 
     def verdict(r):
         if r["verdict"] is True:

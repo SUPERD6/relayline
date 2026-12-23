@@ -488,15 +488,15 @@ def _fix_progress(record: dict) -> str:
 
 def _cli_cost_suffix(record: dict) -> str:
     """` (cli $0.5215)` when the CLI reported its own `total_cost_usd` (`cost_usd`) and it shows differently from ccx's
-    estimate (`ae_usd`) over the attempts that have both (#759); "" when they show the same, or no CLI figure exists
+    estimate (`ae_usd`) over the attempts that have it (#759), also when ccx could not estimate one (#1564); "" when they show the same, or no CLI figure exists
     (Codex and DeepSeek print none; a run through a provider keeps it empty). After a fix round the chain total has
     no matching CLI sum, so nothing is added."""
     if (record.get("cost_chain") or {}).get("ae_usd") is not None:
         return ""
     est = cli = 0.0
     for a in ledger.attempts_of(record):
-        if a.get("ae_usd") is not None and a.get("cost_usd") is not None:
-            est += float(a["ae_usd"])
+        if a.get("cost_usd") is not None:
+            est += float(a.get("ae_usd") or 0)
             cli += float(a["cost_usd"])
     return f" (cli ${cli:.4f})" if cli > 0 and f"{cli:.4f}" != f"{est:.4f}" else ""
 

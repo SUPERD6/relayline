@@ -349,6 +349,27 @@ class TestADamagedSideFile(SideEnv):
         self.assertEqual(self.ids(), ["old", "s1", "n1"])
         self.assertIn("could not be merged now (RuntimeError)", err.getvalue())
 
+    def test_a_damaged_line_whose_file_stays_is_merged_once(self):
+        self.write_busy(ledger.append_event, {"type": "note", "run_id": "s1", "t": "x"})
+        [f] = self.side_files()
+        f.write_bytes(f.read_bytes()[:-9] + b"\n")
+        with patch.object(Path, "unlink", side_effect=PermissionError("open elsewhere")):
+            for i in range(3):
+                ledger.append_event(self.p, {"type": "note", "run_id": f"n{i}"})
+        self.assertEqual(ledger.unreadable_lines(self.p), 1)
+        self.assertEqual(self.ids(), ["old", "n0", "n1", "n2"])
+
+    def test_the_side_file_stays_until_its_row_is_on_the_disk(self):
+        import errno
+        self.write_busy(ledger.append_event, {"type": "note", "run_id": "s1"})
+        with patch("ccx.ledger.os.fsync", side_effect=OSError(errno.EIO, "disk")), \
+                patch("sys.stderr", new_callable=io.StringIO):
+            ledger.append_event(self.p, {"type": "note", "run_id": "n1"})
+        self.assertEqual((len(self.side_files()), self.ids()), (1, ["old", "s1", "n1"]))
+        with patch("ccx.ledger.os.fsync", side_effect=OSError(errno.EINVAL, "no fsync here")):
+            ledger.append_event(self.p, {"type": "note", "run_id": "n2"})
+        self.assertEqual((self.side_files(), self.ids()), ([], ["old", "s1", "n1", "n2"]))
+
     def test_a_copy_of_a_side_file_is_the_same_row(self):
         self.write_busy(ledger.append_event, {"type": "note", "run_id": "s1"})
         [f] = self.side_files()
@@ -380,7 +401,23 @@ class TestTheWait(SideEnv):
             ledger.append_event(self.p, EVENT)
         self.assertLess(time.monotonic() - t0, 2)
         self.assertNotIn("busy", err.getvalue())
+        self.assertIn("no locks", err.getvalue())
         self.assertEqual(self.ids(), ["old", "r1"])
+
+    def test_a_resume_goes_on_where_there_are_no_locks(self):
+        import errno
+        from ccx import archive, oslock
+        if __import__("os").name == "nt":
+            self.skipTest("flock")
+        ran, rec = [], {"session_id": "s", "agent": "codex", "run_id": "r1"}
+        with patch("fcntl.flock", side_effect=OSError(errno.ENOLCK, "no locks")):
+            t0 = time.monotonic()
+            archive.start_resumed(self.p, rec, lambda: ran.append(1))
+            with self.assertRaises(oslock.NoLocks) as e, oslock.wait_lock(self.p):
+                pass
+        self.assertEqual((ran, rec["archive_restore_lock_timeout"]), ([1], True))
+        self.assertIsInstance(e.exception, TimeoutError)        # what every caller of it already handles
+        self.assertLess(time.monotonic() - t0, 5)
 
 
 class TestReaderLines(SideEnv):
