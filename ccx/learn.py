@@ -746,7 +746,7 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
                   and not r.get("guess_of")), None)                       # name is no such family: NEW-pro is another
     key = r["price"] if r else named.get(model or "")
     pr = pri["prices"].get(key) if key else None
-    if pr and any(type(pr.get(k)) not in (int, float) for k in ("input", "cached", "output")):
+    if pr and (not isinstance(pr, dict) or any(type(pr.get(k)) not in (int, float) for k in ("input", "cached", "output"))):
         return None                                     # a damaged row: unknown, not a crash after the work (#1757)
     if not pr:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
         pr = _own_prices(p)(agent, model or "")

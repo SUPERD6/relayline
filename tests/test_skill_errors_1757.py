@@ -9,7 +9,7 @@ from contextlib import redirect_stderr
 from unittest import mock
 
 from test_learn_signature_1565 import LUNA, NAMED, OLD, SkillCopy
-from ccx import delegate, learn, plan, queue, review
+from ccx import delegate, leadmodel, learn, plan, queue, review
 from ccx.config import load_config
 
 ASTRA = "gpt-6.3-astra"
@@ -108,7 +108,13 @@ class TestSkillErrors(SkillCopy):
         shutil.rmtree(self.p.skills / "task-routing", ignore_errors=True)
         self.install("")
         table = self.p.skills / "task-routing" / "data" / "priors.toml"
-        text = "" if how == "empty" else re.sub(rf"\b{how} = [-\"\w.]+(, |\n)", "", table.read_text(encoding="utf-8"))
+        text = table.read_text(encoding="utf-8")
+        if how == "empty":
+            text = ""
+        elif how == "a number":
+            text = re.sub(r"\[prices\.gpt-6-luna\]\n(\w.*\n)+", "[prices]\ngpt-6-luna = 3\n", text)
+        else:
+            text = re.sub(rf"\b{how} = [-\"\w.]+(, |\n)", "", text)
         table.write_text(text, encoding="utf-8", newline="")
         learn._load.cache_clear()
 
@@ -128,13 +134,20 @@ class TestSkillErrors(SkillCopy):
                     learn.pick(self.p, 3.0, ["codex"], "balanced", risk="critical")
 
     def test_the_answer_is_kept_when_nobody_knows_its_price(self):
-        for how in ("empty", "input"):
+        for how in ("empty", "input", "a number"):
             with self.subTest(how):
                 self.damage(how)
                 r = self.ccx(*NAMED, "a")
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 run = json.loads((self.p.runs / json.loads(r.stdout)["run_id"] / "run.json").read_text(encoding="utf-8"))
                 self.assertEqual((run["state"], run["attempts"][0]["ae_usd"]), ("finished", None))
+
+    def test_a_handoff_goes_on_without_a_pick(self):
+        self.install(STATE)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertIsNone(leadmodel.difficulty(self.p, minutes=20))
+        self.assertIn("boom in load_state", err.getvalue())
 
     def test_a_rubric_the_copy_breaks_on(self):
         self.install("def difficulty(*a):\n    raise KeyError('boom in difficulty')\n")
