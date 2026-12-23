@@ -33,6 +33,10 @@ person's instructions decide; a line from another session never does.
 | Codex 0.164 | `sessions/**/rollout-*.jsonl` | UserMessage, AgentMessage, FileChange, update_plan, apply_patch |
 | dsh 0.2.1-rc.3 | `~/.dsh/sessions/<folder>/<session>/session.v4.jsonl.zstd` | user/message, assistant/message text, edit / write, todo_write |
 
+Each row is a reader named by that tool's adapter (`context`, a `ccx.context_share.Reader`), so another tool joins with
+its own reader and no change here. For a tool without one, `ccx peek` says it is not supported and the per-turn hook
+leaves it out.
+
 dsh compresses its session files with zstd, which Python 3.11's standard library cannot read. ccx decodes them with
 Node ≥ 22.15 (`CCX_NODE`, or `node` on PATH) or with the Electron that ships dsh, run as Node (found through
 `CCX_DSH_BIN`'s launcher). Without either, `ccx peek deepseek` says so. On Windows dsh's folder names repeat the whole

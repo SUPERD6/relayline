@@ -19,11 +19,12 @@ from pathlib import Path
 from typing import Iterator
 
 from . import zstdlines
+from .agents.codex_log import SESSION_MARKS
 from .usage import RolloutFolder
 
-FOLD_VERSION = 3          # v2 let copied session metadata change the owner and start time (#1407)
+FOLD_VERSION = 4          # v3 took usage it could not read for 0 (#1564)
 LIMITS_VERSION = 1        # a limit in zstdlines.Limits changed: a file that was too big or too slow is tried again
-NEEDLES = ('"session_meta"', '"turn_context"', '"token_count"')
+NEEDLES = SESSION_MARKS
 RETRY_TRIES = 3           # a file that timed out or crashed the decoder is tried again this many times in a row,
 RETRY_AFTER_S = 86400     # and after that once a day
 NOTICE_FILES, NOTICE_BYTES = 20, 200 * 1000 * 1000      # more than this to decode: say so on stderr
@@ -86,6 +87,8 @@ def _fold(res: zstdlines.RolloutResult) -> dict:
     except (AttributeError, TypeError, ValueError, KeyError, OverflowError, RecursionError):
         return _fail("bad_record")           # JSON, but not the shape Codex writes: this file only
     rec = {"status": res.status, "why": res.why, "events": folder.events, "quota": folder.quota}
+    if folder.gaps:
+        rec["gaps"] = [folder.sid, folder.parent, folder.gaps]     # usage in it that cannot be read (#1564), and whose
     if not folder.seen_meta:
         return _fail("no_meta")
     return rec if _well_formed(rec) else _fail("bad_record")
@@ -100,7 +103,12 @@ def _well_formed(rec: dict) -> bool:
     return all(len(e) == 7 and _number(e[0]) and isinstance(e[1], str) and (e[2] is None or isinstance(e[2], str))
                and isinstance(e[3], str) and all(_number(v) for v in e[4:]) for e in rec["events"]) and all(
         len(q) == 5 and _number(q[0]) and isinstance(q[1], str) and all(v is None or _number(v) for v in q[2:])
-        for q in rec["quota"])
+        for q in rec["quota"]) and ("gaps" not in rec or _gaps_ok(*rec["gaps"]))
+
+
+def _gaps_ok(sid, parent, gaps) -> bool:
+    return isinstance(sid, str) and (parent is None or isinstance(parent, str)) and all(
+        len(g) == 3 and _number(g[0]) and _number(g[1]) and (g[2] is None or _number(g[2])) for g in gaps)
 
 
 def _load(file: Path, key: list) -> dict | None:
@@ -161,9 +169,9 @@ def _say(text: str) -> None:
 
 
 def read(root: Path, files: list[Path], cache: Path) -> Iterator[tuple[Path, dict]]:
-    """(file, record) for every file, remembered ones first. A record is {status, why, events, quota}; status "ok"
-    means the file was read in full, "partial" that what is in it may be missing something, "fail" that nothing was
-    read. Rows are as usage.RolloutFolder makes them, not yet filtered by time or by excluded sessions."""
+    """(file, record) for every file, remembered ones first. A record is {status, why, events, quota}, with `gaps`
+    ([session, parent, RolloutFolder.gaps]) when some usage in it cannot be read; status "ok" means the file was read in
+    full, "partial" that what is in it may be missing something, "fail" that nothing was read. Rows are as usage.RolloutFolder makes them, not yet filtered by time or by excluded sessions."""
     global _decoded, _unusable, _cached
     todo: list[tuple[Path, tuple, list | None, Path | None]] = []
     for f in files:
