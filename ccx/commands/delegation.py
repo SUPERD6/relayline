@@ -20,7 +20,7 @@ from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, 
 from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..available import why_not_paid
-from ..delegate import ModelNotAllowed, NotInstalled, Request, check_left, check_listed, require_installed, run
+from ..delegate import ModelNotAllowed, ModuleHeld, NotInstalled, Request, can_start, check_left, check_listed, require_installed, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..receipt import compact, human_summary, recap
 from ..agents import find_bin
@@ -943,7 +943,9 @@ def _run_task(a, admission, held) -> int:
         if not dry_run:
             to = kw.get("provider") or kw["to"]
             require_installed(cfg, to)       # #1658: also before a yes is used up
-            check_left(Request(brief=text, **asked), p, cfg)
+            first = Request(brief=text, **asked)
+            can_start(first, to, cfg)
+            check_left(first, p, cfg)
     # Tier pre-authorisation and a tier's "self" plan are not a person's yes.
     person_proposal = a.proposal if not preauth and not tier_self else None
     approved = bool(admission or a.approved or person_proposal)
@@ -1240,7 +1242,7 @@ def cmd_ask(a) -> int:
     always = ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens")
     _out({**{k: c.get(k) for k in (*always, "kind", "hint", "for_the_person", "quota_no_switch", "changed_meanwhile", "stay_in_folder",
                                    "git_config_changed", "git_held", "git_config_not_compared", "needs_lead",
-                                   "disk_full", "not_saved", "paid_overflow")
+                                   "disk_full", "not_saved", "paid_overflow", "agent_not_proven")
              if k in c or k in always},
           **({"note": note} if note else {}), **{k: c[k] for k in ("read_guard_unchecked",) if k in c}})
     human_tail(c.get("for_the_person", "").splitlines())
@@ -1824,6 +1826,9 @@ def cmd_batch(a) -> int:
         except ModelNotAllowed as e:
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "security.allowed_models"})
             continue
+        except ModuleHeld as e:                  # ... that is off, or not started in this folder
+            skipped.append({"id": t.get("id"), "advice": str(e), "refused": "module"})
+            continue
         except NotInstalled as e:                # #1658: the same for one whose program is not here
             skipped.append({"id": t.get("id"), "advice": str(e), "refused": "not_installed"})
             continue
@@ -1908,8 +1913,8 @@ def cmd_batch(a) -> int:
 
 
 def _absent(skipped: list[dict]) -> bool:
-    """A task of the plan was left out because its agent's program is not on this machine (#1658)."""
-    return any(s.get("refused") == "not_installed" for s in skipped)
+    """A task of the plan was left out because its agent's program is not on this machine (#1658), or is a module not to start."""
+    return any(s.get("refused") in ("not_installed", "module") for s in skipped)
 
 
 def _why(e: Exception) -> str:

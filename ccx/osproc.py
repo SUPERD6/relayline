@@ -107,11 +107,11 @@ def pid_alive(pid: int | None) -> bool:
     return True
 
 
-def run_text(argv, timeout=20):
+def run_text(argv, timeout=20, env=None):
     """(exit code, stdout + stderr) of a helper program; (-1, why) when it did not run or took too long."""
     try:
         r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                           encoding="utf-8", errors="replace")
+                           env=env, encoding="utf-8", errors="replace")
         return r.returncode, (r.stdout + r.stderr).strip()
     except Exception as e:  # noqa: BLE001
         return -1, str(e)

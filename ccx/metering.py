@@ -130,7 +130,7 @@ def used_tokens_unpriced(attempt: dict) -> bool:
 # keyword match, and a first match over the others), "capacity" (an overloaded model can answer after some work),
 # "error", "timeout", "over_budget", "user_stopped", "killed", "interrupted" (a run was cut), "ok", "split",
 # "needs_write", "env" (a result came back). Gaps: for each kind in it, a refusal that came after the CLI had worked
-# for a while, whose usage was not read back, looks the same as one on the spot and is not counted unknown; and a
+# for a while (over ACP one after a tool call is marked `usage_partial`), whose usage was not read back, looks the same as one on the spot and is not counted unknown; and a
 # kind judged wrong from the keywords counts a run that ran with no usage as known (#1153).
 REFUSED_ON_THE_SPOT = ("quota", "auth")
 

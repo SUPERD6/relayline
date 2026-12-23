@@ -7,7 +7,7 @@ import sys
 from typing import TYPE_CHECKING
 
 from . import learn, ledger, modeltable
-from .config import Paths, daily_cap, next_tier, provider_env, provider_of
+from .config import Paths, daily_cap, next_tier, provider_env, provider_of, unknown_run_usd
 from .tiermodels import tier_spec
 from .rungs import split_rung, split_spec
 
@@ -152,13 +152,16 @@ def _within_budget(p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
         elif learn.price_usd(p, ag, spec["model"], {"output_tokens": 1}) is None:
             why = why or (f"{ag}: no price for model {spec['model']!r}, so its daily_usd cap can't be kept; add "
                           f"prices.\"{spec['model']}\" = {{ input = .., cached = .., output = .. }} (USD per 1M tokens) "
-                          f"to [{'providers' if provider_of(cfg, ag) else 'pay_per_token'}.{ag}] in your tiers.toml")
+                          f"to [{'providers' if provider_of(cfg, ag) else 'pay_per_token'}.{ag}] in your tiers.toml"
+                          + (", and name that model with --model" if spec["model"] == "default" else ""))
         elif spec["model"] in modeltable.in_use(p).get(ag, {}).values() and not modeltable.followed(p):
             why = why or (f"{ag}: the routing table in use has the old model's price for {spec['model']!r}, so its "
                           f"daily_usd cap can't be kept: {modeltable.NOT_FOLLOWED}")
-        elif ledger.spent_today(p, ag) >= cap:
+        elif ledger.spent_today(p, ag, unknown := unknown_run_usd(cfg, ag)) >= cap:
             why = why or (f"{ag}: today's budget is used up (daily_usd = {cap:g}); raise it, wait until tomorrow, "
-                          f"or pick another agent")
+                          f"or pick another agent"
+                          + (f" (a run that does not say what it used counts as {unknown:g}: [pay_per_token.{ag}] "
+                             "unknown_run_usd)" if unknown else ""))
         else:
             keep.append(spec)
     if not keep:

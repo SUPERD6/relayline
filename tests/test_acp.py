@@ -416,13 +416,14 @@ class TestTheKey(Direct):
         with mock.patch.dict(os.environ, {"A_KEY": "short", "B_TOKEN": "x1" * 5, "C_API_KEY": "x1" * 6, "D_PATH": "y1" * 5,
                                           "E_PASSWORD": "postgres", "H_PASSWORD": "abcdefghijklmnop", "F_CREDENTIALS": str(Path(__file__).resolve())}, clear=True):
             self.assertEqual(acp_client.own_secrets(), ["abcdefghijklmnop", "x1" * 6, "x1" * 5])    # a longer one that holds another: first
-            os.environ.update(G_KEY=pem, I_KEY=pem.replace("\n", "\\n").replace("Zm9v", "Ym9v"), J_CREDENTIALS='{"type": "service_account_x", "u": "https://a.example/2"}')
+            os.environ.update(G_KEY=pem, I_KEY=pem.replace("\n", "\\n").replace("Zm9v", "Ym9v"), J_CREDENTIALS='{"type": "service_account_x", "client_x509_cert_url": "https://a.example/2", "db": "https://me:pw@a.invalid/3"}')
             with mock.patch.object(acp_client, "SECRETS", acp_client.own_secrets()):
                 self.assertEqual(acp_client.hidden("a " + "Zm9v" * 6), "a [key]")            # one line of it
                 self.assertEqual(acp_client.hidden(json.dumps({"k": pem.strip()})), '{"k": "[key]"}')
                 self.assertEqual(acp_client.hidden("a " + "Ym9v" * 6), "a [key]")            # its line ends written as \\n
-                for text in ("the postgres table", 'a "service_account_x", "https://a.example/2"}'):
+                for text in ("the postgres table", 'a "service_account_x", "client_x509_cert_url": ', '"https://a.example/2",'):
                     self.assertEqual(acp_client.hidden(text), text)
+                self.assertNotIn("me:pw", acp_client.hidden('a "https://me:pw@a.invalid/3"}'))
 
 
 class TestUsage(Direct):
@@ -557,14 +558,16 @@ class TestThroughCcx(AgyEnv):
         self.assertEqual(rec["attempts"][-1]["permission_denials"], 1)
         self.assertFalse((self.work / "pwned.txt").exists())
 
-    def test_out_of_quota_after_it_worked_is_an_unknown_cost(self):
-        self.env.update(FAKE_CODE="402", FAKE_WORDS="no")
-        for worked in ("", "1"):                  # refused on the spot: that cost nothing
-            self.env["FAKE_WORKED"] = worked
-            out = json.loads(self.run_it("--no-escalate", "--no-fallback", status="busy_once", code=2).stdout)
+    def test_out_of_quota_or_signed_out_after_it_worked_is_an_unknown_cost(self):
+        key = self.hub / "a-key"
+        key.write_text("not-a-real-one", encoding="utf-8")
+        self.env.update(FAKE_CODE="402", FAKE_WORDS="no", FAKE_KEY_FILE=str(key))
+        for kind, status, worked in (("quota", "busy_once", ""), ("quota", "busy_once", "1"), ("auth", "says_key", ""), ("auth", "says_key", "1")):
+            self.env["FAKE_WORKED"] = worked      # "": refused on the spot, which cost nothing
+            out = json.loads(self.run_it("--no-escalate", "--no-fallback", status=status, code=2).stdout)
             rec = json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
             last = rec["attempts"][-1]
-            self.assertEqual((last["kind"], bool(last.get("usage_partial")), learn.cost_unknown(last)), ("quota", bool(worked), bool(worked)))
+            self.assertEqual((last["kind"], bool(last.get("usage_partial")), learn.cost_unknown(last)), (kind, bool(worked), bool(worked)))
 
     def test_the_model_list_holds_also_without_a_model(self):
         self.assertEqual(self.ccx("config", "set", "security.allowed_models", "antigravity:some-model").returncode, 0)
@@ -703,6 +706,27 @@ class TestHeldForTheWholeRun(Direct):
     def test_another_mode_reported_while_it_is_set(self):
         last = self.last("other_mode", "--mode", "plan")
         self.assertIn("the task was not sent", last["error"])
+
+    def test_an_old_mode_reported_as_an_option_while_it_is_set(self):
+        c = acp_client.Client.__new__(acp_client.Client)
+        c.agent, c.log, c.chosen, c.level_in_name, c.busy, c.quiet = mock.Mock(), None, {}, False, False, False
+        c.alive_at = 0.0
+        c.opts = {"session": None, "mode": ["plan"], "setting": [], "model": None, "effort": None}
+        mode = {"id": "mode", "category": "mode", "currentValue": "auto", "options": [{"value": "plan"}, {"value": "auto"}]}
+        for says, fine in ((None, True), ("auto", False), ("plan", True)):
+            new = {"sessionId": "s", "configOptions": [dict(mode)],
+                   "modes": {"currentModeId": "auto", "availableModes": [{"id": "plan"}, {"id": "auto"}]}}
+
+            def call(method, *a, says=says, new=new):
+                if method == "session/set_mode" and says:
+                    c.update({"sessionUpdate": "config_option_update", "configOptions": [{**mode, "currentValue": says}]})
+                return {"initialize": {"protocolVersion": acp_client.PROTOCOL}, "session/new": new}.get(method, {})
+            c.call = call
+            with mock.patch.object(acp_client, "emit"), mock.patch.object(c, "pick_model"):
+                if fine:
+                    c.open()
+                else:
+                    self.assertRaisesRegex(acp_client.Failed, "the task was not sent", c.open)
 
     def test_a_setting_that_flips_is_no_fault_of_the_model(self):
         c = acp_client.Client.__new__(acp_client.Client)

@@ -139,10 +139,35 @@ def provider_key_names(cfg: dict) -> set[str]:
     return names
 
 
+def module_key_names() -> set[str]:
+    """What the modules that are on log in with: each gets its own (for_native), nobody else gets it."""
+    from .config import MODULES
+    return {k for m in MODULES.values() for k in m["login_env"]}
+
+
 def login_names(cfg: dict) -> set[str]:
     """Every variable on the list (upper case), the inbox ones aside."""
     return {*CLAUDE_LOGIN, *SHARED_LOGIN, *CLAUDE_ROUTE, *OPENAI_LOGIN, *OPENAI_ROUTE, *GEMINI_LOGIN,
-            *provider_key_names(cfg)}
+            *provider_key_names(cfg), *module_key_names()}
+
+
+def for_questions(agent: str) -> dict | None:
+    """The environment `agent` is asked its version and login in: a module without anyone else's login and without the
+    variables its file leaves out, the others without the modules'. None = this process's own: no module is on."""
+    from .config import MODULES, load_config
+    if not MODULES:
+        return None
+    own, drop, passed = MODULES.get(agent), module_key_names(), set()
+    try:
+        cfg = load_config()
+        passed = pass_names(cfg)
+    except (OSError, ValueError):               # reported where a run starts; here the shipped names are enough
+        cfg = {}
+    if own:
+        drop = (login_names(cfg) - set(own["login_env"]) - passed) | set(own["env_off"]) | set(INBOX)
+    else:
+        drop -= {*NATIVE_OWN.get(agent, ()), *passed}
+    return {k: v for k, v in os.environ.items() if k.upper() not in drop}
 
 
 def for_provider(env: dict, cfg: dict, agent: str | None) -> dict:
@@ -264,7 +289,7 @@ def _host(url) -> str | None:
 
 def _secrets(cfg: dict) -> set[str]:
     """The logins on the list (upper case), without the addresses and switches."""
-    keys = {*CLAUDE_LOGIN, *SHARED_LOGIN, *OPENAI_LOGIN, *GEMINI_LOGIN, *provider_key_names(cfg)}
+    keys = {*CLAUDE_LOGIN, *SHARED_LOGIN, *OPENAI_LOGIN, *GEMINI_LOGIN, *provider_key_names(cfg), *module_key_names()}
     return keys - set(CLAUDE_ROUTE) - set(OPENAI_ROUTE)
 
 
@@ -321,7 +346,8 @@ def for_native(env: dict, cfg: dict, cli: str, argv: list[str] | None = None,
     if cli in NATIVE_OWN:
         drop = _secrets(cfg) - set(NATIVE_OWN[cli])
     else:
-        drop = login_names(cfg)
+        from .config import MODULES
+        drop = login_names(cfg) - set((MODULES.get(cli) or {}).get("login_env") or ())     # shown when it was turned on
     drop -= pass_names(cfg) | {str(k).upper() for k in keep}
     note = None
     if cli == "codex" and any(k.upper() in drop for k in env):     # read the config only when something is at stake
@@ -394,7 +420,8 @@ def _pass_advice(names: set, cfg: dict | None) -> str:
 
 def hint(record: dict, cfg: dict | None = None) -> str:
     """What the receipt of a run that did not finish says about withheld variables, over all its attempts (after a
-    fallback the one that matters is the provider's). "" when there is nothing to say.
+    fallback the one that matters is the provider's). "" when there is nothing to say. `attempts`: as ledger.attempts_of
+    gives them, a damaged record's may be anything (#1140).
 
     Only Gemini and provider keys are named: never a Claude or OpenAI login or address of the caller's, which the
     text would be telling the person to send to a third party (#845). For a Claude sub-agent under a provider lead
@@ -404,8 +431,7 @@ def hint(record: dict, cfg: dict | None = None) -> str:
     providers: dict[str, set] = {}
     native: dict[str, set] = {}
     claude: set = set()
-    from .metering import attempts_of
-    for attempt in attempts_of(record):     # #1140: an `attempts` of another shape is no attempts
+    for attempt in record.get("attempts") or ():
         names = [n for n in attempt.get("env_withheld") or [] if n.upper() not in NEVER_SUGGESTED]
         agent = attempt.get("agent")
         # an attempt recorded before #909 has no env_rule: only these two cases were scrubbed then

@@ -19,7 +19,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import modelswaps
+from . import modelswaps, modules
 from .inplace import read, rewrite
 
 if sys.version_info >= (3, 11):
@@ -240,6 +240,61 @@ def paths() -> Paths:
     return Paths(hub_dir())
 
 
+def module_roots(p: Paths) -> tuple[Path, Path]:
+    return data_dir("config") / "modules", p.hub / "modules"
+
+
+def _names_taken(providers=()) -> set[str]:
+    return {*BUILT_IN, *PROVIDER_AGENTS, *LEAD_ALIASES, *providers}
+
+
+def modules_on(p: Paths | None = None) -> dict[str, dict]:
+    """The modules that are on ([modules] on in the hub's own two files), read once per process: the list of agents is
+    needed before any command has a configuration. Whatever is wrong with those files or folders, ccx still starts; a file
+    that does not parse is reported by load_config."""
+    try:
+        return _read_modules_on(p or paths())
+    except Exception as e:  # noqa: BLE001 — no home folder (RuntimeError), a file nested too deep (RecursionError), ...
+        _warn_once(f"no module is on: {type(e).__name__}: {e}")
+        return {}
+
+
+def _read_modules_on(p: Paths) -> dict[str, dict]:
+    from . import __version__
+    on, providers = [], ()
+    for f in (p.user_tiers, p.settings):
+        try:
+            got = tomllib.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        providers = (*providers, *(got["providers"] if isinstance(got.get("providers"), dict) else ()))
+        on = got["modules"].get("on", on) if isinstance(got.get("modules"), dict) else on
+    return modules.load(on, module_roots(p), _names_taken(providers), __version__, modules_agreed(p), _warn_once) if on else {}
+
+
+def modules_agreed(p: Paths) -> dict[str, str]:
+    """What each module started when the person turned it on (modules.fingerprint); "" for one turned off since."""
+    try:
+        got = json.loads((p.state / "modules.json").read_text(encoding="utf-8"))
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def module_names() -> set[str]:
+    """Every module this hub has or had: a setting that still names one that is off or away is no mistake, and must not
+    stop the work of the other agents."""
+    p = paths()
+    return {*MODULES, *modules.available(module_roots(p)), *modules_agreed(p)}
+
+
+MODULE_DAILY_USD = 1.0                   # as the shipped providers; [pay_per_token.<name>] daily_usd changes it
+BUILT_IN = DELEGATE_AGENTS
+MODULES = modules_on()
+MODULES_HUB = str(paths().hub) if MODULES else ""        # whose they are: another hub's configuration has none of them
+DELEGATE_AGENTS = (*BUILT_IN, *MODULES)
+
+
 def _deep_merge(base: dict, over: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in over.items():
@@ -285,6 +340,10 @@ def load_config(p: Paths | None = None, *, documents: dict | None = None) -> dic
         return snapshot
     with open(DEFAULT_TIERS, "rb") as f:
         cfg = tomllib.load(f)
+    for name, module in (MODULES if str(p.hub) == MODULES_HUB else {}).items():     # its own read / write arguments; the person's files go over them
+        cfg.setdefault("permissions", {})[name] = copy.deepcopy(module["permissions"])
+        if module["billing"] == "per_token":
+            cfg.setdefault("pay_per_token", {})[name] = {"daily_usd": MODULE_DAILY_USD}
     if documents is not None:
         documents[DEFAULT_TIERS] = cfg
     for f in (p.user_tiers, p.settings):          # hand-edited overrides, then `ccx config set`
@@ -398,6 +457,14 @@ def check_names(names) -> None:
             raise ValueError(f"security.env_pass: {name!r} is not a variable name (no wildcards)")
 
 
+def read_modules(names: list[str], p: Paths | None = None) -> list[dict]:
+    """The modules of these names; ValueError when one of them cannot be used."""
+    from . import __version__
+    p = p or paths()
+    taken = _names_taken(load_config(p).get("providers") or ())
+    return [modules.read(n, module_roots(p), taken, __version__) for n in names]
+
+
 ROLE_DEFAULTS = {"mode": ("read", "write"), "review": ("auto", "on", "off"),
                  "worktree": bool, "check": str}  # roles.defaults.<name>; no implicit defaults
 # mode = worker read/write; worktree = isolate writes; review = auto/on/off;
@@ -434,6 +501,15 @@ def daily_cap(cfg: dict, agent: str) -> float | None:
     return None if cap is None else float(cap)
 
 
+def unknown_run_usd(cfg: dict, agent: str) -> float:
+    """What a run of a module counts as when its program did not say what it used: the whole day's cap, unless
+    [pay_per_token.<name>] unknown_run_usd says less. Agents that are no module: 0, as ever."""
+    cap = daily_cap(cfg, agent)
+    if agent not in MODULES or cap is None:
+        return 0.0
+    return float(((cfg.get("pay_per_token") or {}).get(agent) or {}).get("unknown_run_usd", cap))
+
+
 def env_value(value, env=None) -> str:
     """A [providers] env value at run time: "$NAME" is read from `env` (default: this process's), "" when unset."""
     value = str(value)
@@ -466,13 +542,22 @@ def config_values(argv: list[str]) -> list[str]:
     return values
 
 
+def provider_cli(cfg: dict, name: str) -> str:
+    """The agent CLI that provider `name` runs on: one of ccx's own. A module is a program with an account of its own, and
+    what is asked before it starts (its own rules, its limits, how far it was tried) goes by the module's name."""
+    cli = cfg["providers"][name].get("agent", "claude")
+    if cli not in BUILT_IN:
+        raise ValueError(f"[providers.{name}] agent must be one of {', '.join(BUILT_IN)}, not {cli!r}; a module is used under its own name")
+    return cli
+
+
 def provider_env(cfg: dict, name: str) -> tuple[str, dict]:
     """A provider = an agent CLI pointed at another model API (e.g. DeepSeek through Claude Code).
     Values like "$DEEPSEEK_API_KEY" are read from the environment at run time; keys are never stored."""
     pv = (cfg.get("providers") or {}).get(name)
     if not pv:
         raise ValueError(f"unknown provider {name!r}; configured: {', '.join(cfg.get('providers') or {}) or 'none'}")
-    env = {}
+    cli, env = provider_cli(cfg, name), {}
     for k, v in (pv.get("env") or {}).items():
         v = str(v)
         val = env_value(v)
@@ -480,7 +565,7 @@ def provider_env(cfg: dict, name: str) -> tuple[str, dict]:
             raise ValueError(f"provider {name} needs the environment variable {v[1:]} (your API key); a lead that `ccx "
                              f"relay continue` started may not have it: name it in security.env_pass")
         env[k] = val
-    cli, args = pv.get("agent", "claude"), [str(x) for x in pv.get("args") or []]
+    args = [str(x) for x in pv.get("args") or []]
     # #954: a provider is one by its name, with an `env` table or without. What tells its CLI where to go is `env`, or
     # its `args`; for Codex only `args` do. Nothing says so: it stops here, before a run that is not what its name says
     if cli == "codex":

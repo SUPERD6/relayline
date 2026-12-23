@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from . import childenv, gitconfig, learn, ledger, livecap, own_files, staging
 from .assessment import assess, receipt_ok, review_word
 from .check_baseline import BASELINE_FAILED
-from .config import load_config
+from .config import MODULES, load_config
 from .coverage import SELF_CHECKED, SELF_CHECKED_NOTE
 from .envfail import env_cause, env_hint
 from .metering import cost_words
@@ -154,6 +154,12 @@ def evidence(record: dict) -> dict:
         scope = [Path(e["file"]).name for e in review.get("evidence", []) if e.get("file")]
     return {"evidence_level": level, "evidence_scope": scope, "covered_ids": [],
             "coverage_note": "Executed test files only; behavior coverage and whole-task correctness are Unknown."}
+
+
+def _login(agent: str) -> str:
+    """How to log in to it; a module's file says it."""
+    from .agents import get
+    return get(agent).login_hint() if agent in MODULES else f"`{agent} login`"
 
 
 def compact(record: dict, cfg: dict | None = None) -> dict:
@@ -330,10 +336,13 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                 out["retry_after"] = ra
         if record["kind"] == "error" and isinstance(record.get("stopped_midway"), dict):
             out.update(_midway(record["run_id"], record["stopped_midway"], record.get("diffstat") not in (None, "", "no changes")))
+    if record.get("agent_not_proven"):
+        out["agent_not_proven"] = record["agent_not_proven"]
     if record.get("review"):
         rv = record["review"]
         out["review"] = {k: rv[k] for k in ("verdict", "reason", "by", "requested_by", "issues", "notes", "usd",
-                                            "error", "edited_tests", "downgraded", "skipped", "passed_over") if rv.get(k)}
+                                            "error", "edited_tests", "downgraded", "skipped", "passed_over",
+                                            "reviewer_not_proven") if rv.get(k)}
         if rv.get("independent") is False:     # #1315: not a cross-vendor review, and why
             out["review"].update(independent=False, **({"note": rv["note"]} if rv.get("note") else {}))
         if rv.get("verdict") == "not-run" and (rv.get("same_vendor") or rv.get("independent") is False
@@ -431,7 +440,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         if record.get(key):
             out[key] = record[key]
     if record.get("auth_problem"):
-        out["hint"] = f"{record['to']} looks logged out: run `{record['to']} login` on this machine."
+        out["hint"] = f"{record['to']} looks logged out: run {_login(record['to'])} on this machine."
     if record.get("max_usd"):                     # P0-15: --max-usd stopped the chain before its next step
         m = record["max_usd"]
         out["max_usd"] = {**m, "note": "budget cap reached"}
@@ -475,7 +484,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     if record.get("git_config_not_compared"):
         out["git_config_not_compared"] = ("git could not be run or took too long: what this run changed in the "
                                           "repository's git config is not known")
-    for said in ("repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
+    for said in (f"not_started: {record['not_started']['why']}" if record.get("attempts") and record.get("not_started") else None,
+                 "repo_settings: not started until a person has looked (`ccx held`)" if record.get("repo_settings_stop")
                  else None,
                  "repo_settings: this run changed " + ", ".join(record["repo_settings_changed"]) + ", which an AI tool "
                  "loads by itself and which can start programs; the next run of that tool here waits until a person has "
@@ -494,7 +504,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                 cfg = load_config()
             except (OSError, ValueError):      # a broken tiers.toml must not take the receipt with it
                 pass
-        said = childenv.hint(record, cfg)
+        said = childenv.hint({**record, "attempts": atts}, cfg)
         if said:
             out["hint"] = ((out["hint"] + "; ") if out.get("hint") else "") + said
     note = stop_note(record)
@@ -607,7 +617,7 @@ def _next(record: dict) -> str:
     """The recap's next command: the login after an auth failure (the hint says so; `ccx show` did not help), the fix
     and then a resume after an environment failure, else `ccx show`."""
     if record.get("auth_problem"):
-        return f"run `{record.get('to')} login` (see hint)"
+        return f"run {_login(record.get('to'))} (see hint)"
     if record.get("git_held"):
         return f"a person {gitconfig.way_out(record).replace('`', '')} (see hint)"
     if record.get("kind") == "env":

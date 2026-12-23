@@ -236,7 +236,10 @@ def reviewer_receipt(requested: str, result: dict) -> dict[str, str]:
         model = last.get("model") or result.get("model") or model
         effort = last.get("effort") or result.get("effort") or effort
         by = f"{last['agent']}:{model}:{effort}"
-    return {"by": by, "requested_by": requested} if by != requested else {"by": by}
+    from .agents import not_proven
+    unseen = not_proven(by.split(":")[0])          # a reviewer the person named: that it stops at read-only is all we know
+    return {"by": by, **({"requested_by": requested} if by != requested else {}),
+            **({"reviewer_not_proven": unseen} if unseen else {})}
 
 
 def writer_vendor(agent: str, writers: tuple[Writer, ...], cfg: dict, result: dict | None = None, *,

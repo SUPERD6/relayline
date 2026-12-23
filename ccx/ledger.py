@@ -15,12 +15,12 @@ import secrets
 import socket
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import hookbudget, oslock
-from .config import SUBAGENT_SWITCHES, Paths, load_config
+from .config import MODULES, SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
 from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
@@ -538,6 +538,13 @@ def _slim(record: dict, cfg: dict | None = None) -> dict:
         slim["ae_unknown"] = unknown
     if unread := sum(1 for a in atts if usage_unread(a)):       # #1564: `usage` below leaves their tokens out
         slim["usage_unread"] = unread
+    # for the daily cap of a module (plan._within_budget). An attempt of one that got its task and has no usage is unknown
+    # even when it ended out of quota: ccx/agents/acp.py leaves the usage empty only then
+    named = ((agent_or_unknown(interrupted_identity(record, a) or a), a) for a in atts)
+    silent = Counter(name for name, a in named
+                     if name in MODULES and (cost_unknown(a) or a.get("started_at") and not a.get("usage")))
+    if silent:
+        slim["unknown_by_agent"] = dict(silent)
     by: dict[str, float] = {}
     for a in atts:
         if a.get("ae_usd") is not None and not _bad_num(a["ae_usd"]):
@@ -728,15 +735,17 @@ def cannot_read(run_id: str) -> str:
     return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is locked, damaged or closed to this user)"
 
 
-def spent_today(p: Paths, agent: str) -> float:
-    """USD this agent's attempts cost since local midnight (for a daily cap on pay-per-token providers)."""
+def spent_today(p: Paths, agent: str, unknown_usd: float = 0.0) -> float:
+    """USD this agent's attempts cost since local midnight (for a daily cap on pay-per-token providers). An attempt that
+    did not say what it used counts as `unknown_usd`."""
     t = time.localtime()
     midnight = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
     # A row whose `ts` is not a finite number (it cannot be dated: `inf` would count as today) and an amount that is
     # `inf` / `NaN` / too large for a float (it would make the sum `inf` / `NaN`, or raise) are left out (#1151).
-    amounts = ((r.get("ae_by_agent") or {}).get(agent, 0.0) for r in rows(p)
-               if _is_finite_num(r.get("ts")) and r["ts"] >= midnight)
-    return sum(v for v in amounts if _is_finite_num(v))
+    today = [r for r in rows(p) if _is_finite_num(r.get("ts")) and r["ts"] >= midnight]
+    amounts = ((r.get("ae_by_agent") or {}).get(agent, 0.0) for r in today)
+    unknown = sum(_count((r.get("unknown_by_agent") or {}).get(agent)) for r in today) if unknown_usd else 0
+    return sum(v for v in amounts if _is_finite_num(v)) + unknown * unknown_usd
 
 
 EVAL_PREFIX = "eval-"                       # runs an evaluation script made (scripts/eval, A/B rounds)

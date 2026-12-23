@@ -15,6 +15,9 @@ os.environ["CCX_NO_LOCATE"] = "1"
 # #1689: no session start in a test leaves the start summary's detached process behind; the upkeep runs in the hook,
 # as without it. Tests of the process switch it back on (tests/test_start_summary_1689.py pops this).
 os.environ["CCX_NO_START_SUMMARY"] = "1"
+# ccx.config reads the hub when it is imported (which modules are on), before any fixture runs: not this machine's
+os.environ["CCX_HUB"] = os.path.join(tempfile.gettempdir(), "ccx-tests-no-hub")
+os.environ["CCX_CONFIG"] = os.path.join(os.environ["CCX_HUB"], "no-user-config.toml")
 
 # the login variables ccx/childenv.py lists (#907), the five built-in provider keys aside (the suffix loop below has
 # them); spelled out because the eval scripts copy this file alone into a task's repo

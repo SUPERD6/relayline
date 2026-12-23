@@ -124,14 +124,14 @@ class Wizard:
 
 def _login_ok(agent: str) -> bool | None:
     import subprocess
-    from .agents import can_ask, get
-    from .agents import cli_version
+    from .agents import can_ask, cli_version, get
+    from .childenv import for_questions
     cmd = get(agent).login_argv            # its login-status command; None: ccx can't tell
     if not cmd or not can_ask(agent, cli_version(agent) if get(agent).asks_since else None):
         return None
     try:
         r = subprocess.run([*bin_argv(agent), *cmd], capture_output=True, text=True, timeout=30,
-                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+                           stdin=subprocess.DEVNULL, encoding="utf-8", errors="replace", env=for_questions(agent))
     except (OSError, subprocess.SubprocessError):
         return None
     out = (r.stdout or "") + (r.stderr or "")
@@ -170,13 +170,14 @@ def _run_plugin_cmds(agent: str, cmds: list[list[str]]) -> tuple[str, str]:
     command decides: an already added marketplace may refuse the first one and the plugin still installs; that
     refusal comes back as `soft` (a pinned add refused over an unpinned marketplace must not pass as pinned)."""
     import subprocess
+    from .childenv import for_questions
     from .runners import group_flags, kill_tree
     first = ""
     for i, cmd in enumerate(cmds):
         try:
             proc = subprocess.Popen([*bin_argv(agent), *cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
-                                    **group_flags())
+                                    env=for_questions(agent), **group_flags())
             try:
                 out, err = proc.communicate(timeout=300)
             except subprocess.TimeoutExpired:

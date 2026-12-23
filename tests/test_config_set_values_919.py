@@ -88,6 +88,9 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
         {"antigravity": ["antigravity"], " antigravity ;;": ["antigravity"], "": []},
         {"codex": "acp.agents needs a list of agent names: [acp] agents must be a list of agents ccx can drive over ACP "
                   "(antigravity) or empty, not ['codex']"}),
+    "modules.on": (
+        {"": [], " ;; ": []},
+        {"nosuch": "modules.on needs a list of module names: no module 'nosuch'; there is: none"}),
     "dispatch.cheap_first": on_off("dispatch.cheap_first"),
     "check.baseline": choice("check.baseline", "off or on_fail", "off", "on_fail"),
     "check.sensitivity": choice("check.sensitivity", "off, warn or escalate", "off", "warn", "escalate"),
