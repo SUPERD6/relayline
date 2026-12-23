@@ -537,7 +537,7 @@ def not_listed(req: Request, cfg: dict, spec: dict, step: str) -> bool:
     return True
 
 
-NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (review.reviewer_receipt)
+NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (writers.reviewer_receipt)
 
 
 def _fallback_plan(req: Request, p: Paths, cfg: dict, failed: dict, *, exclude: tuple[str, ...] = (),

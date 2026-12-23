@@ -980,7 +980,7 @@ class Episode:
             row["receipt_error"] = any((rec.get("result") or {}).get("status", "error") == "error" for rec in records)
             # #586: a sub-agent that never started (ccx's "could not start <agent>: ..." error, e.g. WinError 206).
             row["start_failed"] = any(start_failed(rec) for rec in records)
-            # ccx --max-usd stop: record["max_usd"] is written only when the cap stopped a step (delegate._capped);
+            # ccx --max-usd stop: record["max_usd"] is written only when the cap stopped a step (receipt._capped);
             # p4_receipt refuses a new attempt once the task's child allowance is spent.
             row["child_cap_hit"] = (any(rec.get("kind") == "over_budget" or rec.get("max_usd") for rec in records)
                                     or "child allowance exhausted" in out)
