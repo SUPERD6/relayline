@@ -88,7 +88,7 @@ class Reader:
         at     the ISO time of the last record read ("" = the file's mtime is used)
         Start each turn with `begin` and read through `last_turn`: a request after an unfinished turn that did no
         work of its own (the limit hit again at once) does not hide that turn.
-        `tail`, `rfind_back`, `lines_between` read a file's end and search back within TAIL + SCAN.
+        `tail`, `rfind_back`, `whole_lines` read a file's end and search back within TAIL + SCAN.
         `check` raises `Late` past the deadline: let it (and hookbudget.Exhausted) through, never catch it with a
         broad `except Exception`. `full` and `final` in `blank()` are free for a reader's own use.
     parent_env: variables set when this tool started the current process (its own session is then busy waiting
@@ -225,6 +225,21 @@ def lines_between(fh, start: int, end: int, whole_first: bool = False) -> list[s
     return split_lines(data.decode("utf-8", "replace"))
 
 
+def whole_lines(fh, at: int = 0, end: int = SCAN, deadline: float = float("inf")):
+    """Whole lines from byte offset `at` (a line's start) on, none past `end`: WINDOW bytes of them, not counting a
+    line longer than that (a request with a picture in it is one line of any size). Read as they are asked for."""
+    fh.seek(at)
+    used = 0
+    while at < end and used < WINDOW:
+        check(deadline)
+        line = fh.readline(end - at)
+        if not line:
+            return
+        at += len(line)
+        used += len(line) if len(line) <= WINDOW else 0
+        yield line.decode("utf-8", "replace")
+
+
 def rfind_back(fh, end: int, deadline: float, needles: tuple[bytes, ...], wanted=None, floor: int = 0) -> int | None:
     """The start of the last line before `end` (at most SCAN back, not before `floor`) holding one of the needles
     and, when `wanted` is given, for which wanted(line) is true."""
@@ -303,19 +318,20 @@ def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callabl
     if settled(st):
         return st
     st, at = read_end(size)
-    left, seen = st["before"], st
+    left, seen, end = st["before"], st, size
     for _ in range(STEPS_BACK):
         if not at or not looks_back(seen):
             break
         check(deadline)
-        seen, at = read_end(at)
+        end = at                                        # where that turn stopped: the same however the file grows
+        seen, at = read_end(end)
         if seen["turn"] in ("open", "stopped", "asking"):
             left = {k: seen[k] for k in _LEFT} if seen["work"] else seen["before"]
     if left and not st["work"] and st["turn"] in ("open", "stopped"):
         # that one is what is left to do; its key is the same however often it was tried again
         cut = left["why"] == "cut"                      # maybe the person's own stop: a limit hit later changes nothing
-        st.update(left, work=True, key=left["key"] or "before", turn="open" if cut else st["turn"],
-                  why="cut" if cut else st["why"] or left["why"])
+        st.update(left, work=True, marks=st["marks"] or seen["marks"], key=left["key"] or f"@{end}",
+                  turn="open" if cut else st["turn"], why="cut" if cut else st["why"] or left["why"])
     return st
 
 

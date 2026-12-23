@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Iterable
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -103,7 +104,7 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=()):
             yield f, got[0], mtime, size, here[got[1]]
 
 
-def state(lines: list[str], st: dict | None = None) -> dict:
+def state(lines: Iterable[str], st: dict | None = None) -> dict:
     from ..transcript import _user_text
     st = st or tk.blank()
     for line in lines:
@@ -114,17 +115,18 @@ def state(lines: list[str], st: dict | None = None) -> dict:
         kind, typ = e.get("type"), pl.get("type")
         item = pl.get("item") if isinstance(pl.get("item"), dict) else {}
         if kind == "event_msg" and typ in ("task_started", "turn_started"):
-            tk.begin(st, marks=True, final=None, full=False, key=str(pl.get("turn_id") or e.get("timestamp") or ""))
+            tk.begin(st, marks=True, final=None, full=False, named=True,
+                     key=str(pl.get("turn_id") or e.get("timestamp") or ""))
         elif kind == "event_msg" and typ in ("task_complete", "turn_complete"):
             st["marks"] = True
-            st["key"] = st["key"] or str(pl.get("turn_id") or "")
+            _name(st, pl)
             if pl.get("error"):
                 st.update(turn="stopped", why=_why(pl["error"]))
             else:
                 st.update(turn="done", final=pl.get("last_agent_message"))
         elif kind == "event_msg" and typ == "turn_aborted":
             st["marks"] = True
-            st["key"] = st["key"] or str(pl.get("turn_id") or "")
+            _name(st, pl)
             if pl.get("reason") == "budget_limited":
                 st.update(turn="stopped", why="quota")
             elif pl.get("reason") != "interrupted" and pl.get("error"):
@@ -163,7 +165,7 @@ def state(lines: list[str], st: dict | None = None) -> dict:
             if ask and st["turn"] in ("open", "asking") and st["why"] != "cut":
                 st["ask"] = ask
             elif ask:                                   # a turn begun by a message alone gets its own key
-                tk.begin(st, ask=ask, full=False, key=tk.digest(f"{st['key']}|{ask}"))
+                tk.begin(st, ask=ask, full=False, named=False, key=tk.digest(f"{st['key']}|{ask}"))
             elif kind == "turn_context" and isinstance(pl.get("cwd"), str):
                 st["cwd"] = st["base"] = pl["cwd"]
             else:
@@ -173,6 +175,12 @@ def state(lines: list[str], st: dict | None = None) -> dict:
     if st["turn"] == "open" and st["full"] and not st["why"]:
         st["why"] = "quota"        # no finish mark is never "stopped": the notice only says the window was full
     return st
+
+
+def _name(st: dict, pl: dict) -> None:
+    """The turn's key from its end mark, when its start mark (which names the same turn) was not read."""
+    if not st.get("named"):
+        st["key"] = str(pl.get("turn_id") or st["key"])
 
 
 def _where(st: dict, d: dict) -> None:
@@ -242,14 +250,14 @@ def _read(f: Path, fh, size: int, deadline: float) -> tuple[dict, int | None]:
     has_start = any(_start_mark(x.encode("utf-8")) for x in lines if '"task_started"' in x or '"turn_started"' in x)
     # its end (or its middle) here, its start and request before: look for the start. A turn whose start is
     # here but no request (a compaction, a picture only) is whole in the tail already.
-    cut = st["marks"] and not has_start and not st["ask"] and st["turn"] in ("open", "stopped")
+    cut = st["marks"] and not has_start and not st["ask"] and st["turn"] in ("open", "stopped", "asking")
     if start and (cut or not st["marks"]):
         at = tk.rfind_back(fh, start, deadline, _STARTS if cut else _MARKS, _start_mark if cut else _any_mark)
         if at is not None:
             begin = max(0, at - tk.WINDOW)
-            st = state(tk.lines_between(fh, begin, min(at + tk.WINDOW, start), begin == 0))
-            st = state(lines, st)
-            if not st["work"] and st["turn"] in ("open", "stopped") and at + tk.WINDOW < start:
+            st = state(tk.lines_between(fh, begin, at, begin == 0))
+            st = state(lines, state(tk.whole_lines(fh, at, start, deadline), st))
+            if not st["work"] and st["turn"] in ("open", "stopped", "asking"):
                 st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
         elif not cut and start > tk.SCAN and st["work"] and st["turn"] is None:
             # the search stopped at SCAN, not at the file's start: one turn longer than SCAN, still going

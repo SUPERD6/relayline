@@ -9,15 +9,16 @@ usage-limit record (counted read-only on local sessions, 2026-12-16) carries `is
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from pathlib import Path
 
 from .. import takeover as tk
 
 MAX_FILES = 20              # files looked at before giving up (as many again among those opened further up)
-HEAD = 64 * 1024            # bytes of a file's start read to tell a delegated session
 # what counts as work: changing files or running commands (or a sub-agent doing that); reading does not
 WORK = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "Task", "Agent"}
 _WORK = (*(f'"{x}"'.encode() for x in sorted(WORK)), b'apply_patch"')     # a line without one is not parsed
+NO_REPLY = "No response requested."      # written by Claude Code itself when it reopens a cut-off session: not a finish
 CHANGES = {"Edit", "Write", "MultiEdit", "NotebookEdit"}       # those that name the file they change
 ASK = {"AskUserQuestion", "ExitPlanMode"}
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")   # set for a process Claude Code started (its Bash tool)
@@ -31,20 +32,23 @@ def _text(content) -> str:
     return ""
 
 
-def _main_here(f: Path, here) -> str:
-    """The folder f was opened in, when it is a main session begun in exactly one of these; "" otherwise. From its
-    first HEAD bytes: the first record's `cwd` must be one of them (the folder name Claude Code files it under is
-    lossy: `a-b` and `a/b` share one; no `cwd` in those bytes: not counted), and no program started it: `entrypoint`
-    does not begin with "sdk-" (what `claude -p` and the Agent SDK write; a window a person opened says "cli",
-    "claude-desktop" and the like) and its first real user turn does not begin with ccx's own mark."""
-    from ..transcript import _resolved, _user_text
+def _head(f: Path, deadline: float):
     try:
         with open(f, "rb") as fh:
-            lines = tk.split_lines(fh.read(HEAD).decode("utf-8", "replace"))
+            yield from tk.whole_lines(fh, deadline=deadline)
     except OSError:
-        return ""
+        return
+
+
+def _main_here(f: Path, here, deadline: float = float("inf")) -> str:
+    """The folder f was opened in, when it is a main session begun in exactly one of these; "" otherwise. From its first
+    lines (`takeover.whole_lines`): the first record's `cwd` must be one of them (the folder name Claude Code files
+    it under is lossy: `a-b` and `a/b` share one; no `cwd` in those lines: not counted), and no program started it:
+    `entrypoint` does not begin with "sdk-" (what `claude -p` and the Agent SDK write; a window a person opened says
+    "cli", "claude-desktop" and the like) and its first real user turn does not begin with ccx's own mark."""
+    from ..transcript import _resolved, _user_text
     opened = ""
-    for line in lines:
+    for line in _head(f, deadline):
         e = tk.parse_line(line)
         if not isinstance(e, dict):
             continue
@@ -76,12 +80,12 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=()):
         files += tk.recent_files((e for d in dirs for e in tk.jsonl_entries(d)), "", now)[:MAX_FILES]
     for mtime, size, f in sorted(dict.fromkeys(files), key=lambda x: x[0], reverse=True):
         tk.check(deadline)
-        opened = "" if f.stem in skip else _main_here(f, here)
+        opened = "" if f.stem in skip else _main_here(f, here, deadline)
         if opened:
             yield f, f.stem, mtime, size, here[opened]
 
 
-def state(lines: list[str], st: dict | None = None) -> dict:
+def state(lines: Iterable[str], st: dict | None = None) -> dict:
     from ..transcript import _user_text
     st = st or tk.blank()
     for line in lines:
@@ -118,7 +122,7 @@ def state(lines: list[str], st: dict | None = None) -> dict:
                 st["turn"] = "asking" if uses[-1] in ASK else "open"
                 tk.changed(st, (c["input"].get("file_path") or c["input"].get("notebook_path") for c in blocks
                                 if c.get("name") in CHANGES and isinstance(c.get("input"), dict)))
-            elif text.strip():
+            elif text.strip() and text.strip() != NO_REPLY:
                 st["turn"] = "done"
         st["cwd"] = cwd or st["cwd"]                    # after `begin`, which keeps the folder of the turn before
     return st
@@ -150,23 +154,21 @@ def read(f: Path, size: int, deadline: float) -> dict:
 
 def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
     """(where the last turn stands of a file `size` bytes long, where the earliest request it read begins), from the
-    last TAIL bytes; when they hold no request and the turn is not already settled (finished, waiting on the person,
-    stopped by them), the last request further back (at most SCAN), for the quote and the turn's key, and whether the
-    turn did any work between that request and the tail."""
+    last TAIL bytes; when they hold no request and the turn is not over (finished, or stopped by the person), the
+    last request further back (at most SCAN), for the quote and the turn's key, and whether the turn did any work
+    between that request and the tail."""
     start, lines = tk.tail(fh, size)
     st = state(lines)
     if st["begun"]:
         return st, tk.find_on(fh, start, size, (b'"user"',), _prompt) if tk.looks_back(st) else None
-    if not start or tk.settled(st):
+    if not start or st["turn"] in ("done", "interrupted"):
         return st, None
     at = tk.rfind_back(fh, start, deadline, (b'"user"',), _prompt)
     if at is None:
         return st, None
-    end = min(at + tk.WINDOW, start)
-    st = state(lines, state(tk.lines_between(fh, at, end, True)))
-    if not st["work"] and st["turn"] in ("open", "stopped") and end < start:
-        st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line,
-                                   floor=at) is not None   # a line start; `end` may cut one
+    st = state(lines, state(tk.whole_lines(fh, at, start, deadline)))
+    if not st["work"]:
+        st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
     return st, at
 
 

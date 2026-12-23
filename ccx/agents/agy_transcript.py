@@ -27,13 +27,13 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from .. import takeover as tk
 from . import now_sessions as ns
 
 MAX_ROWS = 20                       # conversations of this folder looked at, newest first; as many opened further up
-HEAD = 64 * 1024                    # bytes of a log's start read to tell a conversation ccx started
 WORK = {"edit_file", "write_file", "run_command", "invoke_subagent"}
 FILES = {"edit_file", "write_file"}
 _REQUEST = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
@@ -88,20 +88,19 @@ def conversations(folders, since: float) -> list[tuple[float, int, Path, str, Pa
     return sorted(out, key=lambda x: x[0], reverse=True)
 
 
-def _records(text: str) -> list[dict]:
-    return [e for e in (tk.parse_line(x) for x in tk.split_lines(text)) if isinstance(e, dict)]
+def _records(lines) -> Iterator[dict]:
+    return (e for e in map(tk.parse_line, lines) if isinstance(e, dict))
 
 
-def _started_by_ccx(f: Path) -> bool:
+def _started_by_ccx(f: Path, deadline: float = float("inf")) -> bool:
     """Its first request begins with ccx's own mark: a conversation ccx started, not the person's."""
     try:
         with open(f, "rb") as fh:
-            head = fh.read(HEAD).decode("utf-8", "replace")
+            for e in _records(tk.whole_lines(fh, deadline=deadline)):
+                if e.get("type") == "USER_INPUT":
+                    return tk.started_by_ccx(request(e.get("content")))
     except OSError:
         return True
-    for e in _records(head):
-        if e.get("type") == "USER_INPUT":
-            return tk.started_by_ccx(request(e.get("content")))
     return False
 
 
@@ -113,7 +112,7 @@ def find(folders: list[Path], deadline: float, skip=frozenset(), above=()):
         rows += new[:MAX_ROWS]
     for mtime, size, f, cid, opened in sorted(rows, key=lambda x: x[0], reverse=True):
         tk.check(deadline)
-        if cid not in skip and not _started_by_ccx(f):
+        if cid not in skip and not _started_by_ccx(f, deadline):
             yield f, cid, mtime, size, opened
 
 
@@ -121,9 +120,9 @@ def _calls(e: dict) -> list[str]:
     return [str(c.get("name") or "") for c in e.get("tool_calls") or [] if isinstance(c, dict)]
 
 
-def state(lines: list[str], st: dict | None = None) -> dict:
+def state(lines: Iterable[str], st: dict | None = None) -> dict:
     st = st or tk.blank()
-    for e in _records("\n".join(lines)):
+    for e in _records(lines):
         kind, at = e.get("type"), e.get("created_at")
         if isinstance(at, str) and at:
             st["at"] = at
@@ -187,14 +186,13 @@ def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
     st = state(lines)
     if st["begun"]:
         return st, tk.find_on(fh, start, size, (b'"USER_INPUT"',), _prompt) if tk.looks_back(st) else None
-    if not start or tk.settled(st):
+    if not start or st["turn"] == "done":
         return st, None
     at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
     if at is None:
         return st, None
-    end = min(at + tk.WINDOW, start)
-    st = state(lines, state(tk.lines_between(fh, at, end, True)))
-    if not st["work"] and st["turn"] == "open" and end < start:
+    st = state(lines, state(tk.whole_lines(fh, at, start, deadline)))
+    if not st["work"]:
         st["work"] = tk.rfind_back(fh, start, deadline, (b'"PLANNER_RESPONSE"',), _work_line, floor=at) is not None
     return st, at
 
@@ -220,7 +218,7 @@ def read_handoff(path: Path) -> dict:
     d = {"agent": "antigravity", "users": [], "final": "", "plan": [], "files": [], "failed": [], "texts": [],
          "session": path.parent.parent.parent.name, "preference_users": []}
     last = ""                                           # the command of the latest tool call, if it ran one
-    for e in _records(path.read_text(encoding="utf-8", errors="replace")):
+    for e in _records(tk.split_lines(path.read_text(encoding="utf-8", errors="replace"))):
         kind = e.get("type")
         if kind == "USER_INPUT":
             t = request(e.get("content"))

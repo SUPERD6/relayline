@@ -297,7 +297,8 @@ class TestLimitHitAgainAtOnce(Base):
         return claude_lines(*TOOL, DONE_CLAUDE) + claude_lines(*work, *pad, QUOTA_CLAUDE, ask=ask, uuid="long")
 
     def test_a_very_long_unfinished_turn_is_quoted_and_told_once_however_often_it_is_tried_again(self):
-        for i, work in enumerate((TOOL, [*TOOL, *self.LONG])):
+        far = [{**x, "pad": "x" * 7500} for x in self.LONG[:40]]                 # work 300 KB after the request
+        for i, work in enumerate((TOOL, [*far, *TOOL])):
             f = self.claude(self.long_turn(*work), sid=(S2, S3)[i])
             self._append(f, [said("continue", "u-2"), QUOTA_CLAUDE])
             out = self.delta("codex")
@@ -306,6 +307,61 @@ class TestLimitHitAgainAtOnce(Base):
             for n in range(3, 6):
                 self._append(f, [said("continue", f"u-{n}"), QUOTA_CLAUDE])
                 self.assertNotIn("claude's session", self.delta("codex"))
+
+    def test_a_request_with_a_picture_is_quoted_and_told_once(self):
+        pic = "x" * 300_000                                                      # one line, longer than what is read
+        picture = lambda t, u: {**said(t, u), "message": {"role": "user", "content": [    # noqa: E731
+            {"type": "image", "source": {"type": "base64", "data": pic}}, {"type": "text", "text": t}]}}
+        for sid, gap in ((S2, []), (S3, [{**x, "pad": "x" * 7500} for x in self.LONG[:40]])):
+            f = self.claude([picture("make it look like this", "p-1"), *TOOL, *gap, QUOTA_CLAUDE], sid=sid)
+            self.assertIn("make it look like this", self.delta("codex"))
+            self._append(f, [{"type": "system", "subtype": "note"}])             # the file grows: still the same turn
+            self.assertNotIn("claude's session", self.delta("codex"))
+            for n in range(2):
+                self._append(f, [said("continue", f"u-{n}"), QUOTA_CLAUDE])
+                self.assertNotIn("claude's session", self.delta("codex"))
+            self._append(f, [DONE_CLAUDE, picture("and now this one", "p-2"), *TOOL, *gap, QUOTA_CLAUDE,
+                             said("continue", "u-9"), QUOTA_CLAUDE])
+            self.assertIn("and now this one", self.delta("codex"))               # another turn is told
+
+    def test_codex_a_request_with_a_picture(self):
+        meta, start, *rest = codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd)
+        shown = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [
+            {"type": "input_image", "image_url": "x" * 300_000}]}}
+        self.codex([meta, start, shown, *rest])
+        out = self.delta("claude")
+        self.assertIn("codex's session in this folder stopped mid-task", out)
+        self.assertIn("fix the parser and add tests", out)
+
+    def test_codex_a_word_put_in_midway_does_not_make_it_another_turn(self):
+        view = {"type": "response_item", "payload": {"type": "function_call", "name": "view_image",
+                                                     "arguments": json.dumps({"path": "x" * 3000})}}
+        word = {"type": "event_msg", "payload": {"type": "user_message", "message": "keep it short"}}
+        f = self.codex(codex_lines(*WORK, *[view] * 100, word, *WORK, cwd=self.cwd), age=HOUR)
+        self.assertIn("codex's session in this folder is mid-task", self.delta("claude"))
+        self._append(f, [QUOTA_CODEX])
+        self.assertNotIn("codex's session", self.delta("claude"))
+
+    def test_reopening_a_cut_off_session_does_not_finish_it(self):
+        note = {"type": "assistant", "message": {"role": "assistant", "model": "<synthetic>", "content": [
+            {"type": "text", "text": "No response requested."}]}}
+        f = self.claude(claude_lines(*TOOL, note))
+        self.assertIn("claude's session in this folder is mid-task", self.delta("codex"))
+        self._append(f, [said("continue", "u-2"), QUOTA_CLAUDE])
+        self.assertNotIn("claude's session", self.delta("codex"))
+
+    def test_what_waited_on_the_person_long_ago_and_was_reopened(self):
+        ask = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "name": "AskUserQuestion", "input": {}}]}}
+        f = self.claude(self.long_turn(*TOOL)[:-1] + [ask, said("continue", "u-2"), QUOTA_CLAUDE])
+        self.assertIn("port the lexer", self.delta("codex"))
+        self._append(f, [said("continue", "u-3"), QUOTA_CLAUDE])
+        self.assertNotIn("claude's session", self.delta("codex"))
+
+    def test_only_the_retry_is_in_reach_after_a_huge_result(self):
+        self.claude(claude_lines(*TOOL, {"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "content": "x" * 300_000}]}}) + [said("continue", "u-2")], age=HOUR)
+        self.assertIn("claude's session in this folder is mid-task", self.delta("codex"))
 
     def test_a_long_turn_told_before_it_was_tried_again_stays_told(self):
         f = self.claude(self.long_turn(*TOOL))
@@ -481,6 +537,15 @@ class TestAntigravity(AgyBase):
     def test_a_very_long_turn_before_a_retry(self):
         pad = [x for i in range(500) for x in (step(("read_file", {"Path": "x" * 2500}), i=i), result(i))]
         self.conversation(user("add a delimiter"), step(("edit_file", {"Path": "a.py"})), *pad, user("go on?", 5))
+        self.assertIn("add a delimiter", self.at(self.work))
+
+    def test_a_long_brief_from_ccx_is_left_out(self):
+        self.conversation(user("[ccx sub-task] look " + "x" * 100_000), step(("edit_file", {"Path": "a.py"})))
+        self.assertNotIn("antigravity's session", self.at(self.work))
+
+    def test_a_request_with_a_long_paste(self):
+        self.conversation(user("add a delimiter " + "x" * 300_000), step(("edit_file", {"Path": "a.py"})),
+                          user("go on?", 5))
         self.assertIn("add a delimiter", self.at(self.work))
 
     def test_ccx_plan_runs_are_left_out(self):
