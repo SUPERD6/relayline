@@ -193,6 +193,16 @@ def _result(rec: dict, asked: str, rid: str, full: bool, cfg: dict | None = None
     return leadview.with_headline(res)
 
 
+def _doing(p, rec, rid) -> dict:
+    """{"doing": what a running job's AI was last seen to do}, or {}. Read from its log each time, never kept."""
+    if not isinstance(rec, dict) or rec.get("state") != "running":
+        return {}
+    from ..viewdata import doing
+    from ..viewreader import Reader
+    seen = doing(Reader(p, keep_last=False), p.runs / rid, rec)
+    return {"doing": seen} if seen else {}
+
+
 def cmd_show(a) -> int:
     p = paths()
     ids = a.run_id
@@ -219,7 +229,8 @@ def cmd_show(a) -> int:
         t0 = time.time()
         rec, rid = wait_run(p, run_id, a.wait)
         if rec is None:
-            _out({"run_id": rid, "status": "running", "waited_s": round(time.time() - t0, 1),
+            _out({"run_id": rid, "status": "running", **_doing(p, ledger.look_record(p.runs / rid / "run.json")[0], rid),
+                  "waited_s": round(time.time() - t0, 1),
                   "next": f"ccx show {rid} --wait"})
             return 0
         if a.full:
@@ -234,6 +245,8 @@ def cmd_show(a) -> int:
         if rid != run_id:
             print(f"\nchain: {run_id} -> {rid}")
             print(f"\nlogs of {run_id}: {p.runs / run_id}")
+        if seen := _doing(p, rec, rid):
+            print(f"\n{seen['doing']}")
         print(f"\nlogs: {p.runs / rid}")
         return 0
     res = _result(rec, run_id, rid, False)           # as --wait reports the chain, including role evidence
@@ -250,6 +263,7 @@ def cmd_show(a) -> int:
     elif rec.get("state") != "running" and recover.row_missing(p, rid):
         # #1132: it ended, but its ledger row could not be written: stats and the caps do not count it
         res["ledger_row_missing"] = recover.ROW_NOTE.format(dir=p.runs / rid, days=recover.SWEEP_DAYS)
+    res.update(_doing(p, rec, rid))
     res["recap"] = recap(rec, res)                # pending fix-round flags must agree with the printed recap
     try:
         cfg = load_config(p)

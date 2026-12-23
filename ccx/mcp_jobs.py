@@ -1163,18 +1163,10 @@ class Jobs:
         return said + self._last_seen(rec)
 
     def _last_seen(self, rec: dict) -> str:
-        from .transcript import redact
-        from .ui import Reader, _activity_ts, run_activity
-        n, t0 = rec["current"].get("n") or 0, rec["current"].get("t0") or 0
-        try:
-            events = run_activity(Reader(self.p, keep_last=False), self.p.runs / rec["run_id"], rec)["events"]
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return ""                                      # another tool's output: only shown when it is understood
-        words = {"command": "ran", "read": "read", "change": "changed"}
-        last = next((e for e in reversed(events) if e.get("kind") in words and e.get("text")
-                     # its own log, or later than its start: not what the AI before it did
-                     and (not n or e.get("source") == f"events.{n}.log" or (_activity_ts(e.get("ts")) or 0) > t0)), None)
-        return f"; last seen: {words[last['kind']]} {_cut(redact(last['text']), 80)}" if last else ""
+        from .viewdata import doing
+        from .viewreader import Reader
+        seen = doing(Reader(self.p, keep_last=False), self.p.runs / rec["run_id"], rec)
+        return f"; last seen: {seen}" if seen else ""
 
     @staticmethod
     def _state(rec: dict, running: bool) -> str:
