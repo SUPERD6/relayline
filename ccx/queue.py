@@ -1072,7 +1072,8 @@ def _closable(q: dict, failed: bool = True) -> list[tuple[str, str, str]]:
     out = []
     for it in q["items"].values():
         kids = children(q, it["id"]) if it["status"] == "split" else []
-        if kids and all(k["status"] == "done" for k in kids):
+        # #1366: a part judged wrong keeps its parent open until a repair of it is right
+        if kids and all(k["status"] == "done" and k.get("verdict") is not False for k in kids):
             out.append((it["id"], "done", f"all {len(kids)} parts done"))
         elif failed and any(k["status"] == "failed" for k in kids):
             out.append((it["id"], "failed", "a part failed"))

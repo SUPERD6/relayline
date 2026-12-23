@@ -20,9 +20,11 @@ REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
 def unverified_write(record: dict, facts: dict) -> bool:
-    """A reported write needs a passed check, independent review or explicit lead acceptance."""
+    """A reported write needs a passed check, independent review or explicit lead acceptance; one that --max-usd
+    stopped before a step needs the acceptance, as accept.evidence has it (#1367)."""
     return (record.get("mode") == "write" and facts["decision"] != "accepted"
-            and facts["review"] != "passed" and facts["check"] not in ("passed", "weak", "self_checked"))
+            and (bool(record.get("max_usd")) or facts["review"] != "passed"
+                 and facts["check"] not in ("passed", "weak", "self_checked")))
 
 
 def receipt_matches(p: Paths, expected: dict, receipt: dict, run_id: str) -> bool:
