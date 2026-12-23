@@ -1,6 +1,7 @@
 """#1734: an attempt that ended without its final usage line (its time limit, its sub-agents' cap, `ccx stop`, gone, its
 ccx killed) carries what its own sub-agents used, once, as a normal end does. Fake CLIs only."""
 import json
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -110,6 +111,26 @@ class TestStoppedWithSubAgents(tr.RecoverEnv):
                           FAKE_CHILD_OUT="unreadable")
         self.assertEqual((a["kind"], a["usage"]["output_tokens"], a["usage_partial"]), ("timeout", 70000, True))
         self.assertEqual(a["subagents_unread"]["n"], 1)
+
+    @pytest.mark.serial
+    def test_of_a_resumed_session_only_its_own_part(self):
+        """A resumed session's result has the running totals of all its attempts (#817)."""
+        self.tiers("[defaults]\ntimeout_sec = 5\n")
+        env = {"FAKE_STATUS": "hang", "FAKE_TRANSCRIPT_OUT": "400", "FAKE_CHILD_OUT": "unreadable"}
+        out, a = self.ended(*CLAUDE, **{**env, "FAKE_CHILD_OUT": "10"})
+
+        def models(n):
+            return {"claude-sonnet": {"inputTokens": 10, "outputTokens": n, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0}}
+
+        [file] = Path(self.env["CLAUDE_CONFIG_DIR"]).rglob(a["session_id"] + ".jsonl")
+        with file.open("a", encoding="utf-8", newline="") as fh:
+            fh.write(json.dumps({"type": "cost-state", "totalCostUSD": 2.0, "modelUsage": models(5000)}) + "\n")
+        first = {"type": "result", "subtype": "success", "session_id": a["session_id"], "result": "", "total_cost_usd": 2.9,
+                 "usage": {"input_tokens": 0, "output_tokens": 100}, "modelUsage": models(6100)}
+        for kid in file.with_suffix("").rglob("agent-1.jsonl"):
+            kid.unlink()
+        _, a = self.ended("resume", out["run_id"], "go on", **env, FAKE_RAW_LINES_CLAUDE=json.dumps(first))
+        self.assertEqual((a["usage"]["output_tokens"], a["ae_usd"], a["subagents_unread"]["n"]), (1100, 0.9, 1))
 
     @pytest.mark.serial
     def test_the_first_results_cost_is_only_its_own_vendors(self):
