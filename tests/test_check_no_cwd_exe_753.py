@@ -13,7 +13,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ccx import config, workspace
+from ccx import config, settings, workspace
 
 win = pytest.mark.skipif(os.name != "nt", reason="cmd.exe searches the current directory first on Windows only")
 VAR = "NoDefaultCurrentDirectoryInExePath"
@@ -30,7 +30,7 @@ def fake_windows(monkeypatch, switch):
 
 def test_default_is_off():
     assert config.check_no_cwd_exe(config.load_config()) is False
-    assert config.SETTINGS["check.no_cwd_exe"][0] is config._bool
+    assert settings.SETTINGS["check.no_cwd_exe"][0] is settings._bool
 
 
 def test_switch_must_be_a_boolean():
@@ -134,7 +134,7 @@ def test_real_launch_switch_off_is_the_old_behavior(planted, parent_var):
 @pytest.mark.parametrize("parent_var", [None, "1"])
 def test_real_launch_switch_on_runs_the_program_on_path(planted, parent_var):
     repo, real = planted
-    config.set_setting(config.paths(), "check.no_cwd_exe", "true")
+    settings.set_setting(config.paths(), "check.no_cwd_exe", "true")
     out, markers = run_in(repo, real, parent_var)
     assert markers == ["real.marker"] and out["passed"]
 
@@ -143,7 +143,7 @@ def test_real_launch_switch_on_runs_the_program_on_path(planted, parent_var):
 def test_real_launch_switch_on_blocks_a_bare_name_that_only_lives_in_the_repo(planted):
     repo, real = planted
     (repo / "onlyhere753.cmd").write_text("@echo off\r\necho HERE>here.marker\r\n")
-    config.set_setting(config.paths(), "check.no_cwd_exe", "true")
+    settings.set_setting(config.paths(), "check.no_cwd_exe", "true")
     env = {k: v for k, v in os.environ.items() if k.upper() != VAR.upper()}
     out = workspace.run_check("onlyhere753", repo, env=env)
     assert not out["passed"] and out["exit"] != 0 and not (repo / "here.marker").exists()

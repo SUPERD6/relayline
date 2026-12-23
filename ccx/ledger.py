@@ -12,7 +12,7 @@ import socket
 import sys
 import time
 from collections import defaultdict
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import oslock
@@ -740,3 +740,23 @@ def write_record(run_dir: Path, record: dict) -> None:
     tmp = run_dir / "run.json.tmp"
     tmp.write_text(_dumps(record, indent=2), encoding="utf-8")      # a part too deep to write is a note: the run keeps its final record (#1037)
     replace(tmp, run_dir / "run.json")      # ccx's own file: atomic replace is fine here
+
+
+@contextmanager
+def verdict_lock(p: Paths, run_id: str, *, required=False):
+    """Serialize verdict changes. A busy writer must never be bypassed after a timeout."""
+    if not (p.runs / run_id).is_dir():
+        # Do not create a run folder for a mistyped ID.
+        if required:
+            raise oslock.Unlockable("missing run")
+        raise FileNotFoundError(f"no ccx run {run_id!r} under {p.runs}")
+    try:
+        f = oslock.take(p.runs / run_id / "verdict.lock", 2, lambda: oslock.Unlockable("busy"))
+    except oslock.Unlockable as exc:
+        if required:
+            raise
+        raise ValueError(f"could not lock verdict for {run_id}: {exc}. No verdict written, retry.") from exc
+    try:
+        yield
+    finally:
+        oslock.let_go(f)

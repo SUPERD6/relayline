@@ -16,7 +16,8 @@ from pathlib import Path
 
 from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, tier_spec_safe
+from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
+from ..tiermodels import tier_spec_safe
 from ..assessment import exit_ok
 from ..delegate import ModelNotAllowed, NotInstalled, Request, check_listed, require_installed, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
@@ -1309,12 +1310,12 @@ def _cmd_verify(a) -> int:
         return 0
     if not a.run_id:
         raise ValueError("give a run id, or --builtin <rung> --b <b> for work your own sub-agent did")
-    from .. import queue, verdicts
+    from .. import queuerules, verdicts
     p = paths()
-    with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
-        queue.check_run_verdict(ledger.load_run(p, a.run_id), p)
+    with ledger.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
+        queuerules.check_run_verdict(ledger.load_run(p, a.run_id), p)
         result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-        more = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p) or {}
+        more = queuerules.record_run_verdict(ledger.load_run(p, a.run_id), p=p) or {}
     _out({**result, **more})
     return 0
 

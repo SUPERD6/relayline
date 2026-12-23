@@ -12,7 +12,8 @@ from pathlib import Path
 import pytest
 
 from ccx import board, ledger, memory, queue
-from ccx.config import paths, set_setting
+from ccx.config import paths
+from ccx.settings import set_setting
 from test_workbench import _linked, _run
 
 

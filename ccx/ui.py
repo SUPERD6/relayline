@@ -2672,7 +2672,7 @@ class UI:
 
             def _agent_setting(self):
                 """One boolean only, using the same settings writer as ccx config set."""
-                from .config import set_setting
+                from .settings import set_setting
                 if not self._same_origin():
                     return self._deny("origin")
                 if self.headers.get_content_type() != "application/json":

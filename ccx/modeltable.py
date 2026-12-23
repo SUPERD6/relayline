@@ -74,7 +74,7 @@ def followed(p) -> bool:
 def _change(p, edit) -> dict:
     """Read, `edit(table)`, save, under a lock: two sessions changing it at once do not lose one of the two."""
     from . import oslock
-    from .config import _write_settings
+    from .settings import _write_settings
 
     def busy():
         return ValueError("another ccx is changing the model table right now; try again")

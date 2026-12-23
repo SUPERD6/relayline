@@ -5,7 +5,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import config, ui
+from ccx import settings, ui
 from test_ui import linked_worktree, put_run
 from test_ui_agent_mode_1356 import agent_words, server  # noqa: F401 - loopback fixture
 from test_ui_runs import HeadlessBrowser, request
@@ -15,7 +15,7 @@ from test_ui_runs import HeadlessBrowser, request
 def project(server, tmp_path, monkeypatch):
     monkeypatch.setattr(server, "observe_runs", lambda: None)
     monkeypatch.setattr(ui.personcheck, "status", lambda: {"available": False, "why": "not_built"})
-    config.set_setting(server.p, "ui.agent_friendly", "on")
+    settings.set_setting(server.p, "ui.agent_friendly", "on")
     root = tmp_path / "one project"
     (root / ".git").mkdir(parents=True)
     (root / ".ccx").mkdir()
@@ -126,7 +126,7 @@ def test_scoped_task_never_falls_back_to_the_main_checkout(server, project):
 
 @pytest.fixture
 def page(server, project, tmp_path, lang, monkeypatch):
-    config.set_setting(server.p, "ui.lang", lang)
+    settings.set_setting(server.p, "ui.lang", lang)
     refused = mock.Mock(side_effect=AssertionError("copy-only must not execute or post"))
     for owner, attr in ((ui, "execute"), (ui, "execute_chat"), (ui.board, "post")):
         monkeypatch.setattr(owner, attr, refused)

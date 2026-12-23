@@ -632,9 +632,9 @@ def test_no_temporary_folder_fails_the_check_with_a_reason(monkeypatch):
 
 def test_config_set_takes_a_list(tmp_path, monkeypatch):
     monkeypatch.setenv("CCX_HUB", str(tmp_path))
-    from ccx import config
+    from ccx import config, settings
     p = Paths(tmp_path)
-    config.set_setting(p, "check.plan_commands", "pytest -q tests ; ruff check .")
+    settings.set_setting(p, "check.plan_commands", "pytest -q tests ; ruff check .")
     assert config.load_config(p)["check"]["plan_commands"] == ["pytest -q tests", "ruff check ."]
     assert config.load_config(Paths(tmp_path / "fresh"))["check"]["plan_commands"] == []    # the default lists none
 

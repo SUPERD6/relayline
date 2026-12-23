@@ -107,7 +107,8 @@ def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool 
 
 def inherit_writers(p: Paths, record: dict, prev: dict, snap: dict | None) -> None:
     """Collect the attempts covered by the review base, including links predating prior_writers."""
-    from .autonomy import _is_run_id, _resumed
+    from .autonomy import _resumed
+    from .printed import _is_run_id
     from .workspace import has_content_baseline, run_snapshot
 
     if snap is not None and "chain_from" not in snap:

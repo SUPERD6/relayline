@@ -55,7 +55,8 @@ def test_ui_groups_both_removed_worktree_layouts_with_the_project(tmp_path):
 def test_inside_l2_merge_keeps_the_existing_merge_gates(tmp_path, monkeypatch):
     from test_autonomy import GIT_ENV, L2, repo_with_run
     from ccx import automerge
-    from ccx.config import paths, set_setting
+    from ccx.config import paths
+    from ccx.settings import set_setting
 
     for name, value in GIT_ENV.items():
         monkeypatch.setenv(name, value)

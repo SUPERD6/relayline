@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import board, cli, ledger, needsyou, notify, queue, ui, viewreader, workbench
+from ccx import board, cli, ledger, needsyou, notify, queue, queuerules, ui, viewreader, workbench
 from ccx.config import Paths
 from ccx.workbench_actions import Refused
 from test_ui import pieces, put_run
@@ -267,9 +267,9 @@ def test_the_check_stops_at_the_queue_the_verdict_goes_to(tmp_path, desk, monkey
     queue.add(damaged, "Another", "a")
     with queue.journal(damaged).open("ab") as f:
         f.write(b"null\n")
-    monkeypatch.setattr(queue, "_verdict_queues", lambda record: [(mine, "q1"), (damaged, "q1")])
+    monkeypatch.setattr(queuerules, "_verdict_queues", lambda record: [(mine, "q1"), (damaged, "q1")])
     rec = {"run_id": run, "label": "q:q1", "verdict": {"ok": True}, **({"resumed_from": "resume"} if run == "redo" else {})}
-    for step in (queue.check_run_verdict, lambda r, p: queue.record_run_verdict(r, p=p)):
+    for step in (queuerules.check_run_verdict, lambda r, p: queuerules.record_run_verdict(r, p=p)):
         with pytest.raises(ValueError) if asks_on else nullcontext():
             step(rec, desk.p)
     if run != "receipt":                            # that one was not the last word on the piece

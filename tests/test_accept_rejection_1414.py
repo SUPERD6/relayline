@@ -216,7 +216,7 @@ class TestConcurrentDecision(RejectEnv):
         fixed = self.redo(rejected, "20990101-000001-fixed")
         lane = self.redo(fixed, "20990101-000002-lane", continued=True, label="q:q9")
         self.reject(i, run=lane)
-        with verdicts.verdict_lock(self.p, lane):
+        with ledger.verdict_lock(self.p, lane):
             self.assertEqual([r["id"] for r in self.accept(i)["accepted"]], [i])
         self.assertNotIn("verdict", self.rec(first))
         self.assertIs(self.rec(rejected)["verdict"]["ok"], False)
@@ -499,7 +499,7 @@ class TestConcurrentDecision(RejectEnv):
 
     def test_done_rechecks_its_target_after_taking_the_verdict_locks(self):
         i, _, rejected, fixed = self.repaired_after_unlogged_rejection()
-        before, lock, later = self.item(i), verdicts.verdict_lock, []
+        before, lock, later = self.item(i), ledger.verdict_lock, []
 
         @contextmanager
         def resume_while_waiting(p, run_id, **kw):
@@ -508,7 +508,7 @@ class TestConcurrentDecision(RejectEnv):
                     later.append(self.redo(fixed, "20990101-000002-later"))
                 yield
 
-        with mock.patch.object(verdicts, "verdict_lock", resume_while_waiting):
+        with mock.patch.object(ledger, "verdict_lock", resume_while_waiting):
             code = self.done(i, 0)
         self.assertNotIn("verdict", self.rec(fixed))
         self.assertNotIn("verdict", self.rec(later[0]))
@@ -695,7 +695,7 @@ class TestConcurrentDecision(RejectEnv):
         first = self.item(a)["run"]
         redo = self.redo(first, "20990101-000000-redo")
         verdicts.verify(self.p, redo, True)
-        lock, checked = verdicts.verdict_lock, []
+        lock, checked = ledger.verdict_lock, []
 
         @contextmanager
         def reject_before_lock(p, run_id, **kw):
@@ -704,7 +704,7 @@ class TestConcurrentDecision(RejectEnv):
             with lock(p, run_id, **kw):
                 yield
 
-        with mock.patch.object(verdicts, "verdict_lock", reject_before_lock):
+        with mock.patch.object(ledger, "verdict_lock", reject_before_lock):
             out, calls = self.during([a, b], 2, lambda: checked.append(b))
         self.assertEqual([r["id"] for r in out["rolled_back"]], [b])
         self.assertEqual(git(self.work, "rev-parse", "HEAD"), calls[0])
@@ -900,7 +900,7 @@ class TestConcurrentDecision(RejectEnv):
     def test_rejection_on_unlock_does_not_hide_a_failed_write(self):
         i = self.piece("one", {"a": "a"})
         tip = git(self.work, "rev-parse", "HEAD")
-        lock = verdicts.verdict_lock
+        lock = ledger.verdict_lock
 
         @contextmanager
         def reject_after_unlock(*args, **kwargs):
@@ -910,7 +910,7 @@ class TestConcurrentDecision(RejectEnv):
             finally:
                 self.reject(i)
 
-        with mock.patch.object(verdicts, "verdict_lock", reject_after_unlock), \
+        with mock.patch.object(ledger, "verdict_lock", reject_after_unlock), \
                 mock.patch.object(verdicts, "_write_record", side_effect=OSError("disk full")):
             out, code = accept.accept(self.p, load_config(self.p), self.work, [i])
         self.assertEqual(code, 2, out)

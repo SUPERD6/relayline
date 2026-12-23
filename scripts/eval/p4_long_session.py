@@ -1642,7 +1642,8 @@ def arm_config(arm: str) -> dict:
 
 def first_rung(hub_or_cfg, agent: str) -> str:
     """The rung ccx's cheap-first dispatch starts on: dispatch.prepare uses tier_spec(cfg, "T1", agent)."""
-    from ccx.config import Paths, load_config, tier_spec
+    from ccx.config import Paths, load_config
+    from ccx.tiermodels import tier_spec
     cfg = hub_or_cfg if isinstance(hub_or_cfg, dict) else load_config(Paths(Path(hub_or_cfg)))
     spec = tier_spec(cfg, "T1", agent)
     return f"{agent}:{spec['model']}:{spec['effort']}"
@@ -1676,7 +1677,7 @@ def plan_settings(a, arms) -> dict:
         if arm in DE.ARMS:
             rung = first_rung(cfg, agent)
             _, model, effort = rung.split(":", 2)
-            from ccx.config import tier_spec
+            from ccx.tiermodels import tier_spec
             asked = tier_spec(cfg, "T2", agent)
             out["default_first_rung"][arm] = {"agent": agent, "model": model, "effort": effort, "rung": rung,
                                               "source": "ccx.config.tier_spec(T1) on this arm's fresh hub (dispatch.prepare)",

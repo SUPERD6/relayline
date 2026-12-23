@@ -15,7 +15,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import cli, config, pagebuttons, personcheck, ui
+from ccx import cli, config, pagebuttons, personcheck, settings, ui
 from ccx import queue as wq
 from ccx.config import Paths
 from test_ccx import Env
@@ -105,7 +105,7 @@ class Server(Env):
         super().tearDown()
 
     def agent_mode(self, on: bool):
-        config.set_setting(self.p, "ui.agent_friendly", "on" if on else "off")
+        settings.set_setting(self.p, "ui.agent_friendly", "on" if on else "off")
 
     def offer(self, argv):
         """find_button answers this one button, whatever the page asks for."""
@@ -284,8 +284,8 @@ def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
     wq.update(root, "q1", status="unverified", run="queued", worktree=True)
     wq.set_budget(root, 10)
     machine_six(root)
-    config.set_setting(server.p, "ui.lang", lang)
-    config.set_setting(server.p, "ui.agent_friendly", "on")
+    settings.set_setting(server.p, "ui.lang", lang)
+    settings.set_setting(server.p, "ui.agent_friendly", "on")
     table = agent_words()[lang]
     # Keep the real gate, handler, preview and nonce. Record every attempt to cross the process boundary.
     execute = mock.Mock(return_value={"ok": True, "exit": 0})
@@ -404,7 +404,7 @@ class TestReviewRound1(Server):
 
     def test_turning_on_when_on_writes_nothing(self):
         self.agent_mode(True)
-        with mock.patch.object(config, "set_setting", side_effect=AssertionError("no rewrite")):
+        with mock.patch.object(settings, "set_setting", side_effect=AssertionError("no rewrite")):
             self.assertEqual(post(self.srv, "/api/agent-friendly", {"enabled": True})[0], 200)
 
 
@@ -413,14 +413,14 @@ class TestAtomicSettings(Env):
         import os
         from pathlib import Path
         p = Paths(self.hub)
-        config.set_setting(p, "ui.agent_friendly", "on")
+        settings.set_setting(p, "ui.agent_friendly", "on")
         seen = []
         real = os.replace
         def spy(src, dst):
             seen.append(Path(dst).read_text(encoding="utf-8"))      # the old file is whole until the swap
             return real(src, dst)
         with mock.patch.object(config.os, "replace", side_effect=spy):
-            config.set_setting(p, "ui.lang", "zh")
+            settings.set_setting(p, "ui.lang", "zh")
         self.assertEqual(len(seen), 1)
         self.assertIn("agent_friendly = true", seen[0])
         cfg = config.load_config(p)
@@ -456,7 +456,7 @@ class TestSettingsWriteEdges(Env):
     def setUp(self):
         super().setUp()
         self.p = Paths(self.hub)
-        config.set_setting(self.p, "ui.agent_friendly", "on")
+        settings.set_setting(self.p, "ui.agent_friendly", "on")
         self.before = self.p.settings.read_text(encoding="utf-8")
 
     def leftovers(self):
@@ -465,7 +465,7 @@ class TestSettingsWriteEdges(Env):
     def test_a_failed_replace_leaves_the_old_file_and_no_temp(self):
         with mock.patch.object(config.os, "replace", side_effect=OSError("no")):
             with self.assertRaises(OSError):
-                config.set_setting(self.p, "ui.lang", "zh")
+                settings.set_setting(self.p, "ui.lang", "zh")
         self.assertEqual(self.p.settings.read_text(encoding="utf-8"), self.before)
         self.assertEqual(self.leftovers(), [])
 
@@ -479,20 +479,20 @@ class TestSettingsWriteEdges(Env):
             return real(src, dst)
         with mock.patch.object(config.os, "name", "nt"), mock.patch.object(config.time, "sleep"), \
                 mock.patch.object(config.os, "replace", side_effect=busy_twice):
-            config.set_setting(self.p, "ui.lang", "zh")
+            settings.set_setting(self.p, "ui.lang", "zh")
         self.assertEqual(len(tries), 3)
         self.assertEqual(config.load_config(self.p)["ui"]["lang"], "zh")
         with mock.patch.object(config.os, "name", "nt"), mock.patch.object(config.time, "sleep"), \
                 mock.patch.object(config.os, "replace", side_effect=PermissionError("in use")):
             with self.assertRaises(PermissionError):
-                config.set_setting(self.p, "ui.lang", "en")
+                settings.set_setting(self.p, "ui.lang", "en")
         self.assertEqual(config.load_config(self.p)["ui"]["lang"], "zh")
         self.assertEqual(self.leftovers(), [])
 
     @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
     def test_the_file_mode_is_kept(self):
         os.chmod(self.p.settings, 0o644)
-        config.set_setting(self.p, "ui.lang", "zh")
+        settings.set_setting(self.p, "ui.lang", "zh")
         self.assertEqual(os.stat(self.p.settings).st_mode & 0o777, 0o644)
 
     @pytest.mark.skipif(os.name == "nt", reason="file symlinks need privileges on Windows")
@@ -500,7 +500,7 @@ class TestSettingsWriteEdges(Env):
         real = self.p.settings.parent / "elsewhere.toml"
         os.replace(self.p.settings, real)
         os.symlink(real, self.p.settings)
-        config.set_setting(self.p, "ui.lang", "zh")
+        settings.set_setting(self.p, "ui.lang", "zh")
         self.assertTrue(self.p.settings.is_symlink())
         self.assertIn('lang = "zh"', real.read_text(encoding="utf-8"))
 

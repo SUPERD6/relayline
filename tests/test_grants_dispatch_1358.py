@@ -463,7 +463,7 @@ class TestRunAndResume(DispatchEnv):
         self.assertEqual((self.row(gid)["state"], self.calls()), ("approved", []))
 
     def test_unlisted_model_keeps_grant(self):
-        from ccx.config import set_setting
+        from ccx.settings import set_setting
         set_setting(self.p, "security.allowed_models", "codex:only-this")
         argv = self.run_argv("--mode", "read", "--model", "another")
         gid = self.issue(argv)
@@ -502,7 +502,7 @@ class TestRunAndResume(DispatchEnv):
         self.assertEqual((self.row(gid)["state"], self.newest()["mode"]), ("done", "read"))
 
     def test_uses_checked_files_after_prepare(self):
-        from ccx.config import set_setting
+        from ccx.settings import set_setting
         set_setting(self.p, "review.contract_diag", "on")
         argv = self.run_argv("--mode", "read")[:-1]
         files = {}
@@ -591,7 +591,7 @@ class TestRunAndResume(DispatchEnv):
         self.assertIsNot(self.run_it(argv, gid).get("delegated"), False)
 
     def test_a_verified_grant_passes_the_level_that_asks_first(self):
-        from ccx.config import set_setting
+        from ccx.settings import set_setting
         set_setting(self.p, "autonomy.level", "L0")
         argv = self.run_argv("--mode", "read")
         self.assertIsNot(self.run_it(argv, self.issue(argv)).get("delegated"), False)
@@ -654,7 +654,7 @@ class TestRunAndResume(DispatchEnv):
 
     def test_resume_with_a_stricter_start_is_not_a_change(self):
         """The plan made before the grant is spent writes its reasons into the route. Not into the run's record."""
-        from ccx.config import set_setting
+        from ccx.settings import set_setting
         rid = self.finished()
         set_setting(self.p, "routing.strict_escalate", "on")
         argv = ["resume", rid, "inspect beta: f(x) must return an int and must raise ValueError on None"]
@@ -745,7 +745,7 @@ class TestRunAndResume(DispatchEnv):
 class TestLeftFromTheCommandLinePr(DispatchEnv):
     """Two cases the review of #1378 asked for."""
     def approved(self, *extra):
-        from ccx.config import set_setting
+        from ccx.settings import set_setting
         set_setting(self.p, "autonomy.level", "L0")
         return ["run", *LEAD, "--to", "codex", "--tier", "T1", "--review", "off", "--mode", "read", "--approved",
                 *extra, *self.here, "inspect alpha"]

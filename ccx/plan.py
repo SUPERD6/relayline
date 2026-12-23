@@ -7,7 +7,8 @@ import sys
 from typing import TYPE_CHECKING
 
 from . import learn, ledger, modeltable
-from .config import Paths, daily_cap, next_tier, provider_env, provider_of, tier_spec
+from .config import Paths, daily_cap, next_tier, provider_env, provider_of
+from .tiermodels import tier_spec
 from .rungs import split_rung, split_spec
 
 if TYPE_CHECKING:

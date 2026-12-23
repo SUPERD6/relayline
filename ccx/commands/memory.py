@@ -99,10 +99,10 @@ def cmd_handoff(a) -> int:
     # the one line to give the incoming lead when it is opened in this folder (claude/codex: their session start
     # shows the handoff too; a tool without that hook is told to read the file)
     if out.get("handoff"):
-        from .. import guardrails, workspace
+        from .. import gitpaths, workspace
         root_can = workspace.canonical(root)
         hpath = Path(out["handoff"])
-        if guardrails._path_stays_inside(hpath, root_can):
+        if gitpaths._path_stays_inside(hpath, root_can):
             out["paste"] = paste_line(a.to, workspace.canonical(hpath).relative_to(root_can).as_posix())
     if src and not out.get("duplicate"):
         out["from_transcript"] = str(src[0])

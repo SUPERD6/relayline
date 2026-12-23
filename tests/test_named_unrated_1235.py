@@ -22,7 +22,8 @@ def _tiers(rows: dict[str, str], agent: str = "antigravity") -> None:
 
 
 def _allow(*entries: str) -> None:
-    from ccx.config import paths, set_setting
+    from ccx.config import paths
+    from ccx.settings import set_setting
     set_setting(paths(), "security.allowed_models", ";".join(entries))
 
 

@@ -200,7 +200,8 @@ def test_warn_starts_review_before_check_in_both_delegate_paths(monkeypatch, esc
     import os
     from unittest.mock import patch
     from ccx import delegate
-    from ccx.config import Paths, set_setting
+    from ccx.config import Paths
+    from ccx.settings import set_setting
     env = AdapterEnv()
     env.setUp()
     try:

@@ -20,7 +20,8 @@ def assert_config(hub: Path, *, slim: bool = False) -> dict:
 
 
 def set_slim(hub: Path) -> dict:
-    from ccx.config import Paths, set_setting
+    from ccx.config import Paths
+    from ccx.settings import set_setting
     set_setting(Paths(hub), "lead.slim_small", "true")
     return assert_config(hub, slim=True)
 

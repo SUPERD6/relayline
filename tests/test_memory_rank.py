@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import memory_bench as mb  # noqa: E402
 from ccx import memory  # noqa: E402
-from ccx.config import Paths, set_setting  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from ccx.settings import set_setting  # noqa: E402
 from test_ccx import Env  # noqa: E402
 
 

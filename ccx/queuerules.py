@@ -118,3 +118,102 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
     from .ability import after_verdict
     after_verdict(paths())
     return out
+
+
+def check_run_verdict(record: dict, p=None) -> None:
+    """Call before a verdict is written: raises when `record_run_verdict` could not read the queue it has to update."""
+    for root, item_id in _verdict_queues(record):
+        try:
+            items = wq.load(root)["items"]
+        except (KeyError, TypeError, AttributeError) as exc:      # an event without its time, or of another shape
+            raise ValueError(f"an entry in {wq.journal(root)} has a form this ccx does not know ({type(exc).__name__}: "
+                             f"{exc}), so the verdict was not written") from exc
+        it = items.get(item_id, {})
+        if record.get("run_id") in (it.get("run"), _settled(it)) or _redone(p, record, it)[0]:
+            return
+
+
+def _verdict_queues(record: dict) -> list[tuple[Path, str]]:
+    """(folder, item id) of each queue that may hold the piece this run was started for."""
+    from .gitpaths import worktree_repo
+
+    label, cwd = record.get("label") or "", record.get("cwd")
+    if not isinstance(label, str) or not label.startswith("q:") or not cwd or not record.get("run_id"):
+        return []
+    repo = worktree_repo(cwd)
+    roots = dict.fromkeys((repo, Path(cwd), Path.cwd() if repo else None))
+    return [(root, label[2:]) for root in roots if root is not None and wq._file(root).is_file()]
+
+
+def _redo_of(p, record: dict, first: str | None) -> tuple[bool, str | None]:
+    """(is this run a resume of `first`, directly or through other resumes (a fix round is one too)?, why that cannot
+    be told). Not one that only goes on in the same session with a new piece (`continued`)."""
+    up, left = record, 50
+    while first and not up.get("continued") and left:
+        parent, left = up.get("resumed_from"), left - 1
+        if not isinstance(parent, str) or parent == first:
+            return parent == first, None
+        if not p:
+            break
+        up, why = ledger.look_record(p.runs / parent / "run.json")
+        if up is None:
+            return False, (f"there is no record of run {parent} any more" if why == ledger.MISSING
+                           else ledger.cannot_read(parent))
+    return False, None
+
+
+def _settled(it: dict) -> str | None:
+    """The run a piece was settled with; an item of an older ccx may not name it."""
+    return it.get("verdict_run") or it.get("run")
+
+
+def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
+    """_redo_of the run a rejected piece was settled with; nothing else has a repair."""
+    return _redo_of(p, record, _settled(it)) if it.get("verdict") is False else (False, None)
+
+
+def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict | None:
+    """Persist an explicit verify on the piece of that run: one still unverified, or a later change of the verdict it
+    was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
+    accept said about its merge stays), or the first word on a resume of the run it was rejected with. The answer is
+    None, or what the receipt adds: `not_merged`, what to do when a merge was left out because another one is running;
+    `not_updated`, see settle; also when a yes may belong to a repair, but a run between cannot be read."""
+    rid, unsure = record.get("run_id"), None
+    for root, item_id in _verdict_queues(record):
+        from .accept import landed_head
+        if granted:
+            before = wq.load(root)["items"].get(item_id, {})
+            head = (landed_head(root, before) if before.get("run") == rid and record["verdict"]["ok"]
+                    and before.get("worktree") and not before.get("merged") else None)
+        with wq._lock(root):
+            it = wq.load(root)["items"].get(item_id, {})
+            settled, (redo, unknown) = _settled(it), _redone(p, record, it)
+            if rid not in (it.get("run"), settled) and not redo:
+                if unknown and it["status"] == "done" and record["verdict"]["ok"]:
+                    unsure = unsure or {"not_updated": {       # `ccx q done` cannot confirm the piece either
+                        "why": f"{unknown}, so ccx cannot tell whether {rid} repairs {item_id} in {root}",
+                        "next": f"the verdict on the run is written; {item_id} stays rejected. If that record cannot be "
+                                "brought back, queue the work again as a new piece; once it can be read, give the "
+                                f"verdict again: ccx verify {rid} --ok 1"}}
+                continue                                       # the piece of this run may be in the next folder's queue
+            done = it["status"] == "done"
+            verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verified_run") == rid
+                                                 and it.get("verdict_run", rid) == rid)
+            if not verified and not (done and it.get("verdict") is not None and (settled == rid or redo)):
+                return None
+            event = {"ev": "update", "id": item_id, "status": "done", "verdict_run": rid, "verdict": record["verdict"]["ok"],
+                     **({"verified_run": rid} if verified else {})}
+            if verified and event["verdict"] and it.get("worktree") and not it.get("merged"):
+                if not granted:
+                    head = landed_head(root, it)
+                if head and (not granted or it == before):
+                    event["merged"] = head
+            wq._append(root, event)
+        late = wq.settle(root).get("not_updated")
+        out = {"not_updated": late} if late else {}
+        if verified and event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
+            from .accept import merge_running
+            if say := merge_running(root, [item_id]):
+                out["not_merged"] = {"ids": [item_id], "next": say}
+        return out or None
+    return unsure

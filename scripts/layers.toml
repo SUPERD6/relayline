@@ -2,15 +2,9 @@
 # its own layer and earlier ones. A new module: add one line to a layer. A name with no file yet belongs to an open pull
 # request and is not an error.
 
-# Wrong-way imports that existed on 2026-12-22 (#1589). Do not add one. Once an import is gone the check asks to delete
-# its line; lower the number in tests/test_layers.py by one with it.
+# Wrong-way imports that existed on 2026-12-22 (#1589): 49 then, none now. Do not add one: move the part both sides need
+# to the earlier layer, or have the caller pass it in.
 known = [
-    "config -> agents",
-    "config -> agents.acp",
-    "project -> handoff_receipt",
-    "queue -> accept",
-    "queue -> autonomy",
-    "queue -> verdicts",
 ]
 
 # An open pull request adds or removes these. Once it is merged, delete the line of one it removed (lower the number in
@@ -90,6 +84,7 @@ tools = [
     "rustfold",
     "semantic_cli",
     "sessions",
+    "settings",
     "skillstats",
     "subagents",
     "takeover",
@@ -111,6 +106,7 @@ records = [
     "grants",
     "handoff_files",
     "handoff_items",
+    "handoff_receipt_store",
     "handoff_store",
     "learn",
     "ledger",

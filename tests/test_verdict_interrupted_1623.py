@@ -140,7 +140,7 @@ class TestSlowVerdicts(VerdictEnv):
     def test_a_busy_verdict_names_its_run_and_leaves_the_grant(self):
         ids, argv, gid = self.granted()
         run = wq.load(self.work)["items"][ids[1]]["run"]
-        with verdicts.verdict_lock(self.p, run):
+        with ledger.verdict_lock(self.p, run):
             code, out = self.in_process(argv, gid)
         self.refused((code, out), gid, "lock")
         self.assertIn(run, out["why"])

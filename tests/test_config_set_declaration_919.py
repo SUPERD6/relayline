@@ -1,4 +1,4 @@
-"""#919: a `ccx config set` key is declared in one place. One entry in ccx/config.py SETTINGS, with its check, is all
+"""#919: a `ccx config set` key is declared in one place. One entry in ccx/settings.py SETTINGS, with its check, is all
 that set / get / list, the parser's choices and the error messages need. The fake keys exist only inside the test."""
 import copy
 import json
@@ -11,15 +11,15 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ccx import cli, config  # noqa: E402
+from ccx import cli, config, settings  # noqa: E402
 
 
 def test_one_entry_is_all_a_new_key_needs(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CCX_HUB", str(tmp_path / "hub"))
     monkeypatch.setenv("CCX_CONFIG", str(tmp_path / "config.toml"))
-    monkeypatch.setitem(config.SETTINGS, "lead.fake_919",
-                        config.Setting(str, "only this test has it", choices=("a", "b", "c")))
-    monkeypatch.setitem(config.SETTINGS, "lead.plain_919", (int, "a plain pair needs no check"))
+    monkeypatch.setitem(settings.SETTINGS, "lead.fake_919",
+                        settings.Setting(str, "only this test has it", choices=("a", "b", "c")))
+    monkeypatch.setitem(settings.SETTINGS, "lead.plain_919", (int, "a plain pair needs no check"))
 
     def run(*argv):
         code = cli.main(["config", *argv])
@@ -39,13 +39,13 @@ def test_one_entry_is_all_a_new_key_needs(tmp_path, monkeypatch, capsys):
 
 @pytest.mark.parametrize("rebuild", [copy.deepcopy, lambda s: pickle.loads(pickle.dumps(s))], ids=["copy", "pickle"])
 def test_a_copy_of_settings_keeps_the_checks(rebuild, tmp_path, monkeypatch):
-    again = rebuild(config.SETTINGS)
-    assert again == config.SETTINGS
-    monkeypatch.setattr(config, "SETTINGS", again)
+    again = rebuild(settings.SETTINGS)
+    assert again == settings.SETTINGS
+    monkeypatch.setattr(settings, "SETTINGS", again)
     for key, raw, message in (
             ("ui.lang", "x", "ui.lang must be zh or en"),                                              # choices
             ("run.max_usd", "-1", "run.max_usd must be 0 (no limit) or a positive amount"),            # before
             ("memory.suggest_expire_days", "-1",                                                       # after
              "memory.suggest_expire_days must be a non-negative integer (0 = never expire)")):
         with pytest.raises(ValueError, match=re.escape(message)):
-            config.set_setting(config.Paths(tmp_path), key, raw)
+            settings.set_setting(config.Paths(tmp_path), key, raw)

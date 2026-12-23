@@ -1,5 +1,5 @@
 """#919: what `ccx config set` does today, key by key: what each accepted value is stored as and what each rejected
-value is told. Recorded before the checks moved next to the keys in ccx/config.py, so that move is seen to change
+value is told. Recorded before the checks moved next to the keys (now in ccx/settings.py), so that move is seen to change
 nothing. Some rows record odd behaviour on purpose (some messages are Python's own): changing one is a behaviour change, not a
 tidy-up.
 
@@ -12,7 +12,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from ccx.config import SETTINGS, Paths, set_setting  # noqa: E402
+from ccx.config import Paths  # noqa: E402
+from ccx.settings import SETTINGS, set_setting  # noqa: E402
 
 INF, NAN = float("inf"), float("nan")
 

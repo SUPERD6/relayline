@@ -9,7 +9,8 @@ import sys
 import pytest
 
 from ccx import memory, sync
-from ccx.config import Paths, load_config, set_setting
+from ccx.config import Paths, load_config
+from ccx.settings import set_setting
 
 ROOT = Path(__file__).resolve().parents[1]
 SHARED = ("- 共享工作上下文：另一家开着的会话最近在做什么，用 `ccx peek claude|codex|deepseek` 看；ccx 每轮推来的"

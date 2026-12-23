@@ -21,7 +21,8 @@ def _main(capsys, *argv):
 def _setup(monkeypatch, allow: str):
     installed(monkeypatch, ("codex",))
     pinned(monkeypatch)
-    from ccx.config import paths, set_setting
+    from ccx.config import paths
+    from ccx.settings import set_setting
     set_setting(paths(), "security.allowed_models", allow)
 
 

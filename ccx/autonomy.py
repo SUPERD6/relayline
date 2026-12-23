@@ -25,7 +25,7 @@ from pathlib import Path
 from . import ledger, projects
 from .assessment import assess
 from .config import Paths, load_config, paths
-from .printed import plain_name, shown
+from .printed import _is_run_id, plain_name, shown
 from .runners import exe_path, real_objects
 
 LEVELS = ("L0", "L1", "L2")
@@ -119,7 +119,7 @@ def set_level(p: Paths, level: str | None, project: str | None = None, auto_merg
     if not project:
         if auto_merge is not None:
             raise ValueError("--auto-merge is per project: add --project NAME")
-        from .config import set_setting
+        from .settings import set_setting
         return set_setting(p, "autonomy.level", _norm(level))
     e = _entry(p, project)
     if not e:
@@ -295,12 +295,6 @@ def _merge_commits(repo: Path, ref: str, branch: str, wt: Path) -> list[str]:
     return [f"{branch} has {n} merge commit(s), and the automatic merge only takes a branch without any: what came in "
             "with one is not easy to review in a diff (分支里有合并提交，自动合并只接受不带合并提交的分支；看过之后可以手动合). "
             + _by_hand(repo, branch, wt)]
-
-
-def _is_run_id(rid) -> bool:
-    """Could `rid` be a run's id: one plain name (`plain_name`), no path. Any other value in a record is not looked
-    up and not taken for a branch."""
-    return isinstance(rid, str) and plain_name(rid) and "/" not in rid and rid not in (".", "..")
 
 
 def _resumed(p: Paths, child, parent) -> tuple[dict, None] | tuple[None, str]:

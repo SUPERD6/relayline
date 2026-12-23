@@ -32,7 +32,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from .config import Paths, load_config, set_setting, worktree_location
+from .config import Paths, load_config, worktree_location
+from .settings import set_setting
 from .runners import exe_path
 from .viewdata import DEMO_MARK, is_demo, month_start
 
