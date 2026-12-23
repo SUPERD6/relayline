@@ -85,3 +85,11 @@ def _written_within(p, rec: dict, seconds: float) -> bool:
     except OSError:
         return False
     return time.time() - ended < seconds
+
+
+def fix_rounds(rc: dict) -> int:
+    """Fix rounds after a review: 0 or 1. Round 5: more rounds cost time and did not make units more often right."""
+    try:
+        return max(0, min(1, int(rc.get("fix_rounds", 1))))
+    except (TypeError, ValueError):
+        return 1

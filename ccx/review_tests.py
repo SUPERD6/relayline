@@ -8,13 +8,22 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
-import unicodedata
+from typing import TYPE_CHECKING
+
+from .fixrounds import fix_rounds
+from .request import Request
+from .review_task import inputs, normalized_quote, task_quote
+from .writers import UNKNOWN_WRITERS_NOTE, implementation_writers, review_overlap, reviewer_receipt, writer_vendor
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from .config import Paths
 
 
 def mode(rc: dict) -> str:
@@ -31,25 +40,6 @@ def unknown(cause: str, **extra) -> dict:
     return {"verdict": "unknown", "issues": [], "review_mode": "tests",
             "tests_written": 0, "tests_run": 0, "tests_failed": 0,
             "unknown_reasons": [cause], **extra}
-
-
-def normalized_quote(text: str) -> str:
-    """Ignore whitespace/typographic punctuation, never paraphrase task words."""
-    # A rendered Markdown link's label is task wording; its destination is not
-    # spoken text. R2 rejected three genuine labels because link metadata interrupted them.
-    text = re.sub(r"\[([^\[\]]+)\]\[[^\[\]]+\]", r"\1", text)
-    text = re.sub(r"\[([^\[\]]+)\]\([^\s()]+(?:\([^()]*\)[^\s()]*)*\)", r"\1", text)
-    text = text.replace("/", " ")  # punctuation separating alternatives must not join their words
-    return " ".join("".join(c for c in text if not unicodedata.category(c).startswith("P")
-                            and c != "`").split())
-
-
-def task_quote(quote, task: str | tuple[str, ...]) -> bool:
-    if not isinstance(quote, str):
-        return False
-    normalized = normalized_quote(quote)
-    sources = (task,) if isinstance(task, str) else task
-    return bool(normalized) and any(normalized in normalized_quote(text) for text in sources)
 
 
 def task_text(p, req, record: dict) -> str:
@@ -248,16 +238,12 @@ def execute(tree: Path, evidence: Path, task: str | tuple[str, ...], timeout: fl
 
 
 def run_review(req, p, cfg: dict, record: dict, cwd: Path, run_dir: Path,
-               candidates: list, why: str, cancel=None, run_agent=None) -> None:
+               candidates: list, why: str, cancel=None, *,
+               run_agent: Callable[[Request, Paths], dict]) -> None:
     from . import learn
-    from .delegate import Request, run
     from .metering import attempts_of
-    from .review import (UNKNOWN_WRITERS_NOTE, fix_rounds, implementation_writers, review_overlap,
-                         reviewer_receipt, writer_vendor)
     from .rungs import split_rung
-    run_agent = run_agent or run
     record["review_test_mode"] = "tests"
-    from .review_task import inputs
     task_display, task = inputs(p, req, record, run_dir)
     out = unknown("no reviewer from another vendor installed", independent=False, usd=0.0, native_usd=0.0,
                   reviewer_calls=[], reason=why)

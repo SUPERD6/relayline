@@ -17,7 +17,7 @@ import review_replay  # noqa: E402
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
 from test_autonomy_merge_commits import edit_record  # noqa: E402
 
-from ccx import automerge, autonomy, changed, delegate, namecheck, review, ways  # noqa: E402
+from ccx import automerge, autonomy, changed, namecheck, review, ways  # noqa: E402
 from ccx.cli import main as ccx_main  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
 from ccx.delegate import Request  # noqa: E402
@@ -163,11 +163,10 @@ def reviewed(run_id, wt, monkeypatch, mode="on"):
         briefs.append(req.brief)
         return {"ok": True, "run_id": "r", "attempts": [], "result": {"status": "done", "summary": "REVIEW: pass",
                                                                       "open_questions": []}}
-    monkeypatch.setattr(delegate, "run", reviewer)
     monkeypatch.setattr(review, "reviewers", lambda *a, **k: [("claude", "haiku", "low")])
     record = {**record_of(run_id), "review": None, "result": {"status": "done", "summary": "s", "files_changed": ["n.py"]}}
     review.review_run(Request(to="codex", brief="b", mode="write", cwd=wt, review=mode), paths(), {}, record, wt,
-                      paths().runs / run_id)
+                      paths().runs / run_id, run_agent=reviewer)
     return record["review"], briefs
 
 

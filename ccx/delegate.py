@@ -26,8 +26,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass, replace as _copy_request
+from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, livecap, plan_check, quota
@@ -42,7 +41,7 @@ from .runners import BUILDERS, CLOCK_BASE_AT_START, clock_base, execute, proc_st
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .envfail import disk_full, env_cause, env_failure, env_hint, env_refusal  # noqa: F401
-from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _spent, _unknown, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
+from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _capped, _spent, _unknown, actual_first_rung, commit_note, compact, human_summary,  # noqa: F401
                       recap, stop_note, unpriced_cap)
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim_flags, named_write_tools, read_guard_state,
                                   repo_settings_state, setting_sources_check)
@@ -57,86 +56,16 @@ from .coverage import SELF_CHECKED, on_self_checked, self_checked as coverage_se
 from .assessment import positive_self_report, review_status
 from .fixrounds import FIX_ROUND_STEP
 from .relaypack import _task_text
-from .review import (BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers,
-                     review_run as _review)
+from .request import Request
+from .review import review_run as _review
 from .verdicts import (REASONS, SOFT_AFTER_H, _hard_verdict, _soft_verdict, receipt_matches, soft_verdicts, verify,  # noqa: F401
                        verify_builtin)
+from .writers import BASE_CONTENT_CHECK, HANDOFF_CONTENT_CHECK, implementation_writers, inherit_writers
 from .workspace import (HANDOFF_TIMEOUT, _git, bash_form, chain_snapshot, commit_state, diffstat,  # noqa: F401
                         handoff_content_matches, handoff_visible, keep_snapshot, make_worktree, mark_run_end,
                         full_tree, run_check, run_snapshot, undo, undo_snapshot, worktree_repo, write_end_tree)
 
 AGENTS = DELEGATE_AGENTS
-
-
-@dataclass
-class Request:
-    to: str                   # codex | claude
-    brief: str
-    tier: str = "T2"
-    mode: str = "write"       # write (default: sub-agents may edit) | read
-    cwd: Path = Path.cwd()
-    caller: str = "unknown"
-    resume_run: str | None = None   # earlier ccx run id to continue
-    worktree: bool = False
-    worktree_base: str | None = None   # head | upstream; None = [worktree] base (default head)
-    escalate: bool | None = None
-    label: str = ""
-    model: str | None = None        # explicit model/effort (from task-routing or --model/--effort);
-    effort: str | None = None       # when set, the escalation path comes from the routing ladder
-    route: dict | None = None       # {b, rung, ladder, minutes, rubric, ...} — what learning needs
-    fallback: bool = True           # on quota/rate limit, retry once on the other agent
-    stays: str = ""                 # why fallback is off when an earlier run decided it (takeover_run.inherit)
-    model_named: bool = False       # the model was named, now or for the run this one goes on from (plan._model_named)
-    task: str | None = None         # task-checkpoint task id ...
-    step: int | None = None         # ... and step this run belongs to
-    provider: str | None = None     # e.g. deepseek: same agent CLI, another model API
-    mcp: bool | None = None         # Claude sub-agent: load MCP tool definitions (default from config)
-    continued: bool = False         # resume_run is a finished earlier task: reuse its session for a NEW task
-    side_message: bool = False      # resume_run's session answers a board message: not a follow-up of its task
-    fork_lead: str | None = None    # Claude lead session id: the sub-agent starts as a fork of it (same tool only)
-    ephemeral: bool = False         # one-shot (ask/selftest): nothing saved to the tools' session history
-    keep_session: bool = False      # ephemeral for ccx, but the tool keeps its session (a discuss turn resumed once)
-    check: str | None = None        # acceptance command: the sub-agent runs it, then ccx runs it again
-    check_not_run: str | None = None   # why a check from a plan or an agent was not run (ccx/plan_check.py)
-    check_origin: str = "flag"      # where `check` came from: "flag" (typed) or "plan" (a plan, a split: plan_check)
-    check_spec: object = None       # a plan's check in its own words (resolved again on resume; shown to the agent)
-    mode_source: str = "explicit"   # explicit | inferred | default (ccx/modes.py)
-    mode_why: str = ""
-    allow_subagents: bool = True    # the sub-agent may use its own sub-agents (one level, counted, capped: F9)
-    subagents: str = "auto"         # auto | off | N: how many of its own at once (F10; auto = the tool's default)
-    budget_usd: float | None = None # this piece's spending cap for its own sub-agents (F11; else [subagents] max_usd)
-    parallel: bool | None = None    # say "use sub-agents for the independent parts" (F14; only when True, i.e. --parallel)
-    lead_session: str | None = None # the lead conversation this run belongs to (for auto-continue)
-    review: str | None = "auto"     # independent review by another vendor's cheap model: auto | on | off (F1);
-                                    # None (a resume not given one): the resumed run's own setting
-    reviewer: str | None = None     # who reviews, agent[:model[:effort]] (--reviewer); None: ccx picks (review.reviewers)
-    reviewer_kept: bool = False     # named for an earlier run of this work: when it cannot be asked, the review says so
-    risk: str | None = None         # low | visible | critical (from the routing rubric): visible+ is reviewed
-    review_round: int = 0           # 1 = this run fixes what a review found
-    prior_issues: list[str] | None = None   # a fix round: the review issues it was handed ([review] fix_rereview)
-    share_context: str | None = None  # auto | on | off: the lead's recent work, from its session file (context_share)
-    namecheck: str | None = None    # warn | fail | off: static undefined-name check (None = [defaults] namecheck)
-    run_id: str | None = None       # the id to use (`ccx q run` names it up front so `q ls` can show it)
-    progress: bool = False          # a foreground `ccx run`/`resume`: one stderr line every ~30 s while it waits
-    finish_note: str | None = None  # `ccx batch --merge`: the merged run's own Finish text (ccx/merge.py FINISH)
-    merge_of: str | None = None     # a follow-up / spun-off run of a merged run (`ccx batch --merge`): that run's id
-    max_usd: float | None = None    # P0-15 --max-usd: cap on this whole delegation (attempts, review, fix round)
-    chain_usd: float = 0.0          # what the chain spent before this run (a fix round: its first run + review)
-    chain_unknown: int = 0          # #1060: attempts of those earlier runs whose cost is unknown (learn.cost_unknown)
-    user_task: str | None = None    # original task, before role/project wrapping; explicit callers may supply it
-    user_words_file: str | None = None  # explicit original wording; otherwise opt-in Claude transcript
-    brief_warnings: list[dict[str, str]] | None = None  # additive, advisory dispatch diagnostics
-    given: dict | None = None       # what the person named (to/model/effort/tier/provider): rung reasons only (#379)
-    explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
-    not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
-    rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
-    allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
-    pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
-    pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
-    queue_run: str | None = None    # runner that owns this piece, independent of its task or session
-    before_start: Callable | None = None  # after all admission checks, before reserving a run folder
-    user_words_text: str | None = None  # the exact file contents checked for this dispatch
-    restart_task: str | None = None  # original brief checked for a granted resume without a session
 
 
 def _busy(p: Paths, prev: dict, scan: int = 300) -> str | None:
@@ -275,21 +204,6 @@ def read_project_notes(cfg: dict) -> bool:
     return v if isinstance(v, bool) else str(v).strip().lower() in ("true", "1", "yes", "on")
 
 
-def _capped(req: Request, record: dict, before: str) -> bool:
-    """P0-15 --max-usd: the chain has spent its cap, so `before` (the next attempt, the review, the fix round) does
-    not start; record["max_usd"] says so. Called only where that step would really start (the review: in review_run,
-    once it decided to review). This is the check between steps; a running attempt is stopped by ccx/livecap.py
-    where its usage can be read. So the chain can end over the cap by one review with its reviewers, or by an attempt whose
-    usage is known only at its end. API-equivalent $ (ae_usd), as the receipt's."""
-    if getattr(req, "max_usd", None) is None:
-        return False
-    spent = getattr(req, "chain_usd", 0.0) + _spent(record)
-    if spent < req.max_usd:
-        return False
-    record["max_usd"] = {"cap": req.max_usd, "spent": round(spent, 4), "stopped_before": before}
-    return True
-
-
 def _cli_said_why(oc: Outcome, stderr: str) -> bool:
     """#1240 review: did the CLI itself say why it failed (an error event in its own output, as for an API 400)? A process
     ended from outside leaves only its exit code, or what it had written to stderr; that cannot be told from a CLI that
@@ -329,7 +243,7 @@ def _timed_review(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, ru
     before = record.get("review")
     started, t0 = wall_now(), time.perf_counter()
     try:
-        _review(req, p, cfg, record, cwd, run_dir, **({"cancel": cancel} if cancel is not None else {}))
+        _review(req, p, cfg, record, cwd, run_dir, run_agent=run, **({"cancel": cancel} if cancel is not None else {}))
     except Exception as e:  # noqa: BLE001 — a review that can't run never fails the work itself
         record["review"] = {"verdict": "not-run", "error": f"{type(e).__name__}: {e}"[:200]}
     rv = record.get("review")

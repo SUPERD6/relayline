@@ -9,7 +9,7 @@ from .config import Paths, daily_cap, next_tier, provider_env, provider_of, tier
 from .rungs import split_rung, split_spec
 
 if TYPE_CHECKING:
-    from .delegate import Request
+    from .request import Request
 
 def other(agent: str, cfg: dict | None = None) -> str | None:
     """Quota fallback target when nothing better is known: an installed agent of another vendor, official first

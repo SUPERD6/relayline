@@ -178,6 +178,7 @@ work = [
     "relay",
     "relay_usage",
     "relaypack",
+    "request",
     "review",
     "review_contract",
     "review_pipeline",
@@ -204,6 +205,7 @@ work = [
     "wake",
     "ways",
     "workspace",
+    "writers",
 ]
 # read-only pages and reports made from the layers before
 views = [

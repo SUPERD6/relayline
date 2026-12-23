@@ -336,7 +336,7 @@ class TestRun(AdapterEnv):
         site = self.tmp2 / "site"
         site.mkdir()
         (site / "sitecustomize.py").write_text(
-            "import ccx.review as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
+            "import ccx.writers as r\nr._returning_reviewer = lambda result: None\n", encoding="utf-8")
         self.env["PYTHONPATH"] = os.pathsep.join([str(site), str(FAKES.parents[1])])
 
     def test_nobody_takes_over_when_the_reviewer_is_not_known(self):
