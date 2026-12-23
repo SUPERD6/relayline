@@ -919,8 +919,8 @@ def resolve_role(spec: dict, caller: str, p: Paths, cfg: dict, resolve=None) -> 
             build_agent = other(caller, cfg) or caller      # an installed tool of another vendor (#1199 step 4)
         build_model = (previous or {}).get("model") or build.get("model")
         candidates = others(build_agent, cfg)
-        from . import quota
-        quota.maybe_refresh(p, cfg, [build_agent, *candidates], spec.get("quota"))
+        from . import quotaprobe
+        quotaprobe.maybe_refresh(p, cfg, [build_agent, *candidates], spec.get("quota"))
         ranked = quota_candidates(p, cfg, candidates, spec.get("quota"))
         ready_why = ranked.get("why", "")
         from .agents import require_ready

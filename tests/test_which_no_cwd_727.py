@@ -205,7 +205,7 @@ def test_no_direct_shutil_which_left_outside_the_helper():
     `getattr(shutil, "which")` or a copy of the function kept in a variable."""
     offenders = []
     for f in sorted((ROOT / "ccx").rglob("*.py")):
-        if f.name == "runners.py":
+        if f.name == "osproc.py":
             continue
         for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             if (re.search(r"\bshutil\.which\b", line) or re.search(r"\bfrom\s+shutil\s+import\b.*\bwhich\b", line)) \
