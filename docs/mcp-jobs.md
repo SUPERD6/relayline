@@ -59,7 +59,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 |---|---|
 | `running` | in progress, or a stop was asked for and it has not ended yet (`stop` says so) |
 | `needs the person` | not started: the project's rules or level ask for you. `why` and `rules` are the reason, `decide` is the question for you, `only_the_person` is the step no AI can take for you. Or settings in the repository have to be looked at first: then `for_the_person` holds the lines for you. For these `wait` does not wait: once you have done it the same call is sent again, and starts under a new id. When an earlier job changed settings that make git start a program, `why` ends with the line to type, and the job waits under its id as it does for the project's rules |
-| `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one. When no AI of another company could review it, a fresh session of the one that did the work does. That, and a review where ccx does not know everyone who wrote the files, reads `pass (not independent: counts as not reviewed)`. `not_asked` names a reviewer that was passed over, and why |
+| `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one. When no AI of another company could review it, a fresh session of the one that did the work does. That, and a review where ccx does not know everyone who wrote the files, reads `pass (not independent: counts as not reviewed)`. `passed_over` says which reviewers were left out or asked last, and why |
 | `partial` | the AI says it did part of it |
 | `blocked` | the AI says it could not go on; `questions` and `summary` say why |
 | `failed` | it ended without a usable result; `problem` says why |
