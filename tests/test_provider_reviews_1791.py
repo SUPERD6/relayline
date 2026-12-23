@@ -18,9 +18,11 @@ from test_review_who_can import CODEX, TestTheReceipt as _Receipt  # noqa: E402
 from test_third_vendor import _path_with_only_python_and_git  # noqa: E402
 from vendor_combo import installed  # noqa: E402
 
-from ccx import paidreview, prompts, readsearch, review  # noqa: E402
+from ccx import learn, paidreview, prompts, readsearch, review  # noqa: E402
 from ccx.agents.claude_start import no_shell  # noqa: E402
+from ccx.cli import parse  # noqa: E402
 from ccx.commands.common import cash_ready  # noqa: E402
+from ccx.commands.delegation import _route  # noqa: E402
 from ccx.config import Paths, load_config, paths  # noqa: E402
 from ccx.paidreview import limits  # noqa: E402
 from ccx.request import Request  # noqa: E402
@@ -312,16 +314,18 @@ class TestAReadRun(DeepSeekEnv):
     def test_as_shipped_it_is_no_candidate_and_works_by_name(self):
         def candidates():
             return self.j("route", "--minutes", "10", "look", env=KEY)["quota_routing"]["eligible"]
-        def advised(*cmd):                        # what a lead reads before it hands work on, --to deepseek and all
-            told = self.j(*cmd, "--b", "5", "look", env=KEY)
-            told.pop("ability", None)             # a table of every model known, not advice
-            return "deepseek" in json.dumps(told)
-        lead = ("route", "--quota", "claude=0.97", "--quota", "codex=0.97", "--lead", "claude:opus:high")
+        def advised():                            # who the lead is told about before it hands work on
+            args = parse(["route", "--quota", "claude=0.5", "--quota", "codex=0.5", "--lead", "claude:opus:high",
+                          "--b", "5", "look"])
+            with mock.patch.dict(os.environ, {**self.env, **KEY}), \
+                    mock.patch.object(learn, "three_way", return_value=None) as seen:
+                _route(args)
+            return "deepseek" in seen.call_args.args[3]
         self.assertNotIn("deepseek", candidates())
-        self.assertFalse(advised(*lead))
+        self.assertFalse(advised())
         self.ccx("config", "set", "routing.auto_paid", "true")
         self.assertIn("deepseek", candidates())
-        self.assertTrue(advised(*lead))
+        self.assertTrue(advised())
         self.ccx("config", "set", "routing.auto_paid", "false")
         out = self.j("run", "--from", "user", "--to", "deepseek", "--model", "deepseek-flash", "look", env=KEY)
         self.assertEqual(out["agent"], "deepseek")
