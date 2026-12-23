@@ -47,7 +47,7 @@ from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim
                                   repo_settings_state, setting_sources_check)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
-from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, with_project_notes,
@@ -933,6 +933,26 @@ def _since_then(p: Paths, prev: dict) -> str:
             + (f"\n\nAnother agent worked on it already and reported:\n{said[:2000]}" if said else ""))
 
 
+def _unsent(p: Paths, prev: dict, words: str) -> str:
+    """#1681: what earlier runs of this session were asked to pass on and never did, before `words`: its next message
+    is the only one that can still say it. "" when the last run did reach the session."""
+    said, rec, seen = [], prev, set()
+    while isinstance(rec, dict) and rec.get("run_id") not in seen and len(seen) < 50 and ledger.never_sent(rec):
+        seen.add(rec.get("run_id"))
+        new = bool(rec.get("continued"))           # a new task for an old session: what came before it was another one
+        try:
+            text = (p.runs / str(rec["run_id"]) / ("brief.md" if new else "follow-up.md")).read_text(encoding="utf-8").strip()
+        except (OSError, KeyError, UnicodeDecodeError):
+            text = ""
+        if text and text not in words and text not in said:
+            said.append(text)
+        try:
+            rec = None if new or not rec.get("resumed_from") else ledger.load_run(p, rec["resumed_from"])
+        except (OSError, ValueError):
+            break
+    return UNSENT.format(said="\n\n".join(reversed(said))) if said else ""
+
+
 def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
     """#1215: the newest run that already started `rid` anew in a new session (its record has fresh_session and
     resumed_from rid), else None."""
@@ -1262,7 +1282,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart:
-        first_prompt = FOLLOWUP.format(run_id=run_id, brief=req.brief)
+        first_prompt = FOLLOWUP.format(run_id=run_id, brief=(
+            "" if req.side_message else _unsent(p, prev, req.brief)) + req.brief)
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
     from . import user_words
