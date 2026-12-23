@@ -178,8 +178,19 @@ def _settled(it: dict) -> str | None:
 
 
 def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
-    """_redo_of the run a rejected piece was settled with; nothing else has a repair."""
-    return _redo_of(p, record, _settled(it)) if it.get("verdict") is False else (False, None)
+    """_redo_of the run a rejected piece was settled with, or of its first run (#1652: started again from there);
+    nothing else has a repair."""
+    if it.get("verdict") is not False:
+        return False, None
+    redo, unknown = _redo_of(p, record, _settled(it))
+    return (True, None) if redo or it.get("run") and _redo_of(p, record, it["run"])[0] else (False, unknown)
+
+
+def _newer(p, root: Path, item_id: str, rid: str) -> str | None:
+    """#1652: the run that speaks for a rejected piece when it is not `rid`, the one a yes was given to: the same
+    answer as `ccx q accept`. None too when that cannot be told."""
+    found = wq.judge_runs(p, wq.load(root), [item_id], dry_run=True).get(item_id) if p else None
+    return found.target if found and not found.error and found.target != rid else None
 
 
 def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict | None:
@@ -211,6 +222,12 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
                                                  and it.get("verdict_run", rid) == rid)
             if not verified and not (done and it.get("verdict") is not None and (settled == rid or redo)):
                 return None
+            if (record["verdict"]["ok"] and it.get("verdict") is False
+                    and (new := _newer(p, root, item_id, rid))):
+                return {"not_updated": {
+                    "why": f"{new} is a newer run of {item_id} in {root}, and that one is what the piece is now",
+                    "next": f"the verdict on {rid} is written; {item_id} stays rejected until you look at {new}: "
+                            f"ccx verify {new} --ok 1 if it is right"}}
             event = {"ev": "update", "id": item_id, "status": "done", "verdict_run": rid, "verdict": record["verdict"]["ok"],
                      **({"verified_run": rid} if verified else {})}
             if verified and event["verdict"] and it.get("worktree") and not it.get("merged"):

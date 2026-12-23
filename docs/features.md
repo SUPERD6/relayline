@@ -1978,7 +1978,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   entries still apply to the original run. Check a replacement and use `ccx q done <id> --ok 1` to approve it.
   One exception: a piece that was accepted and then rejected with `ccx verify` is also approved by
   `ccx verify <the resumed run> --ok 1`. If a run between the two cannot be read, it stays rejected and
-  `not_updated` says so. A piece rejected with `ccx q done <id> --ok 0` needs `ccx q done <id> --ok 1`.
+  `not_updated` says so. Only a yes to the newest of its resumes counts: after a yes to an older one the piece stays
+  rejected and `not_updated` names the newer run to look at (#1652). A piece rejected with `ccx q done <id> --ok 0` needs `ccx q done <id> --ok 1`.
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.
   If another command cannot acquire a verdict lock, it reports

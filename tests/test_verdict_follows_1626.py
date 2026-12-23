@@ -97,6 +97,30 @@ class TestVerdictFollows(GrantEnv):
         self.verify(last, "1")
         self.assertEqual((self.item(i)["verdict"], self.item(i)["verdict_run"]), (True, last))
 
+    def test_a_yes_to_an_older_repair_releases_nothing(self):
+        """#1652: a newer repair nobody judged is what the piece is now, as `ccx q accept` has it."""
+        i, run, wait = self.accepted()
+        self.verify(run, "0")
+        middle = self.redone_after_the_merge(run)
+        last = self.redone_after_the_merge(middle, "2100")
+        said = self.verify(middle, "1")["not_updated"]
+        self.assertIn(last, said["why"])
+        self.assertIn(f"ccx verify {last} --ok 1", said["next"])
+        self.assertIs(self.item(i)["verdict"], False)
+        self.assertNotIn(wait, [x["id"] for x in wq.ready(wq.judged(self.p, wq.load(self.work)))])
+        self.assertNotIn("not_updated", self.verify(last, "1"))
+        self.assertEqual((self.item(i)["verdict"], self.item(i)["verdict_run"]), (True, last))
+        self.assertIn(wait, [x["id"] for x in wq.ready(wq.judged(self.p, wq.load(self.work)))])
+
+    def test_a_repair_started_again_from_the_first_run(self):
+        """#1652: after the second run was rejected as well, the third one goes on from the first."""
+        i, run, _ = self.accepted()
+        self.verify(run, "0")
+        self.verify(self.redone_after_the_merge(run), "0")
+        last = self.redone_after_the_merge(run, "2100")
+        self.verify(last, "1")
+        self.assertEqual((self.item(i)["verdict"], self.item(i)["verdict_run"]), (True, last))
+
     def test_a_repair_whose_middle_run_cannot_be_read_says_so(self):
         i, run, _ = self.accepted()
         self.verify(run, "0")
