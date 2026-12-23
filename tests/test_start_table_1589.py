@@ -306,6 +306,26 @@ class TestTheRecordHeldByAnotherProgram(Handoffs):
                 project.commit_handoff()
             self.assertEqual(f.read_text(encoding="utf-8"), kept)
 
+    def test_a_new_handoff_is_written_all_the_same(self):
+        from unittest import mock
+        from ccx import project
+        d = self.work / ".ccx"
+        self.hand("claude")
+        for f in (d / "handoffs").iterdir():
+            f.unlink()                                                       # as before handoffs/ existed
+        self.assertTrue((d / "handoff.md").exists())
+        seen, real = d / "handoff.seen.json", type(d).read_text
+        seen.write_text(json.dumps({"claude": ["handoff.md"]}), encoding="utf-8")
+
+        def held(path, *a, **k):
+            if path.name == seen.name:
+                raise PermissionError("in use")
+            return real(path, *a, **k)
+        with mock.patch.object(type(d), "read_text", held):
+            project._adopt_legacy_latest(self.work, d / "handoffs")
+        self.assertEqual(len(list((d / "handoffs").glob("*.md"))), 1)
+        self.assertEqual(json.loads(seen.read_text(encoding="utf-8")), {"claude": ["handoff.md"]})
+
     def test_it_is_given_up_on_soon(self):
         import time
         from unittest import mock

@@ -274,7 +274,7 @@ def _adopt_legacy_latest(root: Path, hist: Path) -> None:
     changed after ccx wrote it (modified more than a few seconds after its header's time), the copy is named
     `...-edited.md`, which never counts as ccx's copy: the edited handoff.md is kept, as any hand-written one.
     Otherwise the copy counts as ccx's and handoff.md is updated. Whoever was already shown it as handoff.md stays
-    marked as having seen it."""
+    marked as having seen it (when that record cannot be read now: shown once more)."""
     f = root / ".ccx" / "handoff.md"
     if not f.exists() or any(hist.glob("*.md")):
         return
