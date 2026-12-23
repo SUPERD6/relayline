@@ -1223,7 +1223,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
 - `ccx sync` 默认只预演。真改时每个被改的文件当天先备份一次。Codex 的 `config.toml` 只追加一个带标记的 hook 块，写入前先用 TOML 解析器检查。MCP 一律通过两边官方 CLI 添加。
 - 不读取、不复制任何账号凭据。
 - 子智能体启动时不带别家的登录：按固定的变量名单（`ccx/childenv.py`），默认开。原生 Claude / Codex / dsh / Gemini 子智能体保留自家的；接第三方模型的运行（以及主导跑在第三方模型上、且 ccx 认得出它的地址时起的 Claude 子智能体）一家的都不带。run.json 每次尝试记下用的哪条规则（`env_rule`）和扣掉的变量名（`env_withheld`）。
-- 接第三方模型的运行（包括没有 `env` 表的自定义 provider）不读你的 Codex `config.toml`：名单上的 key 名（别家 provider 的，或 `OPENAI_API_KEY`）只写在那里的，也要写进这个 provider 的 `env` 表（provider key 也可以用 `security.env_pass` 放行）。
+- 接第三方模型的运行（包括没有 `env` 表的自定义 provider）不从你的 Codex `config.toml` 取变量名：名单上的 key 名（别家 provider 的，或 `OPENAI_API_KEY`）只写在那里的，也要写进这个 provider 的 `env` 表（provider key 也可以用 `security.env_pass` 放行）。
 - 名字在 `[providers.*]` 里就算第三方模型，有没有写 `env` 表都一样：怎么启动、给它什么、花费和额度记在谁名下，都只看这一条（#954）。`env` 和 `args`（走 `claude` 命令行的看有没有 `--settings` 文件）都没说用哪个服务器和密钥的，启动前就拒绝：把地址和密钥写进它的 `env` 表。走 `codex` 命令行的，服务器由 `args` 里的 `-c model_provider=...` 选（照 `[providers.deepseek-codex]` 写）；没有它、`env` 里也没有自己的 `CODEX_HOME` 的，同样拒绝。其实想用那个工具本身，就写 `--to claude` / `--to codex`。
 - 走 `codex` 命令行的服务商，可以设成用 Codex 的 OpenAI 登录（写了 `requires_openai_auth = true` 又没有自己的密钥，或只给了 `CODEX_HOME`）。这是你自己选的，照常运行；启动前在 stderr 说一句用哪个文件夹里的登录、发到哪个服务器，`run.json` 里记在 `provider_login`（#954）。
 - `ccx relay continue --launch` 起的新主导按同一个 CLI 的原生子智能体清理，启动记录里记同样两个字段（[接力](relay.zh.md)）。

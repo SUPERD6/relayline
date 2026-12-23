@@ -204,15 +204,18 @@ def _codex_selected(data: dict, overrides: list[str]) -> str | None:
 
 
 def codex_login_note(name: str, env: dict, argv: list[str]) -> str | None:
-    """One line for the person when provider `name` runs Codex on the OpenAI sign-in kept in its folder: which one, and
-    where it is sent (#954). Their own table or that folder's config says so; it is not refused. None: it has a key of
-    its own, or none (codex-cli 0.178.0, 2026-12-23: requires_openai_auth sends the sign-in to base_url, env_key first)."""
+    """One line for the person when provider `name` runs Codex on an OpenAI sign-in: which one, and where it is sent
+    (#954). Their own table or the config in its folder says so; it is not refused. None: it has a key of its own, or
+    none, or Codex will not take what is written (codex-cli 0.178.0, 2026-12-23: requires_openai_auth sends the sign-in
+    to base_url; env_key and experimental_bearer_token come first, and CODEX_API_KEY before the one in the folder)."""
     overrides = config_values(argv)
-    data = {} if "--ignore-user-config" in argv else _codex_user_config(env, warn=False)[0]
+    data, unread = ({}, None) if "--ignore-user-config" in argv else _codex_user_config(env, warn=False)
     selected = _codex_selected(data, overrides) or "openai"
+    if not isinstance(selected, str):
+        return None
     if selected == "openai":
-        urls = [data, *(_override(v, "openai_base_url") for v in overrides)]
-        url = next((d["openai_base_url"] for d in reversed(urls) if d.get("openai_base_url")), None)
+        urls = [d.get("openai_base_url") for d in (data, *(_override(v, "openai_base_url") for v in overrides))]
+        url = next((u for u in reversed(urls) if u), None)
     else:
         table = {}
         for found in (data, *(_override(v, "model_providers") for v in overrides)):
@@ -222,12 +225,24 @@ def codex_login_note(name: str, env: dict, argv: list[str]) -> str | None:
         if table.get("requires_openai_auth") is not True or table.get("env_key") or table.get("experimental_bearer_token"):
             return None
         url = table.get("base_url")
+    login = ("key in CODEX_API_KEY" if any(k.upper() == "CODEX_API_KEY" and v for k, v in env.items()) else
+             f"sign-in in {_codex_home(env)}")
+    where = _host(url) if url else None if unread else "OpenAI"
+    return (f"provider {name} uses the OpenAI {login} and sends it to {where or 'the address in its settings'}; "
+            "for a key of its own instead, set env_key in its model_providers table")
+
+
+def _host(url) -> str | None:
+    """The host and port of an address, and nothing else it may hold; None when it cannot be told apart from that."""
     try:
-        host = urlsplit(str(url)).netloc.rpartition("@")[2] if url else "OpenAI"       # never what else the address holds
+        parts = urlsplit(str(url))
+        port = parts.port
     except ValueError:
-        host = ""
-    return (f"provider {name} uses the OpenAI sign-in in {_codex_home(env)} and sends it to "
-            f"{host or 'the address in its settings'}; for a key of its own instead, set env_key in its model_providers table")
+        return None
+    if not parts.hostname or "@" in parts.path + parts.query + parts.fragment:   # a password with / ? # not escaped
+        return None
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    return f"{host}:{port}" if port else host
 
 
 def codex_names(env: dict, argv: list[str]) -> tuple[set[str], str | None]:

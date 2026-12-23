@@ -2036,9 +2036,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   default. A native Claude / Codex / dsh / Gemini sub-agent keeps its own vendor's; a provider run (and a Claude
   sub-agent of a lead that runs on a provider, when ccx recognises that lead's address) starts without anyone's. Each
   attempt in run.json says which rule applied (`env_rule`) and lists the names withheld (`env_withheld`).
-- A provider run does not read your Codex `config.toml`, a custom provider with no `env` table included: a listed
-  key (another provider's, or `OPENAI_API_KEY`) whose name is only written there has to be in the provider's own
-  `env` table too (a provider key can also be passed with `security.env_pass`).
+- A provider run takes no variable names from your Codex `config.toml`, a custom provider with no `env` table included:
+  a listed key (another provider's, or `OPENAI_API_KEY`) whose name is only written there has to be in the provider's
+  own `env` table too (a provider key can also be passed with `security.env_pass`).
 - An agent is a provider when its name is in `[providers.*]`, with an `env` table or without: how it is started, what
   it is given and how its cost and limits are booked follow from that alone (#954). One that says neither in `env` nor
   in `args` (for the `claude` CLI: a `--settings` file) which server and key to use is refused before it starts: write

@@ -714,16 +714,32 @@ SIGN_IN = ["-c", "model_providers.own.requires_openai_auth=true"]
     ([*OWN, *SIGN_IN, "-c", 'model_providers.own.env_key="OWN_KEY"'], "", None),          # its own key comes first
     ([*OWN, *SIGN_IN, "--ignore-user-config"], "not toml at all [", "llm.example.com:8443"),
     (OWN, "not toml at all [", None),
+    ([], "not toml at all [", "the address in its settings"),
+    (["-c", 'model_provider=["own"]'], "", None),                                        # Codex refuses it itself
+    ([], 'model_provider = { a = 1 }\n[model_providers]\nown = 3\n', None),
+    ([*SIGN_IN, *OWN[:2], "-c", 'model_providers.own.base_url="https://[::1]:8443/v1"'], "", "[::1]:8443"),
+    *[([*SIGN_IN, *OWN[:2], "-c", f'model_providers.own.base_url="https://me:{pw}@llm.example.com/v1"'], "",
+       "the address in its settings") for pw in ("pw#secret", "12/secret", "12?secret", "12#secret")],
+    ([*SIGN_IN, *OWN[:2], "-c", "model_providers.own.base_url=3"], "", "the address in its settings"),
 ])
 def test_a_provider_on_the_openai_sign_in_is_said_with_where_it_goes(tmp_path, args, config, sent_to, capsys):
     from ccx.childenv import codex_login_note
     (tmp_path / "config.toml").write_text(config, encoding="utf-8")
     line = codex_login_note("mine", {"CODEX_HOME": str(tmp_path)}, args)
     assert (line is None) if sent_to is None else (f"sign-in in {tmp_path} and sends it to {sent_to};" in line)
-    assert "secret" not in (line or "") and "pw" not in (line or "") and capsys.readouterr().err == ""
+    rest = (line or "").replace(str(tmp_path), "")
+    assert not any(x in rest for x in ("secret", "pw", "me:", "12"))
+    assert capsys.readouterr().err == ""
 
 
-def test_the_sign_in_line_comes_before_the_start_and_stays_in_the_record(box):
+def test_the_line_names_the_variable_that_comes_before_the_sign_in(tmp_path):
+    from ccx.childenv import codex_login_note
+    line = codex_login_note("mine", {"CODEX_HOME": str(tmp_path), "CODEX_API_KEY": "fake-key"}, [*OWN, *SIGN_IN])
+    assert "uses the OpenAI key in CODEX_API_KEY and sends it to llm.example.com:8443;" in line
+    assert "fake-key" not in line and "sign-in" not in line
+
+
+def test_the_sign_in_line_is_said_once_and_stays_in_the_record(box):
     add_user_config(box, f"[providers.mine]\nagent = \"codex\"\nargs = {json.dumps([*OWN, *SIGN_IN])}\n")
     r = box.ccx("run", "--from", "user", "--provider", "mine", "--model", "m", "--mode", "read", "--no-escalate",
                 "--no-fallback", "x")
