@@ -749,7 +749,7 @@ class TestJobs(AdapterEnv):
         c = self.client()
         rid = c.call("run", task="add half.py, a secret word", to="codex")["id"]
         self.done(c, rid)
-        for tool, args in (("show", {"id": "a secret id"}), ("note", {"id": {"a": "secret"}}), ("decide", {"id": 5})):
+        for tool, args in (("show", {"id": "a secret id"}), ("show", {"id": "20261223-000000-secret"}), ("note", {"id": {"a": "secret"}}), ("decide", {"id": 5})):
             c.call(tool, True, **args)
         named = c.call("run", task="add other.py", to="codex", request_id="mine")["id"]
         self.done(c, named)
@@ -773,6 +773,9 @@ class TestJobs(AdapterEnv):
         got = c.call("run", True, **ask | {"task": "add half.py, please"})          # that job may still be at it
         self.assertEqual(got["started"], "unknown", got)
         self.assertIn(rid, got["error"])
+        self.assertEqual(c.call("run", True, **ask, check="gone")["started"], "unknown")          # refused for its form: the same
+        self.assertEqual(c.call("run", True, **ask | {"request_id": "s"}, check="gone")["started"], "no")
+        self.assertEqual(self.client("read").call("run", True, **ask, mode="write")["started"], "unknown")
         record = Paths(self.hub).runs / rid / "run.json"
         kept = record.read_bytes()
         record.write_text("{", encoding="utf-8")
@@ -1232,9 +1235,9 @@ class TestJobs(AdapterEnv):
                     time.sleep(0.05)
                 return jobs.call("ccx_show", {"id": rid})
             for more in ({"request_id": "r"}, {}):
-                hooks.write_text('{"hooks": {}}', encoding="utf-8")
+                hooks.unlink(missing_ok=True)
                 before = jobs.call("ccx_run", {**ask, **({"request_id": "earlier"} if more else {})})["id"]    # the same task, long over
-                over(before)
+                self.assertEqual(over(before)["state"], "done")
                 hooks.write_text('{"hooks": {"PreToolUse": [{"command": "sh x.sh"}]}}', encoding="utf-8")
                 old = jobs.call("ccx_run", {**ask, **more})["id"]
                 self.assertEqual(over(old)["state"], "needs the person")
@@ -1242,9 +1245,15 @@ class TestJobs(AdapterEnv):
                     jobs.call("ccx_run", {**ask, **more})
                 got = jobs.call("ccx_show", {"id": old})
                 self.assertEqual((got["state"], got.get("same_as")), ("not started", None), got)    # the new one did not start
+                hooks.unlink(missing_ok=True)
                 new = jobs.call("ccx_run", {**ask, **more})["id"]
                 self.assertEqual(jobs.call("ccx_show", {"id": old})["same_as"], new)                # the one after it did
-                over(new)
+                self.assertEqual(over(new)["state"], "done")
+                if not more:
+                    later = jobs.call("ccx_run", ask)["id"]                                         # another request, later
+                    over(later)
+                    self.assertNotEqual(later, new)
+                    self.assertEqual(jobs.call("ccx_show", {"id": old})["same_as"], new)
 
     def test_giving_up_a_job_keeps_an_id_of_the_callers_own_and_bears_a_mark_that_cannot_be_written(self):
         ask = {"task": "Compare how the three parsers treat broken input and list each difference", "mode": "read"}

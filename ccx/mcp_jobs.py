@@ -244,10 +244,21 @@ class Jobs:
             if cancel.is_set() and time.monotonic() - began >= SHORT_WAIT - 5:
                 self.short_until = time.monotonic() + LONG_WAIT
 
+    def may_run(self, args) -> str:
+        """`started` in an error of ccx_run: "no", unless this request_id has a job, whatever was wrong with the call."""
+        try:
+            job = isinstance(args, dict) and isinstance(rid := args.get("request_id"), str) and self._row(
+                "jobs", "sender=? AND request_id=?", self.actor, rid)
+            return "unknown" if job and not self._nothing_ran(job["run_id"]) else "no"
+        except Exception:  # noqa: BLE001 — not to be told is what "unknown" is for
+            return "unknown"
+
     def count(self, name: str, args, answer: dict, size: int, seconds: float) -> None:
         """One line for each call, numbers and the job's id only: what following a job costs the AI that asks."""
         try:
-            job = next((x for x in (answer.get("id"), args.get("id")) if isinstance(x, str) and re.fullmatch(JOB, x)), None)
+            job = answer.get("id") or args.get("id")
+            if not (isinstance(job, str) and re.fullmatch(JOB, job) and ("id" in answer or (self.p.runs / job).exists())):
+                job = None                                 # not a job: something else somebody wrote there
             f = self.p.state / "mcp-calls.jsonl"
             if f.exists() and f.stat().st_size > 5_000_000:
                 f.replace(f.with_suffix(".old.jsonl"))
@@ -452,7 +463,7 @@ class Jobs:
 
     def _give_up(self, db, rid: str, began: bool, given_up: dict[str, list]) -> None:
         """The request goes to a new job. Within `_writing`."""
-        row = db.execute("SELECT sender, request_id, digest, created FROM jobs WHERE run_id=?", (rid,)).fetchone()
+        row = db.execute("SELECT room, sender, request_id, digest, created FROM jobs WHERE run_id=?", (rid,)).fetchone()
         db.execute("DELETE FROM jobs WHERE run_id=?", (rid,))
         used = self._detached(rid)
         if began or used:                                  # its record speaks for it now: it waits for the person no longer
@@ -964,24 +975,30 @@ class Jobs:
         rec, last = follow_chain(self.p, ledger.load_run(self.p, rid))
         if last == rid and rec.get("kind") in NOTHING_RAN and (self.p.runs / rid / REPLACED).exists():        # the person is asked under the new id, if at all
             rec = {**rec, "repo_settings_stop": None, "same_as": self._instead(rid),
-                   "error": "nothing ran under this id; the same request was sent again since"}
+                   "error": "nothing ran under this id; its request was sent again since"}
         return rec, (rec.get("state") == "running" or fix_round_due(self.p, rec)
                      or last != rid and fix_round_finishing(self.p, rec))
 
     def _instead(self, rid: str) -> str | None:
         """The job that has the request of this one now. Looked up each time: one that could not start gives its place on."""
         try:
-            sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="ascii"))
+            room, sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="ascii"))
         except (OSError, ValueError, TypeError):           # none, or one from before it said whose
             return None
-        for table in ("jobs", "waiting"):
-            if AUTO.fullmatch(request):                    # sent without a request_id: known by what it asks for
-                row = self._row(table, "sender=? AND digest=? AND request_id LIKE 'auto-%' AND length(request_id)=37 AND created>=? "
-                                "AND run_id<>?", sender, digest, created, rid)
-            else:
-                row = self._row(table, "sender=? AND request_id=? AND run_id<>?", sender, request, rid)
-            if row:
-                return row["run_id"]
+        named, db = not AUTO.fullmatch(request), self._db()
+        try:
+            for table in ("jobs", "waiting"):
+                if named:
+                    rows = db.execute(f"SELECT run_id FROM {table} WHERE room=? AND sender=? AND request_id=? AND run_id<>?",
+                                      (room, sender, request, rid)).fetchall()
+                else:                                      # known by what it asks for; one sent later still is another request
+                    rows = db.execute(f"SELECT run_id FROM {table} WHERE room=? AND sender=? AND digest=? AND request_id LIKE 'auto-%' "
+                                      "AND length(request_id)=37 AND created>=? AND run_id<>? ORDER BY seq",
+                                      (room, sender, digest, created, rid)).fetchall()
+                if rows:
+                    return next((r["run_id"] for r in rows if not self._nothing_ran(r["run_id"])), rows[-1]["run_id"])
+        finally:
+            db.close()
         return None
 
     def _first(self, rid: str) -> str:

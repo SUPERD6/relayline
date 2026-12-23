@@ -73,7 +73,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 要是同一个文件夹里正好有另一件活在做同样的任务，就不会再开工，回答里的 `same_as` 写着是哪一件，用 `ccx_show` 等它就行（两边正好同时来的，编号写在 `why` 里）。
 不同的任务，如果也要改文件，这时会在项目的另一份副本里做（`own_copy`）。
 
-`ccx_run` 报错时，`started` 说明活有没有可能已经开工：`no` 是没有；`unknown` 是 ccx 自己也说不准（记录这会儿读不出来、取消的那次还在停、这个 `request_id` 已经属于一件任务不同的活、ccx 自己出错）。
+`ccx_run` 报错时，`started` 说明活有没有可能已经开工：`no` 是没有；`unknown` 是 ccx 自己也说不准（那件活的记录这会儿读不出来、取消的那次还在停、这个 `request_id` 已经有活、而这次的请求和当初不一样或者写错了、ccx 自己出错）。
 是 `unknown` 就先用 `ccx_show` 带这个 `request_id` 去问；当初没带 `request_id` 的，先看 `ccx_show` 的清单再决定要不要重发。
 
 ## 跟进度

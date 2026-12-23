@@ -81,8 +81,8 @@ nothing is started and `same_as` names that job: wait for it with `ccx_show`
 copy of the project of its own meanwhile (`own_copy`).
 
 A `ccx_run` that ends in an error says in `started` whether a job may be running: `no`, or `unknown` when ccx cannot tell
-(a record that cannot be read just now, a cancelled start that is still being stopped, a `request_id` that belongs to a job with
-another task, a fault of its own). With `unknown`, ask `ccx_show` with that `request_id` before anything else; without a `request_id`, look at the list of
+(the record of its job cannot be read just now, a cancelled start that is still being stopped, a `request_id` that already has a
+job while this call differs from the first or is not a valid one, a fault of its own). With `unknown`, ask `ccx_show` with that `request_id` before anything else; without a `request_id`, look at the list of
 `ccx_show` before you send it again.
 
 ## Follow the work

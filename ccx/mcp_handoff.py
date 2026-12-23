@@ -121,7 +121,7 @@ class Endpoint:
         try:
             data, error = self.jobs.call(name, args, cancel), False
         except Rejected as exc:
-            data, error = failed(str(exc), getattr(exc, "started", "no")), True
+            data, error = failed(str(exc), getattr(exc, "started", None) or self.jobs.may_run(args)), True
         except Exception as exc:  # noqa: BLE001 — one odd record must not end the connection
             data, error = failed(f"ccx could not do this ({type(exc).__name__})", "unknown"), True
         text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
