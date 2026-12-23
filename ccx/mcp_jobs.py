@@ -18,7 +18,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, ledger, nested, runners
+from . import config, gitconfig, ledger, nested, runners
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
 
@@ -81,8 +81,16 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
+def _not_started(why) -> dict:
+    """What ccx refused, in its words; those of a hold (ccx/holds.py) whole, because they end with what to type."""
+    if str(why).startswith("held: "):
+        return {"state": "needs the person", "why": _cut(why, 2000)}
+    return {"state": "not started", "why": _cut(why, 300)}
+
+
 def _to_look_at(rec: dict, first: dict | None = None) -> dict:
-    """What the person has to do about settings the repository brings itself (ccx/repofiles.py), for the AI to pass on.
+    """What the person has to do about settings the repository brings itself (ccx/repofiles.py), and about git's own
+    (ccx/gitconfig.py), for the AI to pass on.
     first: the record the job began with, where a correction after its review has one of its own."""
     stop = rec.get("repo_settings_stop")
     changed = list(dict.fromkeys(x for r in (first or {}, rec) for x in r.get("repo_settings_changed") or []))
@@ -96,6 +104,9 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
                                       "person looks at them before that tool is started here again (ccx held)" if changed else
                                       "ccx could not tell whether this job changed settings that AI tools load from this repository: the "
                                       f"person looks at them before the next job ({_cut(unknown, 200)})")
+    held = rec.get("git_held") or (first or {}).get("git_held")
+    if held or (names := list(dict.fromkeys(x for r in (first or {}, rec) for x in r.get("git_config_changed") or []))):
+        out["git_settings"] = gitconfig.said_held(held) if held else gitconfig.said(names)      # whole: it ends with what to type
     return out
 
 
@@ -482,7 +493,7 @@ class Jobs:
                     f"ask the person; they allow it with: ccx autonomy set L2"
                     + (f' --project "{own["project"]}"' if own.get("project") else "")}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
-        return _kept({"state": "not started", "why": _cut(why, 300), "next": _cut(out.get("next") or out.get("hint"), 200)})
+        return _kept({**_not_started(why), "next": _cut(out.get("next") or out.get("hint"), 200)})
 
     def _started(self, rid: str, mode: str, why: str) -> dict:
         rec, until = {}, time.time() + 4
@@ -498,8 +509,8 @@ class Jobs:
                 break
         if rec.get("kind") in NOTHING_RAN:
             look = _to_look_at(rec)
-            return {"state": "needs the person" if "next" in look else "not started",
-                    "why": None if "next" in look else _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300), **look}
+            said = _not_started(rec.get("error") or (rec.get("result") or {}).get("summary"))
+            return {**(said if "next" not in look else {"state": "needs the person", "why": None}), **look}
         return _kept({"id": rid, "state": "running", "by": rec.get("first_rung"), "why": self._reason(rec.get("rung_why")),
                       "mode": mode, "mode_why": why, "reviewer": rec.get("reviewer"),
                       "own_copy": self._apart(rec), "cost_cap": _cap(rec)})
@@ -635,12 +646,13 @@ class Jobs:
                  "review_issues": "review found problems",
                  "max_usd": "stopped at its cost cap"}.get(rec.get("kind"), state)
         look = _to_look_at(rec, ledger.load_run(self.p, rid) if rec.get("run_id") != rid else None)
-        if asks := waits_for_the_person(rec):
+        held = rec.get("git_held")                     # said whole by `git_settings`
+        if (asks := waits_for_the_person(rec)) or held:
             state = "needs the person"
         return _kept({
             **look, "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": None if asks else _cut(res.get("summary"), 400),
-            "problem": _cut(rec.get("error"), 200) if not res["ok"] and not asks else None,
+            "problem": _cut(rec.get("error"), 200) if not res["ok"] and not asks and not (held and rec["kind"] == "env") else None,
             "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "files_from": source,
             "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),

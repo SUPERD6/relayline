@@ -1091,7 +1091,8 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             return end("stopped", name, f"budget cap: max_usd ${cap:g} was reached during this stage "
                                         f"(${m.get('spent', spent['usd']):.4f} spent; "
                                         + ("it was stopped while it worked)" if m.get("stopped_before") == livecap.REST
-                                           else f"its next {m.get('stopped_before', 'step')} did not start)"))
+                                           else f"its next {m.get('stopped_before', 'step')} did not start)")
+                                        + (f"; {gitconfig.said_held(rec['git_held'])}" if rec.get("git_held") else ""))
         if nothing:
             say_nothing(name)
             passed(name)                                  # (#917 §6)

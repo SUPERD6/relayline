@@ -2360,17 +2360,16 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         record["tier"] = spec.get("tier", "rung")
         record.update(agent=to, model=spec["model"], effort=spec["effort"])
         record["actual_first_rung"] = actual_first_rung(record["attempts"])
+        if oc.kind == "max_usd":                 # #1616: stopped while it worked; what follows is the lead's to decide
+            spent = (req.chain_tokens + _tokens(record)["tokens"] if cap.hit.get("unit")
+                     else round(req.chain_usd + _spent(record), 4))
+            record["max_usd"] = {**cap.hit, "spent": max(spent, cap.hit["spent"]), "stopped_before": livecap.REST}
         _write_record(run_dir, record)
         if git_held:
             oc = _git_stop(oc, record)
             _write_record(run_dir, record)
             break
-        if oc.kind == "stale_receipt":
-            break
-        if oc.kind == "max_usd":                 # #1616: stopped while it worked; what follows is the lead's to decide
-            spent = (req.chain_tokens + _tokens(record)["tokens"] if cap.hit.get("unit")
-                     else round(req.chain_usd + _spent(record), 4))
-            record["max_usd"] = {**cap.hit, "spent": max(spent, cap.hit["spent"]), "stopped_before": livecap.REST}
+        if oc.kind in ("stale_receipt", "max_usd"):
             break
         if oc.kind == "quota":
             try:                       # H2: what made this a quota stop, kept to check the call later

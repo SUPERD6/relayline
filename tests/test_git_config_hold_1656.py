@@ -81,7 +81,7 @@ def test_every_git_command_in_a_project_asks_first():
     check and the path handed to a check that only starts when the repository is free."""
     left = {f.relative_to(ROOT).as_posix(): n for f in (ROOT / "ccx").rglob("*.py")
             if (n := len(re.findall(r"""exe_path\(["']git["']\)""", f.read_text(encoding="utf-8"))))}
-    assert left == {"ccx/gitconfig.py": 1, "ccx/plan_check.py": 2, "ccx/runners.py": 2}
+    assert left == {"ccx/gitconfig.py": 1, "ccx/plan_check.py": 2, "ccx/osproc.py": 2}
     bare = [f.name for f in (ROOT / "ccx").rglob("*.py")
             if re.search(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["']git["']""", f.read_text(encoding="utf-8"))]
     assert bare == []
@@ -245,6 +245,20 @@ class TestTheRunEndsThere(Held):
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("could not write down", json.loads(r.stdout)["needs_lead"])
         self.no_git("the resume")
+
+    def test_a_run_stopped_by_its_cap_keeps_what_that_says(self):
+        """The caps are looked at first, by what they are called; the repository is held all the same."""
+        for flag, cap, unit in (("--max-tokens", "1", "tokens"), ("--max-usd", "0.000001", None)):
+            with self.subTest(flag):
+                self.config.write_text(self.plain, encoding="utf-8")
+                self.assertIn(self.person("held", "--kind", "git", "--ok")[0], (0, 1))
+                out, _ = self.go("--review", "off", flag, cap, FAKE_STATUS="hang", FAKE_HANG_S="60",
+                                 FAKE_WRITE_FIRST=self.plant["FAKE_WRITE"])
+                self.assertEqual((out["kind"], out["git_held"]), ("max_usd", ["core.fsmonitor"]), out)
+                self.assertEqual((out["max_usd"].get("unit"), out["max_usd"]["stopped_before"]), (unit, "rest of the attempt"))
+                self.assertIn(f"{flag} <", out["hint"])
+                self.assertIn("ccx held --kind git --ok", out["needs_lead"])
+                self.no_git(flag)
 
     def test_what_to_do_about_it_is_the_same_everywhere(self):
         words = json.loads((ROOT / "ccx" / "ui_static" / "strings.json").read_text(encoding="utf-8"))

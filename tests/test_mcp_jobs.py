@@ -404,6 +404,37 @@ class TestJobs(AdapterEnv):
         self.assertEqual(mcp_jobs._to_look_at({"repo_settings_stop": {"agent": "x", "why": "cannot look through them"}}), {})
         self.assertEqual(mcp_jobs._to_look_at({}), {})
 
+    def test_what_a_job_changed_in_gits_own_settings_is_said(self):
+        """#1656: an ordinary key in one line; one that starts a program with what the person has to type, not cut off."""
+        config = self.repo / ".git" / "config"
+        plain = config.read_text(encoding="utf-8")
+        c = self.client(FAKE_WRITE=f"half.py=x = 1;{config}={plain}[user]\n\tname = somebody\n")
+        out = self.done(c, c.call("run", task="add half.py", to="codex")["id"])
+        self.assertEqual(out["state"], "done", out)
+        self.assertIn("user.name", out["git_settings"])
+        c = self.client(FAKE_WRITE=f"other.py=x = 2;{config}={plain}[core]\n\tpager = sh x.sh\n")
+        out = self.done(c, c.call("run", task="add other.py", to="codex")["id"])
+        self.assertEqual(out["state"], "needs the person", out)
+        self.assertIn("core.pager", out["git_settings"])
+        for words in ("run no git here", "`ccx held --kind git --ok`"):
+            self.assertIn(words, out["git_settings"])
+        self.assertNotIn("problem", out)
+        out = c.call("run", task="add third.py", to="codex")                 # and the next one, before it starts
+        self.assertEqual(out["state"], "needs the person", out)
+        self.assertRegex(str(out), "ccx held .* --kind git --ok")
+
+    def test_a_job_held_for_git_that_also_ended_for_another_reason_says_both(self):
+        words = mcp_jobs._to_look_at({"git_held": ["core.pager"], "git_config_changed": ["core.pager"]})["git_settings"]
+        rec = {"run_id": "r1", "to": "codex", "agent": "codex", "model": "m", "tier": "T1", "mode": "write", "cwd": str(self.repo),
+               "ok": False, "state": "finished", "kind": "quota", "attempts": [], "error": "usage limit reached",
+               "git_held": ["core.pager"]}
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p, jobs.project = Paths(self.hub), self.repo
+        jobs._apart = jobs._views = lambda rec: None
+        with mock.patch.object(ledger, "load_run", return_value=rec):
+            out = jobs._short("r1", rec, False)
+        self.assertEqual((out["state"], out["problem"], out["git_settings"]), ("needs the person", "usage limit reached", words))
+
     def test_going_on_waits_for_the_person_as_a_new_job_does(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")
         self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
