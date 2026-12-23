@@ -501,6 +501,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    `ok` retains its execution meaning: `compact()` in `ccx/receipt.py` derives it from `exit_ok(record)`,
    excluding worker statuses `blocked` / `failed` and environment failures. `exit_ok()` rejects review issues,
    failed reviews, broken checks, no changes and no answer, but does **not** reject `check_failed`.
+   A run whose sub-agent reports that only part is done ends with exit code 0 and `"ok": true` in the JSON as well,
+   but its last line says `status=partial ok?`, never `ok=true` (#826).
    A run can therefore have `ok=true`, a failed check, and exit code 0. `status` is the worker's report with
    existing receipt adjustments; it is not an independent correctness verdict either. Acceptance requires
    reading `check`, `kind`, review and outstanding work; `ok=true` alone never establishes it.

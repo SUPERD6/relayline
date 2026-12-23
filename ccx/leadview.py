@@ -141,6 +141,8 @@ def receipt_outcome(res: dict) -> str:
         return f"outcome={res['kind']}"
     if not res.get("ok"):
         return "ok=false"
+    if res.get("status") not in ("done", None):         # #826: its own words are that it is not (all) done
+        return "ok?"
     if res.get("kind") != "ok_self_checked" and (
             res.get("max_usd") or quota_reassigned(res) or review_not_run(res)):
         return "ok?"

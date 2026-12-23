@@ -339,7 +339,8 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
    已有 `tail` 含义不变，详见[检查记录](check-baseline.zh.md)。
    `ok` 保持执行层面的含义：`ccx/receipt.py` 的 `compact()` 根据 `exit_ok(record)` 计算，
    再排除子智能体的 blocked/failed 状态和环境失败。`exit_ok()` 排除审查问题、审查失败、检查无法执行、
-   没有改动和没有回答，却不排除 `check_failed`。所以 `ok=true`、检查失败和退出码 0 可以同时出现。
+   没有改动和没有回答，却不排除 `check_failed`。子智能体自己说只做了一部分时，退出码仍是 0、JSON 里仍是 `"ok": true`，
+   但最后一行写 `status=partial ok?`，不写 `ok=true`（#826）。所以 `ok=true`、检查失败和退出码 0 可以同时出现。
    `status` 是子智能体报告加已有收据调整，也不代表独立正确性判定。验收须看 `check`、`kind`、审查和未完成事项，
    不能仅凭 `ok=true` 接受。P4 专用包装器也在执行成功的任务收据最前加入标签，见
    [8 单收据核查](research/2026-11-05-receipt-audit.zh.md)。
