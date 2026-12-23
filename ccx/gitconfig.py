@@ -383,7 +383,7 @@ def state(cwd: Path) -> State | None:
     out.hooks_at = None
     try:
         said = {cwd: _ask(cwd)}
-        if taken and None not in out.values():           # else that is why git has no answer
+        if taken and None not in [out[f] for f in _files(*taken)]:              # else that is why git has no answer
             _again(said, _ask)
         out.asked, out.hooks_at = said[cwd] or (None, None)
         out.hooks_all = _ask_all(cwd)

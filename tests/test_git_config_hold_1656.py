@@ -906,7 +906,14 @@ class TestWhatCounts(Held):
     @contextlib.contextmanager
     def busy(self, name, times, what=None):
         """gitconfig's own `name` cannot read the config, the hooks or the repository the first few times."""
-        real, self.left = getattr(gitconfig, name), times
+        real, self.left, self.waits, self.stop = getattr(gitconfig, name), times, 0, None
+
+        def sleep(wait, real=time.sleep):
+            if wait not in gitconfig.WAITS:             # subprocess, say
+                return real(wait)
+            self.waits += 1
+            if self.stop:
+                raise self.stop
 
         def read(at, *more):
             if self.left and (name == "_ask" or at.name in ("config", ".husky")):
@@ -916,7 +923,7 @@ class TestWhatCounts(Held):
                 return None
             return real(at, *more)
         with mock.patch.dict(os.environ, self.env), mock.patch.object(gitconfig, name, read), \
-                mock.patch.object(gitconfig.time, "sleep") as self.waited:
+                mock.patch.object(gitconfig.time, "sleep", sleep):
             yield
 
     def test_a_file_that_cannot_be_read_for_a_moment_is_read_again(self):
@@ -943,7 +950,7 @@ class TestWhatCounts(Held):
             before, rec = gitconfig.state(self.work), {}
             with self.subTest(name, what=what), self.busy(name, 99, what):
                 self.assertTrue(gitconfig.settle(before, self.work, "r1", rec))
-                self.assertEqual((self.waited.call_count, rec["git_held"]),
+                self.assertEqual((self.waits, rec["git_held"]),
                                  (waits, [gitconfig.MOVED if name == "_ask" else gitconfig.UNREADABLE]))
             for h in self.hub.rglob("held/*.json"):
                 h.unlink()
@@ -954,21 +961,21 @@ class TestWhatCounts(Held):
         (wt / ".git").write_text(f"gitdir: {evil / '.git'}\n", encoding="utf-8")
         with self.busy("_read", 0):
             self.assertTrue(gitconfig.settle(before, wt, "r1", rec))    # it was read, and leads elsewhere: no second look
-            self.assertEqual((self.waited.call_count, rec["git_held"]), (0, [gitconfig.MOVED]))
+            self.assertEqual((self.waits, rec["git_held"]), (0, [gitconfig.MOVED]))
 
     def test_one_that_was_unreadable_before_is_not_waited_for_afterwards(self):
         self.config.write_text(self.plain + "[broken\n", encoding="utf-8")
         hooks = mock.patch.object(gitconfig, "_hook_files", return_value=None)
         with self.busy("_read", 0), hooks:
             before, rec = gitconfig.state(self.work), {}
-            self.assertEqual(self.waited.call_count, 6)                 # the file, the hooks folder; git is not asked again
+            self.assertEqual(self.waits, 6)                 # the file, the hooks folder; git is not asked again
             self.assertFalse(gitconfig.settle(before, self.work, "r1", rec), rec)
-            self.assertEqual((self.waited.call_count, rec), (6, {}))
+            self.assertEqual((self.waits, rec), (6, {}))
 
     def test_ctrl_c_while_it_waits_holds_first(self):
         before, rec = gitconfig.state(self.work), {}
         with self.busy("_read", 99):
-            self.waited.side_effect = KeyboardInterrupt
+            self.stop = KeyboardInterrupt
             with self.assertRaises(KeyboardInterrupt):
                 gitconfig.settle(before, self.work, "r1", rec)
             self.assertEqual(rec["git_held"], [gitconfig.UNREADABLE])
