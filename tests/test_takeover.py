@@ -944,6 +944,72 @@ class TestOwnEarlierSession(Base):
         self.assertNotIn("earlier claude conversation", self.start("claude"))
 
 
+class TestThereAndBack(Base):
+    """#1827, #1828: the other tool goes on, then the first one takes the work again."""
+    OWN, THEIR = OWN_STOPPED.format("claude"), STOPPED_CLAUDE
+    start = TestOwnEarlierSession.start
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.ccx("project", "init").returncode, 0)
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
+
+    def says(self, as_, n):
+        out = self.start(as_, sid=f"new-{as_}-{n:04}")
+        return (self.OWN if as_ == "claude" else self.THEIR) in out
+
+    def hand(self, by, to):
+        r = self.ccx("handoff", "--by", by, "--to", to, "parser done; tests next")
+        self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+
+    def test_each_side_is_told_once_whichever_opens_first(self):
+        for first, other in (("codex", "claude"), ("claude", "codex")):
+            with self.subTest(first=first):
+                (self.hub / "ccx" / "takeover-seen.json").unlink(missing_ok=True)
+                self.assertEqual([self.says(x, n) for n, x in enumerate((first, first, other, other, first))],
+                                 [True, False, True, False, False])
+
+    def test_work_handed_back_is_not_told_as_stopped_again(self):
+        self.assertTrue(self.says("codex", 1))
+        self.hand("codex", "claude")
+        self.assertIn("tests next", out := self.start("claude", sid="new-claude-0001"))
+        self.assertNotIn(self.OWN, out)
+        self.assertFalse(self.says("claude", 2))                # the work came back in the handoff
+        self.assertIn(CSID, self.ccx("handoff", "--unfinished", "--to", "claude").stdout)       # still in the whole list
+
+    def test_a_handoff_of_somebody_else_or_from_before_hides_nothing(self):
+        self.hand("codex", "claude")
+        self.start("claude", sid="new-claude-0001")             # shows the handoff
+        self.assertTrue(self.says("codex", 1))                  # told only now: it cannot be about this
+        self.hand("claude", "codex")
+        self.assertTrue(self.says("claude", 2))
+
+    def test_when_the_one_that_went_on_stops_too_only_that_one_is_told(self):
+        self.start("codex", sid=SID)
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=HOUR)
+        out = self.start("claude")
+        self.assertIn(STOPPED_CODEX, out)
+        self.assertNotIn(CSID, out)
+        page = self.ccx("handoff", "--from-transcript", "codex", "--session", SID, "--to", "claude", "--print").stdout
+        self.assertIn(f"--from-transcript claude --session {CSID}", page)       # its page leads to the one before it
+
+    def test_one_that_stopped_without_having_been_told_hides_nothing(self):
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=self.cwd), age=HOUR)
+        out = self.start("claude")
+        self.assertIn(SID, out)
+        self.assertIn(CSID, out)
+
+    def test_the_page_says_how_to_hand_it_back(self):
+        def page(to):
+            r = self.ccx("handoff", "--from-transcript", "claude", "--session", CSID, "--to", to, "--print")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        self.assertIn("`ccx handoff --by antigravity --to claude \"what is done;", page("antigravity"))
+        for to in ("claude", "any"):
+            self.assertNotIn("hand it back", page(to))
+
+
+
 class TestGoalPastContinue(Base):
     """#1694: a session that only said "continue" does not hide the real goal in its handoff."""
 

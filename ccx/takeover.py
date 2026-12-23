@@ -41,7 +41,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from . import hookbudget, hooktimeout
+from . import handoff_files, hookbudget, hooktimeout
 
 TAIL = 256 * 1024           # bytes parsed from the end of a session file
 GLANCE = 16 * 1024          # bytes of it parsed first: most sessions end finished, and that is all there is to know
@@ -578,6 +578,8 @@ class _Stop:
     away: str                       # opened here, but at work in this folder, outside the one it was opened in
     here: bool                      # it stood in the very folder that is starting now, not in one below it
     second: bool                    # offered only when a place is left (`_of_tool`)
+    told: dict | None = None        # who was told of this stop before: a conversation of another tool when `me` made it,
+                                    # one of its own tool else (`_went_on`)
 
 
 def _folder(text, base: str = "") -> Path | None:
@@ -739,7 +741,8 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
     """Add this tool's unfinished turns here to `found`, newest first, and the times of its other sessions here to
     `others`. The newest session counts with or without a stop mark; an older one without a mark only once it is
     quiet for OLDER_QUIET_S (another window may still be working), and then only `second`, like one that was at work
-    somewhere else (`_away`): they take the places no other needs. Stops at LOOK sessions, or at SHOW and all that
+    somewhere else (`_away`): they take the places no other needs. A stop is told once to a conversation of the tool
+    that stopped, and once to one of the others (#1827). Stops at LOOK sessions, or at SHOW and all that
     stopped together with those (True: there are more, not looked at); `every`: neither, what was shown before
     counts too, and True: one could not be read."""
     up = above(folders)
@@ -772,18 +775,45 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
                 or v == "open" and quiet < max(OWN_QUIET_S if own else 0, 0 if first else OLDER_QUIET_S):
             others.append(mtime)
             continue
-        key = digest(f"{name}|{sid or f.name}|{st['key'] or (size if v == 'stopped' else 'open')}"
-                     + ("|open" if own and v == "open" else ""))   # its own: a later stop of that turn is said again
+        turn = f"{name}|{sid or f.name}|{st['key'] or (size if v == 'stopped' else 'open')}"
+        # its own has a mark of its own; a turn told as "open" is said again when it is seen to have stopped
+        mine_key, theirs = digest(turn + ("|open" if v == "open" else "|own")), digest(turn)
+        key = mine_key if own else theirs
         if key in seen:
             if not away:
                 others.append(mtime - TOGETHER_S)       # unfinished too: what stopped together with it did not go on
             continue
         second = bool(away) or v == "open" and not first
-        if not second:
+        told = seen.get(theirs if own else mine_key) if v == "stopped" else None
+        if not second and not told:                     # one told before may yet be left out (`_went_on`)
             mine, last = mine + 1, mtime
         found.append(_Stop(name, f, sid, mtime, v, st, key, names, higher, str(away or ""),
-                           bool(stood) and _same(stood, folders[0]), second))
+                           bool(stood) and _same(stood, folders[0]), second, told if isinstance(told, dict) else None))
     return lost
+
+
+def _went_on(s: _Stop, found: list[_Stop], me: str, folders: list[Path]) -> bool:
+    """Whether what became of this stop is known from elsewhere: the conversation that was told of it has stopped too (it
+    is offered itself, and its page names the one before it), or its tool has handed over to `me` since."""
+    by, at = (s.told or {}).get("by"), (s.told or {}).get("at")
+    if not by or not isinstance(at, (int, float)):
+        return False
+    return any(x is not s and x.tool == by and x.sid and x.sid == s.told.get("by_session") for x in found) \
+        or _handed_over(by, me, at, _main_tree(folders[-1]))
+
+
+def _handed_over(by: str, me: str, since: float, root: Path) -> bool:
+    """A handoff from `by` to `me` (or to any) written after `since`."""
+    try:
+        for f in (root / ".ccx" / "handoffs").glob("*.md"):
+            if f.stat().st_mtime > since:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    m = handoff_files._HEAD.match(fh.readline(400))
+                if m and m[1] == by and m[2] in (me, "any"):
+                    return True
+    except OSError as e:
+        hooktimeout.note(e, "takeover handoffs")        # not known: the stop is told
+    return False
 
 
 def _ranked(found: list[_Stop]) -> list[_Stop]:
@@ -827,7 +857,9 @@ def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[
         if not found:
             raise
         late = True
-    found = _ranked(found)
+    gone = [s for s in found if _went_on(s, found, me, folders)]
+    others += [s.mtime - TOGETHER_S for s in gone if not s.away]         # as in _of_tool
+    found = _ranked([s for s in found if s not in gone])
     shown, rest = (found, []) if every is not None else (found[:SHOW], found[SHOW:])
     others += [x.mtime - TOGETHER_S for x in rest if not x.away]         # as in _of_tool
     return shown, others, late, len(rest) or (None if unseen else 0)
