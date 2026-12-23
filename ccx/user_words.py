@@ -5,6 +5,7 @@ snapshot lives beside prompt.md, which already contains the task's private text.
 """
 from __future__ import annotations
 
+import sys
 import time
 from pathlib import Path
 
@@ -28,6 +29,22 @@ def sanitize(text: str) -> str:
 def _read(path: Path) -> str:
     with path.open(encoding="utf-8", newline="") as stream:
         return stream.read()
+
+
+def _say_unreadable(file: str, e: Exception) -> None:
+    name = " ".join(file.split())
+    print(f"ccx: --user-words-file {name if len(name) <= 200 else name[:200] + '...'} could not be read "
+          f"({getattr(e, 'strerror', None) or type(e).__name__}): the run goes on without the person's own words. "
+          "It takes the path of a file, not the text itself", file=sys.stderr, flush=True)
+
+
+def look(file: str) -> None:
+    """Before `--bg` detaches: say here that the file cannot be read, for the detached run only tells its log."""
+    try:
+        if not Path(file).is_fifo():            # a pipe can be read once, and that is the detached run's
+            _read(Path(file))
+    except (OSError, UnicodeError, ValueError) as e:
+        _say_unreadable(file, e)
 
 
 def _save(path: Path, text: str) -> None:
@@ -67,7 +84,9 @@ def capture(req, cfg: dict, p, run_dir: Path, previous: dict | None) -> tuple[st
             source = req.caller
         else:
             return "", empty
-    except (OSError, UnicodeError, ValueError):
+    except (OSError, UnicodeError, ValueError) as e:
+        if req.user_words_file:             # the person named it: the run goes on without it, but says so (#1670)
+            _say_unreadable(req.user_words_file, e)
         return "", empty
     text = sanitize(raw)
     if not text.strip():

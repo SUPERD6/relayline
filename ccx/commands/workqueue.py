@@ -16,14 +16,14 @@ from ..budget_hold import Holds
 from ..config import load_config, paths
 from ..delegate import Request, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
-from ..learn import _no_price, cost_unknown
+from ..learn import SkillError, _no_price, cost_unknown
 from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, finish_done, settlement
 from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
 from ..receipt import compact
 from ..stop import DispatchStopped, queue_runner
 from ..verdicts import receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
-from .common import _caller, _out, resolve
+from .common import _caller, _out, resolve, user_file
 
 
 def cmd_q(a) -> int:
@@ -33,7 +33,8 @@ def cmd_q(a) -> int:
     root = _root(a)
     if a.q_cmd == "add":
         if a.plan:
-            plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+            with user_file(a.plan, "--plan"):
+                plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
             out = wq.add_plan(root, plan, request_id=a.request_id)
             tasks = plan if isinstance(plan, list) else (plan.get("tasks") or plan.get("pieces") or [])
             told = plan_check.warnings(tasks, load_config(paths()), lambda n, t: f"plan task {t.get('id') or n}")
@@ -504,7 +505,16 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 "_self_first_request_source": "queue", "_user_force": user_force}
         if not spec["minutes"]:
             spec["clarity"] = "goal"                       # switch on routing even without an estimate
-        kw, route = resolve(spec, caller, p, cfg)
+        try:
+            kw, route = resolve(spec, caller, p, cfg)
+        except SkillError as e:
+            # #1565: the installed skill is broken, which every piece meets: nothing started, no failure counted
+            why = f"the installed skill is broken, nothing new was started: {e}"
+            wq.update(root, it["id"], summary=why[:300])
+            if got is not None:
+                got["stop"] = {"stopped": "backpressure", "kind": "env", "run": None,
+                               "ask": f"{why}; then run `ccx q run` again"}
+            return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why}
         if kw is None:
             wq.update(root, it["id"], summary=route.get("advice"))
             return {"id": it["id"], "status": it.get("status", "todo"), "skipped": route.get("advice")}
@@ -605,6 +615,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             out["for_the_person"] = res["for_the_person"]
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
+        if route.get("not_considered"):                  # an older installed task-routing copy (#1565)
+            out["not_considered"] = route["not_considered"]
         if unknown or it.get("cost_unknown"):
             out["cost_unknown"] = True
         if why:

@@ -15,7 +15,7 @@ ccx run --user-words-file request.txt --mode write "Implement the requested inte
 `--user-words-file PATH` explicitly opts in for that run, regardless of `delegate.user_words`.
 It takes a UTF-8 file and has priority over automatic capture. Relative paths are resolved from the
 directory where `ccx run` is invoked, including background runs. An unavailable or unreadable source
-adds no section and does not fail the delegation.
+adds no section and does not fail the delegation; for a file you named, stderr says so.
 
 With `delegate.user_words = true` and a Claude Code lead, ccx reads the latest real user message from
 the lead conversation, using the existing transcript locator. A known lead session ID wins; otherwise
