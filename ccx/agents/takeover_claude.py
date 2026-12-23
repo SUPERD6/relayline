@@ -8,6 +8,8 @@ usage-limit record (counted read-only on local sessions, 2026-12-16) carries `is
 "rate_limit"` and `apiError`; other API errors seen: `server_error`, `authentication_failed`, `unknown`."""
 from __future__ import annotations
 
+import os
+import re
 import time
 from collections.abc import Iterable
 from pathlib import Path
@@ -20,6 +22,8 @@ WORK = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "PowerShell", "Tas
 _WORK = (*(f'"{x}"'.encode() for x in sorted(WORK)), b'apply_patch"')     # a line without one is not parsed
 NO_REPLY = "No response requested."      # written by Claude Code itself when it reopens a cut-off session: not a finish
 CHANGES = {"Edit", "Write", "MultiEdit", "NotebookEdit"}       # those that name the file they change
+SHELLS = {"Bash", "PowerShell"}
+_CD = re.compile(r"""\s*(?:cd|Set-Location)\s+(?:/d\s+|-(?:Literal)?Path\s+)?("[^"]+"|'[^']+'|[^\s;&|]+)""", re.I)
 ASK = {"AskUserQuestion", "ExitPlanMode"}
 PARENT_ENV = ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")   # set for a process Claude Code started (its Bash tool)
 
@@ -30,6 +34,13 @@ def _text(content) -> str:
     if isinstance(content, list):
         return "\n".join(str(c.get("text") or "") for c in content if isinstance(c, dict) and c.get("type") == "text")
     return ""
+
+
+def _went(command) -> str:
+    """The folder a command first goes to (`cd <folder> && ...`), as written: the log's `cwd` does not follow it."""
+    m = _CD.match(command) if isinstance(command, str) else None
+    to = m[1].strip("\"'") if m else ""
+    return re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:/", to) if os.name == "nt" else to      # Git Bash writes D:\x as /d/x
 
 
 def _head(f: Path, deadline: float):
@@ -126,6 +137,9 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
                 st["turn"] = "asking" if uses[-1] in ASK else "open"
                 tk.changed(st, (c["input"].get("file_path") or c["input"].get("notebook_path") for c in blocks
                                 if c.get("name") in CHANGES and isinstance(c.get("input"), dict)))
+                for c in blocks:
+                    if c.get("name") in SHELLS and isinstance(c.get("input"), dict):
+                        tk.ran_in(st, _went(c["input"].get("command")))
             elif text.strip() and not (text.strip() == NO_REPLY and msg.get("model") == "<synthetic>"):
                 st["turn"] = "done"
         st["cwd"] = cwd or st["cwd"]                    # after `begin`, which keeps the folder of the turn before

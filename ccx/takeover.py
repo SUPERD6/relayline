@@ -53,6 +53,8 @@ OWN_QUIET_S = 120                   # #1693: the same tool's own unfinished turn
 OLDER_QUIET_S = 30 * 60     # an unfinished turn with no stop mark, not in the newest session: counts once this quiet
 LOOK = 12                   # sessions here of one tool judged at most, newest first
 SHOW = 2                    # stops shown at one start at most: the person picks
+TOGETHER_S = 10 * 60        # stops with no longer gap between them are one event (the limit hits every window at once)
+LIST_S = 10.0               # `ccx handoff --unfinished`: a person waits for it, so it looks at everything
 STEP_S = 1.0                # this step's own share of the session-start time limit (#1741: 0.03 s idle on a Windows
                             # desktop, up to 0.32 s with every core busy, so 0.5 s left too little margin)
 SEEN_DAYS = 14
@@ -278,10 +280,10 @@ def find_on(fh, start: int, end: int, needles: tuple[bytes, ...], wanted) -> int
 
 def blank() -> dict:
     return {"turn": None, "work": False, "ask": "", "why": "", "marks": False, "key": "", "at": "", "full": False,
-            "final": None, "files": [], "cwd": "", "begun": False, "before": None, "unseen": True}
+            "final": None, "files": [], "dirs": [], "cwd": "", "begun": False, "before": None, "unseen": True}
 
 
-_LEFT = ("ask", "key", "why", "files", "cwd")          # what is kept of an unfinished turn when the next one begins
+_LEFT = ("ask", "key", "why", "files", "dirs", "cwd")  # what is kept of an unfinished turn when the next one begins
 
 
 def begin(st: dict, **turn) -> None:
@@ -296,7 +298,7 @@ def begin(st: dict, **turn) -> None:
             left = {k: st[k] for k in _LEFT}
         else:
             left, unseen = st["before"], st["unseen"]
-    st.update(turn="open", work=False, ask="", why="", files=[], begun=True, before=left, unseen=unseen)
+    st.update(turn="open", work=False, ask="", why="", files=[], dirs=[], begun=True, before=left, unseen=unseen)
     st.update(turn)
 
 
@@ -340,6 +342,12 @@ def changed(st: dict, names) -> None:
     for x in names:
         if isinstance(x, str) and x and x not in st["files"]:
             st["files"] = [*st["files"][-99:], x]
+
+
+def ran_in(st: dict, folder: str) -> None:
+    """Note where a command of this turn went by itself, when the log's `cwd` does not follow it; "" when it went
+    nowhere, or does not say (the last 60)."""
+    st["dirs"] = [*st["dirs"][-59:], folder]
 
 
 def stamp(e: dict, st: dict) -> None:
@@ -534,6 +542,9 @@ class _Stop:
     key: str
     where: tuple                    # names of the projects it worked on, below the folder it was opened in
     above: bool                     # opened further up than this workspace
+    away: str                       # opened here, but at work in this folder, outside the one it was opened in
+    here: bool                      # it stood in the very folder that is starting now, not in one below it
+    second: bool                    # offered only when a place is left (`_of_tool`)
 
 
 def _folder(text, base: str = "") -> Path | None:
@@ -582,16 +593,65 @@ def projects(st: dict, opened: Path) -> list[tuple[Path, Path]]:
     return [(d, _project_of(d, opened)) for d in dirs[-20:]]
 
 
+def _away(st: dict, opened: Path) -> Path | None:
+    """The project outside the folder a session was opened in that its unfinished turn was at, when nothing of that
+    turn is inside: by where it stood when it stopped, else the files it changed, else where most of its commands
+    went (one real session stood in its own folder while all it did was `cd` somewhere else and temp files, #1790)."""
+    opened = Path(os.path.realpath(opened))
+    if projects(st, opened):
+        return None
+    cwd = _folder(st["cwd"] or ".", str(opened))
+    if cwd and not _within(cwd, opened):
+        dirs = [cwd]
+    else:
+        dirs = [f.parent for f in (_folder(x, str(opened)) for x in st["files"]) if f and not _scratch(f, opened)]
+        if not dirs:
+            real = {x: _folder(x, str(opened)) for x in dict.fromkeys(st["dirs"]) if x}
+            real = {x: d for x, d in real.items() if d and d.is_dir() and not _scratch(d, opened)}
+            dirs = [real[x] for x in st["dirs"] if x in real]
+            if 2 * len(dirs) <= len(st["dirs"]) and not any(_within(d, opened) for d in dirs):
+                return None
+    if not dirs or any(_within(d, opened) for d in dirs):
+        return None
+    top = (scope(dirs[-1]) or [dirs[-1]])[-1]
+    return None if _same(_main_tree(top), _main_tree((scope(opened) or [opened])[-1])) else top
+
+
+def _scratch(d: Path, opened: Path) -> bool:
+    """A file written there says nothing of the project worked on: the temp folder, a tool's own folder in the home."""
+    import tempfile                                     # here: most starts never need it
+    home, temp = Path.home().resolve(), Path(os.path.realpath(tempfile.gettempdir()))
+    return _within(d, temp) and not _within(opened, temp) \
+        or _within(d, home) and not _same(d, home) and not _within(opened, d) \
+        and d.parts[len(home.parts)].startswith(".")
+
+
+def _main_tree(top: Path) -> Path:
+    """The main checkout of a worktree (its `.git` is a file naming `<main>/.git/worktrees/<name>`), else `top`."""
+    try:
+        if (top / ".git").is_file():
+            to = Path(top, (top / ".git").read_text(encoding="utf-8").partition("gitdir:")[2].strip())
+            if to.parent.name == "worktrees" and to.parents[1].name == ".git":
+                return Path(os.path.realpath(to.parents[2]))
+    except (OSError, ValueError):
+        pass
+    return top
+
+
 def _worked_here(folders: list[Path], worked: list[tuple[Path, Path]]) -> bool:
     """Was it this workspace? Its own project, or a folder below the one we are in that is no project of its own."""
     start, top = folders[0], folders[-1]
     return any(_same(root, top) or _within(d, start) and _within(start, root) for d, root in worked)
 
 
-def _names(opened: Path, worked: list[tuple[Path, Path]]) -> tuple:
+def _names(opened: Path, worked: list[tuple[Path, Path]], stood: str) -> tuple:
+    """What to call the (at most two) projects last worked on: a repository by its top, anything else, and the
+    folder it `stood` in, by the whole way there from `opened` (the first folder on that way says too little)."""
     opened = Path(os.path.realpath(opened))
-    return tuple(dict.fromkeys(str(Path(*root.parts[len(opened.parts):])) for _, root in reversed(worked)
-                               if not _same(root, opened)))[:2]
+    cwd = _folder(stood or ".", str(opened))
+    called = (d if cwd and _same(d, cwd) or not (root / ".git").exists() else root
+              for d, root in reversed(worked) if not _same(root, opened))
+    return tuple(dict.fromkeys(str(Path(*x.parts[len(opened.parts):])) for x in called))[:2]
 
 
 def above(folders: list[Path]) -> list[Path]:
@@ -606,15 +666,17 @@ def above(folders: list[Path]) -> list[Path]:
 
 
 def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, skip, own: bool,
-             found: list[_Stop], others: list[float]) -> None:
+             found: list[_Stop], others: list[float], every: bool = False) -> None:
     """Add this tool's unfinished turns here to `found`, newest first, and the times of its other sessions here to
     `others`. The newest session counts with or without a stop mark; an older one without a mark only once it is
-    quiet for OLDER_QUIET_S (another window may still be working)."""
+    quiet for OLDER_QUIET_S (another window may still be working), and then only `second`, like one that was at work
+    somewhere else (`_away`): they take the places no other needs. Stops at LOOK sessions, or at SHOW and all that
+    stopped together with those; `every`: neither, and what was shown before counts too."""
     up = above(folders)
     at_top = {os.path.normcase(x) for x in up}
-    newest, seen, mine, looked = True, _seen(p), 0, 0
+    newest, seen, mine, looked, last = True, {} if every else _seen(p), 0, 0, 0.0
     for f, sid, mtime, size, opened in rd.find(folders, deadline, skip, up):
-        if looked >= LOOK or mine >= SHOW:
+        if not every and (looked >= LOOK or mine >= SHOW and last - mtime > TOGETHER_S):
             return
         check(deadline)
         f, sid = Path(f), str(sid or "")
@@ -622,7 +684,9 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
             st = rd.read(f, int(size), deadline)
             v, higher = verdict(st), os.path.normcase(opened) in at_top
             worked = projects(st, opened) if v else []
-            names = () if higher else _names(opened, worked)
+            names = () if higher else _names(opened, worked, st["cwd"])
+            stood = _folder(st["cwd"] or ".", str(opened)) if v else None
+            away = _away(st, opened) if v and not higher else None
         except (_Late, hookbudget.Exhausted):
             raise
         except Exception as e:  # noqa: BLE001 — one damaged file must not hide the others
@@ -642,16 +706,32 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
         if key in seen:
             others.append(mtime)
             continue
-        mine += 1
-        found.append(_Stop(name, f, sid, mtime, v, st, key, names, higher))
+        second = bool(away) or v == "open" and not first
+        if not second:
+            mine, last = mine + 1, mtime
+        found.append(_Stop(name, f, sid, mtime, v, st, key, names, higher, str(away or ""),
+                           bool(stood) and _same(stood, folders[0]), second))
 
 
-def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[[], str]) -> tuple[list, list, bool]:
-    """(the unfinished turns to offer, newest first and at most SHOW; the times of the other sessions here; whether
-    time ran out before all were looked at, which with nothing found is raised as Late). A tool
-    that started this process, or whose reader fails, is left out. `me`'s own sessions (#1693) are looked at only when
-    `starting()` names the conversation now starting (it is left out): its parent variables are then this very
-    conversation's, so they do not leave it out."""
+def _ranked(found: list[_Stop]) -> list[_Stop]:
+    """In the order to offer them: `second` ones last, then newest first; among those that stopped together (no gap
+    over TOGETHER_S: which came last says nothing) the ones that stood in this very folder first."""
+    out, event, before = [], 0, None
+    for s in sorted(found, key=lambda x: (not x.second, x.mtime, x.sid), reverse=True):
+        if before and (before.second != s.second or before.mtime - s.mtime > TOGETHER_S):
+            event += 1
+        out.append((event, not s.here, len(out), s))
+        before = s
+    return [x[-1] for x in sorted(out, key=lambda x: x[:3])]
+
+
+def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[[], str],
+           every: bool = False) -> tuple[list, list, bool, int]:
+    """(the unfinished turns to offer, `_ranked`, at most SHOW unless `every`; the times of the other sessions here;
+    whether time ran out before all were looked at, which with nothing found is raised as Late; how many more
+    unfinished turns were seen). A tool that started this process, or whose reader fails, is left out. `me`'s own
+    sessions (#1693) are looked at only when `starting()` names the conversation now starting (it is left out): its
+    parent variables are then this very conversation's, so they do not leave it out."""
     found, others, late = [], [], False
     try:
         for name, rd in readers(me, own=True):
@@ -660,7 +740,8 @@ def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[
             if not sid if own else any(os.environ.get(k) for k in rd.parent_env):
                 continue
             try:
-                _of_tool(name, rd, folders, deadline, p, frozenset({sid} if own else ()), own, found, others)
+                _of_tool(name, rd, folders, deadline, p, frozenset({sid} if own else ()), own, found, others,
+                         every)
             except (_Late, hookbudget.Exhausted):
                 raise
             except Exception as e:  # noqa: BLE001 — one tool's reader must not hide another's stop
@@ -669,8 +750,10 @@ def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[
         if not found:
             raise
         late = True
-    found.sort(key=lambda x: (x.mtime, x.sid), reverse=True)
-    return found[:SHOW], others + [x.mtime for x in found[SHOW:]], late
+    found = _ranked(found)
+    shown, rest = (found, []) if every else (found[:SHOW], found[SHOW:])
+    oldest = min((x.mtime for x in shown), default=0.0)     # what stopped together with these did not go on with them
+    return shown, others + [x.mtime for x in rest if x.mtime - oldest > TOGETHER_S], late, len(rest)
 
 
 def _note(s: _Stop, others: list[float], p, lang: str) -> str:
@@ -678,6 +761,7 @@ def _note(s: _Stop, others: list[float], p, lang: str) -> str:
     conversation here may have gone on with it."""
     from .lang import say
     out = [say("takeover_note_above", p, lang=lang)] if s.above else \
+        [say("takeover_note_away", p, lang=lang, where=_quote(s.away))] if s.away else \
         [say("takeover_note_where", p, lang=lang, where=_quote(", ".join(s.where)))] if s.where else []
     if any(t > s.mtime for t in others):
         out.append(say("takeover_note_newer", p, lang=lang))
@@ -722,7 +806,7 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
 
     if _continues(given()):                             # its own earlier turns are its own context
         return ""
-    stops, others, late = _stops(me, folders, p, deadline, starting)
+    stops, others, late, more = _stops(me, folders, p, deadline, starting)
     if not stops:
         return ""
     _pending = [{"key": s.key, "from": s.tool, "session": s.sid, "by": me,
@@ -732,8 +816,27 @@ def notice(me: str, folders: list[Path], p, hook: dict | None = None, deadline: 
         out = _say(stops[0], me, others, p, lang)
     else:
         one, two = (_say(s, me, others, p, lang, row=True) for s in stops)
-        out = say("hint_takeover_two", p, lang=lang, one=one, two=two)
+        out = say("hint_takeover_two", p, lang=lang, one=one, two=two, more=say(
+            "takeover_more", p, lang=lang, n=more, cmd=f"ccx handoff --unfinished --to {me}") if more else "")
     return out + ("\n" + late_line(me, p, given()) if late else "")       # #1741: what was not looked at is said
+
+
+def unfinished(me: str, session: str, cwd: Path, p) -> str:
+    """`ccx handoff --unfinished`: every unfinished turn of the last 72 h about this folder, shown before or not, a line
+    each; read-only, marks nothing. `me`: who will take one over ("user": a person's own terminal); `session`: `me`'s
+    own current one, "" when not known (then it is told by having been written to just now)."""
+    from .lang import current, say
+    lang = current(p)
+    folders = scope(cwd)
+    try:
+        stops, others, late, _ = _stops(me, folders, p, time.monotonic() + LIST_S, lambda: session or "-", True) \
+            if folders else ([], [], False, 0)
+    except _Late:
+        stops, others, late = [], [], True
+    to = me if known(me) else "any"
+    out = [f"{i}. " + _say(s, to, others, p, lang, row=True) for i, s in enumerate(stops, 1)]
+    return "\n".join([say("takeover_list" if out else "takeover_list_none", p, lang=lang, n=len(out)), *out,
+                      *([say("takeover_list_late", p, lang=lang)] if late else [])])
 
 
 def scope(cwd: Path) -> list[Path]:

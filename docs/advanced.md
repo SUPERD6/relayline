@@ -47,7 +47,7 @@ and [Measured](measured.md). They are historical results on older code, not a te
 | `show` | show a run: `--full`, `--wait [SECONDS]`, `--any` for several ids | Shipped |
 | `ui` | live page: `--project`, `--no-open`, `--port`, `--days`, `--export FILE`, `--demo`, `--keep`; `--workbench` opens the [workbench](workbench.md) instead, where a reply, an accept or a return is previewed, then written on a second click (experimental) | Shipped (`--workbench`: experimental) |
 | `mem` | shared memory: `add`, `verify`, `search`, `stale`, `delta`, `show`, `status`, `compact`, `kinds`, `report`, `suggest`, `suggestions`, `accept`, `reject` | Shipped; the note-following effect is Measured ([seven-cores A/B](research/2026-10-24-seven-cores-ab.md) §2.1: 9/9 vs 0/9, 3 tasks; hub memory through start hooks not tested) |
-| `handoff` | pass the baton to the other lead: `--to` (required), `--by`, `--file`, `--next`, `--title`, `--from-transcript` (builds it from the old session file; with `--session`, `--skip-session`, `--no-model`, `--max-chars`), `--cwd`; `--minutes`, `--difficulty`, `--risk` only with `lead.model_by_task` | Shipped |
+| `handoff` | pass the baton to the other lead: `--to` (required), `--by`, `--file`, `--next`, `--title`, `--from-transcript` (builds it from the old session file; with `--session`, `--skip-session`, `--no-model`, `--max-chars`), `--unfinished` (read-only: lists every piece of work that stopped mid-task in this folder in the last 72 h), `--cwd`; `--minutes`, `--difficulty`, `--risk` only with `lead.model_by_task` | Shipped |
 | `demo` | `ccx ui` on made-up data, no account needed: `--no-open`, `--port`, `--export`, `--dir`, `--keep`, `--workbench` (experimental) | Shipped |
 
 ### Memory and context

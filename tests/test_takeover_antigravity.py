@@ -102,7 +102,8 @@ class TestNotice(Base):
 
     def test_an_error_reading_like_a_usage_limit_is_said(self):
         self.conversation(user(ASK), step(EDIT), result(), step(RUN, i=3),
-                          result(i=4, error="You have reached your usage limit."))
+                          result(i=4, error="Individual quota reached. Please upgrade "
+                                 "your subscription to increase your limits. Resets in 2h10m19s."))   # a real one's words
         out = self.delta()
         self.assertIn(OPEN, out)
         self.assertIn("usage limit was full", out)

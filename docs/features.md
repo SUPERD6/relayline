@@ -951,7 +951,7 @@ main checkout of a worktree, another worktree, a repository further up, or the h
 began in exactly one of those folders (its recorded `cwd`), or when it was opened in a folder further up (as far as the
 home folder) and its unfinished turn last worked in this workspace: the folder it stood in when it stopped, or, when
 that is still the folder it was opened in or one outside it, where the files it changed are (#1790). When the new tool is opened in that
-folder further up as well, the notice names the project; conversations opened in a project below are not looked for from there. The deciding part at
+folder further up as well, the notice names the project (its folder all the way, not only the first one on the way there); conversations opened in a project below are not looked for from there. The deciding part at
 most 1 s, no model, no network (one search back in a file reads at most 16 MB); when that time (or the hook's own limit) runs out first, it says so (after a stop it did find, if any) in
 one line with the read-only `ccx handoff --from-transcript ... --print` commands to look, each ready to run, rather than nothing (#1741); for this tool's own earlier conversation the command adds `--skip-session <this conversation>`, so it reads that one and not the conversation just started. It speaks only when a session's last turn changed files or ran
 commands (Codex reads files by running commands, so a Codex turn that read files counts) and then ended on a
@@ -959,7 +959,10 @@ usage limit or an error ("stopped mid-task": read, check `git status` / `git dif
 continue), or has no finish mark at all ("crashed, closed, or still running": read only, and ask whether that session
 is stopped before changing files; a full usage window is said, but without a finish mark it is never taken as
 stopped). Requests after that turn which did no work of their own (the limit hit again at once) do not hide it, unless one was
-answered or stopped by the person (#1790; in Codex, where a stop by the person looks like a closed window, the notice asks). Two such stops are listed in a line each and the person picks; more come at the next start. When a
+answered or stopped by the person (#1790; in Codex, where a stop by the person looks like a closed window, the notice asks). Two such stops are listed in a line each and the person picks; when more were seen, the notice says how many and gives
+`ccx handoff --unfinished` (read-only, marks nothing), which lists all of the last 72 hours; the rest also come at the next start. The two places go to
+the newest that stopped at work here; of several that stopped within minutes of each other, the one that stood in this very folder comes first.
+An older one with no finish mark, and one opened here whose work was somewhere else (the notice then names that place), get a place only when no other needs it. When a
 newer conversation exists here, the notice says that it may have gone on with the work. An older conversation with no finish mark counts only
 once quiet for 30 minutes. A finished turn, a turn the person stopped (Esc / Ctrl+C; Codex writes a closed window the same way, so
 there the notice says it cannot tell and asks), one waiting on the

@@ -17,6 +17,7 @@ S2 = "66666666-1d2b-4c3d-9e4f-001122334455"
 S3 = "77777777-1d2b-4c3d-9e4f-001122334455"
 STOPPED = "claude's session in this folder stopped mid-task"
 OPEN = "claude's session in this folder is mid-task with no finish mark"
+AWAY = "what it was working on when it stopped is elsewhere"
 ABOVE = "opened in a folder further up"
 NEWER = "There is a newer conversation here since"
 TWO = "two pieces of work stopped mid-task here"
@@ -135,6 +136,108 @@ class TestOpenedFurtherUp(Tree):
         out = self.at(self.up, "claude", hook={"source": "startup", "session_id": "new-conversation-0001"})
         self.assertIn("an earlier claude conversation in this folder", out)
         self.assertIn("it was working on: two.", out)
+
+    def test_the_name_goes_all_the_way_to_the_folder_it_stood_in(self):
+        """The first folder on the way ("plain") would not say which project."""
+        self.opened_up(*tool("Bash"), QUOTA_CLAUDE, cwd=self.plain / "deep")
+        self.assertIn(f"it was working on: {Path('plain', 'deep')}.", self.at(self.up))
+        self.opened_up(*edit(self.plain / "deep" / "n.md"), *edit(self.plain / "m.md"), *edit(self.one / "src" / "x.py"),
+                       *edit(self.one / "y.py"), QUOTA_CLAUDE, sid=S2)
+        self.assertIn("it was working on: one, plain.", self.at(self.up))
+
+    def in_one(self, *lines, cwd=None, **kw):
+        first, *rest = claude_lines(*lines, **{k: kw.pop(k) for k in ("ask",) if k in kw})
+        return self.claude([first, *({"cwd": str(cwd), **x} if cwd else x for x in rest)], folder=self.one, **kw)
+
+    def ran(self, command):
+        return [{"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "b1", "name": "Bash", "input": {"command": command}}]}}]
+
+    def test_opened_here_at_work_somewhere_else_says_where(self):
+        for i, (lines, cwd) in enumerate((
+                (tool("Bash"), self.two), (edit(self.two / "a.py"), None), (self.ran(f'cd "{self.two}" && make'), None))):
+            self.in_one(*lines, QUOTA_CLAUDE, cwd=cwd, sid=(S2, S3, CSID)[i])
+            self.assertIn(f"{AWAY}: {self.two};", self.at(self.one), i)
+
+    def test_what_is_partly_here_or_not_a_project_is_not_somewhere_else(self):
+        plan = self.up.parent / "home" / ".claude" / "plans" / "p.md"
+        for i, lines in enumerate(([*edit(self.two / "a.py"), *edit(self.one / "b.py")],
+                                   [*self.ran(f"cd {self.two} && make"), *self.ran("make")],     # half of them is not most
+                                   [*self.ran(f"cd {self.two} && make") * 3, *self.ran("cd src && make")],
+                                   [*self.ran(f"cd {self.two / 'not-there'} && make")], edit(plan))):
+            self.in_one(*lines, QUOTA_CLAUDE, sid=f"{i}" + S2[1:])
+            with mock.patch.dict(self.env, {"HOME": str(plan.parents[2]), "USERPROFILE": str(plan.parents[2])}):
+                out = self.at(self.one)
+            self.assertIn(STOPPED, out, i)
+            self.assertNotIn(AWAY, out, i)
+
+    def test_most_commands_and_temp_files_somewhere_else(self):
+        """The shape of the one real session of this kind: it stood in its own folder all along, its files all went to
+        the temp folder, and most of its commands began with `cd` to another project."""
+        temp = self.up.parent / "temp"
+        temp.mkdir()
+        self.in_one(*edit(temp / "note.md", "Write"), *self.ran(f"cd {self.two} && make") * 5, *self.ran("make"),
+                    QUOTA_CLAUDE)
+        with mock.patch.dict(self.env, {k: str(temp) for k in ("TMPDIR", "TEMP", "TMP")}):
+            self.assertIn(f"{AWAY}: {self.two};", self.at(self.one))
+
+    def test_many_that_stopped_together(self):
+        """One limit hits every window at once: the one that stood in this very folder is listed first, however the
+        seconds fell, and what has no place is counted, with the command that lists all."""
+        for i in range(3):
+            d = self.plain / f"p{i}"
+            d.mkdir()
+            self.claude(claude_lines(*({"cwd": str(d), **x} for x in (*tool("Bash"), QUOTA_CLAUDE)), ask=f"below {i}"),
+                        folder=self.plain, sid=f"{i}" + S2[1:], age=HOUR + 20 * i)
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="right here"), folder=self.plain, age=HOUR + 100)
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE, ask="long before"), folder=self.plain, sid=S3, age=9 * HOUR)
+        out = self.at(self.plain)
+        self.assertIn(TWO, out)
+        self.assertLess(out.index("right here"), out.index("below 0"))
+        self.assertIn("at least 2 more did not finish; to list them all: `ccx handoff --unfinished --to codex`", out)
+        self.assertNotIn(NEWER, out)
+        for _ in range(2):                                                       # read-only: the same every time
+            r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "handoff", "--unfinished", "--to", "codex"],
+                               cwd=self.plain, env=self.env, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            for x in ("in the last 72 h: 5 ", "1. claude", "right here", "below 2", "5. claude", "long before",
+                      f"--session {S3} --to codex --print"):
+                self.assertIn(x, r.stdout)
+        self.assertIn("below 1", self.at(self.plain))                             # and the rest come at the next start
+
+    def test_listing_nothing_and_leaving_out_the_conversation_that_asks(self):
+        self.claude(claude_lines(*TOOL), folder=self.plain, age=1)                # being written: the one that asks
+        def listed(**env):                                                        # noqa: E306
+            r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "handoff", "--unfinished", "--to", "claude"],
+                               cwd=self.plain, env={**self.env, **env}, capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+        self.assertIn("No unfinished work seen here", listed())
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE), folder=self.plain, age=HOUR, sid=S2)
+        self.claude(claude_lines(*TOOL, QUOTA_CLAUDE), folder=self.plain, age=HOUR)
+        out = listed(CLAUDE_CODE_SESSION_ID=CSID)
+        self.assertIn(S2, out)
+        self.assertNotIn(CSID, out)
+
+    def test_a_worktree_of_this_project_is_not_somewhere_else(self):
+        wt = self.up / "one-wt"
+        (self.one / ".git" / "worktrees" / "one-wt").mkdir(parents=True)
+        wt.mkdir()
+        (wt / ".git").write_text(f"gitdir: {self.one / '.git' / 'worktrees' / 'one-wt'}\n", encoding="utf-8")
+        self.in_one(*tool("Bash"), QUOTA_CLAUDE, cwd=wt)
+        self.assertNotIn(AWAY, self.at(self.one))
+
+    def test_places_go_first_to_what_stopped_at_work_here(self):
+        self.in_one(*edit(self.one / "a.py"), QUOTA_CLAUDE, ask="the real one", sid=S2, age=9 * HOUR)
+        self.in_one(*edit(self.two / "a.py"), QUOTA_CLAUDE, ask="elsewhere", sid=S3, age=3 * HOUR)
+        self.in_one(*edit(self.one / "a.py"), ask="no mark, older", sid="8" + S2[1:], age=4 * HOUR)
+        self.in_one(*edit(self.one / "a.py"), ask="no mark, newest", age=HOUR)
+        out = self.at(self.one)
+        self.assertLess(out.index("no mark, newest"), out.index("the real one"))
+        self.assertNotIn("elsewhere", out)
+        self.assertNotIn("no mark, older", out)
+        out = self.at(self.one)                                                  # the places left over, next time
+        self.assertLess(out.index("elsewhere"), out.index("no mark, older"))
 
     def test_opened_in_its_own_project_names_none(self):
         self.claude(claude_lines(*edit(self.one / "src" / "parser.py"), QUOTA_CLAUDE), folder=self.one)

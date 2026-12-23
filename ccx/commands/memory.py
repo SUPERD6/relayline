@@ -30,6 +30,12 @@ def cmd_handoff(a) -> int:
     if getattr(a, "receipt_status", False):
         _out(handoff_receipt.status(root, handoff_id=getattr(a, "handoff_id", None)))
         return 0
+    if getattr(a, "unfinished", False):     # read-only: what the takeover notice had no place for
+        from .. import takeover
+        from .common import lead_session_id
+        me = a.to if takeover.known(a.to) else _caller(None)
+        print(takeover.unfinished(me, (a.skip_session or [lead_session_id(me) or ""])[0], here, paths()))
+        return 0
     if getattr(a, "ack", None):
         by = a.by or _caller(None)
         if by == "user":
@@ -897,6 +903,8 @@ def register(sub) -> None:
     ho.add_argument("--print", action="store_true", help="with --from-transcript: print the assembled handoff and "
                     "write nothing (no handoff file, no suggested notes, never a model): for the lead taking over a "
                     "stopped session")
+    ho.add_argument("--unfinished", action="store_true", help="read-only: list every piece of work that stopped "
+                    "mid-task in this folder in the last 72 h, with the command to read each")
     adv.add_argument("--session", help="with --from-transcript: a specific session id instead of the newest")
     adv.add_argument("--skip-session", action="append", metavar="ID",
                      help="with --from-transcript: pass over this session (repeatable): the newest other one is read, "
