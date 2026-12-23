@@ -972,7 +972,10 @@ answered or stopped by the person (#1790; in Codex, where a stop by the person l
 the newest that stopped at work here; of several that stopped within minutes of each other, the one that stood in this very folder comes first.
 An older one with no finish mark, and one opened here whose commands, reads and changed files were all somewhere else (the notice then names that place; the temp folder does not count), get a place only when no other needs it. When a
 newer conversation exists here, the notice says that it may have gone on with the work. An older conversation with no finish mark counts only
-once quiet for 30 minutes. A finished turn, a turn the person stopped (Esc / Ctrl+C; Codex writes a closed window the same way, so
+once quiet for 30 minutes. A turn that ended with words while a command in the background, a sub-agent or a timer it had started itself
+was not seen to end counts as unfinished too: if that conversation is still open, Claude Code and Antigravity wake by themselves when it ends
+and go on (#1842). For this the notice looks at the last 256 KB of the log; `ccx run --carry-on` reads all of it.
+A finished turn, a turn the person stopped (Esc / Ctrl+C; Codex writes a closed window the same way, so
 there the notice says it cannot tell and asks), one waiting on the
 person's answer, one that only read files, and a stop older than 72 hours say nothing. The notice quotes the person's
 last request there (redacted, one line, marked as data) and gives one read-only command:
@@ -1037,8 +1040,11 @@ when:
 - it is not clear which conversation: none, several, or a newer one that may have gone on with it. The list comes with
   the answer; name it as `--carry-on claude:SESSION`, with the whole id;
 - a run has gone on with it already: `ccx resume` that one, or add `--again`;
-- the conversation may not have stopped: no end is written (a killed window, too), or it waits for your answer. Make sure,
-  then add `--old-stopped`;
+- the conversation may not have stopped: no end is written (a killed window, too), it waits for your answer, or a command, sub-agent
+  or timer it started at any time was not seen to end (#1842: it may still change files, and Claude Code and Antigravity, if still
+  open, go on by themselves when it ends; a server left running, or one that ended with a window closed by force, counts as well,
+  because no end was written). Make sure, then add `--old-stopped`. Not seen: a sub-agent of Codex's, and a process a command
+  left behind;
 - it was at work in another folder (another worktree of the same project is one): the answer names it and the command that
   goes on there;
 - ccx cannot tell in which one folder it was at work. It looks at the files changed and the commands run since the last

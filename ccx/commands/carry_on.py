@@ -268,8 +268,16 @@ def _read(p, tool: str, session: str, cwd: Path) -> tuple[Path, str, dict]:
 
 
 def _stopped(tool: str, session: str, st: dict | None) -> None:
-    """Its last turn ended, on a limit, an error, by the person or finished. One without an end may still be running,
-    and one that waits for an answer goes on when it gets it."""
+    """Its last turn ended, on a limit, an error, by the person or finished, and so did all it had started. A turn
+    without an end may still be running, one that waits for an answer goes on when it gets it, and what runs on in the
+    background changes files or, when it ends, wakes the one that started it. That is asked of the whole conversation,
+    not of its last turn alone: a needless question costs a word, two at once cost work."""
+    if st and st["going"]:
+        kinds = [x["kind"] for x in st["going"].values()]
+        what = ", ".join(f"{n} {k}{'s' if n > 1 else ''}" for k in dict.fromkeys(kinds) for n in (kinds.count(k),))
+        raise ValueError(f"{tool}'s conversation {session} started something that was not seen to end ({what}): it may "
+                         "still be running, and may go on by itself when that ends. Two at once would undo each other's "
+                         "edits, so nothing was started: make sure it is stopped, that too, then add --old-stopped")
     turn = st["turn"] if st else None
     if turn in ("stopped", "done", "interrupted"):
         return
