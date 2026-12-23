@@ -200,21 +200,24 @@ def _commands(value, out: list[str]) -> None:
             _commands(v, out)
 
 
+def settings(path: Path):
+    """What a .json or .toml settings file holds; None for an empty one. ValueError or OSError: ccx cannot read it."""
+    if not path.is_file() or path.stat().st_size > MAX_BYTES:
+        raise ValueError("not a file, or too large")
+    text = path.read_text(encoding="utf-8-sig")
+    if path.suffix == ".toml":
+        return tomllib.loads(text)
+    text = _COMMENT.sub(lambda m: m[1] or " ", text)       # comments and a last comma, as Gemini and Claude Code take it
+    return json.loads(_LAST_COMMA.sub(lambda m: m[1] or "", text)) if text.strip() else None
+
+
 def commands(path: Path) -> list[str] | None:
     """The commands and servers a settings file names, as written. None: ccx cannot read it as settings."""
     if path.suffix not in (".json", ".toml"):
         return None if path.suffix == ".rules" else []
     out: list[str] = []
     try:
-        if not path.is_file() or path.stat().st_size > MAX_BYTES:
-            return None
-        text = path.read_text(encoding="utf-8-sig")
-        if path.suffix == ".toml":
-            value = tomllib.loads(text)
-        else:                                       # with comments and a last comma, as Gemini and Claude Code take it
-            text = _COMMENT.sub(lambda m: m[1] or " ", text)
-            value = json.loads(_LAST_COMMA.sub(lambda m: m[1] or "", text)) if text.strip() else None
-        _commands(value, out)
+        _commands(settings(path), out)
     except (OSError, ValueError, RecursionError):
         return None
     return [x for x in dict.fromkeys(out) if x.strip()]

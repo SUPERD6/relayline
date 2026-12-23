@@ -151,7 +151,8 @@ def claude_invocation(*, model: str, effort: str, perm: list[str], cwd: Path, pr
         if cache_ttl in ("5m", "1h"):
             settings["promptCacheTtl"] = cache_ttl
         if stay_in is not None:
-            settings["permissions"] = {**(settings.get("permissions") or {}), "blockWritesOutsideWorkingDirectories": True}
+            own = settings.get("permissions")
+            settings["permissions"] = {**(own if isinstance(own, dict) else {}), "blockWritesOutsideWorkingDirectories": True}
         if read_guard:
             # read mode (#706): a PreToolUse hook checks each Bash command on its parsed arguments (ccx/readguard.py)
             # --settings sits above project and local settings, so a repo's `disableAllHooks: true` cannot switch

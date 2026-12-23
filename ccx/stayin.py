@@ -12,14 +12,13 @@ Its twin `blockReadsOutsideWorkingDirectories` is left alone: with it Claude Cod
 trace, inside the folder too (`python -c`, a here-document, `node -e`, `cd tests && pytest`; measured with 2.1.355)."""
 from __future__ import annotations
 
-import json
 import os
 import re
 from pathlib import Path
 
 _TOOLS = ("Read", "Grep", "Glob", "Edit", "Write", "NotebookEdit")
 # before Claude Code 2.1.317 `Read(*)` meant the same as `Read`
-BARE = {f"{t}{end}" for t in _TOOLS for end in ("", "(*)", "(**)")}
+BARE = {f"{t}{end}" for t in _TOOLS for end in ("", "()", "(*)", "(**)")}
 ALLOWED = ("--allowed-tools", "--allowedTools")
 BLOCKS_WRITES = (2, 1, 314)       # the first Claude Code with blockWritesOutsideWorkingDirectories
 
@@ -82,7 +81,7 @@ def narrow(perm: list[str], cfg: dict, files: list[Path]) -> None:
             kept += _split(perm[i])
             i += 1
     more = [_rule(str(claude_home() / "skills")), *(_rule(str(f), "") for f in files), *also_read(cfg)]
-    rules = [x for x in (*(k for k in kept if k not in BARE), *more) if x]
+    rules = [x for x in (*(k for k in kept if not _bare(k)), *more) if x]
     perm[:] = [*rest, *(["--allowed-tools", " ".join(rules)] if rules else [])]
 
 
@@ -90,28 +89,38 @@ def top_of(here: Path) -> Path | None:
     """The top of the repository `here` is in, when that is above it. Looked for on the disk, not asked of git, whose
     answer a repository's own settings and the environment can change. None for your home folder and what is above it:
     a home kept in git is not one task's repository."""
+    from .holds import is_repo
     home = Path.home().resolve()
     for d in (here, *here.parents):
-        if os.path.exists(d / ".git"):
+        if is_repo(d / ".git"):
             return None if d == here or d == home or d in home.parents else d
     return None
+
+
+def _bare(rule: str) -> bool:
+    return re.sub(r"\s", "", rule) in BARE
 
 
 def _opens(rule: str) -> bool:
     """Whether an allow rule may let a file tool out of the folder. When in doubt, yes."""
     name, _, spec = rule.strip().partition("(")
-    return name in (*_TOOLS, "*") and (not spec or rule.strip() in BARE or spec[0] in "/~\\" or ".." in spec or spec[1:2] == ":")
+    return name in (*_TOOLS, "*") and (not spec or _bare(rule) or spec[0] in "/~\\" or ".." in spec or spec[1:2] == ":")
 
 
-def _said(rules: list) -> str:
-    return ", ".join(str(x)[:80] for x in rules[:3]) + (f" and {len(rules) - 3} more" if len(rules) > 3 else "")
+def _said(rules: list[str]) -> str:
+    """Up to three of them, in one line that can be printed anywhere."""
+    text = ", ".join(x[:80] for x in rules[:3]) + (f" and {len(rules) - 3} more" if len(rules) > 3 else "")
+    return "".join(c if c.isprintable() else " " for c in text)
 
 
-def opened_by(perm: list[str], extra: dict, folders: list[Path]) -> list[str]:
-    """What else opens more than the folder: perm itself (before `narrow`), your own ~/.claude/settings.json, `extra`
-    (CCX_CLAUDE_SETTINGS) and the repository's settings in `folders` (those Claude loads in this run). An organization's
-    managed settings are not looked at."""
-    from .config import claude_home
+OWN, REPO = "your Claude settings", "the repository's Claude settings"
+UNREAD = object()          # a settings file that is there and ccx cannot read
+
+
+def opened_by(perm: list[str], found: list[tuple[str, object]]) -> list[str]:
+    """What else opens more than the folder: perm itself (before `narrow`) and the settings in `found` (whose they are,
+    what they hold or UNREAD). A repository's own words are not repeated. Not looked at: an organization's managed
+    settings, and your own hooks and skills, which can approve a tool too."""
     out, values = [], []
     for i, x in enumerate(perm):
         flag, _, joined = x.partition("=")
@@ -123,29 +132,25 @@ def opened_by(perm: list[str], extra: dict, folders: list[Path]) -> list[str]:
                 values.append(more)
         elif flag == "--add-dir":
             out.append("your permissions add folders with --add-dir")
-    if named := [r for v in values for r in _split(v) if r not in BARE and _opens(r)]:
+    if named := [r for v in values for r in _split(v) if not _bare(r) and _opens(r)]:
         out.append(f"your permissions allow {_said(named)}")
-    places = [("your Claude settings", claude_home() / "settings.json")]
-    places += [("the repository's Claude settings", d / ".claude" / n) for d in folders for n in ("settings.json", "settings.local.json")]
-    found = [("CCX_CLAUDE_SETTINGS", extra)]
-    for who, path in places:
-        try:
-            found.append((who, json.loads(path.read_text(encoding="utf-8-sig"))))
-        except FileNotFoundError:
-            continue
-        except (OSError, ValueError, RecursionError):
-            out.append(f"{who} could not be read")
     for who, data in found:
-        rules = data.get("permissions") if isinstance(data, dict) else None
+        if data is UNREAD:
+            out.append(f"{who} could not be read")
+            continue
+        data = data if isinstance(data, dict) else {}
+        rules = data.get("permissions")
         rules = rules if isinstance(rules, dict) else {}
         allow, more = ([x for x in v if isinstance(x, str)] if isinstance(v := rules.get(k), list) else []
                        for k in ("allow", "additionalDirectories"))
         if allow := [x for x in allow if _opens(x)]:
-            out.append(f"{who} allow {_said(allow)}")
+            out.append(f"{who} allow {'more than the folder' if who == REPO else _said(allow)}")
         if more:
-            out.append(f"{who} count {_said(more)} as inside")
+            out.append(f"{who} count {'other folders' if who == REPO else _said(more)} as inside")
         if rules.get("defaultMode") in ("auto", "bypassPermissions") and not any(a.startswith("--permission-mode") for a in perm):
             out.append(f"{who} set the mode {rules['defaultMode']}")
+        if who == REPO and data.get("hooks"):
+            out.append(f"{who} have hooks, which can approve a tool")
     return list(dict.fromkeys(out))
 
 

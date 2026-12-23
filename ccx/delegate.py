@@ -612,16 +612,27 @@ def stay_in_folder(perm: list[str], cfg: dict, cwd: Path, files: list[Path], rep
     """[claude_subagent] stay_in_folder: takes the bare file tools out of perm, leaving `files` readable; (what
     run.json says, what the start of Claude needs). repo_settings: this start loads the repository's own."""
     from .agents.claude import _extra_settings
+    from .config import claude_home
     from .readguard import parse_version
     from .workspace import canonical
     here = canonical(cwd)
     top = stayin.top_of(here)          # a task in a part of a repository: all of it is inside
     more = (top,) if top else ()
+    found = []
     try:
-        extra = _extra_settings()
+        found.append(("CCX_CLAUDE_SETTINGS", _extra_settings()))
     except (OSError, ValueError):      # the start itself says it
-        extra = {}
-    opened = stayin.opened_by(perm, extra, [here, *more] if repo_settings else [])
+        pass
+    places = [(stayin.OWN, claude_home() / "settings.json")]
+    if repo_settings:
+        places += [(stayin.REPO, d / ".claude" / n) for d in (here, *more) for n in ("settings.json", "settings.local.json")]
+    for who, path in places:
+        if os.path.lexists(path):
+            try:
+                found.append((who, repofiles.settings(path)))
+            except (OSError, ValueError, RecursionError):
+                found.append((who, stayin.UNREAD))
+    opened = stayin.opened_by(perm, found)
     stayin.narrow(perm, cfg, files)
     return stayin.holds(perm, parse_version(_claude_version()), opened), {"stay_in": more}
 
@@ -1954,7 +1965,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if cli == "claude" and stayin.wanted(cfg):
             record["stay_in_folder"], more = stay_in_folder(
                 perm, cfg, cwd, [p.memory_index, run_dir / GUIDANCE_FILE, *([ctx] if ctx else [])],
-                _loads_repo_settings(cfg, cli, req.mode, perm))
+                _loads_repo_settings(cfg, cli, req.mode, perm) or not setting_sources_check()[0])
             kw.update(more)
             record["stay_in_folder_inside"] = [str(x) for x in (cwd, *more["stay_in"])]
             if record["stay_in_folder"] not in ("on", record.get("stay_in_folder_warned")):
@@ -1962,7 +1973,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 print(f"ccx: warning: [claude_subagent] stay_in_folder is {record['stay_in_folder']}", file=sys.stderr, flush=True)
         elif "stay_in_folder" in record:           # Claude had it, another agent goes on
             record["stay_in_folder"] = f"off: {to} went on, and this setting is only for Claude"
-            record.pop("stay_in_folder_inside", None)
+            if record.pop("stay_in_folder_inside", None):
+                print(f"ccx: warning: [claude_subagent] stay_in_folder is {record['stay_in_folder']}", file=sys.stderr, flush=True)
         git_env_on = False
         if cli == "claude" and req.mode == "read":
             if (cfg.get("claude_subagent") or {}).get("read_deny_write_tools", True):
