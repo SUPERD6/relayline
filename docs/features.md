@@ -2063,6 +2063,8 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   same lock, before it commits or merges anything (#1254): one for the branch the project is on stops it (exit 2,
   nothing committed or merged, the same `unfinished`); its preview (not while an accept is running) says so and
   deletes nothing; a record that no longer matches is dropped once with `unfinished_cleared`, as in an accept.
+  `ccx autonomy merge` merges into the working tree the run was given from, a linked worktree or a submodule too; when it
+  cannot tell which one that was, it merges nothing and says so (#1289).
   Both layouts are recognized in run results, queues and acceptance, lane commits, automatic merging, check-trust
   grouping and UI project grouping, even after the setting changes. Inside placement is experimental: checked
   with fake agent CLIs and Git, not yet with real agent CLIs or Codex project trust inheritance.

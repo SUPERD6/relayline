@@ -1247,6 +1247,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   工作台的合并按钮也显示同样的 `next`。`ccx autonomy merge --apply`（含 L2 自动合并和运行后的 `--auto`）拿到同一把锁后，在提交、合并之前先看同样的记录（#1254）：
   有属于当前分支的就停下（退出码 2，什么都不提交、不合并，输出和上面一样的 `unfinished`）；不带 `--apply` 的预览只说、不删记录
   （有验收正在跑时不看）；记录对不上时和验收一样删掉并用 `unfinished_cleared` 提示一次。
+  `ccx autonomy merge` 合进派活时所在的那个工作树，项目是 linked worktree 或 submodule 时也一样；认不出是哪个就什么都不合并，并说明原因（#1289）。
   运行结果、队列跟踪与接收、lane 提交、自动合并、验收可信度分组和 UI 项目归类同时识别两种布局，改设置后也能识别已有运行。
   inside 仍为实验性：已用假智能体 CLI 和 Git 验证，尚未用真实智能体 CLI 或 Codex 项目信任继承验证。
 - 子智能体不能再派子智能体（`CCX_DEPTH`）。

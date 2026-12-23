@@ -1,0 +1,136 @@
+"""#1289: `ccx autonomy merge` merges into the working tree the run was given from, also when that is a linked worktree
+or a submodule, and under the same lock as `ccx q accept` there."""
+import json
+import shutil
+
+import pytest
+from test_autonomy import L2, git
+
+from ccx import accept, automerge, autonomy, cli, landing, projects, workspace
+from ccx.config import paths
+from ccx.workspace import full_tree, make_worktree, undo_snapshot
+
+RUN = "20261025-000000-abcd"
+
+
+def _init(at, branch):
+    at.mkdir(parents=True)
+    git(at, "init", "-q", "-b", branch)
+    (at / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git(at, "add", ".")
+    git(at, "commit", "-qm", "init")
+    return at
+
+
+def _linked(tmp_path):
+    main = _init(tmp_path / "main", "work")
+    git(main, "worktree", "add", "-q", "-b", "feature", str(tmp_path / "linked"))
+    return tmp_path / "linked", main, "feature"
+
+
+def _submodule(tmp_path):
+    source, above = _init(tmp_path / "source", "work"), _init(tmp_path / "above", "above-work")
+    git(above, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "part")
+    git(above, "commit", "-qm", "part")
+    git(above / "part", "config", "user.name", "t")
+    git(above / "part", "config", "user.email", "t@example.com")
+    git(above / "part", "checkout", "-qb", "part-work")          # `work` is its remote's default branch: protected
+    return above / "part", above, "part-work"
+
+
+def _run(project):
+    wt, p = make_worktree(project, RUN), paths()
+    (p.runs / RUN).mkdir(parents=True)
+    (p.runs / RUN / "undo.json").write_text(json.dumps(undo_snapshot(wt)), encoding="utf-8")
+    (wt / "a.py").write_text("x = 1\ny = 2\n", encoding="utf-8")
+    (p.runs / RUN / "run.json").write_text(json.dumps(
+        {"run_id": RUN, "ok": True, "kind": None, "state": "finished", "cwd": str(wt), "result": {"status": "done"},
+         "check": {"cmd": "true", "passed": True, "exit": 0}, "review": {"verdict": "pass"},
+         "checked_tree": full_tree(wt)}), encoding="utf-8")
+    return wt
+
+
+@pytest.fixture(params=[_linked, _submodule], ids=["linked worktree", "submodule"])
+def layout(request, tmp_path,):
+    return request.param(tmp_path)
+
+
+def test_it_merges_into_the_branch_the_run_was_given_from(layout):
+    project, other, branch = layout
+    _run(project)
+    was = git(other, "rev-parse", "HEAD"), git(other, "status", "--porcelain")
+    out = automerge.merge(paths(), RUN, L2, apply=True)
+    assert out["merged"] and out["into"] == branch, out
+    assert "y = 2" in (project / "a.py").read_text(encoding="utf-8")
+    assert git(project, "log", "-1", "--format=%s").startswith("Merge ccx/")
+    if other.name == "main":                         # (a submodule that moved on shows in the repository above it)
+        assert (git(other, "rev-parse", "HEAD"), git(other, "status", "--porcelain")) == was
+        assert (other / "a.py").read_text(encoding="utf-8") == "x = 1\n"
+
+
+def test_an_accept_there_keeps_it_out(layout):
+    project, _, _ = layout
+    _run(project)
+    with landing.landing(paths(), accept._top(project), "ccx q accept"):
+        out = automerge.merge(paths(), RUN, L2, apply=True)
+    assert not out["merged"] and "ccx q accept" in out["busy"]
+
+
+def test_undo_and_accept_take_the_same_lock_there(layout, monkeypatch):
+    project, _, _ = layout
+    wt = _run(project)
+    names = {landing._landing_name(accept._top(project)), landing._landing_name(autonomy._repo_of(wt)),
+             landing._landing_name(workspace.Path(undo_snapshot(project)["repo"]))}
+    assert len(names) == 1
+
+
+@pytest.mark.parametrize("location", ["sibling", "inside"])
+def test_an_ordinary_checkout_is_found_as_before(tmp_path, monkeypatch, location):
+    project = _init(tmp_path / "proj", "work")
+    monkeypatch.setattr(workspace, "worktree_location", lambda cfg: location)
+    wt = _run(project)
+    assert (".ccx" in wt.relative_to(tmp_path).parts) == (location == "inside")
+    assert autonomy._repo_of(wt) == workspace.canonical(project)
+
+
+def test_a_run_given_inside_another_run_s_worktree_goes_there(tmp_path):
+    outer = make_worktree(_init(tmp_path / "proj", "work"), "20261024-000000-aaaa")
+    assert autonomy._repo_of(_run(outer)) == workspace.canonical(outer)
+
+
+@pytest.mark.parametrize("now", ["gone", "another repository", "no repository"])
+def test_where_it_cannot_tell_it_says_so_and_merges_nothing(tmp_path, now):
+    linked, main, _ = _linked(tmp_path)
+    _run(linked)
+    shutil.rmtree(linked)
+    if now == "another repository":
+        _init(linked, "work")
+    elif now == "no repository":
+        linked.mkdir()
+    was = git(main, "rev-parse", "HEAD")
+    for apply in (False, True):
+        out = automerge.merge(paths(), RUN, L2, apply=apply)
+        assert not out["merged"] and not out["can_merge"]
+        assert any("cannot tell which working tree" in x and "linked" in x for x in out["why_not"]), out["why_not"]
+    assert git(main, "rev-parse", "HEAD") == was
+
+
+def test_the_command_goes_by_the_project_of_a_linked_worktree_the_catalog_does_not_list(tmp_path, capsys):
+    linked, main, branch = _linked(tmp_path)
+    wt = _run(linked)
+    projects.save(paths(), {"projects": [{"name": "main", "path": str(main), "aliases": [], "kind": "git"}]})
+    autonomy.set_level(paths(), "L2", "main", True)
+    (linked / ".ccx").mkdir(exist_ok=True)
+    (linked / ".ccx" / "autonomy.toml").write_text('level = "L0"\n', encoding="utf-8")
+    for named in ([], ["--project", "main"]):                # the working tree it would go into says no
+        assert cli.main(["autonomy", "merge", RUN, "--apply", *named]) == 2
+        out = json.loads(capsys.readouterr().out)
+        assert out["autonomy"]["level"] == "L0" and not out["merged"], out
+    (linked / ".ccx" / "autonomy.toml").unlink()
+    away = wt.rename(tmp_path / "away")
+    for named in ([], ["--project", "main"]):
+        assert cli.main(["autonomy", "merge", RUN, *named]) == 2 and "why_not" in json.loads(capsys.readouterr().out)
+    away.rename(wt)
+    assert cli.main(["autonomy", "merge", RUN, "--apply"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["autonomy"]["project"] == "main" and out["merged"] and out["into"] == branch, out
