@@ -100,6 +100,24 @@ def turn_folder(entry: dict) -> str | None:
     return folder if isinstance(folder, str) else None
 
 
+def turn_only_reads(entry: dict) -> bool | None:
+    """Whether a turn_context line says the turn may change no file; None for any other line, or one that does not say.
+    `permission_profile`, before that `sandbox_policy` (codex-rs/protocol/src/protocol.rs, main, 2026-12-23)."""
+    p = entry.get("payload") if entry.get("type") == "turn_context" else None
+    if not isinstance(p, dict):
+        return None
+    named, now, was = (x if isinstance(x, dict) else {} for x in (
+        p.get("active_permission_profile"), p.get("permission_profile"), p.get("sandbox_policy")))
+    if named.get("id") == ":read-only":         # as it comes; one the person made from it may let more
+        return True
+    if now.get("type"):
+        files = now.get("file_system") if isinstance(now.get("file_system"), dict) else {}
+        entries = files.get("entries") if files.get("type") == "restricted" else None
+        return isinstance(entries, list) and not any(isinstance(x, dict) and x.get("access") == "write" for x in entries)
+    kind = was.get("type") or was.get("mode")
+    return kind == "read-only" if kind else None
+
+
 def last_model(lines: list[str]) -> str:
     """The model of the last turn in these session lines, "" when there is none or it cannot be read."""
     for line in reversed(lines):

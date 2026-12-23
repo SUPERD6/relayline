@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import sys
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -105,8 +106,24 @@ def begin(p, a, held) -> dict | None:
     if a.bg:
         os.environ[ENV] = session
     a.brief, a.brief_file = [_task(tool, session, redacted(page, *_SECRETS) + _ran(st), said, words, sure)], None
-    a.mode, a.new, a.force = a.mode or "write", True, True      # asked for by name: no advice to do it oneself instead
+    _mode(p, a, tool, session, st, cwd)
+    a.new, a.force = True, True                 # asked for by name: no advice to do it oneself instead
     return {"from": tool, "session": session, "words": words}
+
+
+def _mode(p, a, tool: str, session: str, st: dict | None, cwd: Path) -> None:
+    """Not given: what could only read goes on only reading; what could change files, or does not say, may change them.
+    Either way that is said before anything starts."""
+    if a.mode:
+        return
+    from .. import ledger
+    ran = [r.get("mode") for r in ledger.rows(p) if not r.get("type") and r.get("run_id")
+           and session in (r.get("session_id"), *(r.get("sessions") or ()))]        # a run of ccx's: it knows
+    reads = ran[-1] == "read" if ran and ran[-1] else st and st["reads"]
+    a.mode = "read" if reads else "write"
+    print(f"ccx: {tool}'s conversation {session} could only read, so {a.to} only reads too; --mode write lets it change "
+          "files" if reads else f"ccx: {a.to} goes on with {tool}'s conversation {session} and may change files in "
+          f"{folderhold.tree(cwd)[0]} (--mode read: it only looks)", file=sys.stderr, flush=True)
 
 
 @contextmanager

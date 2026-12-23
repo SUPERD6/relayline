@@ -13,7 +13,9 @@ object a line with `type`, `status`, `source`, `step_index`, `created_at` (ISO, 
   PLANNER_RESPONSE  the model's step: `content` (its words, may be absent) and `tool_calls` [{name, args}];
   GENERIC           a tool's result; `status` ERROR with `error` (a string) when it failed;
   SYSTEM_MESSAGE / CHECKPOINT: not the conversation itself.
-Tools that change things: `edit_file` / `write_file` (args `Path`), `run_command` (`CommandLine`).
+Tools that change things: `edit_file` / `write_file` (args `Path`), `run_command` (`CommandLine`). Every argument that is
+text is itself JSON there: `"Path": "\\"C:\\\\\\\\w\\\\\\\\a.py\\""` (all 116 paths of files it changed on one machine, 2026-12-23);
+`_records` takes that off, and leaves a call written without it as it is.
 
 What it can tell: a turn whose last step is the model's words with no tool call is finished; any other turn that did
 work has no finish mark, so the notice is the read-only "may still be running, ask first" one, never "stopped" (no stop
@@ -90,7 +92,33 @@ def conversations(folders, since: float) -> list[tuple[float, int, Path, str, Pa
 
 
 def _records(lines) -> Iterator[dict]:
-    return (e for e in map(tk.parse_line, lines) if isinstance(e, dict))
+    for e in map(tk.parse_line, lines):
+        if not isinstance(e, dict):
+            continue
+        calls = e.get("tool_calls")
+        if isinstance(calls, list):
+            e["tool_calls"] = [{**c, "args": _bare(c["args"])} if isinstance(c, dict) and isinstance(c.get("args"), dict)
+                               else c for c in calls]
+        yield e
+
+
+def _bare(args: dict) -> dict:
+    """The arguments without the JSON around each text. None for one that begins so but has no end (cut off): what it
+    names is not known. A call with a text that is neither was written without it: nothing is changed."""
+    out = {}
+    for k, v in args.items():
+        out[k] = v
+        if not isinstance(v, str):
+            continue
+        try:
+            x = json.loads(v, strict=False)
+        except ValueError:
+            if not v.startswith('"'):
+                return args
+            x = None
+        if x is None or isinstance(x, str):
+            out[k] = x
+    return out
 
 
 def _started_by_ccx(f: Path, deadline: float = float("inf")) -> bool:
@@ -156,7 +184,9 @@ def _where(st: dict, e: dict) -> None:
     """The files a step changed and the folder its command ran in (`Cwd`, when the log gives one)."""
     for c in e.get("tool_calls") or []:
         args = c.get("args") if isinstance(c, dict) else None
-        if isinstance(c, dict) and c.get("name") in FILES and not (isinstance(args, dict) and args.get("Path")):
+        named = isinstance(args, dict) and (args.get("Path") if c.get("name") in FILES else
+                                            None not in (args.get("Cwd", ""), args.get("CommandLine", "")))
+        if isinstance(c, dict) and c.get("name") in WORK and not named:
             tk.did(st, "", None)
         if not isinstance(args, dict):
             continue

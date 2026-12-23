@@ -277,6 +277,71 @@ class TestWhatIsCarriedOn(Case):
         self.assertNotIn("Then, or when", said)
         self.assertIn("Only when nothing of what it did is here", said)
 
+    def mode(self, *args, **env):
+        """(mode of the run, what was said before it)"""
+        r = self.ccx(*TO_CODEX, "--again", *args, env=env)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return json.loads((self.hub / "ccx" / "runs" / json.loads(r.stdout)["run_id"] / "run.json").read_text(
+            encoding="utf-8"))["mode"], r.stderr
+
+    def test_what_only_read_goes_on_only_reading(self):
+        def asked(mode):
+            lines = claude_lines(*self.ran("cat a.py"), QUOTA_CLAUDE)
+            next(x for x in lines if x["type"] == "user")["permissionMode"] = mode
+            self.claude(lines)
+        asked("plan")
+        mode, said = self.mode("--carry-on", "claude")
+        self.assertEqual(mode, "read")
+        self.assertIn("could only read, so codex only reads too; --mode write", said)
+        mode, said = self.mode("--carry-on", "claude", "--mode", "write")
+        self.assertEqual((mode, "could only read" in said), ("write", False))
+        asked("default")
+        mode, said = self.mode("--carry-on", "claude")
+        self.assertEqual(mode, "write")
+        self.assertIn(f"may change files in {self.work.resolve()} (--mode read", said)
+
+    def test_a_plan_that_was_given_does_not_say(self):
+        from ccx.agents import takeover_claude
+        plan = {"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "p1", "name": "ExitPlanMode", "input": {"plan": "x"}}]}}
+        for more, reads in (([], True), ([plan], None)):
+            lines = claude_lines(*self.ran("cat a.py"), *more)
+            next(x for x in lines if x["type"] == "user")["permissionMode"] = "plan"
+            self.assertIs(takeover_claude.state(json.dumps(x) for x in lines)["reads"], reads)
+
+    def test_what_codex_says_of_its_permissions(self):
+        from ccx.agents import codex_log
+        def files(*access):
+            return {"permission_profile": {"type": "managed", "network": "restricted", "file_system": {
+                "type": "restricted", "entries": [{"path": {}, "access": x} for x in access]}}}
+        for said, reads in (
+                ({"sandbox_policy": {"type": "read-only"}}, True), ({"sandbox_policy": {"mode": "read-only"}}, True),
+                ({"sandbox_policy": {"type": "workspace-write"}}, False), (files("read", "deny"), True), (files("read", "write"), False),
+                ({"permission_profile": {"type": "disabled"}}, False), ({"permission_profile": {"type": "external"}}, False),
+                ({"permission_profile": {"type": "managed", "file_system": {"type": "unrestricted"}}}, False),
+                ({**files("write"), "active_permission_profile": {"id": ":read-only"}}, True),
+                ({**files("write"), "active_permission_profile": {"id": "mine", "extends": ":read-only"}}, False),
+                ({**files("read"), "sandbox_policy": {"type": "workspace-write"}}, True),
+                ({"cwd": "/w"}, None), ({"sandbox_policy": "x", "permission_profile": []}, None)):
+            self.assertIs(codex_log.turn_only_reads({"type": "turn_context", "payload": said}), reads, said)
+        self.assertIsNone(codex_log.turn_only_reads({"type": "event_msg", "payload": {"sandbox_policy": {"type": "read-only"}}}))
+        lines = codex_lines({"type": "turn_context", "payload": {"cwd": self.cwd, "sandbox_policy": {"type": "read-only"}}},
+                            *WORK, cwd=self.cwd)
+        from ccx.agents import takeover_codex
+        self.assertIs(takeover_codex.state(json.dumps(x) for x in lines)["reads"], True)
+
+    def test_a_run_of_ccx_says_itself_whether_it_only_read(self):
+        from types import SimpleNamespace
+        from ccx import ledger
+        from ccx.commands import carry_on
+        rows = [{"run_id": "1", "mode": "read", "session_id": CSID}, {"run_id": "2", "mode": "write", "sessions": ["other"]},
+                {"type": "verify", "run_id": "1", "session_id": CSID, "mode": "write"}]
+        for more, st, mode in (([], None, "read"), ([{"run_id": "3", "mode": "write", "sessions": [CSID]}], {"reads": True}, "write")):
+            a = SimpleNamespace(mode=None, to="codex")
+            with mock.patch.object(ledger, "rows", return_value=rows + more):
+                carry_on._mode(None, a, "claude", CSID, st, self.work)
+            self.assertEqual(a.mode, mode)
+
     def test_stdin_does_not_go_with_the_background(self):
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE))
         self.refused("--bg", "--carry-on", "claude", "-", says="does not pass stdin on")
