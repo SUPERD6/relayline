@@ -9,5 +9,7 @@
   written since; otherwise the ledger is rewritten from a copy, `ledger.jsonl.bak-merge`) and deletes the files. `ccx
   doctor` says how many wait. A lock file that never opens (a folder in its place, no permission) is said on stderr
   with what to fix, and the rows keep going to side files; if even the side file cannot be written, the append raises
-  instead of dropping the row (#1679). Not covered yet: the scripts that read `ledger.jsonl` directly
+  instead of dropping the row (#1679). A side file with a damaged line does not stop later writes: its bytes go into the
+  ledger as they are and are counted as unreadable. In a session hook the wait for the lock is the hook's short one.
+  Not covered yet: the scripts that read `ledger.jsonl` directly
   (`scripts/eval/*` and the like) do not see rows still waiting in side files.

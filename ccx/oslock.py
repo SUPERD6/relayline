@@ -97,7 +97,8 @@ def take(path: Path, wait: float, held):
 @contextmanager
 def wait_lock(p, *, name: str = "ability.lock", timeout: float = 10.0):
     """An OS lock on `p.state / name` (p: config.Paths): concurrent commands cannot lose a verdict or an override; a
-    crash releases it. TimeoutError after `timeout` seconds of another holder."""
+    crash releases it. TimeoutError after `timeout` seconds of another holder; another OSError at once when the file
+    cannot be opened or locked at all."""
     p.state.mkdir(parents=True, exist_ok=True)
     with open(p.state / name, "a+b") as f:
         deadline = time.monotonic() + timeout
@@ -111,7 +112,9 @@ def wait_lock(p, *, name: str = "ability.lock", timeout: float = 10.0):
                     import fcntl
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 break
-            except OSError:
+            except OSError as e:
+                if e.errno not in HELD_ERRNOS:      # this file system refuses locks: waiting changes nothing
+                    raise
                 if time.monotonic() >= deadline:
                     raise TimeoutError("ability table is busy; try again")
                 time.sleep(0.02)

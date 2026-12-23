@@ -321,6 +321,68 @@ class TestRaces(SideEnv):
         self.assertTrue(any(c.args[1].parent.name == ledger.SIDE_DIR for c in rep.call_args_list))
 
 
+class TestADamagedSideFile(SideEnv):
+    def test_a_side_line_that_is_not_utf8_does_not_stop_later_writes(self):
+        self.write_busy(ledger.append_event, {"type": "note", "run_id": "s1", "t": "x"})
+        [f] = self.side_files()
+        bad = f.read_bytes().replace(b'"x"', b'"\xff"')
+        f.write_bytes(bad)
+        ledger.append_event(self.p, {"type": "note", "run_id": "n1"})
+        self.assertTrue(ledger.append_once(self.p, {**RUN, "run_id": "r9"}))
+        self.assertEqual(self.ids(), ["old", "n1", "r9"])
+        self.assertEqual(self.side_files(), [])
+        self.assertIn(bad.strip(), self.p.ledger.read_bytes())          # kept byte for byte, counted as unreadable
+        self.assertEqual(ledger.unreadable_lines(self.p), 1)
+
+    def test_a_row_the_ledger_refuses_is_refused_by_the_side_file_too(self):
+        import os
+        row = {"type": "note", "run_id": "s1", "cwd": os.fsdecode(b"/home/caf\xe9") if os.name != "nt" else "\udce9"}
+        with self.assertRaises(UnicodeEncodeError):
+            self.write_busy(ledger.append_event, row)
+        self.assertEqual(self.side_files(), [])
+
+    def test_any_failure_to_merge_leaves_the_new_row_written(self):
+        self.write_busy(ledger.append_event, {"type": "note", "run_id": "s1"})
+        with patch.object(ledger, "_merge_side", side_effect=RuntimeError("x")), \
+                patch("sys.stderr", new_callable=io.StringIO) as err:
+            ledger.append_event(self.p, {"type": "note", "run_id": "n1"})
+        self.assertEqual(self.ids(), ["old", "s1", "n1"])
+        self.assertIn("could not be merged now (RuntimeError)", err.getvalue())
+
+    def test_a_copy_of_a_side_file_is_the_same_row(self):
+        self.write_busy(ledger.append_event, {"type": "note", "run_id": "s1"})
+        [f] = self.side_files()
+        f.with_name(f.stem + " (conflict).jsonl").write_bytes(f.read_bytes())
+        self.assertEqual(self.ids(), ["old", "s1"])
+        ledger.append_event(self.p, {"type": "note", "run_id": "n1"})
+        self.assertEqual(self.ids(), ["old", "s1", "n1"])
+
+
+class TestTheWait(SideEnv):
+    def test_a_hook_waits_a_moment_and_keeps_the_row_aside(self):
+        from ccx import hookbudget, oslock
+        with oslock.wait_lock(self.p, name="ledger.lock"), hookbudget.using(hookbudget.Budget(2.0)), \
+                patch("sys.stderr", new_callable=io.StringIO):
+            t0 = time.monotonic()
+            ledger.append_event(self.p, EVENT)
+            self.assertIsNone(ledger.append_once(self.p, {**RUN, "run_id": "r9"}))
+        self.assertLess(time.monotonic() - t0, 1.9)
+        self.assertEqual(self.ids(), ["old", "r1"])
+
+    def test_a_file_system_without_locks_is_not_waited_for(self):
+        import errno
+        from ccx import oslock
+        if __import__("os").name == "nt":
+            self.skipTest("flock")
+        with patch("fcntl.flock", side_effect=OSError(errno.ENOLCK, "no locks")), \
+                patch("sys.stderr", new_callable=io.StringIO) as err:
+            t0 = time.monotonic()
+            ledger.append_event(self.p, EVENT)
+        self.assertLess(time.monotonic() - t0, 2)
+        self.assertNotIn("busy", err.getvalue())
+        self.assertEqual(self.ids(), ["old", "r1"])
+
+
 class TestReaderLines(SideEnv):
     def test_bad_lines_are_counted_as_records_does(self):
         bad = b'{"type": "verify", "run_id": "z\xff", "ok": true}\n{"type": "verify", "run_id": 7}\n'

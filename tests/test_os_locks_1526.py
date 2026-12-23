@@ -177,7 +177,7 @@ def test_old_lock_files_do_not_matter_and_are_left_alone(tmp_path):
     assert time.monotonic() - t0 < 3
     assert all(f.exists() for f in old)
     assert (p.state / memory.LOCK_NAME).exists() and (root / ".ccx" / board.LOCK_NAME).exists()
-    assert ".ccx/*.lock" in (root / ".gitignore").read_text(encoding="utf-8")   # the new file stays: ignored
+    assert (root / ".ccx" / "seen" / ".gitignore").read_text(encoding="utf-8") == "*\n"     # the new file stays: ignored
 
 
 @pytest.mark.parametrize("which", ["memory", "board"])
@@ -235,7 +235,8 @@ def test_a_lock_file_that_cannot_be_opened_runs_the_block_without_a_lock(tmp_pat
 
 
 def test_a_board_an_older_ccx_started_gets_its_lock_file_ignored(tmp_path):
-    """A project that only uses say/reply on a board an older ccx started: the new lock file stays out of git."""
+    """A project that only uses say/reply on a board an older ccx started: the new lock file stays out of git, and
+    neither a message, a look (`ccx turn`) nor a run's notice changes the project's own .gitignore."""
     root = tmp_path / "proj"
     root.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=root, check=True)
@@ -248,11 +249,10 @@ def test_a_board_an_older_ccx_started_gets_its_lock_file_ignored(tmp_path):
                    cwd=root, check=True)
     board.post(root, "claude", "codex", "a reply", reply_to=1)
     board.read(root, "codex")
-    subprocess.run(["git", "add", ".gitignore"], cwd=root, check=True)    # the added ignore line is the project's
+    board.post_run(root, {"run_id": "r1", "to": "codex"}, "started")
     status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=root,
                             capture_output=True, text=True, check=True).stdout
-    assert ".ccx/" not in status, status
-    assert board.LOCK_IGNORE in gi.read_text(encoding="utf-8")
+    assert status == ""
 
 
 def test_reading_a_project_without_a_board_makes_no_lock_file(tmp_path):
@@ -432,6 +432,28 @@ def test_a_changed_verdict_left_unlearned_is_learned_by_the_sweep_once(tmp_path)
     assert verdicts.learn_pending_sweep(p) == []
     assert verdicts.verify(p, rid, False, "wrong after all", "wrong")["learned"] == []
     assert _rungs(p) == learned
+
+
+def test_one_run_that_cannot_be_learned_does_not_stop_the_others(capsys, monkeypatch):
+    from ccx import ledger, verdicts
+    p = paths()
+    for rid in ("r1", "r2"):
+        _run(p, rid)
+        with _busy_routing(p):
+            verdicts.verify(p, rid, True, "right")
+    real = learn.record_outcomes
+
+    def broken(p, record, **kw):
+        if record["run_id"] == "r1":
+            raise learn.SkillError("the routing skill is damaged")
+        return real(p, record, **kw)
+
+    monkeypatch.setattr(learn, "record_outcomes", broken)
+    assert verdicts.learn_pending_sweep(p) == ["r2"]
+    assert "r1: not learned yet (SkillError)" in capsys.readouterr().err
+    assert ledger.load_run(p, "r1").get("learn_pending")
+    monkeypatch.setattr(learn, "record_outcomes", real)
+    assert verdicts.learn_pending_sweep(p) == ["r1"]
 
 
 def test_a_new_verdict_over_a_pending_one_decides_from_the_one_before(tmp_path):

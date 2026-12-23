@@ -185,6 +185,8 @@ def learn_pending_sweep(p: Paths) -> list[str]:
         except (FileNotFoundError, KeyError, ValueError):
             ledger.append_event(p, {"type": "learn_pending", "run_id": rid, "open": False, "gone": True,
                                     "ts": time.time()})
+        except Exception as e:  # noqa: BLE001 — a broken skill copy, say: this one stays pending, the others are learned
+            print(f"ccx: {rid}: not learned yet ({type(e).__name__})", file=sys.stderr)
     return done
 
 

@@ -90,7 +90,7 @@ def _read_state(f: Path) -> tuple[dict | None, str]:
         except (ValueError, RecursionError) as e:      # not JSON, not UTF-8, nested too deep
             why = type(e).__name__
         seen += 1
-        if seen == 2:                 # looked at twice: an older copy of this script writes in place
+        if seen == 2:                 # looked at twice: it may have been read while something was writing it
             break
     return None, why
 
@@ -100,11 +100,11 @@ def load_state() -> dict:
     return _read_state(state_path())[0] or {"ln_h50": {}, "n": {}}
 
 
-def _keep_bad(f: Path) -> None:
-    """Move a damaged state file to `<name>.bad-<time>` and say so. The same as task_routing._keep_bad and
-    ccx/tailread.py, which this standalone script cannot import."""
-    why = _read_state(f)[1]
-    if not why:
+def _keep_bad(f: Path, why: str) -> None:
+    """Move the state file found damaged (`why`) to `<name>.bad-<time>` and say so. The same as task_routing._keep_bad
+    and ccx/tailread.py, which this standalone script cannot import. Not looked at again: whatever is there now was not
+    what the new state was worked out from, so it is kept too."""
+    if not f.exists():
         return
     name, n = f"{f.name}.bad-{time.strftime('%Y%m%dT%H%M%S')}", 1
     kept = f.with_name(name)
@@ -211,20 +211,23 @@ def horizon(rung: str, strict: bool = True) -> float | None:
 def record(rung: str, minutes: float, ok: bool) -> dict:
     """One verified piece outcome -> nudge this rung's horizon (fit p(t) to reality)."""
     global STATE
-    STATE = load_state()        # re-read: the other agent may have recorded (the caller holds the state lock)
+    f = state_path()
+    found, bad = _read_state(f)         # re-read: the other agent may have recorded (the caller holds the state lock)
+    STATE = found or {"ln_h50": {}, "n": {}}
     h = horizon(rung)
     p = p_success(minutes, h)
     ln_h = math.log(h) + LEARN_RATE * CFG["beta"] * ((1.0 if ok else 0.0) - p)
     STATE.setdefault("ln_h50", {})[rung] = ln_h
     STATE.setdefault("n", {})[rung] = STATE.get("n", {}).get(rung, 0) + 1
-    f = state_path()
     f.parent.mkdir(parents=True, exist_ok=True)
     tmp = f.with_name(f"{f.name}.{os.getpid()}.tmp")
     try:
         tmp.write_text(json.dumps(STATE, indent=1), encoding="utf-8")
         for i in range(6):            # Windows does not replace a file while someone reads it: wait up to 0.5 s
             try:
-                _keep_bad(f)
+                if bad:
+                    _keep_bad(f, bad)
+                    bad = ""            # kept: a retry of the replace must not move the next file
                 os.replace(tmp, f)
                 break
             except PermissionError:

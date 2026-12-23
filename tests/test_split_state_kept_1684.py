@@ -72,14 +72,35 @@ def test_what_was_learned_and_fields_not_known_here_stay(tmp_path):
     assert got["ln_h50"]["a:b:c"] == 3.0 and got["n"] == {"a:b:c": 4, RUNG: 1} and got["later"] == {"x": 1}
 
 
-def test_a_file_that_cannot_be_moved_aside_is_not_written_over(tmp_path, monkeypatch):
+def loaded(tmp_path, monkeypatch):
     import importlib.util
     monkeypatch.setenv("TASK_SPLIT_HOME", str(tmp_path))
-    f = tmp_path / "state.json"
-    f.write_bytes(DAMAGED["cut off"])
     spec = importlib.util.spec_from_file_location("split_kept", SPLIT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    return mod
+
+
+def test_a_file_put_there_after_the_damaged_one_was_read_is_kept_too(tmp_path, monkeypatch):
+    mod = loaded(tmp_path, monkeypatch)
+    f = tmp_path / "state.json"
+    f.write_bytes(DAMAGED["cut off"])
+    whole = json.dumps({"ln_h50": {"a:b:c": 3.0}, "n": {"a:b:c": 4}}).encode()
+    real = mod.horizon
+
+    def an_older_copy_writes_now(rung):
+        f.write_bytes(whole)
+        return real(rung)
+
+    monkeypatch.setattr(mod, "horizon", an_older_copy_writes_now)
+    mod.record(RUNG, 30, True)
+    assert [x.read_bytes() for x in tmp_path.glob("state.json.bad-*")] == [whole]
+
+
+def test_a_file_that_cannot_be_moved_aside_is_not_written_over(tmp_path, monkeypatch):
+    mod = loaded(tmp_path, monkeypatch)
+    f = tmp_path / "state.json"
+    f.write_bytes(DAMAGED["cut off"])
 
     def refused(*_a, **_k):
         raise PermissionError("in use")
