@@ -1,0 +1,34 @@
+# Not for main: a one-time run of the tests on Windows and Linux for deepseek-reviewer.
+name: try-windows
+on:
+  push:
+    branches: ["try/windows-deepseek"]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        part: [0, 1, 2]
+    name: ${{ matrix.os }} ${{ matrix.part }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    env:
+      PYTHONUTF8: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: |
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+      - run: python -m pip install pytest pytest-xdist
+      - run: python -m pytest -q -rs -n auto -o faulthandler_timeout=600 $(ls tests/test_*.py | awk "NR % 3 == ${{ matrix.part }}")
