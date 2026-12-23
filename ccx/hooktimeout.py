@@ -152,14 +152,39 @@ def run(name: str, fn, p, timeout: float | None = None, *, clock=time.monotonic)
         _hook = before
 
 
+def _kept(e: BaseException, budget, out, to) -> bool:
+    """A later step of the hook failed (#1555): what it had saved is printed and the hook ends well, as when time runs
+    out, since a handoff in it is already marked as shown. False when nothing was saved, or something was printed."""
+    if not isinstance(e, (Exception, SystemExit)) or out.getvalue() or not budget.ready:
+        return False
+    to.write(budget.ready)
+    note(e)
+    print(f"ccx: a step of this hook failed ({type(e).__name__}); what was ready before it is shown", file=sys.stderr)
+    return True
+
+
 def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
     timeout = limit(p) if timeout is None else timeout
-    if timeout <= 0:
-        return fn()
     out, err = io.StringIO(), io.StringIO()
     result: dict = {}
     from .hookbudget import Budget, Exhausted, using
     budget = Budget(timeout, clock)
+    if timeout <= 0:                   # no limit; the output is still caught, for `_kept`
+        real = sys.stdout
+        sys.stdout = out
+        try:
+            with using(budget):
+                rc = fn()
+        except (Exception, SystemExit) as e:  # noqa: BLE001 - raised again unless something was saved
+            sys.stdout = real
+            if _kept(e, budget, out, real):
+                return 0
+            real.write(out.getvalue())
+            raise
+        finally:
+            sys.stdout = real
+        real.write(out.getvalue())
+        return rc
 
     def work():
         try:
@@ -194,6 +219,9 @@ def _limited(name: str, fn, p, timeout: float | None, clock) -> int:
             pass
         os._exit(0)                    # the worker may sit in a read; nothing waits for it
     sys.stdout, sys.stderr = real_out, real_err
+    if "exc" in result and _kept(result["exc"], budget, out, real_out):
+        real_err.write(err.getvalue())
+        return 0
     real_out.write(budget.ready if result.get("exhausted") else out.getvalue())
     real_err.write(err.getvalue())
     if "exc" in result:

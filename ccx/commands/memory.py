@@ -466,7 +466,7 @@ def cmd_mem(a) -> int:
                       f"nobody used for {memory.UNUSED_DAYS} days are listed under \"unused\"; `ccx mem compact` keeps "
                       "them like the rest; if one is no longer true, replace it with `ccx mem add \"...\" --supersedes N`"})
     elif a.mem_cmd == "delta":
-        from ..hookbudget import check, hints
+        from ..hookbudget import check, hints, saved
         from ..lang import say
         check()
         if os.environ.get("CCX_ROLE") == "subagent":
@@ -478,7 +478,7 @@ def cmd_mem(a) -> int:
                 out = start_notice.render(a.as_, start_notice.text(p, a.as_, data, a.peek))  # saved, then marked
             except Exception as e:  # noqa: BLE001 — never break session start; its hook is fail-open anyway
                 hooktimeout.note(e, "start notice")
-                out = ""
+                out = saved()                         # #1555: a handoff in it is marked as shown already
             if out:
                 print(out)
             return 0
