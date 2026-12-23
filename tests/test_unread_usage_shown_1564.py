@@ -203,6 +203,18 @@ def test_a_chain_says_which_tokens_it_misses(tmp_path):
     assert out["tokens"]["input"] == 10 and out["usage_unread_runs"] == 1
 
 
+def test_a_run_of_two_agents_is_one_run_not_read(tmp_path):
+    p = Paths(tmp_path / "hub")
+    p.state.mkdir(parents=True)
+    ledger.append(p, record(attempt(), ts=time.time()))
+    row = json.loads(p.ledger.read_text(encoding="utf-8"))
+    p.ledger.write_text(json.dumps({**row, "ae_by_agent": {"codex": 0, "claude": 0}}) + "\n", encoding="utf-8")
+    s = report.summarize(p, report.collect(p, include_lead=False))
+    assert sum(x.get("runs_usage_unread", 0) for x in s["streams"]) == 2       # each agent's row says it
+    s["billing"] = {"mode": "subscription"}
+    assert "1 runs (1 not read, not in units/success)" in report.render_html(s)
+
+
 def test_the_batch_a_person_approves_says_what_is_not_in_its_spending():
     from ccx import grant_actions
     op = {"kind": "dispatch", "executor": "q run", "project": "/p", "payload": {}}

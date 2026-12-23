@@ -699,7 +699,7 @@ def render_html(s: dict) -> str:
          "measured totals so far about even (docs/measured.md)"),
     ]
     if subscription:
-        unread = sum(x.get("runs_usage_unread", 0) for x in s["streams"])
+        unread = sum(bool(r.get("usage_unread")) for r in s["runs"])        # runs, not each agent of one
         left_out = f" ({unread} not read, not in units/success)" if unread else ""
         tiles[:2] = [
             ("Total usage (quota units)", _part(_num(t["quota_units"]), t["quota_units"], unread),
