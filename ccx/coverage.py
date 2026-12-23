@@ -16,7 +16,8 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from .review import edited_tests, is_test_file
+from .changed import edited_tests, is_test_file
+from .gitpaths import SIBLING_WORKTREE_DIR
 from .runners import exe_path
 
 SHOWN = 20                                # file names kept in the record; n_files has the full count
@@ -214,7 +215,6 @@ def _wanted(n: str, pattern: str | None) -> bool:
 
 def _folder_tests(d: Path, pattern: str | None = None) -> tuple[list[Path], bool]:
     """Test files in a folder: from git (fast, .gitignore respected), else a capped walk. (files, complete)."""
-    from .workspace import SIBLING_WORKTREE_DIR
     skip_dirs = _SKIP_DIRS | {SIBLING_WORKTREE_DIR}
     try:
         r = subprocess.run([exe_path("git"), "-C", str(d), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],

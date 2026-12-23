@@ -400,16 +400,16 @@ class TestSweepAndSessionBusy(ReuseEnv):
         self.assertTrue(stop_mod._fix_round_pending(p, ledger.load_run(p, done)))
 
     def test_a_claimants_leftover_record_with_a_reused_number_is_not_its_record(self):
-        from ccx.commands import common
+        from ccx import sessionguard
         stranger = self.sleeper()
         tok = self.need_reader(stranger.pid)
         p = Paths(self.hub)
         self.put(self.rid("1045r"), ccx_pid=stranger.pid, ccx_start=other(tok), pid=None)
-        self.assertFalse(common._record_of_pid(p, stranger.pid))      # not that process: its claim still counts
+        self.assertFalse(sessionguard._record_of_pid(p, stranger.pid))      # not that process: its claim still counts
         self.put(self.rid("1045s"), ccx_pid=stranger.pid, ccx_start=tok, pid=None)
-        self.assertTrue(common._record_of_pid(p, stranger.pid))
+        self.assertTrue(sessionguard._record_of_pid(p, stranger.pid))
         self.put(self.rid("1045t"), ccx_pid=os.getpid(), pid=None)    # an old record (no start): by number, as before
-        self.assertTrue(common._record_of_pid(p, os.getpid()))
+        self.assertTrue(sessionguard._record_of_pid(p, os.getpid()))
 
     def test_fix_round_pending_ignores_a_reused_ccx_pid(self):
         stranger = self.sleeper()

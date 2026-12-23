@@ -149,23 +149,3 @@ def attach(p, req, record: dict, cwd: Path, run_dir: Path) -> None:
     except (OSError, ValueError, TypeError, AttributeError, subprocess.SubprocessError) as exc:
         record["contract_diagnostic"] = {"behaviors": [], "unknown_reasons": [f"Contract unavailable: {type(exc).__name__}"]}
 
-
-def evidence(record: dict) -> dict:
-    """Evidence for executed checks only; reading a diff never upgrades self-checks."""
-    check = record.get("check") or {}
-    covers = check.get("covers") or {}
-    review = record.get("review") or {}
-    level, scope = "unverified", []
-    if check.get("passed") is True and not check.get("unchanged_tree"):
-        if covers.get("self_authored"):
-            level, scope = "self_checked", covers.get("files") or []
-        elif (covers.get("files") and not any(covers.get(k) for k in
-              ("unknown", "partial", "filtered", "basis_changed", "added_to", "written", "edited"))):
-            level, scope = "independent_verified", covers["files"]
-    if (review.get("review_mode") == "tests" and review.get("independent") is True
-            and review.get("verdict") in ("pass", "issues") and review.get("tests_run", 0) > 0
-            and not review.get("unknown_reasons")):
-        level = "independent_verified"
-        scope = [Path(e["file"]).name for e in review.get("evidence", []) if e.get("file")]
-    return {"evidence_level": level, "evidence_scope": scope, "covered_ids": [],
-            "coverage_note": "Executed test files only; behavior coverage and whole-task correctness are Unknown."}

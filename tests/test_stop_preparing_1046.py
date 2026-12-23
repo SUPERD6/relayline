@@ -88,7 +88,7 @@ def test_a_record_that_has_a_pid_but_no_ccx_pid_is_still_closed(hub):
     # pid_start; it may be anyone's by now), so it is at most named, never ended. No real process is touched
     put(hub, pid=424242, child="python")
     with mock.patch.object(stop_mod, "kill_tree", return_value=True) as kt, \
-            mock.patch.object(stop_mod, "_same_image", return_value=True):
+            mock.patch.object(recover, "_same_image", return_value=True):
         out = stop(hub, RID, wait=1)
     assert out["state"] == "stopped" and out["killed"] is False
     kt.assert_not_called()

@@ -251,8 +251,8 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
     """The recap of what became of background run `run_id`: the last record of its review fix round chain, a
     refusal / not-delegated record, or the crash that left none."""
     from . import ledger
-    from .commands.records import follow_chain
-    from .delegate import compact, recap
+    from .fixrounds import follow_chain
+    from .receipt import compact, recap
     try:
         rec, _ = follow_chain(p, ledger.load_run(p, run_id))
     except Exception:  # noqa: BLE001 — no readable record: said below

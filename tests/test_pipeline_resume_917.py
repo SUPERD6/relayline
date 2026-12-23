@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import pipeline, pipeline_resume  # noqa: E402
+from ccx import pipeline, pipeline_lock, pipeline_resume  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.runners import pid_alive  # noqa: E402
 from test_pipeline_run_917 import Base  # noqa: E402
@@ -926,9 +926,9 @@ class TestNoLock(Unit):
             said.update(pipeline_resume.stop(self.p, req["pipeline"]["id"], wait=0.5))
 
         def no(*a, **k):
-            raise pipeline_resume.oslock.Unlockable("no locks here")
+            raise pipeline_lock.oslock.Unlockable("no locks here")
         self.act["build"] = build
-        with mock.patch.object(pipeline_resume.oslock, "take", no):
+        with mock.patch.object(pipeline_lock.oslock, "take", no):
             out = self.go()
             self.assertIn("no lock", out["lock_note"])
             self.assertEqual(said["state"], "unknown", said)

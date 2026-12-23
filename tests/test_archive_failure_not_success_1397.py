@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_archive_after_run import ArchiveEnv
-from ccx import archive, ledger, sessionguard
+from ccx import archive, ledger
 from ccx.config import Paths
 
 
@@ -339,7 +339,7 @@ class TestArchiveFailure(ArchiveEnv):
         self.candidate("mixed", "x", "y")
         with mock.patch.dict(os.environ, self.env):
             assert archive.archive(self.p, ["mixed"], apply=True)["archived"] == 1
-            sessionguard.start(self.p, {"session_id": "x", "to": "codex"}, lambda: self.candidate("next", "x"))
+            archive.start_resumed(self.p, {"session_id": "x", "to": "codex"}, lambda: self.candidate("next", "x"))
             assert self.codex_calls("unarchive") == ["x"]
             assert archive.auto(self.p) == 1
             assert archive.auto(self.p) == 0
@@ -867,7 +867,7 @@ class TestArchiveFailure(ArchiveEnv):
             live = self.same_id_across_agents()
             published = []
             for agent, to in ((None, "dsh"), ("claude", "codex"), (None, "claude"), (None, "codex")):
-                sessionguard.start(self.p, {"agent": agent, "to": to, "session_id": "sid"},
+                archive.start_resumed(self.p, {"agent": agent, "to": to, "session_id": "sid"},
                                    lambda: published.append([e["run_id"] for e in self.archived() if e.get("restored")]))
         assert published == [[], ["b"], ["b"], ["b", "c"]]
         assert live.read_bytes() == b"Claude" and self.codex_calls("unarchive") == ["sid"]

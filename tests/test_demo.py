@@ -606,7 +606,7 @@ def test_handoff_without_a_conversation_file_says_it_is_blank(server):
 @pytest.mark.parametrize("to,shown", [("claude", True), ("codex", True), ("any", True), ("dsh", False),
                                       ("gemini", False)])
 def test_paste_line_matches_what_the_tool_reads_at_start(to, shown):
-    from ccx.commands.memory import paste_line
+    from ccx.handoff_files import paste_line
     line = paste_line(to, ".ccx/handoffs/x.md")
     assert ".ccx/handoffs/x.md" in line and ("shown at start-up" in line) is shown
     r = ui.handoff_result(["ccx", "handoff", "--to", to, "--by", "claude", "--cwd", "."],

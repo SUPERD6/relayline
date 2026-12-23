@@ -29,7 +29,7 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
 
 def _git_z(root: Path, *args: str) -> subprocess.CompletedProcess:
     """Like `_git` for a `-z` command: stdout stays bytes. Text mode would turn a CR inside a name into LF
-    (#1018, like #1007); `workspace.z_names` does the same split, kept out of here so a hook does not load it."""
+    (#1018, like #1007); `gitpaths.z_names` does the same split."""
     return subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL)
 
 

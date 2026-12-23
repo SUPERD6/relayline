@@ -21,6 +21,7 @@ from statistics import median
 
 from . import agents, allowlist, learn, ledger, livecap, roles
 from .config import Paths, provider_env, provider_of
+from .pipeline_lock import _Lock
 from .rungs import split_rung
 
 KINDS = ("plan", "build", "review", "docs")          # the only shape: each at most once, in this order, build always
@@ -260,7 +261,7 @@ class _Settle:
         return names, what, "" if names else f"there is no agent of another vendor than {base}"
 
     def seat(self, stage: Stage, row: dict | None) -> Seat:
-        from .commands.common import _agent_of_model
+        from .pickable import _agent_of_model
         kind, tier = stage.kind, TIERS[stage.kind]
         if stage.use:
             choices, source = stage.use, "preset"
@@ -648,7 +649,6 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
           "tree": full_tree(lineup.cwd), "head": head_of(lineup.cwd), "docs": {"start": None, "runs": []},
           "running": None, "max_usd": max_usd, "max_usd_from": max_usd_from if max_usd else ""}
     keep_listing(folder, lineup.cwd, rs["tree"])
-    from .pipeline_resume import _Lock          # stop and resume live there
     with _Lock(folder, wid) as lock:
         if lock.not_held:
             out["lock_note"] = lock.not_held
@@ -793,8 +793,8 @@ def _drop_listings(folder: Path) -> None:
 def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: float | None, runner) -> dict:
     from . import review as rv
     from .assessment import why_stop
-    from .delegate import compact
     from .leadview import receipt_headline, waits_for_the_person
+    from .receipt import compact
     from .ways import _attempts, _diff, _save_record, _unknown_n, _usd
     from .workspace import full_tree
     if runner is None:

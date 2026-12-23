@@ -15,6 +15,7 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
   `projects`, `ui`, `ways`, `workqueue`, `ability`, `autonomy`,
   `models`; shared helpers in `common`; see `ls ccx/commands`),
   `setup.py` (the `ccx setup` wizard), `delegate.py` (run loop) with `prompts.py` (what a sub-agent is told),
+  `receipt.py` (what a run says when it is over), `envfail.py` (a broken machine or a failed task),
   `plan.py` (which rungs, fallback), `workspace.py` (worktree, check, undo), `verdicts.py` (verify, probable
   verdicts), `review.py` (independent review), `agents/<name>.py` (one adapter per CLI: argv,
   parser, files, vendor, capabilities), `runners.py` (running a CLI, shared parsing),

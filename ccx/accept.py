@@ -22,9 +22,10 @@ import os
 import time
 from pathlib import Path
 
-from . import autonomy, ledger, plan_check, queue as wq, unfinished
+from . import autonomy, landing, ledger, plan_check, queue as wq, unfinished
 from .assessment import assess
 from .config import paths
+from .stillthere import _came_in, _few, _merge_tree, _names, _rec, _taken_out
 from .workspace import canonical, full_tree, run_check, worktree_repo
 
 FAILED_WHY = {
@@ -34,16 +35,6 @@ FAILED_WHY = {
     "check_failed": "its check failed",
     "check_broken": "its check tested nothing (fix the check)",
 }
-
-
-def _rec(p, run_id: str | None) -> dict | None:
-    if not run_id:
-        return None
-    try:
-        rec = ledger.read_record(Path(p.runs) / run_id / "run.json")
-        return rec if isinstance(rec, dict) else None
-    except (OSError, ValueError):
-        return None
 
 
 def review_running(p, run_id: str, scan: int = 80) -> bool:
@@ -397,7 +388,7 @@ def landed_head(root: Path, it: dict) -> str | None:
     # Ask about this very commit: an accept that merges and takes its merge back meanwhile leaves the same HEAD behind.
     if rc or not head or not branch_landed(root, it, since=start, at=head):
         return None
-    if autonomy.landing_busy(p, _top(root)):
+    if landing.landing_busy(p, _top(root)):
         return None
     # Read HEAD again after the lock: an accept that ended in between may have taken `head` back.
     return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
@@ -405,7 +396,7 @@ def landed_head(root: Path, it: dict) -> str | None:
 
 def merge_running(root: Path, ids: list[str]) -> str | None:
     """What to do after a verdict whose merge could not be recorded, because another accept or merge is running."""
-    if not autonomy.landing_busy(paths(), _top(root)):
+    if not landing.landing_busy(paths(), _top(root)):
         return None
     # `ccx verify` takes a run id, so it may have been typed in another project's folder.
     named = " ".join(ids) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd "{root}"')
@@ -562,22 +553,22 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
     """-> (what `ccx q accept` prints, exit code: 0 when everything asked for landed (or nothing was there),
     2 when something was refused, conflicted, rolled back or stopped). A rollback that does not go through, or a
     joint check that leaves edits in tracked files, stops the batch: nothing more is merged on top.
-    #1212: all of it, from the first look at the queue to the last record, is one autonomy.landing(): a second
+    #1212: all of it, from the first look at the queue to the last record, is one landing.landing(): a second
     accept (or `ccx autonomy merge --apply`) into the same branch meanwhile is turned away with `busy` and writes
     nothing. A dry run does not hold it; it says so when something else does."""
     top = _top(root)
     if dry_run:
-        return _accept(p, cfg, root, ids, all_ready, check, True, into_protected, autonomy.landing_busy(p, top))
+        return _accept(p, cfg, root, ids, all_ready, check, True, into_protected, landing.landing_busy(p, top))
     what = "ccx q accept " + ("--all-ready" if all_ready else " ".join(ids))
     try:
-        with autonomy.landing(p, top, what) as not_locked:
+        with landing.landing(p, top, what) as not_locked:
             if authorize is not None:
                 def attempt(preview, pinned=None):
                     return _accept(p, cfg, root, ids, all_ready, check, preview, into_protected, None, pinned)
                 return authorize(not_locked, attempt)
             out, code = _accept(p, cfg, root, ids, all_ready, check, False, into_protected, None)
             return ({**out, "not_locked": not_locked} if not_locked else out), code
-    except autonomy.Busy as e:
+    except landing.Busy as e:
         q = wq.judged(p, wq.load(root))                   # only read: the same keys as any refusal
         items = q["items"]
         if all_ready:
@@ -585,7 +576,7 @@ def accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool = False, ch
             asked = [i for i in q["order"] if i in asked]
         else:
             asked = list(dict.fromkeys(wq.norm_id(x, items) for x in ids))     # `1` is shown as q1, as elsewhere
-        return _tidy({"busy": str(e), "accepted": [], "into": _confirmed(root)[0],
+        return _tidy({"busy": str(e), "accepted": [], "into": autonomy._confirmed(root)[0],
                       "refused": [{"id": i, "why": str(e), **_assessment(p, items.get(i))} for i in asked],
                       "next": f"`{what}` again once the other one has finished: it looks at everything anew"}), 2
 
@@ -594,7 +585,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
             into_protected: bool, busy: str | None, pinned: dict | None = None) -> tuple[dict, int]:
     q = wq.load(root)
     items = q["items"]
-    target, ref, tip = _confirmed(root)                   # #1112: before anything is judged against it
+    target, ref, tip = autonomy._confirmed(root)          # #1112: before anything is judged against it
     if all_ready:
         asked = [u["id"] for u in wq.unmerged(q)] + accepted_unmerged(root, q)
         asked = [i for i in q["order"] if i in asked]
@@ -610,7 +601,7 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         known = None
         wq.judged(p, q)  # match the grant's preview
     if pinned is not None and not dry_run:
-        from .grant_actions import merge_change
+        from .grantcheck import merge_change
         if ref != pinned["ref"] or tip != pinned["tip"] or asked != list(pinned["pieces"]):
             from .grants import Refused
             raise Refused("changed", detail="the approved merge destination or piece list changed")
@@ -838,18 +829,8 @@ def _tidy(out: dict) -> dict:
     return {k: v for k, v in out.items() if v not in ([], None, "") or k in ("accepted", "into")}
 
 
-def _confirmed(root: Path) -> tuple[str, str, str]:
-    """What the project has checked out: (branch as `symbolic-ref --short` gives it, full ref, its commit), all from one
-    read of HEAD; empty without a branch."""
-    rc, ref = autonomy._git(root, "symbolic-ref", "-q", "HEAD")
-    rc2, out = autonomy._git(root, "-c", "core.warnAmbiguousRefs=false", "for-each-ref",
-                             "--format=%(objectname) %(refname:short)", ref)
-    tip, _, name = out.partition(" ")
-    return (name, ref, tip) if rc == 0 and rc2 == 0 and name else ("", "", "")
-
-
 def _on(root: Path) -> str:
-    name = _confirmed(root)[0]
+    name = autonomy._confirmed(root)[0]
     return autonomy.shown(name) if name else "no branch"
 
 
@@ -870,21 +851,10 @@ def _moved(root: Path, target: str, ref: str, tip: str) -> str | None:
     return None
 
 
-def _names(root: Path, *args) -> set[str]:
-    rc, out = autonomy._git(root, "-c", "core.quotepath=false", *args)
-    return set(out.splitlines()) if rc == 0 else set()
-
-
 def _top(root: Path) -> Path:
     """Where git counts file names from: the project may be a folder of a bigger repo."""
     out = autonomy._git(root, "rev-parse", "--show-prefix", "--show-toplevel")[1].splitlines()
     return Path(out[1]) if len(out) == 2 else root
-
-
-def _merge_tree(root: Path, ours: str, theirs: str, *how) -> str | None:
-    """The tree a clean merge of the two gives; None on a conflict or a git before 2.38 (2.40 for --merge-base)."""
-    rc, out = autonomy._git(root, "merge-tree", "--write-tree", *how, ours, theirs)
-    return out.splitlines()[0] if rc == 0 and out else None
 
 
 def _index_still(root: Path, at: str, not_at: str) -> set[str]:
@@ -903,38 +873,6 @@ def _mixed(root: Path, ref: str, head: str, prev: str) -> set[str]:
         return set()
     return _names(root, "diff-tree", "-r", "--name-only", prev, head) - _names(root, "diff-tree", "-r", "--name-only",
                                                                                head, ref)
-
-
-def _came_in(root: Path, sha: str, tip: str) -> tuple[str | None, str]:
-    """What brought the commit `sha` into `tip`: (the commit before, the merge), or (None, sha) for a fast-forward."""
-    rc, out = autonomy._git(root, "rev-list", "--ancestry-path", "--parents", f"{sha}..{tip}")
-    rows = [x.split() for x in out.splitlines()] if rc == 0 else []
-    inside = {sha, *(x[0] for x in rows)}
-    return next(((x[1], x[0]) for x in reversed(rows) if x[1] not in inside), (None, sha))
-
-
-def _taken_out(p, root: Path, it: dict, sha: str, tip: str) -> str | None:
-    """`tip` has the piece's commit `sha` already: None when its changes are still there too, else why not (a revert
-    leaves the commit in). What brought it in, a merge or the run itself, is merged again and must change nothing."""
-    if autonomy._git(root, "diff-tree", "--quiet", sha, tip)[0] == 0:
-        return None
-    base, work = _came_in(root, sha, tip)
-    if not base:                                                # fast-forward: from where the run started
-        rec = _rec(p, it.get("run")) or {}
-        base = (autonomy.upstream_start(p, rec) or {}).get("sha") or autonomy._run_head(
-            p, autonomy._run_chain(p, rec, it.get("run"))[-1], "undo.json")
-    known = base and autonomy._git(root, "merge-base", "--is-ancestor", base, work)[0] == 0
-    files = (_names(root, "diff-tree", "-r", "--name-only", base, work)
-             & _names(root, "diff-tree", "-r", "--name-only", work, tip)) if known else set()
-    tree = _merge_tree(root, tip, work, f"--merge-base={base}") if files else None
-    if known and (not files or tree == autonomy._git(root, "rev-parse", f"{tip}^{{tree}}")[1]):
-        return None
-    return ("its changes are not all there now, reverted maybe (改动不全在了，可能被撤掉过；要它就先撤销那次 revert)"
-            if tree else "ccx cannot tell whether its changes are still there (无法确认它的改动还在不在)"
-            + ("; git before 2.40 never can once one of its files was changed (git 低于 2.40 时，这些文件后来只要改过就判断不了)"
-               if files else "")) + (
-        f"; changed since, which does not mean lost: {_few(files)} (后来改过的文件，不一定都缺了)" if files else "") + (
-        f": look, and if it is all right `ccx q done {it['id']} --ok 1`")
 
 
 def _rebasing(root: Path, ref: str) -> str | None:
@@ -989,12 +927,6 @@ def _take_back(root: Path, target: str, ref: str, head: str, prev: str) -> tuple
     mixed = _mixed(root, ref, head, prev)
     why = f"a commit made on {target} at that moment has changes of this piece in it: {_few(mixed)}" if mixed else None
     return why, _moved(root, target, ref, prev)
-
-
-def _few(names) -> str:
-    """Names for a text with commands in it (`autonomy.shown`: a name may come from somebody else's repo)."""
-    return ", ".join(autonomy.shown(x) for x in sorted(names)[:20]) + (
-        f" and {len(names) - 20} more" if len(names) > 20 else "")
 
 
 def _sort_files(root: Path, head: str, prev: str) -> tuple[list[str], list[str], list[str]]:
@@ -1176,7 +1108,7 @@ def _record_accept(p, root, it, pin, known, note, **fields):
     from . import oslock, verdicts
     rid = it.get("latest_run") or it["run"]
     if pin is not None:
-        from .grant_actions import merge_change
+        from .grantcheck import merge_change
         try:
             with verdicts.verdict_lock(p, rid, required=True):
                 why = merge_change(p, root, it, pin)
@@ -1428,7 +1360,7 @@ def _land(p, root: Path, it: dict, step: dict, target: str, ref: str, tip: str, 
     ledger.append_event(p, rowl)
     if run_id:
         try:
-            (Path(p.runs) / run_id / "merge.json").write_text(json.dumps(rowl), encoding="utf-8")
+            autonomy.keep_merge(p, run_id, rowl)
         except OSError:
             pass
     return {**row, "merged": True, "head": head, "check": brief}

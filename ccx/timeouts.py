@@ -61,7 +61,7 @@ def last_assistant_message(agent: str, stdout: str) -> str | None:
 def changed_paths(snap: dict) -> list[str]:
     """Only ask Git for paths since the snapshot; never open untracked file contents."""
     from .runners import real_objects, without_launcher_vars
-    from .workspace import _unquote, z_names
+    from .gitpaths import _unquote, z_names
 
     def git(*args: str) -> list[str]:
         # bytes, not text mode: text mode turns a CR inside a name into LF, and then the name no longer matches

@@ -35,7 +35,7 @@ def outline(text: str) -> str:
 
 
 def before_change(p, record: dict, cwd: Path, limit: int = 24000) -> str:
-    from .review import _git, diff_base, is_test_file
+    from .changed import _git, diff_base, is_test_file
     from .workspace import run_snapshot
     snap = run_snapshot(p, record)
     # diff_base: with no commit at the start, `HEAD` is by now whatever the run itself committed (#1232)

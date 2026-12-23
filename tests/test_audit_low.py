@@ -9,7 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import ledger, memory, project  # noqa: E402
+from ccx import ledger, ledger_repair, memory, project  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 
 
@@ -82,10 +82,10 @@ class TestRepairRerun(unittest.TestCase):
 
         before = p.ledger.read_text(encoding="utf-8")
         with mock.patch.object(ledger, "replace", boom), self.assertRaises(OSError):
-            ledger.repair(p, apply=True)
+            ledger_repair.repair(p, apply=True)
         self.assertEqual(p.ledger.read_text(encoding="utf-8"), before)
         self.assertNotIn("codex_total", json.loads(second.read_text(encoding="utf-8"))["attempts"][0])
-        out = ledger.repair(p, apply=True)
+        out = ledger_repair.repair(p, apply=True)
         self.assertEqual(out["runs_fixed"], 1)
         rec = json.loads(second.read_text(encoding="utf-8"))
         self.assertIn("codex_total", rec["attempts"][0])

@@ -118,7 +118,7 @@ def test_contract_outline_is_from_public_declarations_not_function_bodies():
 
 
 def test_missing_original_interface_is_explicit_unknown(tmp_path):
-    with mock.patch("ccx.review._git", return_value=""), mock.patch("ccx.workspace.run_snapshot", return_value=None):
+    with mock.patch("ccx.changed._git", return_value=""), mock.patch("ccx.workspace.run_snapshot", return_value=None):
         assert review_contract.before_change(Paths(tmp_path), {}, tmp_path).startswith("Unknown:")
 
 

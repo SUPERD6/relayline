@@ -1,7 +1,7 @@
 """#1102: `repair` skips a run.json it cannot read or whose fields have the wrong shape; the other runs are still counted."""
 import json
 
-from ccx import ledger
+from ccx import ledger_repair
 from ccx.config import Paths
 from test_ccx import Env
 
@@ -36,12 +36,12 @@ class TestRepairDamagedRunJson(Env):
 
     def check(self, name, data):
         """Counted and rewritten as if the damaged file were not there; its bytes stay as they were."""
-        good = ledger.repair(self.p, apply=False)
+        good = ledger_repair.repair(self.p, apply=False)
         f = self.add_bad(name, data)
         before = f.read_bytes()
         for apply in (False, True):
             with self.subTest(case=name, apply=apply):
-                out = ledger.repair(self.p, apply=apply)
+                out = ledger_repair.repair(self.p, apply=apply)
                 self.assertEqual(out["applied"], apply)        # --apply really rewrote, not a silent preview
                 self.assertEqual(out["runs_fixed"], good["runs_fixed"])
                 self.assertEqual(out["runs"], good["runs"])
@@ -97,7 +97,7 @@ class TestRepairDamagedRunJson(Env):
         folder = self.p.runs / "z"
         folder.mkdir(parents=True)
         (folder / "run.json").write_text(json.dumps(_record("z", 0, ts=None)), encoding="utf-8")
-        out = ledger.repair(self.p, apply=False)
+        out = ledger_repair.repair(self.p, apply=False)
         self.assertEqual(out["runs_fixed"], 2)         # z (ts null, sorted first) is read like any run: r1 and r2 grow over it
 
     def test_missing_run_id_still_counts_for_later_runs(self):
@@ -105,14 +105,14 @@ class TestRepairDamagedRunJson(Env):
         rec = _record("e7", 1, ts=0.5)
         rec["attempts"][0]["codex_total"] = {"input": 50, "cached": 0, "output": 0}
         f = self.add_bad("e7", rec)
-        with_id = ledger.repair(self.p, apply=False)
+        with_id = ledger_repair.repair(self.p, apply=False)
         del rec["run_id"]
         f.write_bytes(json.dumps(rec).encode("utf-8"))
         before = f.read_bytes()
         self.assertEqual(with_id["runs_fixed"], 2)     # r1 is now a growth over the 50 as well as r2
         for apply in (False, True):
             with self.subTest(apply=apply):
-                out = ledger.repair(self.p, apply=apply)
+                out = ledger_repair.repair(self.p, apply=apply)
                 self.assertEqual(out["applied"], apply)
                 self.assertEqual(out["runs"], with_id["runs"])
                 self.assertEqual(f.read_bytes(), before)

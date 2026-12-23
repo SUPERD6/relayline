@@ -8,7 +8,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import agents, board, ledger, ui
+from . import agents, board, ledger, viewdata, viewreader
 
 
 def _decision(entry, summary):
@@ -46,7 +46,7 @@ def _stuck(reason, basis, since, now):
 
 
 def _needs_lead(rec, facts):
-    # delegate.compact derives needs_lead at print time. Read its stored signals, never run compact or parse its prose.
+    # receipt.compact derives needs_lead at print time. Read its stored signals, never run compact or parse its prose.
     review, check = rec.get("review"), rec.get("check")
     return (rec.get("needs_lead") or rec.get("max_usd")
             or rec.get("repo_settings_stop") or rec.get("repo_settings_changed")
@@ -77,7 +77,7 @@ def _state(p, entry, now):
             at = max(row.get("heartbeat") or 0, row.get("at") or 0, (row.get("activity") or {}).get("ts") or 0)
             if row.get("owner_alive") is False:
                 return _stuck("未检测到负责这项任务的进程", "process_gone", at, now)
-            if now - at >= ui.STALE_MIN * 60:
+            if now - at >= viewdata.STALE_MIN * 60:
                 return _stuck("很久没有新的运行记录或心跳", "inactive", at, now)
         return _unknown()
     if (item.get("status") in ("unverified", "needs_write") or item.get("needs_approval") is True
@@ -137,7 +137,7 @@ def _event(p, entry, now) -> dict:
 
 
 def _scratch_roots(p):
-    """Like ui.scratch_roots, but don't create tempfile's test file on a cold poll."""
+    """Like viewdata.scratch_roots, but don't create tempfile's test file on a cold poll."""
     if tempfile.tempdir is not None:
         candidates = [os.fsdecode(tempfile.tempdir)]
     else:
@@ -154,7 +154,7 @@ def _scratch_roots(p):
 def collect(p, project, days):
     """Decorate just the command's rows. The page's three fingerprints and its write rules stay untouched."""
     from . import workbench
-    index, entries = workbench.collect(ui.Reader(p, keep_last=False, wait=3), project, days, scratch=_scratch_roots(p))
+    index, entries = workbench.collect(viewreader.Reader(p, keep_last=False, wait=3), project, days, scratch=_scratch_roots(p))
     for entry in entries.values():
         entry.row["event"] = _event(p, entry, index["generated"])
     return index

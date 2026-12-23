@@ -3,7 +3,7 @@ import copy
 import json
 from unittest import mock
 
-from ccx import learn, ledger
+from ccx import learn, ledger_repair
 from ccx.config import Paths
 from test_ccx import Env
 
@@ -28,7 +28,7 @@ class TestRepairPriceGone(Env):
                                              encoding="utf-8")
             rows.append(json.dumps({"run_id": f"r{n}", "to": "codex", "ae_usd": sum(a["ae_usd"] or 0 for a in attempts)}) + "\n")
         p.ledger.write_text("".join(rows), encoding="utf-8", newline="")
-        return ledger.repair(p, apply=apply)
+        return ledger_repair.repair(p, apply=apply)
 
     def now(self, n):
         return [(a["usage"]["input_tokens"], a["ae_usd"])

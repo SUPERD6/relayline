@@ -1,5 +1,5 @@
-"""Which folder a path really is, and which repository a ccx worktree belongs to. Read from the path alone: no git
-process, and the worktree need not exist any more."""
+"""Which folder a path really is, and which repository a worktree belongs to, without a git process. For a ccx worktree
+the path alone says it, so the worktree need not exist any more; for any other the `.git` file in it does."""
 from __future__ import annotations
 
 import os
@@ -34,3 +34,74 @@ def worktree_repo(cwd: str | Path | None, *, root_only: bool = False) -> Path | 
         if compared[i:i + 2] == (".ccx", "worktrees") and i + 2 < len(parts):
             return canonical(Path(*parts[:i]))
     return None
+
+
+def _owner(cwd: Path) -> Path:
+    """Read the common directory of ordinary linked Git worktrees without running Git on a poll. Each run's own
+    folder decides: never this process's CHECKPOINT_ROOT, which names one project for a whole command."""
+    for base in (cwd, *cwd.parents):
+        marker = base / ".git"
+        if marker.is_dir():
+            return base.resolve()
+        if marker.is_file():
+            line = marker.read_text(encoding="utf-8").strip()
+            if not line.startswith("gitdir: "):
+                raise ValueError("invalid worktree")
+            gitdir = (base / line[8:]).resolve()
+            common = gitdir / "commondir"
+            if common.is_file():
+                gitdir = (gitdir / common.read_text(encoding="utf-8").strip()).resolve()
+            return gitdir.parent
+    return cwd.resolve()
+
+
+def _group(home: Path) -> Path:
+    """The repository a linked Git worktree (`git worktree add`) belongs to, for showing and counting only.
+
+    `home` is where a run's queue and board live (`ui.project_root`), and every read or write still uses it. A
+    submodule, a bare repository's worktree or a broken `.git` file keeps its own folder: one entry, never the page.
+    """
+    try:
+        if (home / ".git").is_file():
+            repo = _owner(home)
+            if repo != home and (repo / ".git").is_dir():
+                return repo
+    except (OSError, ValueError, UnicodeDecodeError, RuntimeError):    # RuntimeError: a symlink loop (3.11, 3.12)
+        pass
+    return home
+
+
+def z_names(raw: bytes) -> list[str]:
+    """The names in git's `-z` output: bytes split on NUL, each decoded as UTF-8 (a byte that is not UTF-8 becomes
+    U+FFFD). Never read this output in text mode: that turns a CR or CR LF inside a name into LF (#1007)."""
+    return [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
+
+
+def _known(names: object) -> set[str]:
+    """The real names in a record's list (or a fresh `_untracked_record`) for comparing: each item `_unquote` can read
+    as its real name, one it cannot (not UTF-8, #982) as it is, anything that is not a string left out. The one
+    measure for every reader that sets a list from an undo record against a fresh listing."""
+    return {_unquote(n) if _readable(n) else n for n in (names or []) if isinstance(n, str)}
+
+
+def _readable(name: object) -> bool:
+    """A string that `_unquote` takes: a damaged record may hold C quotes around bytes that are not UTF-8, or around
+    a broken escape (both raise a ValueError)."""
+    if not isinstance(name, str):
+        return False
+    try:
+        _unquote(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _unquote(name: str) -> str:
+    """A path as `git ls-files` prints it (C-quoted when core.quotepath is on and the name is not ASCII) -> the real
+    name. Unquoted names come back as they are. With core.quotepath=false git keeps the non-ASCII characters as they
+    are inside the quotes (#1005): the inner text goes to UTF-8 bytes first, so only the backslash escapes are decoded
+    and the characters survive (a lone surrogate, which has no UTF-8 form, stays a `\\udcXX` literal as before)."""
+    if len(name) >= 2 and name[0] == name[-1] == '"':
+        import codecs
+        return codecs.escape_decode(name[1:-1].encode("utf-8", "backslashreplace"))[0].decode("utf-8")
+    return name

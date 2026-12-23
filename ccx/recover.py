@@ -19,6 +19,7 @@ from pathlib import Path
 from . import ledger
 from .config import Paths, codex_home, loads_deep_safe
 from .ledger import recorded_name
+from .osproc import _same_image
 from .runners import _start_matches, ccx_alive, pid_alive, same_process, usage_dict
 
 STALE_SEC = 600            # no heartbeat for this long, and liveness can't be checked: the run is gone
@@ -317,7 +318,6 @@ def left_running(rec: dict, run_dir: Path) -> Left | None:
         # what is left: processes in the group its number names (Linux, macOS), or that began under it (Windows): named
         return Left(pid, False, others) if others else None
     if os.name == "nt":
-        from .stop import _same_image        # a function import: stop imports this module
         return Left(pid, False) if rec.get("child") and _same_image(pid, rec.get("child")) else None
     try:
         return Left(pid, False) if os.getpgid(pid) == pid else None
@@ -522,3 +522,34 @@ def _guarded(fn, *args, **kw):
         return fn(*args, **kw)
     except Exception:  # noqa: BLE001 — skip this record only; see the docstring
         return False
+
+
+def _changed_lately(f: Path) -> bool:
+    """Did `f` change within STALE_SEC? When its date cannot be asked, its folder's stands for it: that one is
+    kept in the folder above, and changes whenever ccx replaces the record. Neither: nothing says that a run is at
+    work. A date further ahead than that says nothing either (the clock was put back)."""
+    for x in (f, f.parent):
+        try:
+            return abs(time.time() - x.stat().st_mtime) <= STALE_SEC
+        except FileNotFoundError:
+            return False
+        except OSError:
+            continue
+    return False
+
+
+def _look_for_undo(run_dir: Path, patience: ledger.Patience) -> tuple[dict | None, bool]:
+    """(the run's record or None, whether it could not be read and the run may be at work). #1566: "cannot be read" is
+    not "not running", but one record that stays unreadable must not block every undo for good either. So it blocks only
+    while there is a sign that its run is at work, by the rule that takes a silent run for gone (STALE_SEC):
+    a heartbeat younger than that. ccx beats from the moment the record exists until its row is written. A record that
+    could not be opened also counts by its own age: it may be being replaced now, by a ccx that writes no heartbeat. A
+    damaged one does not: ccx replaces the file whole, so its date says when it was damaged, not that a run works."""
+    f = run_dir / "run.json"
+    rec, why = ledger.look_record(f, ledger.SHOW_WAIT, patience)
+    if why in (None, ledger.MISSING):
+        return rec, False
+    if _changed_lately(run_dir / "beat") or why == ledger.REFUSED and _changed_lately(f):
+        rec, why = ledger.look_record(f, patience=patience)      # worth the long wait: a run may be writing it
+        return rec, why not in (None, ledger.MISSING)
+    return None, False

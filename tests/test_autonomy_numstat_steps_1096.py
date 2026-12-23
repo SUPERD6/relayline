@@ -10,7 +10,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_autonomy import L2, _git_identity, git, record_of, repo_with_run  # noqa: E402,F401
 
-from ccx import autonomy  # noqa: E402
+from ccx import automerge, autonomy  # noqa: E402
 from ccx.config import paths  # noqa: E402
 
 
@@ -37,7 +37,7 @@ def test_a_failed_index_step_is_a_change_that_cannot_be_measured(tmp_path, monke
     wt = Path(record_of(run_id)["cwd"])
     before, tip = git(repo, "rev-parse", "HEAD"), git(wt, "rev-parse", "HEAD")
     hit = fail_step(monkeypatch, step)
-    out = autonomy.merge(paths(), run_id, L2, apply=apply)
+    out = automerge.merge(paths(), run_id, L2, apply=apply)
     assert hit, "the failure was not injected"
     why = " ".join(out["why_not"])
     assert out["can_merge"] is False and out["merged"] is False, out
@@ -54,4 +54,4 @@ def test_the_numstat_of_a_good_worktree_is_unchanged(tmp_path):
     base = git(repo, "merge-base", "HEAD", f"ccx/{run_id}")
     lines, files = autonomy._numstat(wt, base)
     assert lines > 0 and files, (lines, files)
-    assert autonomy.merge(paths(), run_id, L2)["can_merge"] is True
+    assert automerge.merge(paths(), run_id, L2)["can_merge"] is True
