@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import folderhold, takeover, whereabouts
 from ..changed import is_test_file
-from ..config import paths
+from ..config import load_config, paths
 from ..testrules import edited_before, is_test_settings
 from ..transcript import VALUE, redact, redacted
 
@@ -303,10 +303,14 @@ def _line(a, tool: str, session: str, folder: Path) -> str:
     """The command as it was typed, with the conversation and the folder named, to be pasted into bash or PowerShell."""
     named = f'--carry-on {tool}:{session} --cwd {_quoted(str(folder), True) or chr(34) + str(folder) + chr(34)}'
     more = f" --mode {a.mode}" if a.mode else ""
-    if a.autonomy or a.project:             # left out below: the project's own level goes with it
+    if a.autonomy:
+        more += f" --autonomy {a.autonomy}"
+    elif a.project:                         # left out below: its level goes with it, or that of the folder when stricter
         from .. import autonomy
-        level = f" --autonomy {a.autonomy or autonomy.level_for(a.project)['level']}"
-        named, more = named + ("" if a.autonomy else level), more + (level if a.autonomy else "")
+        from .delegation import plain_l0
+        p = paths()
+        levels = [autonomy.level_for(str(x), p)["level"] for x in (a.cwd, folder)]      # a.cwd: the project's folder
+        named += f" --autonomy {'L0' if plain_l0(p, load_config(p), folder) else min(levels)}"
     out, left, words = [], [], iter(getattr(a, "_typed", None) or ["run", "--carry-on", tool, "--to", a.to])
     for word in words:
         name, given, _ = word.partition("=")

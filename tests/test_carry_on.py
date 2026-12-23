@@ -2,6 +2,7 @@
 Fake CLIs and made-up session files; processes are really started and really ended, no timing is taken for an answer."""
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -442,11 +443,20 @@ class TestWhatIsCarriedOn(Case):
             "--", "do", "--cwd"])
         for x in (("config", "set", "projects.roots", str(self.work.parent)), ("projects", "scan")):
             self.assertEqual(self.ccx(*x).returncode, 0)
-        for more, level in ((["b"], "L1"), (["b", "--autonomy", "L0"], "L0"), (["it's"], "L1"), (["it's", "--autonomy=L0"], "L0")):
-            with self.subTest(more):                    # without --project what it allows would be more
-                said, given = lines("--carry-on", f"claude:{sid}", "--project", "work", *more)
-                self.assertNotIn("--project", given[0])
-                self.assertEqual(" ".join(given[0]).replace("=", " ").count(f"--autonomy {level}"), 1)
+
+        def level(project, folder, *more):          # without --project what it allows would be more
+            for d, says in ((self.work, project), (beside, folder)):
+                (d / ".ccx").mkdir(exist_ok=True)
+                (d / ".ccx" / "autonomy.toml").write_text(f'level = "{says}"\n', encoding="utf-8")
+            line = lines("--carry-on", f"claude:{sid}", "--project", *more)[1][0]
+            self.assertNotIn("--project", line)
+            return re.findall("--autonomy[= ](L.)", " ".join(line))
+        for project, folder, more, goes in (
+                ("L0", "L2", ["work", "b"], "L0"), ("L0", "L2", ["in the work project", "b"], "L0"), ("L0", "L2", ["work", "it's"], "L0"),
+                ("L1", "L0", ["work", "b"], "L0"), ("L1", "L1", ["work", "b"], "L1"),
+                ("L1", "L0", ["work", "b", "--autonomy", "L2"], "L2"), ("L1", "L0", ["work", "it's", "--autonomy=L2"], "L2")):
+            with self.subTest(project=project, folder=folder, more=more):
+                self.assertEqual(level(project, folder, *more), [goes])
 
     def mode(self, *args, **env):
         """(mode of the run, what was said before it)"""
