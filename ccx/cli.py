@@ -7,7 +7,6 @@ import sys
 import textwrap
 
 from . import __version__, commands, hooktimeout
-from .commands.common import _out
 
 DESCRIPTION = ("A team of AI coding agents: Claude Code, Codex and DeepSeek hand work to each other as lead or "
                "sub-agent (Gemini CLI: sub-agent adapter, not run for real), sharing memory and working "
@@ -89,8 +88,10 @@ def _print(text: str) -> int:
     return 0
 
 
-def build_parser(full: bool = False, *, parser_class=argparse.ArgumentParser) -> argparse.ArgumentParser:
-    """The parser; its help lists the person's commands, or every group with full (`ccx -h --all`)."""
+def build_parser(full: bool = False, *, parser_class=argparse.ArgumentParser,
+                 only: tuple[str, ...] | None = None) -> argparse.ArgumentParser:
+    """The parser; its help lists the person's commands, or every group with full (`ccx -h --all`). `only`: the
+    command modules to register (default every one); `parse` passes the one module a command line needs (#1686)."""
     ap = parser_class(prog="ccx", usage="ccx [-h] [--version] <command> ...",
                                  description=textwrap.fill(DESCRIPTION, _width()),
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -98,7 +99,7 @@ def build_parser(full: bool = False, *, parser_class=argparse.ArgumentParser) ->
     ap.add_argument("--all", action="store_true", dest="help_all", help="with -h: list every command, also the "
                     "ones agents call and the advanced, maintenance and developer ones (same as `ccx advanced`)")
     sub = ap.add_subparsers(dest="cmd", required=True, metavar="<command>", help=argparse.SUPPRESS, prog="ccx")
-    for m in commands.MODULES:
+    for m in commands.modules(commands.NAMES if only is None else only):
         m.register(sub)
     ap.epilog = _grouped_help(sub, full)
     dev_text = _dev_help(sub)
@@ -126,7 +127,7 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
     if argv and "--all" in argv and set(argv) <={"-h", "--help", "--all"} and len(set(argv)) > 1:
         build_parser(full=True, parser_class=parser_class).print_help()  # `ccx -h --all`
         raise SystemExit(0)
-    ap = build_parser(parser_class=parser_class)
+    ap = build_parser(parser_class=parser_class, only=_modules_for(argv))
     a, rest = ap.parse_known_args(argv)
     normalized = _canonical_options(ap, a, argv)
     options = normalized[:normalized.index("--")] if "--" in normalized else normalized
@@ -145,6 +146,18 @@ def parse(argv: list[str], *, parser_class=argparse.ArgumentParser) -> argparse.
             ap.error(f"{word!r} right after {opt}'s value: {opt} takes one value. Quote a value of several words "
                      f"({opt} \"make test\"), or put the brief before the options")
     return a
+
+
+def _modules_for(argv: list[str]) -> tuple[str, ...] | None:
+    """The command modules this command line needs (#1686): none for `ccx --version`, the defining one when it names
+    a command first (the hooks, and every other command: its parser and its help are the same either way), None
+    (every module) for anything else: the top-level help, `advanced`, `dev`, an unknown or a misspelled command, an
+    option first, so that every help text and error message stays as it was."""
+    first = argv[0] if argv else None
+    if first == "--version":
+        return ()
+    mod = commands.COMMANDS.get(first)
+    return (mod,) if mod else None
 
 
 def _canonical_options(ap: argparse.ArgumentParser, args, argv: list[str]) -> list[str]:
@@ -204,6 +217,7 @@ def main(argv: list[str] | None = None) -> int:
             return hooktimeout.run(name, lambda: a.fn(a), paths())
         return a.fn(a)
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
+        from .commands.common import _out
         out = {"ok": False, "error": str(e)}
         if isinstance(e, PermissionError):
             # seen on a real headless Codex lead: its workspace-write sandbox may not write outside the project

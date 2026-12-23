@@ -205,7 +205,7 @@ def test_the_session_start_says_it(monkeypatch, capsys):
     p, now = paths(), time.time()
     wrote(p, "codex", (now - 9000, [SOL]), (now - 60, [SOL, "gpt-7-sol"]))
     assert cli.main(["config", "set", "routing.find_models", "on"]) == 0
-    monkeypatch.setattr(startup_maintenance, "maintain", lambda p_: None)
+    monkeypatch.setattr(startup_maintenance, "maintain", lambda p_, **k: None)
     capsys.readouterr()
     cli.main(["mem", "delta", "--as", "claude", "--peek"])
     assert "codex gpt-7-sol" in capsys.readouterr().out               # a look does not count as told

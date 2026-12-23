@@ -64,11 +64,32 @@ def _prune_now_readers(p) -> None:
             hooktimeout.note(e, "now reader cleanup")
 
 
-def maintain(p) -> None:
-    """Keep the existing order, guards and failure isolation for startup upkeep."""
+def maintain(p, *, upkeep_here: bool = True) -> None:
+    """Keep the existing order, guards and failure isolation for startup upkeep. `upkeep_here=False`: the start
+    summary's process (ccx/start_summary.py, #1689) does the upkeep; the hook only schedules the archive worker."""
     from .hookbudget import check
 
     check()
+    due = _verdicts(p) if upkeep_here else False
+    if os.environ.get("CCX_NO_START_ARCHIVE") != "1":
+        try:
+            check()
+            from .archive_worker import schedule
+            schedule(p)
+        except Exception as e:  # noqa: BLE001
+            hooktimeout.note(e, "archive scheduling")
+    if upkeep_here:
+        _refreshes(p, due)
+
+
+def upkeep(p) -> None:
+    """What maintain() does besides scheduling the archive worker, in the same order: the start summary's process
+    runs this instead of the hook (#1689)."""
+    _refreshes(p, _verdicts(p))
+
+
+def _verdicts(p) -> bool:
+    """The probable verdicts and the ability table, when due; True when they were due (the 10-minute mark taken)."""
     due = False
     try:
         due = _claim_upkeep(p)
@@ -79,13 +100,11 @@ def maintain(p) -> None:
             after_verdict(p)
     except Exception as e:  # noqa: BLE001 — never break session start
         hooktimeout.note(e, "implicit verdicts")
-    if os.environ.get("CCX_NO_START_ARCHIVE") != "1":
-        try:
-            check()
-            from .archive_worker import schedule
-            schedule(p)
-        except Exception as e:  # noqa: BLE001
-            hooktimeout.note(e, "archive scheduling")
+    return due
+
+
+def _refreshes(p, due: bool) -> None:
+    from .hookbudget import check
     cfg = None
     try:
         check()

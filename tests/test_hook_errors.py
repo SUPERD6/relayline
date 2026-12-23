@@ -47,6 +47,8 @@ class Hooks(Env):
         super().setUp()
         os.environ["CCX_HOOK_TIMEOUT_S"] = "20"      # conftest sets 0, which skips the worker thread and its budget
         os.environ.pop("CCX_NO_BENCH_REFRESH", None)  # the maintenance code runs; nothing is started (below)
+        os.environ["CCX_NO_START_SUMMARY"] = "1"      # #1689: the upkeep steps run in the hook, as they record here;
+        #                                               test_start_summary_1689 records them from the process
         cwd = os.getcwd()
         os.chdir(self.work)
         self.addCleanup(os.chdir, cwd)
