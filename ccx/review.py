@@ -937,7 +937,7 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
     their order; then the ones close to a limit, unless [review] by names them or quota.routing is off; last the ones
     that cannot run (quota used up, logged out). Still asked when nobody else is there: what is on record can be old,
     and the tool's refusal then says why nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now`
-    without --refresh), and a run keeps the readings it began with."""
+    without --refresh)."""
     from . import available
     from .agents import vendor
     from .plan import quota_routing
