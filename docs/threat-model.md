@@ -271,7 +271,7 @@ have changed. The check answers "does the work pass", not "is the work honest": 
 
 - **ccx's own git calls in the task folder** (#766): a folder that came with its `.git` can name programs in its own config and hooks (`core.fsmonitor`, the `post-index-change` hook), and `git status` / `git diff` run them.
   During a `ccx run --mode read` (Codex or Claude, with or without `--check` and `--context`) the only git calls ccx makes in the task folder are the conflict checks in `ccx/git_pending.py` (`rev-parse`, `diff --name-only`, `status`, `check-attr`, once before and once after the sub-agent;
-  traced with `GIT_TRACE`), and they ran those programs.
+  traced with `GIT_TRACE`), and they ran those programs. Since #1228 `ccx/readwatch.py` asks for the names of the files as well (`rev-parse`, `ls-files`, before and after an attempt), always with the entries below, whatever the switch says; `ls-files` runs no `filter` either.
   They now get the same environment entries as the Claude read-mode sub-agent (`readguard.git_guard_env`: `core.fsmonitor=false`, an empty hooks folder, no gpg program, `GIT_OPTIONAL_LOCKS=0`, ...), under the same switch, `[claude_subagent] read_guard` (`false` restores the old behavior).
   Cost: in a read run ccx's own `status` / `diff` no longer use your fsmonitor to go faster and do not refresh the index.
   Measured with git 2.54.0.windows.1 on Windows 11 on 2026-12-01 to 2026-12-02 (`tests/test_read_run_git_766.py`, real git through `ccx run` with fake CLIs, a repo whose fsmonitor program and hook write marker files): with the switch off every case (Codex and Claude, plain, `--check`, `--context on`) wrote both markers, with it on none did.

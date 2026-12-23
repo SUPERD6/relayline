@@ -30,7 +30,7 @@ from dataclasses import replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, check_programs, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import metering, plan_check, quota, recover, repofiles, subagents
+from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -1188,6 +1188,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                  f"with status blocked and start the summary with {NEEDS_WRITE}: what you would change and why"
                  if req.mode == "read" else "you may edit files in the workspace; keep changes minimal and on-task")
     reviewer = req.caller == REVIEW_CALLER and req.mode == "read"   # ccx's reviewer: reads, runs no tests
+    read_watch = readwatch.Watch(cwd, run_dir) if req.mode == "read" and not reviewer else None        # #1228
     if reviewer:
         # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
         pv = provider_of(cfg, req.provider or req.to)
@@ -1648,6 +1649,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             kept_back = held.why
             _write_record(run_dir, record)
             break
+        if read_watch:
+            read_watch.start()
         if req.mode == "write" and (line := repofiles.notice(cli, cwd)) and line not in repo_lines:
             repo_lines.append(line)
             record["repo_settings_note"] = repo_lines
@@ -2100,6 +2103,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             elif (before_handoff and handoff_visible(cwd, HANDOFF_TIMEOUT)
                   and _handoff_state(cwd) == before_handoff):
                 record["attempts"][-1].update(contributed=False, contribution_check=HANDOFF_CONTENT_CHECK)
+        elif read_watch and oc.started_at and (meanwhile := read_watch.stop()):
+            record["changed_meanwhile"] = meanwhile
         if capacity_signal:
             record["attempts"][-1]["capacity_stop"] = capacity_signal
         if req.pinned:

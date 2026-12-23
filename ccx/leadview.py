@@ -24,6 +24,7 @@ NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the wor
 # any of these in a result means the lead has something to look at: the whole result goes out
 ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_blocked", "cost_chain_error",
              "base", "retry_after", "open_questions", "next_step", "brief_warnings", "credential_guard_warnings",
+             "changed_meanwhile",        # files written while a read-only run worked (#1228)
              "autonomy", "project",      # an L2 merge's outcome (merged, why not, undo), a project's approval rules
              "fixed_after_review_of")    # passed after a fix round: the first review's issues are worth a look
 
@@ -81,6 +82,9 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append("branch: " + res["branch_note"])
     if res.get("session_not_held"):                 # #1216: no lock on this file system
         notes.append("session not held (no file lock here)")
+    if res.get("changed_meanwhile"):                # #1228: a read-only mode is not a guarantee with every CLI
+        from .readwatch import said
+        notes.append(said(res["changed_meanwhile"]))
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))

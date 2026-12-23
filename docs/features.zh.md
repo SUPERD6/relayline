@@ -693,6 +693,17 @@ selfrun 行（`ae_usd` 写进账本）。另一类本来就是假设性估算：
 `review_timing`。`scripts/eval/handover_overhead.py` 用这些算启动和检查/审查的墙钟；之前写的行没有这些字段，
 仍标 `Unknown`。回执（一行和完整结果）不变，不改任何默认。
 
+### 只读运行之后文件变了
+
+只读运行（`--mode read`）靠各家命令行自己的设置拦着不让写，而不是每一家都保证得了。所以 ccx 自己也看一眼（#1228）：
+命令行启动前和结束后各看一次，比较 git 知道的文件（已跟踪的，和未跟踪但没被忽略的）的大小和时间，以及 HEAD 在哪个提交。
+有变化时，回执最后一行写 `N files were written or removed (…) while this read-only run worked: by it, or by someone else here`
+（这次只读运行期间有 N 个文件被写过或删掉：是它干的，或是这里的别人干的），回执和 `run.json` 里的 `changed_meanwhile`
+最多列八个名字。这只是提醒：你或别的会话可能正好在同一个文件夹里干活，ccx 分不出是谁，所以什么都不撤回，`ok` 也不变。
+内容没变、只是重新保存过的文件也算写过；只是加进暂存区或提交了的不算。ccx 自己跑的检查在这之后，它写的不算进来。
+看不到的有：`.gitignore` 忽略的文件、子模块里的文件、仓库外面的东西、不是 git 仓库的文件夹、ccx 自己发起的审查。
+git 20 秒内没有回答时，什么也不说。
+
 ### 换厂商接手后，谁能独立审查？（#1475）
 
 普通审查、确认审查和测试审查都会避开参与编写这份补丁的厂商。每次尝试会在 `run.json` 里记录当时配置的
@@ -813,7 +824,7 @@ DeepSeek Harness（`--to dsh`）：T1–T3 用 deepseek-flash 的 low / high / m
 `ccx run "任务" --to antigravity` 就行：用账号里设的那个型号。`--model <型号名>`（从 `agy models` 里取）能另外指定；想固定用一个，就在自己的 tiers.toml 里给
 `[tiers.T1]` 到 `[tiers.T4]` 加 `antigravity = { model = "<型号名>", effort = "default" }`。没加时 ccx 不会自己挑它
 （`ccx way`、`ccx discuss`、`other` 角色、`ccx selftest`）；只加了 T1 一行时，它只可能被请去审查、以及被 `ccx selftest` 跑到。点名一个价格表里没有评分的智能体（它，还有 `dsh`：它的型号按另一个名字评分）并给了难度（`--b`、量表参数或 `--minutes`）时，按难度在 `[cold_start]` 档位表里对应的那一档运行（不论 `routing.cold_start` 开没开都读这张表；界限是暂定值，见下），型号取 `[tiers]` 里给它配的；`route.unrated` 会写明原因。那一档它没配型号时，用离得最近、配了型号的一档；`security.allowed_models` 仍然限制型号（型号被挡的那一档跳过；都被挡就拒绝，退出码 3）。ccx 只找 `agy` 这个程序，从不用 `antigravity` 命令（可能是 IDE 的启动器）。
-只读运行传 `--mode plan --sandbox`（plan 不保证只读，ccx 目前也不检查只读运行有没有改文件）。这个模式下 `agy` 会拒绝一切命令（连 `git status` 也算），用它自己的参数时还会不给答案就结束（1.6.1 上见到），
+只读运行传 `--mode plan --sandbox`（plan 不保证只读；只读运行期间文件被写过，ccx 会说出来，见[下面](#只读运行之后文件变了)）。这个模式下 `agy` 会拒绝一切命令（连 `git status` 也算），用它自己的参数时还会不给答案就结束（1.6.1 上见到），
 所以 ccx 会叫它只用读文件的工具：要跑命令才能做的任务请派给别的智能体。可写运行传 `--mode auto`：`accept-edits` 会拒绝一切命令（包括跑测试），
 `--dangerously-skip-permissions` 是全部放行。`auto` 需要 CLI 的终端沙箱和个人账号，而且会改任务目录之外的其他 git 仓库；
 想只让它改任务目录，设 `[permissions.antigravity] write = ["--mode", "accept-edits"]`。ccx 只看任务目录，
@@ -1185,7 +1196,7 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   如果要换成修复版，请先核对它的内容，再用 `ccx q done <id> --ok 1` 确认。
   只有一个例外：已经批准过、后来又用 `ccx verify` 判为不通过的项，`ccx verify <续跑的运行编号> --ok 1` 也会批准它。
   中间某次运行的记录读不了时，这一项仍然是不通过，`not_updated` 会说明原因。
-  只有对最新那次续跑说「对」才算数：对较早的一次说「对」，这一项仍是不通过，`not_updated` 会写出该去看哪一次（#1652）。
+  只有对最新那次续跑说「对」才算数：对较早的一次说「对」，这一项仍是不通过，`not_updated` 会写出该去看哪一次，或哪一次的记录读不了（#1652）。
   用 `ccx q done <id> --ok 0` 判为不通过的项，仍要用 `ccx q done <id> --ok 1` 批准。
   最后写入时，ccx 会锁定当前项和依赖项的判定，包括这些任务的续跑，然后再核对队列和运行记录。
   其他命令没能拿到锁时，会提示对应运行的判定没有写入。请核对现状后重试。后台检查会跳过正在写入的运行。

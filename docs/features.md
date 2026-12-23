@@ -340,7 +340,7 @@ nothing, and is not a verdict by itself; while the run, or a run that goes on fr
 put back files the run did not change, such as a file you deleted after the run, or would leave files that appeared or changed after the
 run ended as they are, such as your own later edits, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files left in place, not put back because their copy failed, new files of the run that were left because they were added to git after it ended, or not moved aside, or says that the record cannot be read; records written by older versions do not carry all of these, so such a card may still say Undone), and a run whose independent review still finds problems has **The review is
 wrong: accept** (`ccx verify <id> --ok 1` with a note saying so). A queue piece in a worktree goes in one order, in the
-page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`; `ccx q done` would also let what waits on the piece start before the merge, #1219), then **Merge into the project** (`ccx q accept`, in
+page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge; `ccx q done` would let it start before that, #1219), then **Merge into the project** (`ccx q accept`, in
 the background, after its `--dry-run` says it would merge: a protected branch checked out is said on the page; it merges the branch the piece's worktree has checked out
 and refuses a detached or moved worktree, see [Safety](#safety)). After a verdict the side panel moves on to the next piece that waits for you (also j / k). Each
 project card says who leads it, with a link to its switch-lead panel; text meant for your lead (not a command) is
@@ -1277,6 +1277,19 @@ each check in `check_timing` and copies `review_timing`. `scripts/eval/handover_
 startup and check/review wall time; rows written before have none and stay `Unknown`. Receipts (the one line and the
 whole result) are unchanged, and no default changes.
 
+### A read-only run after which files are different
+
+A read-only run (`--mode read`) is held to that by its CLI's own settings, and not every CLI's are a guarantee. So ccx
+also looks itself (#1228): before the CLI starts and once it ended, it compares size and time of the files git knows of
+(tracked, or untracked and not ignored) and the commit HEAD is at. When something is different, the receipt's last line
+says `N files were written or removed (…) while this read-only run worked: by it, or by someone else here`, and
+`changed_meanwhile` in the receipt and in `run.json` names up to eight of them. It is a notice only: ccx cannot tell who
+did it, since you or another session may be at work in the same folder, so it puts nothing back and `ok` stays as it is.
+A file saved again with the same content counts as written; one only added to the index or committed does not. What
+ccx's own check writes comes later and is not counted. Not seen: files `.gitignore` leaves out, a submodule's files,
+anything outside the repository, a folder that is no git repository, and the reviews ccx starts itself. When git does
+not answer within 20 seconds, nothing is said.
+
 ### Who can independently review a change after a handover? (#1475)
 
 Normal reviews, confirmations and test reviews exclude every vendor that contributed to the patch. Each attempt
@@ -1432,7 +1445,7 @@ as shipped ([what that is, how it differs, how to switch it on](acp.md)). Instal
 own tiers.toml set one for good. Without such rows ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
 selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
-read-only guarantee, and ccx does not check whether a read run changed files). In that mode `agy` refuses every
+read-only guarantee; ccx says so when files were written while a read run worked, see [below](#a-read-only-run-after-which-files-are-different)). In that mode `agy` refuses every
 command, `git status` included, and on its own flags stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
 tools only: give a task that needs a command to another agent. A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
 `--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
@@ -1979,7 +1992,7 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   One exception: a piece that was accepted and then rejected with `ccx verify` is also approved by
   `ccx verify <the resumed run> --ok 1`. If a run between the two cannot be read, it stays rejected and
   `not_updated` says so. Only a yes to the newest of its resumes counts: after a yes to an older one the piece stays
-  rejected and `not_updated` names the newer run to look at (#1652). A piece rejected with `ccx q done <id> --ok 0` needs `ccx q done <id> --ok 1`.
+  rejected and `not_updated` names the newer run to look at, or the one that cannot be read (#1652). A piece rejected with `ccx q done <id> --ok 0` needs `ccx q done <id> --ok 1`.
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.
   If another command cannot acquire a verdict lock, it reports
