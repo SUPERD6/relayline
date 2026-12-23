@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import ledger, oslock, recover, runners
-from .assessment import review_word
+from .assessment import review_word, task_program
 from .config import Paths
 from .jsonfile import atomic_json
 from .runners import ccx_alive, kill_tree, same_process
@@ -681,6 +681,7 @@ def stop_check_state(record: dict) -> str:
     notes += [text for key, text in (("self_authored", "only tests the sub-agent wrote or changed"),
                                      ("basis_changed", "its basis changed"), ("unknown", "what it covers is unknown"))
               if covers.get(key) and text not in notes]
+    notes += ["a program from the task directory"] if task_program(chk) else []
     return f"passed, but not independent evidence ({'; '.join(notes)})" if notes else "passed"
 
 

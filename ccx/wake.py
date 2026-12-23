@@ -15,6 +15,8 @@ when it is finished, sends the lead its recap line itself, by the first of these
    (no expiry), and only a default-held message expires after 5 minutes (dialogExpiry). So a sent line is not
    also left for the hook; `[wake] trust_socket = false` leaves it there too (a held or expired line then still
    reaches the lead on its next turn, at the price of seeing a delivered one twice).
+   Not for a hub in the system's temporary folder (a test's or a trial's, #829): the inbox belongs to whoever's shell
+   it was started from, a real conversation that knows nothing of that hub. Such a run only leaves the file of 2.
 2. The per-turn hook (`ccx turn`, UserPromptSubmit in Claude Code and Codex): a pending notice is a file under
    <state>/wake/, shown once, on the lead's next turn, then removed.
 3. Polling (`ccx show <id> --wait` / `--any`) stays as it was: the fallback for everything else.
@@ -35,6 +37,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -55,6 +58,15 @@ def enabled(cfg: dict) -> bool:
 
 def _dir(p) -> Path:
     return p.state / "wake"
+
+
+def _trial_hub(p) -> bool:
+    """Whether this hub is a throwaway one: it lies in the system's temporary folder (viewdata.scratch_roots reads it
+    the same way)."""
+    try:
+        return Path(p.state).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve())
+    except (OSError, RuntimeError):
+        return False
 
 
 @contextmanager
@@ -170,7 +182,7 @@ def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str
     """Tell the lead that started background run `run_id` its one-line result. `lead` is the caller under any name
     (claude, deepseek on Claude Code, dsh, codex), `session` its conversation, `cwd` the folder it started the run
     in. The inbox is used whenever the run inherited one (only Claude Code exports it), whatever the caller is
-    called. Returns what it did, also kept in the run's folder as wake.json; never raises. A batch (queue_ended) gives
+    called, unless the hub is a throwaway one (_trial_hub). Returns what it did, also kept in the run's folder as wake.json; never raises. A batch (queue_ended) gives
     its own `line` and the file for that `record`."""
     env = os.environ if env is None else env
     out: dict = {"ts": time.time()}
@@ -182,7 +194,9 @@ def notify(p, cfg: dict, run_id: str, recap: str, lead: str | None, session: str
         else:
             line = line or text(run_id, recap)
             via = []
-            if env.get(SOCK):
+            if env.get(SOCK) and _trial_hub(p):
+                out["inbox"] = "not used: the hub is in the temporary folder"
+            elif env.get(SOCK):
                 try:
                     send(env[SOCK], env.get(TOKEN), line)
                     via.append("claude-inbox")

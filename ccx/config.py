@@ -411,6 +411,15 @@ def check_no_cwd_exe(cfg: dict) -> bool:
     return enabled
 
 
+def check_skip_new_programs(cfg: dict) -> bool:
+    """Windows only (#774): a program file that came in during the run and is named like one on PATH is not the one a
+    `--check` finds. On by default."""
+    enabled = (cfg.get("check") or {}).get("skip_new_programs", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("check.skip_new_programs must be true or false")
+    return enabled
+
+
 def provider_of(cfg: dict, agent: str) -> dict | None:
     """The [providers.<agent>] entry when this agent name is a provider (e.g. deepseek), else None."""
     return (cfg.get("providers") or {}).get(agent)
@@ -442,6 +451,20 @@ def provider_has_url(pv: dict, url: str | None, env=None) -> bool:
     return bool(have) and have == (url or "").rstrip("/")
 
 
+def config_values(argv: list[str]) -> list[str]:
+    """The key=value of every config override on a Codex command line: the item after -c / --config, or glued to it
+    (all five spellings took effect with codex-cli 0.172.0, `features list`, 2026-12-08). Nothing else on the line."""
+    values, items = [], (str(a) for a in argv)
+    for arg in items:
+        if arg in ("-c", "--config"):
+            values.append(next(items, ""))
+        elif arg.startswith("--config="):
+            values.append(arg.removeprefix("--config="))
+        elif arg.startswith("-c"):
+            values.append(arg.removeprefix("-c").removeprefix("="))
+    return values
+
+
 def provider_env(cfg: dict, name: str) -> tuple[str, dict]:
     """A provider = an agent CLI pointed at another model API (e.g. DeepSeek through Claude Code).
     Values like "$DEEPSEEK_API_KEY" are read from the environment at run time; keys are never stored."""
@@ -453,9 +476,33 @@ def provider_env(cfg: dict, name: str) -> tuple[str, dict]:
         v = str(v)
         val = env_value(v)
         if v.startswith("$") and not val:
-            raise ValueError(f"provider {name} needs the environment variable {v[1:]} (your API key)")
+            raise ValueError(f"provider {name} needs the environment variable {v[1:]} (your API key); a lead that `ccx "
+                             f"relay continue` started may not have it: name it in security.env_pass")
         env[k] = val
-    return pv.get("agent", "claude"), env
+    cli, args = pv.get("agent", "claude"), [str(x) for x in pv.get("args") or []]
+    # #954: a provider is one by its name, with an `env` table or without. What tells its CLI where to go is `env`, or
+    # its `args`; for Codex only `args` do. Nothing says so: it stops here, before a run that is not what its name says
+    if cli == "codex":
+        said = "CODEX_HOME" in env or any(re.match(r"model_provider\s*=(?!\s*[\"']?openai[\"']?\s*$)", x.strip())
+                                          for x in config_values(args))
+        how = "args = [\"-c\", 'model_provider=\"...\"', ...] as [providers.deepseek-codex] in config/tiers.toml has it"
+    else:
+        said = env or (any(x.split("=")[0] == "--settings" for x in args) if cli == "claude" else args)
+        how = "env = { ... }"
+    if not said:
+        raise ValueError(f"provider {name} does not say which server and key to use: put them in its table, [providers."
+                         f"{name}] {how}, in your tiers.toml (docs/features.md), or use --to {cli} if you mean {cli} "
+                         "itself")
+    return cli, env
+
+
+def provider_ready(cfg: dict, name: str) -> bool:
+    """Does its table say enough to start it, and is its key in the environment?"""
+    try:
+        provider_env(cfg, name)
+        return True
+    except ValueError:
+        return False
 
 
 def next_tier(tier: str) -> str | None:

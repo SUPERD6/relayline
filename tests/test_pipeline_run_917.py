@@ -21,6 +21,7 @@ from test_ways import WayEnv  # noqa: E402
 LONG = "change x to 2. " + "Every word of this task matters. " * 80        # over review.TASK_IN_BRIEF (2000)
 ACME = ('[providers.acme]\nagent = "codex"\nvendor = "acme"\nmodels = ["acme-1"]\n'
         'env = { ACME_API_KEY = "$ACME_API_KEY" }\ndaily_usd = 5.0\n'
+        'args = ["-c", \'model_provider="acme"\']\n'
         'prices."acme-1" = { input = 1.0, cached = 0.1, output = 2.0 }\n')
 
 

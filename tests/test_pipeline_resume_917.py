@@ -745,6 +745,23 @@ class TestWhatChangedMeanwhileUnit(Unit):
         self.assertEqual(out["resumes"][-1]["check"], "passed")
         self.assertIn("not_compared", out["resumes"][-1])
 
+    def test_the_check_compares_programs_with_the_start_of_the_pipeline(self):
+        """#774: not with the tree a stage left, which holds what that stage brought in."""
+        from ccx import workspace
+        real, seen = workspace.run_check, []
+
+        def run_check(*a, **kw):
+            seen.append(kw.get("base"))
+            return {**real(*a, **kw), "programs_passed_over": ["ruff.cmd"]}
+        began = workspace.full_tree(self.cwd)
+        self.act["build"] = lambda n, rec, req: (self.cwd / "ruff.cmd").write_text("x", encoding="utf-8") and None
+        wid = self.stopped_at_review(check=f'"{sys.executable}" -c 0')
+        (self.cwd / "a.py").write_text("x = 9\n", encoding="utf-8")
+        with mock.patch.object(workspace, "run_check", run_check):
+            out = self.resume(wid, yes=True)
+        self.assertEqual({(b.ref, b.untracked) for b in seen}, {(began, ())})
+        self.assertIn("ruff.cmd", out["resumes"][-1]["check_note"])
+
     def test_a_commit_made_meanwhile_is_said_as_one_and_needs_yes(self):
         self.act["build"] = lambda n, rec, req: (self.cwd / "a.py").write_text("x = 2\n", encoding="utf-8") and None
         wid = self.stopped_at_review()

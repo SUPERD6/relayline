@@ -180,6 +180,8 @@ class TestBatchMerge(AdapterEnv):
         self.assertEqual([x["state"] for x in ev[0]["pieces"]], ["done", "done", "done"])
 
     def test_failed_piece_gets_one_follow_up_then_its_own_run_never_the_whole_batch(self):
+        for args in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
+            subprocess.run(["git", *args], cwd=self.work, check=True)
         tasks = self.pieces(3, check=PASS)
         tasks[1]["check"] = FAIL
         out, r = self.batch(tasks, "--merge")
@@ -198,6 +200,9 @@ class TestBatchMerge(AdapterEnv):
         rec = self.rec(res[0]["run_id"])
         self.assertEqual(len(rec["attempts"]), 1)                            # the merged run did not escalate
         self.assertEqual(rec["merged"]["spun_off"], {"p1": res[1]["run_id"]})
+        merged, own = (json.loads((self.hub / "ccx" / "runs" / x["run_id"] / "undo.json").read_text(encoding="utf-8"))
+                       for x in (rec, res[1]))
+        self.assertEqual(own["chain_start"]["base"], merged["base"])         # #774: where the piece's work began
         # the follow-up and the spun-off run point back at the merged run, in run.json and in the ledger
         rows = {x["run_id"]: x for x in self.rows() if not x.get("type")}
         fix = rec["merged"]["fix_run"]

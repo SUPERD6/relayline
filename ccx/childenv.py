@@ -13,7 +13,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from .config import check_names, load_config, provider_has_url
+from .config import check_names, config_values, load_config, provider_has_url
 
 CLAUDE_LOGIN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_AWS_API_KEY",
                 "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
@@ -186,26 +186,12 @@ def _codex_user_config(env: dict) -> tuple[dict, str | None]:
         return {}, note
 
 
-def _config_values(argv: list[str]) -> list[str]:
-    """The key=value of every config override on a Codex command line: the item after -c / --config, or glued to it
-    (all five spellings took effect with codex-cli 0.172.0, `features list`, 2026-12-08). Nothing else on the line."""
-    values, items = [], (str(a) for a in argv)
-    for arg in items:
-        if arg in ("-c", "--config"):
-            values.append(next(items, ""))
-        elif arg.startswith("--config="):
-            values.append(arg.removeprefix("--config="))
-        elif arg.startswith("-c"):
-            values.append(arg.removeprefix("-c").removeprefix("="))
-    return values
-
-
 def codex_names(env: dict, argv: list[str]) -> tuple[set[str], str | None]:
     """(names a native Codex run is set up to read, a note): env_key / env_http_headers of every provider in the
     person's config.toml and on the command line, and the Bedrock token when the selected provider is Bedrock.
     With --ignore-user-config in the argv Codex does not use that file, so neither does this."""
     data, note = ({}, None) if "--ignore-user-config" in argv else _codex_user_config(env)
-    overrides = _config_values(argv)
+    overrides = config_values(argv)
     names = _table_names(data) | args_key_names({"args": overrides})
     selected = data.get("model_provider")
     profiles, current = data.get("profiles"), data.get("profile")       # before Codex 0.134

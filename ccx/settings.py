@@ -162,6 +162,9 @@ SETTINGS = {
     "check.no_cwd_exe": (_bool, "true | false: Windows only, for untrusted repos: a --check run by cmd.exe no longer "
                                 "finds a bare program name (git, ruff) in the task directory before PATH; a program "
                                 "in the repo root then needs .\\name (default false)"),
+    "check.skip_new_programs": (_bool, "true (default) | false: Windows only: a program file that came in during the run "
+                                       "and is named like one on PATH is not the one a --check finds (false: it is "
+                                       "found first, as cmd.exe does, and only labelled)"),
     "review.mode": Setting(str, "read (default) | tests (experimental task-derived tests); legacy auto/on/off remain "
                                 "valid", choices=("read", "tests", "auto", "on", "off")),
     "review.tests_model": (str, "test reviewer model or vendor:model[:effort]; empty keeps the cross-vendor candidate"),
