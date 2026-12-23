@@ -41,7 +41,7 @@ snapshot and `slim_small` guidance are omitted. SessionStart (including the Clau
 `ccx mem delta` command, which omits the entry lines in managed snapshot mode to avoid duplicates.
 Only external snapshot mode prints the two-line entry at SessionStart; both commands expand to the same actual
 Python / ccx path used in managed blocks. With work left by another session it adds a line, and nothing otherwise: a
-handoff to this tool (or to `any`) is named once, with its file and first line of text but not whole; an unfinished
+handoff to this tool (or to `any`) is named at one new conversation (a resume or compact in between names it too), with its file and first line of text but not whole; an unfinished
 turn or relay packet is told as at a normal start. UserPromptSubmit (`ccx turn`) suppresses memory notes, handoffs,
 unfinished tasks, board messages, shared-context deltas and advice, but **retains short background completion
 notices**. Legacy `ccx lead --hint` prints nothing. Hidden context remains unread.

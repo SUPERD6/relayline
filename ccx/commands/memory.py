@@ -506,9 +506,12 @@ def cmd_mem(a) -> int:
             hints(slim, a.as_)
             hook = now_hook.start_input(p)
             hin = takeover._hook_input() if hook is None else hook
-            git = project.git_dirs()               # one git process, as below
+            hints([*slim, takeover.pending_line(a.as_, Path.cwd(), p, hook=hin)], a.as_)    # #1741: before git, which
+            git = project.git_dirs()               # can be slow; one process for the handoff line and the relay's
             carry_on(p, a.as_, Path.cwd(), slim, lambda now, then=None: hints(now, a.as_, on_saved=then), peek=a.peek,
-                     root=project.find_root(git=git), handoff=project.handoff_line, hook=lambda: hin,
+                     root=project.find_root(git=git), hook=lambda: hin,
+                     # named again after a resume or compact: only a new conversation uses up the one time it is said
+                     handoff=lambda at, me, mark: project.handoff_line(at, me, mark and not takeover.continues(hin)),
                      relay=lambda: pending_line(Path.cwd(), a.as_, p, git=git))
             if not a.peek:
                 from ..startup_maintenance import maintain

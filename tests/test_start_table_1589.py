@@ -1,8 +1,11 @@
-"""#1589: the same thing is said whichever way a session starts. Every way of stopping, by every tool, taken over by every
-tool, at each of the four places that put a session start together: `ccx mem delta` for Claude Code and Codex, the same
+"""#1589: the same stop is told in the same words whichever way a session starts. Every way of stopping, by every tool,
+taken over by every tool, at each of the four places that put a session start together: `ccx mem delta` for Claude Code and Codex, the same
 with `lead.slim_context`, and Antigravity's hook. Synthetic records, isolated homes and hub; no real CLI is started."""
 import json
+import os
 import re
+import subprocess
+import sys
 
 import test_takeover_antigravity as agy
 from test_start_notice_610 import Base
@@ -67,7 +70,8 @@ class TestEveryStop(Table):
         self.stopped(tool, ENDS[way][tool])
         told = {me: self.begin(me, "--peek") for me in TOOLS}
         self.slim(True)
-        told["claude, slim"] = self.begin("claude", "--peek")
+        other = "codex" if tool == "claude" else "claude"
+        told[f"{other}, slim"] = self.begin(other, "--peek")
         texts = set()
         for start, out in told.items():
             with self.subTest(start=start):
@@ -93,7 +97,7 @@ for _way, _tool in SAID:
     setattr(TestEveryStop, f"test_{_tool}_{_way.replace(' ', '_')}", _cell(_way, _tool))
 
 
-class TestHandoffAtEveryStart(Table):
+class Handoffs(Table):
     NOTE = "parser half done; run the tests next"
 
     def setUp(self):
@@ -104,11 +108,14 @@ class TestHandoffAtEveryStart(Table):
         r = self.ccx("handoff", "--by", by, "--to", to, text)
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
 
+
+class TestHandoffAtEveryStart(Handoffs):
     def covers(self, me):
         """The handoff alone at the first start; the stop it covered at the next one."""
         self.stopped("codex", [QUOTA_CODEX])
         self.hand("any")
         out = self.begin(me)
+        self.assertIn("handoff to you from codex", out)
         self.assertIn(self.NOTE, out)
         self.assertNotIn("mid-task", out)
         out = self.begin(me, cid="conv-0002")
@@ -173,3 +180,104 @@ class TestHandoffAtEveryStart(Table):
         row = json.loads(st.stdout)["handoffs"][-1]["start_text"]
         self.assertEqual([(x["to"], x["status"]) for x in row], [("any", "not in any start text yet")])
         self.assertIn("one line", row[0]["why"])
+
+    def test_a_slim_start_that_only_goes_on_does_not_use_it_up(self):
+        self.slim(True)
+        self.hand("claude")
+        for source in ("compact", "resume", "startup"):
+            self.assertIn(self.NOTE, self.delta("claude", hook={"source": source, "session_id": "s-1"}), source)
+        self.assertEqual(self.begin("claude", cid="conv-0002"), "")
+
+    def test_one_with_no_words_is_a_whole_sentence(self):
+        self.slim(True)
+        self.hand("claude", "# Handoff\n")
+        self.assertRegex(self.begin("claude"), r"^\[ccx: a handoff to you from codex waits in \S+\.md\. Read it")
+
+    def test_damaged_files_hide_neither_the_stop_nor_the_other_handoffs(self):
+        self.stopped("codex", [QUOTA_CODEX])
+        self.hand("claude")
+        d = self.work / ".ccx" / "handoffs"
+        (d / "2099-01-01T000000-codex-to-claude.md").mkdir()                 # cannot be read as a file
+        seen = self.work / ".ccx" / "handoff.seen.json"
+        for on in (True, False):
+            self.slim(on)
+            for bad in (b"[]", b"null", b'"x"', b"{", b"\xff\xfe", b'{"said": 1}', b'{"said": {"claude": [{}, 1]}}'):
+                with self.subTest(slim=on, seen=bad):
+                    seen.write_bytes(bad)
+                    out = self.begin("claude", "--peek")
+                    self.assertIn(self.NOTE, out)
+                    self.assertEqual("mid-task" in out, on)
+        seen.write_bytes(b'{"said": {"claude": [{}, 1]}}')
+        self.slim(True)
+        self.begin("claude")
+        self.assertNotIn(self.NOTE, self.begin("claude", cid="conv-0002"))   # and it is marked all the same
+
+
+    def test_a_failure_in_the_handoffs_is_said_and_the_stop_still_told(self):
+        from unittest import mock
+        from ccx import project, start_notice
+        from ccx.config import paths
+        self.stopped("codex", [QUOTA_CODEX])
+        parts, saved = [], []
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(project, "commit_handoff") as mark:
+            start_notice.carry_on(paths(), "claude", self.work, parts, lambda now, then=None: saved.append(then),
+                                  root=self.work, handoff=mock.Mock(side_effect=ValueError), hook=dict)
+        self.assertIn("handoffs in .ccx/handoffs/ could not be read", parts[0])
+        self.assertIn("mid-task", parts[-1])
+        self.assertNotIn(mark, saved)
+
+
+class TestCutOff(Handoffs):
+    """A hook cut off at its own limit: what it had saved is printed, and only that is marked."""
+
+    def cut(self, me, at):
+        """The start of `me` stands still in `at` (module, function) until its limit ends it."""
+        support = self.work.parent / f"cut-{at[1]}"
+        support.mkdir(exist_ok=True)
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        (support / "sitecustomize.py").write_text(
+            f"import sys, time\nsys.path.insert(0, {root!r})\nimport ccx.{at[0]} as m\n"
+            f"m.{at[1]} = lambda *a, **k: time.sleep(60)\n", encoding="utf-8")
+        paths = [str(support), self.env.get("PYTHONPATH") or os.environ.get("PYTHONPATH") or ""]
+        hook = {"conversationId": "conv-9", "cwd": self.cwd} if me == "antigravity" else \
+            {"source": "startup", "session_id": "conv-9"}
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "mem", "delta", "--as", me], cwd=self.work,
+                           env={**self.env, "PYTHONPATH": os.pathsep.join(x for x in paths if x),
+                                "CCX_HOOK_TIMEOUT_S": "4"},
+                           capture_output=True, text=True, input=json.dumps(hook), encoding="utf-8", timeout=40)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def seen(self):
+        f = self.work / ".ccx" / "handoff.seen.json"
+        return f.read_text(encoding="utf-8") if f.exists() else ""
+
+    def test_slim_before_and_after_the_line_is_saved(self):
+        self.slim(True)
+        self.stopped("codex", [QUOTA_CODEX])
+        self.hand("claude")
+        out = self.cut("claude", ("project", "git_dirs"))                    # git stands still: the first thing asked
+        self.assertIn("did not finish checking", out)
+        self.assertNotIn(self.NOTE, out)
+        self.assertEqual(self.seen(), "")
+        out = self.cut("claude", ("project", "handoff_line"))
+        self.assertIn("did not finish checking", out)
+        self.assertEqual(self.seen(), "")
+        out = self.cut("claude", ("takeover", "start_line"))
+        self.assertIn(self.NOTE, out)
+        self.assertIn("did not finish checking", out)
+        self.assertIn('"said"', self.seen())
+        out = self.begin("claude", cid="conv-10")
+        self.assertNotIn(self.NOTE, out)                                     # it was printed
+        self.assertIn("mid-task", out)                                       # this was not
+
+    def test_antigravity_before_and_after_the_handoff_is_saved(self):
+        self.stopped("codex", [QUOTA_CODEX])
+        self.hand("antigravity")
+        self.assertEqual(self.cut("antigravity", ("project", "pending_handoff")), "")
+        self.assertEqual(self.seen(), "")
+        self.assertIn(self.NOTE, self.told(self.cut("antigravity", ("takeover", "start_line"))))
+        self.assertIn("antigravity", self.seen())
+        out = self.begin("antigravity", cid="conv-9")                        # the cut-off start was not told all
+        self.assertNotIn(self.NOTE, out)
+        self.assertIn("mid-task", out)

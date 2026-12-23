@@ -82,15 +82,21 @@ def hook_input(d: dict) -> dict:
 def carry_on(p, me: str, cwd: Path, parts: list, save, *, root: Path | None, handoff, hook, relay=None,
              then=None, peek: bool = False) -> None:
     """Add to `parts`, in this order: the handoffs to `me` (`handoff(root, me, advance)`: whole, or a line), `then()`,
-    the relay packet that waits (`relay()`), and the takeover notice, which a handoff shown whole or a packet covers. `save(parts,
-    on_saved)` keeps what is there as the output of a hook that is cut off; a thing is marked as shown only then.
-    `hook()`: the hook's input."""
-    from . import project, takeover
+    the relay packet that waits (`relay()`), and the takeover notice, which a handoff shown whole or a packet covers.
+    `save(parts, on_saved)` keeps what is there as the output of a hook that is cut off; a thing is marked as shown
+    only then. `hook()`: the hook's input."""
+    from . import hooktimeout, project, takeover
     for_me = False
     if root:
-        parts.append(handoff(root, me, not peek))
-        for_me = project.handoff_for_me
-        save(parts, project.commit_handoff)                 # #1509: marked shown once it is saved output
+        try:
+            parts.append(handoff(root, me, not peek))
+            for_me = project.handoff_for_me
+        except Exception as e:  # noqa: BLE001 — what follows is still said
+            hooktimeout.note(e, "handoffs at the start")
+            parts.append("[ccx: the handoffs in .ccx/handoffs/ could not be read this time; if the person says continue, "
+                         "look there first]")
+        else:
+            save(parts, project.commit_handoff)             # #1509: marked shown once it is saved output
     if then:
         parts.append(then())
         save(parts)

@@ -30,9 +30,10 @@ def _order(f: Path) -> tuple[str, int]:
 def _seen(root: Path) -> dict:
     f = root / ".ccx" / "handoff.seen.json"
     try:
-        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
-    except json.JSONDecodeError:
+        d = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    except (OSError, ValueError):                # damaged or held open: as if nothing was shown (said again, never lost)
         return {}
+    return d if isinstance(d, dict) else {}
 
 
 def is_first_heading(heading: str) -> bool:
