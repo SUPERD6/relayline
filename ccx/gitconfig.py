@@ -72,6 +72,14 @@ def _files(common: Path, own: Path) -> tuple[Path, Path, Path]:
     return common / "config", common / "config.worktree", own / "config.worktree"
 
 
+def _worktrees(taken: Dirs | None) -> list[Path]:
+    """The own files of all its linked worktrees: a run in one of them, or in the main one, can write another one's."""
+    try:
+        return sorted(taken[0].glob("worktrees/*/config.worktree")) if taken else []
+    except OSError:
+        return []
+
+
 def _folders(cwd: Path) -> tuple[Dirs | None, list[Dirs]]:
     """(the one git takes, every one from `cwd` up)."""
     try:
@@ -129,6 +137,7 @@ def state(cwd: Path) -> State | None:
     taken, all_of_them = _folders(cwd)
     try:
         out = State({f: _read(f) for dirs in ([taken] if taken else []) + all_of_them for f in _files(*dirs)})
+        out |= {f: _read(f) for f in _worktrees(taken) if f not in out}
     except (OSError, subprocess.SubprocessError):
         return None
     out.taken, out.ids = taken, holds.ids_of(taken or ())
@@ -172,12 +181,19 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
         if more or (before.taken and now != before.taken):       # also one git passes over: by ccx's reading, not git's
             risky.add(MOVED)
             look_at = _files(*(more[0] if more else now or before.taken))[0]
+    own = [s for f, s in before.items() if s and f.name == "config.worktree"]
+    made = [f for f in _worktrees(before.taken) if cwd and f not in look]
+    look |= {f: {} for f in made}
     mine = _files(*before.taken) if before.taken else ()     # elsewhere only what git acts on is worth a word
     for path, old in look.items():
         try:
             new = _read(path)
         except (OSError, subprocess.SubprocessError):
             new = None
+        if path not in mine and not os.path.lexists(path.parent):
+            continue                                     # that worktree is gone, and git with it
+        if path in made and new:                         # `git worktree add` copies what this one has
+            old = {k: v for s in own for k, v in s.items() if v == new.get(k)}
         if new is None:
             if old is not None:
                 risky.add(UNREADABLE)

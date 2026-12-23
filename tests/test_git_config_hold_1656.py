@@ -981,6 +981,32 @@ class TestWhatCounts(Held):
             self.assertFalse(gitconfig.settle(before, self.work / "old", "r1", rec))
         self.assertEqual(rec, {})
 
+    def test_the_file_of_another_worktree_counts(self):
+        git(self.work, "config", "extensions.worktreeConfig", "true")
+        a, b, new = (self.top / x for x in ("wt-a", "wt-b", "wt-new"))
+        for wt in (a, b):
+            git(self.work, "worktree", "add", "-q", "--detach", str(wt))
+        git(a, "config", "--worktree", "core.pager", "less")
+
+        def after(at, change):
+            before, rec = gitconfig.state(at), {}
+            change()
+            with mock.patch.dict(os.environ, self.env):
+                held = gitconfig.settle(before, at, "r1", rec)
+                self.assertEqual([bool(holds.held(x)) for x in (self.work, a, b)], [held] * 3)
+            for f in self.hub.rglob("held*/*.json"):
+                f.unlink()
+            return rec.get("git_held")
+        self.assertIsNone(after(a, lambda: git(b, "config", "--worktree", "core.sparseCheckout", "true")))
+        for at in (a, self.work):
+            held = after(at, lambda: git(b, "config", "--worktree", "core.fsmonitor", "./x"))
+            self.assertEqual(held, ["core.fsmonitor"])
+            git(b, "config", "--worktree", "--unset", "core.fsmonitor")
+        self.assertIsNone(after(a, lambda: git(a, "worktree", "add", "-q", "--detach", str(new))))   # with a copy of a's
+        self.assertIsNone(after(self.work, lambda: git(self.work, "worktree", "remove", "--force", str(new))))
+        self.assertEqual(after(a, lambda: (git(a, "worktree", "add", "-q", "--detach", str(new)),
+                                           git(new, "config", "--worktree", "core.fsmonitor", "./x"))), ["core.fsmonitor"])
+
     def test_a_hold_follows_a_repository_the_run_renamed(self):
         before, rec = gitconfig.state(self.work), {}
         git(self.work, "config", "core.fsmonitor", "./run-me")
