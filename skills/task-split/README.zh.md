@@ -30,11 +30,11 @@ python scripts/split_plan.py check plan.json --lanes 3 --table zh   # 给用户�
 - 问题标记：太大、太小、没有检查、并行的块改同一个文件、依赖太多（`files` 决定哪些块能并行：改同一个文件的块不并行）；
 - 一行现成的 `checkpoint.py init` 命令，直接交给 task-checkpoint 记录进度。
 
-加 `--table zh`（或 `en`）时不出 JSON，改出给用户看的分工表：批、块、做什么、谁做（`rung`，没有就用 `to`/`model`/`effort`，以及 `by`：你、路由，或用 `ccx roles` 记下的偏好）、等谁、改哪些文件、怎么算做完（`check`）、预计费用（`usd`，没有写「未知」）；表下写同一时间最多几块、哪些块改同一个文件、哪些块没有检查。没有先验的型号不会让它退出。同一个文件可以直接交给 `ccx q add --plan`（project-manager 第 7 节）。
+加 `--table zh`（或 `en`）时不出 JSON，改出给用户看的分工表：批、块、做什么、谁做（`rung`，没有就用 `to`/`model`/`effort`，以及 `by`：你、路由，或用 `ccx roles` 记下的偏好）、等谁、改哪些文件、怎么算做完（`check`）、预计费用（`usd`，没有写「未知」）；表下写同一时间最多几块、哪些块改同一个文件、哪些块没有检查。没有先验的型号不会让它退出。同一个文件可以直接交给 `ccx q add --plan`（装了 project-manager 时见它第 7 节）。
 
 ## 和其他技能的关系
 
-当前 agent 可以自己完成各块。长任务需要恢复记录时使用 task-checkpoint；确有选模型或已获授权的委派需求时，才使用 task-routing / agent-delegate。拆分、估算并行波次都不自动授权启动额外 agent；但用户说「分工做」「几个一起做」（拆开并且做完）就是授权，按 project-manager 第 7 节走。
+当前 agent 可以自己完成各块。长任务需要恢复记录时使用 task-checkpoint；确有选模型或已获授权的委派需求时，才使用 task-routing / agent-delegate。拆分、估算并行波次都不自动授权启动额外 agent；但用户说「分工做」「几个一起做」（拆开并且做完）就是授权：装了 project-manager 就照它第 7 节做，没装就按你已有的派活办法。
 
 ## 自动校准
 
