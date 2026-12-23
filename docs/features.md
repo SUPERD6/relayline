@@ -1481,6 +1481,13 @@ B3 has only 30 clean pairs per arm (nomem 29 valid), rather than the registered 
 B3 ratios of medians were lower (0.645, 0.565, 0.538), but paired statistics do not support reliable savings; see the [report, “The median and the pairs disagree”](research/2026-10-31-b3-lean-switches.md).
 No command, option, JSON meaning, exit code or runtime default is changed by this documentation.
 
+### Files of another session in a review (#832)
+
+In a folder that another session also writes to, what it writes while a run works is in that run's diff too: git does not
+say who wrote a file. The review is told which changed files the sub-agent did not name in its `files_changed`, and that
+their being there is no `[must]` by itself. They stay in the diff, so work outside the task is still seen. To keep the
+two apart, start the run with `--worktree`.
+
 ### Experimental: skip the review when the run is clean (`[review] skip_when_clean`, off until measured)
 
 **Experimental, effect Unknown, to be evaluated** (#427). Default `false`: nothing changes. With `true` (`ccx config
