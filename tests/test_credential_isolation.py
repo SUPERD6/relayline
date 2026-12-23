@@ -690,6 +690,16 @@ def test_a_provider_that_names_no_server_and_key_is_refused_before_it_starts(box
     assert len(box.calls()) == before
 
 
+@pytest.mark.parametrize("args", [["-c", 'model_provider="mine"'], ['-cmodel_provider="mine"'], ["-c=model_provider=mine"],
+                                  ["--config", "model_provider = 'mine'"], ["--config=model_provider=mine"]])
+def test_every_way_codex_takes_its_server_from_counts(args):
+    from ccx.config import provider_env, provider_ready
+    cfg = {"providers": {"mine": {"agent": "codex", "args": args}, "none": {"agent": "codex", "env": {"K": "v"}}}}
+    assert provider_env(cfg, "mine") == ("codex", {}) and provider_ready(cfg, "mine")
+    assert not provider_ready(cfg, "none") and provider_ready({"providers": {
+        "own": {"agent": "codex", "env": {"CODEX_HOME": "/x"}}}}, "own")
+
+
 def test_a_missing_provider_key_names_the_relay_too(box):
     r = box.ccx("run", "--from", "user", "--provider", "deepseek", "--model", "deepseek-flash", "--mode", "read", "x")
     assert r.returncode != 0 and "DEEPSEEK_API_KEY" in r.stdout + r.stderr

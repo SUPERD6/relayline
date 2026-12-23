@@ -119,7 +119,7 @@ def test_the_start_of_a_run_that_cannot_be_read_is_none(tmp_path):
 @pytest.mark.parametrize("command, words", [
     ("ruff check .", ["ruff"]), ("a x && b y || c & d | e", ["a", "b", "c", "d", "e"]),
     ("@call build.bat", ["build.bat"]), ("start /wait tool x", ["tool"]), ('"my tool" x', ["my tool"]),
-    ("set X=1 && tool", ["set", "tool"]), ("(a & b)", ["a", "b"]), (".\\tool && C:\\x\\y && sub/z", []),
+    ("set X=1 && tool & echo x", ["tool"]), ("(a & b)", ["a", "b"]), (".\\tool && C:\\x\\y && sub/z", []),
     ("a>log.txt 2>&1", ["a"]), ('cmd "/c" a', ["cmd"]), ('cmd /s /c "a && b" && c', ["cmd", "a", "b", "c"]), ('python -c "a && b"', ["python"]),
 ])
 def test_the_programs_a_command_starts(tmp_path, command, words):
@@ -223,9 +223,50 @@ def test_what_an_earlier_run_of_the_same_work_left_is_labelled(repo, on_path, be
     git(repo, "add", "tool774.cmd")
     git(repo, "commit", "-q", "-m", "first run")
     assert look(repo, "tool774 x", on_path, began()) == ("", ())
-    start = began(chain_start=first)
+    start = began(chain_start={"base": first})
     assert look(repo, "tool774 x", on_path, start) == look(repo, "pytest", on_path, start) == ("tool774.cmd", ())
     assert look(repo, "gradlew774 x", {"PATH": ""}, start) == ("", ())
+
+
+def test_the_same_for_a_file_that_was_never_committed(repo, on_path, began, tmp_path):
+    began()                                                             # the first run, then its file
+    (repo / "tool774.cmd").write_text(CMD)
+    before = check_programs.first_start(tmp_path / "run")
+    start = began(chain_start=before)                                   # there when the second run began
+    assert look(repo, "tool774 x", on_path, start) == look(repo, "pytest", on_path, start) == ("tool774.cmd", ())
+    pipeline = Start(before["base"], untracked=())                      # a start that is only a tree says it too
+    assert look(repo, "pytest", on_path, start._replace(first=pipeline)) == ("tool774.cmd", ())
+    # the person's own, there before the first run already: said only where the check starts it
+    began()
+    own = check_programs.first_start(tmp_path / "run")
+    assert look(repo, "pytest", on_path, began(chain_start=own)) == ("", ())
+    assert look(repo, "tool774 x", on_path, began(chain_start=own)) == ("tool774.cmd", ())
+
+
+def test_a_file_the_person_only_staged_is_not_new(repo, on_path):
+    head = git(repo, "rev-parse", "HEAD")
+    (repo / "tool774.cmd").write_text(CMD)
+    git(repo, "add", "tool774.cmd")
+    assert look(repo, "tool774 x", on_path, Start(head)) == ("tool774.cmd", ())
+
+
+def test_a_changed_program_of_the_project_is_named_where_only_the_checks_own_files_start_it(repo, on_path, began):
+    start = began()
+    (repo / "gradlew774.bat").write_text(CMD + "rem changed\r\n")
+    assert look(repo, "python build.py", on_path, start) == ("gradlew774.bat", ())
+
+
+def test_a_word_cmd_exe_runs_itself_needs_no_file(repo, on_path, began):
+    start = began()
+    for f in ("set.cmd", "tool774.cmd"):
+        (repo / f).write_text(CMD)
+    assert look(repo, "set X=1 && tool774 x", on_path, start) == ("", ("tool774.cmd",))
+
+
+def test_a_script_of_another_type_the_person_had_there_is_not_new(repo, on_path, began):
+    env = {**on_path, "PATHEXT": ".EXE;.CMD;.PY"}
+    (repo / "tool774.py").write_text("")
+    assert look(repo, "tool774 x", env, began()) == ("tool774.py", ())
 
 
 def test_a_program_the_project_had_goes_on_running(repo, on_path, began):
@@ -383,7 +424,7 @@ def test_a_failed_check_says_that_the_new_file_did_not_run(repo, fake_cmd, began
     assert "tool774.cmd came in during the run" in out["tail"] and ".\\tool774.cmd in --check" in out["tail"]
 
 
-def test_a_run_after_a_commit_of_the_persons_remembers_where_the_work_began(repo, tmp_path):
+def test_a_run_after_a_commit_of_the_persons_has_a_start_of_its_own(repo, tmp_path):
     p = SimpleNamespace(runs=tmp_path / "runs")
     prev = p.runs / "20261223-100000-aaaa"
     prev.mkdir(parents=True)
@@ -394,7 +435,8 @@ def test_a_run_after_a_commit_of_the_persons_remembers_where_the_work_began(repo
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "by hand")
     snap = workspace.chain_snapshot(p, {"run_id": prev.name}, repo, prev.name)
-    assert snap["chain_start"] == first and snap["programs"]["names"] == ["gradlew774.bat", "tool774.cmd"]
+    assert check_programs.first_start(prev)["base"] == first and not snap.get("chain_from")
+    assert snap["programs"]["names"] == ["gradlew774.bat", "tool774.cmd"]
 
 
 def test_the_piece_and_the_relay_say_when_the_work_began(tmp_path, monkeypatch):

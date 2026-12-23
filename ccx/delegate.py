@@ -29,7 +29,7 @@ import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
+from . import agents, allowlist, check_programs, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
 from . import metering, plan_check, quota, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
@@ -1441,6 +1441,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         except Exception:  # noqa: BLE001 — a missing git or an odd old record never fails the run
             snap = None
         if snap:
+            # #774: a run that goes on with other work under a snapshot of its own (a commit in between, a piece on its own)
+            if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
+                snap["chain_start"] = check_programs.first_start(p.runs / before)
             keep_snapshot(run_dir, snap)
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and (not snap or not (cont or req.side_message)):

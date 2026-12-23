@@ -19,6 +19,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager, nullco
 from pathlib import Path
 
 from . import holds, ledger, printed
+from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, load_config, worktree_location
 from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonical, worktree_repo, z_names
 from .recover import _look_for_undo
@@ -716,11 +717,8 @@ def _cwd_exe_hint(ran: str, cwd: Path, env: dict[str, str], why: str) -> str:
     return ""
 
 
-# #827: words a shell runs itself, so "not on PATH" says nothing about them. cmd.exe: the internal commands listed
-# by `cmd /?` (the file that holds them is cmd.exe). POSIX sh/bash: the reserved words and builtins of the bash manual.
-_CMD_INTERNAL = frozenset("""assoc break call cd chdir cls color copy date del dir echo endlocal erase exit for ftype goto
-    if md mkdir mklink move path pause popd prompt pushd rd ren rename rmdir rem set setlocal shift start time title
-    type ver verify vol""".split())
+# #827: words a shell runs itself, so "not on PATH" says nothing about them. cmd.exe: its internal commands
+# (check_programs.CMD_INTERNAL). POSIX sh/bash: the reserved words and builtins of the bash manual.
 _SH_BUILTIN = frozenset("""alias bg bind break builtin caller case cd command compgen complete continue declare dirs
     disown do done echo elif else enable esac eval exec exit export false fc fg fi for function getopts hash help
     history if in jobs kill let local logout mapfile popd printf pushd pwd read readarray readonly return select set
@@ -773,7 +771,7 @@ def _unresolved_program(ran: str, cwd: Path, env: dict[str, str], posix_shell: b
     if posix_shell:
         if word in _SH_BUILTIN:
             return ""
-    elif re.match(r"[A-Za-z]+", word).group(0).lower() in _CMD_INTERNAL:
+    elif re.match(r"[A-Za-z]+", word).group(0).lower() in CMD_INTERNAL:
         return ""
     path = _env_get(env, "PATH") or ""
     if _relative_path_entry(path, posix_shell):
@@ -848,7 +846,7 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
     if os.name == "nt" and _env_get(check_env, NO_CWD_EXE_VAR.upper()) is None:
         start, given = check_programs.start_of(log_dir), base or check_env.get("CCX_CHECK_BASE")
         given = given if isinstance(given, check_programs.Start) else check_programs.Start(given)
-        start = start._replace(earlier=start.earlier or (base and given.ref)) if start.ref else given
+        start = start._replace(first=given if base else start.first) if start.ref else given
         planted = check_programs.look(ran, cwd, check_env, _git, start, skip=check_skip_new_programs(cfg),
                                       cmd_exe=not bash_required)
         if planted.skip:
@@ -1419,7 +1417,6 @@ def chain_snapshot(p: Paths, record: dict, cwd: Path, prev_id: str | None) -> di
     if not same:
         snap = undo_snapshot(cwd)
         if snap:
-            snap["chain_start"] = inherited.get("chain_start") or git_base(inherited)     # #774
             snap["chain_broken"] = (f"the tree changed after run {prev_id} ended (a commit or an edit): this run's "
                                     "review and undo count from its own start")
             try:

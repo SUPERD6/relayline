@@ -451,6 +451,20 @@ def provider_has_url(pv: dict, url: str | None, env=None) -> bool:
     return bool(have) and have == (url or "").rstrip("/")
 
 
+def config_values(argv: list[str]) -> list[str]:
+    """The key=value of every config override on a Codex command line: the item after -c / --config, or glued to it
+    (all five spellings took effect with codex-cli 0.172.0, `features list`, 2026-12-08). Nothing else on the line."""
+    values, items = [], (str(a) for a in argv)
+    for arg in items:
+        if arg in ("-c", "--config"):
+            values.append(next(items, ""))
+        elif arg.startswith("--config="):
+            values.append(arg.removeprefix("--config="))
+        elif arg.startswith("-c"):
+            values.append(arg.removeprefix("-c").removeprefix("="))
+    return values
+
+
 def provider_env(cfg: dict, name: str) -> tuple[str, dict]:
     """A provider = an agent CLI pointed at another model API (e.g. DeepSeek through Claude Code).
     Values like "$DEEPSEEK_API_KEY" are read from the environment at run time; keys are never stored."""
@@ -469,8 +483,8 @@ def provider_env(cfg: dict, name: str) -> tuple[str, dict]:
     # #954: a provider is one by its name, with an `env` table or without. What tells its CLI where to go is `env`, or
     # its `args`; for Codex only `args` do. Nothing says so: it stops here, before a run that is not what its name says
     if cli == "codex":
-        said = "CODEX_HOME" in env or any(re.match(r"(--config=)?model_provider\s*=(?!\s*[\"']?openai[\"']?\s*$)", x)
-                                          for x in args)
+        said = "CODEX_HOME" in env or any(re.match(r"model_provider\s*=(?!\s*[\"']?openai[\"']?\s*$)", x.strip())
+                                          for x in config_values(args))
         how = "args = [\"-c\", 'model_provider=\"...\"', ...] as [providers.deepseek-codex] in config/tiers.toml has it"
     else:
         said = env or (any(x.split("=")[0] == "--settings" for x in args) if cli == "claude" else args)

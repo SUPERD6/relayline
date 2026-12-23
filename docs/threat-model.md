@@ -77,9 +77,8 @@ what came in with an earlier run of the same work is labelled. `ccx q accept` co
 (a piece without a worktree: with the start of its first run), `ccx relay` and a pipeline with their own start; without
 any of them, `HEAD`. A file whose age nobody can tell is labelled when the check starts it, never passed over.
 **Not covered:** a program that searches the current directory whatever that variable says; a folder of the project that
-is itself on PATH; programs the check starts in other folders of the project, or behind `if`, `for` or a
-`%VARIABLE%`; a folder that is not a git repository
-(label only); and what the check's own files do, since a test, a Makefile or an npm script is code the sub-agent may
+is itself on PATH; programs the check starts in other folders of the project; the label for one named behind `if`, `for`
+or a `%VARIABLE%`; a folder that is not a git repository (label only); and what the check's own files do, since a test, a Makefile or an npm script is code the sub-agent may
 have changed. The check answers "does the work pass", not "is the work honest": read the diff
 (`tests/test_check_program_from_task_dir_774.py`).
 

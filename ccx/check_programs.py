@@ -14,7 +14,7 @@ Either one makes a passed check weak evidence (assessment.check_status): somebod
 
 Only the names are looked at, never what a file does. Not seen: a program that searches the current directory on its
 own, a folder of the project that is itself on PATH, a program the check starts in another folder than its own and the
-ones named by a `cd` in the command, one behind `if`, `for` or a `%VARIABLE%`, and what the check's own files (tests, a
+ones named by a `cd` in the command, one named behind `if`, `for` or a `%VARIABLE%`, and what the check's own files (tests, a
 Makefile) do."""
 from __future__ import annotations
 
@@ -26,6 +26,10 @@ from typing import Callable, NamedTuple
 
 PATHEXT = ".COM;.EXE;.BAT;.CMD"
 PROGRAMS = (".com", ".exe", ".bat", ".cmd")     # started by a bare name from anywhere; other PATHEXT types only by cmd.exe
+# what cmd.exe runs itself: the commands `cmd /?` lists (the file that holds them is cmd.exe)
+CMD_INTERNAL = frozenset("""assoc break call cd chdir cls color copy date del dir echo endlocal erase exit for ftype goto
+    if md mkdir mklink move path pause popd prompt pushd rd ren rename rmdir rem set setlocal shift start time title
+    type ver verify vol""".split())
 _PART = re.compile(r'(?:"[^"]*"?|[<>]&|[^"&|()\r\n])+')
 _WORD = re.compile(r'"[^"]*"|\S+')
 
@@ -41,7 +45,7 @@ class Start(NamedTuple):
     folder: str = ""                            # the folder whose program files are listed in `programs`
     programs: tuple[str, ...] = ()              # git-ignored ones too
     untracked: tuple[str, ...] | None = None    # from the top of the repository; None: nobody looked
-    earlier: str | None = None                  # a commit or tree from before an earlier run this one goes on from
+    first: "Start | None" = None                # the start of the work this run goes on with, when that is earlier
 
 
 def programs_in(cwd: Path) -> dict:
@@ -59,11 +63,25 @@ def start_of(log_dir: Path | None) -> Start:
     """The start of a run: undo.json in its folder."""
     try:
         snap = json.loads((Path(log_dir) / "undo.json").read_text(encoding="utf-8")) if log_dir else {}
-        had = snap.get("programs") or {}
-        return Start(snap.get("start_tree") or snap.get("base"), had.get("folder") or "", tuple(had.get("names") or ()),
-                     tuple(snap["untracked"]) if "untracked" in snap else None, snap.get("chain_start"))
+        first = _read(snap["chain_start"]) if snap.get("chain_start") else None
+        return _read(snap)._replace(first=first)
     except (OSError, ValueError, AttributeError, TypeError):
         return Start()
+
+
+def _read(snap: dict) -> Start:
+    had = snap.get("programs") or {}
+    return Start(snap.get("start_tree") or snap.get("base"), had.get("folder") or "", tuple(had.get("names") or ()),
+                 tuple(snap["untracked"]) if "untracked" in snap else None)
+
+
+def first_start(run_dir: Path) -> dict | None:
+    """For the undo.json of a run that goes on from the one in `run_dir`: where that work began."""
+    try:
+        snap = json.loads((run_dir / "undo.json").read_text(encoding="utf-8"))
+        return snap.get("chain_start") or {k: snap[k] for k in ("base", "start_tree", "programs", "untracked") if k in snap}
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def _real(folder: Path | str) -> str:
@@ -96,7 +114,7 @@ def commands(ran: str, cwd: Path) -> list[tuple[str, Path]]:
             here = here / rest[0] if rest else here
         elif first == "popd":
             here = back.pop() if back else here
-        elif not any(c in first for c in "\\/:"):
+        elif not any(c in first for c in "\\/:") and first not in CMD_INTERNAL:
             out.append((words[0], here))
     return out
 
@@ -121,8 +139,16 @@ def _named(word: str, exts: list[str]) -> list[str]:
 
 
 def _state(folder: Path, name: str, start: Start, git: Callable) -> str:
-    """"new" since the work began (known, not guessed), "late" (new since an earlier run of this work), "changed",
+    """"new" since the run began (known, not guessed), "late" (new since the work it goes on with began), "changed",
     "same", or "unknown"."""
+    state = _since(folder, name, start, git)
+    if start.first and state in ("same", "unknown"):
+        before = _since(folder, name, start.first, git)
+        return "late" if before == "new" else state if before == "same" else before
+    return state
+
+
+def _since(folder: Path, name: str, start: Start, git: Callable) -> str:
     def tree(ref: str | None) -> str | None:
         return ref if ref and git(folder, "rev-parse", "--verify", "-q", f"{ref}^{{tree}}")[0] == 0 else None
 
@@ -136,17 +162,12 @@ def _state(folder: Path, name: str, start: Start, git: Callable) -> str:
         # unchanged under =true; hash-object would call it changed
         if git(folder, "diff", "--no-ext-diff", "--quiet", at, "--", name)[0] != 0:
             return "changed"
-        if start.ref and not ref:                   # it is in HEAD, and since when cannot be read any more
-            return "unknown"
-        if start.earlier:
-            first = tree(start.earlier)
-            return "same" if first and has(first) else "late" if first else "unknown"
-        return "same"
-    if start.folder and start.folder == _real(folder):
+        return "unknown" if start.ref and not ref else "same"       # in HEAD, and since when cannot be read any more
+    if start.folder == _real(folder) and os.path.splitext(name)[1].lower() in PROGRAMS:
         return "unknown" if name.lower() in start.programs else "new"
     if not ref:
         return "unknown"
-    if git(folder, "ls-files", "--error-unmatch", "--", name)[0] == 0:
+    if has("HEAD"):                                 # it came in with a commit
         return "new"
     if start.untracked is None or git(folder, "check-ignore", "-q", "--", name)[0] == 0:
         return "unknown"
@@ -200,7 +221,7 @@ def look(ran: str, cwd: Path, env: dict[str, str], git: Callable, start: Start =
                 passed.append(shown(folder / name))
                 continue
             needed = needed or low in used
-            if state == "late" or low in used and state != "same":
+            if state in ("late", "changed") or low in used and state != "same":
                 label.append(shown(folder / name))
     # a check that starts a file of this folder (`gradlew build`) cannot do without the current directory
     if passed and (needed or not skip):
