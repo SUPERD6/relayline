@@ -320,9 +320,13 @@ class TestRunsOn(Base):
 
     def test_far_back_in_a_long_turn(self):
         """What it started, and the request, lie before the end that is looked at first."""
-        for pad in (tk.GLANCE, tk.TAIL - 40_000):
-            filler = [words("x" * 1000)] * (pad // 1000)
-            f = self.claude(claude_lines(*BACK, *filler, words()))
+        def size(n):                       # as written: every record holds the folder, whose path is long on a Mac
+            return self.claude(claude_lines(*BACK, *[words("x" * 1000)] * n, words())).stat().st_size
+        one = size(1) - size(0)
+        for pad in (tk.GLANCE, tk.TAIL - 8_000):
+            n = pad // one + 1
+            self.assertTrue(tk.GLANCE < n * one < size(n) < tk.TAIL, (n, one))
+            f = self.claude(claude_lines(*BACK, *[words("x" * 1000)] * n, words()))
             st = self.last("claude", f)
             self.assertEqual((st["turn"], st["why"], st["ask"]), ("open", "left", "fix the parser and add tests"), pad)
 

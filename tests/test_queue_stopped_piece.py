@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from ccx import delegate, pagebuttons, queue as wq, queuerules, recover, stop, ui
+from ccx import delegate, ledger, pagebuttons, queue as wq, queuerules, recover, stop, ui
 from _own_procs import end_own
 from ccx.commands import workqueue
 from ccx.config import Paths, load_config
@@ -36,9 +36,8 @@ class TestStoppedPiece(QEnv):
                                 cwd=self.work, env={**self.env, **HANG}, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding="utf-8", stdin=subprocess.DEVNULL)
 
-        def begun(i):
-            f = self.runs / str(self.item(i).get("live")) / "run.json"
-            rec = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+        def begun(i):                 # a record that cannot be read just now is "not yet" (#1856)
+            rec = ledger.look_record(self.runs / str(self.item(i).get("live")) / "run.json")[0] or {}
             return rec.get("session_id") and rec.get("pid") and rec
         recs = []
         try:
@@ -53,7 +52,7 @@ class TestStoppedPiece(QEnv):
             qrun.communicate(timeout=60)
 
     def record_of(self, run_id):
-        return json.loads((self.runs / run_id / "run.json").read_text(encoding="utf-8"))
+        return ledger.read_record(self.runs / run_id / "run.json")
 
     def stop(self, rec):
         r = self.ccx("stop", rec["run_id"])
@@ -89,7 +88,7 @@ class TestStoppedPiece(QEnv):
         return self.hub / "ccx" / "runs"
 
     def record(self, i):
-        return json.loads((self.runs / self.item(i)["run"] / "run.json").read_text(encoding="utf-8"))
+        return ledger.read_record(self.runs / self.item(i)["run"] / "run.json")
 
     def test_neither_run_nor_resume_starts_it_again_and_its_name_does(self):
         one = self.add("FIRST-PIECE")
@@ -143,8 +142,7 @@ class TestStoppedPiece(QEnv):
             qrun.kill()
             qrun.wait(30)
             self.stop(rec)
-        self.assertEqual(json.loads((self.runs / rec["run_id"] / "run.json").read_text(encoding="utf-8"))["kind"],
-                         "user_stopped")
+        self.assertEqual(self.record_of(rec["run_id"])["kind"], "user_stopped")
         self.stays_stopped(one)
 
     def test_stopped_but_its_q_run_died_before_it_could_write_that(self):
@@ -224,10 +222,8 @@ class TestStoppedPiece(QEnv):
 
         def begun():
             for d in self.runs.iterdir():
-                if d.name not in before and (d / "run.json").exists():
-                    r = json.loads((d / "run.json").read_text(encoding="utf-8"))
-                    if r.get("pid"):
-                        return r
+                if d.name not in before and (r := ledger.look_record(d / "run.json")[0]) and r.get("pid"):
+                    return r
         new = wait_for(begun, 40)
         try:
             self.assertTrue(new)
