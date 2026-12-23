@@ -31,7 +31,8 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
 ## Rules
 - Before changing defaults, running evaluations, publishing numbers or cleaning files, read [docs/engineering-standards.md](docs/engineering-standards.md).
 - Run `python -m pytest -q tests` before every commit; all must pass (CI: a PR runs Windows 3.11 + Ubuntu 3.13, a push to
-  main runs Linux/Windows/macOS × 3.11–3.13; check main's run after a merge, see CONTRIBUTING). Exceptions on a
+  main runs Linux/Windows/macOS × 3.11–3.13, one run at a time, only the newest merge waits; check main's run after a
+  merge, see CONTRIBUTING). Exceptions on a
   shared machine: when the maintainer or the lead session has announced that a real evaluation is running on this
   machine, no other session runs any pytest until it ends; with several agents working in parallel on it, run only the
   related test files locally and take the full result from CI.
