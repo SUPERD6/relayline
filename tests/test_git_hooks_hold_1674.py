@@ -103,9 +103,11 @@ class TestWhatCounts(Hooks):
                 patch.start()
                 self.addCleanup(patch.stop)
         else:
-            with self.seen(gitconfig.UNREADABLE):
-                self.hooks.chmod(0)
-                self.addCleanup(self.hooks.chmod, 0o755)
+            try:
+                with self.seen(gitconfig.UNREADABLE):
+                    self.hooks.chmod(0)
+            finally:                             # before the folder around it is removed
+                self.hooks.chmod(0o755)
 
     def test_a_hook_ccx_may_not_read_hides_no_other(self):
         shut, real = self.hook(self.hooks, "pre-push"), gitconfig._bytes
