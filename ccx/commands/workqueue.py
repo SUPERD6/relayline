@@ -233,8 +233,12 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif wq.repair_to_judge(it):
             row += f" next: {wq.repair_next(it)}"
         elif unm and it.get("verdict") is None and i not in loose:
-            # one order, the same as ccx ui: your verdict first, then the merge
-            row += f" next: ccx q done {i} --ok 1, then ccx q accept {i}"
+            # one order, the same as ccx ui: your verdict on the run first, then the merge. Not `q done` (#1219):
+            # that one lets what waits on the piece start before its work is merged
+            if it.get("run") and assess(rec)["decision"] != "accepted":
+                row += f" next: read its changes, ccx verify {it['run']} --ok 1, then ccx q accept {i}"
+            else:
+                row += f" next: ccx q accept {i}"
         elif unm and it.get("verdict") is False:
             row += " rejected: not merged"
         elif unm:

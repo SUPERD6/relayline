@@ -292,7 +292,7 @@ ccx q run [--gate] | resume | tree | done q3 --ok 1   # 就绪的块并行跑；
                                     # 停掉后不能用 --retry 放回队列，手动完成后用 ccx q done ID --ok 1。
 ccx q run --retry ID --force --reason "改了什么"  # 未手动停止且达上限后再试一次，也会绕过 routing.mode=off 和 self_first
 ccx q ls [--long]                   # 一块一行：id、状态、智能体、秒数、$（worktree 里做完还没落地的块显示 `unmerged`，
-                                    # 附 `next: ccx q done qN --ok 1, then ccx q accept qN`，先给结论
+                                    # 附 `next: read its changes, ccx verify RUN --ok 1, then ccx q accept qN`，先给结论
                                     # 再合并；已给结论的只附 `next: ccx q accept qN`；某次派发没做完却在
                                     # worktree 分支上留了改动的块，显示分支和接下来怎么办，`q run` 汇总把它列在
                                     # `unfinished`，不放进 `unmerged`）；--long 是完整 JSON

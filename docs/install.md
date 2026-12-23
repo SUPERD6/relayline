@@ -370,8 +370,8 @@ ccx q run --gate                      # dependents start only after `ccx q done 
                                       # --retry cannot restore a parked piece. Finish it and use ccx q done ID --ok 1.
 ccx q run --retry ID --force --reason "what changed"  # unparked, at the limit; also bypasses routing.mode=off and self_first
 ccx q ls [--long]                     # one line a piece: id, state, agent, seconds, $ (a worktree piece not landed
-                                      # yet shows `unmerged` with `next: ccx q done qN --ok 1, then ccx q
-                                      # accept qN`, or `next: ccx q accept qN` once judged; an unfinished attempt
+                                      # yet shows `unmerged` with `next: read its changes, ccx verify RUN --ok 1,
+                                      # then ccx q accept qN`, or `next: ccx q accept qN` once judged; an unfinished attempt
                                       # that left changes on a worktree branch shows that branch and how to go on,
                                       # and `q run` lists it under `unfinished`, not `unmerged`); --long = the full JSON
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # land worktree pieces: merge in dependency order,

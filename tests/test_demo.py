@@ -833,7 +833,7 @@ def test_queue_piece_says_the_merge_comes_after_the_verdict(server):
     srv, base, p = server
     docs = project(json.loads(get(srv, "/api/data")[2]), demo.DOCS)
     q2 = next(pc for t in docs["tasks"] for pc in walk(t["pieces"]) if pc.get("qid") == "q2")
-    assert q2["act"]["buttons"][0]["argv"][:4] == ["ccx", "q", "done", "q2"]
+    assert q2["act"]["buttons"][0]["argv"][:4] == ["ccx", "q", "done", "q2"]     # its worktree is not there (a demo)
     assert q2["act"]["then"] == "ccx q accept q2"
     queue = next(t for t in docs["tasks"] if t["kind"] == "queue")
     assert queue["budget"]                                          # the page's top box: "Work queue: 3 pieces (budget $0.05)"
@@ -851,6 +851,25 @@ def test_env_failure_without_a_reason_has_no_empty_brackets(server):
         assert key in ("w_env_noerr", "w_env_codex_noerr")
         for lg in ("zh", "en"):
             assert "{err}" not in strings[lg][key] and "（）" not in strings[lg][key] and "()" not in strings[lg][key]
+
+
+def test_the_merge_button_comes_once_the_run_was_judged(tmp_path):
+    """#1219: the verdict is on the piece's run; the piece itself is settled by its merge."""
+    wt = tmp_path / "wt"
+    wt.mkdir()
+    rec = {"run_id": "r1", "state": "finished", "mode": "write", "ok": True, "to": "codex", "attempts": [],
+           "result": {"status": "done"}, "check": {"cmd": "x", "passed": True, "exit": 0}}
+    q = {"items": {"q1": {"id": "q1", "title": "x", "status": "done", "run": "r1", "worktree": str(wt),
+                          "agent": "codex"}}, "order": ["q1"]}
+    rd = ui.Reader(Paths(tmp_path / "hub"))
+    for verdict, act, merge in ((None, True, False), ({"ok": True}, False, True), ({"ok": False}, False, False)):
+        rec["verdict"] = verdict
+        pc = ui._queue_pieces(rd, tmp_path, q, {"r1": rec}, {}, time.time())[0]
+        assert bool(pc["act"]) is act, verdict
+        if act:                                         # not `ccx q done`: what waits on q1 would start before the merge
+            assert pc["act"]["buttons"][0]["argv"][:5] == ["ccx", "verify", "r1", "--ok", "1"]
+            assert pc["act"]["then"] == "ccx q accept q1"
+        assert ("b_q_merge" in [b["label"] for b in pc["ctl"]]) is merge, verdict
 
 
 def test_merge_button_after_the_verdict_runs_q_accept_in_the_background(tmp_path):
