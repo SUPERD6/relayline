@@ -36,7 +36,7 @@ def launch_warning(cli: str) -> str:
         return ("ccx warning: credential guard for codex (status Unknown): runs Codex under a permission profile with filesystem deny "
                 "entries (beta in Codex). On Windows only the elevated sandbox enforces it, by adding DENY "
                 "ACLs for the CodexSandboxUsers group that stay on those files after the run and apply to every "
-                "later Codex sandbox command on this machine; execpolicy .rules are ignored for the run; MCP servers "
+                "later Codex sandbox command on this machine, until the guard is switched off with `ccx config set`; execpolicy .rules are ignored for the run; MCP servers "
                 "and Codex's own in-process tools are not covered." + ("" if IS_WINDOWS else
                 " Enforcement on this platform was not measured by ccx."))
     if cli != "claude":
@@ -185,8 +185,9 @@ def _rules(path: str, *, shell: bool = True) -> list[str]:
             *([f"Bash(*{p}*)" for p in _spellings(path)] if shell else [])]
 
 
-def protect(cli: str, inv, cfg: dict, project: Path, env: dict) -> dict | None:
-    """Add launch-time controls and return additive evidence, or None when disabled.
+def protect(cli: str, inv, cfg: dict, project: Path, env: dict, state: Path | None = None) -> dict | None:
+    """Add launch-time controls and return additive evidence, or None when disabled. `state`: ccx's own folder, where
+    what a Codex run on Windows will leave on files is written down (deny_marks).
 
     Claude command-pattern denies are defense in depth, not an OS sandbox: shell
     aliases, arbitrary programs and MCP can bypass them. Codex gets a permission profile with filesystem deny
@@ -202,7 +203,7 @@ def protect(cli: str, inv, cfg: dict, project: Path, env: dict) -> dict | None:
     if not isinstance(extra, list) or any(not isinstance(p, str) or not p.strip() for p in extra):
         raise ValueError("security.credential_dirs must be a list of nonempty paths")
     if cli == "codex":
-        return _protect_codex(inv, project, env, extra)
+        return _protect_codex(inv, project, env, extra, state)
     if cli != "claude":
         print(launch_warning(cli), file=sys.stderr, flush=True)
         return {"status": "Unknown", "mechanism": "unverified"}
@@ -342,7 +343,7 @@ def _codex_loaded(argv: list[str], cwd: Path, env: dict) -> tuple[str | None, bo
     return backend, legacy
 
 
-def _protect_codex(inv, project: Path, env: dict, extra: list[str]) -> dict:
+def _protect_codex(inv, project: Path, env: dict, extra: list[str], state: Path | None = None) -> dict:
     argv = inv.argv
     refused = [x for x in argv if x in CODEX_REFUSED or x.startswith(tuple(f + "=" for f in CODEX_REFUSED))
                or (len(x) >= 2 and x[:2] in CODEX_REFUSED_SHORT)]
@@ -377,6 +378,9 @@ def _protect_codex(inv, project: Path, env: dict, extra: list[str]) -> dict:
     paths = protected_dirs(project, inv.cwd, env, extra, ssh_keys=not IS_WINDOWS)
     if any(GLOB_CHARS & set(p) for p in paths):
         raise ValueError("credential guard: a protected path contains [ ] ? { or }, which Codex reads as glob syntax")
+    # only what is there: Codex may put something in the place of a missing file, and its owner then cannot make it
+    paths = [p for p in paths if _there(Path(p))]
+    gone = [x for x in extra if not any(_there(p) for p in _aliases(x, project))]
     # JSON leaves DEL (0x7f) raw, which TOML forbids: escape it
     entries = ", ".join(f'{json.dumps(p, ensure_ascii=False)}="deny"' for p in paths).replace("\x7f", "\\u007f")
     value = f'{{extends="{base}", filesystem={{{entries}}}}}'
@@ -393,8 +397,15 @@ def _protect_codex(inv, project: Path, env: dict, extra: list[str]) -> dict:
     command_units = len(subprocess.list2cmdline(new).encode("utf-16-le")) // 2
     if command_units > MAX_COMMAND_CHARS:
         raise ValueError("credential guard rule length exceeds launch limit; reduce security.credential_dirs")
+    if IS_WINDOWS and state is not None:
+        from .deny_marks import remember
+        try:
+            remember(state, paths)
+        except OSError as e:
+            raise ValueError(f"credential guard could not write down the files Codex will mark: {e}") from e
     inv.argv[:] = new
-    print(launch_warning("codex") + (LEGACY_NOTE if legacy else ""), file=sys.stderr, flush=True)
+    print(launch_warning("codex") + (LEGACY_NOTE if legacy else "")
+          + (f" Not there, so not covered: {'; '.join(gone)}." if gone else ""), file=sys.stderr, flush=True)
     return {"status": "Unknown", "mechanism": "codex-permission-profile", "rules_added": True,
             "execpolicy_rules": "ignored", **({"windows_sandbox": backend} if IS_WINDOWS else {}),
             **({"config_sets_sandbox_mode": True} if legacy else {})}

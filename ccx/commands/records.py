@@ -39,7 +39,15 @@ def cmd_report(a) -> int:
 def cmd_config(a) -> int:
     p = paths()
     if a.config_cmd == "set":
-        _out(set_setting(p, a.key, a.value))
+        out = set_setting(p, a.key, a.value)
+        if out == {"security.credential_guard": False}:
+            from ..deny_marks import take_back
+            back = take_back(p.state)
+            if back:
+                out["codex_deny_entries"] = back
+            if back.get("failed"):
+                out["next"] = "run the same command again; it goes on with what is left"
+        _out(out)
         return 0
     cfg = load_config(p)
     def get(key):

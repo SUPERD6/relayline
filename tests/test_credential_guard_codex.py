@@ -53,6 +53,8 @@ def test_profile_replaces_sandbox_mode_with_deny_entries(codex, mode, base, monk
     monkeypatch.setattr(credential_guard, "IS_WINDOWS", True)
     build, chome, work = codex
     (chome / "config.toml").write_text('[windows]\nsandbox = "elevated"\n', encoding="utf-8")
+    for folder in ("secrets", ".ccx/eval-codex-home"):
+        (work / folder).mkdir(parents=True)
     inv, cfg, env = build(mode, cfg_extra={"credential_dirs": ["secrets"]})
     guard = protect("codex", inv, cfg, work, env)
     assert guard == {"status": "Unknown", "mechanism": "codex-permission-profile", "rules_added": True,
@@ -93,7 +95,8 @@ def test_ssh_keys_stay_out_on_windows_behind_a_link_too_but_not_when_named(codex
     build, chome, work = codex
     (chome / "config.toml").write_text('[windows]\nsandbox = "elevated"\n', encoding="utf-8")
     keys, real = Path.home() / ".ssh/id_*", Path.home() / "dotfiles/keys/id_*"
-    keys.parent.mkdir(parents=True)
+    for folder in (keys.parent, real.parent):
+        folder.mkdir(parents=True)
     resolve = Path.resolve                       # a stand-in for a linked ~/.ssh: no privilege needed
     monkeypatch.setattr(Path, "resolve", lambda p, strict=False: real if p == keys else resolve(p, strict=strict))
     inv, cfg, env = build()
@@ -102,6 +105,20 @@ def test_ssh_keys_stay_out_on_windows_behind_a_link_too_but_not_when_named(codex
     inv, cfg, env = build(cfg_extra={"credential_dirs": [str(keys)]})
     protect("codex", inv, cfg, work, env)
     assert {keys.as_posix(), real.as_posix()} <= set(profile_of(inv.argv)["filesystem"])
+
+
+def test_what_is_not_there_is_not_named_to_codex(codex, capsys):
+    build, chome, work = codex
+    (work / "here.txt").write_text("FAKE", encoding="utf-8")
+    inv, cfg, env = build(cfg_extra={"credential_dirs": ["here.txt", "gone.txt", "no-folder/x*"]})
+    before = sorted(work.rglob("*"))
+    protect("codex", inv, cfg, work, env)
+    fs = profile_of(inv.argv)["filesystem"]
+    assert (work / "here.txt").as_posix() in fs and f"{chome.as_posix()}/auth*" in fs
+    assert all(os.path.lexists(p) or "*" in Path(p).name and Path(p).parent.is_dir() for p in fs)
+    assert not any(p.endswith((".credentials.json", "eval-codex-home")) for p in fs)
+    assert "Not there, so not covered: gone.txt; no-folder/x*." in capsys.readouterr().err
+    assert sorted(work.rglob("*")) == before
 
 
 def test_resume_gets_the_profile_too(codex):
@@ -116,6 +133,7 @@ def test_profile_denies_databases_in_a_separate_codex_database_folder(codex, tmp
     build, chome, work = codex
     inv, cfg, env = build()
     env["CODEX_SQLITE_HOME"] = str(tmp_path / "separate-db")
+    (tmp_path / "separate-db").mkdir()
     protect("codex", inv, cfg, work, env)
     fs = profile_of(inv.argv)["filesystem"]
     db = (tmp_path / "separate-db").as_posix()
@@ -233,7 +251,8 @@ def test_project_config_above_the_repository_is_not_read(codex, tmp_path):
         protect("codex", inv, cfg, work, env)
 
 
-def test_overlong_profile_fails_before_launch(codex):
+def test_overlong_profile_fails_before_launch(codex, monkeypatch):
+    monkeypatch.setattr(credential_guard, "_there", lambda path: True)
     build, _, work = codex
     inv, cfg, env = build(cfg_extra={"credential_dirs": [f"d{i}/" + "x" * 200 for i in range(200)]})
     before = list(inv.argv)
@@ -342,7 +361,8 @@ def test_glob_characters_in_a_protected_path_fail_closed(codex, bad):
         protect("codex", inv, cfg, work, env)
 
 
-def test_unusual_path_characters_still_give_valid_toml(codex):
+def test_unusual_path_characters_still_give_valid_toml(codex, monkeypatch):
+    monkeypatch.setattr(credential_guard, "_there", lambda path: True)        # Windows allows no such names
     build, _, work = codex
     inv, cfg, env = build(cfg_extra={"credential_dirs": ['we"ird\\x 中文\x7fdel', "tab\there"]})
     protect("codex", inv, cfg, work, env)

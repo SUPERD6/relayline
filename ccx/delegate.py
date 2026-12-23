@@ -2054,7 +2054,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 child_env.pop(k)
         from .credential_guard import protect, record_guard
         try:
-            guard = protect(cli, inv, cfg, req.cwd, child_env)
+            guard = protect(cli, inv, cfg, req.cwd, child_env, p.state)
         except ValueError as e:
             record.update(state="finished", ok=False, kind="error", error=f"credential guard configuration: {e}")
             _write_record(run_dir, record)

@@ -117,7 +117,7 @@ def test_run_command_from_outside_repo_applies_guard(tmp_path, monkeypatch, cli)
     home = tmp_path / "home"
     home.mkdir()
     project = tmp_path / "project"
-    project.mkdir()
+    (project / ".ccx" / "eval-codex-home").mkdir(parents=True)
     hub = Path(os.environ["CCX_HUB"])
     from ccx.config import Paths
     Paths(hub).state.mkdir(parents=True, exist_ok=True)

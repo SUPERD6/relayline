@@ -92,6 +92,7 @@ tools = [
     "agents.takeover_codex",
     "childenv",
     "credential_guard",
+    "deny_marks",
     "ghpriv",
     "lead",
     "metering",
