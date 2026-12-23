@@ -693,7 +693,7 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     if tier and tier not in work:
         tier = work[0] if work else None            # T0, "do it yourself": the lightest that delegates
     named = named or tier is None                   # a resumed run has the model it had got to, no tier of its own
-    left_out, refused = None, set()
+    left_out, refused = None, {}
     broke = functools.partial(skill_failed, req)    # #1565: said once and recorded
     for to in candidates:
         if named:
@@ -712,10 +712,10 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
                         continue
                 return told(spec), None
             by_list = allow is not None and not allow(to, spec["model"])
-            if to not in refused:             # not its ability is what left it out: the first model that was refused
-                refused.add(to)
-                why[to] = (f"{spec['model']} is not in security.allowed_models" if by_list else
-                           f"{spec['model']}: {own(to, spec['model'])['why']}")
+            # not its ability is what left it out: the first model the list refused, and the first out of quota
+            refused.setdefault((to, by_list), f"{spec['model']} is not in security.allowed_models" if by_list else
+                               f"{spec['model']}: {own(to, spec['model'])['why']}")
+            why[to] = "; ".join(refused[k] for k in ((to, True), (to, False)) if k in refused)
             if not by_list:
                 continue
             left_out = left_out or {"agent": to, "model": spec["model"]}
@@ -727,8 +727,8 @@ def _own_quotas(p: Paths, cfg: dict, tools: list[str], allow) -> tuple:
     (#1675). (function (agent, model) -> what `ccx agents --now` would say of it with that model alone; None for a tool with
     one quota, when the person switched such checks off and when nothing can be read; `allow` with the models left out that cannot run now)."""
     from . import available
-    from .agents import NAMES, get, require_ready
-    several = {ag: get(ag).quota_group for ag in tools if ag in NAMES and get(ag).quota_group}
+    from .agents import NAMES, get, own_model, require_ready
+    several = {ag for ag in tools if ag in NAMES and get(ag).quota_group}
     if not several or not quota_routing(cfg) or not require_ready(cfg):
         return (lambda agent, model: None), allow
     seen: dict = {}
@@ -736,7 +736,9 @@ def _own_quotas(p: Paths, cfg: dict, tools: list[str], allow) -> tuple:
     def own(agent: str, model: str) -> dict | None:
         if agent not in several:
             return None
-        key = agent, several[agent](model)
+        if model == (own_model(agent) or {}).get("model"):
+            return {"usable": "unknown", "why": "it is not known which of its quotas the account's own model uses"}
+        key = agent, model
         if key not in seen:
             try:
                 seen[key] = available.row_for(p, cfg, agent, model)

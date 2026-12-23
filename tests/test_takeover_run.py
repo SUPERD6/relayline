@@ -607,6 +607,36 @@ def test_antigravity_goes_on_with_a_model_whose_own_quota_is_left(tmp_path, monk
         assert got["model"] == "claude-opus-x"                       # the person said not to look at the quota
 
 
+def test_what_is_said_when_the_model_list_and_the_quota_each_leave_one_out(tmp_path, monkeypatch):
+    agy_quota(tmp_path, 1.0, 0.1)
+    for tiers in ({"T2": PRO, "T3": OPUS}, {"T2": OPUS, "T3": PRO}):
+        got, req, (p, cfg, unfit) = target(tmp_path, monkeypatch, tool="antigravity", allowed=["antigravity:gemini-3-pro", "antigravity:claude-x"],
+                                           tiers={"T1": {**PRO, "model": "claude-x"}, **tiers})
+        said = takeover_run.why_not(p, cfg, "claude", unfit=unfit, listed=(req.allowlist_note or {}).get("stopped"))
+        assert got is None and said.count("claude-opus-x is not in security.allowed_models") == 1
+        assert "gemini-3-pro: " in said and "used up" in said
+
+
+@pytest.mark.parametrize("gemini, others", [(0.1, 1.0), (1.0, 0.1)])
+def test_the_accounts_own_model_is_on_a_quota_nobody_knows(tmp_path, monkeypatch, gemini, others):
+    agy_quota(tmp_path, gemini, others)
+    got, _, _ = target(tmp_path, monkeypatch, tool="antigravity",
+                       tiers={"T1": PRO, "T4": OPUS, **dict.fromkeys(("T2", "T3"), {"model": "default", "effort": "medium"})})
+    assert got["model"] == "default" and got["why"].startswith("it is not known which")
+
+
+def test_a_quota_that_could_not_be_read_leaves_nothing_out_and_each_model_has_its_own_reason(tmp_path, monkeypatch):
+    from ccx import available
+    asked = []
+
+    def row_for(p, cfg, agent, model):
+        asked.append(model)
+        return {"usable": "no" if model == "gemini-old" else "unknown", "why": f"about {model}"}
+    monkeypatch.setattr(available, "row_for", row_for)
+    got, _, _ = target(tmp_path, monkeypatch, tool="antigravity", tiers={"T2": {**PRO, "model": "gemini-old"}, "T3": PRO})
+    assert (got["model"], got["why"], len(asked)) == ("gemini-3-pro", "about gemini-3-pro", len(set(asked)))
+
+
 def test_so_it_does_where_the_difficulty_picks_and_where_the_account_lacks_the_model(tmp_path, monkeypatch):
     from ccx import plan
     agy_quota(tmp_path, 1.0, 0.1)
