@@ -49,9 +49,10 @@ def parse_spec(value: str | None) -> str:
     raise ValueError("--subagents takes auto, off or a number")
 
 
-def plan(agent: str, model: str, spec: str, quota: dict, ladder: dict) -> dict:
+def plan(agent: str, model: str, spec: str, quota: dict, ladder: dict, allow=None) -> dict:
     """What ccx sets for this attempt's own sub-agents: threads (None = the tool's default), model (None = the
-    tool's default), and why."""
+    tool's default), and why. `allow` (agent, model) -> bool: security.allowed_models, given when it limits this agent.
+    With quota tight the model is then the next one down that it lists, else `model` itself, never left to the tool."""
     out = {"threads": None, "model": None, "why": "left to the tool"}
     if spec.isdigit():
         out.update(threads=int(spec), why=f"--subagents {spec}")
@@ -64,8 +65,10 @@ def plan(agent: str, model: str, spec: str, quota: dict, ladder: dict) -> dict:
     if share >= TIGHT:
         if not spec.isdigit():
             out["threads"] = 1
-        if cur and cur in rungs and cur != rungs[-1]:
-            out["model"] = rungs[rungs.index(cur) + 1]
+        below = rungs[rungs.index(cur) + 1:] if cur in rungs else []
+        if allow:
+            below = [m for m in below if allow(agent, m)] or [model]
+        out["model"] = below[0] if below else None
         out["why"] = f"{agent} quota tight ({share:.0%} of a window projected at its reset)"
     elif share >= SNUG and not spec.isdigit():
         out.update(threads=2, why=f"{agent} quota snug ({share:.0%} projected)")

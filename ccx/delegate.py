@@ -1698,7 +1698,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24).
             # Their tokens are added to this attempt and watched against the cap either way.
             from .tiermodels import ladder
-            sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg))
+            sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg),
+                                allowlist.predicate(cfg) if to in allowlist.limits(cfg) else None)
             if req.pinned:
                 # its own sub-agents are given the pinned model too, said out loud: without the key Codex picks their
                 # model itself, and ccx would not know which (#917, #1205 review item 1)

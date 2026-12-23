@@ -53,14 +53,14 @@ class Table(Env):
         return round(10.0 - learn.price_usd(self.p, "claude", model, USAGE), 2)
 
     # ---- the sub-agent model ccx sets for Codex when its quota is tight
-    def tight_codex_run(self) -> list[str]:
+    def tight_codex_run(self, *how: str) -> list[str]:
         f = self.home_codex / "sessions" / "2026" / "11" / "01" / "rollout-quota.jsonl"
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(json.dumps({"timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
                                  "type": "event_msg", "payload": {"type": "token_count", "rate_limits": {"primary": {
                                      "used_percent": 100, "window_minutes": 300,
                                      "resets_at": int(time.time()) + 3600}}}}) + "\n", encoding="utf-8")
-        r = self.ccx("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "off", "x")
+        r = self.ccx("run", "--from", "user", "--to", "codex", *(how or ("--tier", "T2")), "--review", "off", "x")
         sent = [c["argv"] for c in self.calls() if c["agent"] == "codex" and "exec" in c["argv"]]
         self.assertTrue(sent, r.stdout + r.stderr)
         return [a for a in sent[-1] if a.startswith("agents.default_subagent_model=")]
@@ -129,6 +129,19 @@ class TestShippedTable(Table):
         self.assertEqual(self.report_saving(), self.saving_to("sonnet"))
 
     def test_tight_codex_sub_agents(self):
+        self.assertEqual(self.tight_codex_run(), ['agents.default_subagent_model="gpt-6-luna"'])
+
+    def test_tight_codex_sub_agents_keep_to_the_list(self):
+        def listed(*models):
+            self.table(f"[security]\nallowed_models = {json.dumps(list(models))}\n")
+        named = ("--model", "gpt-6.1-sol", "--no-fallback")
+        for how in ((), named):
+            listed("codex:gpt-6.1-sol")
+            self.assertEqual(self.tight_codex_run(*how), ['agents.default_subagent_model="gpt-6.1-sol"'], how)
+            listed("codex:gpt-6.1-sol", "codex:gpt-6-luna")
+            self.assertEqual(self.tight_codex_run(*how), ['agents.default_subagent_model="gpt-6-luna"'], how)
+        listed("claude:sonnet")                                     # a list that does not name codex: as without one
+        self.assertEqual(self.tight_codex_run("--tier", "T1"), [])
         self.assertEqual(self.tight_codex_run(), ['agents.default_subagent_model="gpt-6-luna"'])
 
     def test_quota_probe(self):
