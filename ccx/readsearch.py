@@ -6,6 +6,7 @@ without a shell. Started as a script of its own, standard library only; nothing 
 starts a program, and it answers for the files below the one folder it was given."""
 from __future__ import annotations
 
+import faulthandler
 import fnmatch
 import json
 import os
@@ -15,17 +16,20 @@ import time
 from pathlib import Path
 
 SERVER = "ccx_read"
-SKIPPED = {".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache"}
-MOST_FILES, MOST_HITS, MOST_CHARS, MOST_LINE = 500, 200, 30_000, 300
+SKIPPED = {".git", ".hg", ".svn", ".ccx", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mypy_cache",
+           ".pytest_cache"}
+MOST_FILES, MOST_HITS, MOST_CHARS, MOST_SHOWN = 500, 200, 30_000, 300
+MOST_LINE = 2000                  # characters of a line a pattern is tried on: `.*x.*` takes the square of it
 BIGGEST, SECONDS = 2_000_000, 20
 TOOLS = [
     {"name": "search", "description": "Search the text of the project's files with a Python regular expression. Answers "
-     "path:line: text. `glob` limits it to matching paths (*.py, src/*), `path` to one folder or file.",
+     "path:line: text. `glob` limits it to matching paths (*.py, src/*), `path` (relative) to one folder or file. Not "
+     f"searched unless `path` names them: {', '.join(sorted(SKIPPED))}.",
      "inputSchema": {"type": "object", "properties": {
          "pattern": {"type": "string"}, "glob": {"type": "string"}, "path": {"type": "string"},
          "ignore_case": {"type": "boolean"}}, "required": ["pattern"]}},
     {"name": "files", "description": "List the project's files whose path matches `glob` (*.py, src/*, *test*); all of "
-     "them without it. `path` limits it to one folder.",
+     "them without it. `path` (relative) limits it to one folder. Leaves out the same folders as search.",
      "inputSchema": {"type": "object", "properties": {"glob": {"type": "string"}, "path": {"type": "string"}}}},
 ]
 
@@ -35,11 +39,12 @@ def names() -> list[str]:
     return [f"mcp__{SERVER}__{t['name']}" for t in TOOLS]
 
 
-def write_config(folder: Path, root: Path) -> Path:
-    """The `--mcp-config` file that starts this server for `root`, kept in the run's own folder."""
+def write_config(folder: Path, root: Path, kept_out: list[str] = ()) -> Path:
+    """The `--mcp-config` file that starts this server for `root`, kept in the run's own folder. `kept_out`: files it
+    must not answer for, as patterns with `/`."""
     f = folder / "ccx-search.json"
     f.write_text(json.dumps({"mcpServers": {SERVER: {"command": sys.executable, "args": [
-        "-I", "-X", "utf8", str(Path(__file__).resolve()), str(root)]}}}), encoding="utf-8", newline="")
+        "-I", "-X", "utf8", str(Path(__file__).resolve()), str(root), *kept_out]}}}), encoding="utf-8", newline="")
     return f
 
 
@@ -47,72 +52,123 @@ def is_own(arg: str) -> bool:
     return arg.replace("\\", "/").endswith("/ccx-search.json")
 
 
-def _below(root: Path, given: str | None) -> Path:
-    path = (root / (given or ".")).resolve()
-    if path != root and root not in path.parents:
-        raise ValueError("path is outside the project")
-    if not path.exists():
-        raise ValueError(f"no such file or folder: {given}")
-    return path
+def keep_out(argv: list[str], root: Path, paths: list[str]) -> None:
+    """The login files security.credential_guard names are kept from the search of this start too, if it has one."""
+    for a in filter(is_own, argv):
+        write_config(Path(a.partition("=")[2]).parent, root, paths)
 
 
-def _walk(root: Path, start: Path, glob: str | None):
-    """(path as shown, file) below `start`; links that lead out of the project are left out."""
-    if start.is_file():
-        found = iter([start])
-    else:
-        found = (Path(d) / f for d, inside in _folders(start) for f in inside)
-    for f in found:
-        shown = f.relative_to(root).as_posix()
-        if glob and not (fnmatch.fnmatch(shown, glob) or fnmatch.fnmatch(f.name, glob)
-                         or fnmatch.fnmatch(shown, glob.replace("**/", ""))):
-            continue
-        if f.is_symlink() and root not in f.resolve().parents:
-            continue
-        yield shown, f
+def _plain(path: Path | str) -> str:
+    return str(path).replace("\\", "/").casefold()
 
 
-def _folders(start: Path):
-    for d, dirs, files in os.walk(start):                   # does not follow links to folders
-        dirs[:] = sorted(x for x in dirs if x not in SKIPPED)
-        yield d, sorted(files)
+def _one_line(text: str) -> str:
+    """Nothing a file's name or text holds can start a line of its own in the answer."""
+    return "".join(c if c.isprintable() or c == "\t" else "?" for c in text)
 
 
-def files(root: Path, args: dict) -> str:
-    out = []
-    for shown, _ in _walk(root, _below(root, args.get("path")), args.get("glob")):
-        if len(out) == MOST_FILES:
-            out.append(f"[only the first {MOST_FILES} are listed; narrow it with glob or path]")
-            break
+class Project:
+    def __init__(self, root: str, kept_out: list[str] = ()):
+        self.root = Path(root).resolve()
+        self.kept_out = [_plain(x) for x in (*kept_out, self.root / ".ccx" / "eval-codex-home")]
+        self.late = ""                    # why the last walk ended before its end
+
+    def _kept_out(self, path: Path) -> bool:
+        p = _plain(path)
+        return any(p == x or p.startswith(x + "/") or fnmatch.fnmatchcase(p, x) or fnmatch.fnmatchcase(p, x + "/*")
+                   for x in self.kept_out)
+
+    def inside(self, path: Path) -> Path | None:
+        """Where it really is, links followed; None when that is not in the project, or is kept out."""
+        try:
+            real = path.resolve()
+        except (OSError, RuntimeError, ValueError):                 # a link to itself, before Python 3.13
+            return None
+        here = real == self.root or self.root in real.parents
+        return real if here and not self._kept_out(path) and not self._kept_out(real) else None
+
+    def start(self, given: str | None) -> Path:
+        given = given or "."
+        if _plain(given).startswith(_plain(self.root) + "/"):
+            given = given[len(str(self.root)) + 1:]
+        # by its text first: only to look at a network path (two backslashes and a server) Windows would sign in there
+        if given.startswith(("/", "\\", "~")) or ":" in given[:3] or ".." in re.split(r"[\\/]", given):
+            raise ValueError("path is outside the project: give one relative to its top folder")
+        path = self.root / given
+        if self.inside(path) is None:
+            raise ValueError("path is outside the project, or a file ccx keeps out")
+        if not path.exists():
+            raise ValueError(f"no such file or folder: {given}")
+        return path
+
+    def files(self, given: str | None, glob: str | None):
+        """(path as shown, file) below `given`. No link or Windows junction to a folder is followed."""
+        start, self.late = self.start(given), ""
+        for f in [start] if start.is_file() else self._walk(start):
+            shown = f.relative_to(self.root).as_posix()
+            if glob and not any(fnmatch.fnmatch(x, g) for x in (shown, f.name) for g in (glob, glob.replace("**/", ""))):
+                continue
+            if self.inside(f) is not None and f.exists():           # not a link to nothing, or to itself
+                yield _one_line(shown), f
+
+    def _walk(self, start: Path):
+        end = time.monotonic() + SECONDS
+        for d, dirs, files in os.walk(start):
+            if time.monotonic() > end:
+                self.late = f"stopped after {SECONDS} s"
+                return
+            real = self.inside(Path(d))
+            dirs[:] = sorted(x for x in dirs if real and x not in SKIPPED and self.inside(Path(d) / x) == real / x)
+            yield from (Path(d) / f for f in sorted(files))
+
+
+def files(project: Project, args: dict) -> str:
+    out, size = [], 0
+    for shown, _ in project.files(args.get("path"), args.get("glob")):
+        if len(out) == MOST_FILES or size > MOST_CHARS:
+            out.append(f"[only the first {len(out)} are listed; narrow it with glob or path]")
+            return "\n".join(out)
         out.append(shown)
+        size += len(shown)
+    if project.late:
+        out.append(f"[{project.late}; narrow it with path]")
     return "\n".join(out) or "no file matches"
 
 
-def search(root: Path, args: dict) -> str:
+def search(project: Project, args: dict) -> str:
     want = re.compile(str(args["pattern"]), re.IGNORECASE if args.get("ignore_case") else 0)
-    out, size, end = [], 0, time.monotonic() + SECONDS
-    for shown, f in _walk(root, _below(root, args.get("path")), args.get("glob")):
-        if time.monotonic() > end:
-            out.append(f"[stopped after {SECONDS} s; narrow it with glob or path]")
-            break
+    out, size, end, skipped, cut, more = [], 0, time.monotonic() + SECONDS, 0, 0, ""
+    for shown, f in project.files(args.get("path"), args.get("glob")):
         try:
-            if not f.is_file() or f.stat().st_size > BIGGEST:
-                continue
-            raw = f.read_bytes()
+            raw = f.read_bytes() if f.is_file() and f.stat().st_size <= BIGGEST else b"\0"
         except OSError:
-            continue
+            raw = b"\0"
         if b"\0" in raw[:8000]:
+            skipped += 1
             continue
-        for n, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
-            if want.search(line):
-                out.append(f"{shown}:{n}: {line.strip()[:MOST_LINE]}")
+        for n, line in enumerate(raw.decode("utf-8", errors="replace").split("\n"), 1):
+            cut += len(line) > MOST_LINE
+            if want.search(line[:MOST_LINE]):
+                out.append(f"{shown}:{n}: {_one_line(line.strip()[:MOST_SHOWN])}")
                 size += len(out[-1])
-                if len(out) >= MOST_HITS or size > MOST_CHARS:
-                    return "\n".join(out) + "\n[there may be more; narrow it with pattern, glob or path]"
-    return "\n".join(out) or "nothing found"
+            if len(out) >= MOST_HITS or size > MOST_CHARS:
+                more = "there may be more"
+            elif time.monotonic() > end:
+                more = f"stopped after {SECONDS} s"
+            if more:
+                break
+        if more:
+            break
+    more = more or project.late
+    notes = [f"{more}; narrow it with pattern, glob or path"] if more else []
+    if skipped:
+        notes.append(f"{skipped} file(s) not searched: not UTF-8 text, over {BIGGEST // 1_000_000} MB or unreadable")
+    if cut:
+        notes.append(f"{cut} long line(s) searched only up to character {MOST_LINE}")
+    return "\n".join([*(out or ["nothing found"]), *(f"[{x}]" for x in notes)])
 
 
-def answer(root: Path, msg: dict) -> dict | None:
+def answer(project: Project, msg: dict) -> dict | None:
     """The reply to one JSON-RPC message; None for a notification."""
     rid, method, params = msg.get("id"), msg.get("method"), msg.get("params") or {}
     if rid is None:
@@ -125,13 +181,16 @@ def answer(root: Path, msg: dict) -> dict | None:
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
+        # a pattern that never ends cannot be stopped from here: then the server ends, and the run goes on without it
+        faulthandler.dump_traceback_later(SECONDS + 10, exit=True)
         do = {"search": search, "files": files}.get(params.get("name"))
         try:
             if do is None:
                 raise ValueError(f"no such tool: {params.get('name')}")
-            text, bad = do(root, params.get("arguments") or {}), False
-        except (ValueError, KeyError, TypeError, AttributeError, OSError, re.error) as e:
-            text, bad = f"{type(e).__name__}: {e}", True
+            text, bad = do(project, params.get("arguments") or {}), False
+        except Exception as e:  # noqa: BLE001 — one bad call must not end the server and leave the run without a search
+            text, bad = f"{type(e).__name__}: {e}"[:500], True
+        faulthandler.cancel_dump_traceback_later()
         result = {"content": [{"type": "text", "text": text}], "isError": bad}
     else:
         return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "Method not found"}}
@@ -139,13 +198,13 @@ def answer(root: Path, msg: dict) -> dict | None:
 
 
 def main() -> None:
-    root = Path(sys.argv[1]).resolve()
+    project = Project(sys.argv[1], sys.argv[2:])
     for line in sys.stdin.buffer:
         try:
             msg = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             continue
-        if isinstance(msg, dict) and (reply := answer(root, msg)) is not None:
+        if isinstance(msg, dict) and (reply := answer(project, msg)) is not None:
             sys.stdout.buffer.write(json.dumps(reply).encode("ascii") + b"\n")
             sys.stdout.buffer.flush()
 

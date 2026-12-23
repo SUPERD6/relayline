@@ -99,7 +99,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   最终清单只经过检查函数加真 git 的验证（第三轮审查用最终版检查函数复核了表里每条命令，结论不变）。
   限制：只对 ccx 启动的 read 模式 Claude 生效；
   以下情况不生效（终端 stderr 有警告，run.json 的 `read_guard` 写明）：`CCX_CLAUDE_SETTINGS` 里的 `disableAllHooks`、Claude Code 低于 2.1.295 或取不到版本、`read_guard = false`；
-  provider 运行用 `--bare`，hook 也不生效，所以干脆不给它命令行：`--tools` 里去掉 `Bash`，并放进禁用名单，`--bare` 下读文件的工具只剩 Read，所以 ccx 另给一个只读的搜索 `ccx/readsearch.py`；2026-12-23 用 Claude Code 2.1.357（Linux）接本机假接口核对过：`Bash`、`Write` 都是「没有这个工具」，搜索能用，项目外的路径它拒绝（设 `read_deny_write_tools = false` 会把命令行还回去，写文件的工具也不再拦）；
+  provider 运行用 `--bare`，hook 也不生效，所以干脆不给它命令行：`--tools` 里去掉 `Bash`，并放进禁用名单，`--bare` 下读文件的工具只剩 Read，所以 ccx 另给一个只读的搜索 `ccx/readsearch.py`；2026-12-23 用 Claude Code 2.1.357（Linux）接本机假接口核对过：`Bash`、`Write` 都是「没有这个工具」，搜索能用，项目外的路径它拒绝（它的边界见下面「read 模式与 MCP 工具」一段；设 `read_deny_write_tools = false` 会把命令行还回去，写文件的工具也不再拦）；
   其它平台测了什么、没测什么：`tests/test_readguard_exec.py`（#706、#650、#780）用一份确定性语料（约 59,900 条）喂给检查函数，把放行的输入用真 shell 在临时 Git 仓库里实际执行，前后比较整个目录树（工作区文件、`.git` 的 config / hooks / refs / index / objects、POSIX 上的权限位、HOME / TMPDIR / XDG 目录、仓库外的一个目录）。
   自检证明追加写已有文件、改 `.git/config`、放新 hook、`chmod +x`、删除、写到仓库外、`%G?` 格式（HEAD 带假签名加一个 gpg 探针）都抓得到，也证明 zsh 开 `extendedglob` 时 `^a.txt` 真会变成选项。
   这只是尽力检查：覆盖的是语料里的输入，不是 shell 语法的全部；
@@ -279,6 +279,8 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   没验证：没有真实 Claude 运行确认这样的放行规则会让写工具在 read 运行里执行，也没确认 `--disallowed-tools mcp__...` 会拒绝它（写法有文档依据但没实跑；
   合并行为只在 #734 对 Write/Edit 实测过）；
   其他 Claude Code 版本、Linux/macOS、插件 MCP 服务器（`mcp__plugin_...`）和 `--bare` 的 provider 运行都没试。
+  经 provider 跑的 read 运行会启动一个 ccx 自己的 MCP 服务器，就是 `ccx/readsearch.py` 的搜索（这时 `read_mcp_tools` 写「only ccx's own search, which reads」）：只为读而打开项目里的文件，不跟着链接或 junction 进别的文件夹，`security.credential_guard` 打开时也不碰它点名的文件。
+  你自己写的 `Read(...)` 禁读规则管不到它（那是给 Claude 的 Read 用的），所以项目里有这种文件时，把它也写进 `security.credential_dirs`；上面的 `["mcp__*"]` 会把这个搜索一起拒掉，那次运行就只剩 Read。
   你列出它们之前，MCP 开着的 read 运行不是只读。
 
   **Claude Code 启动时自己跑的 git（#805）。**

@@ -147,9 +147,9 @@ def test_no_shell_in_every_way_the_tools_can_be_written(tmp_path):
     assert perm[3].endswith("Bash(git log:*) " + " ".join(readsearch.names()))
 
 
-def served(folder: Path, *calls) -> list:
+def served(folder: Path, *calls, kept_out=()) -> list:
     """What the search answers when started the way Claude Code starts it."""
-    server = json.loads(readsearch.write_config(folder.parent, folder).read_text(encoding="utf-8"))["mcpServers"]["ccx_read"]
+    server = json.loads(readsearch.write_config(folder.parent, folder, kept_out).read_text(encoding="utf-8"))["mcpServers"]["ccx_read"]
     asks = [{"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
             {"jsonrpc": "2.0", "method": "notifications/initialized"}, {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}]
     asks += [{"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": n, "arguments": a}}
@@ -170,21 +170,73 @@ def test_the_search_finds_text_and_files_and_stays_in_the_project(tmp_path):
     (root / "pic.bin").write_bytes(b"\0def ")
     (root / ".git" / "config").write_text("def hidden\n", encoding="utf-8")
     (tmp_path / "secret.txt").write_text("def secret\n", encoding="utf-8")
-    if os.name != "nt":
+    if os.name == "nt":                        # a junction needs no rights and is no symlink to Python
+        for name, to in (("out", tmp_path), ("back", root)):
+            subprocess.run(["cmd", "/c", "mklink", "/J", str(root / name), str(to)], check=True, capture_output=True)
+    else:
         (root / "link.txt").symlink_to(tmp_path / "secret.txt")
         (root / "out").symlink_to(tmp_path)
-    before = sorted(p.as_posix() for p in tmp_path.rglob("*"))
+        (root / "back").symlink_to(root)
+        (root / "loop").symlink_to("loop")
+        (root / "two\nc.py:1: lines.txt").write_text("nothing", encoding="utf-8")
+    before = os.listdir(tmp_path)
+    seen = "b.txt\npic.bin\nsrc/a.py" if os.name == "nt" else "b.txt\npic.bin\ntwo?c.py:1: lines.txt\nsrc/a.py"
+    left = "\n[1 file(s) not searched: not UTF-8 text, over 2 MB or unreadable]"
     got = served(root, ("search", {"pattern": r"^def "}), ("search", {"pattern": "DEF", "ignore_case": True, "glob": "*.py"}),
                  ("files", {}), ("files", {"glob": "**/*.py"}), ("files", {"glob": "*.rs"}), ("search", {"pattern": "secret"}),
                  ("search", {"pattern": "def", "path": ".."}), ("files", {"path": str(tmp_path)}), ("search", {"pattern": "("}),
                  ("search", {}), ("write", {"path": "x"}))
-    assert got[0] == ("b.txt:1: def nothing\nsrc/a.py:2: def 找(): pass", False)
+    assert got[0] == ("b.txt:1: def nothing\nsrc/a.py:2: def 找(): pass" + left, False)
     assert got[1] == ("src/a.py:2: def 找(): pass", False)
-    assert got[2] == ("b.txt\npic.bin\nsrc/a.py", False)
-    assert [g[0] for g in got[3:6]] == ["src/a.py", "no file matches", "nothing found"]
+    assert got[2] == (seen, False)
+    assert [g[0] for g in got[3:6]] == ["src/a.py", "no file matches", "nothing found" + left]
     assert all("outside the project" in text and bad for text, bad in got[6:8])
     assert all(bad for _, bad in got[8:])
-    assert set(p.as_posix() for p in tmp_path.rglob("*")) - set(before) == {(tmp_path / "ccx-search.json").as_posix()}
+    assert set(os.listdir(tmp_path)) - set(before) == {"ccx-search.json"}
+
+
+def test_no_pattern_or_path_ends_the_search_or_leaves_the_project(tmp_path):
+    root = tmp_path / "p"
+    root.mkdir()
+    (root / "min.js").write_text("x" * 900_000 + "\nneedle\n", encoding="utf-8")
+    t0 = time.monotonic()
+    got = served(root, ("search", {"pattern": "a{99999999999}"}), ("search", {"pattern": "(" * 5000 + "a" + ")" * 5000}),
+                 ("search", {"pattern": ".*y.*needle"}), ("search", {"pattern": "a", "path": "\\\\server\\share"}),
+                 ("search", {"pattern": "a", "path": "//server/share"}), ("search", {"pattern": "a", "path": "C:\\x"}),
+                 ("search", {"pattern": "a", "path": "~"}), ("search", {"pattern": "needle", "path": str(root / "min.js")}))
+    assert time.monotonic() - t0 < 30
+    assert [bad for _, bad in got] == [True, True, False, True, True, True, True, False]
+    assert all("outside the project" in text for text, _ in got[3:7])
+    assert got[2][0].startswith("nothing found\n[1 long line(s)") and got[7][0].startswith("min.js:2: needle")
+
+
+def test_a_pattern_that_never_ends_is_ended(tmp_path):
+    (tmp_path / "p").mkdir()
+    (tmp_path / "p" / "a.txt").write_text("a" * 60 + "!", encoding="utf-8")
+    with mock.patch.object(readsearch, "SECONDS", -9), mock.patch.object(readsearch.faulthandler, "dump_traceback_later") as late:
+        readsearch.answer(readsearch.Project(tmp_path / "p"), {"id": 1, "method": "tools/call", "params": {"name": "files"}})
+    late.assert_called_once_with(1, exit=True)                  # a thread of C: a pattern at work lets no Python run
+
+
+def test_a_walk_that_takes_too_long_gives_what_it_has(tmp_path):
+    (tmp_path / "a.txt").write_text("needle", encoding="utf-8")
+    p = readsearch.Project(tmp_path)
+    with mock.patch.object(readsearch, "SECONDS", -1):
+        assert readsearch.files(p, {}) == "[stopped after -1 s; narrow it with path]"
+        assert readsearch.search(p, {"pattern": "needle"}).startswith("nothing found\n[stopped after -1 s")
+    assert readsearch.files(p, {}) == "a.txt"
+
+
+def test_what_the_login_file_guard_names_is_not_searched(tmp_path):
+    root = tmp_path / "p"
+    for name in ("secrets/a.txt", ".ccx/eval-codex-home/auth.json", "ok.txt", "auth-1.json"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("token", encoding="utf-8")
+    out = [("files", {}), ("search", {"pattern": "token", "path": "secrets"}), ("search", {"pattern": "token", "path": "secrets/a.txt"}),
+           ("search", {"pattern": "token", "path": ".ccx/eval-codex-home/auth.json"})]
+    got = served(root, *out, kept_out=[f"{root.as_posix()}/secrets", f"{root.as_posix()}/auth*"])
+    assert got[0] == ("ok.txt", False) and all(bad for _, bad in got[1:])
+    assert served(root, out[0])[0][0] == "auth-1.json\nok.txt\nsecrets/a.txt"
 
 
 def test_the_prompt_asks_for_no_command():
@@ -217,6 +269,16 @@ class TestAReadRun(DeepSeekEnv):
         self.j("run", "--from", "codex", "--to", "deepseek", "--model", "deepseek-flash", "write it", env=KEY)
         argv = self.calls()[-1]["argv"]
         self.assertIn("Bash", argv[argv.index("--tools") + 1])
+
+    def test_the_login_file_guard_holds_its_search_too(self):
+        (self.hub / "ccx").mkdir(exist_ok=True)
+        with open(self.hub / "ccx" / "tiers.toml", "a", encoding="utf-8") as f:
+            f.write('\n[security]\ncredential_guard = true\ncredential_dirs = ["secrets"]\n')
+        self.j("run", "--from", "codex", "--to", "deepseek", "--model", "deepseek-flash", "--mode", "read", "look", env=KEY)
+        argv = self.calls()[-1]["argv"]
+        [conf] = [a.partition("=")[2] for a in argv if a.startswith("--mcp-config")]
+        args = json.loads(Path(conf).read_text(encoding="utf-8"))["mcpServers"]["ccx_read"]["args"]
+        self.assertTrue([a for a in args[5:] if a.endswith("/secrets")], args)
 
     def test_claude_itself_keeps_its_shell_and_guard(self):
         self.j("run", "--from", "codex", "--to", "claude", "--tier", "T2", "--mode", "read", "look")

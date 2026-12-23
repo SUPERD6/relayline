@@ -594,9 +594,9 @@ def _shipped_also(p: Paths | None) -> set:
 def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> tuple[list, list[str]]:
     """(`cands` in the order to ask them now, why the first two of them lost their place). Those with quota left keep
     their order; then the ones close to a limit, unless [review] by names them or quota.routing is off; then the ones
-    billed per token, unless [review] by names them; last the ones that cannot run (quota used up, logged out). Still asked when nobody else is there: what is on record can be old,
-    and the tool's refusal then says why nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now`
-    without --refresh)."""
+    billed per token, unless [review] by names them; last the ones that cannot run (quota used up, logged
+    out). Still asked when nobody else is there: what is on record can be old, and the tool's refusal then says why
+    nobody reviewed. Nobody is asked for a reading here (as `ccx agents --now` without --refresh)."""
     from . import available
     from .agents import vendor
     from .plan import quota_routing
@@ -1280,6 +1280,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # unknown (#1060, #1124): attempts with no price, learn.cost_unknown; unread (#1769): with tokens not read
     usd, tried, unknown, unread = 0.0, [], 0, 0
     spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
+    stopped = "none could be"
     for agent, model, effort in cands:
         if len(tried) == 3 or len(tried) == 2 and not per_token(cfg, agent):
             continue                  # two, and the one billed per token that was written for when they cannot
@@ -1289,6 +1290,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             continue                  # another model on the quota that just ran out would stop the same way
         within, nothing_left = limits(p, cfg, agent, model, req, record, usd)
         if nothing_left:
+            stopped = f"{agent}:{model}:{effort}: {nothing_left}"
             unusable[f"{agent}:{model}:{effort}"] = nothing_left
             continue
         rev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
@@ -1311,10 +1313,10 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         if rev.get("kind") == "quota":
             spent.append((agent, model))
     if not tried:
-        return not_run("no reviewer was started: " + next(iter(unusable.values()), "none could be"))
+        return not_run(f"no reviewer was started: {stopped}")
     if spent and v["verdict"] == "not-run":
         v["error"] = (f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
-                      + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) == 2 else
+                      + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) >= 2 else
                          " and no reviewer on another quota may be asked") + f" ({v['error']})")[:300]
     repro_note, adopted = None, None
     first = reviewer_receipt(tried[-1], rev)
@@ -1327,16 +1329,16 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             also = {str(x) for x in (rc.get("also") or [])}
             others = [] if req.reviewer else rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
             others = [c for c in with_room_first(p, cfg, others)[0] if ":".join(c) in also]
-            more = [c for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
-                    and not limits(p, cfg, c[0], c[1], req, record, usd)[1]]
+            more = [(c, within) for c in at_full_effort(p, cfg, others) if ":".join(c) not in tried
+                    for within, nothing_left in [limits(p, cfg, c[0], c[1], req, record, usd)] if not nothing_left]
             if more and not (cancel is not None and cancel.is_set()):
-                agent, model, effort = more[0]
+                (agent, model, effort), within = more[0]
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
                 head, sep, tail = text.rpartition("\n## Answer\n")
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail
                 crev = run_agent(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd,
                                    brief=ctext, caller="ccx-review", escalate=False, fallback=False, review="off",
-                                   **limits(p, cfg, agent, model, req, record, usd)[0],
+                                   **within,
                                    allow_subagents=False, ephemeral=True, private=record.get("shared_notes") == "left out",
                                    label=f"review:{record['run_id']}"), p)
                 attempts = attempts_of(crev)
