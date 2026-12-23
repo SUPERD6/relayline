@@ -1,10 +1,11 @@
 name: tests
 # A pull request runs a small set: Windows 3.11 and Ubuntu 3.13 (the oldest Python on the OS every real run used, the
 # newest on Linux), plus the package check on Ubuntu. A push to main, a version tag and a run by hand run the full
-# matrix (3 OS x 3.11-3.13, package on 3 OS), so whatever a pull request did not cover is checked once it lands
-# (CONTRIBUTING says who looks at main's run and what happens when it is red). Windows runs the suite in two parts at
-# once (scripts/test_part.py, issue #1192): one job took 95-113 minutes of its 120. Every test job runs one pytest worker
-# per core; the few tests marked `serial` run on their own after that, in the same job.
+# matrix (3 OS x 3.11-3.13, package on 3 OS), so whatever a pull request did not cover is checked once it lands, by its
+# own run or by the next one (see `concurrency`; CONTRIBUTING says who looks at main's run and what a red one means).
+# Windows runs the suite in two parts at once (scripts/test_part.py, issue #1192): one job took 95-113 minutes of its
+# 120. Every test job runs one pytest worker per core; the few tests marked `serial` run on their own after that, in the
+# same job.
 # Why: results come back in minutes and a PR, pushed several times, no longer queues for the few macOS runners a free
 # account gets at once. While the repository was private every minute was billed (macOS 10x, Windows 2x) and the full
 # matrix on every push used up the free minutes in October 2026; if it goes private again, this also keeps the bill
@@ -22,8 +23,13 @@ on:
   pull_request:
   workflow_dispatch:
 concurrency:
-  # one group per main commit, so a merge never cancels or replaces the previous commit's full run
-  group: tests-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  # Merges to main share one group: the full run that has started is never cancelled, and of the merges waiting behind it
+  # GitHub keeps only the newest and cancels the rest (a group has one pending run). One full run takes the machine time
+  # of about 3.6 pull requests, and a free account gets five macOS machines at once: with a run for every merge they
+  # piled up, and main's answer came hours and many merges late. So a merge may have no full run of its own; the newest
+  # one that changes more than docs always gets one. CONTRIBUTING ("Pull requests") says how to find the merge that
+  # broke main. A run by hand on main has a group of its own, so it never replaces a waiting merge.
+  group: tests-${{ github.ref == 'refs/heads/main' && github.event_name != 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 jobs:
   plan:
