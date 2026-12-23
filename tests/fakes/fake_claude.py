@@ -161,7 +161,8 @@ split_if = os.environ.get("FAKE_SPLIT_IF")
 if split_if and split_if in prompt:
     status = "blocked"
     os.environ["FAKE_SUMMARY"] = "SPLIT: too big"
-res = {"status": status, "summary": os.environ.get("FAKE_SUMMARY") or f"fake claude {status}", "files_changed": [],
+res = {"status": status, "summary": os.environ.get("FAKE_SUMMARY") or f"fake claude {status}",
+       "files_changed": [f for f in (os.environ.get("FAKE_CLAUDE_CHANGED") or "").split(";") if f],
        "commands_run": [], "verification": os.environ.get("FAKE_VERIFY", "not-run"), "open_questions": [],
        "next_step": os.environ.get("FAKE_NEXT_STEP", "") if split_if and split_if in prompt else ""}
 from fake_discuss import answer as _discuss  # noqa: E402

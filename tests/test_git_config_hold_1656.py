@@ -260,6 +260,11 @@ class TestTheRunEndsThere(Held):
                 self.assertEqual((out["kind"], out["git_held"]), ("max_usd", ["core.fsmonitor"]), out)
                 self.assertEqual((out["max_usd"].get("unit"), out["max_usd"]["stopped_before"]), (unit, "rest of the attempt"))
                 self.assertIn(f"{flag} <", out["hint"])
+                self.assertNotIn("--env-fixed", out["hint"])
+                rec = {**self.record(out["run_id"]), "git_held": [gitconfig.NOT_KEPT, "core.fsmonitor"]}
+                for kind in ("max_usd", "over_budget"):                 # no room to write it down: a resume needs it
+                    said = delegate.compact({**rec, "kind": kind, "max_usd": rec["max_usd"] if kind == "max_usd" else None})
+                    self.assertIn(f"ccx resume {rec['run_id']} --env-fixed ", said["hint"])
                 self.assertIn("ccx held --kind git --ok", out["needs_lead"])
                 self.no_git(flag)
 

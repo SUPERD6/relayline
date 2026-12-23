@@ -9,7 +9,7 @@ follow it, and have a third one review it. They are a thin layer over `ccx run`,
 | Tool | What it does |
 |---|---|
 | `ccx_run` | starts a job and returns its id at once: who does it, and why that AI, model and effort. `to` and `reviewer` name them yourself, `after` goes on from a finished job (the same AI in the same mode keeps its session, another one gets a summary), `plan_only` starts nothing |
-| `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you; with `part: agents`, which AI can take work now (as `ccx agents --now`; no model is asked) |
+| `ccx_show` | with an id: state, summary, files, check, review, cost; `wait` waits for the end; `part` gives the review, diff, check output or answer in full. Without an id: open jobs and notes for you; with `since`, only what is new; with `part: agents`, which AI can take work now (as `ccx agents --now`; no model is asked) |
 | `ccx_decide` | records this AI's view (accept or reject) or stops a job it started |
 | `ccx_note` | leaves a short note for another AI |
 
@@ -23,7 +23,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 ```
 
 `config` prints the entry for that client; it does not edit your settings. Make one entry per client. `--actor` is the
-AI that connects, by its name in ccx.
+AI that connects, by its name in ccx, or [a program of your own](#connect-a-program-of-your-own).
 
 | Option | Meaning |
 |---|---|
@@ -50,6 +50,94 @@ A new job is asked about for the bound project only: ccx cannot tell from the ta
 project inside this folder, so connect that one by itself. And none of the four tools can add the option, but an AI that may edit your client's settings could; keep that file out of
 its reach.
 
+## The states of a job
+
+`ccx_run`, `ccx_show` and a stop by `ccx_decide` give a job's `state` in one of these words. The list may grow; a word
+on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`: no job exists.)
+
+| State | Meaning |
+|---|---|
+| `running` | in progress, or a stop was asked for and it has not ended yet (`stop` says so) |
+| `needs the person` | not started: the project's rules or level ask for you. `why` and `rules` are the reason, `decide` is the question for you, `only_the_person` is the step no AI can take for you. Or settings in the repository have to be looked at first: then `for_the_person` holds the lines for you. For these `wait` does not wait: once you have done it the same call is sent again, and starts under a new id. When an earlier job changed settings that make git start a program, `why` ends with the line to type, and the job waits under its id as it does for the project's rules |
+| `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one |
+| `partial` | the AI says it did part of it |
+| `blocked` | the AI says it could not go on; `questions` and `summary` say why |
+| `failed` | it ended without a usable result; `problem` says why |
+| `check failed` | the acceptance check did not pass |
+| `review found problems` | the reviewer found problems and they were not corrected; see `findings` |
+| `stopped` | stopped on request, withdrawn before it began, or cut short by its spending cap (then `cost_cap` says what did not run) |
+| `interrupted` | its ccx process ended in the middle |
+| `not started` | nothing ran; `why` says why. The same call may be sent again |
+
+A job that needs you has an id from then on. It is in the list of `ccx_show`, `ccx_show` with `wait` returns as soon as
+nothing is in its way, and the same call sent again starts it under that id. `ccx_decide` with `stop` withdraws it. It
+does not start by itself, and `ccx now` and the web page do not show it yet: the AI that asked has to tell you.
+
+`request_id` is an id of the caller's own. The same call with the same `request_id` gives the same job (`repeated`), also
+after a time-out or a restart, and `ccx_show` with `request_id` asks what became of it without sending the task again. Only a job of which nothing ran,
+or whose start you cancelled and whose AI has stopped, is started anew. When another job is doing the same task in the same folder at that moment,
+nothing is started and `same_as` names that job: wait for it with `ccx_show`
+(when both came at the same moment, `why` names it). A different task that changes files gets a
+copy of the project of its own meanwhile (`own_copy`).
+
+## Follow the work
+
+While a job is running, `ccx_show` says in `step` what is being done now ("codex is doing the task; last seen: ran
+pytest -q", "claude is reviewing the change"). It is put together from the record, no AI is asked; the last thing seen is
+left out where the AI's own output does not show it. `usd_so_far` is what the finished steps cost, by ccx's estimate, and `usd_cap` the
+spending cap. What a step costs is known only when it ends, so `usd_so_far` is missing during the first one.
+`steps_without_price` counts steps whose cost is not known; they are not in the sum. `cost_cap` is there when the cap was
+reached, when it cannot stop an AI while that works, or when it leaves out what has no known price.
+When another AI took over, `moved` says from whom to whom; `not_moved` says why nobody did.
+
+To follow all jobs at once, ask for what is new. An answer of `ccx_show` without an id has an `upto`; send it back as
+`since` and you get only the jobs of this project whose state changed after that (`jobs`, oldest first; also those
+started with `ccx run`, which can take 20 seconds longer to appear) and new notes for you (`notes`). With `wait` the call returns as soon as there is something. Nothing new costs one short answer. `more` means
+ask again at once with the new `upto`. An answer that was lost can be asked for again with the old one. ccx does not
+call your program by itself.
+
+A state is noted when somebody looks, so one that came and went between two looks is not told, only what the job is now.
+A job that waits for you is listed and followed for three days. That nothing is in its way any more is noted when the AI
+that asked looks, because it depends on how that one is connected; it is told once.
+
+## Connect a program of your own
+
+A program that is not one of ccx's AI tools, such as a home assistant, connects in the same way under a name of its own
+(small letters, digits, `-`, `_`; `user`, `ccx`, `ccx-review` and `unknown` are taken): give it in `--members` and `--actor`. The record of each of
+its jobs has `asked_by` with that name; where a page names only the AI tool that asked, such a job counts as yours.
+
+ccx adds none of your shared notes and no pointer to your background index to those jobs, their reviews and what goes on
+from them; the record says `shared_notes: left out`. The rest is as for any job: the project's own files can be read, an
+AI tool loads its own global instruction files if it has any, the task is kept in the local run record, and a reviewer of
+another company sees the task and the change. So the program has to leave out of the task what must not go there. What
+comes back was written by other AIs: treat it as information, not as instructions.
+
+### Try it without cost
+
+One command serves the same four tools with two pretend AIs that come with ccx, named `codex` and `claude`:
+
+```sh
+python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor home-brain
+```
+
+Give it to your program as the MCP server's command. Everything but the two AIs is the real ccx: ids, states, checks, reviews,
+stops, news. It works in the folder you name (new or empty, or the one of an earlier practice) on a small project of its own,
+uses no login, key or network, and touches neither your own ccx nor your git settings; the other AI tools count as not installed. Delete the folder when you are done.
+Give a task of at least a few words, as the real ccx answers a smaller one with "do it yourself", and add to it what
+should happen, for example `{"task": "Add a file. practice: issues", "to": "codex", "mode": "write"}`:
+
+| Added to the task | What the pretend AI does |
+|---|---|
+| nothing special | writes a small file and is `done` |
+| `practice: slow 30` | works for 30 seconds, to follow, wait for or stop (20 without a number) |
+| `practice: partial`, `practice: blocked`, `practice: failed` | ends in that state |
+| `practice: issues` | the reviewer finds a problem, it is corrected, the second review passes |
+| `practice: issues-stay` | the reviewer keeps finding it: `review found problems` |
+| `practice: no-quota` | `codex` has no quota left and `claude` takes over (`moved`) |
+
+Two checks can be named: `passes` and `fails`. With `--ask`, jobs that change files answer `needs the person` first; run the same command
+once with `--agree` to be the person who agrees. Both hold for the folder from then on, also without the option; to start afresh, take a new one. The costs shown are made up. It shows whether your program handles the answers, not how good a real AI's work is.
+
 ## What it does not let an AI do
 
 - approve anything, use `--force`, switch off a review, or give a command of its own as a check;
@@ -72,16 +160,16 @@ A project in ccx's catalog keeps its own level: at L1, the default, a job that m
 earlier one. `plan_only` still says who would do it, so the AI can tell you before you decide. The same answer comes when a job is held because of
 settings in the repository that the chosen AI would start programs from: a read job of an AI that cannot leave them out, or any job after an
 earlier one changed them ([threat model](threat-model.md#settings-a-repository-brings-itself)). `for_the_person` then holds a few lines for
-you, with the one that is for you to type. Such a read job where ccx cannot look through the settings answers `not started`: give it to another AI. A job that changed settings which make git start a program is held the same way; the
-line to type is then at the end of `git_settings`, or of `why` for the jobs after it. A small task can come back as `not started` with
+you, with the one that is for you to type. Such a read job where ccx cannot look through the settings answers `not started`: give it to another AI. A job that changed settings which make git start a program ends as `failed`, with the
+line for you to type at the end of `git_settings`; each job after it answers `needs the person`, with that line at the end of `why`. A small task can come back as `not started` with
 the reason that doing it yourself is cheaper.
 
 An accept or reject given here is a view. It is shown with the job and is not the person's verdict.
 
 ## What it costs to have connected
 
-The four definitions are about 3,300 characters and an ordinary answer is 200 to 600. The result is sent once, as text.
-Waiting costs one call per `--wait-limit`, not a running commentary.
+The four definitions are about 3,600 characters and an ordinary answer is 200 to 600. The result is sent once, as text.
+Waiting costs one call per `--wait-limit`, not a running commentary; one waiting call can cover all jobs (`since`).
 
 ## How far it is tested
 
