@@ -12,6 +12,7 @@ Its twin `blockReadsOutsideWorkingDirectories` is left alone: with it Claude Cod
 trace, inside the folder too (`python -c`, a here-document, `node -e`, `cd tests && pytest`; measured with 2.1.355)."""
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import Path
@@ -42,10 +43,10 @@ def also_read(cfg: dict) -> list[str]:
 
 
 def _rule(path: str, inside: str = "/**") -> str:
-    """Claude's rule for reading what is in the folder (inside="": one file); "" for a path no rule can say: a network
-    share, or a name with a character that rules give a meaning."""
+    """Claude's rule for reading what is in the folder (inside="": one file); "" for a path no rule can say."""
+    from .config import no_claude_rule
     path = Path(path).as_posix().rstrip("/")
-    if re.search(r"[()\[\]*?!]", path) or path.startswith("//"):
+    if no_claude_rule(path):
         return ""
     return f"Read({'//' + path[0].lower() + path[2:] if path[1:2] == ':' else '/' + path}{inside})"
 
@@ -85,15 +86,83 @@ def narrow(perm: list[str], cfg: dict, files: list[Path]) -> None:
     perm[:] = [*rest, *(["--allowed-tools", " ".join(rules)] if rules else [])]
 
 
-def holds(perm: list[str], version: tuple[int, ...] | None) -> str:
-    """What run.json says of it: "on", with what it does not hold here."""
-    not_held = []
-    if "--dangerously-skip-permissions" in perm or \
-            any("bypassPermissions" in a for a in perm) or re.search(r"--permission-mode[ =]auto\b", " ".join(perm)):
-        not_held.append("reading: your permissions let such questions through")
+def top_of(here: Path) -> Path | None:
+    """The top of the repository `here` is in, when that is above it. Looked for on the disk, not asked of git, whose
+    answer a repository's own settings and the environment can change. None for your home folder and what is above it:
+    a home kept in git is not one task's repository."""
+    home = Path.home().resolve()
+    for d in (here, *here.parents):
+        if os.path.exists(d / ".git"):
+            return None if d == here or d == home or d in home.parents else d
+    return None
+
+
+def _opens(rule: str) -> bool:
+    """Whether an allow rule may let a file tool out of the folder. When in doubt, yes."""
+    name, _, spec = rule.strip().partition("(")
+    return name in (*_TOOLS, "*") and (not spec or rule.strip() in BARE or spec[0] in "/~\\" or ".." in spec or spec[1:2] == ":")
+
+
+def _said(rules: list) -> str:
+    return ", ".join(str(x)[:80] for x in rules[:3]) + (f" and {len(rules) - 3} more" if len(rules) > 3 else "")
+
+
+def opened_by(perm: list[str], extra: dict, folders: list[Path]) -> list[str]:
+    """What else opens more than the folder: perm itself (before `narrow`), your own ~/.claude/settings.json, `extra`
+    (CCX_CLAUDE_SETTINGS) and the repository's settings in `folders` (those Claude loads in this run). An organization's
+    managed settings are not looked at."""
+    from .config import claude_home
+    out, values = [], []
+    for i, x in enumerate(perm):
+        flag, _, joined = x.partition("=")
+        if flag in ALLOWED:
+            values += [joined]
+            for more in perm[i + 1:]:
+                if more.startswith("-"):
+                    break
+                values.append(more)
+        elif flag == "--add-dir":
+            out.append("your permissions add folders with --add-dir")
+    if named := [r for v in values for r in _split(v) if r not in BARE and _opens(r)]:
+        out.append(f"your permissions allow {_said(named)}")
+    places = [("your Claude settings", claude_home() / "settings.json")]
+    places += [("the repository's Claude settings", d / ".claude" / n) for d in folders for n in ("settings.json", "settings.local.json")]
+    found = [("CCX_CLAUDE_SETTINGS", extra)]
+    for who, path in places:
+        try:
+            found.append((who, json.loads(path.read_text(encoding="utf-8-sig"))))
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, RecursionError):
+            out.append(f"{who} could not be read")
+    for who, data in found:
+        rules = data.get("permissions") if isinstance(data, dict) else None
+        rules = rules if isinstance(rules, dict) else {}
+        allow, more = ([x for x in v if isinstance(x, str)] if isinstance(v := rules.get(k), list) else []
+                       for k in ("allow", "additionalDirectories"))
+        if allow := [x for x in allow if _opens(x)]:
+            out.append(f"{who} allow {_said(allow)}")
+        if more:
+            out.append(f"{who} count {_said(more)} as inside")
+        if rules.get("defaultMode") in ("auto", "bypassPermissions") and not any(a.startswith("--permission-mode") for a in perm):
+            out.append(f"{who} set the mode {rules['defaultMode']}")
+    return list(dict.fromkeys(out))
+
+
+def holds(perm: list[str], version: tuple[int, ...] | None, opened: list[str] = ()) -> str:
+    """What run.json says of it: "on", "partly: " or "off: " with what it does not hold here. `opened`: opened_by."""
+    skips = "--dangerously-skip-permissions" in perm or any("bypassPermissions" in a for a in perm) or \
+        re.search(r"--permission-mode[ =]auto\b", " ".join(perm))
+    not_held = ["reading: your permissions let such questions through"] if skips else []
+    no_block = ""
     if "--settings" in perm:
-        not_held.append("writing by Claude Code's own block: your permissions pass --settings themselves")
+        no_block = "your permissions pass --settings themselves"
     elif version is None or version < BLOCKS_WRITES:
-        not_held.append(f"writing by Claude Code's own block: needs {'.'.join(map(str, BLOCKS_WRITES))}, "
-                        f"this is {'.'.join(map(str, version)) if version else 'an unknown version'}")
-    return "on" + (", without " + "; ".join(not_held) if not_held else "")
+        no_block = f"needs {'.'.join(map(str, BLOCKS_WRITES))}, this is {'.'.join(map(str, version)) if version else 'an unknown version'}"
+    if no_block:
+        not_held.append(f"writing by Claude Code's own block: {no_block}")
+    if opened:
+        not_held.append(f"what is opened elsewhere: {'; '.join(opened)}")
+    if not not_held:
+        return "on"
+    return ("off" if skips and no_block else "partly") + ": it does not hold " + "; ".join(not_held)

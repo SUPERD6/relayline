@@ -19,7 +19,8 @@ NEW = (2, 1, 355)
 
 
 @pytest.fixture(autouse=True)
-def claude_2_1_355(monkeypatch):
+def claude_2_1_355(monkeypatch, tmp_path):
+    monkeypatch.delenv("CCX_CLAUDE_SETTINGS", raising=False)
     monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.355 (Claude Code)")
 
 
@@ -52,6 +53,10 @@ def test_on_only_the_bare_file_tools_go_and_writes_outside_are_blocked(mode):
     was, now = json.loads(value(off, "--settings")), json.loads(value(on, "--settings"))
     assert "permissions" not in was and now.pop("permissions") == {"blockWritesOutsideWorkingDirectories": True}
     assert now.keys() == was.keys()
+    assert value(on, "--permission-mode") == value(off, "--permission-mode")
+    assert [x for x in off if x == "--disallowed-tools"] == [x for x in on if x == "--disallowed-tools"]
+    if mode == "read":
+        assert value(on, "--disallowed-tools") == value(off, "--disallowed-tools")
 
 
 def test_off_is_the_default_and_codex_is_not_touched():
@@ -106,21 +111,20 @@ def test_the_acceptance_command_stays_as_it_is_written():
 
 def test_a_task_in_a_part_of_the_repository_may_use_the_rest_of_it(tmp_path, monkeypatch):
     assert "--add-dir" not in start(git_init=True)
-    part = tmp_path / "part"
-    part.mkdir()
-    monkeypatch.setattr("ccx.workspace._git", lambda *a, **k: (0, str(tmp_path)))
+    part = tmp_path / "home" / "part"
+    part.mkdir(parents=True)
+    assert stayin.top_of(part) is None or stayin.top_of(part) not in (tmp_path, *tmp_path.iterdir())     # no repository here
+    (tmp_path / ".git").mkdir()
     more = delegate.stay_in_folder([], {}, part, [])[1]
     assert more == {"stay_in": (tmp_path.resolve(),)}
     from ccx.agents.claude import claude_invocation
     argv = claude_invocation(model="m", effort="low", perm=[], cwd=part, prompt="x", run_dir=tmp_path, **more).argv
     assert value(argv, "--add-dir") == str(tmp_path.resolve()) and argv[argv.index("--add-dir") + 2].startswith("--")
-    monkeypatch.setattr(Path, "home", lambda: tmp_path)                 # a home folder kept in git
-    assert delegate.stay_in_folder([], {}, part, [])[1] == {"stay_in": ()}
-
-    def none(*a, **k):
-        raise FileNotFoundError("git")
-    monkeypatch.setattr("ccx.workspace._git", none)
-    assert delegate.stay_in_folder([], {}, part, []) == ("on", {"stay_in": ()})
+    for home in (tmp_path, tmp_path / "home"):                          # a home folder kept in git, or one under it
+        monkeypatch.setattr(Path, "home", lambda home=home: home)
+        assert delegate.stay_in_folder([], {}, part, [])[1] == {"stay_in": ()}
+    (part / ".git").write_text("gitdir: elsewhere", encoding="utf-8")   # a worktree: its own top
+    assert stayin.top_of(part.resolve()) is None
 
 
 def test_the_record_says_what_is_not_held():
@@ -128,23 +132,71 @@ def test_the_record_says_what_is_not_held():
     assert "2.1.314, this is 2.1.300" in stayin.holds([], (2, 1, 300)) and "unknown version" in stayin.holds([], None)
     for perm in (["--dangerously-skip-permissions"], ["--permission-mode", "bypassPermissions"], ["--permission-mode=bypassPermissions"],
                  ["--permission-mode", "auto"], ["--settings", '{"permissions": {"defaultMode": "bypassPermissions"}}']):
-        assert stayin.holds(perm, NEW).startswith("on, without reading"), perm
+        assert stayin.holds(perm, NEW).startswith(("partly: it does not hold reading", "off: it does not hold reading")), perm
+    assert stayin.holds(["--dangerously-skip-permissions"], (2, 1, 300)).startswith("off: ")
     assert stayin.holds(["--output-format", "auto"], NEW) == "on"
     assert "--settings themselves" in stayin.holds(["--settings", "{}"], None)
 
 
 def test_a_run_says_and_records_what_is_not_held(monkeypatch, capsys):
-    seen = []
+    seen, inside = [], []
     real = delegate._write_record
-    monkeypatch.setattr(delegate, "_write_record", lambda d, rec, *a, **k: (seen.append(rec.get("stay_in_folder")), real(d, rec, *a, **k))[1])
+    monkeypatch.setattr(delegate, "_write_record", lambda d, rec, *a, **k: (
+        seen.append(rec.get("stay_in_folder")), inside.append(rec.get("stay_in_folder_inside")), real(d, rec, *a, **k))[2])
     start()
-    assert seen[-1] == "on" and "stay_in_folder" not in capsys.readouterr().err
+    assert seen[-1] == "on" and len(inside[-1]) == 1 and "stay_in_folder" not in capsys.readouterr().err
     monkeypatch.setattr(delegate, "_claude_version", lambda: "2.1.300 (Claude Code)")
     start()
-    assert "this is 2.1.300" in seen[-1] and capsys.readouterr().err.count("stay_in_folder is on, without writing") == 1
+    assert "this is 2.1.300" in seen[-1] and capsys.readouterr().err.count("stay_in_folder is partly: it does not hold writing") == 1
     got = B.capture("codex", "write", tiers_extra=ON, results=[{"_kind": "quota"}], req_kw={"fallback": True})    # then Claude
     assert len(got["attempts_argv"]) == 2 and "--allowed-tools" in got["attempts_argv"][1]
-    assert capsys.readouterr().err.count("stay_in_folder is on, without writing") == 1
+    assert capsys.readouterr().err.count("stay_in_folder is partly: it does not hold writing") == 1
+    got = B.capture("claude", "write", tiers_extra=ON, results=[{"_kind": "quota"}], req_kw={"fallback": True})   # then Codex
+    assert len(got["attempts_argv"]) == 2 and "--allowed-tools" not in got["attempts_argv"][1]
+    assert seen[-1] == "off: codex went on, and this setting is only for Claude" and inside[-1] is None
+
+
+def allows(*rules, **more):
+    return {"permissions": {"allow": list(rules), **more}}
+
+
+@pytest.mark.parametrize("data, said", [
+    (allows("Read"), "allow Read"), (allows("Bash(ls)", "Grep(*)", "Read(~/x)"), "allow Grep(*), Read(~/x)"),
+    (allows("Read(//srv/**)"), "allow Read(//srv/**)"), (allows("Edit(../x)"), "allow Edit(../x)"), (allows("Read(D:/x)"), "allow Read(D:/x)"),
+    (allows(additionalDirectories=["/srv"]), "count /srv as inside"), (allows(defaultMode="bypassPermissions"), "set the mode bypassPermissions"),
+    (allows("Bash(git:*)", "Read(src/**)", "Read(./a)", 3, defaultMode="acceptEdits"), None), ({"permissions": {"allow": "Read"}}, None),
+    ([], None), ({}, None)])
+def test_what_other_settings_open_is_said(tmp_path, monkeypatch, data, said):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "c"))
+    repo = tmp_path / "repo"
+    for d in (tmp_path / "c", repo / ".claude"):
+        d.mkdir(parents=True)
+    here = [repo]
+    assert stayin.opened_by([], {}, here) == []
+    assert stayin.opened_by([], data, here) == ([f"CCX_CLAUDE_SETTINGS {said}"] if said else [])
+    for file, who, folders in ((tmp_path / "c" / "settings.json", "your Claude settings", []),
+                               (repo / ".claude" / "settings.local.json", "the repository's Claude settings", here)):
+        file.write_text(json.dumps(data), encoding="utf-8")
+        got = stayin.opened_by([], {}, folders)
+        assert got == ([f"{who} {said}"] if said else [])
+        assert stayin.holds([], NEW, got).startswith("partly: " if said else "on")
+        file.write_text("{", encoding="utf-8")
+        assert stayin.opened_by([], {}, folders) == [f"{who} could not be read"]
+        file.unlink()
+
+
+def test_what_the_permissions_themselves_open_is_said(tmp_path, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    said = stayin.opened_by(["--add-dir", "/srv", "--allowed-tools", "Read", "Read(//srv/**) Bash(cat:*)", "--x"], {}, [])
+    assert said == ["your permissions add folders with --add-dir", "your permissions allow Read(//srv/**)"]
+    assert stayin.opened_by(["--permission-mode", "dontAsk"], allows(defaultMode="auto"), []) == []
+
+
+def test_a_repositorys_settings_count_only_where_claude_loads_them(monkeypatch, tmp_path):
+    seen = []
+    monkeypatch.setattr(stayin, "opened_by", lambda perm, extra, folders: seen.append(len(folders)) or [])
+    start("write"), start("read"), start("read", ON + "read_ignore_repo_settings = false\n")
+    assert seen == [1, 0, 1]
 
 
 def test_the_projects_context_file_above_the_folder_can_be_read(monkeypatch, tmp_path):
