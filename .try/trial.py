@@ -239,7 +239,10 @@ def stopped(p: subprocess.Popen, env: dict) -> bool:
     sure = run(*CCX, "stop", "--all")
     if os.name == "nt":                                           # what is left of ccx itself; an error when it is gone
         run("taskkill", "/T", "/F", "/PID", str(p.pid))
-    p.kill()
+    try:
+        p.kill()
+    except OSError:                                               # Windows: it is just ending
+        pass
     try:
         p.wait(30)
     except subprocess.TimeoutExpired:
