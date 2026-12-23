@@ -1,10 +1,12 @@
 """Offline exam 6: a writer's own report is not acceptance."""
+import json
 import time
 from pathlib import Path
 
 from ccx import queue, ui, workbench
 from ccx.config import Paths
 from ccx.commands.workqueue import _settle
+from ccx.viewdata import check_view
 from test_queue_accept import AcceptEnv, git
 from test_queue_pipeline import QEnv
 
@@ -104,6 +106,81 @@ class TestUnverified(QEnv):
                          ({**stopped, "verdict": {"ok": True, "soft": True}}, False)):
             self.assertEqual(_settle(r)[0], "done" if right else "unverified", r)
             self.assertEqual(bool(evidence(r)), right, r)
+
+    def test_the_queue_and_the_accept_judge_a_weak_check_alike(self):
+        """#774: a check that may have run a program the run brought in is no evidence, for either of them."""
+        from ccx.verdicts import check_not_counted, evidence
+        ok = {"cmd": "x", "passed": True, "exit": 0}
+        rec = {"ok": True, "mode": "write", "kind": "ok", "result": {"status": "done"}, "check": ok}
+        ran = {**rec, "check": {**ok, "program_from_task_dir": "build.bat"}}
+        for r, right, said in (
+                (rec, True, False), (ran, False, True),
+                ({**rec, "check": {**ok, "programs_passed_over": ["ruff.exe"]}}, True, False),    # it did not run
+                ({**rec, "check": {**ok, "weak": "tests nothing new"}}, True, False),
+                ({**rec, "check": {**ok, "unchanged_tree": True}}, True, False),
+                ({**rec, "edited_tests": ["pytest.ini"], "check": {**ok, "covers": {                 # shown, not failed
+                    "files": ["tests/test_a.py"], "edited": ["pytest.ini"], "basis_changed": True}}}, True, False),
+                ({**rec, "kind": "ok_self_checked"}, True, False),
+                ({**rec, "check": {**ok, "covers": "?"}}, False, False),                          # it cannot be read
+                ({**rec, "check": None}, False, False), ({**rec, "check": {}}, False, False),
+                ({**ran, "review": {"verdict": "pass"}}, True, False),
+                ({**ran, "review": {"verdict": "pass", "independent": False}}, False, True),
+                ({**ran, "verdict": {"ok": True}}, True, False),
+                ({**ran, "verdict": {"ok": True, "soft": True}}, False, True),
+                ({**ran, "max_usd": {"usd": 0.1, "stopped_before": "review"}}, False, True)):
+            with self.subTest(r):
+                self.assertEqual(_settle(r)[0], "done" if right else "unverified")
+                self.assertEqual(evidence(r) is not None, right)
+                self.assertEqual("build.bat" in check_not_counted(r), said)
+                self.assertEqual(_settle({**r, "mode": "read"})[0], "done")
+        self.assertEqual(_settle({**ran, "check": {**ran["check"], "passed": False, "exit": 1}})[0], "failed")
+
+    def test_a_piece_whose_check_is_not_counted_says_why_and_how_to_go_on(self):
+        (self.work / "check.py").write_text("from a import x\nassert x == 2\n", encoding="utf-8")
+        w = self.writer("--check", "python check.py")
+        other = self.q("add", "other", "--brief", "read b.py", "--mode", "read")["id"]
+        dep = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", w, "--dep", other)["id"]
+        self.q("run", "--once")
+        self.assertEqual([self.items()[i]["status"] for i in (w, dep)], ["done", "todo"])
+        rid = self.items()[w]["run"]
+        path = self.hub / "ccx" / "runs" / rid / "run.json"                      # as a Windows check would have left it (#774)
+        rec = json.loads(path.read_text(encoding="utf-8"))
+        rec["check"]["program_from_task_dir"] = "build.bat"
+        path.write_text(json.dumps(rec), encoding="utf-8")
+        queue.update(self.work, w, status="doing", live=rid)
+        out = self.q("resume")
+        self.assertEqual((self.items()[w]["status"], self.items()[dep]["status"]), ("unverified", "todo"))
+        self.assertEqual(out["unverified"], [w])
+        accept, why, again = (out["next"].index(x) for x in (f"ccx q accept {w}", f"the check of {w} passed but",
+                                                             "then `ccx q run` again"))
+        self.assertTrue(accept < why < again, out["next"])
+        self.assertNotIn("build.bat", out["next"])                       # the end-of-batch notice carries it
+        rows = {r.split()[0]: r for r in self.ccx("q", "ls").stdout.splitlines()}
+        self.assertIn("its check passed but is not counted: the check may have run build.bat", rows[w])
+        self.assertIn(f"next: ccx q accept {w}", rows[w])
+        self.assertIn(f"waits on {w} (unverified: see its line)", rows[dep])
+        self.assertIn(f"after {other}", rows[dep])
+        self.assertIn("build.bat", check_view(rec["check"])["weak"])
+        self.q("accept", w)
+        self.assertEqual(self.q("ls", "--long")["ready"], [dep])
+
+    def test_what_waits_on_a_part_of_a_split_piece_says_which_part(self):
+        big = queue.add(self.work, "big", "all of it", status="split")["id"]
+        w = self.writer()
+        queue.update(self.work, w, parent=big)
+        dep = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", big)["id"]
+        out = self.q("run")
+        self.assertEqual((out["unverified"], out["open"]), ([w], [big, dep]))
+        self.assertTrue(out["next"].endswith(f"`ccx q accept {w}`; then `ccx q run` again"), out["next"])
+        row = next(r for r in self.ccx("q", "ls").stdout.splitlines() if r.startswith(dep + " "))
+        self.assertIn(f"waits on {w} (unverified: see its line), after {big}", row)
+        queue.update(self.work, big, parent=big)                         # a mistyped --parent: each piece is read once
+        self.assertIn(row, self.ccx("q", "ls").stdout)
+
+    def test_a_record_with_half_of_what_a_check_covers_is_still_read(self):
+        from ccx.verdicts import evidence
+        rec = {"mode": "write", "check": {"cmd": "x", "passed": True, "exit": 0, "covers": {"basis_changed": True}}}
+        self.assertIn("basis changed: a test edited", evidence(rec))
 
     def test_a_part_judged_wrong_does_not_close_its_parent_as_done(self):
         """#1366: also a part that was `done` already, because its check had passed."""

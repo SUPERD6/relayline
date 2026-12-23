@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import sys
 import textwrap
+from pathlib import Path
 
 from . import __version__, commands, hooktimeout
 
@@ -203,6 +205,26 @@ def _split_value(ap: argparse.ArgumentParser, cmd: str, argv: list[str], brief: 
     return None
 
 
+def _say_left_outside(a) -> None:
+    """One line on stderr while this repository has none of its own yet (#1425): an empty list would look like a loss.
+    Whether the outer one was used from here is not recorded, so it is said as a possibility."""
+    what = {"q": "queue", "say": "message board", "reply": "message board", "board": "message board",
+            "handoff": "handoffs", "fresh": "handoffs", "inbox": "memory", "project": "memory",
+            "mem": "memory" if getattr(a, "project", None) else None}.get(a.cmd)
+    if not what or getattr(a, "project_cmd", None) == "init":
+        return
+    from .project import left_outside
+    try:
+        if outer := left_outside(Path(getattr(a, "cwd", None) or os.getcwd()), what):
+            print(f"ccx: note: this repository has nothing in its own {what} yet. Older ccx versions used the {what} "
+                  f"of the project around it here, unless this repository had its own .ccx/context.md. If you used it from "
+                  f"here, it is still in {outer / '.ccx'}: run the command in {outer} (or with --cwd {outer}, where it "
+                  "takes that) to go on with it",
+                  file=sys.stderr, flush=True)
+    except (OSError, ValueError):       # a folder gone, a name the terminal cannot print: the command itself still runs
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     for s in (sys.stdout, sys.stderr):
         try:
@@ -217,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
         if name := hooktimeout.hook_name(argv):          # L4: a slow hook prints nothing instead of holding the turn
             from .config import paths
             return hooktimeout.run(name, lambda: a.fn(a), paths())
+        _say_left_outside(a)
         return a.fn(a)
     except (PermissionError, FileNotFoundError, ValueError, RuntimeError) as e:
         from .commands.common import _out

@@ -14,6 +14,8 @@ DATA = b"\x00new\r\n\xff"
 
 
 def _extended(path):
+    if os.name != "nt":
+        return Path(path)
     # Inspect the actual bytes even on Windows installations with the default path limit.
     name = str(path)
     return Path("\\\\?\\UNC\\" + name[2:] if name.startswith("\\\\") else "\\\\?\\" + name)

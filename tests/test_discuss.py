@@ -208,6 +208,24 @@ class TestUnits(unittest.TestCase):
             with self.assertRaises(ValueError):
                 discuss.load(p, "../x")
 
+    def test_a_turn_that_changed_gits_settings_is_said(self):
+        import tempfile
+        for extra, ok, turns in (({"git_config_changed": ["user.name"]}, True, 3),
+                                 ({"git_config_changed": ["core.pager"], "git_held": ["core.pager"]}, False, 1)):
+            with self.subTest(extra), tempfile.TemporaryDirectory() as d:
+                def runner(agent, text, label):
+                    role = text.split("role=", 1)[1].split()[0]
+                    summ = {"proposer": "do A", "critic": "CRITIQUE: agree", "judge": "RECOMMEND: A"}[role]
+                    return {"ok": ok or role == "proposer", "run_id": "r", "attempts": [],
+                            "result": {"status": "done", "summary": summ, "open_questions": []},
+                            **({"changed_meanwhile": {"files": ["a.py"], "count": 1}} if role == "critic" else {}),
+                            **(extra if role == "critic" else {})}
+                got = discuss.view(discuss.run(Paths(Path(d)), "A or B?", ["codex", "claude", "gemini"], runner=runner))
+                self.assertEqual(len(got["turns"]), turns)
+                self.assertEqual({k: got.get(k) for k in extra}, extra)
+                self.assertIn(extra["git_config_changed"][0], got["needs_lead"])
+                self.assertEqual(got["changed_meanwhile"], [{"run_id": "r", "files": ["a.py"], "count": 1}])
+
 
 # discuss-r1 (2026-10-24, docs/research/2026-10-24-seven-cores-ab.md): codex proposed and judged, claude criticised,
 # T2, 3 rounds allowed, agreed in round 2 after 5 turns; it cost $0.283 while the old estimate said $0.036.

@@ -20,11 +20,13 @@ from typing import TYPE_CHECKING
 from . import allowlist, fence, learn, ledger
 from .assessment import task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
-                      diff_base, edited_tests, is_test_file)                      # (moved there, #1589)
+                      diff_base, is_test_file)                                    # (moved there, #1589)
 from .fixrounds import fix_rounds
+from .gitpaths import worktree_repo
 from .receipt import _capped
 from .request import Request
 from .review_task import find_task
+from .testrules import edited_tests, is_test_settings
 from .writers import (UNKNOWN_WRITERS_NOTE, Writer, implementation_writers, review_overlap, reviewer_receipt,
                       writer_vendor)
 
@@ -419,7 +421,8 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
         return None
     check = record.get("check") or {}
     if edited:
-        why = "existing tests edited: " + ", ".join(edited[:3])
+        why = "existing tests edited: " + ", ".join(edited[:3]) + (
+            " (test settings)" if all(map(is_test_settings, edited)) else "")
     elif check.get("weak"):
         why = "weak check: this acceptance command let wrong work through before"
     elif task_program(check):
@@ -783,6 +786,39 @@ def _covers(check: dict | None, cwd: Path, snap: dict | None, edited: list[str],
         return None
 
 
+# #832: in a folder shared with other sessions, their files are in the diff too, and a review called them out of scope
+NOT_NAMED = ("\nThe agent did not name these files among those it changed: {files}. The folder is shared, so another "
+             "session may have written them during the run, or the agent left them out. Say in one [note] that they are "
+             "there; that alone is no [must]. A [must] about what is in one of them needs the same basis as any other.")
+NOT_NAMED_SHOWN = 20
+
+
+def _not_named_note(files: list[str]) -> str:
+    more = len(files) - NOT_NAMED_SHOWN
+    return NOT_NAMED.format(files=", ".join(files[:NOT_NAMED_SHOWN]) + (f" and {more} more" if more > 0 else ""))
+
+
+def not_named(p: Paths, record: dict, cwd: Path, actual: list[str]) -> list[str]:
+    """The changed files no `files_changed` names: this run's, and those of the runs it continues, whose changes are
+    in the same diff. [] in a worktree ccx made for the run, where no other session works, and when this run gave no
+    such list."""
+    if worktree_repo(cwd) or (record.get("result") or {}).get("files_changed") is None:
+        return []
+    said: set[str] = set()
+    rec: dict | None = record
+    for _ in range(5):                                       # as far back as workspace.run_snapshot goes
+        if not rec:
+            break
+        said |= {_norm(str(x)) for x in (rec.get("result") or {}).get("files_changed") or []}
+        parent = rec.get("resumed_from")
+        try:
+            rec = ledger.load_run(p, parent) if parent else None
+        except (OSError, ValueError):
+            break
+    return [f for f in actual if not any(n == x or n.endswith("/" + x) or x.endswith("/" + n)
+                                         for n in [_norm(f)] for x in said)]
+
+
 def _task_cut_note(n: int) -> str:
     """What follows a task cut to TASK_IN_BRIEF characters: its full length, and what to do about the missing rest."""
     return (f"\n\n(The task is {n} characters; cut to {TASK_IN_BRIEF}, the rest is not shown. Do not guess what it "
@@ -792,7 +828,8 @@ def _task_cut_note(n: int) -> str:
 def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check: dict | None = None,
           edited: list[str] | None = None, static: str = "", cwd: Path | None = None,
           focus: dict | None = None, covers: dict | None = None, rubric: bool = True,
-          repro: bool = False, self_checked: bool = False, plan: str = "", whole: bool = False) -> str:
+          repro: bool = False, self_checked: bool = False, plan: str = "", whole: bool = False,
+          others: list[str] | None = None) -> str:
     """The reviewer's brief. `plan` (`ccx way` plan_build): its own section after the task, never cut (the task's
     limit is not shared with it, #921).
     `whole` (a `ccx way --preset` review stage, #917): the task is not cut, and `summary` is used as given (the caller
@@ -803,10 +840,11 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
     `covers` (coverage.summarize of the acceptance command): which test files it runs, which the agent wrote.
     `cwd` (the reviewed tree): add the code around the change, in what is left of `max_chars` after the diff.
     `focus` ({issues, delta}: [review] fix_rereview = "focus", a fix round's review): see FOCUS_HEAD.
-    `self_checked` (P0-8): the check ran only tests the agent wrote or changed: SELF_CHECKED_LINE under Checks."""
+    `self_checked` (P0-8): the check ran only tests the agent wrote or changed: SELF_CHECKED_LINE under Checks.
+    `others` (not_named): changed files that may be another session's, said after the diff (#832)."""
     if focus:
         return _focus_brief(run_id, task, summary, diff, max_chars, check, edited, static, focus, covers, rubric,
-                            repro, self_checked, plan)
+                            repro, self_checked, plan, others)
     edited = edited_tests(diff) if edited is None else edited
     ed = (f"\nExisting tests edited: {', '.join(edited[:8])} — check the task requires it; an existing assertion "
           f"changed to fit the new code without the task asking for it is a [must] (b)." if edited else "")
@@ -814,6 +852,11 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
         ed += (" Name these files in one [note]; an edit is a [must] (b) only when a changed assertion now contradicts "
                "a task sentence or no longer tests behaviour the task left unchanged (renames, imports and setup the "
                "change needs are fine).")
+    rules = [f for f in edited if is_test_settings(f)]
+    if edited and rubric or rules:
+        ed += ((f" {', '.join(rules[:8])}: test settings, not tests." if rules else "") + " A test of behaviour the "
+               "task left unchanged that no longer runs or no longer counts (skipped, left out by a setting) is a "
+               "[must] too, unless the task asks for it.")
     if covers and edited and covers.get("edited"):
         covers = {**covers, "edited": [f for f in covers["edited"] if f not in edited]}   # named just above
     ed += _covers_line(covers) if rubric else ""
@@ -849,19 +892,21 @@ def brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check
         shown += "\n" + cut_note(len(diff), max_chars)
     said = (summary or "") if whole else (summary or "")[:800]
     return BRIEF.format(mark=MARK, run_id=run_id, task=task, summary=said,
-                        diff=fence.block(shown or "(empty)"), cut=cut, check=ran, edited=ed + static, context=context,
+                        diff=fence.block(shown or "(empty)") + (_not_named_note(others) if others else ""), cut=cut, check=ran, edited=ed + static, context=context,
                         coverage=COVERAGE_RUBRIC if rubric else NO_COVERAGE_RUBRIC)
 
 
 def _focus_brief(run_id: str, task: str, summary: str, diff: str, max_chars: int, check: dict | None,
                  edited: list[str] | None, static: str, focus: dict, covers: dict | None = None,
-                 rubric: bool = True, repro: bool = False, self_checked: bool = False, plan: str = "") -> str:
+                 rubric: bool = True, repro: bool = False, self_checked: bool = False, plan: str = "",
+                 others: list[str] | None = None) -> str:
     """brief() for a fix round's review with [review] fix_rereview = "focus": the whole change (or, past max_chars,
     a note that only the fix is shown), then the first review's problems and the fix alone, and FOCUS_ANSWER."""
     edited = edited_tests(diff) if edited is None else edited
     too_big = len(diff) > max_chars
     full = brief(run_id, task, summary, FOCUS_TOO_BIG.format(n=max_chars) if too_big else diff, max_chars, check,
-                 edited, static, covers=covers, rubric=rubric, repro=repro, self_checked=self_checked, plan=plan)
+                 edited, static, covers=covers, rubric=rubric, repro=repro, self_checked=self_checked, plan=plan,
+                 others=others)
     delta = focus.get("delta") or ""
     dmax = max_chars if too_big else max(4000, max_chars - len(diff))
     dcut = f"; cut to {dmax} characters, open the files for the rest" if len(delta) > dmax else ""
@@ -1256,7 +1301,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     int(rc.get("max_diff_chars", 12000)), record.get("check"), edited, nck.brief_note(nc),
                     cwd=cwd if rc.get("context", False) else None, **({"focus": focus} if focus else {}),
                     repro=repro_mode != "off",
-                    rubric=coverage_rubric(rc), self_checked=selfc,
+                    rubric=coverage_rubric(rc), self_checked=selfc, others=rv.not_named(p, record, cwd, actual),
                     covers=covers or _covers(chk or None, cwd, snap, edited, diff))
     from .livecap import tokens
     used = tokens([])                         # for --max-tokens and the receipt (#1616)
@@ -1284,6 +1329,8 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                                                  "summary": (rev.get("error") or "")[:300],
                                                                  "error": (rev.get("error") or "all reviewers failed")[:300]}
         if v["verdict"] != "not-run":
+            break
+        if rev.get("git_held"):              # #1656: no other reviewer can start here; what this one said and cost stays
             break
         if rev.get("kind") == "quota":
             spent.append((agent, model))

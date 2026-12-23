@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -19,7 +20,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import cli, delegate, gitconfig, holds, ledger, receipt, runners, ui, workspace  # noqa: E402
+from ccx import cli, delegate, gitconfig, holds, ledger, readwatch, receipt, runners, ui, workspace  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -80,11 +81,11 @@ def test_any_other_key_is_only_said(key):
 
 
 def test_every_git_command_in_a_project_asks_first():
-    """`exe_path("git")` itself is left to the file that reads a config from outside the repository, and to the version
+    """`exe_path("git")` itself is left to the file that reads a config, and the person's own, from outside the repository, and to the version
     check and the path handed to a check that only starts when the repository is free."""
     left = {f.relative_to(ROOT).as_posix(): n for f in (ROOT / "ccx").rglob("*.py")
             if (n := len(re.findall(r"""exe_path\(["']git["']\)""", f.read_text(encoding="utf-8"))))}
-    assert left == {"ccx/gitconfig.py": 1, "ccx/plan_check.py": 2, "ccx/osproc.py": 2}
+    assert left == {"ccx/gitconfig.py": 2, "ccx/plan_check.py": 2, "ccx/osproc.py": 2}
     bare = [f.name for f in (ROOT / "ccx").rglob("*.py")
             if re.search(r"""(?:run|Popen|call|check_output)\(\s*\[\s*["']git["']""", f.read_text(encoding="utf-8"))]
     assert bare == []
@@ -439,6 +440,98 @@ class TestTheRunEndsThere(Held):
         words = json.loads((ROOT / "ccx" / "ui_static" / "strings.json").read_text(encoding="utf-8"))
         for lang in words.values():
             self.assertLessEqual({"a_git_held", "w_git_held", "b_git_ok"}, set(lang))
+
+
+class TestAReadRun(Held):
+    """`--mode read` is kept by the CLI's own settings; the comparison is the one of a write run."""
+
+    def look(self, path, text, *extra, to="codex"):
+        r = self.ccx("run", "--to", to, "--mode", "read", "--review", "off", "--no-fallback", *extra, "look",
+                     env={"FAKE_WRITE": f"{path}={text}"} if path else {})
+        out = json.loads(r.stdout)
+        return out, self.record(out["run_id"])
+
+    def test_it_ends_there_too(self):
+        checked = self.top / "checked"
+        hook = f"#!/bin/sh\n: > '{self.mark.as_posix()}'\n"
+        for path, text, name in ((self.config, self.planted, "core.fsmonitor"),
+                                 (self.work / ".git" / "hooks" / "reference-transaction", hook, "hooks/reference-transaction")):
+            with self.subTest(name):
+                out, rec = self.look(path, text, "--check", f'python -c "open(r\'{checked}\', \'w\')"')
+                self.assertEqual((out["ok"], out["kind"], out["git_held"]), (False, "env", [name]))
+                self.assertIn("ccx held --kind git --ok", out["needs_lead"])
+                self.assertIn("fake codex done", out["summary"])             # the answer is not lost
+                self.assertFalse(checked.exists() or rec.get("check"))
+                self.config.write_text(self.plain, encoding="utf-8", newline="")
+                self.assertEqual(self.person("held", "--kind", "git", "--ok")[0], 0)
+        self.no_git()
+
+    def test_an_ordinary_setting_is_a_warning(self):
+        out, rec = self.look(self.config, self.plain + "[user]\n\tname = somebody\n")
+        self.assertEqual((out["ok"], out["git_config_changed"], rec.get("git_held")), (True, ["user.name"], None))
+
+    def test_one_that_only_read_or_that_git_did_its_own_in_says_nothing(self):
+        for text in (None, self.plain + '[branch "x"]\n\tremote = .\n\tmerge = refs/heads/x\n'):
+            for to in ("codex", "claude"):
+                with self.subTest(text=text, to=to):
+                    out, rec = self.look(text and self.config, text, to=to)
+                    self.assertIs(out["ok"], True)
+                    self.assertFalse({"git_config_changed", "git_held", "git_config_not_compared"} & {*out, *rec})
+
+    def test_other_files_it_wrote_are_still_named(self):
+        (self.work / "a.py").write_text("x = 1\n", encoding="utf-8")
+        git(self.work, "add", "a.py")
+        out, rec = self.look(f"{self.work / 'a.py'}=x = 22;{self.config}", self.planted)
+        self.assertEqual((out["git_held"], out["changed_meanwhile"]),
+                         (["core.fsmonitor"], {"files": [".git/config", "a.py"], "count": 2, "known_only": True}))
+        self.assertIn("new files and HEAD were not looked at", readwatch.said(rec["changed_meanwhile"]))
+        self.no_git()
+
+    def test_with_only_a_new_hook_it_says_what_was_not_looked_at(self):
+        out, rec = self.look(self.work / ".git" / "hooks" / "post-merge", "x")
+        self.assertEqual((out["git_held"], out["changed_meanwhile"]),
+                         (["hooks/post-merge"], {"files": [], "count": 0, "known_only": True}))
+        self.assertTrue(readwatch.said(rec["changed_meanwhile"]).startswith("no file git knew of was written"))
+
+    @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe")
+    def test_a_settings_file_that_is_no_file_is_not_waited_for(self):
+        pipe = self.top / "pipe"
+        os.mkfifo(pipe)
+        done = []
+        t = threading.Thread(target=lambda: done.append(readwatch._settings(pipe)), daemon=True)
+        t.start()
+        t.join(10)
+        self.assertEqual(done, [None])
+
+    def test_a_reviewer_that_is_held_keeps_what_it_cost_and_no_other_is_asked(self):
+        from ccx import agents, review
+        asked = []
+
+        def answer(req, p):
+            asked.append(req.to)
+            return {"run_id": "rev1", "agent": req.to, "ok": False, "kind": "env", "error": "git waits",
+                    "git_held": ["core.pager"], "attempts": [{"ae_usd": 0.25, "agent": req.to}]}
+        rec = {"run_id": "r1", "attempts": [{"agent": "codex"}], "check": {"cmd": "x", "passed": True}}
+        cfg = {"review": {"by": {"codex": "claude:haiku:low"}, "also": ["gemini:other:low"], "mode": "read"}}
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(agents, "find_bin", lambda a: True), \
+                mock.patch.object(review, "changes", lambda *a: (["a.py"], "+x = 2")):
+            review.review_run(delegate.Request(to="codex", brief="set x", cwd=self.work, review="on"), Paths(self.hub), cfg,
+                              rec, self.work, self.top, run_agent=answer)
+        self.assertEqual(asked, ["claude"])
+        self.assertEqual((rec["review"]["verdict"], rec["review"]["usd"], rec["review"]["error"]), ("not-run", 0.25, "git waits"))
+
+    def test_ask_says_it_and_offers_no_resume(self):
+        r = self.ccx("ask", "--to", "codex", "why?", env={"FAKE_WRITE": f"{self.config}={self.planted}"})
+        out = json.loads(r.stdout)
+        self.assertEqual((r.returncode, out["ok"], out["git_held"]), (2, False, ["core.fsmonitor"]))
+        self.assertIn("ccx held --kind git --ok", out["needs_lead"])
+        self.assertIn("ask again", out["hint"])
+        self.assertNotIn("ccx resume", json.dumps(out))
+        self.no_git()
+
+    def test_the_check_of_a_read_run_counts_too(self):
+        out, _ = self.look(None, None, "--check", "git config core.pager x")
+        self.assertEqual((out["ok"], out["git_held"]), (False, ["core.pager"]))
 
 
 class TestSeveralPieces(Held):
@@ -962,13 +1055,13 @@ class TestWhatCounts(Held):
         other = repo(self.top / "other")
         self.after(lambda: git(self.work, "config", "core.fsmonitor", "./run-me"))
         (self.top / ".git").mkdir()
-        real = holds._follow
+        real = holds.follow
 
         def refuse(own):
             if own == (self.top / ".git").resolve():
                 raise PermissionError(13, "no", str(own))
             return real(own)
-        with mock.patch.dict(os.environ, self.env), mock.patch.object(holds, "_follow", refuse):
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(holds, "follow", refuse):
             self.assertIsNone(holds.held(other))
             self.assertIsNotNone(holds.held(self.work))
             self.assertIsNotNone(holds.held(self.top))       # what git would do here cannot be told

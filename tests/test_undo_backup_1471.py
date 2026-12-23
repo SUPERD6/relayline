@@ -15,7 +15,7 @@ from test_undo_chain_gap_890 import FIRST, SECOND, env, run  # noqa: F401 (env i
 from test_undo_long_paths_1467 import RID, _extended, _units
 from test_undo_staged_896 import commit, git, index
 
-pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows recovery copies")
+windows = pytest.mark.skipif(os.name != "nt", reason="what Windows itself holds and refuses")
 both = pytest.mark.parametrize("index_only", [False, True], ids=["tracked", "index-only"])
 NAME = "sub dir/文件.bin"
 WORK = b"\x00working\r\n\xff"
@@ -112,6 +112,7 @@ def test_stat_failure_is_not_a_deletion_in_preview_or_apply(env, monkeypatch, in
     assert json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))["not_restored"] == [NAME]
 
 
+@windows
 @pytest.mark.parametrize("replacement", [None, "ordinary", "hardlink", "locked", "old-backup"])
 def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
     repo, p = env
@@ -165,6 +166,7 @@ def test_read_only_copy_at_publication_conflict(env, monkeypatch, replacement):
             assert tmp.samefile(src)
 
 
+@windows
 @pytest.mark.parametrize("result", ["ok", "earlier-link", "wrong-text", "changed-at-publication"])
 def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result):
     """Model symlinks with regular files for real file IDs and a table for their link text."""
@@ -178,7 +180,8 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
     def link_stat(path, *args, **kwargs):
         st = lstat(path, *args, **kwargs)
         if path in links:
-            return SimpleNamespace(st_mode=stat.S_IFLNK, st_dev=st.st_dev, st_ino=st.st_ino)
+            return SimpleNamespace(st_mode=stat.S_IFLNK, st_dev=st.st_dev, st_ino=st.st_ino, st_size=st.st_size,
+                                   st_mtime_ns=st.st_mtime_ns, st_ctime_ns=st.st_ctime_ns)
         return st
 
     def copy_link(source, tmp, *, follow_symlinks):
@@ -218,6 +221,7 @@ def test_link_backup_verifies_the_published_link_itself(env, monkeypatch, result
             assert published == [links[src]] and links[dst] != links[src]
 
 
+@windows
 @both
 def test_source_beyond_max_path(env, index_only):
     repo, p = env
@@ -317,6 +321,7 @@ def test_a_copy_arriving_at_publication_survives_and_only_that_file_stays(env, m
 
     monkeypatch.setattr(os, "rename", arrive_before(os.rename))
     monkeypatch.setattr(os, "replace", arrive_before(os.replace))
+    monkeypatch.setattr(workspace, "rename_new", arrive_before(workspace.rename_new))
     out = workspace.undo(p, RID, apply=True)
     assert dst.read_bytes() == b"earlier backup" and list(dst.parent.iterdir()) == [dst]
     _unchanged(repo, index_only)
@@ -329,6 +334,7 @@ def test_a_copy_arriving_at_publication_survives_and_only_that_file_stays(env, m
     assert json.loads((p.runs / RID / "undone.json").read_text(encoding="utf-8"))["not_restored"] == [NAME]
 
 
+@windows
 @both
 @pytest.mark.parametrize("fail", [False, True], ids=["success", "interrupted"])
 def test_parent_folders_stay_in_place_during_the_write_and_are_released(env, monkeypatch, index_only, fail):
@@ -438,6 +444,7 @@ def test_backup_requires_the_expected_bytes(env, monkeypatch, index_only, length
     assert not os.path.lexists(dst)
 
 
+@windows
 @both
 def test_ready_copy_has_no_writers_at_publication(env, monkeypatch, index_only):
     repo, p = env
@@ -473,6 +480,7 @@ def test_file_moved_after_preview_must_not_cost_its_staged_version(env):
     assert out["not_restored"] == [NAME] and out["backed_up"] == ["mine.py"]
 
 
+@windows
 @both
 def test_copy_is_verified_through_the_open_file(env, monkeypatch, index_only):
     repo, p = env

@@ -87,7 +87,7 @@ def _tree(record: dict, end: str | None) -> tuple[str | None, str]:
 
 
 def _note_why(row: dict, action: str, version: str) -> str | None:
-    """Why accepting needs the person's own note: no passed check of ccx's own, or a delivery that is not the
+    """Why accepting needs the person's own note: no check that counts passed, or a delivery that is not the
     working tree now (changed) or cannot be compared (unknown)."""
     if action != "accept":
         return None
