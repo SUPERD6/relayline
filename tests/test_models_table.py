@@ -428,7 +428,7 @@ def test_a_tool_paid_per_token_needs_a_routing_table_that_follows(p, monkeypatch
 def test_a_spend_cap_counts_an_unknown_price_as_the_old_models(p, monkeypatch):
     from ccx import subagents, usage
     from ccx.delegate import _spend_watch
-    monkeypatch.setattr(usage, "codex_children", lambda *a: {"kid": {"input": 1_000_000, "cached": 0, "output": 0}})
+    monkeypatch.setattr(usage, "codex_children", lambda *a, **k: {"kid": {"input": 1_000_000, "cached": 0, "output": 0}})
     use(p, NEW, SOL)
     assert learn.price_usd(p, "codex", NEW, USAGE) is None
     old = learn.price_usd(p, "codex", SOL, USAGE)

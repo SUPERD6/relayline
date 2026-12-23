@@ -204,9 +204,9 @@ def test_the_board_and_memory_texts_list_the_tools_that_can_lead(monkeypatch):
     from ccx import board, sync
     real = agents.get
     monkeypatch.setattr(agents, "get", lambda n: dataclasses.replace(real(n), can_lead=True) if n == TOOL else real(n))
-    assert "ccx peek claude|codex|deepseek|gemini" in sync.shared_line()
+    assert "ccx peek claude|codex|deepseek`" in sync.shared_line()        # it has no `context` reader (#1667)
     assert "ccx say --to claude|codex|deepseek|gemini|all" in board.rules()
-    assert "ccx peek claude|codex|deepseek|gemini" in board.rules()
+    assert "ccx peek claude|codex|deepseek`" in board.rules()
 
 
 def test_the_board_and_memory_texts_are_as_they_were_for_the_usual_tools():
