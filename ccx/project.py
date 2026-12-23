@@ -41,7 +41,7 @@ CONTEXT_TEMPLATE = """# 项目上下文 / Project context
 - 
 """
 IGNORES = [".ccx/inbox/", ".ccx/tasks/", ".ccx/cursors.json", ".ccx/cursors.json.*", ".ccx/*.lock", ".ccx/runs/",
-           ".ccx/handoff.seen.json", ".ccx/undo/", ".ccx/handoff.shown.json", ".ccx/handoff.receipts.json",
+           ".ccx/handoff.seen.json", ".ccx/handoff.seen.json.*", ".ccx/undo/", ".ccx/handoff.shown.json", ".ccx/handoff.receipts.json",
            ".ccx/handoffs/*.items.json", ".ccx/archives/"]
 
 
@@ -287,7 +287,7 @@ def _adopt_legacy_latest(root: Path, hist: Path) -> None:
         name += _EDITED
     dest = hist / (re.sub(r"[^\w.-]", "-", name) + ".md")
     dest.write_bytes(raw)
-    seen = _seen(root)
+    seen = _seen(root, strict=True)
     changed = False
     for names in seen.values():
         if isinstance(names, list) and f.name in names and dest.name not in names:
@@ -454,12 +454,17 @@ def _said(root: Path, me: str) -> list:
     return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
 
 
+def _write_seen(root: Path, seen: dict) -> None:
+    """For a session start: a file another program holds open is given up on soon, and what was shown is shown again."""
+    atomic_json(root / ".ccx" / "handoff.seen.json", seen, until=time.monotonic() + 0.2)
+
+
 def _mark_said(root: Path, me: str, todo: list) -> None:
-    seen, hdir = _seen(root), root / ".ccx" / "handoffs"
+    seen, hdir = _seen(root, strict=True), root / ".ccx" / "handoffs"
     names = dict.fromkeys((*_said(root, me), *(f.name for f, _, _ in todo)))
     said = seen["said"] if isinstance(seen.get("said"), dict) else {}
     seen["said"] = {**said, me: [n for n in names if (hdir / n).exists() or (hdir.parent / n).exists()]}
-    atomic_json(root / ".ccx" / "handoff.seen.json", seen)
+    _write_seen(root, seen)
 
 
 def commit_handoff() -> None:
@@ -479,18 +484,18 @@ def _run_commits(later: list) -> None:
 
 
 def _mark_seen(root: Path, me: str, todo: list) -> None:
-    seen = _seen(root)
+    seen = _seen(root, strict=True)
     old = seen.get(me)
-    names = old if isinstance(old, list) else []
+    names = [n for n in old if isinstance(n, str)] if isinstance(old, list) else []
     if isinstance(old, str):                 # convert: everything to me up to that timestamp was shown
         for f in (root / ".ccx" / "handoffs").glob("*.md"):
-            m = _HEAD.match(f.read_text(encoding="utf-8", errors="replace"))
+            m = _HEAD.match(_read_doc(f))
             if m and m.group(3) <= old and m.group(2) in (me, "any"):   # (it never covered ones to others, #1519)
                 names.append(f.name)
     hdir = root / ".ccx" / "handoffs"      # forget only files that are gone, never one that still exists
     keep = {n for n in (*names, *(f.name for f, _, _ in todo)) if (hdir / n).exists() or (hdir.parent / n).exists()}
     seen[me] = sorted(keep, key=lambda n: _order(Path(n)))
-    atomic_json(root / ".ccx" / "handoff.seen.json", seen)
+    _write_seen(root, seen)
 
 
 def _others_line(root: Path, others: list) -> str:

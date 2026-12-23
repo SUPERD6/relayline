@@ -86,7 +86,13 @@ def carry_on(p, me: str, cwd: Path, parts: list, save, *, root: Path | None, han
     `save(parts, on_saved)` keeps what is there as the output of a hook that is cut off; a thing is marked as shown
     only then. `hook()`: the hook's input."""
     from . import hooktimeout, project, takeover
-    for_me = False
+    for_me, packet, given = False, "", hook()
+
+    def keep(on_saved=None) -> None:
+        """Until the notice is there, a start that is cut off says it did not finish (#1741), in every step; nothing of
+        the notice is marked then, so what it holds is told at the next start (repeated, never lost)."""
+        save([*parts, takeover.pending_line(me, cwd, p, skip=bool(for_me or packet), hook=given)], on_saved)
+    keep()
     if root:
         try:
             parts.append(handoff(root, me, not peek))
@@ -95,18 +101,16 @@ def carry_on(p, me: str, cwd: Path, parts: list, save, *, root: Path | None, han
             hooktimeout.note(e, "handoffs at the start")
             parts.append("[ccx: the handoffs in .ccx/handoffs/ could not be read this time; if the person says continue, "
                          "look there first]")
+            keep()
         else:
-            save(parts, project.commit_handoff)             # #1509: marked shown once it is saved output
+            keep(project.commit_handoff)                    # #1509: marked shown once it is saved output
     if then:
         parts.append(then())
-        save(parts)
+        keep()
     packet = relay() if relay else ""
     parts.append(packet)
-    save(parts)
-    skip, given = bool(for_me or packet), hook()
-    save([*parts, takeover.pending_line(me, cwd, p, skip=skip, hook=given)])    # #1741: what a hook cut off in the step
-    # prints; nothing is marked then, so what it holds is said again at the next start (repeated, never lost)
-    parts.append(takeover.start_line(me, cwd, p, skip=skip, hook=given))
+    keep()
+    parts.append(takeover.start_line(me, cwd, p, skip=bool(for_me or packet), hook=given))
     save(parts)
     if not peek:
         takeover.commit(p)                                  # only once the notice is in the saved output

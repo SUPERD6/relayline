@@ -34,6 +34,8 @@ ENDS = {
     "finished": {"claude": [DONE_CLAUDE], "codex": [DONE_CODEX], "antigravity": [agy.step(text="Done, tests pass.", i=3)]},
 }
 SAID = {}
+LATE = "did not finish checking"
+STOP = "codex's session in this folder"
 for _tool in TOOLS:
     SAID["usage limit", _tool] = SAID["error", _tool] = "stopped mid-task"
     SAID["window closed", _tool] = SAID["stopped by the person", _tool] = "is mid-task with no finish mark"
@@ -117,10 +119,10 @@ class TestHandoffAtEveryStart(Handoffs):
         out = self.begin(me)
         self.assertIn("handoff to you from codex", out)
         self.assertIn(self.NOTE, out)
-        self.assertNotIn("mid-task", out)
+        self.assertNotIn(STOP, out)
         out = self.begin(me, cid="conv-0002")
         self.assertNotIn(self.NOTE, out)
-        self.assertIn("mid-task", out)
+        self.assertIn(STOP, out)
 
     def test_it_covers_the_stop_for_claude(self):
         self.covers("claude")
@@ -133,7 +135,7 @@ class TestHandoffAtEveryStart(Handoffs):
         self.slim(True)
         self.stopped("codex", [QUOTA_CODEX])
         alone = self.begin("claude", "--peek")
-        self.assertIn("mid-task", alone)
+        self.assertIn(STOP, alone)
         self.hand("any")
         first, rest = self.begin("claude").split("\n\n", 1)
         self.assertIn(self.NOTE, first)
@@ -206,7 +208,7 @@ class TestHandoffAtEveryStart(Handoffs):
                     seen.write_bytes(bad)
                     out = self.begin("claude", "--peek")
                     self.assertIn(self.NOTE, out)
-                    self.assertEqual("mid-task" in out, on)
+                    self.assertEqual(STOP in out, on)
         seen.write_bytes(b'{"said": {"claude": [{}, 1]}}')
         self.slim(True)
         self.begin("claude")
@@ -223,7 +225,7 @@ class TestHandoffAtEveryStart(Handoffs):
             start_notice.carry_on(paths(), "claude", self.work, parts, lambda now, then=None: saved.append(then),
                                   root=self.work, handoff=mock.Mock(side_effect=ValueError), hook=dict)
         self.assertIn("handoffs in .ccx/handoffs/ could not be read", parts[0])
-        self.assertIn("mid-task", parts[-1])
+        self.assertIn(STOP, parts[-1])
         self.assertNotIn(mark, saved)
 
 
@@ -243,7 +245,7 @@ class TestCutOff(Handoffs):
             {"source": "startup", "session_id": "conv-9"}
         r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "mem", "delta", "--as", me], cwd=self.work,
                            env={**self.env, "PYTHONPATH": os.pathsep.join(x for x in paths if x),
-                                "CCX_HOOK_TIMEOUT_S": "4"},
+                                "CCX_HOOK_TIMEOUT_S": "6"},
                            capture_output=True, text=True, input=json.dumps(hook), encoding="utf-8", timeout=40)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
@@ -257,27 +259,61 @@ class TestCutOff(Handoffs):
         self.stopped("codex", [QUOTA_CODEX])
         self.hand("claude")
         out = self.cut("claude", ("project", "git_dirs"))                    # git stands still: the first thing asked
-        self.assertIn("did not finish checking", out)
+        self.assertIn(LATE, out)
         self.assertNotIn(self.NOTE, out)
-        self.assertEqual(self.seen(), "")
-        out = self.cut("claude", ("project", "handoff_line"))
-        self.assertIn("did not finish checking", out)
+        out = self.cut("claude", ("project", "commit_handoff"))              # saved first, marked after
+        self.assertIn(self.NOTE, out)
+        self.assertIn(LATE, out)
         self.assertEqual(self.seen(), "")
         out = self.cut("claude", ("takeover", "start_line"))
         self.assertIn(self.NOTE, out)
-        self.assertIn("did not finish checking", out)
+        self.assertIn(LATE, out)
         self.assertIn('"said"', self.seen())
         out = self.begin("claude", cid="conv-10")
         self.assertNotIn(self.NOTE, out)                                     # it was printed
-        self.assertIn("mid-task", out)                                       # this was not
+        self.assertIn(STOP, out)                                             # this was not
 
-    def test_antigravity_before_and_after_the_handoff_is_saved(self):
+    def test_antigravity_before_and_after_the_handoff_is_marked(self):
         self.stopped("codex", [QUOTA_CODEX])
         self.hand("antigravity")
-        self.assertEqual(self.cut("antigravity", ("project", "pending_handoff")), "")
+        self.assertIn(self.NOTE, self.told(self.cut("antigravity", ("project", "commit_handoff"))))
         self.assertEqual(self.seen(), "")
         self.assertIn(self.NOTE, self.told(self.cut("antigravity", ("takeover", "start_line"))))
         self.assertIn("antigravity", self.seen())
         out = self.begin("antigravity", cid="conv-9")                        # the cut-off start was not told all
         self.assertNotIn(self.NOTE, out)
-        self.assertIn("mid-task", out)
+        self.assertIn(STOP, out)
+
+
+class TestTheRecordHeldByAnotherProgram(Handoffs):
+    def test_it_is_not_written_over_and_the_rest_is_told(self):
+        from unittest import mock
+        from ccx import handoff_files, project
+        root, f = self.work, self.work / ".ccx" / "handoff.seen.json"
+        self.hand("claude")
+        kept = json.dumps({"codex": ["a.md"]})
+        f.write_text(kept, encoding="utf-8")
+        real = type(f).read_text
+
+        def held(path, *a, **k):
+            if path.name == f.name:
+                raise PermissionError("in use")
+            return real(path, *a, **k)
+        for show in (project.pending_handoff, project.handoff_line):
+            with mock.patch.object(type(f), "read_text", held):
+                self.assertEqual(handoff_files._seen(root), {})
+                show(root, "claude", True, **({"defer": True} if show is project.pending_handoff else {}))
+                project.commit_handoff()
+            self.assertEqual(f.read_text(encoding="utf-8"), kept)
+
+    def test_it_is_given_up_on_soon(self):
+        import time
+        from unittest import mock
+        from ccx import project
+        self.hand("claude")
+        with mock.patch("ccx.jsonfile.os.replace", side_effect=PermissionError("in use")):
+            self.assertIn(self.NOTE, project.handoff_line(self.work, "claude"))
+            t0 = time.monotonic()
+            project.commit_handoff()
+        self.assertLess(time.monotonic() - t0, 1.5)
+        self.assertEqual([x.name for x in (self.work / ".ccx").glob("handoff.seen.json*")], [])
