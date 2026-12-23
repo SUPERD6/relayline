@@ -125,7 +125,7 @@ class Endpoint:
         except Exception as exc:  # noqa: BLE001 — one odd record must not end the connection
             data, error = failed(f"ccx could not do this ({type(exc).__name__})", "unknown"), True
         text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-        self.jobs.count(name, args, text, time.monotonic() - began)
+        self.jobs.count(name, args, data, len(text), time.monotonic() - began)
         return {"content": [{"type": "text", "text": text}], "isError": error}
 
     def handle(self, msg, cancel=None):

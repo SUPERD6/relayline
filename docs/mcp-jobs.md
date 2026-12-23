@@ -32,7 +32,7 @@ AI that connects, by its name in ccx, or [a program of your own](#connect-a-prog
 | `--jobs write` | also start jobs that change files |
 | `--check NAME=COMMAND` | an acceptance check a job may name. Repeatable. The AI can only pick a name |
 | `--max-usd 2` | spending cap of one job |
-| `--wait-limit 600` | most seconds one `ccx_show` waits. Each call makes the AI that asks read its whole conversation again, so fewer and longer waits are cheaper; a wait ends at once when the job is over, broke off or needs you. Clients end a slow tool call after a limit of their own, so `config` writes 600 only for the member names `claude`, `codex` and `antigravity`, with what the last two need for it in the entry, and 50 for any other name; a number you give stays, and then nothing is added. Claude Code allows 30 minutes without an answer, and moves a call of the main conversation to the background after two ([its docs](https://code.claude.com/docs/en/mcp)). Codex allows 60 seconds unless `tool_timeout_sec` says more ([its docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)), Antigravity 180 unless `timeoutSeconds` does ([its docs](https://antigravity.google/docs/mcp)). All read 2026-12-23, long waits not tried with the real programs. When a client gives up on a long wait, the job goes on and this connection waits at most 50 from then on. An entry printed before this keeps its 50 |
+| `--wait-limit 600` | most seconds one `ccx_show` waits. Each call makes the AI that asks read its whole conversation again, so fewer and longer waits are cheaper; a wait ends at once when the job is over, broke off or comes to need you (one that already needs you is looked at for up to 50 seconds, in case you just did it). Clients end a slow tool call after a limit of their own, so `config` writes 600 only for the member names `claude`, `codex` and `antigravity`, with what the last two need for it in the entry, and 50 for any other name; a number you give stays, and then nothing is added. Claude Code allows 30 minutes without an answer, and moves a call of the main conversation to the background after two ([its docs](https://code.claude.com/docs/en/mcp)). Codex allows 60 seconds unless `tool_timeout_sec` says more ([its docs](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)), Antigravity 180 unless `timeoutSeconds` does ([its docs](https://antigravity.google/docs/mcp)). All read 2026-12-23, long waits not tried with the real programs. When a client cancels a long wait, the job goes on and this connection waits at most 50 for the next ten minutes; the same as long as an earlier call that asked the same still waits. An entry printed before this keeps its 50 |
 | `--rules-ok` | only you can add it. See below |
 
 ### What `--rules-ok` means
@@ -81,8 +81,8 @@ nothing is started and `same_as` names that job: wait for it with `ccx_show`
 copy of the project of its own meanwhile (`own_copy`).
 
 A `ccx_run` that ends in an error says in `started` whether a job may be running: `no`, or `unknown` when ccx cannot tell
-(a record that cannot be read just now, a cancelled start that is still being stopped, a fault of its own). With `unknown`, send
-the same call with the same `request_id` again, or ask `ccx_show` with it; without a `request_id`, look at the list of
+(a record that cannot be read just now, a cancelled start that is still being stopped, a `request_id` that belongs to a job with
+another task, a fault of its own). With `unknown`, ask `ccx_show` with that `request_id` before anything else; without a `request_id`, look at the list of
 `ccx_show` before you send it again.
 
 ## Follow the work
@@ -174,8 +174,8 @@ An accept or reject given here is a view. It is shown with the job and is not th
 
 The four definitions are about 3,600 characters and an ordinary answer is 200 to 600. The result is sent once, as text.
 Waiting costs one call per `--wait-limit`, not a running commentary; one waiting call can cover all jobs (`since`).
-Every call adds a line to `state/mcp-calls.jsonl` in the hub: the time, who asked, the tool, the job's id, the seconds and the number of characters
-both ways, never what was said. It shows how often a job was asked about. The file is moved aside at 5 MB, and one old one is kept.
+Every call adds a line to `<hub>/ccx/mcp-calls.jsonl`: the time, who asked, the tool, the job's id, the seconds and the number of characters
+both ways, never what was said. It shows how often a job was asked about; a call about all jobs (`since`, the list) has no id. The file is moved aside at 5 MB, and one old one is kept.
 
 ## How far it is tested
 

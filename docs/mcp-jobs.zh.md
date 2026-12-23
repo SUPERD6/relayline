@@ -31,7 +31,7 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 | `--jobs write` | 还能开改文件的活 |
 | `--check 名字=命令` | 派活时可以点名的验收命令，可写多次。AI 只能选名字 |
 | `--max-usd 2` | 一件活最多花多少 |
-| `--wait-limit 600` | 一次 `ccx_show` 最多等几秒。每问一次，派活的 AI 都要把自己的整段对话重读一遍，所以少问几次、每次等久一点更省；活做完了、断了或要你拍板，马上就返回。客户端自己也有工具超时，所以 `config` 只给叫 `claude`、`codex`、`antigravity` 的成员写 600（后两家需要的超时设置一起写进条目），别的名字写 50；你自己给了数字就用你的，也不另加设置。Claude Code 30 分钟没有回应才断，主对话里超过两分钟的调用会自己转到后台（[官方文档](https://code.claude.com/docs/en/mcp)）；Codex 默认 60 秒，用 `tool_timeout_sec` 改（[官方文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)）；Antigravity 默认 180 秒，用 `timeoutSeconds` 改（[官方文档](https://antigravity.google/docs/mcp)）。都是 2026-12-23 查的，长时间的等还没用真程序试过。客户端中途不等了，活照样做，这条连接以后每次最多等 50 秒。以前打印的条目还是 50 |
+| `--wait-limit 600` | 一次 `ccx_show` 最多等几秒。每问一次，派活的 AI 都要把自己的整段对话重读一遍，所以少问几次、每次等久一点更省；活做完了、断了或中途要你拍板，马上就返回（本来就在等你拍板的，最多看 50 秒，看你是不是刚处理完）。客户端自己也有工具超时，所以 `config` 只给叫 `claude`、`codex`、`antigravity` 的成员写 600（后两家需要的超时设置一起写进条目），别的名字写 50；你自己给了数字就用你的，也不另加设置。Claude Code 30 分钟没有回应才断，主对话里超过两分钟的调用会自己转到后台（[官方文档](https://code.claude.com/docs/en/mcp)）；Codex 默认 60 秒，用 `tool_timeout_sec` 改（[官方文档](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)）；Antigravity 默认 180 秒，用 `timeoutSeconds` 改（[官方文档](https://antigravity.google/docs/mcp)）。都是 2026-12-23 查的，长时间的等还没用真程序试过。客户端中途取消了等待，活照样做，这条连接接下来十分钟每次最多等 50 秒；前一次同样的问话还在等时，新的一次也最多等 50 秒。以前打印的条目还是 50 |
 | `--rules-ok` | 只有你能加，意思见下面 |
 
 ### 加上 `--rules-ok` 代表什么
@@ -73,8 +73,8 @@ python -I -S -B ccx/mcp_handoff.py config --state ../private-state --room work -
 要是同一个文件夹里正好有另一件活在做同样的任务，就不会再开工，回答里的 `same_as` 写着是哪一件，用 `ccx_show` 等它就行（两边正好同时来的，编号写在 `why` 里）。
 不同的任务，如果也要改文件，这时会在项目的另一份副本里做（`own_copy`）。
 
-`ccx_run` 报错时，`started` 说明活有没有可能已经开工：`no` 是没有；`unknown` 是 ccx 自己也说不准（记录这会儿读不出来、取消的那次还在停、ccx 自己出错）。
-是 `unknown` 就用同一个 `request_id` 把同样的请求再发一次，或者用 `ccx_show` 带它去问；当初没带 `request_id` 的，先看 `ccx_show` 的清单再决定要不要重发。
+`ccx_run` 报错时，`started` 说明活有没有可能已经开工：`no` 是没有；`unknown` 是 ccx 自己也说不准（记录这会儿读不出来、取消的那次还在停、这个 `request_id` 已经属于一件任务不同的活、ccx 自己出错）。
+是 `unknown` 就先用 `ccx_show` 带这个 `request_id` 去问；当初没带 `request_id` 的，先看 `ccx_show` 的清单再决定要不要重发。
 
 ## 跟进度
 
@@ -148,7 +148,7 @@ python -I -S -B ccx/mcp_handoff.py practice --folder ../ccx-practice --actor hom
 ## 接着它要花多少
 
 四个工具的说明约 3600 个字符，一次普通回答 200 到 600 个。结果只发一遍，是文字。每等 `--wait-limit` 秒才用一次调用，用 `since` 一次就能等所有的活。
-每次调用在共享文件夹的 `state/mcp-calls.jsonl` 里记一行：时间、谁问的、哪个工具、活的编号、用了几秒、来回各多少个字符，不记说了什么。看它就知道一件活被问了几次。
+每次调用在 `<hub>/ccx/mcp-calls.jsonl` 里记一行：时间、谁问的、哪个工具、活的编号、用了几秒、来回各多少个字符，不记说了什么。看它就知道一件活被问了几次；问所有活的（`since`、清单）没有编号。
 文件到 5 MB 就挪到一边，只留一份旧的。
 
 ## 测到什么程度

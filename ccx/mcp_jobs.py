@@ -88,12 +88,15 @@ def _cut(value, size: int) -> str:
     return text if len(text) <= size else text[:size - 1] + "…"
 
 
+AUTO = re.compile(r"auto-[0-9a-f]{32}")    # the request_id of a call that came without one
+
+
 class Unreadable(Rejected):
     """The record of a job that was started here cannot be read just now."""
 
 
 class Unsure(Rejected):
-    """A call of ccx_run turned down although an earlier one of the same request may have started its job."""
+    """A call of ccx_run turned down although a job of its request, or of its request_id, may be running."""
     started = "unknown"
 
 
@@ -158,6 +161,7 @@ class Jobs:
         self.program = actor not in config.DELEGATE_AGENTS         # not an AI tool of ccx but a program of the person's
         self.p, self.closing = config.paths(), threading.Event()        # closing: the client is gone, wait no longer
         self.waits = {}                                    # the calls of ccx_show that wait now: when each began, for what
+        self.short_until = 0.0                             # the client cancelled a long wait: only short ones till then
         self.starting = {}                                 # job id -> has the call that is starting it been cancelled?
         box = Mailbox(*self.where)
         try:
@@ -226,29 +230,30 @@ class Jobs:
         return {"ccx_run": self.run, "ccx_show": self.show, "ccx_decide": self.decide, "ccx_note": self.note}[name](args, cancel)
 
     def _within(self, args: dict, cancel) -> dict:
-        """ccx_show with `wait`. A client that gave up on a long one (it cancelled the call, or asks the same again while
-        that call still waits) gets short ones from then on. The job goes on either way."""
+        """ccx_show with `wait`. A client whose own limit is shorter gets short ones: for ten minutes after it cancelled a
+        long one, and as long as an earlier call that asked the same still waits (it may have given up without a word).
+        Not for good: a person who interrupts and a client that moves a slow call to the background look the same."""
         me, began, what = object(), time.monotonic(), {k: v for k, v in args.items() if k != "wait"}
-        if any(began - t >= SHORT_WAIT - 5 and w == what for t, w in list(self.waits.values())):
-            self.wait_limit = min(self.wait_limit, SHORT_WAIT)
+        if began < self.short_until or any(began - t >= SHORT_WAIT - 5 and w == what for t, w in list(self.waits.values())):
+            args = args | {"wait": min(args["wait"], SHORT_WAIT)}
         self.waits[me] = began, what
         try:
             return self.show(args, cancel)
         finally:
             del self.waits[me]
             if cancel.is_set() and time.monotonic() - began >= SHORT_WAIT - 5:
-                self.wait_limit = min(self.wait_limit, SHORT_WAIT)
+                self.short_until = time.monotonic() + LONG_WAIT
 
-    def count(self, name: str, args, text: str, seconds: float) -> None:
+    def count(self, name: str, args, answer: dict, size: int, seconds: float) -> None:
         """One line for each call, numbers and the job's id only: what following a job costs the AI that asks."""
         try:
-            job = args.get("id") if name != "ccx_run" else json.loads(text).get("id")
+            job = next((x for x in (answer.get("id"), args.get("id")) if isinstance(x, str) and re.fullmatch(JOB, x)), None)
             f = self.p.state / "mcp-calls.jsonl"
             if f.exists() and f.stat().st_size > 5_000_000:
                 f.replace(f.with_suffix(".old.jsonl"))
             with f.open("a", encoding="utf-8", newline="") as out:
                 out.write(json.dumps({"ts": round(time.time(), 1), "by": self.actor, "tool": name, "run_id": job, "seconds": round(seconds, 1),
-                                      "sent": len(json.dumps(args, ensure_ascii=False)), "got": len(text)}) + "\n")
+                                      "sent": len(json.dumps(args, ensure_ascii=False)), "got": size}) + "\n")
         except (OSError, ValueError, TypeError, AttributeError):       # never in the way of the answer
             pass
 
@@ -396,7 +401,7 @@ class Jobs:
                     done = self._cancelled(old["run_id"])
                     if not self._nothing_ran(old["run_id"]):       # else the id is free again, for another task too
                         if old["digest"] != digest:
-                            raise Rejected("this request_id was used for another call; use a new one")
+                            raise self._other_call(old["run_id"])
                         if not done:
                             return 0, "", _again(old)
                     self._give_up(db, old["run_id"], done, given_up)
@@ -428,7 +433,6 @@ class Jobs:
                 cur = db.execute("INSERT OR REPLACE INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) "
                                  "VALUES(?,?,?,?,?,?,?,?)",
                                  (self.room, self.actor, rid, digest, time.time(), folder, int(writes), job))
-                given_up.update(dict.fromkeys(given_up, job))
                 self._saw(db, job, "running", _cut(a["task"], 70))
                 return cur.lastrowid, job, None
         finally:
@@ -436,27 +440,28 @@ class Jobs:
 
     @contextlib.contextmanager
     def _writing(self, db):
-        """A write transaction. Yields a dict for _give_up, {job given up: the one in its place}: those are marked once it
-        holds, not when it is undone."""
+        """A write transaction. Yields a dict for _give_up, {job given up: its request}: those are marked once it holds,
+        not when it is undone."""
         given_up = {}
         with db:
             db.execute("BEGIN IMMEDIATE")
             yield given_up
-        for rid, new in given_up.items():
+        for rid, request in given_up.items():
             with contextlib.suppress(OSError):             # only the words change with it; the new job has its place
-                (self.p.runs / rid / REPLACED).write_text(new, encoding="ascii")
+                (self.p.runs / rid / REPLACED).write_text(json.dumps(request), encoding="ascii")
 
-    def _give_up(self, db, rid: str, began: bool, given_up: dict[str, str]) -> None:
+    def _give_up(self, db, rid: str, began: bool, given_up: dict[str, list]) -> None:
         """The request goes to a new job. Within `_writing`."""
+        row = db.execute("SELECT sender, request_id, digest, created FROM jobs WHERE run_id=?", (rid,)).fetchone()
         db.execute("DELETE FROM jobs WHERE run_id=?", (rid,))
         used = self._detached(rid)
         if began or used:                                  # its record speaks for it now: it waits for the person no longer
             db.execute("DELETE FROM waiting WHERE run_id=?", (rid,))
         if used and not began:
-            given_up[rid] = ""
+            given_up[rid] = list(row or ())
         self._saw(db, rid, "stopped" if began else "not started")
 
-    def _give_up_unnamed(self, db, digest: str, given_up: dict[str, str]) -> None:
+    def _give_up_unnamed(self, db, digest: str, given_up: dict[str, list]) -> None:
         """Sent again without a request_id: the job before it is known by what it asks for. Only one nothing ran under."""
         old = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND digest=? AND request_id LIKE 'auto-%' AND length(request_id)=37 ORDER BY seq DESC",
                          (self.room, self.actor, digest)).fetchone()
@@ -476,6 +481,11 @@ class Jobs:
         finally:
             db.close()
 
+    @staticmethod
+    def _other_call(rid: str) -> Unsure:
+        return Unsure(f"this request_id was used for another call, job {rid}: ccx_show says what became of it. "
+                      "Only for other work use a new one")
+
     def _known(self, a: dict) -> dict | None:
         """What became of the same request, when it was sent before and something came of it."""
         if not (rid := a.get("request_id")):
@@ -485,7 +495,9 @@ class Jobs:
         ran = job and not self._nothing_ran(job["run_id"])         # else its id is free, for another task too
         if job and not ran and put_off and put_off["run_id"] == job["run_id"] and self._detached(job["run_id"]):
             put_off = None                                 # it waited once, started and was stopped before anything ran
-        if any(x and x["digest"] != self._digest(a) for x in (ran and job, put_off)):
+        if ran and job["digest"] != self._digest(a):
+            raise self._other_call(job["run_id"])
+        if put_off and put_off["digest"] != self._digest(a):
             raise Rejected("this request_id was used for another call; use a new one")
         if ran and not self._cancelled(job["run_id"]):
             return self._short(job["run_id"], *self._record(job["run_id"])) | {"repeated": True}
@@ -526,7 +538,6 @@ class Jobs:
                                (self.room, self.actor, request, digest, time.time(), job, mode, a.get("after"),
                                 _cut(a["task"], 70)))
                     self._saw(db, job, "needs the person", _cut(a["task"], 70))
-                given_up.update(dict.fromkeys(given_up, job))
         finally:
             db.close()
         return {"id": job} | refusal
@@ -958,12 +969,20 @@ class Jobs:
                      or last != rid and fix_round_finishing(self.p, rec))
 
     def _instead(self, rid: str) -> str | None:
-        """The job that has the request of this one now."""
+        """The job that has the request of this one now. Looked up each time: one that could not start gives its place on."""
         try:
-            new = (self.p.runs / rid / REPLACED).read_text(encoding="ascii")
-        except (OSError, ValueError):
+            sender, request, digest, created = json.loads((self.p.runs / rid / REPLACED).read_text(encoding="ascii"))
+        except (OSError, ValueError, TypeError):           # none, or one from before it said whose
             return None
-        return new if re.fullmatch(JOB, new) else None
+        for table in ("jobs", "waiting"):
+            if AUTO.fullmatch(request):                    # sent without a request_id: known by what it asks for
+                row = self._row(table, "sender=? AND digest=? AND request_id LIKE 'auto-%' AND length(request_id)=37 AND created>=? "
+                                "AND run_id<>?", sender, digest, created, rid)
+            else:
+                row = self._row(table, "sender=? AND request_id=? AND run_id<>?", sender, request, rid)
+            if row:
+                return row["run_id"]
+        return None
 
     def _first(self, rid: str) -> str:
         """The id a job began under: a fix round has one of its own."""
