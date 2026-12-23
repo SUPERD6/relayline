@@ -580,15 +580,15 @@ def test_show_still_answers_with_broken_settings(box, breakage):
 
 
 def test_the_receipt_reads_the_settings_only_when_it_has_to(box):
-    from ccx import delegate
+    from ccx import receipt
     run_id = blocked_native_run(box)
     rec = record(box, run_id)
     cfg = load_config(Paths(box.hub))
-    with mock.patch.object(delegate, "load_config", side_effect=AssertionError("read again")):
-        assert "ccx config set" in delegate.compact(rec, cfg)["hint"]       # the caller's, not read again
+    with mock.patch.object(receipt, "load_config", side_effect=AssertionError("read again")):
+        assert "ccx config set" in receipt.compact(rec, cfg)["hint"]       # the caller's, not read again
         for attempt in rec["attempts"]:
             attempt.pop("env_withheld")                                      # nothing withheld: nothing to read
-        assert "did not pass" not in (delegate.compact(rec).get("hint") or "")
+        assert "did not pass" not in (receipt.compact(rec).get("hint") or "")
 
 
 # ---- review of PR 918: only a config override on the command line is one

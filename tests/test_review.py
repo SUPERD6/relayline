@@ -344,7 +344,6 @@ class TestCheckReceipt(unittest.TestCase):
         return record, out, delegate.recap(record, out)
 
     def test_check_failed_recap_names_failure_without_changing_ok_or_exit(self):
-        from ccx import delegate
         record, out, text = self.receipt("check_failed", False, 1)
         self.assertTrue(out["ok"])
         self.assertTrue(assessment.exit_ok(record))
@@ -352,7 +351,6 @@ class TestCheckReceipt(unittest.TestCase):
         self.assertNotIn("ok=true", text)
 
     def test_check_broken_recap_names_broken_check(self):
-        from ccx import delegate
         record, out, text = self.receipt("check_broken", False, 5)
         self.assertFalse(out["ok"])
         self.assertFalse(assessment.exit_ok(record))
@@ -360,7 +358,6 @@ class TestCheckReceipt(unittest.TestCase):
         self.assertNotIn("ok=true", text)
 
     def test_self_checked_recap_explicitly_says_not_independently_verified(self):
-        from ccx import delegate
         record, out, text = self.receipt("ok_self_checked", True, 0, "done")
         self.assertTrue(out["ok"])
         self.assertTrue(assessment.exit_ok(record))
@@ -368,7 +365,6 @@ class TestCheckReceipt(unittest.TestCase):
         self.assertIn("check not independently verified (self-checked)", text)
 
     def test_ordinary_ok_recap_is_unchanged(self):
-        from ccx import delegate
         record, out, text = self.receipt("ok", True, 0, "done")
         self.assertTrue(out["ok"])
         self.assertTrue(assessment.exit_ok(record))
