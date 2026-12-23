@@ -4,7 +4,9 @@ cmd.exe, which runs every batch file, ends its command line at the first line br
 holds the first, and ccx would keep that one and say that all is well. The whole line is in `CMDCMDLINE`; ccx.cmd hands
 it over as CCX_CMDLINE. Where it holds a line break there are three ways: ccx.cmd is the whole command and what arrived is
 exactly its first line, then the rest is put back; ccx's part of the line ended before the break, or the break is in what
-another program was given, then nothing is missing; anything else is refused, never a part kept as if it were all."""
+another program was given, then nothing is missing; anything else is refused, never a part kept as if it were all. Where
+the line holds none, a text may still have been cut (typed into a window, from a variable or within a batch file): what
+python.exe itself was given then ends inside a quote, and is refused too."""
 from __future__ import annotations
 
 import os
@@ -13,8 +15,9 @@ import re
 NAME = "CCX_CMDLINE"
 _CMD = re.compile(r'\s*(?:"[^"]*cmd(?:\.exe)?"|[^\s"]*cmd(?:\.exe)?)\s+(?:/\w\S*\s+)*?/([ck])\s*(.*)\Z', re.I | re.S)
 _SELF = re.compile(r'\s*(?:"(?:[^"]*[\\/])?ccx(?:\.cmd)?"|(?:[^\s"]*[\\/])?ccx(?:\.cmd)?)(?:\s+(.*))?\Z', re.I | re.S)
-_CUT = ("only the first line of the text arrived: cmd.exe, which runs ccx.cmd, ends a command at its first line break, and "
-        "the rest could not be recovered. Nothing was done. Give the text in one line, or in a file where the command takes "
+_ONLY, _MAYBE = "only the first line of the text arrived", "it cannot be seen whether the whole text arrived"
+_CUT = ("{}: cmd.exe, which runs ccx.cmd, ends a command at its first line break, and what it left out cannot be put back "
+        "for certain. Nothing was done. Give the text in one line, or in a file where the command takes "
         "one (for example `ccx handoff --file`), or start ccx another way (`python ccx.py`, or the ccx.exe pip installs)")
 
 
@@ -74,36 +77,56 @@ def _same(got: list[str], args: list[str]) -> bool:
     return bool(got and args) and got[:-1] == args[:-1] and got[-1].rstrip() == args[-1].rstrip()     # cmd.exe drops blanks at the end
 
 
-def whole(args: list[str], line: str | None) -> list[str]:
-    """`args`, or all of what was given when cmd.exe cut it. ValueError when a part is lost, or may be."""
-    line = (line or "").rstrip()
+def _body(text: str) -> str:
+    """What `cmd /c` runs: without the quotes around it (`cmd /?`), unless they are only those of a program's name."""
+    if text[:1] != '"' or text.count('"') == 2 and re.match(r'"[^"&<>()@^|]+\.(?:cmd|bat|exe|com)"', text, re.I):
+        return text
+    head, _, tail = text[1:].rpartition('"')
+    return head + tail
+
+
+def whole(args: list[str], line: str | None, raw: str = "") -> list[str]:
+    """`args`, or all of what was given when cmd.exe cut it. ValueError when a part is lost, or may be. `raw`: the same
+    arguments as python.exe got them, not taken apart."""
+    line, raw = (line or "").rstrip(), raw.strip()
+    unclosed = not split(raw)[1]
     if line == "?":                                     # ccx.cmd could not read it
-        raise ValueError(_CUT.replace("only the first line of the text arrived", "it cannot be seen whether the whole text arrived"))
+        raise ValueError(_CUT.format(_MAYBE))
     if not re.search(r"[\r\n]", line):
+        if unclosed and raw not in line and not raw.endswith('\\"'):             # `--cwd "C:\\x\\"` was meant to be closed
+            raise ValueError(_CUT.format("the command ends inside a quote, so " + _MAYBE))
         return args
     m = _CMD.match(line)
-    stays, text = (m[1].lower() == "k", m[2]) if m else (False, line)     # /k: a window, where later commands see the same line
-    texts = ([text[1:-1]] if text[:1] == text[-1:] == '"' else []) + [text]             # cmd.exe takes off the outer quotes
-    texts += [text[1:]] if text[:1] == '"' else []
-    ends = []                                           # what stands right before the break
-    for text in texts:
-        first = re.split(r"[\r\n]", text, maxsplit=1)[0]
-        *done, last = _commands(first)
-        if "ccx" not in last.lower() and any((own := _SELF.match(c)) and (got := split(own[1] or ""))[1] and got[0] == args for c in done):
-            return args                                 # `ccx now && other "one<break>two"`
-        if not stays and (own := _SELF.match(text)):
-            full, clean, bare = split(own[1] or "")
-            if clean and not done and not re.search(r"[&|<>^]|%[^%]+%", bare) and _same(split(_SELF.match(first)[1] or "")[0], args):
-                return full
-            raise ValueError(_CUT)
-        ends += [*split(first)[0][-1:], *split(last)[0][-1:], first.rpartition('"')[2]]
-    # Another batch file may have passed on what it was given; what it was given no longer shows once a variable is filled in
-    ends = [e.strip() for e in ends if e.strip()]
-    if not ends or re.search(r"[%!].*[%!]", first) or any(e in a for e in ends for a in args):
-        raise ValueError(_CUT)
+    stays, given = (m[1].lower() == "k", m[2]) if m else (False, line)     # /k: a window, where later commands see the same line
+    text = _body(given) if m else given
+    first = re.split(r"[\r\n]", text, maxsplit=1)[0]
+    *done, last = _commands(first)
+    in_quote = not split(last)[1]                       # else what comes before the break may be a part of ccx's own text
+    if in_quote and "ccx" not in last.lower() and any((own := _SELF.match(c)) and split(own[1] or "")[:2] == (args, True) for c in done):
+        return args                                     # `ccx now && other "one<break>two"`
+    if not stays and (own := _SELF.match(text) or _SELF.match(given)):
+        full, clean, bare = split(own[1] or "")
+        if clean and not done and not re.search(r"[&|<>^]|%[^%]+%|![^!]+!", bare) and _same(split(re.split(r"[\r\n]", own[1])[0])[0], args):
+            return full
+        raise ValueError(_CUT.format(_ONLY))
+    # Another batch file may have passed on what it was given, and cmd.exe changes % ! and ^ on the way
+    ends = [e.strip() for e in (*split(first)[0][-1:], *split(last)[0][-1:], first.rpartition('"')[2]) if e.strip()]
+    if unclosed or not in_quote or not ends or re.search("[%!^]", first) or any(e in a for e in ends for a in args[1:]):
+        raise ValueError(_CUT.format(_MAYBE))
     return args
 
 
+def _raw() -> str:
+    """What this process was started with, behind the name of the script."""
+    if os.name != "nt":
+        return ""
+    import ctypes
+    get = ctypes.windll.kernel32.GetCommandLineW
+    get.restype = ctypes.c_wchar_p
+    return re.split(r'ccx\.py"?(?=\s|\Z)', get() or "", maxsplit=1)[-1]
+
+
 def given(args: list[str]) -> list[str]:
-    """`whole` for this process; what it starts does not get the variable."""
-    return whole(args, os.environ.pop(NAME, None))
+    """`whole` for this process, when ccx.cmd started it; what it starts does not get the variable."""
+    line = os.environ.pop(NAME, None)
+    return args if line is None else whole(args, line, _raw())
