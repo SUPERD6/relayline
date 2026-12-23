@@ -122,6 +122,21 @@ class TestFixRound(AdapterEnv):
         self.assertEqual(self.wrote(), ["deepseek"])
         self.assertEqual(len(list((self.hub / "ccx" / "runs").iterdir())), 2)          # the run and its review
 
+    def test_nor_when_what_is_left_is_not_installed(self):
+        """Codex reviewed, so Claude might go on, but its program is not on this machine (#1658)."""
+        site = self.work.parent / "site"
+        site.mkdir()
+        (site / "sitecustomize.py").write_text(
+            "import ccx.delegate as d\nreal = d.not_installed\n"
+            "d.not_installed = lambda cfg, a: 'no program' if a == 'claude' else real(cfg, a)\n", encoding="utf-8")
+        (self.hub / "ccx").mkdir(parents=True, exist_ok=True)
+        (self.hub / "ccx" / "tiers.toml").write_text("[providers.deepseek]\ndaily_usd = 0.000001\n", encoding="utf-8")
+        out, rec = self.go(reviewer="codex", FAKE_SUMMARY="REVIEW: issues",
+                           PYTHONPATH=os.pathsep.join([str(site), str(FAKES.parents[1])]))
+        self.assertEqual((rec["kind"], rec["review"]["verdict"]), ("review_issues", "issues"), out)
+        self.assertIn("is not installed: no program", out["fix_round_not_started"])
+        self.assertEqual(self.wrote(), ["deepseek"])
+
 
 @pytest.mark.parametrize("agent,reviewed,may", [
     ("claude", ("claude",), False), ("claude", ("codex",), True), ("claude", ("codex", "claude"), False),
