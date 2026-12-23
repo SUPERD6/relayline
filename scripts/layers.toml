@@ -175,6 +175,7 @@ work = [
     "plan",
     "plan_check",
     "prompts",
+    "quotaprobe",
     "recover",
     "relay",
     "relay_usage",

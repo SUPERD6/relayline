@@ -157,10 +157,10 @@ def test_switch_lead_buttons_only_for_installed_leads(tmp_path, monkeypatch):
 def test_quota_refresh_probe_without_claude(tmp_path, monkeypatch, capsys, have):
     """`ccx quota --refresh --probe` read the Claude row by key: no Claude Code installed, it raised KeyError."""
     installed(monkeypatch, have)
-    from ccx import quota
+    from ccx import quotaprobe
     from ccx.cli import parse
     from ccx.commands.delegation import cmd_quota
-    with mock.patch.object(quota, "_probe_agent", lambda _p, agent: {"agent": agent, "readings": 3}):
+    with mock.patch.object(quotaprobe, "_probe_agent", lambda _p, agent: {"agent": agent, "readings": 3}):
         assert cmd_quota(parse(["quota", "--refresh", "--probe"])) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["probe_readings"] == 0 and "claude" not in out["refresh"]
@@ -197,7 +197,7 @@ def test_refresh_still_reports_codex_readings_on_disk_without_its_cli(monkeypatc
     import time
     from datetime import datetime, timezone
     from pathlib import Path
-    from ccx import quota
+    from ccx import quota, quotaprobe
     from ccx.config import paths
     installed(monkeypatch, ("claude",))
     now = time.time()
@@ -208,14 +208,14 @@ def test_refresh_still_reports_codex_readings_on_disk_without_its_cli(monkeypatc
                                  "used_percent": 30, "window_minutes": 300, "resets_at": int(now + 3600)}}}}) + "\n",
                  encoding="utf-8")
     probed = []
-    with mock.patch.object(quota, "_probe_agent", lambda _p, agent: probed.append(agent) or {"agent": agent}):
-        out = quota.refresh(paths())
+    with mock.patch.object(quotaprobe, "_probe_agent", lambda _p, agent: probed.append(agent) or {"agent": agent}):
+        out = quotaprobe.refresh(paths())
     assert out["codex"]["source"] == "session_files" and out["codex"]["readings"] == 1
     assert probed == ["claude"]
     assert "codex: primary 30%" in quota.summary(paths())
     f.unlink()                                                  # no reading and no CLI: nothing at all
-    with mock.patch.object(quota, "_probe_agent", lambda _p, agent: probed.append(agent) or {"agent": agent}):
-        out = quota.refresh(paths(), ["codex"])
+    with mock.patch.object(quotaprobe, "_probe_agent", lambda _p, agent: probed.append(agent) or {"agent": agent}):
+        out = quotaprobe.refresh(paths(), ["codex"])
     assert out == {} and "codex" not in capsys.readouterr().err
 
 
@@ -283,7 +283,7 @@ def test_refresh_says_why_an_old_codex_reading_was_not_refreshed(monkeypatch, ca
     line, instead of leaving the old number looking refreshed (#1227 review)."""
     from datetime import datetime, timezone
     from pathlib import Path
-    from ccx import quota
+    from ccx import quotaprobe
     from ccx.config import paths
     installed(monkeypatch, ("claude",))
     now = time.time()
@@ -294,8 +294,8 @@ def test_refresh_says_why_an_old_codex_reading_was_not_refreshed(monkeypatch, ca
                                  "used_percent": 30, "window_minutes": 300, "resets_at": int(now + 3600)}}}}) + "\n",
                  encoding="utf-8")
     probed = []
-    with mock.patch.object(quota, "_probe_agent", lambda _p, agent: probed.append(agent) or {"agent": agent}):
-        out = quota.refresh(paths(), ["codex"])
+    with mock.patch.object(quotaprobe, "_probe_agent", lambda _p, agent: probed.append(agent) or {"agent": agent}):
+        out = quotaprobe.refresh(paths(), ["codex"])
     err = capsys.readouterr().err
     assert probed == [] and "no `codex` command on PATH" in err and "not refreshed this time" in err
     assert "not refreshed this time" in out["codex"]["skipped"]
@@ -304,8 +304,8 @@ def test_refresh_says_why_an_old_codex_reading_was_not_refreshed(monkeypatch, ca
 def test_probe_without_claude_code_reads_nothing(monkeypatch):
     """`ccx quota --probe` (the legacy option) probes Claude Code; not installed, it reads nothing and does not
     raise KeyError (#1199: refresh no longer probes a tool that is not there)."""
-    from ccx import quota
+    from ccx import quotaprobe
     from ccx.config import paths
     installed(monkeypatch, ("codex",))
-    with mock.patch.object(quota, "_probe_agent", lambda _p, agent: {"agent": agent, "readings": 3}):
-        assert quota.probe(paths()) == 0
+    with mock.patch.object(quotaprobe, "_probe_agent", lambda _p, agent: {"agent": agent, "readings": 3}):
+        assert quotaprobe.probe(paths()) == 0
