@@ -398,7 +398,8 @@ class Jobs:
             db.execute("BEGIN IMMEDIATE")
             yield given_up
         for rid in given_up:
-            (self.p.runs / rid / REPLACED).touch()
+            with contextlib.suppress(OSError):             # only the words change with it; the new job has its place
+                (self.p.runs / rid / REPLACED).touch()
 
     def _give_up(self, db, rid: str, began: bool, given_up: list[str]) -> None:
         """The request goes to a new job. Within `_writing`."""
@@ -412,7 +413,7 @@ class Jobs:
 
     def _give_up_unnamed(self, db, digest: str, given_up: list[str]) -> None:
         """Sent again without a request_id: the job before it is known by what it asks for. Only one nothing ran under."""
-        old = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND digest=? AND request_id LIKE 'auto-%' ORDER BY seq DESC",
+        old = db.execute("SELECT run_id FROM jobs WHERE room=? AND sender=? AND digest=? AND request_id LIKE 'auto-%' AND length(request_id)=37 ORDER BY seq DESC",
                          (self.room, self.actor, digest)).fetchone()
         if old and self._detached(old["run_id"]) and self._nothing_ran(old["run_id"]):
             self._give_up(db, old["run_id"], False, given_up)
