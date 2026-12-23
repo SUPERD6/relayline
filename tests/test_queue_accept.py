@@ -29,10 +29,10 @@ class AcceptEnv(QEnv):
         git(self.work, "commit", "-qm", "base")
         git(self.work, "checkout", "-q", "-b", "work")
 
-    def piece(self, title, files, deps=(), check="python -c \"print(1)\"", record=None, status="done", base=None):
+    def piece(self, title, files, deps=(), check="python -c \"print(1)\"", record=None, status="done", base=None, day="20261029"):
         """A queue item whose run worked in its own worktree and committed `files` there ({name: text})."""
         it = wq.add(self.work, title, title, deps=list(deps))
-        run_id = f"20261029-1200{len(wq.load(self.work)['order']):02d}-{it['id']}"
+        run_id = f"{day}-1200{len(wq.load(self.work)['order']):02d}-{it['id']}"
         info: dict = {}
         wt = make_worktree(self.work, run_id, base=base, base_info=info)
         record = {**info, **(record or {})}

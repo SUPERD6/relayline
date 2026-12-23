@@ -962,13 +962,13 @@ class TestWhatCounts(Held):
         other = repo(self.top / "other")
         self.after(lambda: git(self.work, "config", "core.fsmonitor", "./run-me"))
         (self.top / ".git").mkdir()
-        real = holds._follow
+        real = holds.follow
 
         def refuse(own):
             if own == (self.top / ".git").resolve():
                 raise PermissionError(13, "no", str(own))
             return real(own)
-        with mock.patch.dict(os.environ, self.env), mock.patch.object(holds, "_follow", refuse):
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(holds, "follow", refuse):
             self.assertIsNone(holds.held(other))
             self.assertIsNotNone(holds.held(self.work))
             self.assertIsNotNone(holds.held(self.top))       # what git would do here cannot be told

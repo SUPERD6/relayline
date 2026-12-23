@@ -638,8 +638,10 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         return {"into": target, "plan": [], "refused": [{"id": i, "why": why} for i in asked]}, 2
     # #1229: an accept cut off between its merge and its records; a dry run beside a running accept does not look
     top = _top(root)
-    cut, cleared, elsewhere = (None, None, None) if busy else unfinished.look(p, root, top, items, ref,
-                                                                              clear=not dry_run)
+    cut, cleared, elsewhere = (None, None, None) if busy else unfinished.look(
+        p, root, top, unfinished.items_by_record(p, root, items), ref, clear=not dry_run, own=root)
+    # #1290: of another project's queue in this repository: it stops this accept, and only an accept there settles it
+    theirs, cut = (cut, None) if cut and cut.get("queue") else (None, cut)
     if cleared:
         out["unfinished_cleared"] = cleared
     if elsewhere:                                 # another branch's: it does not stop this one (#1252 review)
@@ -719,13 +721,13 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
         order.remove(i)
         out["refused"].append({"id": i, "why": off_branch(p, items[i], why) if not branch else
                                f"it waits on {', '.join(held)}, which cannot land now"})
-    if cut:                         # #1229: that piece first, again; without it nothing lands on top of its merge
-        mine = [s for s in plan if s["id"] == cut["id"]]
+    if left := cut or theirs:       # #1229: that piece first, again; without it nothing lands on top of its merge
+        mine = [s for s in plan if cut and s["id"] == cut["id"]]
         if mine:
             plan = mine + [s for s in plan if s["id"] != cut["id"]]
         else:
-            out["unfinished"] = {k: v for k, v in cut.items() if k not in ("elsewhere", "check_origin", "check_spec")}
-            out["refused"] += [{"id": s["id"], "why": cut["why"], **_assessment(p, items[s["id"]])} for s in plan]
+            out["unfinished"] = {k: v for k, v in left.items() if k not in ("elsewhere", "check_origin", "check_spec")}
+            out["refused"] += [{"id": s["id"], "why": left["why"], **_assessment(p, items[s["id"]])} for s in plan]
             order, plan = [], []
     if dry_run:
         out.pop("accepted")
