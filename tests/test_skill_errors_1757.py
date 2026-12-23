@@ -104,6 +104,45 @@ class TestSkillErrors(SkillCopy):
             self.assertEqual(len(self.first(req, 0)[0]), 1)
             self.assertIn("boom in load_priors", req.route["routing_error"])
 
+    def damage(self, how):
+        shutil.rmtree(self.p.skills / "task-routing", ignore_errors=True)
+        self.install("")
+        table = self.p.skills / "task-routing" / "data" / "priors.toml"
+        text = "" if how == "empty" else re.sub(rf"\b{how} = [-\"\w.]+(, |\n)", "", table.read_text(encoding="utf-8"))
+        table.write_text(text, encoding="utf-8", newline="")
+        learn._load.cache_clear()
+
+    def test_a_damaged_table_is_a_table_that_cannot_be_read(self):
+        for how in ("empty", "theta", "effort"):
+            with self.subTest(how):
+                self.damage(how)
+                tr = learn.module(self.p, "routing")
+                tr.save_state({**tr.load_state(), "unavailable": {f"codex:{LUNA}": {"ts": time.time(), "cli": ""}}})
+                req = self.request(model=LUNA, effort="low")
+                self.assertEqual(self.first(req, 0)[0], [f"codex:{LUNA}:low"])
+                self.assertIn("cannot be used: KeyError", req.route["routing_error"])
+                said = []
+                self.assertEqual(learn.not_routine(self.p, "codex", ASTRA, "low", said.append), "xhigh")     # ccx's own says
+                self.assertEqual(len(said), 1)
+                with self.assertRaises(learn.SkillError):
+                    learn.pick(self.p, 3.0, ["codex"], "balanced", risk="critical")
+
+    def test_the_answer_is_kept_when_nobody_knows_its_price(self):
+        for how in ("empty", "input"):
+            with self.subTest(how):
+                self.damage(how)
+                r = self.ccx(*NAMED, "a")
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                run = json.loads((self.p.runs / json.loads(r.stdout)["run_id"] / "run.json").read_text(encoding="utf-8"))
+                self.assertEqual((run["state"], run["attempts"][0]["ae_usd"]), ("finished", None))
+
+    def test_a_rubric_the_copy_breaks_on(self):
+        self.install("def difficulty(*a):\n    raise KeyError('boom in difficulty')\n")
+        with self.assertRaisesRegex(learn.SkillError, "boom in difficulty"):
+            learn.difficulty(self.p, {"clarity": "goal"})
+        with self.assertRaisesRegex(ValueError, "clarity is one of spec, goal, unknown, not 'gaol'"):
+            learn.difficulty(self.p, {"clarity": "gaol"})               # the person's word, not a broken copy
+
     def test_a_state_that_cannot_be_read_marks_nobody_and_says_so(self):
         self.install(STATE)
         err = []

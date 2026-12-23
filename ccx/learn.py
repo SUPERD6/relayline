@@ -71,9 +71,12 @@ RUBRIC_KEYS = ("files", "coupling", "clarity", "risk", "novelty")
 def difficulty(p: Paths, rubric: dict) -> int:
     with _asking(p):
         tr = module(p, "routing")
-    return tr.difficulty(int(rubric.get("files", 1)), rubric.get("coupling", "one"),
-                         rubric.get("clarity", "spec"), rubric.get("risk", "low"),
-                         rubric.get("novelty", "pattern"))
+        points = getattr(tr, "POINTS", {})
+    said = [rubric.get(k, d) for k, d in (("coupling", "one"), ("clarity", "spec"), ("risk", "low"), ("novelty", "pattern"))]
+    for k, v in zip(("coupling", "clarity", "risk", "novelty"), said):    # a batch file's own value: no broken skill
+        if k in points and v not in points[k]:
+            raise ValueError(f"{k} is one of {', '.join(points[k])}, not {v!r}")
+    return _call(tr.difficulty, int(rubric.get("files", 1)), *said)[0]
 
 
 def combine_difficulty(p: Paths, b_rubric, minutes, lead: str | None) -> dict:
@@ -188,7 +191,7 @@ def not_routine(p: Paths, agent: str, model: str, effort: str, failed=None) -> s
                 if not at and _skill_file(p, "routing").samefile(own):
                     break
                 tr = module(p, "routing") if at else _load(str(own), str(p.hub))
-                rows = [r for r in tr.load_priors()["rungs"] if (r["agent"], r["model"]) == (agent, model)]
+                rows = [r for r in _table(tr)["rungs"] if (r["agent"], r["model"]) == (agent, model)]
                 if any(r["effort"] == effort for r in rows):
                     break
         except SkillError as e:
@@ -199,6 +202,16 @@ def not_routine(p: Paths, agent: str, model: str, effort: str, failed=None) -> s
     # a model that replaced two old ones (`ccx models use`) has the rungs of both: never down to the weaker one's
     return min((r for r in rows if not r.get("routine") and r["theta"] >= marked), key=lambda r: r["theta"],
                default={"effort": effort})["effort"]
+
+
+def _table(tr) -> dict:
+    """The price table. One without rungs, or with a rung that lacks what every reader needs, raises here, as one that
+    cannot be parsed does: not later, in the middle of the work (#1757)."""
+    pri = tr.load_priors()
+    for r in pri["rungs"]:
+        r["agent"], r["model"], r["effort"], r["price"], float(r["theta"])
+    pri["prices"].keys()
+    return pri
 
 
 def _own_prices(p: Paths) -> Callable[[str, str], dict | None]:
@@ -220,7 +233,7 @@ def _own_prices(p: Paths) -> Callable[[str, str], dict | None]:
 def _priors(p: Paths, tr) -> dict:
     """The price table, with the price a person wrote ([providers.<name>] prices) for a model `ccx models use` put in use:
     it comes before the published one, and a model with one is no longer estimated."""
-    pri = tr.load_priors()
+    pri = _table(tr)
     put_in_use = pri.get("agent_prices")
     if not put_in_use:
         return pri
@@ -294,8 +307,9 @@ def self_vs_delegate(p: Paths, b: float, lead: str, best_rung: str, ctx_tokens: 
                      tradeoff: str = "balanced", lead_ctx: int = 0) -> dict:
     """Section 4.4 of the plan: what doing it yourself costs (context you'd carry for the rest of the session)
     vs delegating (brief + sub cost + read-back/review). Uses the routing skill's estimates."""
-    tr = module(p, "routing")
-    pri, st = _priors(p, tr), tr.load_state()
+    with _asking(p):
+        tr = module(p, "routing")
+        pri, st = _priors(p, tr), tr.load_state()
     agent = best_rung.split(":", 1)[0]
     tradeoff = model_tradeoff(tradeoff)
     res, no_route = _call(tr.route, b, pri, st, [agent], tradeoff=tradeoff)
@@ -311,12 +325,14 @@ def three_way(p: Paths, b: float, lead: str, delegate_agents: list[str], ctx_tok
               kind: str = "code", risk: str = "low", lead_ctx: int = 0, allow=None) -> dict | None:
     """Self / the lead's built-in sub-agent / ccx (task-routing's three_way). Codex's quota is read from its own
     session logs unless given; Claude Code's logs carry no quota %, so it comes only from --quota."""
-    tr = module(p, "routing")
-    if not hasattr(tr, "three_way"):
-        return None                                      # an older installed skill copy
+    with _asking(p):
+        tr = module(p, "routing")
+        if not hasattr(tr, "three_way"):
+            return None                                  # an older installed skill copy
+        table, st = _priors(p, tr), tr.load_state()
     q = known_quota(quota, p)
     tradeoff = model_tradeoff(tradeoff)
-    pri, st = _listed(_priors(p, tr), allow, lead, risk == "critical"), tr.load_state()
+    pri = _listed(table, allow, lead, risk == "critical")
     out, left_out = _call(tr.three_way, b, pri, st, lead, delegate_agents, ctx_tokens, remaining_turns,
                           tradeoff=tradeoff, needs=tuple(needs), quota=q, kind=kind, risk=risk,
                           lead_ctx=lead_ctx)
@@ -402,7 +418,7 @@ def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
 
 
 def _ladder_after(tr, rung: str, n: int) -> list[str]:
-    pri, st = tr.load_priors(), tr.load_state()
+    pri, st = _table(tr), tr.load_state()
     agent = rung.split(":", 1)[0]
     th = lambda r: r["theta"] + st["offsets"].get(tr.rung_key(r), 0.0)   # noqa: E731
     start_model = rung.split(":")[1] if rung.count(":") >= 2 else ""
@@ -516,7 +532,7 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None, failed
     try:
         with _asking(p):
             tr = module(p, "routing")
-            pri = tr.load_priors()
+            pri = _table(tr)
     except SkillError as e:
         _say(e, failed)
         return None
@@ -579,7 +595,7 @@ def stronger(p: Paths, agent: str, model: str | None, effort: str | None, rung: 
     it does not say."""
     try:
         tr = module(p, "routing")
-        pri, (ag, m, e) = tr.load_priors(), split_rung(rung or "")
+        pri, (ag, m, e) = _table(tr), split_rung(rung or "")
         got, was = _ability(_rated_rungs(pri, agent), model or "", effort or ""), _ability(_rated_rungs(pri, ag), m, e)
     except Exception:  # noqa: BLE001 — no rung, no routing skill or a broken copy
         return False
@@ -595,7 +611,7 @@ def as_able(p: Paths, agent: str, model: str, effort: str, to: str, allow=None,
     try:
         with _asking(p):
             tr = module(p, "routing")
-            pri, st = tr.load_priors(), tr.load_state()
+            pri, st = _table(tr), tr.load_state()
             rows, mine = _rated_rungs(pri, to), _rated_rungs(pri, agent)
     except SkillError as e:                         # nothing is rated
         _say(e, failed)
@@ -634,7 +650,7 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
                 + (f". CLI said: {cli_error[:400]}" if cli_error else ""))
     try:
         tr = module(p, "routing")
-        pri, st = tr.load_priors(), tr.load_state()
+        pri, st = _table(tr), tr.load_state()
         rated = sorted((r for r in pri["rungs"] if r["agent"] == agent), key=lambda r: r["theta"])
         if not rated or model in [r["model"] for r in rated]:
             return None
@@ -718,9 +734,9 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
         tr = module(p, "routing")
         # a report call reads the price table once (readscope: in memory, that call only); only read below
         pri = readscope.held(("priors", str(getattr(tr, "PRIORS", ""))), lambda: _priors(p, tr))
+        mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
     except Exception:  # noqa: BLE001
         return None
-    mult = tr.price_mult(pri, agent, ts) if hasattr(tr, "price_mult") else 1.0
     # price_assumed: a replacement (`ccx models use`) with an estimate for the pick; "agent_prices" says what is known
     rs = [r for r in pri["rungs"] if r["agent"] == agent]
     named = {**(pri.get("model_prices") or {}), **((pri.get("agent_prices") or {}).get(agent) or {})}
@@ -729,9 +745,10 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
         r = next((r for r in rs if r["model"] in (model or "")            # "claude-opus-5-5" -> opus; a replacement's
                   and not r.get("guess_of")), None)                       # name is no such family: NEW-pro is another
     key = r["price"] if r else named.get(model or "")
-    if key and key in pri["prices"]:
-        pr = pri["prices"][key]
-    else:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
+    pr = pri["prices"].get(key) if key else None
+    if pr and any(type(pr.get(k)) not in (int, float) for k in ("input", "cached", "output")):
+        return None                                     # a damaged row: unknown, not a crash after the work (#1757)
+    if not pr:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
         pr = _own_prices(p)(agent, model or "")
         if not pr:
             return None
