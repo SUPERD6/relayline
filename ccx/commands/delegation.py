@@ -741,6 +741,8 @@ def _run_task(a, admission, held) -> int:
         raise ValueError("--dry-run only shows the plan, in the foreground: drop --bg")
     from .. import briefcheck
     from ..delegate import SessionBusy
+    if proj and not a.autonomy:                  # for a command that names another folder in its place: never more than L1
+        a._level = lambda folder: "L0" if plain_l0(p, cfg, folder) else min(auto["level"], "L1")
     try:
         carried = carry_on.begin(p, a, held)
     except (SessionBusy, ValueError) as e:       # under --bg a finished record too, for whoever waits for it

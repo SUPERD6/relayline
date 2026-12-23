@@ -441,7 +441,8 @@ class TestWhatIsCarriedOn(Case):
         self.assertEqual(given[0][given[0].index("--carry-on"):], [
             "--carry-on", f"claude:{sid}", "--cwd", str(beside.resolve()).replace("\\", "/"), "--mode", "read", "--label=x",
             "--", "do", "--cwd"])
-        for x in (("config", "set", "projects.roots", str(self.work.parent)), ("projects", "scan")):
+        for x in (("config", "set", "projects.roots", str(self.work.parent)), ("projects", "scan"),
+                  ("autonomy", "set", "L2", "--project", "work")):
             self.assertEqual(self.ccx(*x).returncode, 0)
 
         def level(project, folder, *more):          # without --project what it allows would be more
@@ -452,8 +453,8 @@ class TestWhatIsCarriedOn(Case):
             self.assertNotIn("--project", line)
             return re.findall("--autonomy[= ](L.)", " ".join(line))
         for project, folder, more, goes in (
-                ("L0", "L2", ["work", "b"], "L0"), ("L0", "L2", ["in the work project", "b"], "L0"), ("L0", "L2", ["work", "it's"], "L0"),
-                ("L1", "L0", ["work", "b"], "L0"), ("L1", "L1", ["work", "b"], "L1"),
+                ("L0", "L2", ["work", "b"], "L0"), ("L0", "L2", [self.cwd, "b"], "L0"), ("L0", "L2", ["work", "it's"], "L0"),
+                ("L1", "L0", ["work", "b"], "L0"), ("L1", "L1", ["work", "b"], "L1"), ("L2", "L2", ["work", "b"], "L1"),
                 ("L1", "L0", ["work", "b", "--autonomy", "L2"], "L2"), ("L1", "L0", ["work", "it's", "--autonomy=L2"], "L2")):
             with self.subTest(project=project, folder=folder, more=more):
                 self.assertEqual(level(project, folder, *more), [goes])
