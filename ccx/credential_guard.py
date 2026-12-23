@@ -1,4 +1,5 @@
-"""Opt-in credential tool denies; no credential content reads or directory listings."""
+"""Opt-in credential tool denies; no credential content reads. Folders are listed only on Windows, to find what a pattern
+given to Codex stands for (deny_marks)."""
 from __future__ import annotations
 
 import json
@@ -36,7 +37,9 @@ def launch_warning(cli: str) -> str:
         return ("ccx warning: credential guard for codex (status Unknown): runs Codex under a permission profile with filesystem deny "
                 "entries (beta in Codex). On Windows only the elevated sandbox enforces it, by adding DENY "
                 "ACLs for the CodexSandboxUsers group that stay on those files after the run and apply to every "
-                "later Codex sandbox command on this machine; execpolicy .rules are ignored for the run; MCP servers "
+                "later Codex sandbox command on this machine, until the guard is switched off with `ccx config set`; execpolicy .rules are ignored for the run; a file made or "
+                "replaced while the job runs is not covered (naming its whole folder covers what is made or replaced "
+                "inside it; on Windows not a file moved in from outside); MCP servers "
                 "and Codex's own in-process tools are not covered." + ("" if IS_WINDOWS else
                 " Enforcement on this platform was not measured by ccx."))
     if cli != "claude":
@@ -123,8 +126,28 @@ def _aliases(raw: str | Path, base: Path) -> list[Path]:
     return list(dict.fromkeys([path, resolved]))
 
 
-def protected_dirs(project: Path, cwd: Path, env: dict, extra: list[str]) -> list[str]:
-    """Sensitive file/pattern targets, not the entire CLI homes (name kept for callers)."""
+# Other sign-ins a computer often has, below the home folder. Claude Code's ~/.claude.json holds keys of tool servers;
+# Antigravity keeps its sign-in in the system's keyring, dsh in a variable: no file. Read 2026-12-23:
+# gh_help_environment (cli.github.com), git-credential-store (git-scm.com), Gemini CLI's authentication page.
+SSH_KEYS = ".ssh/id_*"
+OTHER_LOGINS = (".claude.json", ".gemini/oauth_creds*", ".gemini/.env", ".git-credentials", ".config/git/credentials",
+                ".config/gh/hosts.yml", SSH_KEYS)
+LOGINS_BY_VARIABLE = (("CLAUDE_CONFIG_DIR", ".claude.json"), ("XDG_CONFIG_HOME", "git/credentials"),
+                      ("XDG_CONFIG_HOME", "gh/hosts.yml"), ("GH_CONFIG_DIR", "hosts.yml"),
+                      ("APPDATA", "GitHub CLI/hosts.yml"))
+
+
+def _there(path: Path) -> bool:
+    """The file, or for a pattern the folder it starts from, is on this computer. Asked of the file system; nothing is
+    read or listed."""
+    while "*" in str(path):
+        path = path.parent
+    return os.path.lexists(path)
+
+
+def protected_dirs(project: Path, cwd: Path, env: dict, extra: list[str], *, ssh_keys: bool = True) -> list[str]:
+    """Sensitive file/pattern targets, not the entire CLI homes (name kept for callers). ``ssh_keys=False`` leaves out
+    the built-in ssh entry; one the person named in ``extra`` stays."""
     homes = [Path.home()]
     for source, base in ((os.environ, project), (env, cwd)):
         homes.extend(p for key in ("HOME", "USERPROFILE") if source.get(key)
@@ -136,7 +159,11 @@ def protected_dirs(project: Path, cwd: Path, env: dict, extra: list[str]) -> lis
         for key, paths in (("CODEX_HOME", codex), ("CLAUDE_CONFIG_DIR", claude), ("CODEX_SQLITE_HOME", sqlite)):
             if source.get(key):
                 paths.extend(_aliases(source[key], base))
-    targets = []
+    others = [h / name for h in homes for name in OTHER_LOGINS if ssh_keys or name != SSH_KEYS]
+    for source, base in ((os.environ, project), (env, cwd)):
+        others += [folder / name for key, name in LOGINS_BY_VARIABLE if source.get(key)
+                   for folder in _aliases(source[key], base)]
+    targets = [alias for path in dict.fromkeys(others) if _there(path) for alias in _aliases(path, cwd)]
     for paths, names in ((claude, (".credentials.json", "auth*")),
                          (codex, ("auth*", "*.sqlite*")), (sqlite, ("*.sqlite*",))):
         for home in dict.fromkeys(paths):
@@ -164,8 +191,9 @@ def _rules(path: str, *, shell: bool = True) -> list[str]:
             *([f"Bash(*{p}*)" for p in _spellings(path)] if shell else [])]
 
 
-def protect(cli: str, inv, cfg: dict, project: Path, env: dict) -> dict | None:
-    """Add launch-time controls and return additive evidence, or None when disabled.
+def protect(cli: str, inv, cfg: dict, project: Path, env: dict, state: Path | None = None) -> dict | None:
+    """Add launch-time controls and return additive evidence, or None when disabled. `state`: ccx's own folder, where
+    what a Codex run on Windows will leave on files is written down (deny_marks).
 
     Claude command-pattern denies are defense in depth, not an OS sandbox: shell
     aliases, arbitrary programs and MCP can bypass them. Codex gets a permission profile with filesystem deny
@@ -181,7 +209,7 @@ def protect(cli: str, inv, cfg: dict, project: Path, env: dict) -> dict | None:
     if not isinstance(extra, list) or any(not isinstance(p, str) or not p.strip() for p in extra):
         raise ValueError("security.credential_dirs must be a list of nonempty paths")
     if cli == "codex":
-        return _protect_codex(inv, project, env, extra)
+        return _protect_codex(inv, project, env, extra, state)
     if cli != "claude":
         print(launch_warning(cli), file=sys.stderr, flush=True)
         return {"status": "Unknown", "mechanism": "unverified"}
@@ -209,12 +237,14 @@ def protect(cli: str, inv, cfg: dict, project: Path, env: dict) -> dict | None:
     deny = permissions.setdefault("deny", [])
     if not isinstance(deny, list) or any(not isinstance(rule, str) for rule in deny):
         raise ValueError("Claude permissions.deny must be a list of strings")
-    for path in protected_dirs(project, inv.cwd, env, extra):
+    paths = protected_dirs(project, inv.cwd, env, extra)
+    for path in paths:
         # Generic eval-home shell denies below already cover all absolute roots.
         deny.extend(_rules(path, shell=not path.endswith("/.ccx/eval-codex-home")))
-    # Keep shell variable forms specific to credentials, not home directories.
+    # Keep shell variable forms specific to credentials, not home directories; other sign-ins only where there is one.
+    here = [name for name in OTHER_LOGINS if any(p.endswith("/" + name) for p in paths)]
     for root in ("~", "$HOME", "${HOME}"):
-        for sub in (".claude/.credentials.json", ".claude/auth*", ".codex/auth*", ".codex/*.sqlite*"):
+        for sub in (".claude/.credentials.json", ".claude/auth*", ".codex/auth*", ".codex/*.sqlite*", *here):
             deny.append(f"Bash(*{root}/{sub}*)")
     for root, names in (("$CODEX_HOME", ("auth*", "*.sqlite*")),
                         ("${CODEX_HOME}", ("auth*", "*.sqlite*")),
@@ -222,6 +252,8 @@ def protect(cli: str, inv, cfg: dict, project: Path, env: dict) -> dict | None:
                         ("$CLAUDE_CONFIG_DIR", (".credentials.json", "auth*")),
                         ("${CLAUDE_CONFIG_DIR}", (".credentials.json", "auth*"))):
         deny.extend(f"Bash(*{root}/{name}*)" for name in names)
+    deny += [f"Bash(*{root}/{name}*)" for key, name in LOGINS_BY_VARIABLE if any(p.endswith("/" + name) for p in paths)
+             for root in (f"${key}", f"${{{key}}}")]
     deny += [f"Bash(*{p}*)" for p in (".ccx/eval-codex-home", ".ccx\\eval-codex-home",
                                       ".CCX/EVAL-CODEX-HOME", ".CCX\\EVAL-CODEX-HOME")]
     permissions["deny"] = list(dict.fromkeys(deny))
@@ -317,7 +349,7 @@ def _codex_loaded(argv: list[str], cwd: Path, env: dict) -> tuple[str | None, bo
     return backend, legacy
 
 
-def _protect_codex(inv, project: Path, env: dict, extra: list[str]) -> dict:
+def _protect_codex(inv, project: Path, env: dict, extra: list[str], state: Path | None = None) -> dict:
     argv = inv.argv
     refused = [x for x in argv if x in CODEX_REFUSED or x.startswith(tuple(f + "=" for f in CODEX_REFUSED))
                or (len(x) >= 2 and x[:2] in CODEX_REFUSED_SHORT)]
@@ -348,9 +380,13 @@ def _protect_codex(inv, project: Path, env: dict, extra: list[str]) -> dict:
     if IS_WINDOWS and backend != "elevated":
         raise ValueError('credential guard needs Codex\'s elevated Windows sandbox (windows.sandbox = "elevated"); '
                          f"found {backend!r}: unelevated refuses deny-read entries and other values were not measured")
-    paths = protected_dirs(project, inv.cwd, env, extra)
+    # on Windows the deny stays on the file, and ssh is strict about who is named on a key
+    paths = protected_dirs(project, inv.cwd, env, extra, ssh_keys=not IS_WINDOWS)
     if any(GLOB_CHARS & set(p) for p in paths):
         raise ValueError("credential guard: a protected path contains [ ] ? { or }, which Codex reads as glob syntax")
+    # only what is there: Codex may put something in the place of a missing file, and its owner then cannot make it
+    paths = [p for p in paths if _there(Path(p))]
+    gone = [x for x in extra if not any(_there(p) for p in _aliases(x, project))]
     # JSON leaves DEL (0x7f) raw, which TOML forbids: escape it
     entries = ", ".join(f'{json.dumps(p, ensure_ascii=False)}="deny"' for p in paths).replace("\x7f", "\\u007f")
     value = f'{{extends="{base}", filesystem={{{entries}}}}}'
@@ -367,8 +403,15 @@ def _protect_codex(inv, project: Path, env: dict, extra: list[str]) -> dict:
     command_units = len(subprocess.list2cmdline(new).encode("utf-16-le")) // 2
     if command_units > MAX_COMMAND_CHARS:
         raise ValueError("credential guard rule length exceeds launch limit; reduce security.credential_dirs")
+    if IS_WINDOWS and state is not None:
+        from .deny_marks import remember
+        try:
+            remember(state, paths)
+        except OSError as e:
+            raise ValueError(f"credential guard could not write down the files Codex will mark: {e}") from e
     inv.argv[:] = new
-    print(launch_warning("codex") + (LEGACY_NOTE if legacy else ""), file=sys.stderr, flush=True)
+    print(launch_warning("codex") + (LEGACY_NOTE if legacy else "")
+          + (f" Not there, so not covered: {'; '.join(gone)}." if gone else ""), file=sys.stderr, flush=True)
     return {"status": "Unknown", "mechanism": "codex-permission-profile", "rules_added": True,
             "execpolicy_rules": "ignored", **({"windows_sandbox": backend} if IS_WINDOWS else {}),
             **({"config_sets_sandbox_mode": True} if legacy else {})}
