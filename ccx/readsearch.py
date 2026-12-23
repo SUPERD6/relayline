@@ -76,7 +76,7 @@ class Project:
     def _kept_out(self, path: Path) -> bool:
         p = _plain(path)
         return any(p == x or p.startswith(x + "/") or fnmatch.fnmatchcase(p, y) or fnmatch.fnmatchcase(p, y + "/*")
-                   for x in self.kept_out for y in [x.replace("[", "[[]")])
+                   for x in self.kept_out for y in (x, x.replace("[", "[[]")))
 
     def inside(self, path: Path) -> Path | None:
         """Where it really is, links followed; None when that is not in the project, or is kept out."""

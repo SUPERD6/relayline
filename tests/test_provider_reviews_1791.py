@@ -288,6 +288,9 @@ class TestAReadRun(DeepSeekEnv):
         cfg = {"providers": {"own": {"agent": "claude", "env": {}}}}
         self.assertIn("no daily_usd is set", paidreview.not_payable(cfg, "own", "m", None))
         self.assertIn("no daily_usd is set", paidreview.limits(None, cfg, "own", "m", None, {}, 0)[1])
+        for odd in ("1 USD", [1]):                    # says so and the next one reviews; it does not end the review
+            cfg["providers"]["own"]["daily_usd"] = odd
+            self.assertIn("own: ", paidreview.limits(None, cfg, "own", "m", None, {}, 0)[1])
         self.assertEqual(paidreview.limits(None, cfg, "claude", "haiku", None, {}, 0), ({}, ""))
 
     def test_the_login_file_guard_holds_its_search_too(self):

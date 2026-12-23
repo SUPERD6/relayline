@@ -22,16 +22,16 @@ def not_payable(cfg: dict, agent: str, model: str, p: Paths | None) -> str:
     """Why it cannot be asked now: no key, no daily_usd, no price, today's money spent; "" when it can, or is a
     subscription."""
     from .plan import _within_budget
-    if per_token(cfg, agent) and daily_cap(cfg, agent) is None:
-        return (f"{agent}: billed per token and no daily_usd is set, so nothing would limit what its reviews cost; "
-                f"set daily_usd for it in your tiers.toml")
     try:
+        if per_token(cfg, agent) and daily_cap(cfg, agent) is None:
+            return (f"{agent}: billed per token and no daily_usd is set, so nothing would limit what its reviews cost; "
+                    f"set daily_usd for it in your tiers.toml")
         if provider_of(cfg, agent):
             provider_env(cfg, agent)
         if p is not None:
             _within_budget(p, cfg, [{"agent": agent, "model": model}])
-    except ValueError as e:
-        return str(e)
+    except (TypeError, ValueError) as e:
+        return f"{agent}: {e}" if agent not in str(e) else str(e)
     return ""
 
 
