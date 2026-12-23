@@ -253,7 +253,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     first one's too), a `merge` ledger event, and returns {"results": [per piece, plan order], "merged": {...}}."""
     import time
     from . import ledger
-    from .delegate import Request, compact, run  # noqa: F401
+    from .delegate import Request, run  # noqa: F401
+    from .receipt import compact
     from .workspace import run_check
     cwd = Path(rec["cwd"])
     first = rec.get("review_of") or rec["run_id"]       # run() hands back a review fix round's record
