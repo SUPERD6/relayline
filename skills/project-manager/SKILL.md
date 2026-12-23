@@ -217,9 +217,8 @@ asking again; only step 2's one question and what step 7 lists stop you.
 10. Land: worktree pieces with `ccx q accept <ids>` (each runs its own check by default; `--check` only for a real
     joint check, which then stands for every piece); `--into-protected` only on the person's yes. A piece with no
     check (or whose check did not run): read its diff, `ccx verify <run_id> --ok 1 --note "..."` (a verdict on that
-    run only), then `q accept`. A piece that ran in this folder: `ccx q done <id> --ok 1|0`. Not `q done --ok 1` for
-    a worktree piece before it landed, though `ccx q ls` suggests that order: what waits on it would start from code
-    without it. The runner stopped with pieces still waiting: `ccx q run --bg --max <N>` again.
+    run only), then `q accept`. A piece that ran in this folder: `ccx q done <id> --ok 1|0`. No `q done --ok 1`
+    on a worktree piece between that yes and its merge: a second yes releases what waits, merged or not. The runner stopped with pieces still waiting: `ccx q run --bg --max <N>` again.
 11. Report: the same table with a result column (landed / failed / waiting, the model it actually ran on: the `run`
     of each piece in `ccx q ls --long`, then `ccx show <run>`; $), and what was not verified.
     `ccx archive --older-than 1 --apply`.
@@ -233,8 +232,8 @@ asking again; only step 2's one question and what step 7 lists stop you.
   (also records its run as wrong). A parked piece cannot rejoin the queue with `--retry`. Finish it yourself
   or use `ccx resume <run_id> "what is missing"` if there is a run, then mark it with `ccx q done <id> --ok 1`.
   Without parking first, the queue can start the same work again while you are doing it. A worktree
-  piece: a resumed run does not commit, so first commit as its receipt's `commit_state.next` says (else `q accept`
-  sees nothing new and refuses it as already in); then, once `ccx q ls` shows no runner, `ccx q done <id> --ok 1`
+  piece: a resumed run does not commit, so first commit as its receipt's `commit_state.next`
+  says; then, once `ccx q ls` shows no runner, `ccx q done <id> --ok 1`
   and at once `ccx q accept <id>`, then `ccx q run --bg --max <N>`. Or do it yourself, or split it. Done by you
   (outside its worktree): commit your work (later worktrees start from the branch), `git worktree remove --force
   <its worktree>` (the branch stays), then `ccx q done <id> --ok 1 --note "done by the lead"` releases what waits

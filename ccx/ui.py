@@ -844,11 +844,6 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
                 # one order in the CLI (`ccx q ls`) and here: the verdict first, then the merge (`ccx q accept`)
                 pc["ctl"] = [{**_btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary"),
                               "note": "act_merge_note"}, *pc.get("ctl", [])]
-        elif st == "done" and not pc.get("act") and _unmerged(it) and (
-                (pc.get("verdict") or {}).get("ok") is not False):
-            # #1219: your verdict on its run is in; the piece itself is settled by the merge
-            pc["ctl"] = [{**_btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary"),
-                          "note": "act_merge_note"}, *pc.get("ctl", [])]
         elif st == "unverified" and not rec:
             pc.update(status="review", step=STEP["verdict"],
                       act={"kind": "review", "what": "a_review", "why": None,
@@ -859,8 +854,7 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             if land:
                 b[0] = _btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")
             elif not (_unmerged(it) and it.get("run")):
-                # else it stays the verdict on its run: `q done` would let what waits on the piece start before the
-                # merge (#1219)
+                # else it stays the verdict on its run, as `ccx q ls` says (#1219)
                 b[0] = _btn(b[0]["label"], ["ccx", "q", "done", it["id"], "--ok", "1", "--cwd", str(root)], b[0]["style"])
             b[1] = _btn(b[1]["label"], ["ccx", "q", "done", it["id"], "--ok", "0", "--note", "{note}", "--cwd",
                                         str(root)], b[1]["style"])

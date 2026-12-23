@@ -48,35 +48,48 @@ def _check_retry(q: dict, i: str, gate: bool) -> None:
 
 
 def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
-    i = it["id"]
+    """What `ccx q done` writes. A yes whose work git does not show in the project goes to `loose` as well."""
     settled = wq.verdict_fields(it, ok)
-    if ok and it.get("worktree") and not it.get("merged"):
-        from .accept import _top, branch_landed, landed_head
-        from .landing import landing_busy
-        if it["status"] == "unverified" or wq.awaiting_merge(it):
-            head = landed_head(root, it)
-            if head:
-                settled["merged"] = head
-            else:
-                loose.append(i)
-        elif landing_busy(paths(), _top(root)):
-            loose.append(i)             # in the branch now, but a running accept may still take it back
-        elif cut := cut_off(root, it):
-            settled.update(cut)
-            loose.append(i)
-        elif not branch_landed(root, it):
-            loose.append(i)
-    return settled
+    if not ok or not it.get("worktree") or it.get("merged"):
+        return settled
+    from .accept import landed_head
+    now = {**it, **settled}
+    if wq.awaiting_merge(now) and (head := landed_head(root, it)):
+        return {**settled, "merged": head}
+    held = held_for_merge(root, now, again=it.get("verdict") is True)
+    if held is not None:
+        loose.append(it["id"])
+    return {**settled, **(held or {})}
 
 
-def cut_off(root: Path, it: dict) -> dict:
-    """#1521: what a yes to a piece writes besides when a cut-off accept left its merge unchecked: the yes is to the
-    work, so what waits on it goes on waiting for the merge. {} when there is no such merge."""
+def held_for_merge(root: Path, now: dict, *, again: bool = False) -> dict | None:
+    """What a yes to a worktree piece writes besides while its work is not in the project: the yes is to the work, so
+    what waits on the piece goes on waiting for the merge (#1219, #1521; queue.awaiting_merge). None when git shows the
+    whole work in the checked-out branch: a resume does not commit, so its worktree must be clean too.
+    `now`: the piece as the yes leaves it. `again`: the yes was given before; saying it once more to the piece itself, or
+    a worktree that is gone, settles it without a merge git can show (a squash by hand, work you did yourself)."""
     from . import unfinished
-    from .accept import _top
-    if not it.get("worktree") or it.get("merged") or not unfinished.of_piece(paths(), root, _top(root), it):
+    from .accept import _top, branch_landed, worktree_clean
+    from .landing import landing_busy
+    p, top, hold = paths(), _top(root), {"verified_run": now.get("run")}
+    if landing_busy(p, top):                 # in the branch now, perhaps, but a running accept may still take it back
+        return {} if again else hold
+    if unfinished.of_piece(p, root, top, now):
+        return hold
+    gone = not Path(now["worktree"]).exists()
+    if not wq.awaiting_merge(now) and branch_landed(root, now) and (gone or worktree_clean(now)):
+        return None
+    return {"verified_run": None} if again or gone else hold
+
+
+def yes_to_run(root: Path, it: dict, fields: dict) -> dict:
+    """held_for_merge for a yes to the run (`ccx verify`, the workbench). Said again it settles nothing, and it does not
+    hold back a piece that `ccx q done` settled with this run (#1626: also when the yes was taken back meanwhile)."""
+    if not fields["verdict"] or not it.get("worktree") or it.get("merged"):
         return {}
-    return {"verified_run": it.get("run")}
+    settled = (it["status"] == "done" and it.get("verdict") is not None and not wq.awaiting_merge(it)
+               and fields["verdict_run"] == _settled(it))
+    return held_for_merge(root, {**it, **fields}, again=settled) or {}
 
 
 def _note_for(note: str, i: str, items: dict) -> bool:
@@ -123,12 +136,36 @@ def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[s
     return out
 
 
+def _to_land(items: list[dict]) -> str:
+    """Pieces with a yes whose work git does not show in the checked-out branch: how to go on."""
+    here = [it["id"] for it in items if Path(it["worktree"]).exists()]
+    gone = [it["id"] for it in items if it["id"] not in here]
+    held = [it["id"] for it in items if wq.awaiting_merge(it)]
+    say = []
+    if here:
+        say.append(f"the work of {', '.join(here)} is not, or not all, in the checked-out branch (its branch, or changes in "
+                   f"its worktree that are not committed): land it with `ccx q accept {' '.join(here)}`")
+    if held:
+        say.append(f"What waits on {', '.join(held)} starts after that. If you merge it by hand instead, did the work "
+                   f"yourself, or merged it already and only leftovers are in its worktree (an accept would commit them), "
+                   f"say so with `ccx q done {' '.join(held)} --ok 1` once more, after the merge")
+    if gone:
+        say.append(f"the worktree of {', '.join(gone)} is gone, and git does not show its work in the checked-out branch")
+    return ". ".join(say)
+
+
 def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
     out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
     if loose:   # recorded as asked; but their work is still only on their branches
         from .accept import merge_not_recorded
-        out["not_merged"] = {"ids": loose, "next": merge_not_recorded(root, loose) or (
-            "their branches are not in the checked-out branch: land them with `ccx q accept " + " ".join(loose) + "`")}
+        items = wq.load(root)["items"]
+        said, about = merge_not_recorded(root, loose)
+        rest = [items[i] for i in loose if i not in about]
+        say = [x for x in (said, _to_land(rest)) if x]
+        if free := [i for i in loose if wq.accepted(items[i])]:
+            say.append(f"What waits on {', '.join(free)} no longer waits for it, and goes on without that work unless "
+                       "you merged it yourself")
+        out["not_merged"] = {"ids": loose, "next": ". ".join(say)}
     out.update(wq.settle(root))
     from .ability import after_verdict
     after_verdict(paths())
@@ -186,15 +223,39 @@ def _redone(p, record: dict, it: dict) -> tuple[bool, str | None]:
     return (True, None) if redo or it.get("run") and _redo_of(p, record, it["run"])[0] else (False, unknown)
 
 
-def _newer(p, root: Path, item_id: str, rid: str) -> str | None:
-    """#1652: the run that speaks for a rejected piece when it is not `rid`, the one a yes was given to: the same
-    answer as `ccx q accept`. None too when that cannot be told."""
+def _not_the_last(p, root: Path, item_id: str, record: dict) -> dict | None:
+    """#1652: why a yes to this run does not approve a rejected piece: a newer one of the piece speaks for it, or a
+    record cannot be read. None when this run is the last one."""
+    rid = record["run_id"]
     found = wq.judge_runs(p, wq.load(root), [item_id], dry_run=True).get(item_id) if p else None
-    return found.target if found and not found.error and found.target != rid else None
+    if not found:
+        return None
+    if found.error:
+        return {"why": f"{found.error}, so ccx cannot tell whether {rid} is the last run of {item_id} in {root}",
+                "next": f"the verdict on {rid} is written; {item_id} stays rejected. Once that record can be read, give "
+                        f"the verdict again: ccx verify {rid} --ok 1"}
+    others = {r: rec for r in found.ids if r != rid and (rec := ledger.look_record(p.runs / r / "run.json")[0])
+              and (rec.get("state") == "running" or not ledger.never_sent(rec))}     # ended before it began: no work
+
+    def at(rec: dict) -> float:
+        return rec["ts"] if isinstance(rec.get("ts"), (int, float)) else 0
+    later = [r for r, rec in others.items()              # not by the clock alone: it may have been set back in between
+             if _redo_of(p, rec, rid)[0] or at(rec) > at(record) and not _redo_of(p, record, r)[0]]
+    if not later:
+        return None
+    new = max(later, key=lambda r: (at(others[r]), r))
+    why = f"{new} is a newer run of {item_id} in {root}, and that one is what the piece is now"
+    if (others[new].get("verdict") or {}).get("ok") is False:
+        return {"why": f"{why}; you judged it wrong",
+                "next": f"the verdict on {rid} is written; {item_id} stays rejected. To go on from {rid}: "
+                        f'ccx resume {rid} "what is still to do", then judge that run'}
+    return {"why": why,
+            "next": f"the verdict on {rid} is written; {item_id} stays rejected until you look at {new}: "
+                    f"ccx verify {new} --ok 1 if it is right"}
 
 
 def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict | None:
-    """Persist an explicit verify on the piece of that run: one still unverified, or a later change of the verdict it
+    """Persist an explicit verify on the piece of that run: one nobody judged yet, or a later change of the verdict it
     was settled with (by verify or, #1626, by `q done` / the workbench, then without calling it verified: what that
     accept said about its merge stays), or the first word on a resume of the run it was rejected with. The answer is
     None, or what the receipt adds: `not_merged`, what to do when a merge was left out because another one is running;
@@ -218,29 +279,29 @@ def record_run_verdict(record: dict, *, granted: bool = False, p=None) -> dict |
                                 f"verdict again: ccx verify {rid} --ok 1"}}
                 continue                                       # the piece of this run may be in the next folder's queue
             done = it["status"] == "done"
-            verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verified_run") == rid
-                                                 and it.get("verdict_run", rid) == rid)
+            verified = it.get("run") == rid and (it["status"] == "unverified" or done and it.get("verdict_run", rid) == rid
+                                                 and (it.get("verified_run") == rid or it.get("verdict") is None))
             if not verified and not (done and it.get("verdict") is not None and (settled == rid or redo)):
                 return None
             if (record["verdict"]["ok"] and it.get("verdict") is False
-                    and (new := _newer(p, root, item_id, rid))):
-                return {"not_updated": {
-                    "why": f"{new} is a newer run of {item_id} in {root}, and that one is what the piece is now",
-                    "next": f"the verdict on {rid} is written; {item_id} stays rejected until you look at {new}: "
-                            f"ccx verify {new} --ok 1 if it is right"}}
+                    and (last := _not_the_last(p, root, item_id, record))):
+                return {"not_updated": last}
             event = {"ev": "update", "id": item_id, "status": "done", "verdict_run": rid, "verdict": record["verdict"]["ok"],
                      **({"verified_run": rid} if verified else {})}
-            if verified and event["verdict"] and it.get("worktree") and not it.get("merged"):
+            unmerged = event["verdict"] and it.get("worktree") and not it.get("merged")
+            if unmerged and verified:
                 if not granted:
                     head = landed_head(root, it)
                 if head and (not granted or it == before):
                     event["merged"] = head
+            elif unmerged:
+                event.update(yes_to_run(root, it, event))
             wq._append(root, event)
         late = wq.settle(root).get("not_updated")
         out = {"not_updated": late} if late else {}
-        if verified and event["verdict"] and it.get("worktree") and not it.get("merged") and not event.get("merged"):
+        if unmerged and not event.get("merged"):
             from .accept import merge_not_recorded
-            if say := merge_not_recorded(root, [item_id]):
+            if say := merge_not_recorded(root, [item_id])[0]:
                 out["not_merged"] = {"ids": [item_id], "next": say}
         return out or None
     return unsure

@@ -7,12 +7,15 @@ record file always lets the next accept through.
 is refused (exit 2, `busy`) and changes nothing; the preview `ccx undo` still works.
 Real processes (the accept is killed for real: only the one this test started), git in temp folders."""
 import json
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 from test_accept_lock_1212 import BUSY, LockEnv, wait_for
 from test_queue_accept import git
 
+from ccx import ledger
 from ccx import queue as wq
 from ccx.config import Paths
 
@@ -102,6 +105,28 @@ class TestKilledInTheCheck(KilledEnv):
         self.assertEqual([x["id"] for x in out["accepted"]], [q2], out)
         self.assertNotIn("unfinished", out)
 
+    def test_a_yes_to_a_repair_does_not_stand_in_for_the_check(self):
+        """#1521, the piece was rejected and repaired before the accept that was cut off; said from another folder."""
+        q1, _, _ = self.killed()
+        p, run = Paths(self.hub), wq.load(self.work)["items"][q1]["run"]
+        wait = wq.add(self.work, "after", "goes on from it", deps=[q1])["id"]
+        wq.update(self.work, q1, verdict=False, verdict_run=run)
+        new = "2099" + run[4:]
+        rec = {**ledger.load_run(p, run), "run_id": new, "resumed_from": run, "ts": time.time()}
+        (p.runs / run / "run.json").write_text(json.dumps({**ledger.load_run(p, run), "verdict": {"ok": False}}),
+                                               encoding="utf-8")
+        (p.runs / new).mkdir()
+        (p.runs / new / "run.json").write_text(json.dumps(rec), encoding="utf-8")
+        other = self.work.parent / "elsewhere"
+        other.mkdir()
+        said = json.loads(subprocess.run(
+            [sys.executable, str(self.ccx_entrypoint), "verify", new, "--ok", "1", "--note", "right"], cwd=other,
+            env=self.env, capture_output=True, encoding="utf-8").stdout)
+        self.assertIn(f'`ccx q accept {q1} --cwd "', said["not_merged"]["next"])
+        q = wq.judged(p, wq.load(self.work))
+        self.assertEqual((q["items"][q1]["verdict"], q["items"][q1].get("merged")), (True, None))
+        self.assertNotIn(wait, [x["id"] for x in wq.ready(q)])
+
     def test_a_yes_meanwhile_does_not_stand_in_for_the_check(self):
         """#1521: the merge is in the branch, but nothing passed on it: a verdict records no merge, what waits on the
         piece does not start, and the accept still runs the check that was cut off."""
@@ -117,9 +142,8 @@ class TestKilledInTheCheck(KilledEnv):
                     q = wq.load(self.work)
                     self.assertFalse(q["items"][q1].get("merged"), said)
                     self.assertNotIn(wait, [x["id"] for x in wq.ready(q)])
-                    if status == "unverified" or way == "done":
-                        self.assertIn(f"`ccx q accept {q1}`", said["not_merged"]["next"])
-                        self.assertIn("cut off", said["not_merged"]["next"])
+                    self.assertIn(f"`ccx q accept {q1}`", said["not_merged"]["next"])
+                    self.assertIn("cut off", said["not_merged"]["next"])
                     out = self.next_accept(q1, "--check", FAIL, code=2)
                     self.assertEqual([x["id"] for x in out.get("rolled_back", [])], [q1], out)
                 self.tearDown()

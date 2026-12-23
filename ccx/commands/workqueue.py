@@ -233,14 +233,15 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif wq.repair_to_judge(it):
             row += f" next: {wq.repair_next(it)}"
         elif unm and it.get("verdict") is None and i not in loose:
-            # one order, the same as ccx ui: your verdict on the run first, then the merge. Not `q done` (#1219):
-            # that one lets what waits on the piece start before its work is merged
+            # one order, the same as ccx ui: your verdict on the run first, then the merge (#1219)
             if it.get("run") and assess(rec)["decision"] != "accepted":
                 row += f" next: read its changes, ccx verify {it['run']} --ok 1, then ccx q accept {i}"
             else:
                 row += f" next: ccx q accept {i}"
         elif unm and it.get("verdict") is False:
             row += " rejected: not merged"
+        elif unm and not Path(it["worktree"]).exists():
+            row += f" its worktree is gone: ccx q accept {i} says how to go on"
         elif unm:
             row += f" next: ccx q accept {i}"
         elif st == "dep_blocked" and it.get("blocked_by"):
@@ -534,7 +535,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`)."""
     rec, live = None, None
     published = finished = False
-    earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started
+    earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started,
+    if wq.preserve_branch(it):                                            # with where that run's work is (#1219)
+        earlier |= {"worktree": it["worktree"], "branch": it.get("branch"), "left_branches": it.get("left_branches", [])}
 
     def stale():
         return {"id": it["id"], "status": "ignored", "why": "stale_receipt"}
@@ -1226,9 +1229,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
             first = q["items"][part[0]]
             more = f" (also only part done: {','.join(part[1:])})" if part[1:] else ""
             steps.append(f"{part[0]} holds the pieces that share a file with it{more}; "
-                         + _partial_next(part[0], first.get("run") or "<run>", first.get("worktree"))
-                         + ("; `ccx q done` alone already releases them, so accept the branch first"
-                            if first.get("worktree") else ""))
+                         + _partial_next(part[0], first.get("run") or "<run>", first.get("worktree")))
         steps += [f"{x}: {no[x]}" for x in dict.fromkeys(x for w in waits for x in w.get("rejected", []))]
         out["next"] = "; ".join([*steps, "then `ccx q run` again"])
     waited_on = {x for w in waits for x in w["on"]}
@@ -1484,7 +1485,8 @@ def register(sub) -> None:
         r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent share at "
                        "most N sub-sessions, one item after another (default: [lanes] default, 0 = off)")
         r.add_argument("--gate", action="store_true", help="an item's dependents start only after your verdict "
-                       "on it (`ccx q done <id> --ok 1`), not as soon as its run reports done (default: off)")
+                       "on it (`ccx q done <id> --ok 1` or `ccx verify RUN --ok 1`; a worktree piece also needs its "
+                       "merge), not as soon as its run reports done (default: off)")
         r.add_argument("--from", dest="caller")
         r.add_argument("--force", action="store_true", help="delegate even with routing.mode off")
         r.add_argument("--approved", action="store_true", help="the person said yes to this dispatch (passes an "

@@ -148,8 +148,10 @@ class TestWorktrees(QEnv):
             self.assertIn(res[i]["run"], log)                       # one commit on its branch
         self.assertEqual(out["waiting"][0]["id"], after["id"])
         self.assertEqual(set(out["waiting"][0]["worktrees"]), set(w))
-        for i in w:
-            self.q("done", i, "--ok", "1")                          # merged by the lead, then accepted
+        for i in w:                                                 # merged by the lead, then accepted
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "-m", "by hand",
+                            res[i]["branch"]], cwd=self.work, check=True)
+            self.q("done", i, "--ok", "1")
         out = self.q("run")
         self.assertEqual([r["id"] for r in out["results"]], [after["id"]])
         self.assertNotIn("worktree", out["results"][0])             # a lone writer works in the project, as before

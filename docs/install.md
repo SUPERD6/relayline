@@ -362,7 +362,8 @@ ccx q add --plan plan.json            # a whole plan: {"tasks": ...} or task-spl
 ccx q add ... --request-id KEY        # not sure an earlier `q add` arrived? ask again with the same KEY: what is already
                                       # queued is returned (failed or done too: it is not run again), not added twice;
                                       # the same KEY for other work, or for a changed plan file, is refused
-ccx q run --gate                      # dependents start only after `ccx q done <id> --ok 1` (default off); parallel
+ccx q run --gate                      # dependents start only after your yes (`ccx verify RUN --ok 1` or `ccx q done
+                                      # <id> --ok 1`; default off); parallel
                                       # writers get worktrees (clean checkout only), and what waits on one waits for
                                       # your merge + verdict; a piece whose dependency failed is marked dep_blocked
                                       # retry in a result means the next q run tries again. Before manual takeover,

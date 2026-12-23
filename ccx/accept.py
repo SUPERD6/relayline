@@ -132,7 +132,8 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         if it.get("verdict") is True:
             return "already accepted"
         return f"its work is already in the project folder (no branch to merge): `ccx q done {it['id']} --ok 1`"
-    if it.get("verdict") is True and not cut_off and not wq.awaiting_merge(it) and branch_landed(root, it):
+    if (it.get("verdict") is True and not cut_off and not wq.awaiting_merge(it) and branch_landed(root, it)
+            and (not it.get("worktree") or not Path(it["worktree"]).exists() or worktree_clean(it))):
         return "already accepted (its branch is already in the checked-out branch)"
     if rec is None:
         return f"its run record ({it.get('run')}) is missing"
@@ -157,7 +158,8 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
     if not it.get("worktree"):
         return None  # explicitly named unverified piece, already in the project
     if not Path(it["worktree"]).exists() or autonomy._git(Path(it["worktree"]), "rev-parse", "HEAD")[0] != 0:
-        return f"its worktree is gone ({it['worktree']})"
+        return f"its worktree is gone ({it['worktree']})" + ("" if cut_off else (
+            f"; when its work is in the project (merged by hand, or you did it yourself): `ccx q done {it['id']} --ok 1`"))
     branch, why = autonomy.run_branch(p, rec, Path(it["worktree"]), rec["run_id"])   # #384: what accept merges
     if not branch:
         return off_branch(p, it, why)
@@ -380,12 +382,15 @@ def more_than_shown(p, root: Path, it: dict, tip: str, sha: str | None = None, *
             f"2.38; 比不出合进去会改什么). {by_hand()}")
 
 
+def worktree_clean(it: dict) -> bool:
+    return autonomy._git(Path(it["worktree"]), "status", "--porcelain", "--untracked-files=normal") == (0, "")
+
+
 def landed_head(root: Path, it: dict) -> str | None:
     """Record a hand merge only for a clean piece with commits beyond its original fork, and not while an accept or L2
     merge holds the landing lock: its merge may still be taken back. An accept that was killed holds no lock, but its
     record says that the merge it left was never checked (#1521)."""
-    wt = Path(it["worktree"])
-    if wt.exists() and autonomy._git(wt, "status", "--porcelain", "--untracked-files=normal") != (0, ""):
+    if Path(it["worktree"]).exists() and not worktree_clean(it):
         return None
     # After a merge, merge-base can be the branch tip itself. Use the pre-run snapshot instead.
     p, run = paths(), it.get("run")
@@ -405,22 +410,26 @@ def landed_head(root: Path, it: dict) -> str | None:
     return head if autonomy._git(root, "rev-parse", "--verify", "HEAD") == (0, head) else None
 
 
-def merge_not_recorded(root: Path, ids: list[str]) -> str | None:
+def merge_not_recorded(root: Path, ids: list[str]) -> tuple[str | None, list[str]]:
     """What to do after a verdict whose merge could not be recorded, because another accept or merge is running, or
-    because the merge in the branch is one that a cut-off accept left unchecked (#1521)."""
+    because the merge in the branch is one that a cut-off accept left unchecked (#1521); and the pieces this is about."""
     p, top = paths(), _top(root)
+
+    def named(these: list[str]) -> str:
+        """`ccx verify` takes a run id, so it may have been typed in another project's folder."""
+        return " ".join(these) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd "{root}"')
     if not landing.landing_busy(p, top):
         items = wq.load(root)["items"]
         cut = [i for i in ids if i in items and unfinished.of_piece(p, root, top, items[i])]
+        if not cut:
+            return None, []
         return (f"an accept of {', '.join(cut)} was cut off after its merge, before the check on it ended: your "
                 "verdict is written, but it does not count as merged and what waits on it does not start until "
-                f"`ccx q accept {' '.join(cut)}` has run that check (上次验收在检查途中断了：你的结论已记下，但要再运行一次"
-                "这条命令、检查通过，才算合并)") if cut else None
-    # `ccx verify` takes a run id, so it may have been typed in another project's folder.
-    named = " ".join(ids) + ("" if canonical(Path.cwd()) == canonical(root) else f' --cwd "{root}"')
+                f"`ccx q accept {named(cut)}` has run that check (上次验收在检查途中断了：你的结论已记下，但要再运行一次"
+                "这条命令、检查通过，才算合并)"), cut
     return ("another merge into this project is running and may still be taken back, so no merge was recorded "
             "(另一个合并还在进行，可能被撤回，所以没有记成已合并). Once it has finished, land what is still not merged "
-            f"with `ccx q accept {named}`; for a branch you merged by hand, run `ccx q done {named} --ok 1` again")
+            f"with `ccx q accept {named(ids)}`; for a branch you merged by hand, run `ccx q done {named(ids)} --ok 1` again"), ids
 
 
 def branch_landed(root: Path, it: dict, *, since: str | None = None, at: str = "HEAD") -> bool:
@@ -1106,7 +1115,7 @@ def _decision_error(p, it, q, deps, known) -> tuple[str | None, bool]:
 
 
 def _same_approval(it, current, decision, merged):
-    """Allow only the exact effect of q done --ok 1 on the delivery being checked."""
+    """Allow only the exact effect of a yes to the delivery being checked (`q done`, or `verify` on its run)."""
     if current == it or not current or current.get("verdict") is not True:
         return False
     verdict = decision.verdict
@@ -1115,6 +1124,8 @@ def _same_approval(it, current, decision, merged):
     expected = {**it, **wq.verdict_fields(it, True), "updated": current.get("updated")}
     if merged and current.get("merged"):
         expected["merged"] = merged
+    if current.get("verified_run") == it.get("run"):         # the yes waits for this very merge (held_for_merge)
+        expected["verified_run"] = it.get("run")
     return current == expected
 
 

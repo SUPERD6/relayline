@@ -55,7 +55,7 @@ class TestSettleBusy(VerdictEnv):
                 self.ccx("q", "run", "--cwd", str(self.work))               # what the message promises
                 items = wq.load(self.work)["items"]
                 self.assertEqual(items[whole]["status"], "done")
-                if name == "verify":            # its files are still on a branch: `q accept` comes first
+                if name != "accept":            # its files are still on a branch: `q accept` comes first
                     continue
                 self.assertTrue([x for x in items.values() if x["deps"] == [whole] and x.get("run")], "never started")
 

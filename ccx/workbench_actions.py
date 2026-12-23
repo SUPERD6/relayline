@@ -332,8 +332,9 @@ class Clerk:
                                       code="queue_not_updated", queue_id=item["id"], run_id=rid, changed=changed,
                                       gone=not now, status=now.get("status"),
                                       bound=workbench._bound_run(now) or None)
-                queue._append(root, {"ev": "update", "id": item["id"], **queue.verdict_fields(now, ok),
-                                     **(queuerules.cut_off(root, now) if ok else {})})
+                fields = queue.verdict_fields(now, ok)
+                queue._append(root, {"ev": "update", "id": item["id"], **fields,
+                                     **queuerules.yes_to_run(root, now, fields)})
             out.update(queue.settle(root))
         ability.after_verdict(self.p)
         saved = ledger.load_run(self.p, rid).get("verdict") or {}

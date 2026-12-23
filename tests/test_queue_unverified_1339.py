@@ -106,9 +106,17 @@ class TestUnverified(QEnv):
             self.assertEqual(bool(evidence(r)), right, r)
 
     def test_a_part_judged_wrong_does_not_close_its_parent_as_done(self):
-        """#1366"""
+        """#1366: also a part that was `done` already, because its check had passed."""
+        for before in ("unverified", "done"):
+            with self.subTest(before):
+                self.part_judged_wrong(before)
+                self.tearDown()
+                self.setUp()
+
+    def part_judged_wrong(self, before):
         w = self.writer()
         rid = self.q("run")["results"][0]["run"]
+        queue.update(self.work, w, status=before)
         big = queue.add(self.work, "big", "all of it", status="split")["id"]
         queue.update(self.work, w, parent=big)
         dep = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", big)["id"]

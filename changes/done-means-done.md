@@ -6,10 +6,15 @@
 - A yes to an older repair of a rejected piece no longer approves the piece when a newer run of it exists, or when that
   one cannot be read: `not_updated` names the run to look at. A repair started again from the first run is recognized as
   well (#1652).
-- `ccx q ls` and the page tell you to judge the run of a finished worktree piece (`ccx verify RUN --ok 1`) and then to
-  merge it, instead of `ccx q done`, after which the pieces that wait on it would have started without its files. The
-  queue learns that verdict also when the check of the piece had passed; before, it reached only unverified pieces
-  (#1219).
+- What waits on a worktree piece starts only once its work is merged, whatever state the piece was in when you accepted
+  it. `ccx q done ID --ok 1`, which `ccx q ls` told you to run before the merge, let it start without those files. When
+  you merge by hand after that yes, or git cannot show the merge (an edited squash, work you did yourself, files left in
+  the worktree), say `ccx q done ID --ok 1` once more; when the worktree is gone, once is enough. The answer says what
+  still waits (#1219).
+- `ccx q accept` lands work that is only uncommitted in the piece's worktree, as after a `ccx resume`; it refused it as
+  "already accepted" (#1221).
+- The queue learns `ccx verify RUN --ok 1` also for a piece whose check had passed; before, it reached only unverified
+  pieces. So under `ccx q run --gate` it releases what waits on a piece in the project folder (#1219).
 - A write run that `--max-usd` stopped before its review or a fix round leaves its piece `unverified` until you accept
   it, also when its check passed; the queue said `done` while `ccx q accept` refused the same piece. Naming such a
   worktree piece in `ccx q accept` is that acceptance, as for any unverified piece (#1367).

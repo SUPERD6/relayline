@@ -44,7 +44,9 @@ def test_resume_still_takes_the_new_run(root, monkeypatch, failed, capsys):  # n
                                    holds.Held("look at .git/config first"),
                                    delegate.NotInstalled("codex is not installed")])
 def test_a_start_that_came_to_nothing_leaves_the_piece_its_run(root, monkeypatch, failed, error):  # noqa: F811
+    """Its worktree too: a yes to that work waits for the merge (#1219)."""
     meanwhile = []
+    wq.update(root, "q1", worktree=str(root / "tree"), branch="ccx/one")
 
     def run(req, p):
         meanwhile.append(items(root)["q1"]["run"])
@@ -53,6 +55,7 @@ def test_a_start_that_came_to_nothing_leaves_the_piece_its_run(root, monkeypatch
     workqueue._one(items(root)["q1"], root, "claude", paths(), {})
     it = items(root)["q1"]
     assert (meanwhile, it["status"], it["run"], it["live"]) == ([None], "todo", failed, None)
+    assert (it["worktree"], it["branch"], it["left_branches"]) == (str(root / "tree"), "ccx/one", [])
 
 
 def test_one_held_before_its_first_attempt_leaves_it_too(root, monkeypatch, failed):  # noqa: F811

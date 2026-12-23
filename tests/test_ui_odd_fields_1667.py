@@ -43,7 +43,8 @@ def test_the_page_as_it_is(hub):
     assert page(hub) == (0.5, ["One"], {})
 
 
-@pytest.mark.parametrize("field", [{"cost_usd": "n/a"}, {"cost_usd": ["1"]}, {"run": [RID]}, {"run": {"a": 1}}], ids=str)
+@pytest.mark.parametrize("field", [{"cost_usd": "n/a"}, {"cost_usd": ["1"]}, {"run": [RID]}, {"run": {"a": 1}},
+                                   {"worktree": ["x"]}, {"worktree": 5}], ids=str)
 def test_a_queue_line(hub, field):
     append(wq.journal(hub[1]), ev="update", id="q1", **field)
     assert page(hub) == (0.5, ["One"], {"queue.jsonl": 1})

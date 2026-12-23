@@ -853,23 +853,24 @@ def test_env_failure_without_a_reason_has_no_empty_brackets(server):
             assert "{err}" not in strings[lg][key] and "（）" not in strings[lg][key] and "()" not in strings[lg][key]
 
 
-def test_the_merge_button_comes_once_the_run_was_judged(tmp_path):
-    """#1219: the verdict is on the piece's run; the piece itself is settled by its merge."""
+def test_the_merge_is_asked_for_once_the_run_was_judged(tmp_path):
+    """#1219: the verdict is on the piece's run (which the queue then knows); the merge settles the piece."""
     wt = tmp_path / "wt"
     wt.mkdir()
     rec = {"run_id": "r1", "state": "finished", "mode": "write", "ok": True, "to": "codex", "attempts": [],
            "result": {"status": "done"}, "check": {"cmd": "x", "passed": True, "exit": 0}}
-    q = {"items": {"q1": {"id": "q1", "title": "x", "status": "done", "run": "r1", "worktree": str(wt),
-                          "agent": "codex"}}, "order": ["q1"]}
     rd = ui.Reader(Paths(tmp_path / "hub"))
-    for verdict, act, merge in ((None, True, False), ({"ok": True}, False, True), ({"ok": False}, False, False)):
-        rec["verdict"] = verdict
-        pc = ui._queue_pieces(rd, tmp_path, q, {"r1": rec}, {}, time.time())[0]
-        assert bool(pc["act"]) is act, verdict
-        if act:                                         # not `ccx q done`: what waits on q1 would start before the merge
-            assert pc["act"]["buttons"][0]["argv"][:5] == ["ccx", "verify", "r1", "--ok", "1"]
-            assert pc["act"]["then"] == "ccx q accept q1"
-        assert ("b_q_merge" in [b["label"] for b in pc["ctl"]]) is merge, verdict
+
+    def first(**said):
+        it = {"id": "q1", "title": "x", "status": "done", "run": "r1", "worktree": str(wt), "agent": "codex", **said}
+        pc = ui._queue_pieces(rd, tmp_path, {"items": {"q1": it}, "order": ["q1"]}, {"r1": rec}, {}, time.time())[0]
+        return pc["status"], pc["act"] and pc["act"]["buttons"][0]["argv"][:5]
+    # not `ccx q done`: what waits on q1 would start before the merge
+    assert first() == ("review", ["ccx", "verify", "r1", "--ok", "1"])
+    rec["verdict"] = {"ok": True}
+    assert first(verdict=True, verified_run="r1") == ("review", ["ccx", "q", "accept", "q1", "--cwd"])
+    rec["verdict"] = {"ok": False}
+    assert first(verdict=False, verified_run="r1") == ("fail", None)
 
 
 def test_merge_button_after_the_verdict_runs_q_accept_in_the_background(tmp_path):

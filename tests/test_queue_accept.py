@@ -743,7 +743,7 @@ class TestPipelineEndToEnd(AcceptEnv):
             run = self.items()[i]["run"]                                    # verdict first, as in ccx ui
             self.assertIn(f"next: read its changes, ccx verify {run} --ok 1, then ccx q accept {i}", ls)
         self.ccx("verify", self.items()[w[0]]["run"], "--ok", "1")          # the first step as it is written
-        self.assertIsNone(self.items()[w[0]].get("verdict"))                # releases nothing before the merge (#1219)
+        self.assertTrue(wq.awaiting_merge(self.items()[w[0]]))              # releases nothing before the merge (#1219)
         self.assertIn(f"next: ccx q accept {w[0]}", self.ccx("q", "ls").stdout)
         acc = self.accept("--all-ready")
         self.assertEqual([x["id"] for x in acc["accepted"]], w)

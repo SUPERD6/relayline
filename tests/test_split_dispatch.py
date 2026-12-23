@@ -157,7 +157,7 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
             {"id": "fix", "title": "make fix.txt", "minutes": 20, "files": ["fix.txt"], "to": "claude",
              "brief": "Create fix.txt. FAILONCE", "check": has("fix.txt")},
             {"id": "skip", "title": "make skip.txt", "minutes": 20, "files": ["skip.txt"], "to": "claude",
-             "brief": "Create skip.txt. FAILONCE", "check": has("skip.txt")},       # the counter-example, below
+             "brief": "Create skip.txt. FAILONCE", "check": has("skip.txt")},       # resumed but not committed, below
             piece("after", "after.txt", deps=("fix",), to="codex"),
             piece("reader", "reader.txt", deps=("plain",), to="codex")]}
         # #1337: one failure is final here, so the lead's manual resume below is the only retry (not the queue's)
@@ -199,15 +199,15 @@ class TestLandingWithoutAPassedCheck(SplitEnv):
         self.assertEqual([x["id"] for x in last["results"]], [ids["after"]])
         self.assertTrue((self.work / "fix.txt").exists())
 
-        # why the commit comes first: resumed but not committed, `q accept` takes the piece for already landed (#1221)
+        # resumed but not committed: the accept still sees the work and lands it, not "already accepted" (#1221)
         run, wt = self.items()[ids["skip"]]["run"], Path(self.items()[ids["skip"]]["worktree"])
         self.assertFalse((wt / "skip.txt").exists())
         r = self.ccx("resume", run, "WRITE[skip.txt=skipped]")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.q("done", ids["skip"], "--ok", "1", "--note", "resumed, not committed")
-        refused = self.ccx("q", "accept", ids["skip"])
-        self.assertIn("already accepted", refused.stdout + refused.stderr)
-        self.assertFalse((self.work / "skip.txt").exists())
+        landed = self.q("accept", ids["skip"])
+        self.assertEqual([x["id"] for x in landed["accepted"]], [ids["skip"]], landed)
+        self.assertEqual((self.work / "skip.txt").read_text(encoding="utf-8"), "skipped")
 
     def test_default_limit_manual_takeover_lands_once_and_releases_dependent(self):
         plan = {"title": "manual takeover", "pieces": [
