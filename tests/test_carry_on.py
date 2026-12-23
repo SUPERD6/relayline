@@ -2,6 +2,7 @@
 Fake CLIs and made-up session files; processes are really started and really ended, no timing is taken for an answer."""
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -248,8 +249,9 @@ class TestWhatIsCarriedOn(Case):
         (self.work / "src").mkdir()
         here, note = "here", temp.parent / "gone" / "note.md"
         tool = self.work.parent / ".pyenv"                                       # a clone, as ~/.nvm is one
+        drafts = self.work.parent / ".gemini" / "brain" / "1" / "scratch"
         dots = self.work.parent / ".dotfiles"                                   # the person's own, hidden or not
-        for d in (dots / ".git", tool / ".git", tool / "bin", self.work / ".venv" / "bin"):
+        for d in (drafts, dots / ".git", tool / ".git", tool / "bin", self.work / ".venv" / "bin"):
             d.mkdir(parents=True)
         (tool / "bin" / "x").write_text("", encoding="utf-8")
         try:
@@ -276,7 +278,19 @@ class TestWhatIsCarriedOn(Case):
                 (self.ran("make -f $PWD/Makefile"), here),
                 (self.ran(f"cd {beside} && git status"), beside), (self.ran(f"git -C {beside} log", "make"), here),
                 (self.ran(".venv/bin/python -m pytest", '. "$NVM_DIR/nvm.sh"; make', "~/.pyenv/bin/x a.py"), here),
+                # variables it set itself, once and to something fixed; the first is how a real stop looked (its own drafts)
+                (self.ran(f"$mut = '{drafts}'; New-Item -ItemType Directory -Force -Path $mut | Out-Null; Copy-Item a.py $mut; "
+                          "(Get-Content a.py) -replace '\\.lower\\(\\)', '' | Set-Content \"$mut/a.py\"; "
+                          'python -m pytest -q "$mut/test_a.py"; Write-Output "MUT=$LASTEXITCODE"'), here),
+                (self.ran(f'D="{self.work}/src"\nsed -i s/a/b/ "$D/a.py"'), here),
+                (self.ran('D=$(git rev-parse --show-toplevel); sed -i s/a/b/ "$D/src/a.py"'), here),
+                (self.ran(f'D="{beside}"; cd "$D" && make', f'cd "{beside}" && make'), None),       # it began here
                 # not known
+                (self.ran(f'D="{beside}"; sed -i s/a/b/ "$D/a.py"'), None),
+                (self.ran('D=src; D=$1; sed -i s/a/b/ "$D/a.py"'), None),
+                (self.ran('test -d src || D=src; sed -i s/a/b/ "$D/a.py"'), None),
+                (self.ran('for D in src ..; do sed -i s/a/b/ "$D/a.py"; done; D=src', "make"), None),
+                (self.ran('D=src/x; sed -i s/a/b/ "${D%/*}/a.py"'), None),
                 (self.ran("cd $WT && make"), None), (self.ran("cd ~/not-there && make"), None),
                 (self.ran("cd - && make"), None), (self.ran("cd gone && make", "make"), None),
                 (self.ran(f"git worktree add {up}; cd {up} && make"), None),
@@ -379,6 +393,41 @@ class TestWhatIsCarriedOn(Case):
         self.assertIn("The person says that this is the folder", said)
         self.assertNotIn("Then, or when", said)
         self.assertIn("Only when nothing of what it did is here", said)
+
+    def test_the_likely_folders_are_given_each_with_its_command(self):
+        """The commands of the refusal, as printed, start it in the folder they name."""
+        inside, beside, _, _ = self.trees()
+        words = "mind the $HOME of it"
+
+        def lines(*args):
+            r = self.ccx(*TO_CODEX, *args)
+            self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+            said = json.loads(r.stdout)["error"]
+            return said, [shlex.split(x.replace("\\", "/")) for x in r.stderr.splitlines() if x.startswith("  ccx ") and x in said]
+        for i, (did, places, says) in enumerate((
+                (self.ran("make") + self.edited(beside / "a.py", beside / "b.py"), [self.work, beside],
+                 "the first being this folder"),
+                (self.edited(inside / "a.py") + self.ran(*[f'cd "{beside}" && make {n}' for n in range(4)]), [beside, inside],
+                 "in one of these: when"),
+                (self.ran(f'cd "{beside}" && make', "cd $WT && make"), [beside], "points to"),
+                (self.ran("make", "cd $WT && make"), [self.work], "points to this folder"),
+                (self.ran("cd $WT && make"), [self.work], "When you know it was in this folder"))):
+            sid = f"{i}" + OTHER[1:]
+            self.claude([*claude_lines(*did), QUOTA_CLAUDE], sid=sid)
+            with self.subTest(i):
+                said, given = lines("--carry-on", *(["claude", "--cwd", self.cwd] if not i else [f"claude:{sid}"]), words,
+                                    "--label", "a b")
+                self.assertIn(says, said)
+                self.assertEqual([x[x.index("--cwd") + 1] for x in given], [str(x.resolve()).replace("\\", "/") for x in places])
+                for x in given:
+                    self.assertEqual((x[:2], x.count("--cwd"), x[x.index("--label") + 1]), (["ccx", "run"], 1, "a b"))
+                    self.assertIn(words, x)
+                out = json.loads(self.ccx(*given[0][1:]).stdout)
+                rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
+                self.assertEqual((out["ok"], Path(rec["cwd"]).resolve()), (True, places[0].resolve()))
+                self.assertIn(words, self.calls()[-1]["prompt"])
+        said, given = lines("--carry-on", f"claude:{sid}", "it's\n$x")         # cannot be written for both shells
+        self.assertIn("    (add the rest of what you gave)", said)
 
     def mode(self, *args, **env):
         """(mode of the run, what was said before it)"""

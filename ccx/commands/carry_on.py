@@ -103,7 +103,7 @@ def begin(p, a, held) -> dict | None:
         _stopped(tool, session, st)
     sure = here is None and bool(a.cwd and a.carry_on.partition(":")[2])        # both named: the person knows it is here
     if not sure:
-        _of_here(tool, session, here, place, cwd)
+        _of_here(a, tool, session, here, place, cwd, [] if here or place else whereabouts.likely(tool, f, cwd, st))
     if not a.again:
         _not_yet(p, tool, session, takeover.stopped_at(st, f))
     if a.bg:
@@ -279,16 +279,52 @@ def _stopped(tool: str, session: str, st: dict | None) -> None:
                      "edits, so nothing was started: make sure it is stopped, then add --old-stopped")
 
 
-def _of_here(tool: str, session: str, here: bool | None, place: Path | None, cwd: Path) -> None:
+def _of_here(a, tool: str, session: str, here: bool | None, place: Path | None, cwd: Path, maybe: list[Path]) -> None:
     if here:
         return
     tree = folderhold.tree(cwd)[0]
+    lines = "\n".join(f"  {_line(a, tool, session, x)}" for x in ([place] if place else maybe or [tree]))
+    # the answer is JSON, where a quote and a backslash are written differently: here they can be copied
+    print("ccx: nothing was started. " + (f"It was at work in {place}; to go on there:" if place else
+          "To go on in the folder you know it was in:") + f"\n{lines}", file=sys.stderr, flush=True)
     if place:
-        raise ValueError(f"{tool}'s conversation {session} was at work in {place}, not in {tree}. Nothing was started: "
-                         f"--carry-on {tool}:{session} --cwd \"{place}\" goes on with it there")
+        raise ValueError(f"{tool}'s conversation {session} was at work in {place}, not in {tree}. Nothing was started. "
+                         f"This goes on with it there:\n{lines}")
+    here = [os.path.normcase(x) == os.path.normcase(tree) for x in maybe]
+    seems = ("Most of what it did seems to have been in one of these" + (", the first being this folder" if here[0] else "")
+             + ": when you know which it was, run its line" if len(maybe) > 1 else
+             f"What can be told points to {'this folder' if here[0] else maybe[0]}: when you know it was there, run" if maybe else
+             "When you know it was in this folder, run")
     raise ValueError(f"ccx cannot tell in which one folder {tool}'s conversation {session} was at work. Nothing was "
-                     f"started. When you know it was this one, say so: --carry-on {tool}:{session} --cwd \"{tree}\". Else "
-                     + BY_HAND.format(tool=tool, session=session))
+                     f"started. {seems}\n{lines}\nElse {BY_HAND.format(tool=tool, session=session)}")
+
+
+def _line(a, tool: str, session: str, folder: Path) -> str:
+    """The command as it was typed, with the conversation and the folder named, to be pasted into bash or PowerShell."""
+    named = f'--carry-on {tool}:{session} --cwd {_quoted(str(folder), True) or chr(34) + str(folder) + chr(34)}'
+    typed, out, i = sys.argv[1:], [], 0
+    if "--carry-on" not in [x.partition("=")[0] for x in typed]:        # not typed so (an option cut short)
+        typed = ["run", "--carry-on", tool, "--to", a.to]
+    while i < len(typed):
+        name, given, _ = typed[i].partition("=")
+        if name in ("--carry-on", "--cwd"):
+            i += 1 if given else 2
+            out += [named] if name == "--carry-on" else []
+            continue
+        out.append(_quoted(typed[i]))
+        i += 1
+    if None in out or len(" ".join(x or "" for x in out)) > 600:
+        return f"ccx run {named} --to {a.to}    (add the rest of what you gave)"
+    return "ccx " + " ".join(out)
+
+
+def _quoted(word: str, always: bool = False) -> str | None:
+    """`word` as bash and PowerShell both read it; None when there is no such way."""
+    if not always and re.fullmatch(r"[\w./:=+-]+", word):
+        return word
+    if not re.search(r'["$`!\n]|\\$|\\\\', word):
+        return f'"{word}"'
+    return None if re.search(r"['\n]", word) else f"'{word}'"
 
 
 def _not_yet(p, tool: str, session: str, since: float) -> None:

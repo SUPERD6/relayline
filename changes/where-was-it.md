@@ -1,0 +1,6 @@
+### Changed
+- `ccx run --carry-on` finds the folder also when a command set a variable to a fixed path and used it (`$d = 'C:\drafts'; ... "$d\a.py"`),
+  which stopped a real take-over of an Antigravity conversation. Only a value given once, on no condition and read the same by bash and
+  PowerShell is used; everything else is still "cannot tell".
+- When it cannot tell, the answer lists the one or two folders most of the work seems to have been in (the one you are in first when it
+  is among them), each with the whole command to go on there; the commands are printed on stderr too, ready to be copied.
