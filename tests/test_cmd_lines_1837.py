@@ -15,13 +15,14 @@ ROOT = Path(__file__).resolve().parent.parent
 THREE = "one\ntwo\nthree"
 C, S = r"C:\WINDOWS\system32\cmd.exe", r"C:\a b\bin\ccx.cmd"
 CUT = "only the first line of the text arrived"
+MAYBE = "it cannot be seen whether the whole text arrived"
 
 
-def got(line, *args):
+def got(line, *args, raw=""):
     try:
-        return cmdline.whole(list(args), line)
+        return cmdline.whole(list(args), line, raw)
     except ValueError as e:
-        return str(e)[:len(CUT)]
+        return CUT if str(e).startswith(CUT) else MAYBE if MAYBE in str(e) else str(e)
 
 
 @pytest.mark.parametrize("line, args, want", [
@@ -47,7 +48,7 @@ def got(line, *args):
     (f'{C} /c "ccx now|find "x\ny""', ["now"], ["now"]),
     # a window that stays open: its later commands see the line it was opened with
     (f'{C} /k "ccx handoff "one\ntwo""', ["now"], ["now"]), (f'{C} /k "ccx handoff "one\ntwo""', ["handoff"], ["handoff"]),
-    (f'{C} /k "ccx handoff "one\ntwo""', ["handoff", "one"], CUT),
+    (f'{C} /k "ccx handoff "one\ntwo""', ["handoff", "one"], MAYBE),
     # a part is lost and cannot be put back for certain
     (f'{C} /c "ccx handoff "one\ntwo" 2>&1"', ["handoff", "one"], CUT),
     (f'{C} /c "ccx handoff "one\ntwo" > log.txt"', ["handoff", "one"], CUT),
@@ -56,22 +57,43 @@ def got(line, *args):
     (f'{C} /c "ccx handoff > log "one\ntwo""', ["handoff", "one"], CUT),
     (f'{C} /c "ccx handoff "one" && ccx handoff "one\ntwo""', ["handoff", "one"], CUT),
     (f'{C} /c ""{S}" handoff "say \\"a & b\\"\ntwo""', ["handoff", 'say "a '], CUT),
-    (f'{C} /c "cd /d C:\\w && ccx handoff "say \\"hi\\"\ntwo""', ["handoff", 'say "hi"'], CUT),
-    (f'{C} /c "cd x && ccx handoff "at %CD%\ntwo""', ["handoff", "at C:\\w"], CUT),
+    (f'{C} /c "cd /d C:\\w && ccx handoff "say \\"hi\\"\ntwo""', ["handoff", 'say "hi"'], MAYBE),
+    (f'{C} /c "cd x && ccx handoff "at %CD%\ntwo""', ["handoff", "at C:\\w"], MAYBE),
     (f'{C} /v:on /c "ccx handoff "at !CD!\ntwo""', ["handoff", "at C:\\w"], CUT),
-    (f'{C} /c "(ccx handoff "one\ntwo")"', ["handoff", "one"], CUT),
+    (f'{C} /c "(ccx handoff "one\ntwo")"', ["handoff", "one"], MAYBE),
     # a batch file of the person's own that passes on what it was given
-    (f'{C} /c ""C:\\w\\my.cmd" "{THREE}""', ["handoff", "one"], CUT), (f'{C} /c my.cmd "{THREE}"', ["handoff", "note: one --to x"], CUT),
-    (f'{C} /c ""C:\\w\\ccx.bat" "{THREE}""', ["handoff", "one"], CUT), (f'{C} /c ""C:\\w\\ccx.cmd" "{THREE}""', ["handoff", "one"], CUT),
-    (f'{C} /c my.cmd "\ntwo"', ["handoff", ""], CUT), (f'my.cmd "{THREE}"', ["handoff", "one"], CUT),
-    (f'{C} /c "cd /d C:\\w && ccx.cmd handoff "{THREE}""', ["handoff", "one"], CUT),
+    (f'{C} /c ""C:\\w\\my.cmd" "{THREE}""', ["handoff", "one"], MAYBE), (f'{C} /c my.cmd "{THREE}"', ["handoff", "note: one --to x"], MAYBE),
+    (f'{C} /c ""C:\\w\\ccx.bat" "{THREE}""', ["handoff", "one"], MAYBE), (f'{C} /c ""C:\\w\\ccx.cmd" "{THREE}""', ["handoff", "one"], CUT),
+    (f'{C} /c my.cmd "\ntwo"', ["handoff", ""], MAYBE), (f'my.cmd "{THREE}"', ["handoff", "one"], MAYBE),
+    (f'{C} /c "cd /d C:\\w && ccx.cmd handoff "{THREE}""', ["handoff", "one"], MAYBE),
     (f'{C} /c ""{S}" handoff "50%PATH%\ntwo""', ["handoff", "50C:\\bin"], CUT),
     (f'{C} /c ""{S}" handoff one\ntwo"', ["handoff", "one"], CUT),
     (f'{C} /c ""{S}" handoff "one\ntwo', ["handoff", "one"], CUT),
     (f'{C} /c ""{S}" handoff "one\ntwo""', [], CUT),
+    # not in quotes: cmd.exe takes the text itself for commands
+    *((f'{C} /c ""{S}" handoff A{x}B\nC"', ["handoff", y], CUT) for x, y in (("->", "A-"), ("&", "A"), ("|", "A"))),
+    (f'{C} /c "cd x && ccx handoff A->B\nC"', ["handoff", "A-"], MAYBE),
+    (f'{C} /c "cd x && ccx handoff "say \\"a & b\\"\ntwo""', ["handoff", 'say "a '], MAYBE),
+    # cmd.exe takes a % or ! out of what a batch file passes on, and doubles a ^
+    (f'{C} /c my.cmd "50%\ntwo"', ["handoff", "50"], MAYBE), (f'{C} /c my.cmd "a^b\ntwo"', ["handoff", "a^^b"], MAYBE),
+    (f'{C} /v:on /c "cd x && ccx handoff "done!\ntwo""', ["handoff", "done"], MAYBE),
+    (f'{C} /v:on /c "ccx handoff "one\ntwo" --cwd !HOME!"', ["handoff", "one"], CUT),
+    (f'{C} /k "ccx handoff "a\ntwo""', ["handoff"], ["handoff"]),
 ])
 def test_the_rest_is_put_back_or_it_is_refused(line, args, want):
     assert got(line, *args) == want
+
+
+@pytest.mark.parametrize("line, raw, args, want", [
+    # a window, or a batch file: the line that started it does not show what ccx was given
+    (C, 'handoff "one', ["handoff", "one"], MAYBE), (f'{C} /c go.cmd', 'handoff "one', ["handoff", "one"], MAYBE),
+    (f'{C} /c "ccx handoff "%TEXT%""', 'handoff "one', ["handoff", "one"], MAYBE),
+    (f'{C} /c my.cmd "x\ny"', 'handoff "of its own', ["handoff", "of its own"], MAYBE),
+    (C, 'handoff "one" two', ["handoff", "one", "two"], ["handoff", "one", "two"]), (C, "", [], []),
+    (C, 'now --cwd "C:\\a b\\"', ["now", "--cwd", 'C:\\a b"'], ["now", "--cwd", 'C:\\a b"']),
+    (f'{C} /c ""{S}" handoff "5" pipe""', 'handoff "5" pipe"', ["handoff", "5 pipe"], ["handoff", "5 pipe"])])
+def test_what_python_was_given_ends_inside_a_quote(line, raw, args, want):
+    assert got(line, *args, raw=raw) == want
 
 
 def test_a_line_that_could_not_be_read_is_refused():
@@ -93,7 +115,7 @@ def run(*args, **env):
 def test_ccx_stops_before_it_does_anything():
     p = run("handoff", "one", CCX_CMDLINE=f'{C} /c "cd x & ccx handoff "{THREE}""')
     assert p.returncode == 3 and json.loads(p.stdout)["ok"] is False
-    assert CUT in json.loads(p.stdout)["error"] and "--file" in p.stdout
+    assert MAYBE in json.loads(p.stdout)["error"] and "--file" in p.stdout
 
 
 # ---- the real cmd.exe -------------------------------------------------------------------------------------------
@@ -173,10 +195,25 @@ def test_within_a_longer_command_it_is_refused(script, tmp_path):
     assert json.loads(p.stdout) == ["now"], p.stdout + p.stderr
     other.write_text(f'@echo off\r\ncall "{script}" handoff %*\r\n', encoding="utf-8")
     p = subprocess.run([str(other), THREE + " ."], capture_output=True, text=True, encoding="utf-8")
-    assert CUT in p.stdout, (p.stdout, p.stderr)
+    assert MAYBE in p.stdout, (p.stdout, p.stderr)
+    for body, text in (("%*", "50% done\ntwo ."), ("%*", "50%\ntwo ."), ("%*", "a^b\ntwo ."), ("%~1", THREE + " ."), ('"%~1"', "all of it\ntwo ."), ("--to claude %1", 'say "a & b"\ntwo')):
+        other.write_text(f'@echo off\r\ncall "{script}" handoff {body}\r\n', encoding="utf-8")
+        p = subprocess.run([str(other), text], capture_output=True, text=True, encoding="utf-8")
+        assert MAYBE in p.stdout, (body, text, p.stdout, p.stderr)
+    other.write_text(f'@echo off\r\ncall "{script}" handoff "%TEXT%" --to "a b"\r\n', encoding="utf-8")
+    for text, want in (("one\ntwo", None), ("one two", ["handoff", "one two", "--to", "a b"])):
+        p = subprocess.run([str(other)], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "TEXT": text})
+        assert MAYBE in p.stdout if want is None else json.loads(p.stdout) == want, (p.stdout, p.stderr)
+    for command, why in ((f'"{script}" handoff A->B\nC', CUT), (f'cd /d "{tmp_path}" && "{script}" handoff "say \\"a & b\\"\ntwo"', MAYBE),
+                         (f'cd /d "{tmp_path}" && "{script}" handoff "50%\ntwo"', MAYBE)):
+        p = subprocess.run(f'cmd.exe /c "{command}"', capture_output=True, text=True, encoding="utf-8", cwd=tmp_path)
+        shown = p.stdout + "".join(x.read_text(encoding="utf-8") for x in tmp_path.glob("B"))
+        assert why in shown, (command, p.stdout, p.stderr)
+    p = subprocess.run(["cmd.exe", "/q"], input=f'"{script}" handoff "one\ntwo"\n"{script}" now\n', capture_output=True, text=True, encoding="utf-8")
+    assert MAYBE in p.stdout and '["now"]' in p.stdout, (p.stdout, p.stderr)
     p = subprocess.run(f'cmd.exe /c ""{script}" mem add "one" 2>&1 && echo "x\ny""', capture_output=True, text=True, encoding="utf-8")
     assert json.loads(p.stdout.splitlines()[0]) == ["mem", "add", "one"], (p.stdout, p.stderr)
     p = subprocess.run(f'cmd.exe /c ""{script}" handoff "one\ntwo" 2>&1"', capture_output=True, text=True, encoding="utf-8")
     assert CUT in p.stdout, (p.stdout, p.stderr)
     p = subprocess.run(f'cmd.exe /c "cd /d "{tmp_path}" && "{script}" handoff "one\ntwo""', capture_output=True, text=True, encoding="utf-8")
-    assert CUT in p.stdout, (p.stdout, p.stderr)
+    assert MAYBE in p.stdout, (p.stdout, p.stderr)
