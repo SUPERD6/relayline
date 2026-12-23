@@ -132,6 +132,18 @@ def leads(common: Path, more: Iterable[Path] = ()) -> dict[Path, tuple[Path, Pat
     return out
 
 
+def led_away(common: Path, before: dict[Path, tuple[Path, Path] | None]) -> list[tuple[Path, Path]]:
+    """Where git goes now from a working tree of `common`, when it takes that and it is another repository than `leads`
+    said before. Not one that leads back here (`git worktree repair`), nor half a folder (`git worktree add` at work)."""
+    def here(shared: Path, own: Path) -> bool:
+        with suppress(OSError):
+            return os.path.samefile(shared, common) and (
+                os.path.samefile(own, common) or os.path.samefile(own.parent, common / "worktrees"))
+        return False
+    return [dirs for place, dirs in leads(common, before).items()
+            if dirs and dirs != before.get(place) and _git_takes(*dirs) and not here(*dirs)]
+
+
 def _key(path: Path | str) -> str:
     """Two names for one folder on a disk that takes them for the same (macOS keeps the case it was asked with)."""
     return unicodedata.normalize("NFC", str(path)).casefold()
@@ -177,14 +189,14 @@ def _write(f: Path, data: dict) -> None:
 
 
 def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], why: str, run_id: str | None = None,
-         repo: Path | str | None = None, also: Path | str | None = None, ids: Iterable[str] = ()) -> None:
+         repo: Path | str | None = None, also: Iterable[Path] = (), ids: Iterable[str] = ()) -> None:
     """`look_at`: the file or folder a person opens. `names`: what in it, never a value (it can be a secret). `why`: one
     sentence on what happened, without the names. `repo`: the shared git folder as it was, when `cwd` may lead
-    elsewhere by now; `also`: another git folder this is about; `ids`: from `ids_of` before, for a folder that was
+    elsewhere by now; `also`: other git folders this is about; `ids`: from `ids_of` before, for a folder that was
     renamed. Every hold is a record of its own; none replaces another one. When it can be written in none of
     FOLDERS this raises the OSError, and holds for as long as this process runs."""
     at = Path(cwd).resolve()
-    places = [Path(x).resolve() for x in (repo, also) if x]
+    places = [Path(x).resolve() for x in (repo, *also) if x]
     for top, place in _places(at):
         try:
             dirs = _follow(place)
