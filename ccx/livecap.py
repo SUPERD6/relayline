@@ -1,6 +1,7 @@
-"""`--max-usd` and `--max-tokens` while a sub-agent works (#1616): what the attempt in flight has used so far, and whether the cap is reached.
+"""`--max-usd` and `--max-tokens` while a sub-agent works (#1616): is the cap reached with what the attempt in flight has
+used so far (read back by `recover.so_far`)?
 
-What it has used so far is read back by `recover.so_far`. Every request a CLI finished is counted; the one it is waiting for is not, so a run can end one request over its cap.
+Every request a CLI finished is counted; the one it is waiting for is not, so a run can end one request over its cap.
 Where a CLI's usage can be read before its end is said by its adapter (`usage_live`). For one that reports only at the end
 the cap is looked at between the steps, as before, and the run says so before it starts."""
 from __future__ import annotations
