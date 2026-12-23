@@ -261,6 +261,8 @@ def test_an_unclear_ai_can_still_stop_what_it_started(tmp_path, monkeypatch):
     jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
     jobs.p, jobs.actor = Paths(hub=tmp_path), "codex"
     monkeypatch.setattr(jobs, "_sweep", lambda: None, raising=False)
+    monkeypatch.setattr(jobs, "_waits", lambda i: None, raising=False)
+    monkeypatch.setattr(jobs, "_short", lambda i, *record: {"id": i, "state": "stopped"}, raising=False)
     monkeypatch.setattr(jobs, "_record", lambda i: ({"run_id": i}, True), raising=False)
     monkeypatch.setattr(jobs, "_started_here", lambda i, actor: True, raising=False)
     monkeypatch.setattr(jobs, "_ccx", lambda *a: {"stopped": True}, raising=False)

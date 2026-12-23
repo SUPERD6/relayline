@@ -60,6 +60,21 @@ class TestTestReview(Env):
         ledger = Paths(self.hub).ledger.read_text(encoding="utf-8")
         self.assertNotIn("self.assertEqual", ledger)
 
+    def test_the_persons_notes_stay_out_of_what_goes_on_from_a_job_without_them(self):
+        index = Paths(self.hub).memory_index
+        index.parent.mkdir(parents=True, exist_ok=True)
+        index.write_text("# About me\n", encoding="utf-8")
+        self.tiers.write_text('[review]\nmode = "tests"\nfix_rounds = 0\n', encoding="utf-8")
+        for x, env, want in ((2, {}, True), (5, {"CCX_NO_NOTES": "1"}, False)):
+            r = self.ccx("run", "--from", "user", "--to", "codex", "--mode", "write", "--no-fallback", "--no-escalate", "--new",
+                         "--review", "off", "look at x in a.py", env={**env, "FAKE_WRITE": f"{self.work / 'a.py'}=x = 3\n"})
+            before = set(Paths(self.hub).runs.glob("*/prompt.md"))
+            self.ccx("resume", json.loads(r.stdout)["run_id"], "--from", "user", "--review", "on",
+                     f"change x to {x} in a.py", env={"FAKE_WRITE": f"{self.work / 'a.py'}=x = {x}\n", "FAKE_TEST_REVIEW": "pass"})
+            asked = [f.read_text(encoding="utf-8") for f in set(Paths(self.hub).runs.glob("*/prompt.md")) - before]
+            self.assertGreater(len(asked), 1, "the job that goes on and its test reviewer")
+            self.assertEqual(any("User background index" in x for x in asked), want)
+
     def test_confirmed_failure_blocks_with_file_and_real_output(self):
         out, rec, code = self.go("fail", x=4)
         self.assertEqual((code, rec["kind"], out["review"]["verdict"]), (2, "review_failed", "issues"), out)
