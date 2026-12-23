@@ -34,7 +34,6 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from .. import takeover as tk
-from ..config import loads_deep_safe
 from . import now_sessions as ns
 
 MAX_ROWS = 20                       # conversations of this folder looked at, newest first; as many opened further up
@@ -112,8 +111,8 @@ def _bare(args: dict) -> dict:
         if not isinstance(v, str):
             continue
         try:
-            x = loads_deep_safe(v)
-        except ValueError:
+            x = json.loads(v, strict=False)
+        except (ValueError, RecursionError):
             if not v.startswith('"'):
                 return args
             x = None
@@ -181,12 +180,28 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
     return st
 
 
+def _told(x) -> list[str] | None:
+    """Every text in what a sub-agent was given, whatever its shape (lists and objects are JSON too); None when a part
+    of it is cut off."""
+    if isinstance(x, str) and x.lstrip()[:1] in ("[", "{"):
+        try:
+            x = json.loads(x, strict=False)
+        except (ValueError, RecursionError):
+            return None
+    if isinstance(x, (dict, list)):
+        parts = [_told(v) for v in (x.values() if isinstance(x, dict) else x)]
+        return None if None in parts else [t for part in parts for t in part]
+    return None if x is None else [str(x)]
+
+
 def _where(st: dict, e: dict) -> None:
     """The files a step changed and the folder its command ran in (`Cwd`, when the log gives one)."""
     for c in e.get("tool_calls") or []:
         args = c.get("args") if isinstance(c, dict) else None
-        named = isinstance(args, dict) and (args.get("Path") if c.get("name") in FILES else None not in (
-            (args.get("Cwd", ""), args.get("CommandLine", "")) if c.get("name") == "run_command" else args.values()))
+        shell = isinstance(c, dict) and c.get("name") == "run_command"
+        named = isinstance(args, dict) and (args.get("Path") if c.get("name") in FILES else
+                                            args.get("CommandLine") and args.get("Cwd", "") is not None if shell else
+                                            _told(args) is not None)
         if isinstance(c, dict) and c.get("name") in WORK and not named:
             tk.did(st, "", None)
         if not isinstance(args, dict):
@@ -199,8 +214,7 @@ def _where(st: dict, e: dict) -> None:
             to = args["Cwd"] if isinstance(args.get("Cwd"), str) else ""
             tk.ran_in(st, to, str(args.get("CommandLine") or ""))
             if c.get("name") in WORK:
-                words = args.get("CommandLine")
-                tk.did(st, to, words if isinstance(words, str) else json.dumps(args), isinstance(words, str))
+                tk.did(st, to, str(args.get("CommandLine") or "") if shell else "\n".join(_told(args) or []), shell)
             st["cwd"] = to or st["cwd"]
 
 

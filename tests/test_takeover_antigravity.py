@@ -104,9 +104,17 @@ class TestArguments(Base):
 
     def test_a_place_cut_off_is_not_known(self):
         for call in (("edit_file", {"Path": '"/w/a'}), ("run_command", {"CommandLine": '"cd /w && ma'}),
-                     ("run_command", {"CommandLine": '"make"', "Cwd": '"/w/'}), ("edit_file", {"Target": '"x"'}),
-                     ("invoke_subagent", {"Prompt": '"work only in /w/other and'})):
+                     ("run_command", {"CommandLine": '"make"', "Cwd": '"/w/'}), ("edit_file", {"Target": '"x"'}), ("run_command", {"Cwd": '"/w"'}),
+                     ("invoke_subagent", {"Prompt": '"work only in /w/other and'}),
+                     ("invoke_subagent", {"Subagents": '[{"Prompt":"work only in /w/oth'})):
             self.assertIn(("", None, True), self.state(call, bare=True)["ran"], call)
+
+    def test_what_a_sub_agent_was_told_is_read_from_any_shape(self):
+        many = [{"Role": "x", "Prompt": "work in /w/other\nthen fix"}]
+        for told in (many[0]["Prompt"], many, json.dumps(many)):
+            (_, said, shell), = self.state(("invoke_subagent", {"Subagents": told}))["ran"]
+            self.assertIn("work in /w/other\nthen fix", said)
+            self.assertFalse(shell)
 
     def test_the_project_it_was_at_is_told(self):
         import math
