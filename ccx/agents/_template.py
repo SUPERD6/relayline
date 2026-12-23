@@ -86,12 +86,19 @@ ADAPTER = Adapter(
     # with quota_readable=True also quota_source="<word>": `ccx agents --now` says where the reading came from
     # (strings.json, avail_src_<word>) and shows no quota without it. A CLI that prints its own quota or models without
     # a model: ask_quota=, ask_models= (see antigravity.py), and asks_since=(1, 2) when older versions lack them
-    live_cost=False, turn_hook=False,
+    live_cost=False, turn_hook=False,          # usage_live="stream" and ended once `parse` counts usage from
+                                               # unfinished output
     sessions=None,                        # "ccx.agents.sessions_<name>:SESSIONS" (a ccx.sessions.Sessions) once ccx
                                           # can find and read its conversations and usage; None: said to be unread
     takeover=None,                        # "ccx.agents.takeover_<name>:READER" once ccx can read its sessions: a
                                           # takeover.Reader with find / read / parent_env (see ccx/takeover.py and
                                           # ccx/agents/takeover_codex.py); the shared flow then covers it unchanged
+    context=None,                         # "ccx.agents.context_<name>:READER" (a ccx.context_share.Reader) once ccx can
+                                          # read what its open session is about; `events` alone will do when sessions=
+                                          # is filled in; None: `ccx peek` says it is not supported
+    handoff=None,                         # "ccx.agents.<module>:NAME" with find / read for `ccx handoff
+                                          # --from-transcript` alone, when `sessions` (usage too) is not there yet
+    start_notice=None,                    # "injectSteps": a start hook that shows only the takeover notice (Antigravity)
     command="",                           # the program's name when it is not NAME ("" = NAME)
     needs_tier_model=False,               # True: no model shipped; picked on its own only with a tiers.toml row
     # #1199: what the core reads instead of spelling out tool names; empty = ccx skips that item for this tool

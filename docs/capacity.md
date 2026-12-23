@@ -25,7 +25,7 @@ An explicit resume/follow-up stops on capacity instead of silently discarding it
 An automatically continued new task may recover, but the fresh session receives a complete task prompt.
 
 Receipts add `capacity_recovery` entries with source/target rungs, `reason=model_at_capacity`, and
-`action=switch|stop`; attempt records add `capacity_stop` evidence. Capacity failures do not mark a
+`action=switch|stop` (with `why` when an agent could work but none of its models fits, the run is a resume, or its model was named without a difficulty); attempt records add `capacity_stop` evidence. Capacity failures do not mark a
 model permanently unavailable, update quota pressure, or count as failures of model ability.
 Recovery entries also include `same_vendor`, `from_tier`, `to_tier`, and `tier_upgrade` (null when
 the configured tiers are not comparable). Tier upgrades are explicit; `cost_increase=null` makes no

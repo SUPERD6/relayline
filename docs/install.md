@@ -423,12 +423,15 @@ ccx mem search gradle signing             # best notes first (BM25); --all-words
 ccx mem add "..." --kind pitfall          # preference|constraint|fact|pitfall|event; `ccx mem kinds --list`
 ccx mem compact --by project              # one short block per project in memory/scenes.md
 ccx ctx add "…" | show                    # project background file (create it with ccx project init)
-ccx config set projects.roots "DIR;DIR" ; ccx projects scan   # catalog of your projects (hub, this machine only)
+ccx config set projects.roots "DIR;DIR" ; ccx projects scan   # catalog of your projects (hub, this machine only);
+                                        # a root may be a link: the project is found by its real folder too
 ccx config set projects.exclude "DIR;DIR"      # leave these out (absolute paths); temp folders are skipped anyway
 ccx projects | projects show <name>      # list them / one: path, summary, rules to read first, recent work
 ccx where "the desk pet"                # which project a sentence is about: one clear pick, else the candidates and why
                                          # a linked worktree is listed under its repository; two clones of one remote stay two, marked `same_repo_as`; a deleted folder is skipped
 ccx run --project "the desk pet" "brief"   # delegate into it (its rules first; approval rules quoted, then --rules-ok)
+                                         # counts as a manager's dispatch: a very small task is turned back, also when a person names --to (not with --model, --provider or a --tier above T0 too)
+                                         # --force gets past the size check and other routing advice, not past the autonomy level (L1: --approved before edits; L0: proposes)
 ccx autonomy --project desk-pet            # how much the manager does without asking: L0 / L1 (default) / L2
 ccx project init | status | compact | prune [--apply] ; ccx inbox "note" --file mail.eml   # project layer (not recommended: `ccx ctx init`, use `project init`; `ccx inbox`, give the session the file's path)
 ccx sync [--apply] [--only skills,memory,hooks,mcp] ; ccx doctor ; ccx uninstall [--apply]

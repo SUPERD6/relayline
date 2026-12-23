@@ -236,12 +236,20 @@ class TestRun(AdapterEnv):
             f'[tiers.{t}]\nantigravity = {{ model = "demo-model", effort = "default" }}\n' for t in ("T1", "T2", "T3", "T4")),
             encoding="utf-8")
 
-    def fix_round(self):
+    def test_the_cap_says_it_when_the_one_that_goes_on_has_no_price(self):
+        """The first plan named only models with a price, so nothing was said before the start (#1616)."""
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        r = self.fix_round("--max-usd", "5")
+        self.assertEqual(self.rec(json.loads(r.stdout)["run_id"])["takeover"]["to"], "antigravity", r.stderr)
+        self.assertEqual(r.stderr.count("no price for antigravity:demo-model"), 1, r.stderr)
+
+    def fix_round(self, *args):
         """codex writes, claude's review finds a problem, codex is cut off in the fix round."""
         self.crashing("codex", "fake_codex.py", tuple(range(2, 9)))
         self.crashing("claude", "fake_claude.py", ())
         env = {**self.env, "FAKE_REVIEW": "issues,pass"}
-        return self.write("--review", "on", env=env)
+        return self.write("--review", "on", *args, env=env)
 
     def quota_in_the_fix_round(self, third=True):
         if third:
@@ -262,9 +270,11 @@ class TestRun(AdapterEnv):
         self.switch("false")
         for f in ("codex", "claude", "antigravity"):
             (self.tmp2 / f).unlink(missing_ok=True)
+        (self.log.parent / "fake-review-count").unlink()          # the reviewer finds a problem again ...
+        (self.repo / "half.py").unlink()                          # ... in a file that is new again
         rec = self.quota_in_the_fix_round()
         self.assertNotIn("quota_fallback", rec)
-        self.assertNotIn("quota_no_switch", rec)
+        self.assertIn("defaults.crash_fallback", rec["quota_no_switch"]["why"])
         self.assertEqual(self.calls_of("antigravity"), 0)
 
     def test_a_quota_stop_in_the_fix_round_nobody_can_take_says_why(self):
@@ -418,9 +428,10 @@ def test_what_counts_as_the_jobs_one_switch(prev, expected):
 
 
 def test_the_model_list_is_named_when_it_is_the_reason():
-    why = takeover_run.why_not(None, {}, "codex", left=[], no_task=False, tried=("codex",), reviewed=(),
-                               listed={"agent": "claude", "why": "is not in security.allowed_models"})
-    assert why == "claude is not in security.allowed_models"
+    with mock.patch("ccx.plan.no_switch_reason", return_value="gemini: little quota left"):
+        why = takeover_run.why_not(None, {}, "codex", left=[], no_task=False, tried=("codex",), reviewed=(),
+                                   listed={"agent": "claude", "wanted": "opus"})
+    assert why == "claude: opus is not in security.allowed_models; gemini: little quota left"
 
 
 def test_a_tool_of_the_reviewers_vendor_is_left_out(tmp_path):
@@ -451,7 +462,7 @@ def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expecte
     cfg = load_config(p)
     cfg["tiers"]["T2"].setdefault("gemini", cfg["tiers"]["T2"]["claude"])
     cfg["tiers"]["T2"].pop("antigravity", None)
-    req = SimpleNamespace(route={"b": b}, tier="T2", mode="write", allowlist_note=None, brief="", user_task=None)
+    req = SimpleNamespace(route={"b": b}, tier="T2", mode="write", allowlist_note=None, given=None, model_named=False, resume_run=None)
 
     def cheap(p, b, candidates, *a, **kw):
         return {"rung": f"{cheapest if cheapest in candidates else candidates[0]}:m:high"}
@@ -466,8 +477,10 @@ def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expecte
         assert got["why"] == next(r["why"] for r in rows if r["agent"] == expected)
 
 
-def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), brief="write a function", tiers=None, b=None, settings=(), logged_in=True):
-    """(who takes over from claude when only `tool` is installed, the request, the settings)"""
+def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), stopped=("sonnet", "medium"), tiers=None, b=None, settings=(),
+           logged_in=True):
+    """(who takes over from claude, whose model `stopped` was named, when only `tool` is installed, the request, the settings
+    and what was said about agents with no fit model)"""
     from types import SimpleNamespace
     from ccx import plan
     monkeypatch.setenv("CCX_HUB", str(tmp_path))
@@ -479,33 +492,67 @@ def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), brief="write a fu
         cfg["tiers"][tier][tool] = row
     for table, key, value in settings:
         cfg[table][key] = value
-    req = SimpleNamespace(route={"b": b} if b is not None else None, tier="rung", mode="write", allowlist_note=None, brief=brief,
-                          user_task=None)
+    req = SimpleNamespace(route={"b": b} if b is not None else None, tier="rung", mode="write", allowlist_note=None, given=None,
+                          model_named=False, resume_run=None)
+    failed, unfit = {"agent": "claude", "model": stopped[0], "effort": stopped[1], "tier": None}, {}
     states = {a: {"installed": True, "logged_in": logged_in, "ready": logged_in, "why": "", "source": "doctor", "ts": time.time()}
               for a in ("claude", tool)}
     monkeypatch.setattr("ccx.agents.readiness", lambda p, cfg, names, **kw: {a: states[a] for a in names})
-    return plan._fallback_plan(req, p, cfg, {"agent": "claude", "tier": None}, takeover=True), req, (p, cfg)
+    return plan._fallback_plan(req, p, cfg, failed, takeover=True, why=unfit), req, (p, cfg, unfit)
 
 
 GEM = {"model": "gem", "effort": "medium"}
+FILL = (': add antigravity = { model = "<model>", effort = "default" } under [tiers.%s] in tiers.toml (the ccx folder of your hub) '
+        "and it can take over")
 
 
-@pytest.mark.parametrize("tiers, brief, model", [
-    ({"T2": GEM}, "write a function", "gem"),
-    ({"T2": GEM}, "design the architecture, prove the lock-free algorithm correct, security review", "gem"),
-    ({"T1": {**GEM, "model": "small"}, "T3": {**GEM, "model": "big"}}, "write a function", "big"),      # T2: the stronger neighbour
-    ({}, "write a function", None)])
-def test_a_named_model_leaves_the_next_agent_its_own_and_one_filled_tier_is_enough(tmp_path, monkeypatch, tiers, brief, model):
-    got, _, (p, cfg) = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers, brief=brief)
-    assert (got or {}).get("model") == model
-    if model is None:
-        assert takeover_run.why_not(p, cfg, "claude") == "antigravity: no model is set up for it that ccx may use"
+@pytest.mark.parametrize("tiers, stopped, model", [
+    ({"T2": GEM}, ("sonnet", "medium"), "gem"),                           # the row sonnet/medium is in
+    ({"T2": GEM}, ("sonnet", "low"), "gem"),
+    ({"T1": {**GEM, "model": "small"}, "T3": {**GEM, "model": "big"}}, ("sonnet", "medium"), "big"),   # never the weaker one
+    ({"T4": GEM}, ("opus", "max"), "gem"),                                # filled in at the top: good enough for the top
+    ({"T4": GEM}, ("claude-opus-5-6", "xhigh"), "gem"),                   # by its full name, in no row
+    ({"T3": GEM, "T4": {**GEM, "model": "big"}}, ("sonnet", "high"), "gem"),     # in no row at that effort: T2's is weaker
+    ({"T2": GEM, "T3": GEM}, ("opus", "xhigh"), "no model is set up for it at T4 or above, where claude:opus:xhigh is" + FILL % "T4"),
+    ({"T2": GEM, "T4": GEM}, ("fable", "low"), "nothing says how able its models are next to claude:fable:low: that is in no tier "
+                                               "of tiers.toml, and above all of them or not rated"),
+    ({}, ("opus", "max"), "no model is set up for it at T4 or above, where claude:opus:max is" + FILL % "T4"),
+    ({}, ("sonnet", "medium"), "no model is set up for it at T2 or above, where claude:sonnet:medium is" + FILL % "T2")])
+def test_a_tool_nobody_rated_goes_on_with_a_model_of_the_same_tier_or_a_stronger_one(tmp_path, monkeypatch, tiers, stopped, model):
+    got, _, (p, cfg, unfit) = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers, stopped=stopped)
+    if got:
+        assert got["model"] == model
+    else:
+        assert takeover_run.why_not(p, cfg, "claude", unfit=unfit) == f"antigravity: {model}"
+
+
+@pytest.mark.parametrize("stopped, allowed, rung", [
+    (("opus", "xhigh"), [], "codex:gpt-6-astra:xhigh"),                  # not the cheap one a short task would get
+    (("claude-opus-5-6", "xhigh"), [], "codex:gpt-6-astra:xhigh"),       # the full name of a model the table rates
+    (("opus", "xhigh"), ["codex:gpt-6.3-astra"], "codex:gpt-6.3-astra:xhigh"),
+    (("sonnet", "medium"), [], "codex:gpt-6.1-sol:medium"),
+    (("sonnet", "xhigh"), [], "codex:gpt-6.1-sol:xhigh"),                # able enough at high, but not to think less
+    (("haiku", "low"), [], "codex:gpt-6-luna:low"),
+    (("fable", "high"), [], None)])
+def test_who_goes_on_is_never_weaker_than_the_model_that_was_named(tmp_path, monkeypatch, stopped, allowed, rung):
+    got, req, _ = target(tmp_path, monkeypatch, stopped=stopped, allowed=allowed)
+    assert (got or {}).get("rung") == rung and not (req.allowlist_note or {}).get("stopped")
+    assert target(tmp_path, monkeypatch, stopped=stopped, allowed=allowed, b=1.0)[0]["model"] == "gpt-6-luna" or allowed
+
+
+def test_a_model_named_with_a_difficulty_still_sets_how_strong_the_next_has_to_be():
+    from ccx import plan
+    from ccx.delegate import Request
+    for kw in ({"route": {"b": 1, "source": "explicit"}}, {"given": {"model": "opus"}}, {"model_named": True},
+               {"route": {"role_fixed_model": True}}):
+        assert plan._model_named(Request(to="claude", brief="", **kw))
+    assert not plan._model_named(Request(to="claude", brief="", model="opus", route={"b": 1, "source": "task-routing"}))
 
 
 def test_a_tool_with_one_filled_tier_is_not_started_when_its_quota_just_stopped_it(tmp_path, monkeypatch):
     from ccx import available
     monkeypatch.setattr(available, "_stopped", lambda *a: {"reset": time.time() + 7200, "model": None})
-    got, _, (p, cfg) = target(tmp_path, monkeypatch, tool="antigravity", tiers={"T2": GEM})
+    got, _, (p, cfg, _) = target(tmp_path, monkeypatch, tool="antigravity", tiers={"T2": GEM})
     assert got is None and "quota used up" in takeover_run.why_not(p, cfg, "claude")
 
 
@@ -518,7 +565,7 @@ def test_antigravity_with_its_models_quota_used_up_is_not_started(tmp_path, monk
             for group, used in (("gemini", gemini), ("3p", others))]
     (p.state / "agents-asked.jsonl").write_text(json.dumps({"ts": time.time() - 5, "agent": "antigravity", "quota": read}) + "\n",
                                                 encoding="utf-8")
-    got, _, (p, cfg) = target(tmp_path, monkeypatch, tool="antigravity",
+    got, _, (p, cfg, _) = target(tmp_path, monkeypatch, tool="antigravity",
                               tiers=dict.fromkeys(tiers, {"model": "gemini-3-pro", "effort": "medium"}))
     assert bool(got) == taken, got
     assert taken or "used up" in takeover_run.why_not(p, cfg, "claude")
@@ -529,7 +576,7 @@ def test_one_known_to_be_logged_out_is_not_started_also_when_the_quota_is_not_lo
     from ccx import available
     if not settings:
         monkeypatch.setattr(available, "rows", lambda *a, **kw: 1 / 0)
-    got, _, (p, cfg) = target(tmp_path, monkeypatch, settings=settings, logged_in=False)
+    got, _, (p, cfg, _) = target(tmp_path, monkeypatch, settings=settings, logged_in=False)
     assert got is None and takeover_run.why_not(p, cfg, "claude") == "codex: not logged in"
 
 

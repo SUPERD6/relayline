@@ -9,11 +9,12 @@ import sys
 import time
 import uuid
 
+from contextlib import contextmanager
 from pathlib import Path
 
-from .. import learn, ledger, quota, router, tiermodels
+from .. import learn, ledger, modeltable, quota, router
 from ..agents import auto_routed, reads_lead
-from ..config import DELEGATE_AGENTS
+from ..config import DELEGATE_AGENTS, paths
 from ..hookbudget import hook_text  # noqa: F401  (moved there, #1589)
 from ..lead import lead_identity, lead_session_id  # noqa: F401  (moved there, #1589)
 from ..runners import find_bin, same_process
@@ -63,17 +64,38 @@ def _caller(explicit: str | None) -> str:
     return explicit or lead_identity()
 
 
-def read_user_text(path) -> str:
+def read_user_text(path, option="", or_text=False) -> str:
     """Text from a file the person wrote by hand. Only a BOM at the very start is dropped (Windows PowerShell 5.1
-    adds one with `Set-Content -Encoding utf8` and `Out-File -Encoding utf8`); everything else is read as before."""
-    return Path(path).read_text(encoding="utf-8-sig")
+    adds one with `Set-Content -Encoding utf8` and `Out-File -Encoding utf8`); everything else is read as before.
+    `option` and `or_text`: see user_file."""
+    with user_file(path, option, or_text):
+        return Path(path).read_text(encoding="utf-8-sig")
+
+
+@contextmanager
+def user_file(path, option="", or_text=False):
+    """While a file the person named with `option` is read: when it is no file, one sentence. The usual slip is text
+    where the path belongs, as in `ccx run --brief "do it"` (argparse takes --brief for --brief-file).
+    `or_text`: the command also takes the text itself, without the option."""
+    try:
+        yield
+    except OSError as e:                        # not found, or no file name at all: too long, a character Windows refuses
+        folder = os.path.isdir(path)            # reading one is a PermissionError on Windows
+        if isinstance(e, PermissionError) and not folder:
+            raise                               # it is there: cli.main has its own words for that
+        name = " ".join(str(path).split())
+        name = name if len(name) <= 60 else name[:60] + "..."
+        why = "it is a folder" if folder else e.strerror or type(e).__name__
+        raise ValueError(f"cannot read a file named {name!r} ({why}). {option or 'This option'} takes the path of a file, "
+                         "not the text itself" + (f"; to give the text, write it in quotes without {option}" if or_text else "")
+                         ) from e
 
 
 def _brief(args) -> str:
     if getattr(args, "brief_file", None):
         if hasattr(args, "_grant_files"):
             return args._grant_files["brief_file"]
-        return read_user_text(args.brief_file)
+        return read_user_text(args.brief_file, "--brief-file", or_text=True)
     if args.brief and args.brief != ["-"]:
         return " ".join(args.brief)
     if not sys.stdin.isatty():
@@ -140,18 +162,7 @@ def _tier(tier: str, text: str, files: int) -> tuple[str, dict | None]:
 
 
 def _agent_of_model(model: str, cfg: dict | None = None) -> str | None:
-    """Whose model a bare name is: the [tiers] column that has it, else a guess from how the name starts."""
-    named = tiermodels.agent_of(cfg or {}, model)
-    if named:
-        return named
-    m = model.lower()
-    if m.startswith(("gpt", "o3", "o4", "codex")):
-        return "codex"
-    if m.startswith(("claude", "haiku", "sonnet", "opus")):
-        return "claude"
-    if m.startswith(("gemini", "flash", "pro")) or m in ("flash-lite", "auto"):
-        return "gemini"
-    return None
+    return modeltable.whose(paths(), cfg or {}, model)
 
 
 CONTINUE_WINDOW_SEC = 3600      # the prompt cache lives 1 h: older sessions would be re-read at full price
@@ -166,6 +177,10 @@ def _session_keeps_mode(agent: str) -> bool:
     not edit (2026-10-25). Claude and Codex take their permission flags on every call."""
     from ..agents import NAMES, get
     return agent in NAMES and get(agent).run_env is not None
+
+
+# how a run ended whose session the next task does not go on in by itself; `ccx resume` still can
+CUT_SHORT = ("quota", "capacity", "auth", "timeout", "max_usd", "user_stopped", "interrupted", "env")
 
 
 def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None = None) -> str | None:
@@ -186,7 +201,7 @@ def find_continuable(p, lead: str | None, cwd: Path, to: str, mode: str | None =
             continue
         # env: a session whose sub-agent could not start a process here is not continued (the next task would meet
         # the same wall in it); the new run starts fresh, and a resume of that run needs --env-fixed
-        if r.get("kind") in ("quota", "capacity", "auth", "timeout", "user_stopped", "interrupted", "env") or not r.get("session_id")                 or r["run_id"] in gone:
+        if r.get("kind") in CUT_SHORT or not r.get("session_id") or r["run_id"] in gone:
             return None
         if int(r.get("continue_depth") or 0) + 1 >= CONTINUE_MAX_DEPTH:
             return None
@@ -303,7 +318,7 @@ def find_seat(p, seat: str, cwd: Path, to: str) -> str | None:
             continue
         if time.time() - (r.get("ts") or 0) > SEAT_WINDOW_SEC or r["run_id"] in gone or not r.get("session_id"):
             return None
-        if r.get("kind") in ("quota", "capacity", "auth", "timeout", "user_stopped", "interrupted", "env") or                 int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
+        if r.get("kind") in CUT_SHORT or int(r.get("continue_depth") or 0) + 1 >= SEAT_MAX_DEPTH:
             return None
         return r["run_id"]
     return None
@@ -356,8 +371,8 @@ def cash_ready(p, cfg: dict, quota: dict) -> list[str]:
 
 def _maybe_probe_claude(p, cfg: dict, agents: list[str], given: dict) -> None:
     """Legacy helper name; both subscriptions share the age gate, keeping the old Claude opt-outs."""
-    from .. import quota
-    quota.maybe_refresh(p, cfg, agents, given)
+    from .. import quotaprobe
+    quotaprobe.maybe_refresh(p, cfg, agents, given)
 
 
 def default_effort(cfg: dict, agent: str, fallback: str) -> str:
@@ -441,7 +456,10 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
     if spec.get("model"):
         agent = to if to != "auto" else (_agent_of_model(spec["model"], cfg) or _target("auto", caller, pool))
         route["source"] = "explicit"
-        return {"to": agent, "model": spec["model"], "effort": spec.get("effort") or default_effort(cfg, agent, "medium"),
+        effort = spec.get("effort") or default_effort(cfg, agent, "medium")
+        if spec.get("risk") == "critical" and not spec.get("effort"):
+            effort = learn.not_routine(p, agent, spec["model"], effort)
+        return {"to": agent, "model": spec["model"], "effort": effort,
                 "tier": "auto", "route": route}, route
     agents = None
     named_tier = None
@@ -498,18 +516,24 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
                           max_esc=int(cfg["defaults"].get("max_escalations", 1)))
         if cold:
             pk = {**pk, **{k: cold[k] for k in ("rung", "agent", "model", "effort", "ladder")}}
+            if spec.get("risk") == "critical":
+                pk["effort"] = learn.not_routine(p, pk["agent"], pk["model"], pk["effort"])
+                pk["rung"] = f"{pk['agent']}:{pk['model']}:{pk['effort']}"
         route.update(source="task-routing", rung=pk["rung"], ladder=pk["ladder"], p=pk["p"],
                      chain_p=pk["chain_p"], expected_usd=pk.get("expected_usd"))
         if cold:
             for key in ("p", "chain_p", "expected_usd"):          # task-routing's odds were for another rung
                 route.pop(key, None)
-        if pk.get("stale"):
-            route["stale"] = pk["stale"]
+        for key in ("stale", "not_considered"):
+            if pk.get(key):
+                route[key] = pk[key]
         if pk.get("advice") and not spec.get("force") and spec.get("person_to") \
                 and pk["advice"].startswith("do-it-yourself"):
             route["cheaper_self"] = PERSON_TO_NOTE
         elif pk.get("advice") and not spec.get("force"):
             route["advice"] = pk["advice"]
+            if pk["advice"].startswith("do-it-yourself") and spec.get("managed_to"):
+                route["advice"] += f"; {MANAGED_TO_NOTE}"
             return None, route
         from .. import trial
         rate = float(os.environ.get("CCX_AB_RATE") or cfg["defaults"].get("ab_self_rate", 0) or 0)
@@ -549,6 +573,8 @@ def resolve(spec: dict, caller: str, p, cfg: dict) -> tuple[dict | None, dict]:
             route["cheaper_self"] = PERSON_TO_NOTE
         else:
             route["advice"] = "do-it-yourself: delegating costs more than the task"
+            if spec.get("managed_to"):
+                route["advice"] += f"; {MANAGED_TO_NOTE}"
             return None, route
     if tier == "T0":
         tier = "T1"
@@ -618,6 +644,8 @@ def _named_unrated_tier(cfg: dict, agent: str, kind: str, b: float) -> tuple[str
 
 PERSON_TO_NOTE = ("small enough that doing it yourself would be cheaper; delegated anyway because you named --to "
                   "(a lead's call without --force is still refused)")
+MANAGED_TO_NOTE = ("naming the AI does not change that here: work handed into a listed project (--project) or with "
+                   "--autonomy counts as a manager's, and a manager keeps a task this small, as a lead does")
 
 
 def person_named_to(caller: str, to: str | None, force: bool = False) -> bool:

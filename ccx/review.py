@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -690,7 +691,7 @@ def _failed_launch(a: dict) -> bool:
 
 def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool = False) -> list[dict]:
     """Latest first. An interrupted attempt can duplicate a saved one only if their identities agree."""
-    from .ledger import attempts_of
+    from .metering import attempts_of
     attempts = attempts_of(source)
     raw = source.get("attempts", [])
     if not isinstance(raw, list) or len(attempts) != len(raw):
@@ -902,11 +903,18 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
             rungs.append(f"{agent}:{t1['model']}:{t1.get('effort', 'low')}")
     if p is not None:
         from . import learn
+        older = set()
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
             try:
-                rungs.append(learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read")["rung"])
+                pk = learn.pick(p, REVIEW_B, [agent], "save", mode="read", kind="read")
+                rungs.append(pk["rung"])
+                older.add(pk.get("not_considered"))
+            except learn.SkillError as e:       # #1565: a bug in the installed skill, not "no data": say it, go on
+                print(f"ccx: no routing pick for a {agent} reviewer: {e}", file=sys.stderr)
             except Exception:  # noqa: BLE001 — no routing data for it: the pinned ones still apply
                 pass
+        for line in sorted(filter(None, older)):
+            print(f"ccx: picking a reviewer: {line}", file=sys.stderr)
     out, pinned = [], set(filter(None, by.values()))
     allow = allowlist.predicate(cfg)       # #1059: a reviewer the list does not allow is not a candidate (the next is)
     for rung in filter(None, rungs + ([] if cheapest else list(rc.get("also") or []))):
@@ -922,11 +930,19 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     return out
 
 
+def _same_quota(cfg: dict, agent: str, model: str, other: str, other_model: str) -> bool:
+    """Do the two draw on one quota? One vendor's models do, unless its tool says which of several each model uses."""
+    from .agents import NAMES, get, same_vendor
+    group = get(agent).quota_group if agent == other and agent in NAMES else None
+    return group(model) == group(other_model) if group else same_vendor(agent, other, cfg)
+
+
 def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
     """(agent, model, effort) for a reviewer the person named for one run: `agent[:model[:effort]]`. What the text leaves
     out comes from the agent's rungs in the order of the automatic pick ([review] by, T1, [review] also), those outside
     security.allowed_models left out. ValueError, in words for the person, when it cannot be used."""
     from .agents import NAMES
+    from .config import paths
     from .rungs import EFFORT_NAMES, split_rung, split_spec
     say = f"reviewer {spec!r}: "
     agent, model, effort = split_spec(str(spec).strip())
@@ -960,7 +976,16 @@ def named_reviewer(cfg: dict, spec: str, installed) -> tuple[str, str, str]:
                              f"name one that is: {agent}:MODEL")
         model = known[0][1]
     default = next((k[2] for k in known if k[1] == model), known[0][2] if known else "default")
-    return agent, model, effort or default
+    return at_full_effort(paths(), cfg, [(agent, model, default)])[0] if effort is None else (agent, model, effort)
+
+
+def at_full_effort(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """Reviewers ccx chose itself, none on a low effort whose ability is only guessed (`learn.not_routine`) unless
+    [review] writes that effort; two that become the same are one."""
+    from . import modeltable
+    return list(dict.fromkeys(
+        (a, m, e if modeltable.in_review(p, cfg, f"{a}:{m}:{e}") else learn.not_routine(p, a, m, e))
+        for a, m, e in cands))
 
 
 def check_reviewer(cfg: dict, req) -> str:
@@ -1350,7 +1375,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     change edited pre-existing tests, record["edited_tests"] (and record["review"]["edited_tests"] when a review
     is recorded) lists them. `cancel` (a threading.Event, set when ccx's check failed meanwhile): start no reviewer."""
     from .delegate import Request, run
-    from .ledger import attempts_of
+    from .metering import attempts_of
     from .runners import find_bin
     import sys
     rv = sys.modules[__name__]
@@ -1448,6 +1473,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     else:
         cands = rv.reviewers(cfg, worker, find_bin, None if weak else p, cheapest=weak, unlisted=unlisted,
                              coauthors=writers[1:])
+        cands = at_full_effort(p, cfg, cands)
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel)
         return
@@ -1456,7 +1482,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             used = next((a["model"] for a in reversed(attempts_of(record))
                          if a.get("model") and a.get("agent", worker.agent) == writer.agent
                          and a.get("vendor", writer.vendor) == writer.vendor), req.model)
-            cands = same_vendor_reviewers(cfg, writer, find_bin, worker_model=used)
+            cands = at_full_effort(p, cfg, same_vendor_reviewers(cfg, writer, find_bin, worker_model=used))
             if cands:
                 break
     if not cands:
@@ -1498,9 +1524,14 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                     rubric=coverage_rubric(rc), self_checked=selfc,
                     covers=covers or _covers(chk or None, cwd, snap, edited, diff))
     usd, tried, unknown = 0.0, [], 0          # unknown (#1060, #1124): attempts with no price, learn.cost_unknown
-    for agent, model, effort in cands[:2]:
+    spent: list[tuple[str, str]] = []         # reviewers that stopped on their quota
+    for agent, model, effort in cands:
+        if len(tried) == 2:
+            break
         if cancel is not None and cancel.is_set():
             return
+        if any(_same_quota(cfg, agent, model, *x) for x in spent):
+            continue                  # another model on the quota that just ran out would stop the same way
         rev = run(Request(to=agent, model=model, effort=effort, tier="auto", mode="read", cwd=cwd, brief=text,
                           caller="ccx-review", escalate=False, fallback=False, review="off", allow_subagents=False,
                           pinned=bool(req.reviewer), ephemeral=True, label=f"review:{record['run_id']}"), p)
@@ -1513,6 +1544,12 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
                                                                  "error": (rev.get("error") or "all reviewers failed")[:300]}
         if v["verdict"] != "not-run":
             break
+        if rev.get("kind") == "quota":
+            spent.append((agent, model))
+    if spent and v["verdict"] == "not-run":
+        v["error"] = (f"not reviewed: {', '.join(a for a, _ in spent)} out of quota"
+                      + (" and it is the reviewer named for this run" if req.reviewer else "" if len(tried) == 2 else
+                         " and no reviewer on another quota may be asked") + f" ({v['error']})")[:300]
     repro_note, adopted = None, None
     first = reviewer_receipt(tried[-1], rev)
     reviewer, reviewed = agent, rev
@@ -1525,7 +1562,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             more = [] if req.reviewer else [c for c in rv.reviewers(cfg, worker, find_bin, p, coauthors=writers[1:])
                     if f"{c[0]}:{c[1]}:{c[2]}" not in tried and f"{c[0]}:{c[1]}:{c[2]}" in also]
             if more and not (cancel is not None and cancel.is_set()):
-                agent, model, effort = more[0]
+                agent, model, effort = at_full_effort(p, cfg, more)[0]
                 items = "\n".join(f"{i}. {x}" for i, x in enumerate(rv._musts(v), 1))
                 head, sep, tail = text.rpartition("\n## Answer\n")
                 ctext = head + rv.CONFIRM.format(items=items) + sep + tail

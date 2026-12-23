@@ -40,7 +40,7 @@ Linux 还会运行 `cargo deny check`。使用 Python 包无需安装 Rust。
   - 不写死要和时间窗口比的日期，用被测代码用的同一个 now 算出来。有个测试写死了 2026-10-24 的时间戳，过了 7 天窗口就失败（#190）。
   - 并发代码：mock 掉慢的调用，在测试里固定事件的先后，像 `tests/test_worktree_race.py` 里的 `test_the_race_with_another_process_is_tried_again` 那样。sleep 只能放在 mock 里用来拉大竞态窗口；不靠睡眠或加长等待来等结果、掩盖竞态。
   - 断言发生了什么，不断言花了多久；测试不能假设机器上没有别的进程在跑，自己启动的后台进程在测试结束前收掉。
-- **路径比较统一经过 `workspace.canonical()`。** 本仓库的代码在比较、打印或将路径存入运行记录前先用它处理；测试期望值也用它构造，不用裸 `tmp_path`。macOS 的 `/var` 是指向 `/private/var` 的符号链接；Windows 有 8.3 短名和 `\\?\` 前缀。CI 在 Linux、Windows 和 macOS 三个平台都跑，不能只依赖本机的路径写法。
+- **路径比较统一经过 `workspace.canonical()`**（更底层的模块里写 `gitpaths.canonical()`，是同一个函数）。本仓库的代码在比较、打印或将路径存入运行记录前先用它处理；测试期望值也用它构造，不用裸 `tmp_path`。macOS 的 `/var` 是指向 `/private/var` 的符号链接；Windows 有 8.3 短名和 `\\?\` 前缀。CI 在 Linux、Windows 和 macOS 三个平台都跑，不能只依赖本机的路径写法。
 - **核心功能不丢。** 不删命令或选项；改到某个命令的 PR 用一行写清保留了什么、怎么验证的。没真跑过的路径在说明处标“实验性”。
 - **仓库里不放个人内容**：不放名字、本机路径、邮箱、机器名或数据。个人的东西放在用户自己的 hub 里。每次 push 都会用 `tests/test_repo_hygiene.py` 检查所有跟踪的文件（文本，以及图片里的字符串）；截图还要自己看一眼，画在像素里的路径查不出来。
 - **文档两种语言**：`x.md`（英文）和 `x.zh.md`（中文），互相链接。真正的决定写进 `changes/<PR>.decision.md`，发版时折入 `docs/DECISIONS.md`（见 [changes/README.zh.md](changes/README.zh.md)）。仍可直接改 `docs/DECISIONS.md`，但并行 PR 会在这里冲突。
@@ -66,7 +66,8 @@ Linux 还会运行 `cargo deny check`。使用 Python 包无需安装 Rust。
    `CCX_WRITE_VENDOR_BASELINE=1 python -m pytest -q tests/test_vendor_combos.py::test_both_installed_matches_the_baseline tests/test_vendor_install.py::test_both_installed_matches_the_install_baseline`。
 7. 对真的命令行跑一次，在 PR 里写清楚（版本、跑了什么、得到了什么）。
 8. 可选：适配器里的 `sessions` 指向一个 `ccx.sessions.Sessions`（写 `"module:NAME"`，例子见 `ccx/agents/sessions_codex.py`）：ccx 怎么找、怎么读这家自己的会话和用量。填了以后，交接（`ccx handoff --from-transcript`）、记忆建议、主导的用量和最近会话列表都能读到它，通用代码不用改（`tests/test_read_sessions_1199.py` 用一个编出来的格式演示）。没填时 ccx 如实说还读不了这家的会话，也不给它记任何数。
-9. 可选：适配器里的 `takeover` 指向它会话记录的读取器，这样它断在半路时，下一家主导会被告知（`ccx/takeover.py`；例子见 `ccx/agents/takeover_codex.py`）。没填就跳过。读进度的命令（`ccx handoff --from-transcript`）填了第 8 步的 `sessions` 就能读它。
+9. 可选：适配器里的 `takeover` 指向它会话记录的读取器，这样它断在半路时，下一家主导会被告知（`ccx/takeover.py`；例子见 `ccx/agents/takeover_codex.py`）。没填就跳过。读进度的命令（`ccx handoff --from-transcript`）填了第 8 步的 `sessions` 就能读它；用量还读不了时，也可以只填 `handoff`（一个带 `find` / `read` 的对象，例子见 `ccx/agents/agy_transcript.py`）。
+10. 可选：适配器里的 `context` 指向一个 `ccx.context_share.Reader`，别家就能看到它开着的会话在做什么（`ccx run --context`、`ccx peek`、每轮一行）；`sessions` 里的 `live_tokens` 让页面显示还在跑的那次用了多少 token。没填时 `ccx peek` 和页面会直说不支持（`tests/test_tool_lists_1568.py` 用一个编出来的工具演示了两种情况）。
 
 ## 提交 PR
 

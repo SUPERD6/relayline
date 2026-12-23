@@ -404,7 +404,7 @@ class TestWhatTheSubAgentLeftOnMacOS(t13.Base):
                                 start_new_session=True)
         self.procs.append(proc)
         child = int(proc.stdout.readline())
-        self.pids.append(child)
+        self.keep(child)
         return proc, child
 
     def test_a_leader_gone_with_its_child_running_is_named_not_ended(self):
@@ -448,7 +448,7 @@ class TestWhatTheSubAgentLeftInItsGroup(t13.Base):
                                 start_new_session=True)
         self.procs.append(proc)
         child = int(proc.stdout.readline())
-        self.pids.append(child)
+        self.keep(child)
         return proc, child
 
     def closed(self, pid, **kw):

@@ -6,7 +6,10 @@ cordis.patch.yml; read 2026-10-24), not yet a real run:
   cacheWriteTokens}} / status{phase: turn_end, reason} / text / thinking / tool_call / tool_result / final{text} /
   error{message}. Token counts are disjoint (inputTokens is the uncached part). Exit 0 = the turn completed.
   No model or permission flag in rc.3: the model goes in a patch overlay (agent-default-model row), the sandbox
-  mode in DSH_PERMISSION_MODE (read-only | workspace-write). Pay per token with DEEPSEEK_API_KEY."""
+  mode in DSH_PERMISSION_MODE (read-only | workspace-write). Pay per token with DEEPSEEK_API_KEY.
+Source of 0.3.0-rc.4 read 2026-12-22, not run: all of the above still holds. New since 0.2.2: --permission-mode,
+  --approval-policy and --add-dir (not used: 0.2.1 refuses them). `reason` is an object, {kind: completed | aborted |
+  error | ...}, in both. It needs Node ^24.22.3 or >=26.13.1."""
 from __future__ import annotations
 
 import json
@@ -14,17 +17,27 @@ from pathlib import Path
 
 from ..config import RESULT_SCHEMA, loads_deep_safe
 from ..runners import Invocation, Outcome, _json_from_text, bin_argv, classify, usage_dict
-from .base import Adapter
+from .base import Adapter, ends_with
 from .modelargs import finder
 
 
+PRESETS = {"read-only": {"sandbox": "read-only", "approval": "ask"},              # as in dsh-base/cordis.patch.yml, both versions
+           "workspace-write": {"sandbox": "workspace-write", "approval": "ask"},
+           "danger-full-access": {"sandbox": "danger-full-access", "approval": "never"}}
+
+
 def _patch(model: str, effort: str) -> str:
-    """The run's overlay: which model, and no session-log upload (base dsh sends the session log along with
-    DeepSeek requests by default; a sub-agent's run is the user's code, so ccx turns that off)."""
+    """The run's overlay: which model; no session-log upload (base dsh sends the session log along with DeepSeek requests
+    by default; a sub-agent's run is the user's code, so ccx turns that off); and the permission presets without a
+    default: one the person saved ("Full access") would win over DSH_PERMISSION_MODE in a new session, in a read-only
+    run too (dsh-permission-presets, pinInitialPermission; without one it goes by the variable). Not covered: what
+    the person wrote by hand into their own cordis.patch.yml as a `sandbox-policy` row or as `permissionMode` on the
+    `headless-runner` row; and an `approval` row there that fits none of the presets, with which dsh does not start."""
     sel = {"provider": "deepseek-official", "model": model}
     if effort and effort != "default":
         sel["reasoningEffort"] = effort
-    rows = [{"id": "agent-default-model", "config": sel}, {"id": "session-log-deepseek", "disabled": True}]
+    rows = [{"id": "agent-default-model", "config": sel}, {"id": "session-log-deepseek", "disabled": True},
+            {"id": "permission", "config": {"presets": PRESETS}}]
     return json.dumps(rows, indent=1) + "\n"     # JSON is YAML: no YAML writer needed
 
 
@@ -70,6 +83,7 @@ def parse_dsh(stdout: str, stderr: str, rc: int, _last: Path | None = None) -> O
             output += int(u.get("outputTokens", 0) or 0)
         elif t == "status" and ev.get("phase") == "turn_end":
             reason = ev.get("reason")
+            reason = str(reason.get("kind")) if isinstance(reason, dict) else reason
         elif t == "text":
             texts.append(str(ev.get("text", "")))
         elif t == "final":
@@ -153,10 +167,12 @@ ADAPTER = Adapter(
     build=dsh_invocation, parse=parse_dsh,
     login_argv=None, home=dsh_home,
     session_files="<DSH_HOME>/... (not read by ccx yet)",
+    context="ccx.context_share:DSH",
     context_file="AGENTS.md", start_hook=None,      # no command hooks in 0.2.1-rc.3: it reads $DSH_HOME/AGENTS.md
     permissions="DSH_PERMISSION_MODE=read-only | workspace-write (set by ccx per run)",
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=False, quota_readable=False,
-    live_cost=False, turn_hook=False, pay_per_token=True, run_env=dsh_env, locate=locate_desktop,
+    live_cost=False, usage_live="stream", ended=ends_with("final"),
+    turn_hook=False, pay_per_token=True, run_env=dsh_env, locate=locate_desktop,
     model_args=MODEL_ARGS,
     # it logs in with DEEPSEEK_API_KEY and has no login-status command or auth file; DeepSeek Harness gives the
     # commands it runs DSH_SESSION_ID (0.2.1-rc.3, checked on a real run)

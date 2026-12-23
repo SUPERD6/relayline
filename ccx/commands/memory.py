@@ -9,8 +9,8 @@ from pathlib import Path
 
 from .. import hooktimeout, leadmodel, learn, memory, runners
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
-from ..agents import leads
-from .common import _caller, _out, hook_text, read_user_text
+from ..agents import leads, start_notices
+from .common import _caller, _out, hook_text, read_user_text, user_file
 
 import re
 
@@ -68,7 +68,7 @@ def cmd_handoff(a) -> int:
     by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
     if by == "user":
         raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
-    text = read_user_text(a.file) if a.file else (" ".join(a.text) if a.text else "")
+    text = read_user_text(a.file, "--file", or_text=True) if a.file else (" ".join(a.text) if a.text else "")
     src, unread = None, []
     if a.from_transcript:
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, not a.no_model,
@@ -123,6 +123,8 @@ def cmd_handoff(a) -> int:
             out["lead_model"] = lm
             flag = " ".join(leadmodel.start_argv(lm))
             out["start"] = (f"start the new {a.to} conversation with {flag}" if flag else
+                            f"start the new {a.to} conversation; {leadmodel.not_started(lm)}"
+                            if leadmodel.not_started(lm) else
                             f"start the new {a.to} conversation on the model it normally runs on")
     if not text and not out.get("duplicate"):
         out["note"] = f"empty template written: fill in {out['handoff']} before switching"
@@ -198,10 +200,27 @@ class _StartHooked(tuple):
 SHOWN_AT_START = _StartHooked()
 
 
-def _readable() -> list[str]:
-    """The tools whose sessions ccx reads, for --from-transcript (sorted, as the help has always shown them)."""
+def handoff_only(agent: str):
+    """The reader a tool names for `--from-transcript` alone (#1220: its usage is not read), or None."""
     from .. import sessions
-    return sorted(sessions.readable())
+    from ..agents import NAMES, all_adapters
+    if agent not in NAMES or sessions.of(agent):
+        return None
+    ref = next((a.handoff for a in all_adapters() if a.name == agent), None)
+    return sessions._load(ref)
+
+
+def _readable() -> list[str]:
+    """The tools whose sessions ccx reads, for --from-transcript (sorted, as the help has always shown them), and
+    those whose conversations are read for a handoff alone (#1220)."""
+    from .. import sessions
+    from ..agents import all_adapters
+    return sorted({*sessions.readable(), *(a.name for a in all_adapters() if a.handoff)})
+
+
+def _sessions_readable() -> tuple[str, ...]:
+    from .. import sessions
+    return sessions.readable()
 
 
 def _installed_readable() -> list[str]:
@@ -209,11 +228,12 @@ def _installed_readable() -> list[str]:
     return [a for a in _readable() if find_bin(a)]
 
 
-def _whose_session(agent: str | None) -> str:
+def _whose_session(agent: str | None, usage: bool = False) -> str:
     """What to say when no readable tool is named: the installed ones ccx can read, or that it cannot read any of
-    those installed (a person with neither Claude Code nor Codex is not told to use them; #1199 step 4)."""
+    those installed (a person with neither Claude Code nor Codex is not told to use them; #1199 step 4). `usage`:
+    only tools whose usage is read (`mem suggest`), not one read for handoffs alone."""
     from .. import sessions
-    have = _installed_readable()
+    have = [a for a in _installed_readable() if not usage or a in sessions.readable()]
     if have:
         return "say whose session: --from-transcript " + "|".join(have)
     if agent and agent != "user":
@@ -261,6 +281,8 @@ def cmd_fresh(a) -> int:
                     f"{shown} \"{prompt}\"" + ("" if a.launch else " (or ccx fresh --launch)"))
     if lm:
         out["lead_model"] = lm
+        if leadmodel.not_started(lm):
+            out["next"] += f". {leadmodel.not_started(lm)}"
     if a.launch:
         if not sys.stdin.isatty():
             out["launch"] = "skipped: not in a terminal"
@@ -290,12 +312,14 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
                 unread.clear()                          # the second folder's search sees the same files again
             # a person waits for these (handoff, fresh): compressed and archived Codex sessions count too (#904, #961)
             f = transcript.find_session(agent, here, mine, session, unread=unread, compressed=unread is not None)
+            if f is None and handoff_only(agent):
+                f = handoff_only(agent).find(here, mine, session)
             if f:
                 break
         if f is None:
             return None
         from .. import sessions
-        d = sessions.read(agent, f)
+        d = sessions.read(agent, f) if sessions.of(agent) else handoff_only(agent).read(f)
     finally:
         transcript.end_decoding()                       # nothing decoded is kept past this handoff
     if d.get("not_read_in_full"):
@@ -318,7 +342,47 @@ def transcript_handoff(p, root: Path, agent: str, session: str | None = None, ma
         made = _handoff_by_model(p, root, agent, f)
         if made:
             return f, transcript.from_model(made[1], made[0], here, f, unfinished, cap)
-    return f, transcript.build(d, here, f, unfinished, cap, runs=session_runs(p, d.get("session")))
+    users = d.get("users") or []
+    earlier = _earlier_goal(p, here, agent, d) if users and transcript.only_continue(users[0]) else None
+    return f, transcript.build(d, here, f, unfinished, cap, runs=session_runs(p, d.get("session")),
+                               continued_from=earlier)
+
+
+def _earlier_goal(p, here: Path, agent: str, d: dict, hops: int = 3) -> tuple[str, str, str, bool] | None:
+    """#1694: a session whose first message only asks to continue was opened after a takeover notice (the hub records
+    which session that notice was about). Up that chain, (tool, session id, goal, read): the goal of the first one
+    whose first message says more; else the first request beyond "continue" seen on the way; else goal '' with
+    read=False when the last one known could not be read, read=True when it too only asked to continue. None: no
+    mark."""
+    from .. import sessions, takeover, transcript
+    sid = str(d.get("session") or "")
+    last = fallback = None
+    for _ in range(hops):
+        before = takeover.took_over_from(p, agent, sid) if sid else None
+        if not (before and takeover.known(before.get("from"))
+                and takeover._SESSION_ID.fullmatch(str(before.get("session")))):
+            break
+        agent, sid = str(before["from"]), str(before["session"])
+        try:
+            f = transcript.find_session(agent, here, set(), sid)
+            if f is None and handoff_only(agent):
+                f = handoff_only(agent).find(here, set(), sid)
+            e = (sessions.read(agent, f) if sessions.of(agent) else handoff_only(agent).read(f)) if f else None
+        except Exception:  # noqa: BLE001 — the earlier goal is a help, never a reason the handoff fails
+            e = None
+        if e is None:
+            last = (agent, sid, "", False)
+            break
+        users = e.get("users") or []
+        at = transcript.goal_of(users)
+        if at == 0:
+            return agent, sid, users[0], True
+        if at is not None and fallback is None:
+            fallback = (agent, sid, f"(a later request there; ccx found no first goal before it) {users[at]}", True)
+        last = (agent, sid, "", bool(users))            # no message read out: not "it only asked to continue"
+        if not users:
+            break
+    return fallback or last
 
 
 def session_runs(p, session: str | None, limit: int = 5) -> str:
@@ -360,6 +424,9 @@ def _handoff_by_model(p, root: Path, agent: str, f: Path) -> tuple[str, str] | N
         kw, _ = resolve({"to": "auto", "brief": brief, "mode": "write", "kind": "write", "minutes": 10, "force": True,
                          "tier": "auto", "cwd": str(root)}, _caller(None), p, load_config(p))
     except ModelNotAllowed:                  # the model list leaves nothing to pick (#1059): no model summary, the rest works
+        return None
+    except learn.SkillError as e:            # #1565: nor does a broken skill stop the rest; said
+        print(f"ccx: no summary by a model: {e}", file=sys.stderr)
         return None
     if kw is None:
         return None
@@ -405,6 +472,18 @@ def cmd_mem(a) -> int:
         check()
         if os.environ.get("CCX_ROLE") == "subagent":
             return 0          # sub-agents get the notes their task is about in the brief (I6), not memory deltas
+        if a.as_ in start_notices():              # #610: a tool that cannot lead shows only what continues the work
+            from .. import start_notice, takeover
+            try:                                  # stdin read as for the other hooks: a tool may keep it open
+                data = start_notice.hook_input(takeover._hook_input())
+                out = start_notice.render(a.as_, start_notice.text(p, a.as_, data, a.peek))  # saved, then marked
+            except Exception as e:  # noqa: BLE001 — never break session start; its hook is fail-open anyway
+                hooktimeout.note(e, "start notice")
+                out = ""
+            if out:
+                print(out)
+            return 0
+        from .. import now_hook
         from ..lead_slim import minimal_context_on
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
@@ -413,15 +492,17 @@ def cmd_mem(a) -> int:
             relay = pending_line(Path.cwd(), a.as_, p)
             slim = [minimal_memory_block() if p.snapshot_external else "", relay]
             hints(slim, a.as_)
-            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay)))
+            hook = now_hook.start_input(p)
+            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hook))
             hints(slim, a.as_)             # saved before the notice is marked shown, as on the full path
             if not a.peek:
                 takeover.commit(p)
-            if any(slim):
-                print(hook_text("\n\n".join(x for x in slim if x), a.as_))
-            if not a.peek:
                 from ..startup_maintenance import maintain
                 maintain(p)
+            if hook is not None:
+                now_hook.append(slim, p, a.as_, hook, start=True, slim=True, peek=a.peek)
+            if any(slim):
+                print(hook_text("\n\n".join(x for x in slim if x), a.as_))
             return 0          # don't consume cursors or mark unseen context as read
         from .. import project
         root = project.find_root()
@@ -455,7 +536,8 @@ def cmd_mem(a) -> int:
         hints(parts, a.as_)
         root = project.find_root()
         from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
-        hook_in: dict = {}
+        hook = now_hook.start_input(p)             # None: the card is off, and the input is read only when needed
+        hook_in: dict = {} if hook is None else {"in": hook}      # stdin can be read only once
 
         def new_conversation() -> bool:            # #1519: my own handoffs to others only when it starts afresh
             if "in" not in hook_in:
@@ -503,6 +585,7 @@ def cmd_mem(a) -> int:
                 parts.append(say("hint_projects", p, n=n))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "project catalog")
+        cfg = None
         try:                           # #1269: lineups the person set up -> "照我的阵容做" finds them
             hints(parts, a.as_)
             from .. import pipeline
@@ -518,14 +601,30 @@ def cmd_mem(a) -> int:
                 parts.append(say("hint_presets", p, names=names))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "presets")
+        try:                           # routing.find_models: a model that turned up in a tool's own list, said once
+            hints(parts, a.as_)
+            from .. import newmodels
+            from ..config import load_config
+            from ..lang import say
+            new = newmodels.to_tell(p, cfg or load_config(p))
+            if new:
+                more = say("hint_presets_more", p, n=len(new) - PRESETS_SHOWN) if len(new) > PRESETS_SHOWN else ""
+                parts.append(say("hint_new_models", p, models=", ".join(new[:PRESETS_SHOWN]) + more))
+                hints(parts, a.as_)
+                if not a.peek:
+                    newmodels.told(p)     # only once it is in the saved output
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "new models")
         hints(parts, a.as_)
+        if not a.peek:
+            from ..startup_maintenance import maintain
+            maintain(p)
+        if hook is not None:
+            now_hook.append(parts, p, a.as_, hook, start=True, peek=a.peek)
         out = "\n\n".join(x for x in parts if x)
         hints(parts, a.as_)
         if out:
             print(hook_text(out, a.as_))
-        if not a.peek:
-            from ..startup_maintenance import maintain
-            maintain(p)
     elif a.mem_cmd == "show":
         print(p.memory_index.read_text(encoding="utf-8") if p.memory_index.exists() else "(empty)")
         es = memory.readable(memory.entries(p))
@@ -540,7 +639,7 @@ def cmd_mem(a) -> int:
         agent = a.from_transcript or _caller(None)
         from .. import sessions
         if agent not in sessions.readable():
-            raise ValueError(_whose_session(agent))
+            raise ValueError(_whose_session(agent, usage=True))
         exclude = {s for r in ledger.rows(p) if not r.get("type") for s in r.get("sessions", [])}
         f = find_session(agent, Path.cwd(), exclude, a.session) or find_session(agent, root, exclude, a.session)
         if not f:
@@ -674,8 +773,10 @@ def cmd_inbox(a) -> int:
     if not root:
         raise ValueError("no project here: run `ccx project init` first")
     src = Path(a.file) if a.file else None
-    if src is not None and not src.exists():
-        raise FileNotFoundError(f"{src} not found")
+    if src is not None:
+        with user_file(a.file, "--file"):
+            if src.stat() and src.is_dir():
+                raise IsADirectoryError(a.file)
     text = None if src else (sys.stdin.read() if not sys.stdin.isatty() else "")
     _out(project.inbox_add(root, src, " ".join(a.note), by=a.by or _caller(None), text=text, name=a.name))
     return 0
@@ -778,7 +879,7 @@ def register(sub) -> None:
     ms.add_argument("--limit", type=int, default=10, help="at most N hits (0 = all; default 10)")
     msub.add_parser("stale", help="notes not written or checked for 30 days")
     md = msub.add_parser("delta")
-    md.add_argument("--as", dest="as_", choices=leads(), required=True)
+    md.add_argument("--as", dest="as_", choices=[*leads(), *start_notices()], required=True)
     md.add_argument("--peek", action="store_true", help="do not move the cursor")
     md.add_argument("--full", action="store_true", help="load details on demand even with lead.slim_context enabled")
     msub.add_parser("show")
@@ -793,7 +894,7 @@ def register(sub) -> None:
     mr.add_argument("--json", action="store_true")
     sg =msub.add_parser("suggest", help="gather notes worth keeping from a lead session (the person's preferences, "
                          "decisions, pitfalls); nothing is written until you accept")
-    sg.add_argument("--from-transcript", choices=_readable())
+    sg.add_argument("--from-transcript", choices=sorted(_sessions_readable()))      # usage read: not antigravity
     sg.add_argument("--session", help="a session id instead of the newest here")
     sg.add_argument("--max", type=int, default=6)
     sgs = msub.add_parser("suggestions", help="suggested notes waiting for your yes or no (the first 3; --all)")

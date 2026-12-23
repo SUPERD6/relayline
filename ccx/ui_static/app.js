@@ -218,7 +218,7 @@
       walk(tk.pieces, (p, ch) => { if (p.status === "run") running++; if (p.act) todos.push({pr, tk, p, ch}); });
     }
     const ct = convTodos();
-    let h = banner() + `<h1>${t("ov_title")}</h1>` + todayHTML();
+    let h = banner() + `<h1>${t("ov_title")}</h1>` + todayHTML() + unreadHTML();
     if (!tasks) {
       h += `<p class="lead">${t("empty")}</p>` + startHTML() + (ct.length ? `<h2>${t("todo_all")}</h2><div class="todo">${convTodoHTML(ct)}</div>` : "")
         + sugHTML() + leadsHTML() + discRecentHTML() + othersHTML() + weekHTML();
@@ -257,6 +257,8 @@
     return `<a class="${KCLS[kind]}" href="${link}"><span class="kchip k-${kind}">${t("k_" + kind)}</span><b>${action}</b>`
       + `<span class="said">${said}</span><span class="where">${place}</span></a>`;
   }
+  /* #1567: lines of the ledger, a board or a queue that ccx could not read: what they said is missing on this page */
+  function unreadHTML() { return D.unreadable_lines ? `<p class="stat"><span class="warn">${t("unreadable_lines", {n: D.unreadable_lines})}</span></p>` : ""; }
   function cut(s, n) { s = String(s || ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
   /* U4: every run going on now, with its agent, time so far, tokens when known, and the piece's own stop button
      (the same prepare -> exact command -> second click as everywhere; a snapshot shows the command) */
@@ -385,7 +387,7 @@
     if (!ms.length) return renderOverview();          /* nothing worked on yet: the overview's first steps */
     const m = ms.find(x => x.id === pid) || ms.find(x => x.id === MAPPID) || busiest(ms), pr = findProject(m.id);
     MAPPID = m.id;                                    /* the next poll keeps this project, it never jumps */
-    let h = banner() + `<h1>${t("map_title", {p: m.name})}</h1>` + todayHTML() + `<p class="lead">${t("map_intro")}</p>`;
+    let h = banner() + `<h1>${t("map_title", {p: m.name})}</h1>` + todayHTML() + unreadHTML() + `<p class="lead">${t("map_intro")}</p>`;
     if (ms.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + ms.map(x =>
       `<a class="chip${x.id === m.id ? " cur" : ""}" href="${mapHref(x.id)}"${x.id === m.id ? ` aria-current="page"` : ""}>${esc(x.name)}</a>`).join("") + `</nav>`;
     return h + mapWaitHTML() + `<div class="map"><section class="m-top">${mapSpendHTML(m)}</section>`
@@ -593,7 +595,7 @@
       /* a background job that starts no agent (q accept): no run appears on the chart; its answer is in its log */
       const html = r.started && !a.spends ? t("act_started_bg", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), l: r.log || ""})
         : r.started ? t("act_started", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)})
-        : r.ok ? t("act_done", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)})
+        : r.ok ? t("act_done", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`)}) + (r.left ? `<br>${esc(t("act_left"))} ${esc(r.left)}` : "")
         : t("act_exit", {c: raw(`<code class="mono">${esc(r.cmd)}</code>`), e: String(r.exit), m: (r.err || r.out || "").slice(-300)});
       if (r.handoff) HANDOFF[where(a.key).project] = r.handoff;      /* U7: kept on the panel, not only flashed */
       FLASH = {at: Date.now(), ok: !!r.ok, html: r.handoff ? t("sw_done", {f: r.handoff.file}) : html}; ACT = null;
@@ -897,7 +899,7 @@
     if (c.err) return `<p class="cost"><span class="warn">${t("tok_err", {e: c.err})}</span></p>`;
     const j = c.ok;
     if (!j.found) return `<p class="cost">${t("tok_lead_gone")}</p>`;
-    let h = `<p class="stat">${t("tok_lead_first", {t: tok(j.first_turn_tokens || 0), m: j.model || "?"})}</p>`;
+    let h = `<p class="stat">${t("tok_lead_first", {t: j.first_turn_tokens == null ? t("unknown") : tok(j.first_turn_tokens), m: j.model || "?"})}</p>`;
     h += `<div class="twrap"><table class="ttab"><thead><tr><th>${t("tok_col_part")}</th><th>${t("tok_col_tokens")}</th><th>${t("tok_col_share")}</th><th>${t("tok_col_per100")}</th></tr></thead><tbody>`
       + (j.parts || []).map(x => `<tr><td>${esc(x.part)}</td><td>${tok(x.tokens)}</td><td>${pct(x.share)}</td><td>${money(x.usd_per_100_turns)}</td></tr>`).join("") + `</tbody></table></div>`;
     if (j.parts_cut) h += `<p class="cost">${t("tok_parts_cut", {n: j.parts_cut})}</p>`;
@@ -1121,6 +1123,7 @@
     h += `<dt>${t("d_state")}</dt><dd>${statusHTML(p)}</dd>`;
     if (p.secs) h += `<dt>${t("d_time")}</dt><dd>${dur(p.secs)}${p.rounds > 1 ? " · " + t("rounds", {n: p.rounds}) : ""}</dd>`;
     if (p.usd || p.tokens) h += `<dt>${t("d_cost")}</dt><dd>${usd(p.usd || 0)}${p.tokens ? " · " + tok(p.tokens) + " tokens" : ""}${p.live ? " · " + t("live") : ""}</dd>`;
+    if (p.no_live_tokens) h += `<dt>tokens</dt><dd>${t("no_live_tokens", {tool: p.no_live_tokens})}</dd>`;
     if (p.check) h += `<dt>${t("ev_check")}</dt><dd><span class="${p.check.passed ? "pass" : p.check.stopped ? "cost" : "fail"}">${t(p.check.passed ? "passed" : p.check.stopped ? "check_stopped" : "failed")}</span> <span class="mono" style="font-size:12px">${esc(p.check.cmd || "")}</span></dd>`;
     /* "skipped" (#427 [review] skip_when_clean): no review ran because the run was clean; neutral, with why */
     if (p.review && p.review.verdict && p.review.verdict !== "not-run") h += `<dt>${t("ev_review")}</dt><dd><span class="${p.review.verdict === "pass" ? "pass" : p.review.verdict === "skipped" ? "" : "fail"}">${t("rv_" + p.review.verdict)}</span>${p.review.verdict === "skipped" && p.review.skipped ? " · " + esc(p.review.skipped) : ""}${p.reviewer ? " · " + esc(p.reviewer) : ""}</dd>`;
@@ -1282,7 +1285,8 @@
     const before = r.max_usd && r.max_usd.stopped_before;
     let status = r.max_usd ? t(before && before !== "review" ? "runs_budget_step" : "runs_budget_stop", {
       u: typeof cap === "number" ? usd(cap) : t("runs_unknown"),
-      step: before === "attempt" ? t("runs_next_attempt") : before === "fix round" ? t("runs_fix_round") : before})
+      step: before === "attempt" ? t("runs_next_attempt") : before === "fix round" ? t("runs_fix_round")
+        : before === "rest of the attempt" ? t("runs_rest_attempt") : before})
       : r.review_error ? t("runs_review_error", {e: r.review_error}) : esc(r.status);
     if (r.headline) status = `${esc(r.headline)}<br>${t("receipt_execution")}: ${status}`;
     if (r.max_usd && r.review_error) status += `<br>${t("runs_review_error", {e: r.review_error})}`;

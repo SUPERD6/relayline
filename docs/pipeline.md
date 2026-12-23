@@ -97,9 +97,10 @@ ccx way --preset mine --yes --max-usd 2 "change x to 2"
 ccx config set run.max_usd 2
 ```
 
-It is the whole pipeline's cap in API-equivalent dollars, looked at before each stage and between the steps inside
-one (an attempt, a review, the fix round): the step running when the cap is reached runs to its end and the next
-one does not start, so the total can go over by one step. An attempt with no known price is said as unknown, never as $0,
+It is the whole pipeline's cap in API-equivalent dollars, looked at before each stage, between the steps inside
+one, and every 5 s while a stage's agent works, a review stage's too: it is stopped once the cap is reached, what it changed
+stays, and `ccx resume w-...` goes on in its session. A stage whose CLI reports its usage only at the end (Gemini CLI)
+runs to its end or its time limit, so the total can go over by that stage. An attempt with no known price is said as unknown, never as $0,
 and the cap cannot hold that part back. The cap must be 0 or a plain amount: a negative number, `nan` and `inf` are
 refused before anything starts. Without `--yes`, `--dry-run` and the preview that asks for your yes both show the cap
 and where it comes from (`--max-usd on ccx way` or `[run] max_usd`). The cap is kept with the pipeline, with that

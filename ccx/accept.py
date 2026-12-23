@@ -126,6 +126,8 @@ def why_not(p, q: dict, it: dict | None, joint: bool, root: Path, cut_off: bool 
         return f"it is {st}, not done"
     if it.get("merged"):
         there = already_in(root, q, it) if it.get("rejected") else ""
+        if wq.repair_to_judge(it):
+            return f"its first work is merged already, and you rejected that: {wq.repair_next(it)}"
         return "already accepted (merged)" + (f", but {it['rejected']}; {there}" if there else "")
     if it.get("rejected"):
         there = already_in(root, q, it)
@@ -788,11 +790,8 @@ def _accept(p, cfg: dict, root: Path, ids: list[str], all_ready: bool, check: st
                     f"({', '.join(dirty[:5])}); commit or discard them, then accept the rest")
             out.setdefault("dirty_after", []).append({"id": i, "files": dirty})
     if out["accepted"]:
-        wq.close_parents(root)
-        moved = wq.propagate(root)
-        if moved.get("unblocked"):
-            out["unblocked"] = moved["unblocked"]
-        if wq.ready(wq.judged(p, wq.load(root))):
+        out.update({k: v for k, v in wq.settle(root).items() if k in ("unblocked", "not_updated")})
+        if "not_updated" not in out and wq.ready(wq.judged(p, wq.load(root))):
             out["next"] = "ccx q run: pieces that waited on these can start now"
     if out.get("conflict"):
         out["conflict_next"] = ("the other pieces were not touched; for each conflict, merge the project's branch "
@@ -1084,14 +1083,13 @@ def _dependency_error(q, deps, known) -> str | None:
         if decision.error:
             return decision.error
         it = q["items"].get(i, {})
-        if it.get("verdict") is True and decision.target != it.get("run"):
+        if it.get("verdict") is not None and decision.target != it.get("run"):
             verdict = decision.verdict
             # The queue may still say yes to the original, and the repair may have an older,
             # independent yes. Only an approval of this exact repair joins the two.
             if (it.get("verdict_run") != decision.target or not isinstance(verdict, dict)
                     or verdict.get("ok") is not True or verdict.get("soft")):
-                return (f"it waits on {i}: check the repair {decision.target} and confirm it "
-                        f"with `ccx q done {i} --ok 1` if it is right")
+                return f"it waits on {i}: {wq.repair_next(it, decision.target)}"
     return None
 
 

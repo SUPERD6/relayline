@@ -140,6 +140,8 @@
                                "The workspace could not be compared at the preview; now it can. Nothing was written: preview again to see the current version."],
     queue_busy:["这个队列正在运行（ccx q run）。等它停下再验收或退回，免得和它同时写。什么也没写。",
                 "This queue is running (ccx q run). Decide after it stops so the two do not write at once. Nothing was written."],
+    queue_unreadable:["队列文件（.ccx/queue/queue.jsonl）现在读不了：有坏掉的行，或者正被别的程序占着，队列命令会拒绝写入。什么也没写。用 ccx q ls 看报的是什么错，修好文件或关掉那个程序后再验收或退回。",
+                      "A queue file (.ccx/queue/queue.jsonl) cannot be read: it has a damaged line, or another program holds it, so queue commands refuse to write. Nothing was written. ccx q ls says what is wrong: repair the file or close that program, then decide."],
     expired:["这次确认已过期或已经用过（预览后 2 分钟内有效）。什么也没写，请重新预览。",
              "This confirmation expired or was already used (it lasts 2 minutes). Nothing was written: preview again."],
     stale:["这个预览已失效。它之前可能已经写过：请先看记录（刷新后看这条的状态），需要的话再重新预览。",
@@ -219,7 +221,7 @@
     $("sync").textContent = online ? t("更新于 ","Updated ") + date(data.generated) : t("已离线","Offline");
     $("notice").hidden = online && !data?.incomplete;
     $("notice").textContent = error ? errorText(error) : data?.incomplete ?
-      t("部分记录无法读取。请刷新后核对。","Some records could not be read. Refresh and verify.") : "";
+      t("有 "+data.incomplete+" 条记录无法读取。请刷新后核对。",data.incomplete+" record(s) could not be read. Refresh and verify.") : "";
   }
   const projectOf = p => data.projects.find(proj => proj.key === p);
   const filterNames = () => ({
@@ -910,8 +912,11 @@
     if (out.action==="reply") return again+t("已写进留言板（#"+out.posted.id+"，回给 "+name(out.posted.to)+"）。对方读没读，这里不知道。",
       "Written to the board (#"+out.posted.id+", to "+name(out.posted.to)+"). Whether they read it is unknown.");
     const q = out.queue_id ? t("，队列 "+out.queue_id+(out.verdict ? " 标为完成" : " 标为失败"),", queue item "+out.queue_id+(out.verdict ? " done" : " failed")) : "";
+    // Written, but split pieces and what waits on this one are not up to date (the queue was locked).
+    const late = out.not_updated ? t("排队里等它的活还没更新："+out.not_updated.why+"。不用再确认一次，下次 ccx q run 会补上。",
+      " What waits on it in the queue is not updated yet: "+out.not_updated.why+". No need to confirm again; the next ccx q run does it.") : "";
     return again+(out.verdict ? t("已记下验收（运行 "+out.run_id+q+"）。","Accepted (run "+out.run_id+q+").") :
-      t("已记下退回（运行 "+out.run_id+q+"），没有自动派返工。","Returned (run "+out.run_id+q+"). No rework was started."));
+      t("已记下退回（运行 "+out.run_id+q+"），没有自动派返工。","Returned (run "+out.run_id+q+"). No rework was started."))+late;
   }
   async function commit() {
     if (!job || saving) return;

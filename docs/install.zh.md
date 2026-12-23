@@ -348,12 +348,15 @@ ccx mem add "..." --kind 坑          # 偏好|约束|事实|坑|事件；`ccx m
 ccx mem compact --by project        # 每个项目一小段场景块，写到 memory/scenes.md
 ccx project init | status | compact | prune [--apply]   # 项目层（不推荐：`ccx ctx init`，用 `project init`；`ccx inbox`，直接把文件路径给会话）
 ccx ctx add "…" | show              # 项目背景文件
-ccx config set projects.roots "目录;目录" ; ccx projects scan   # 本机项目目录（只存在 hub，不进仓库）
+ccx config set projects.roots "目录;目录" ; ccx projects scan   # 本机项目目录（只存在 hub，不进仓库）；
+                                        # 填的可以是链接：按真实文件夹也找得到这个项目
 ccx config set projects.exclude "目录;目录"   # 这些目录不扫（写绝对路径）；临时目录本来就跳过
 ccx projects | projects show <名字>        # 列出项目 / 看一个：路径、简介、先读的规则、最近在做什么
 ccx where "改一下那个桌宠"               # 一句话说的是哪个项目：只有一个明显的才直接给，否则列候选和理由
                                          # 关联工作树归到主仓库；同一远端的两份克隆仍是两个，标 `same_repo_as`；已删除的目录不再推荐
 ccx run --project "桌宠" "简报"          # 派进那个项目（先读它的规则；有审批规则先原样列出，看过再加 --rules-ok）
+                                         # 算总管派活：太小的活退回自己做，人写明了 --to 也一样（还写了 --model、--provider 或 T0 以上的 --tier 的除外）
+                                         # --force 跳过「太小」这一关和别的选谁做的建议，自主档位照旧（L1 改文件前要 --approved，L0 只出方案）
 ccx autonomy --project desk-pet         # 总管不用问能做多少：L0 / L1（默认）/ L2
 ccx sync [--apply] [--only skills,memory,hooks,mcp]
 ccx doctor

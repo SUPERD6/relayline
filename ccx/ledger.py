@@ -20,104 +20,9 @@ from . import oslock
 from .config import SUBAGENT_SWITCHES, Paths, load_config
 from .gitpaths import canonical, worktree_repo
 from .logfile import loads_line, log_lines, open_append, read_log_text, replace, write_log_text
+from .metering import (_bad_num, _count, _is_finite_num, _is_num, _ok_num, _token_total,  # noqa: F401 — moved there, old names kept (#1589)
+                       attempts_of, billing_config, quota_units)
 from .rungs import model_of
-
-
-def billing_config(cfg: dict) -> dict:
-    """Validate billing settings where they are consumed, including hand-edited TOML."""
-    b = cfg.get("billing", {})
-    if not isinstance(b, dict):
-        raise ValueError("billing must be a table")
-    if b.get("mode", "api") not in ("api", "subscription"):
-        raise ValueError("billing.mode must be api or subscription")
-
-    def weight(v, key):
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
-            raise ValueError(f"{key} must be a finite non-negative number (units per token)")
-
-    weight(b.get("quota_unit", 1.0), "billing.quota_unit")
-    for group in ("vendors", "providers"):
-        entries = b.get(group, {})
-        if not isinstance(entries, dict):
-            raise ValueError(f"billing.{group} must be a table")
-        for name, entry in entries.items():
-            key = f"billing.{group}.{name}"
-            if not isinstance(entry, dict):
-                raise ValueError(f"{key} must be a table")
-            if "quota_unit" in entry:
-                weight(entry["quota_unit"], f"{key}.quota_unit")
-            models = entry.get("models", {})
-            if not isinstance(models, dict):
-                raise ValueError(f"{key}.models must be a table of model weights")
-            for model, value in models.items():
-                weight(value, f"{key}.models.{model}")
-    return {"mode": b.get("mode", "api"), "quota_unit": b.get("quota_unit", 1.0),
-            "vendors": b.get("vendors", {}), "providers": b.get("providers", {})}
-
-
-def _is_num(x) -> bool:
-    """A number. A bool is not one (`True` is an int to Python, but nobody means 1 by it in a record). The one place
-    that says so: the other checks here and in `report` build on it (#1158)."""
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
-
-
-def _is_finite_num(x) -> bool:
-    """A real number: not `inf` / `NaN`, not an integer too large for a float (`math.isfinite` raises OverflowError
-    on it) (#1151)."""
-    if not _is_num(x):
-        return False
-    try:
-        return math.isfinite(x)
-    except OverflowError:
-        return False
-
-
-def _bad_num(x) -> bool:
-    """A number that is not a real one (`inf`, `NaN`, an integer no float can hold): what a damaged record or ledger
-    line can carry. A string, None or a bool is not this: it is as wrong or as fine as it was before (#1158)."""
-    return _is_num(x) and not _is_finite_num(x)
-
-
-def _ok_num(x, default=0):
-    """`x`, or `default` when it is a bad number: such a value is "not known", not a figure to add up or show (#1158)."""
-    return default if _bad_num(x) else x
-
-
-def _count(v) -> int:
-    """A token count as an int. A bad number (`inf` / `NaN`, which `int()` raises on; an integer too large for a
-    float, which raises when it is weighted) is not a count and is taken as 0 (#1151, #1158); anything else is
-    converted as before."""
-    if _bad_num(v):
-        return 0
-    return int(v or 0)
-
-
-def _token_total(u: dict) -> int:
-    """Normalized buckets only: the 1-hour cache-write subset must not be counted twice."""
-    if any(k in u for k in ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens")):
-        return sum(_count(u.get(k)) for k in
-                   ("input_tokens", "cache_write_tokens", "cached_input_tokens", "output_tokens"))
-    # Old compact usage: input already includes cache_write.
-    return sum(_count(u.get(k)) for k in ("input", "cached", "output"))
-
-
-def quota_units(cfg: dict, agent: str, model: str, u: dict) -> float:
-    """A configured token proxy, not the vendor's remaining quota or an invoice."""
-    from .agents import vendor
-    b = billing_config(cfg)
-    unit = b["quota_unit"]
-    for entry in (b["vendors"].get(vendor(agent, cfg), {}), b["providers"].get(agent, {})):
-        unit = entry.get("models", {}).get(model, entry.get("quota_unit", unit))
-    return round(_token_total(u) * unit, 6)
-
-
-def attempts_of(record) -> list[dict]:
-    """#1140: a run's attempts that can be read. run.json's `attempts` is a list of objects; another shape (a number,
-    a string, an object: hand-edited or damaged) counts as no attempts, and an item that is not an object as no
-    attempt, so reading the record (`ccx show`, the ledger row, the sweep) does not raise on it. The record is not
-    changed; the items themselves are not checked."""
-    atts = record.get("attempts") if isinstance(record, dict) else None
-    return [a for a in atts if isinstance(a, dict)] if isinstance(atts, list) else []
 
 
 def recorded_name(value: object) -> str | None:
@@ -504,6 +409,12 @@ def look_record(f: Path, wait: float = 3.0, patience: Patience | None = None) ->
     return (rec, None) if isinstance(rec, dict) else (None, DAMAGED)
 
 
+def record_files(p: Paths) -> list[Path]:
+    """The run.json of every run folder, for look_record: also one that is not there (MISSING), and one in a folder
+    closed to this user, which `glob("*/run.json")` may leave out as if there were no such run (#1640)."""
+    return [d / "run.json" for d in sorted(p.runs.iterdir())] if p.runs.exists() else []
+
+
 def cannot_read(run_id: str) -> str:
     """The words for a record that is there but gives no answer; the same wherever it is said."""
     return f"the record of run {run_id} cannot be read (runs/{run_id}/run.json is locked, damaged or closed to this user)"
@@ -636,34 +547,54 @@ def rows(p: Paths) -> list[dict]:
     return read(p.ledger, lambda: _read_rows(p))
 
 
-def _ledger_row(line: str) -> dict | None:
-    """Return a ledger object, or None for a blank, damaged or non-object line."""
+def read_row(line: str) -> dict | None:
+    """One ledger line, the only place that knows its shape (#1567): a row, or None when it is blank, damaged, not an
+    object, or a verdict or dismissal that names no run."""
     try:
-        row = loads_line(line)
+        row = loads_line(line.strip())
     except ValueError:  # includes JSONDecodeError and integers over Python's digit limit
         return None
-    return row if isinstance(row, dict) else None
+    if not isinstance(row, dict) or row.get("type") in ("verify", "dismiss") and not isinstance(row.get("run_id"), str):
+        return None
+    return row
+
+
+def last_verdicts(rows_: list[dict]) -> dict[str, dict]:
+    """run id -> its latest verdict row."""
+    return {r["run_id"]: r for r in rows_ if r.get("type") == "verify"}
+
+
+def read_verdicts(p: Paths) -> dict[str, dict]:
+    """`last_verdicts(rows(p))` without parsing the other rows: a session start waits for this. A file that cannot be
+    opened raises, so the caller shows no count instead of a wrong one."""
+    try:
+        with open(p.ledger, "rb") as f:
+            lines = [raw.decode("utf-8", errors="surrogateescape") for raw in f if b'"verify"' in raw]
+    except FileNotFoundError:
+        return {}
+    return last_verdicts([row for line in lines if (row := read_row(line)) is not None])
 
 
 def unreadable_lines(p: Paths) -> int:
     """Count skipped nonblank lines without exposing their contents or changing the file."""
     if not p.ledger.exists():
         return 0
-    return sum(_ledger_row(line) is None for line in log_lines(read_log_text(p.ledger)) if line.strip())
+    return sum(read_row(line) is None for line in log_lines(read_log_text(p.ledger)) if line.strip())
 
 
 def _read_rows(p: Paths) -> list[dict]:
     if not p.ledger.exists():
         return []
-    out = []
-    for line in log_lines(read_log_text(p.ledger)):     # cut at "\n" only; a line with a non-UTF-8 byte is a damaged row (#1000)
-        row = _ledger_row(line)
-        if row is None:
-            continue
+    # cut at "\n" only; a line with a non-UTF-8 byte is a damaged row (#1000)
+    return finish_rows([row for line in log_lines(read_log_text(p.ledger)) if (row := read_row(line)) is not None])
+
+
+def finish_rows(rows_: list[dict]) -> list[dict]:
+    """What `rows` adds to the rows as written (changes them in place): the quota units of runs, and `dismissed`."""
+    for row in rows_:
         if not row.get("type") or row.get("type") == "selfrun":
             row["quota_units"] = row_quota(row)
-        out.append(row)
-    return _mark_dismissed(out)
+    return _mark_dismissed(rows_)
 
 
 def _mark_dismissed(rows_: list[dict]) -> list[dict]:
@@ -736,7 +667,7 @@ def _rewrite_ledger(p: Paths, slim_by_id: dict[str, str], out: dict) -> None:
     write_log_text(bak, "\n".join(lines) + "\n")
     new = []
     for line in lines:
-        row = _ledger_row(line)
+        row = read_row(line)
         if row is None:
             if line.strip():
                 out["unreadable_lines"] += 1
@@ -823,16 +754,19 @@ def repair(p: Paths, apply: bool = False) -> dict:
     from . import learn
     from .agents.codex import _codex_growth, _session_total
     recs, skipped, patience, unread, refused = [], 0, Patience(), [], False
-    for f in sorted(p.runs.glob("*/run.json")) if p.runs.exists() else []:
+    for f in record_files(p):
         try:
             rec = read_record(f, patience=patience)
-        except FileNotFoundError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
         except (OSError, ValueError, RecursionError) as e:    # ValueError: bad JSON, an over-long integer (#1087), bytes
             unread.append(f.parent.name)                # that are not UTF-8; RecursionError: nested too deeply (#1111)
             refused |= isinstance(e, OSError)
             continue
-        if not _repairable(rec):    # not an object (#1082) or fields the loop below cannot read (#1102): left alone
+        if not isinstance(rec, dict):       # #1082, and damaged for look_record too
+            unread.append(f.parent.name)
+            continue
+        if not _repairable(rec):    # fields the loop below cannot read (#1102): left alone
             continue
         if _usage_readable(rec):
             recs.append((f, rec))
@@ -905,18 +839,20 @@ def repair(p: Paths, apply: bool = False) -> dict:
         out["skipped_runs"] = skipped
     if unread:                        # a later run of the same session would be charged for these too (#1566)
         out["unreadable_runs"] = unread
-    held = refused and apply and fixed      # a damaged record stays damaged: it does not stop the repair of the others
-    if held or not apply or not fixed:
+    stopped = refused and apply       # a damaged record stays damaged, so it does not stop the repair of the others
+    if stopped or not apply or not fixed:
         try:
             out["unreadable_lines"] = unreadable_lines(p)
         except OSError:     # these paths never read the ledger before the count was added: stay at 0, don't fail
             pass
-    if held:
-        out.update(applied=False, locked=True, note="a run record is locked or closed to this user, so what later runs "
-                   "of its session used cannot be told; nothing was rewritten", next="run `ccx repair --apply` again")
-        return out
-    if not apply or not fixed:
-        out["note"] = "dry run: add --apply" if not apply else "nothing to fix"
+        if stopped:
+            out.update(applied=False, locked=True, note="a run record is locked or closed to this user, so what later "
+                       "runs of its session used cannot be told; nothing was rewritten",
+                       next="run `ccx repair --apply` again")
+        else:
+            out["note"] = ("nothing to fix" + (" in the records that can be read" if unread else "") if apply else
+                           "dry run: add --apply" + ("; what the runs in unreadable_runs used is not taken off, so the "
+                                                     "amounts can be too high" if unread else ""))
         return out
     # Ledger first, run.json after: if a step fails, the run.json files still hold the old numbers, so running
     # `repair --apply` again recomputes and fixes the same rows (the other order would say "nothing to fix").

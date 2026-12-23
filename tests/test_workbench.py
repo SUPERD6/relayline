@@ -208,16 +208,23 @@ def test_one_sided_receipt_is_shown_as_unconfirmed(tmp_path, desk):
     assert detail["note"] == "read result"
 
 
-def test_queue_membership_must_be_readable_and_unique(tmp_path, desk, monkeypatch):
+def test_queue_membership_must_be_readable_and_unique(tmp_path, desk):
     root = tmp_path / "work"
     _run(desk.p, root, label="q:q1")
     queue.add(root, "job", "brief")
     queue.update(root, "q1", run="receipt", status="done")
     assert "accept" in _find(desk, queue_id="q1")["actions"]
-    with monkeypatch.context() as m:
-        m.setattr(queue, "load", lambda path: (_ for _ in ()).throw(OSError("cannot read queue")))
-        missing = _find(desk, run_id="receipt")
-        assert missing["status"] == "conflict" and not missing["actions"]
+    f = queue.journal(root)
+    kept = f.rename(f.with_name("kept"))
+    f.mkdir()                                       # there, but it cannot be opened (#1567: read by ui.Reader.records)
+    kept_row = _find(desk, queue_id="q1")           # as read before, with nothing to press
+    assert kept_row["status"] == "unverified" and not kept_row["actions"]
+    assert desk.snapshot()["incomplete"] == 1
+    missing = _find(type(desk)(desk.p, desk.project, desk.days), run_id="receipt")      # nothing was read before
+    assert missing["status"] == "conflict" and not missing["actions"]
+    f.rmdir()
+    kept.rename(f)
+    assert "accept" in _find(desk, queue_id="q1")["actions"]
     _run(desk.p, root, "other", label="q:q1", resumed_from="receipt", resume_chain=1)
     assert _find(desk, queue_id="q1")["status"] == "history"
     orphan = _find(desk, run_id="other")
@@ -1487,3 +1494,33 @@ def test_an_accept_taken_back_by_ccx_verify_reads_the_same_wherever_it_was_given
     assert cli.main(["verify", "receipt", "--ok", "0", "--note", "the totals are wrong after all"]) == 0
     item = queue.load(root)["items"]["q1"]
     assert (item["verdict"], _find(desk, run_id="receipt")["status"]) == (False, "rejected")
+
+
+def test_a_done_piece_accepted_in_the_terminal_and_taken_back_reads_rejected(tmp_path, desk, monkeypatch):
+    """#1626: not "contradicting records" with nothing to press."""
+    root = tmp_path / "work"
+    _unverified(desk, root)
+    queue.update(root, "q1", status="done")
+    assert cli.main(["q", "done", "q1", "--ok", "1", "--note", "read the result", "--cwd", str(root)]) == 0
+    monkeypatch.chdir(root)
+    assert cli.main(["verify", "receipt", "--ok", "0", "--note", "the totals are wrong after all"]) == 0
+    assert (queue.load(root)["items"]["q1"]["verdict"], _find(desk, run_id="receipt")["status"]) == (False, "rejected")
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_an_accept_whose_parents_cannot_be_updated_now_still_counts(tmp_path, desk, clerk, monkeypatch, held):
+    """#1629: the verdict and the queue are written; only the update after them met a busy queue. `held`: another
+    program has the queue file open, so that it cannot be read back either."""
+    root = tmp_path / "work"
+    row = _unverified(desk, root)
+
+    def busy(*_, **__):
+        if not held:
+            raise RuntimeError("queue lock still busy")
+        mp.setattr(queue, "load", busy)
+        raise queue.QueueUnreadable("queue file still busy")
+    with monkeypatch.context() as mp:
+        mp.setattr(queue, "close_parents", busy)
+        out = clerk.confirm({"nonce": clerk.prepare(_job(row))["nonce"]})
+    assert "still busy" in str(out) and "ccx q run" in str(out), out
+    assert queue.load(root)["items"]["q1"]["verdict"] is True

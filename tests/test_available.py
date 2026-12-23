@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import agents, available, doctor, ledger, quota      # doctor now: imported later it would keep a fake find_bin
+from ccx import agents, available, doctor, ledger, quota, quotaprobe      # doctor now: imported later it would keep a fake find_bin
 from ccx.config import claude_home, codex_home, load_config, paths
 from test_ccx import FAKES, Env
 from vendor_combo import installed
@@ -188,7 +188,7 @@ def test_one_old_window_keeps_the_answer_unknown(monkeypatch):
     with open(p.state / "quota.jsonl", "a", encoding="utf-8") as fh:
         fh.write(json.dumps({"ts": time.time() - 2 * 86400, "agent": "claude", "window": "seven_day", "used": 0.5,
                              "resets_at": time.time() + 86400, "window_minutes": WEEK}) + "\n")
-    assert row("claude")["usable"] == "unknown" and "weekly quota 50% is an old reading" in row("claude")["why"]
+    assert row("claude")["usable"] == "unknown" and "weekly quota 50% left, resets " in row("claude")["why"] and "(old reading, " in row("claude")["why"]
 
 
 def test_every_quota_reader_says_where_from():
@@ -238,6 +238,7 @@ def test_just_used_can_be_used_though_nobody_knows_what_is_left(monkeypatch, quo
     r = row("claude")
     assert r["usable"] == "yes" and "how much quota is left is not known" in r["why"]
     assert [q["used"] for q in r["quota"]] == {"none": [], "old": [0.2], "reset": [None]}[quota_]
+    assert [q.get("old") for q in r["quota"]] == [True] * (quota_ != "none")
     assert "secret" not in json.dumps(r)
 
 
@@ -384,6 +385,24 @@ def test_a_limit_is_over_when_the_window_it_names_has_reset(monkeypatch, said, u
     assert row("claude")["usable"] == usable
 
 
+@pytest.mark.parametrize("run_h, week_h, shown", [(-0.1, 48, 48), (0.2, 48, 48), (72, 48, 72), (-0.1, None, None)])
+def test_of_two_limits_the_one_that_ends_later_holds(monkeypatch, run_h, week_h, shown):
+    """A ccx run met one, and the person's own conversation then the weekly one."""
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    claude_quota(0.6, age_min=30)
+    p, now = paths(), time.time()
+    if week_h:
+        with open(p.state / "quota.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": now - 1800, "agent": "claude", "window": "seven_day", "used": 0.6,
+                                 "resets_at": now + week_h * 3600, "window_minutes": WEEK}) + "\n")
+    monkeypatch.setattr(quota, "recent_stops", lambda p, n=5: [       # between the answer and the refusal
+        {"ts": now - 1200.5, "agent": "claude", "model": "claude-x", "retry_after": now + run_h * 3600}])
+    answered("claude-x", None, age_min=20, said="You've hit your weekly limit", error="rate_limit")
+    r = row("claude")
+    assert r["usable"] == "no" and (available._clock(now + shown * 3600) if shown else "reset time unknown") in r["why"], r["why"]
+
+
 def test_a_limit_reached_gives_way_to_newer_news_and_to_another_tool(monkeypatch):
     installed(monkeypatch, ("claude", "codex"))
     logged_in("claude", "codex")
@@ -443,6 +462,7 @@ def test_a_run_that_worked_proves_a_login_ccx_cannot_check(monkeypatch):
     installed(monkeypatch, ("antigravity",))
     r = row("antigravity")
     assert r["usable"] == "unknown" and r["by_name"]                       # no model configured: only when named
+    assert r["set_model"]["example"] is None
     cfg = load_config(paths())
     for t in ("T1", "T2", "T3", "T4"):
         cfg["tiers"][t]["antigravity"] = {"model": "m", "effort": "default"}
@@ -525,6 +545,93 @@ def test_the_version_is_kept_until_the_program_changes(monkeypatch, asks, tmp_pa
 
 
 # ---------------------------------------------------------------- who takes it
+def test_a_share_is_said_once_as_what_is_left():
+    def q(window, used, **more):
+        return {"window": window, "used": used, "resets_at": time.time() + 7200, "source": "official_cli", "at": time.time()} | more
+
+    def said(*quota_, why="x"):
+        r = {"agent": "codex", "installed": {"ok": True, "version": "1"}, "login": {"state": "yes", "source": None},
+             "models": {"list": []}, "quota": list(quota_), "usable": "yes", "why": why}
+        return available.text({"agents": [r], "refreshed": {}, "requests": []}, {"agent": None, "usable": "no", "why": ""})
+    one = q("seven_day", 0.64)
+    why = available._quota_line(one, lambda key, **kw: available.say(key, lang="en", **kw))
+    assert why.startswith("weekly quota 36% left, resets ")
+    assert said(one, why=why).count("36%") == 1 and "quota from: asked its own tool" in said(one, why=why)
+    assert "5-hour quota has reset, no reading since; weekly quota 0% left" in said(q("five_hour", None), q("seven_day", 1.2))
+    assert "weekly quota 90% left (" in said(q("seven_day", 0.1, resets_at=None))
+    assert "weekly quota <1% left" in said(q("seven_day", 0.996))
+    old = said(one | {"old": True})
+    assert "weekly quota 36% left, resets " in old and "(old reading, " in old
+    assert available._quota_line(one | {"old": True}, lambda key, **kw: available.say(key, lang="zh", **kw)).endswith(" 的旧读数）")
+    pace = available.say("avail_why_pace", lang="en", window="weekly", left="36%", reset="?")
+    assert said(one, why=pace).count("36%") == 1
+
+
+def test_a_full_quota_without_a_reset_is_said_plainly(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    p = paths()
+    p.state.mkdir(parents=True, exist_ok=True)
+    (p.state / "quota.jsonl").write_text(json.dumps({"ts": time.time(), "agent": "claude", "window": "five_hour",
+                                                     "used": 0.0, "resets_at": None}) + "\n", encoding="utf-8")
+    assert row("claude")["usable"] == "yes" and row("claude")["why"].endswith("quota 100% left")
+
+
+def test_used_up_without_a_reset_shows_no_question_mark(monkeypatch):
+    installed(monkeypatch, ("claude",))
+    logged_in("claude")
+    p = paths()
+    p.state.mkdir(parents=True, exist_ok=True)
+    (p.state / "quota.jsonl").write_text(json.dumps({"ts": time.time(), "agent": "claude", "window": "five_hour",
+                                                     "used": 1.0, "resets_at": None}) + "\n", encoding="utf-8")
+    assert row("claude")["usable"] == "no" and row("claude")["why"].endswith("quota 0% left")
+
+
+def set_up(p, cfg, name) -> str:
+    """The line that says how to give `name` a model."""
+    got = available.survey(p, cfg, [name])
+    text = available.text(got, {"agent": None, "usable": "no", "why": ""})
+    return next(x for x in text.splitlines() if f"to give {name} a model" in x)
+
+
+def test_the_lines_that_set_a_model_work(monkeypatch):
+    installed(monkeypatch, ("antigravity", "claude"))
+    p = paths()
+    p.state.mkdir(parents=True, exist_ok=True)
+    p.user_tiers.write_text('[tiers.T2]\nantigravity = { model = "m2", effort = "default" }\n', encoding="utf-8")
+    how = set_up(p, load_config(p), "antigravity")
+    got = available.survey(p, load_config(p), ["antigravity"])
+    for lang, words in (("en", "some tiers have no model: "), ("zh", "型号没配全: ")):
+        line = available.text(got, {"agent": None, "usable": "no", "why": ""}, lang).splitlines()[0]
+        assert words in line and "--to" in line and "no model set" not in line and got["agents"][0]["no_model"] is True
+    cfg = load_config(p)
+    for allowed, named, limited in ((["antigravity:m2"], False, True), (["antigravity:default"], True, True), (["codex:x"], True, False)):
+        cfg["security"]["allowed_models"] = allowed                        # the account's own model has to be allowed too
+        r = available.rows(p, cfg, ["antigravity"])[0]
+        assert (r["usable"], "--to" in r["why"], r["set_model"]["limited"]) == ("no", named, limited), r
+    assert "[tiers.T1], [tiers.T3], [tiers.T4] in " in how and "[tiers.T2]" not in how and "lists the names" in how
+    line = how.split("For good, add ")[1].split(" under each")[0].replace("<model>", "m")
+    with open(p.user_tiers, "a", encoding="utf-8") as fh:
+        fh.write("".join(f"[tiers.{t}]\n{line}\n" for t in ("T1", "T3", "T4")))
+    r = available.rows(p, load_config(p), ["antigravity"])[0]
+    assert "set_model" not in r and r["models"]["list"] == ["m", "m2"]
+
+    how = set_up(p, load_config(p), "openrouter")                          # a provider's models are in its own table
+    assert "[tiers." not in how and "--provider openrouter" in how
+    got = available.survey(p, load_config(p), ["openrouter"])
+    assert got["agents"][0]["set_model"]["some"] is False
+    assert " · no model set: " in available.text(got, {"agent": None, "usable": "no", "why": ""})
+    zh = available.text(got, {"agent": None, "usable": "no", "why": ""}, "zh")
+    assert '的 [providers.openrouter] 下面写 models = ["<model>"]' in zh and "{" not in zh.replace("{ input", "")
+    models, price = (how.split(a)[1].split(b)[0].replace("<model>", "m").replace("..", "1") for a, b in (
+        (" write ", " and its price"), ("its price, ", " (USD")))
+    with open(p.user_tiers, "a", encoding="utf-8") as fh:
+        fh.write(f"[providers.openrouter]\n{models}\n{price}\n")
+    cfg = load_config(p)
+    r = available.rows(p, cfg, ["openrouter"])[0]
+    assert "set_model" not in r and r["models"]["list"] == ["m"] and cfg["providers"]["openrouter"]["prices"]["m"]["input"] == 1
+
+
 def test_pick_only_takes_what_can_run_and_puts_tight_last(monkeypatch):
     installed(monkeypatch, ("codex", "claude", "gemini", "dsh"))
     monkeypatch.setenv("DEEPSEEK_API_KEY", "fake")
@@ -533,7 +640,7 @@ def test_pick_only_takes_what_can_run_and_puts_tight_last(monkeypatch):
     claude_quota(0.3)
     p, cfg = paths(), load_config(paths())
     got = available.pick(p, cfg)
-    assert got["agent"] == "claude" and "30%" in got["why"]
+    assert got["agent"] == "claude" and "70% left" in got["why"]
     assert available.pick(p, cfg, exclude=("claude",))["agent"] == "gemini"          # unknown before tight
     assert available.pick(p, cfg, exclude=("claude", "gemini"))["agent"] == "codex"  # tight, but it can
     codex_quota(100)
@@ -560,7 +667,7 @@ def test_models_the_person_does_not_allow_are_the_reason(monkeypatch):
 
 def test_refresh_leaves_a_current_reading_alone(monkeypatch):
     installed(monkeypatch, ("codex", "claude"))
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: pytest.fail(f"asked {agent}"))
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: pytest.fail(f"asked {agent}"))
     no_own_answer(monkeypatch)
     logged_in("codex", "claude")
     codex_quota(20)
@@ -572,7 +679,7 @@ def test_refresh_leaves_a_current_reading_alone(monkeypatch):
 def test_one_old_or_reset_window_is_enough_for_refresh_and_a_failure_is_said(monkeypatch):
     installed(monkeypatch, ("claude",))
     logged_in("claude")
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: {"ts": time.time(), "agent": agent, "error": "no network"})
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: {"ts": time.time(), "agent": agent, "error": "no network"})
     p, cfg = paths(), load_config(paths())
     claude_quota(0.1)
     assert available.survey(p, cfg, refresh=True)["refreshed"] == {}
@@ -587,7 +694,7 @@ def test_one_old_or_reset_window_is_enough_for_refresh_and_a_failure_is_said(mon
 def test_a_reset_window_alone_is_enough_for_refresh(monkeypatch):
     installed(monkeypatch, ("claude",))
     logged_in("claude")
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: {"ts": time.time(), "agent": agent, "error": "no network"})
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: {"ts": time.time(), "agent": agent, "error": "no network"})
     p = paths()
     claude_quota(0.1, resets_in_h=-0.01)
     with open(p.state / "quota.jsonl", "a", encoding="utf-8") as fh:
@@ -607,7 +714,7 @@ def test_nothing_installed(monkeypatch):
 def test_refresh_never_asks_a_tool_that_is_out_or_excluded(monkeypatch):
     installed(monkeypatch, ("codex", "claude"))
     probed, own_asked = [], no_own_answer(monkeypatch)
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: probed.append(agent) or {"ts": time.time(), "agent": agent})
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: probed.append(agent) or {"ts": time.time(), "agent": agent})
     p, cfg = paths(), load_config(paths())
     agents.cache_login(p, "claude", False)
     logged_in("codex")
@@ -624,7 +731,7 @@ def test_fresh_refreshes_only_a_reading_that_is_too_old(monkeypatch):
     installed(monkeypatch, ("codex", "claude"))
     monkeypatch.delenv("CCX_NO_QUOTA_PROBE")
     probed = []
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: probed.append(agent) or {"ts": time.time(), "agent": agent})
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: probed.append(agent) or {"ts": time.time(), "agent": agent})
     logged_in("codex", "claude")
     p, cfg = paths(), load_config(paths())
     codex_quota(20, age_min=5)
@@ -638,7 +745,7 @@ def test_fresh_refreshes_only_a_reading_that_is_too_old(monkeypatch):
 @pytest.fixture
 def real_start(monkeypatch, asks):
     """The fakes are really started for these questions. Never a request to a model."""
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: pytest.fail(f"a model request to {agent}"))
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: pytest.fail(f"a model request to {agent}"))
     monkeypatch.setattr(available, "_run", _doctor_run)
 
 
@@ -678,7 +785,7 @@ def test_antigravity_says_its_login_quota_and_models(monkeypatch, real_start, tm
     assert (r["installed"]["version"], r["login"]["state"], r["login"]["source"]) == ("1.6.2", "yes", "official_cli")
     assert [(q["group"], q["window"], q["used"], q["source"]) for q in r["quota"]] == [
         ("3p", "seven_day", 0.0, "official_cli"), ("gemini", "seven_day", 0.6, "official_cli")]
-    assert r["usable"] == "yes" and "Gemini models weekly quota 60% used" in r["why"]
+    assert r["usable"] == "yes" and "Gemini models in Antigravity weekly quota 40% left" in r["why"]
     assert abs(r["models"].pop("at") - time.time()) < 60                   # when its own list was read
     assert r["models"] == {"list": ["gemini-x-high"], "source": "config", "verified": True}
     assert (got["refreshed"], got["requests"]) == ({"antigravity": "ok"}, [])
@@ -713,7 +820,7 @@ def test_an_answer_without_the_share_left_is_unknown(monkeypatch, real_start, tm
     """`remaining_fraction` missing may well mean 0: never quota left."""
     now, _ = agy(monkeypatch, tmp_path, usage=usage)
     r, got = now()
-    assert r["usable"] == "unknown" and r["why"] == "Gemini models quota unknown"
+    assert r["usable"] == "unknown" and r["why"] == "Gemini models in Antigravity quota unknown"
     assert "nobody@" not in json.dumps(got) + own(paths())
     if usage == "bad":
         assert got["refreshed"] == {"antigravity": "no quota in the answer of `agy usage`"}
@@ -729,8 +836,18 @@ def test_without_a_model_it_can_be_named_but_is_never_picked(monkeypatch, real_s
     if usable != "no":
         assert r["by_name"] is True
     if usable == "yes":
-        assert r["why"] == "only when named, on the account's model; Gemini models weekly quota 60% used"
+        assert r["why"].startswith("named, it uses the account's model; Gemini models in Antigravity weekly quota 40% left, resets ")
     assert available.pick(paths(), load_config(paths()), rows_=[r])["agent"] is None
+    said = available.text({"agents": [r], "refreshed": {}, "requests": []}, {"agent": None, "usable": "no", "why": ""})
+    assert ("takes work without a model" in said) == ("to give antigravity a model" in said) == (usable != "no"), said
+    for name in ("Gemini models in Antigravity", "Claude and GPT models in Antigravity"):
+        assert said.count(name) == 1, said                                 # each window once, used up or not
+
+
+def test_one_of_two_used_up_without_a_reset_shows_no_question_mark(monkeypatch, real_start, tmp_path):
+    now, _ = agy(monkeypatch, tmp_path, models=(), usage={"gemini-weekly": [0, None], "3p-weekly": [1, SOON]})
+    r, _ = now()
+    assert (r["usable"], r["why"]) == ("unknown", "Gemini models in Antigravity weekly quota 0% left")
 
 
 def test_without_a_model_a_stop_on_a_named_one_says_nothing_sure(monkeypatch, real_start, tmp_path):
@@ -745,19 +862,22 @@ def test_without_a_model_a_stop_on_a_named_one_says_nothing_sure(monkeypatch, re
 def test_without_a_model_the_list_of_allowed_models_still_holds(monkeypatch, real_start, tmp_path):
     installed(monkeypatch, ("antigravity",))
     monkeypatch.setenv("FAKE_AGY_VERSION", "1.6.2")
-    for allowed, usable in ((["antigravity:gemini-x-high"], "no"), (["antigravity:default"], "yes")):
+    for allowed, usable in ((["antigravity:gemini-x-high"], "no"), (["antigravity:other"], "no"), (["antigravity:default"], "yes")):
         cfg = load_config(paths())
         cfg.setdefault("security", {})["allowed_models"] = allowed
         r = available.survey(paths(), cfg, ["antigravity"], ask=True, refresh=True)["agents"][0]
         assert r["usable"] == usable, r
         assert usable == "yes" or "antigravity:default" in r["why"]
+        said = available.text({"agents": [r], "refreshed": {}, "requests": []}, {"agent": None, "usable": "no", "why": ""})
+        assert ("no model set" in said) == ("takes work without a model" not in said) == (usable == "no")
+        assert ("list it in security.allowed_models too" in said) == (not r["models"]["list"])       # none of its models is allowed
 
 
 def test_one_quota_left_out_is_not_covered_up_by_another(monkeypatch, real_start, tmp_path):
     usage = {"gemini-weekly": [None, SOON], "3p-weekly": [1, None]}
     now, _ = agy(monkeypatch, tmp_path, usage=usage, models=("gemini-x-high", "claude-y-low"))
     r, _ = now()
-    assert r["usable"] == "unknown" and r["why"] == "Gemini models quota unknown"
+    assert r["usable"] == "unknown" and r["why"] == "Gemini models in Antigravity quota unknown"
 
 
 def test_logging_in_shows_at_once(monkeypatch, real_start, tmp_path):
@@ -860,23 +980,33 @@ def test_only_the_quota_of_the_configured_models_counts(monkeypatch, real_start,
     out = {"gemini-weekly": [0.9, SOON], "gemini-5h": [0, SOON], "3p-weekly": [0.5, SOON], "3p-5h": [1, None]}
     now, _ = agy(monkeypatch, tmp_path, usage=out)
     r, _ = now()
-    assert r["usable"] == "no" and "Gemini models 5-hour quota used up" in r["why"]
+    assert r["usable"] == "no" and "Gemini models in Antigravity 5-hour quota used up" in r["why"]
     now, _ = agy(monkeypatch, tmp_path, usage=out, models=("claude-y-low",))
     r, _ = now()
-    assert r["usable"] == "yes" and "tight" not in r and "Claude/GPT models weekly quota 50%" in r["why"]
+    assert r["usable"] == "yes" and "tight" not in r and "Claude and GPT models in Antigravity weekly quota 50% left" in r["why"]
     now, _ = agy(monkeypatch, tmp_path, usage=out, models=("gemini-x-high", "claude-y-low"))
     r, _ = now()
-    assert r["usable"] == "yes" and r["tight"] is True and "Claude/GPT" in r["why"]
+    assert r["usable"] == "yes" and r["tight"] is True and "Claude and GPT" in r["why"]
 
 
 def test_models_are_offered_when_none_is_configured_and_checked_when_some_are(monkeypatch, real_start, tmp_path):
     now, _ = agy(monkeypatch, tmp_path, models=())
     r, got = now()
     assert r["models"]["source"] == "official_cli" and len(r["models"]["list"]) == 6 and r["models"]["at"]
-    assert r["usable"] == "yes" and r["by_name"]
+    assert r["usable"] == "yes" and r["by_name"] and r["set_model"]["example"] == r["models"]["list"][0]
     text = available.text(got, {"agent": None, "usable": "no", "why": ""})
     assert "6 models to choose from" in text and "gpt-z-low" not in text
-    assert "gemini seven_day 60%" in text                                  # what is left shows without a model too
+    assert "Gemini models in Antigravity weekly quota 40% left, resets " in text       # shows without a model too
+    assert available.say("avail_why_own", lang="zh", quota="Q") == "点名时用账号自己选的型号；Q"
+    line = text.splitlines()[0]
+    assert " · usable: named, it uses the account's model; " in line and "no model set" not in line and "3p" not in line
+    how = next(x for x in text.splitlines() if "to give antigravity a model" in x)
+    assert how.startswith("antigravity takes work without a model set: --to antigravity uses the one chosen in the account")
+    assert str(paths().user_tiers) in how and f"--model {r['models']['list'][0]}" in how
+    assert f'antigravity = {{ model = "{r["models"]["list"][0]}", effort = "default" }}' in how
+    zh = available.text(got, {"agent": None, "usable": "no", "why": ""}, "zh")
+    assert " · 能用: " in zh and "还没配型号" not in zh and "antigravity 不配型号也能派活：加 --to antigravity" in zh and "Antigravity 里的 Gemini 模型 周额度剩 40%，" in zh
+    assert "Antigravity 里的 Claude 和 GPT 模型 周额度剩" in zh and "以后都用，在 " in zh
     now, _ = agy(monkeypatch, tmp_path, models=("gemini-gone",))
     r, _ = now()
     assert r["usable"] == "unknown" and "not in its own list" in r["why"] and r["models"]["verified"] is False
@@ -900,7 +1030,7 @@ def test_codex_falls_back_to_the_small_request(monkeypatch, asks):
     installed(monkeypatch, ("codex",))
     logged_in("codex")
     sent = []
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, a: sent.append(a) or {"ts": time.time(), "agent": a, "source": "probe"})
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, a: sent.append(a) or {"ts": time.time(), "agent": a, "source": "probe"})
     got = available.survey(paths(), load_config(paths()), ["codex"], refresh=True)
     assert sent == ["codex"] and got["requests"] == ["codex"]
     assert "tiny model request: codex" in available.text(got, {"agent": None, "usable": "no", "why": ""})

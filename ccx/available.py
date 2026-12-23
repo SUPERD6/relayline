@@ -10,6 +10,11 @@ every fact with its source and the time it was read. What could not be found out
           yes      installed, logged in, and a fresh reading with quota left, or, without one, it answered within
                    quota.auto_refresh_min: `why` then says that nobody knows how much is left (or billed per token)
   by_name no model is configured, but named it runs on the account's own (Antigravity); `pick` never takes it
+  no_model  True: with a model it could take work
+  set_model on a row without one, also with `by_name`: how to choose it. {"file": where to, "tiers": those without
+          one (None for a provider, whose models are in its own table), "some": other tiers have one, "limited":
+          security.allowed_models limits it, "example": one from its own list, or None}
+  old     on a row of `quota`: read longer ago than quota.auto_refresh_min
   tight   a window is above quota.avoid_above or on course to run out: still usable, but `pick` takes it last
 
 Only what is already on this machine is read. `ask=True` also starts the tool's own `--version` and login-status
@@ -28,16 +33,17 @@ import time
 from itertools import groupby
 from pathlib import Path
 
-from . import agents, quota
+from . import agents, quota, quotaprobe
 from .lang import say
 
 LAST_RUN_DAYS = 7          # how long "a run worked" says the login is good, when nothing newer says otherwise
 GROUPS = ("gemini", "3p")                              # quotas with a name in strings.json; another shows as it is
 WINDOWS = {300: "five_hour", 10080: "seven_day"}       # Codex calls its windows primary / secondary
 LOGIN_SOURCE = {"doctor": "official_cli", "file existence": "login_file", "provider environment": "env"}
-WHY_MAX = 80
+WHY_MAX = 120
 MODELS_SHOWN = 5
 NO_ANSWER = ("auth", "capacity", "error", "model", "quota", "timeout")      # a run that ended so says no more that it works
+MODEL_NAME = re.compile(r"[A-Za-z0-9_.:/@+\[\]-]{1,80}")      # another program says it, and it goes into a lead's prompt
 MODELS_AGE_S = 86400       # a tool's own list of models is asked for again after a day, or when its version changes
 
 
@@ -51,6 +57,12 @@ def login_line(out: str) -> str:
         if "logged in" in x.lower() or "logged out" in x.lower():
             return x
     return lines[0] if lines else ""
+
+
+def _refusal(e: Exception) -> str:
+    """What a tool said instead of an answer, as one short line without its account or control characters."""
+    said = "".join(c for c in " ".join(str(e).split()) if c.isprintable())
+    return no_account(said)[:120] or type(e).__name__
 
 
 def no_account(text: str) -> str:
@@ -108,28 +120,37 @@ def _asked_file(p) -> Path:
 
 def _asked(p, agent: str, days: float = 8) -> dict:
     """What the tool itself said when it was asked: {"quota": its readings, "at": when they were last asked for,
-    "models": {"ts", "version", "models"} or None}."""
-    out = {"quota": [], "at": 0, "models": None}
+    "models": {"ts", "version", "models"} or None, "no_models": the answer {"ts", "version", ...} when it last failed to say them, or None}."""
+    out = {"quota": [], "at": 0, "models": None, "no_models": None}
     if agent not in agents.NAMES or not (agents.get(agent).ask_quota or agents.get(agent).ask_models):
         return out
+    for r in _asked_rows(p, agent):
+        if r["ts"] < time.time() - days * 86400:
+            continue
+        if isinstance(r.get("models"), list):
+            out["models"] = r
+        elif "no_models" in r:
+            out["no_models"] = r
+        elif isinstance(r.get("quota"), list):
+            out["at"] = r["ts"]
+            out["quota"] += [{**w, "ts": r["ts"], "agent": agent} for w in r["quota"] if isinstance(w, dict)]
+    return out
+
+
+def _asked_rows(p, agent: str) -> list[dict]:
+    """The kept answers of one tool, oldest first."""
     try:
         lines = _asked_file(p).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
-        return out
+        return []
+    out = []
     for line in lines:
         try:
             r = json.loads(line)
         except (ValueError, RecursionError):
             continue
-        if not isinstance(r, dict) or r.get("agent") != agent or not quota._unix_seconds(r.get("ts")):
-            continue
-        if r["ts"] < time.time() - days * 86400:
-            continue
-        if isinstance(r.get("models"), list):
-            out["models"] = r
-        elif isinstance(r.get("quota"), list):
-            out["at"] = r["ts"]
-            out["quota"] += [{**w, "ts": r["ts"], "agent": agent} for w in r["quota"] if isinstance(w, dict)]
+        if isinstance(r, dict) and r.get("agent") == agent and quota._unix_seconds(r.get("ts")):
+            out.append(r)
     return out
 
 
@@ -141,9 +162,13 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
     got: dict = {}
     if "models" in want:
         try:
-            got["models"] = ad.ask_models(bin_argv(agent), env)
-        except (OSError, ValueError):
-            pass                           # the list kept before stays; the quota is what the caller waits for
+            names = ad.ask_models(bin_argv(agent), env)
+            got["models"] = [m for m in names if MODEL_NAME.fullmatch(m)]
+            got["hidden"] = [m for m in got["models"] if isinstance(names, dict) and not names[m]]
+            if not got["models"]:
+                raise ValueError("no models in its answer")
+        except (OSError, ValueError) as e:     # the list kept before stays
+            got["no_models"] = _refusal(e)
     if "quota" in want:
         try:
             rows_ = ad.ask_quota(bin_argv(agent), env)
@@ -151,7 +176,7 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
                 raise ValueError("no quota ccx can read in its answer")
             got["quota"] = rows_
         except (OSError, ValueError) as e:
-            got.update(quota=[], error=no_account(" ".join(str(e).split()))[:120] or type(e).__name__)
+            got.update(quota=[], error=_refusal(e))
     return got
 
 
@@ -159,7 +184,6 @@ def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age:
     """Ask each of `names` that can say it for its quota (and, once a day, its models). -> ({agent: "ok" or error},
     who answered: also when the answer could not be kept, so that no model is asked for it again).
     stale_only: only where the quota on record is missing or older than `max_age` minutes, and not asked for since."""
-    from concurrent.futures import ThreadPoolExecutor
     now, due = time.time(), {}
     for a in names:
         ad = agents.get(a)
@@ -169,36 +193,83 @@ def _refresh_official(p, cfg: dict, names: list[str], stale_only: bool, max_age:
         had, want = _asked(p, a), set()
         if ad.ask_quota and not (stale_only and (_current(p, a, max_age) or now - had["at"] <= max_age * 60)):
             want.add("quota")
-        listed = had["models"]
-        if ad.ask_models and (want or not stale_only) and (
-                not listed or now - listed["ts"] > MODELS_AGE_S or listed.get("version") != version):
+        # asked for again after a day, also when it failed to say them, or when the version changes. A tool whose quota is
+        # also on this computer is asked in the way of a run: not for its models as well
+        said = [r for r in (had["models"], had["no_models"]) if r and r.get("version") == version]
+        if ad.ask_models and (not stale_only or want and not ad.quota_source) and not any(
+                now - r["ts"] <= MODELS_AGE_S for r in said):
             want.add("models")
         if want:
             due[a] = (want, version)
+    answers, lost = _ask_all(p, cfg, due)
+    asked = {a: got for a, got in answers.items() if "quota" in got}
+    return {a: got.get("error") or lost or "ok" for a, got in asked.items()}, {a for a, got in asked.items() if got["quota"]}
+
+
+def _ask_all(p, cfg: dict, due: dict) -> tuple[dict, str | None]:
+    """Ask each of `due` {agent: (what, its version)} and keep the answers. -> (answers, why they could not be kept)."""
+    from concurrent.futures import ThreadPoolExecutor
     if not due:
-        return {}, set()
+        return {}, None
     with ThreadPoolExecutor(max_workers=len(due)) as ex:
         answers = dict(zip(due, ex.map(lambda a: _ask_official(p, cfg, a, due[a][0]), due)))
     kept = []
     for a, got in answers.items():
         head = {"ts": time.time(), "agent": a}
         if got.get("models"):
-            kept.append({**head, "models": got["models"], "version": due[a][1]})
+            kept.append({**head, "models": got["models"], "version": due[a][1],
+                         **({"hidden": got["hidden"]} if got["hidden"] else {})})
+        elif "no_models" in got:           # so that it is not asked again at every call
+            kept.append({**head, "no_models": got["no_models"], "version": due[a][1]})
         if "quota" in got:                 # an empty one too: when it was asked for, so that it is not asked at every call
             kept.append({**head, "quota": got["quota"]})
     try:
         p.state.mkdir(parents=True, exist_ok=True)
         with open(_asked_file(p), "a", encoding="utf-8") as fh:
             fh.write("".join(json.dumps(r) + "\n" for r in kept))
-        lost = None
     except OSError as e:                   # the rows come from this file
-        lost = f"its answer could not be kept: {type(e).__name__}"
-    asked = {a: got for a, got in answers.items() if "quota" in got}
-    return {a: got.get("error") or lost or "ok" for a, got in asked.items()}, {a for a, got in asked.items() if got["quota"]}
+        return answers, f"its answer could not be kept: {type(e).__name__}"
+    return answers, None
+
+
+def ask_models(p, cfg: dict) -> dict[str, str]:
+    """Ask every installed tool that can say it which models the account has (`ccx models --check`); no model is asked.
+    -> {agent: "ok" or why not}. A tool is asked only with a login ccx knows of: asked while logged out it might start one."""
+    names = [a for a in agents.NAMES if agents.get(a).ask_models]
+    ran, max_age = _last_runs(p), _max_age(cfg)
+    states = _states(p, cfg, names, ran, True)
+    out, due = {}, {}
+    for a in names:
+        version = (agents.cached_version(p, a, _binary(a)) or {}).get("version")
+        if not states[a]["installed"]:
+            out[a] = "not asked: not installed"
+        elif not agents.can_ask(a, version):
+            out[a] = f"not asked: version {version or 'unknown'} may not have the command"
+        elif _login(states[a], ran.get(a, _no_runs()), time.time(), max_age)["state"] != "yes":
+            out[a] = "not asked: not known to be logged in"
+        else:
+            due[a] = ({"models"}, version)
+    answers, lost = _ask_all(p, cfg, due)
+    return {**out, **{a: f"no list: {got['no_models']}" if "no_models" in got else lost or "ok" for a, got in answers.items()}}
+
+
+def offered(p, agent: str) -> dict[str, float | None] | None:
+    """{model: when it first showed up in the tool's own list, None = it was in the first list ccx kept}, for the models
+    in the newest list, without those it hides. None: the tool was never asked."""
+    lists = [r for r in _asked_rows(p, agent) if isinstance(r.get("models"), list)]
+    if not lists:
+        return None
+    first: dict = {}
+    for i, r in enumerate(lists):
+        for m in r["models"]:
+            if isinstance(m, str) and m not in (r.get("hidden") or ()):       # shown from then on: that is when it is new
+                first.setdefault(m, r["ts"] if i else None)
+    hidden = lists[-1].get("hidden") or ()
+    return {m: first[m] for m in lists[-1]["models"] if isinstance(m, str) and m not in hidden}
 
 
 def _current(p, agent: str, max_age: float) -> bool:
-    """Every window on record is known and was read within `max_age` minutes (quota.refresh's own line)."""
+    """Every window on record is known and was read within `max_age` minutes (quotaprobe.refresh's own line)."""
     wins = _quota(p, agent)[1].values()
     return bool(wins) and all(w["used"] is not None and time.time() - w["at"] <= max_age * 60 for w in wins)
 
@@ -346,7 +417,10 @@ def _stopped(p, agent: str, since: float, now: float, own: tuple[float, str], wi
         return seen
     reset = row.get("retry_after")
     if quota._unix_seconds(reset) and reset:
-        return {"reset": reset, "model": row.get("model")} if reset > now else seen if at > reset else None
+        if seen and (seen["reset"] or 0) > reset:          # two windows are used up: the longer one holds
+            return seen
+        return {"reset": reset, "model": row.get("model")} if reset > now else (
+            seen if at > reset or window == "seven_day" and not ends else None)
     return {"reset": None, "model": row.get("model")} if now - row["ts"] < hold else seen
 
 
@@ -358,7 +432,8 @@ def _clock(ts) -> str:
 
 
 def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
-    now = time.time()
+    from . import allowlist
+    now, allowed = time.time(), allowlist.predicate(cfg)
     pv = (cfg.get("providers") or {}).get(agent)
     cli = pv.get("agent", "claude") if pv is not None else agent
     ad = agents.get(cli) if cli in agents.NAMES else None
@@ -382,12 +457,14 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     row["models"]["verified"] = bool(models) and set(models) <= ran["models"] | set(offered["models"] if offered else ())
     if offered:                            # when that list was read
         row["models"]["at"] = round(offered["ts"])
-    if offered and not models and not _models(cfg, agent, limited=False):       # nothing chosen yet: what there is
-        from . import allowlist
-        allowed = allowlist.predicate(cfg)
-        row["models"] = {"list": [m for m in offered["models"] if allowed is None or allowed(agent, m)],
+    if offered and not models and not _models(cfg, agent, limited=False):       # nothing chosen yet: what it shows
+        row["models"] = {"list": [m for m in offered["models"] if m not in (offered.get("hidden") or ())
+                                  and (allowed is None or allowed(agent, m))],
                          "source": "official_cli", "verified": True, "at": round(offered["ts"])}
     row["quota"], wins = _quota(p, agent)
+    for q in row["quota"]:
+        if now - q["at"] > _max_age(cfg) * 60:
+            q["old"] = True
     # its own model may be on either quota; and one filled tier is enough for a takeover
     mine = set(GROUPS) if by_name and ad.quota_group else _groups(agent, models or _models(cfg, agent, every=False))
     if mine:                               # only the quotas its configured models use count
@@ -400,13 +477,27 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
 
     def window(key, w, **more) -> dict:
         label = _window_label(*key, words)
-        return {"window": label, "used": f"{w['used']:.0%}", "at": _clock(w["at"]),
+        return {"window": label, "left": _left(w["used"]), "at": _clock(w["at"]),
                 "reset": _clock(w["resets_at"]) if w["resets_at"] else "?", **more}
+
+    def line(usable: str, name, w) -> dict:
+        row["usable"] = usable
+        row["why"] = _quota_line({**w, "group": name[0], "window": name[1], "old": name in old}, words)[:WHY_MAX]
+        return row
     if row["login"]["state"] == "no":
         return end("no", "avail_why_login", cmd=ad.login_hint() if ad else cli)
+
+    def set_model() -> dict:
+        tiers = None if pv is not None else [t for t, spec in (cfg.get("tiers") or {}).items() if spec.get("delegate")
+                                           is not False and not (spec.get(agent) or {}).get("model")]
+        return {"file": str(p.user_tiers), "tiers": tiers, "some": pv is None and agents.has_any_model(agent, cfg),
+                "limited": allowed is not None and not allowed(agent, "<model>"), "example": next(iter(row["models"]["list"]), None)}
+
+    def used_up(usable: str) -> dict:
+        name, w = max(spent, key=lambda x: x[1]["resets_at"] or 0)
+        return end(usable, "avail_why_spent", **window(name, w)) if w["resets_at"] else line(usable, name, w)
     if by_name:
-        from . import allowlist
-        allowed = allowlist.predicate(cfg)
+        row["set_model"] = set_model()
         if allowed is not None and not allowed(agent, by_name["model"]):
             return end("no", "avail_why_own_not_allowed", agent=agent)
         row["by_name"] = True
@@ -417,11 +508,11 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     # one of several quotas used up: the models of the others still run (and `tight` puts it last)
     out_of = {n[0] for n, _ in spent}
     if spent and mine - out_of and by_name:        # nobody knows which of them its model is on
-        return end("unknown", "avail_why_spent", **window(*max(spent, key=lambda x: x[1]["resets_at"] or 0)))
+        return used_up("unknown")
     if spent and mine - out_of:
         known, old, wins = ({n: w for n, w in part.items() if n[0] not in out_of} for part in (known, old, wins))
     elif spent:
-        return end("no", "avail_why_spent", **window(*max(spent, key=lambda x: x[1]["resets_at"] or 0)))
+        return used_up("no")
     # at least as long as a reading counts: one from before the stop must not come back as quota left
     since, hold = max(newest, ran["ok"]), max(3600, _max_age(cfg) * 60)
     stop = _stopped(p, agent, since, now, ran["spent"], wins, hold)
@@ -430,7 +521,13 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
                    "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
     if not models and not by_name:         # last of what stops it: with a model it could take work (plan._who_can_now)
         row["no_model"] = True
-        return end("no", "avail_why_not_allowed" if _models(cfg, agent, limited=False) else "avail_why_model")
+        if _models(cfg, agent, limited=False):
+            return end("no", "avail_why_not_allowed")
+        row["set_model"] = set_model()
+        # an account's own model does for a tier without one, but only when it is named
+        own = row["set_model"]["some"] and agents.own_model(agent)
+        named = own and (allowed is None or allowed(agent, own["model"]))
+        return end("no", "avail_why_some_models" if named else "avail_why_model")
     if ran["unsure"] > since and now - ran["unsure"] < hold:               # neither used up nor what an older reading says
         return end("unknown", "avail_why_noquota")
     if row["login"]["state"] == "unknown":
@@ -450,12 +547,19 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
             return end("unknown", what + "_of" if g else what, group=_group_label(g, words))
     name, w = max((old or known).items(), key=lambda x: (quota.is_tight(x[1], limit), x[1]["used"]))
     if old:
-        return end("unknown", "avail_why_stale", **window(name, w))
+        return line("unknown", name, w)
     if by_name:
-        return end("yes", "avail_why_own", **window(name, w))
+        line("yes", name, w)
+        return end("yes", "avail_why_own", quota=row["why"])
     # "on course to run out" is the reason only when the share used is not already over the line
-    return end("yes", "avail_why_pace" if quota.is_tight(w, limit) and w["used"] <= limit else "avail_why_used",
-               **window(name, w))
+    if quota.is_tight(w, limit) and w["used"] <= limit:
+        return end("yes", "avail_why_pace", **window(name, w))
+    return line("yes", name, w)
+
+
+def _left(used: float) -> str:
+    left = max(0.0, 1 - used)
+    return "<1%" if 0 < left < 0.01 else f"{left:.0%}"
 
 
 def _groups(agent: str, models: list[str]) -> set:
@@ -486,13 +590,28 @@ def _auto_minutes(cfg: dict) -> float:
         return 60
 
 
+def _states(p, cfg: dict, names: list, ran: dict, ask: bool) -> dict:
+    """agents.readiness of each; `ask`: after asking those whose version or login is not on record for its own answer."""
+    states = agents.readiness(p, cfg, names, max_age_min=_max_age(cfg))
+    due = [a for a in names if a in agents.NAMES and states[a]["installed"]
+           and _should_ask(p, a, states[a], ran.get(a, _no_runs()))] if ask else []
+    if not due:
+        return states
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=len(due)) as ex:
+        answers = list(ex.map(lambda a: ask_cli(a, _run), due))
+    for a, got in zip(due, answers):       # one after the other: they share one file
+        remember(p, a, got)
+    return agents.readiness(p, cfg, names, max_age_min=_max_age(cfg))
+
+
 @quota.reading_scope()
 def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str = False, exclude=()) -> dict:
     """{"agents": rows, "refreshed": {agent: "ok" or what went wrong}, "requests": who got a request to a model}.
     `names`: default every tool ccx knows, plus the pay-per-token providers whose key is set. ask: see the top of the
     file. refresh=True asks every tool that can say its quota itself; one that cannot (or failed) gets the quota request
     where there is no reading, or a window's is too old or from before its reset. "stale" asks only where the reading is
-    missing or too old, and sends a request only where `ccx run` would (quota.maybe_refresh: an existing reading that is
+    missing or too old, and sends a request only where `ccx run` would (quotaprobe.maybe_refresh: an existing reading that is
     too old, with its cool-down; nothing when that is switched off). A tool that is missing, logged out or in `exclude`
     is never asked for its quota."""
     from .commands.common import provider_agents
@@ -500,16 +619,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
     none = _no_runs()
     ran = _last_runs(p)
     max_age = _max_age(cfg)
-    states = agents.readiness(p, cfg, names, max_age_min=max_age)
-    if ask:
-        due = [a for a in names if a in agents.NAMES and states[a]["installed"] and _should_ask(p, a, states[a], ran.get(a, none))]
-        if due:
-            from concurrent.futures import ThreadPoolExecutor
-            with ThreadPoolExecutor(max_workers=len(due)) as ex:
-                answers = list(ex.map(lambda a: ask_cli(a, _run), due))
-            for a, got in zip(due, answers):       # one after the other: they share one file
-                remember(p, a, got)
-            states = agents.readiness(p, cfg, names, max_age_min=max_age)
+    states = _states(p, cfg, names, ran, ask)
     refreshed, answered, requests = {}, set(), []
 
     def say_it(which) -> list[str]:        # with a login ccx knows of: a tool asked while logged out might start one
@@ -526,7 +636,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
             can_say = say_it(lambda ad: ad.ask_quota or ad.ask_models)
             refreshed, answered = _refresh_official(p, cfg, can_say, refresh == "stale", max_age)
         can = [a for a in can if a not in answered and not _current(p, a, max_age)]
-        got = (quota.maybe_refresh(p, cfg, can) if refresh == "stale" else quota.refresh(p, can)) if can else {}
+        got = (quotaprobe.maybe_refresh(p, cfg, can) if refresh == "stale" else quotaprobe.refresh(p, can)) if can else {}
         requests = [a for a, r in got.items() if r.get("source") == "probe" and not r.get("skipped")]
         refreshed.update({a: str(r.get("error") or r.get("skipped") or "ok")[:160] for a, r in got.items()})
     lang = (cfg.get("ui") or {}).get("lang")
@@ -596,6 +706,25 @@ def pick(p, cfg: dict, exclude=(), *, rows_: list[dict] | None = None, fresh: bo
     return {"agent": best["agent"], "usable": best["usable"], "why": best["why"]}
 
 
+def _quota_line(q: dict, words) -> str:
+    """One window as a person reads it: what is left (never a bare share, which could be either) and when it resets."""
+    label = _window_label(q.get("group"), q["window"], words)
+    if q["used"] is None:
+        return words("avail_quota_reset", window=label)
+    said = words("avail_why_used" if q["resets_at"] else "avail_quota_left", window=label, left=_left(q["used"]),
+                 reset=_clock(q["resets_at"]))
+    return said + (words("avail_old", at=_clock(q["at"])) if q.get("old") else "")
+
+
+def _said(q: dict, why: str, words) -> bool:
+    """The reason names this window already."""
+    if q["used"] is None:
+        return False
+    label = _window_label(q.get("group"), q["window"], words)
+    return words("avail_quota_left", window=label, left=_left(q["used"])) in why or (
+        q["used"] >= 1 and words("avail_why_spent", window=label, reset=_clock(q["resets_at"])) in why)
+
+
 def text(got: dict, choice: dict, lang: str = "en") -> str:
     """`survey` and `pick` for a person or an AI to read: a line per installed tool, the missing ones in one."""
     def w(key, **kw):
@@ -608,18 +737,32 @@ def text(got: dict, choice: dict, lang: str = "en") -> str:
         login = w(f"avail_login_{r['login']['state']}")
         if r["login"]["source"]:
             login += f" ({w('avail_src_' + r['login']['source'])}, {_clock(r['login']['at'])})"
+        state = f"avail_{r['usable']}"
+        if r.get("set_model") and not r.get("by_name"):
+            state = "avail_some_models" if r["set_model"]["some"] else "avail_no_model"
         parts = [f"{r['agent']} {r['installed']['version'] or w('avail_version_unknown')}",
-                 w(f"avail_{r['usable']}") + (f" ({w('avail_tight')})" if r.get("tight") else "") + f": {r['why']}", login]
+                 w(state) + (f" ({w('avail_tight')})" if r.get("tight") else "") + f": {r['why']}", login]
         if r["quota"]:
-            parts.append(", ".join(f"{q.get('group', '')} {q['window']} ".lstrip() + (f"{q['used']:.0%}" if q["used"] is not None else "?")
-                                   for q in r["quota"])
-                         + f" ({w('avail_src_' + r['quota'][0]['source'])}, {_clock(max(q['at'] for q in r['quota']))})")
+            source = f"{w('avail_src_' + r['quota'][0]['source'])}, {_clock(max(q['at'] for q in r['quota']))}"
+            lines = [_quota_line(q, w) for q in r["quota"] if not _said(q, r["why"], w)]
+            parts.append("; ".join(lines) + f" ({source})" if lines else w("avail_quota_from", source=source))
         models = r["models"]["list"]
         if models:                         # a tool's own list can be long: the rows (--json) have it
             parts.append(", ".join(models) if len(models) <= MODELS_SHOWN else w("avail_models", n=len(models)))
         out.append(" · ".join(parts))
     if absent:
         out.append(w("avail_absent", names=", ".join(absent)))
+    for r in got["agents"]:
+        no = r.get("set_model")
+        if no and not (r.get("by_name") and r["usable"] == "no"):         # out of quota: a model would not help
+            keys = ["avail_own_model"] if r.get("by_name") else []
+            keys += ["avail_set_provider_model"] if no["tiers"] is None else ["avail_set_model"]
+            keys += ["avail_set_tiers"] if no["tiers"] else []
+            keys += ["avail_model_example"] if no["example"] else ["avail_model_ask"]
+            keys += ["avail_model_limited"] if no["limited"] and not no["example"] else []
+            out.append("".join(w(key, agent=r["agent"], file=no["file"], model=no["example"] or "<model>",
+                                 tiers=", ".join(f"[tiers.{t}]" for t in no["tiers"] or ()))
+                               for key in keys))
     if got["refreshed"]:
         out.append(w("avail_refreshed", names=", ".join(f"{a} ({how})" for a, how in got["refreshed"].items())))
     if got["requests"]:

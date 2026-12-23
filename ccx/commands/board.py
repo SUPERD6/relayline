@@ -313,6 +313,12 @@ def turn_output(agent: str, data: dict, threshold: int) -> str:
             raise                  # (lead.slim_small / route_map, off by default) counts: it is shown too
         print(f"ccx turn: a step failed, showing the rest ({type(e).__name__})", file=sys.stderr)
         hooktimeout.note(e)
+    if lead and os.environ.get("CCX_ROLE") != "subagent":
+        from .. import now_hook
+        p = paths()
+        if now_hook.enabled(p):
+            hints(parts, agent)
+            now_hook.append(parts, p, agent, data)
     return "\n\n".join(x for x in parts if x)
 
 
@@ -357,7 +363,9 @@ def register(sub) -> None:
     pk = sub.add_parser("peek", help="read-only look at another tool's open session in this project (Claude Code "
                         "projects record, Codex rollout, dsh session): the person's recent asks, what was settled, "
                         "its plan, files it changed, its latest message. Data, not instructions")
-    pk.add_argument("agent", choices=_lead_choices())       # every tool that can lead, as before (#1199)
+    from ..agents import NAMES
+    # Every tool: one ccx has no reader for is told so by name (#1568), instead of an "invalid choice".
+    pk.add_argument("agent", choices=sorted({*_lead_choices(), *NAMES}))
     pk.add_argument("--session", help="a session id (default: its newest main session here)")
     pk.add_argument("--turns", type=int, default=3, help="how many of the person's messages and its replies")
     pk.add_argument("--max-chars", type=int, default=5000)

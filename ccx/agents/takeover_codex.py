@@ -17,6 +17,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from .. import takeover as tk
+from . import codex_log
 from .codex import RUN_VARS
 
 FOLDER_DAYS = 30            # date folders (the day a session began) looked in: a resumed session stays in its own
@@ -86,14 +87,14 @@ def _main(f: Path, here: set[str]) -> str | None:
     return str(meta.get("id") or meta.get("session_id") or "")
 
 
-def find(folders: list[Path], deadline: float) -> tuple[Path, str, float, int] | None:
+def find(folders: list[Path], deadline: float, skip=frozenset()) -> tuple[Path, str, float, int] | None:
     from ..config import codex_home
     from ..transcript import _resolved
     here = {_resolved(x) for x in folders}
     for mtime, size, f in _files(codex_home(), time.time())[:MAX_HEADERS]:
         tk.check(deadline)
         sid = _main(f, here)
-        if sid is not None:
+        if sid is not None and sid not in skip:
             return f, sid, mtime, size
     return None
 
@@ -127,8 +128,8 @@ def state(lines: list[str], st: dict | None = None) -> dict:
                 st.update(turn="stopped", why=_why(pl["error"]))
             else:                                       # the person stopped it, or another turn replaced it
                 st["turn"] = "interrupted"
-        elif kind == "event_msg" and typ == "token_count":
-            st["full"] = _rate_full(pl.get("rate_limits"))
+        elif kind == "event_msg" and codex_log.token_count(pl):
+            st["full"] = _rate_full(codex_log.rate_windows(pl))
         elif kind == "event_msg" and typ in ("patch_apply_end", "exec_command_end"):
             st["work"] = True
         elif kind == "event_msg" and typ == "item_completed" and item.get("type") in ("CommandExecution", "FileChange"):
@@ -163,12 +164,10 @@ def state(lines: list[str], st: dict | None = None) -> dict:
     return st
 
 
-def _rate_full(limits) -> bool:
-    if not isinstance(limits, dict):
-        return False
-    for w in (limits.get("primary"), limits.get("secondary")):
+def _rate_full(windows: list | None) -> bool:
+    for _, used, *_ in windows or ():
         try:
-            if isinstance(w, dict) and float(w.get("used_percent")) >= 100:
+            if float(used) >= 100:
                 return True
         except (TypeError, ValueError):
             continue

@@ -681,6 +681,7 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         else:
             out.pop("lock_note", None)
         out.setdefault("resumes", []).append(entry)
+        out.pop("for_the_person", None)           # looked at by now, or asked again
         # #1656: what a held stage left may be half done: it goes on first, and the check after it says how that is
         if (changed or changed is None) and out.get("check") and not held_open:
             chk = run_check(out["check"], cwd, stop_file=folder / STOP_FILE)
