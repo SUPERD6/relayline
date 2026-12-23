@@ -2,7 +2,6 @@
 import json
 import time
 
-from ccx import runners  # noqa: F401  load adapters before quota
 from ccx import quota
 from ccx.config import Paths
 
