@@ -138,11 +138,12 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
                 tk.changed(st, (c["input"].get("file_path") or c["input"].get("notebook_path") for c in blocks
                                 if c.get("name") in CHANGES and isinstance(c.get("input"), dict)))
                 for c in blocks:
-                    if c.get("name") in SHELLS and isinstance(c.get("input"), dict):
-                        tk.ran_in(st, _went(c["input"].get("command")))
+                    if c.get("name") in WORK - CHANGES:     # a sub-agent works where this session stands
+                        to = _went((c.get("input") or {}).get("command")) if c["name"] in SHELLS else ""
+                        tk.ran_in(st, os.path.join(cwd or st["cwd"], to))
             elif text.strip() and not (text.strip() == NO_REPLY and msg.get("model") == "<synthetic>"):
                 st["turn"] = "done"
-        st["cwd"] = st["base"] = cwd or st["cwd"]     # after `begin`, which keeps the folder of the turn before
+        st["cwd"] = cwd or st["cwd"]                    # after `begin`, which keeps the folder of the turn before
     return st
 
 
@@ -183,8 +184,10 @@ def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
         return st, None
     at = tk.rfind_back(fh, start, deadline, (b'"user"',), _prompt)
     if at is None:
-        return st, None
-    st = state(lines, state(tk.whole_lines(fh, at, start, deadline)))
+        return {**st, "gap": True}, None
+    st = state(tk.whole_lines(fh, at, start, deadline))
+    gap = fh.tell() < start
+    st = {**state(lines, st), "gap": gap}
     if not st["work"]:
         st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
     return st, at

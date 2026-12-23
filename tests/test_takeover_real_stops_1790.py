@@ -183,6 +183,21 @@ class TestOpenedFurtherUp(Tree):
         with mock.patch.dict(self.env, {k: str(temp) for k in ("TMPDIR", "TEMP", "TMP")}):
             self.assertIn(f"{AWAY}: {self.two};", self.at(self.one))
 
+    def test_a_turn_read_only_in_part_is_never_called_somewhere_else(self):
+        """Its request is far back, and what it changed here lies between the parts that are read."""
+        far = [{**x, "pad": "x" * 7500} for x in self.ran("make") * 60]
+        away = [{**x, "pad": "x" * 7500} for x in self.ran(f"cd {self.two} && make") * 60]
+        self.in_one(*far[:20], *edit(self.one / "a.py"), *far, *away, QUOTA_CLAUDE)
+        out = self.at(self.one)
+        self.assertIn(STOPPED, out)
+        self.assertNotIn(AWAY, out)
+
+    def test_work_given_to_sub_agents_counts_as_here(self):
+        self.in_one(*tool("Agent"), *tool("Task"), *edit(self.two / "brief.md", "Write"), QUOTA_CLAUDE)
+        out = self.at(self.one)
+        self.assertIn(STOPPED, out)
+        self.assertNotIn(AWAY, out)
+
     def test_many_that_stopped_together(self):
         """One limit hits every window at once: the one that stood in this very folder is listed first, however the
         seconds fell, and what has no place is counted, with the command that lists all."""
@@ -205,7 +220,9 @@ class TestOpenedFurtherUp(Tree):
             for x in ("in the last 72 h: 5 ", "1. claude", "right here", "below 2", "5. claude", "long before",
                       f"--session {S3} --to codex --print"):
                 self.assertIn(x, r.stdout)
-        self.assertIn("below 1", self.at(self.plain))                             # and the rest come at the next start
+        out = self.at(self.plain)                                                 # and the rest come at the next start
+        self.assertIn("below 1", out)
+        self.assertNotIn(NEWER, out)
 
     def test_listing_nothing_and_leaving_out_the_conversation_that_asks(self):
         self.claude(claude_lines(*TOOL), folder=self.plain, age=1)                # being written: the one that asks

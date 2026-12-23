@@ -167,7 +167,8 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
             if ask and st["turn"] in ("open", "asking") and st["why"] != "cut":
                 st["ask"] = ask
             elif ask:                                   # a turn begun by a message alone gets its own key
-                tk.begin(st, ask=ask, full=False, named=False, key=tk.digest(f"{st['key']}|{ask}"))
+                tk.begin(st, ask=ask, full=False, named=False, key=tk.digest(f"{st['key']}|{ask}"),
+                         gap=not st["begun"])           # it may be a word put in midway through a turn read in part
             elif kind == "turn_context" and isinstance(pl.get("cwd"), str):
                 st["cwd"] = st["base"] = pl["cwd"]
             else:
@@ -261,12 +262,14 @@ def _read(f: Path, fh, size: int, deadline: float) -> tuple[dict, int | None]:
         if at is not None:
             begin = max(0, at - tk.WINDOW)
             st = state(tk.lines_between(fh, begin, at, begin == 0))
-            st = state(lines, state(tk.whole_lines(fh, at, start, deadline), st))
+            st = state(tk.whole_lines(fh, at, start, deadline), st)
+            gap = fh.tell() < start
+            st = {**state(lines, st), "gap": gap}
             if not st["work"] and st["turn"] in ("open", "stopped", "asking"):
                 st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
         elif not cut and start > tk.SCAN and st["work"] and st["turn"] is None:
             # the search stopped at SCAN, not at the file's start: one turn longer than SCAN, still going
-            st.update(turn="open", marks=True, key=tk.digest(f.name))
+            st.update(turn="open", marks=True, key=tk.digest(f.name), gap=True)
     if not tk.looks_back(st):
         return st, None
     return st, tk.find_on(fh, begin, size, (*_STARTS, b'"user_message"', b'"UserMessage"', b'"role"'), _begins)

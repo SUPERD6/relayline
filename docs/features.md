@@ -959,7 +959,7 @@ usage limit or an error ("stopped mid-task": read, check `git status` / `git dif
 continue), or has no finish mark at all ("crashed, closed, or still running": read only, and ask whether that session
 is stopped before changing files; a full usage window is said, but without a finish mark it is never taken as
 stopped). Requests after that turn which did no work of their own (the limit hit again at once) do not hide it, unless one was
-answered or stopped by the person (#1790; in Codex, where a stop by the person looks like a closed window, the notice asks). Two such stops are listed in a line each and the person picks; when more were seen, the notice says how many and gives
+answered or stopped by the person (#1790; in Codex, where a stop by the person looks like a closed window, the notice asks). Two such stops are listed in a line each and the person picks; when more were seen, or older ones not looked at, the notice says so and gives
 `ccx handoff --unfinished` (read-only, marks nothing), which lists all of the last 72 hours; the rest also come at the next start. The two places go to
 the newest that stopped at work here; of several that stopped within minutes of each other, the one that stood in this very folder comes first.
 An older one with no finish mark, and one opened here with most of its commands and changed files somewhere else (the notice then names that place; the temp folder does not count), get a place only when no other needs it. When a

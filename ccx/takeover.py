@@ -76,7 +76,8 @@ class Reader:
         unfinished turn worked on this workspace (`projects`; the flow checks). `opened`: the folder it was opened
         in, as `folders` / `above` give it. `skip`: session ids to pass over (#1693: the conversation now starting,
         when the tool's own earlier ones are asked for). A generator, so that nothing is read past what the flow
-        looks at. Call `check(deadline)` in loops.
+        looks at. Call `check(deadline)` in loops. With `every=True` (`ccx handoff --unfinished`): no limit on how
+        many files are looked at.
     read(file, size, deadline) -> dict: where its last turn stands, a `blank()` filled in:
         turn   None (not seen) | "open" (begun, no finish mark) | "asking" (waiting on the person's answer) |
                "done" | "interrupted" (the person stopped it, for sure; a tool that writes a closed window the same
@@ -281,10 +282,10 @@ def find_on(fh, start: int, end: int, needles: tuple[bytes, ...], wanted) -> int
 def blank() -> dict:
     return {"turn": None, "work": False, "ask": "", "why": "", "marks": False, "key": "", "at": "", "full": False,
             "final": None, "files": [], "dirs": [], "cwd": "", "base": "",
-            "begun": False, "before": None, "unseen": True}
+            "gap": False, "begun": False, "before": None, "unseen": True}
 
 
-_LEFT = ("ask", "key", "why", "files", "dirs", "cwd", "base")     # kept of an unfinished turn when the next begins
+_LEFT = ("ask", "key", "why", "files", "dirs", "cwd", "base", "gap")  # kept of an unfinished turn when the next begins
 
 
 def begin(st: dict, **turn) -> None:
@@ -299,7 +300,8 @@ def begin(st: dict, **turn) -> None:
             left = {k: st[k] for k in _LEFT}
         else:
             left, unseen = st["before"], st["unseen"]
-    st.update(turn="open", work=False, ask="", why="", files=[], dirs=[], begun=True, before=left, unseen=unseen)
+    st.update(turn="open", work=False, ask="", why="", files=[], dirs=[], gap=False, begun=True, before=left,
+              unseen=unseen)
     st.update(turn)
 
 
@@ -347,7 +349,7 @@ def changed(st: dict, names) -> None:
 
 def ran_in(st: dict, folder: str) -> None:
     """Note the folder a command of this turn names for itself (the last 60); "" when it names none: it ran in
-    `st["base"]`, the folder the session stood in (the one it was opened in when that is "")."""
+    `st["base"]`, the folder the turn began in (the one the session was opened in when that is "")."""
     st["dirs"] = [*st["dirs"][-59:], folder]
 
 
@@ -531,6 +533,11 @@ def _quote(text: str) -> str:
     return t if len(t) <= 100 else t[:99] + "…"
 
 
+def _path(text: str) -> str:
+    """A path as it is (never cut: it is where to go), on one line."""
+    return " ".join(text.splitlines())
+
+
 @dataclass(frozen=True)
 class _Stop:
     """One unfinished turn that may be offered."""
@@ -598,10 +605,10 @@ def _away(st: dict, opened: Path, deadline: float) -> Path | None:
     """The project outside the folder a session was opened in that its unfinished turn was at: nothing it changed is
     inside, none of its commands went to a folder inside or to another checkout of the same project, and most of its
     commands and changed files were outside (one real session stood in its own folder while all it did was `cd`
-    somewhere else and temp files, #1790). A command that names no folder ran in `base`; a note written elsewhere
-    beside the work here is not most of it."""
+    somewhere else and temp files, #1790). A note written elsewhere beside the work here is not most of it; when part
+    of the turn was not read (`gap`), nothing is said."""
     opened = Path(os.path.realpath(opened))
-    if projects(st, opened):
+    if st["gap"] or projects(st, opened):
         return None
     base = _folder(st["base"] or ".", str(opened)) or opened
     ran = [x or str(base) for x in st["dirs"]]
@@ -613,7 +620,7 @@ def _away(st: dict, opened: Path, deadline: float) -> Path | None:
         d = _folder(x, str(base))
         places[x] = d if d and d.is_dir() and not _scratch(d, opened) else None
     went = [places[x] for x in ran]
-    if any(_within(d, opened) and x != str(base) for x, d in zip(ran, went) if d):
+    if any(_within(d, opened) and not _same(d, opened) for d in went if d):
         return None
     wrote = [places[os.path.dirname(f) or "."] for f in st["files"]]
     out = [d for d in (*wrote, *went) if d and not _within(d, opened)]
@@ -622,16 +629,20 @@ def _away(st: dict, opened: Path, deadline: float) -> Path | None:
         return None
     mine = _main_tree((scope(opened) or [opened])[-1])
     tops = {d: (scope(d) or [d])[-1] for d in dict.fromkeys(out)}
-    return None if any(_same(_main_tree(top), mine) for top in tops.values()) else tops[out[-1]]
+    if any(_same(_main_tree(top), mine) for top in tops.values()):
+        return None
+    at = [tops[d] for d in reversed(out)]
+    return max(at, key=at.count)                        # the one most of it was in, the last one of equals
 
 
 def _scratch(d: Path, opened: Path) -> bool:
     """A folder that says nothing of the project worked on: the temp folder, the home itself, a tool's own in it."""
     import tempfile                                     # here: most starts never need it
-    home, temp = Path.home().resolve(), Path(os.path.realpath(tempfile.gettempdir()))
+    home = Path.home().resolve()
+    temps = {tempfile.gettempdir(), *(("/tmp", "/var/tmp") if os.name != "nt" else ())}
     if _same(d, home) or _within(opened, d):
         return _same(d, home)
-    return _within(d, temp) and not _within(opened, temp) \
+    return any(_within(d, t) and not _within(opened, t) for t in (Path(os.path.realpath(x)) for x in temps)) \
         or _within(d, home) and (d.parts[len(home.parts)].startswith(".") or d.parts[len(home.parts)] == "AppData")
 
 
@@ -714,7 +725,8 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
         key = digest(f"{name}|{sid or f.name}|{st['key'] or (size if v == 'stopped' else 'open')}"
                      + ("|open" if own and v == "open" else ""))   # its own: a later stop of that turn is said again
         if key in seen:
-            others.append(mtime)
+            if not away:
+                others.append(mtime - TOGETHER_S)       # unfinished too: what stopped together with it did not go on
             continue
         second = bool(away) or v == "open" and not first
         if not second:
@@ -759,14 +771,14 @@ def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[
                 raise
             except Exception as e:  # noqa: BLE001 — one tool's reader must not hide another's stop
                 hooktimeout.note(e, f"takeover find {name}")
+                late |= every is not None               # a list says that it is not whole
     except _Late:
         if not found:
             raise
         late = True
     found = _ranked(found)
     shown, rest = (found, []) if every is not None else (found[:SHOW], found[SHOW:])
-    oldest = min((x.mtime for x in shown), default=0.0)     # what stopped together with these did not go on with them
-    others += [x.mtime for x in rest if x.mtime - oldest > TOGETHER_S and not x.away]
+    others += [x.mtime - TOGETHER_S for x in rest if not x.away]         # as in _of_tool
     return shown, others, late, len(rest) or (None if unseen else 0)
 
 
@@ -775,8 +787,8 @@ def _note(s: _Stop, others: list[float], p, lang: str) -> str:
     conversation here may have gone on with it."""
     from .lang import say
     out = [say("takeover_note_above", p, lang=lang)] if s.above else \
-        [say("takeover_note_away", p, lang=lang, where=s.away.replace("\n", " "))] if s.away else \
-        [say("takeover_note_where", p, lang=lang, where=_quote(", ".join(s.where)))] if s.where else []
+        [say("takeover_note_away", p, lang=lang, where=_path(s.away))] if s.away else \
+        [say("takeover_note_where", p, lang=lang, where=_path(", ".join(s.where)))] if s.where else []
     if any(t > s.mtime for t in others):
         out.append(say("takeover_note_newer", p, lang=lang))
     return "".join(out)
