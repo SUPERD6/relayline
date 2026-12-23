@@ -99,7 +99,7 @@ sub-agent. The extra requests came from the habits below.
 - **A write task: write a failing check first.** Before you send a piece that adds or fixes behaviour, turn the
   request into at least one test (or a command whose output you can check) aimed at the new requirement, run it to
   see it fail now, and pass it as `--check`; put the concrete inputs and expected outputs in the brief, and tell the
-  sub-agent not to edit that test (if it does, the result shows `edited_tests` / `check.basis_changed`). Read only
+  sub-agent not to edit that test (if it does, or changes which tests run, the result shows `edited_tests` / `check.basis_changed`). Read only
   the interface the test needs, not the code base. The existing test suite passes before the change, so as a check
   it cannot see the new requirement: in the 2026-11 unified test a cheap first rung missed exactly the cases the
   hidden tests checked, and that check let it through. Example: brief "`FilePerms.from_int(0o007).to_int()`
@@ -144,7 +144,8 @@ sub-agent. The extra requests came from the habits below.
   While the question is open, even `ccx q done q1 --ok 0` is refused. Use `q decide` before `q done`.
 - **Pipeline: hand off, don't wait.** Hand the independent pieces off together (above), then
   `ccx show <live ids> --any --wait` (the `live` ids are in `ccx q ls`, one line a piece) hands back each one as
-  it finishes. A write without a passed check, review or your verdict shows `unverified`.
+  it finishes. A write without a passed check, review or your verdict shows `unverified`
+  (also when its check may have run a program from the task directory: `ccx q ls` says so).
   `--all-ready` skips it. After reading the diff, name it in `ccx q accept <id>` to approve it manually
   and land its branch, if any. Or give a verdict first with `ccx verify <run_id> --ok 1`. This releases
   dependents in the project folder. Worktree pieces wait for the merge unless already merged by hand.
@@ -271,7 +272,9 @@ Handing the rest of the work to the other tool as the new lead: `ccx handoff --b
 (done · decisions and why · where it stopped · next · key files · open questions; ≤ 1 page) and `--next "…"` per
 remaining task. The other side's next session start shows it once.
 "交接给 X" / "hand over to X": you can still write → the command above. The old lead can't (quota out, crashed,
-window closed) → `ccx handoff --from-transcript <old lead> --to <X>`: built from its session file by code. Whoever
+window closed) → `ccx handoff --from-transcript <old lead> --to <X>`: built from its session file by code. To have X
+finish it as a run instead of opening X: `ccx run --carry-on <old lead> --to <X>` (one at a time in a folder; it says
+what is missing when it is not clear which conversation, or whether that one has stopped). Whoever
 takes over checks its claims (files exist, tests pass) before trusting them.
 Your own conversation got long (the per-turn hint says so) and the next piece is new work: ask the person, then
 `ccx fresh` — the handoff comes from this conversation's file and a new conversation of the same tool here starts

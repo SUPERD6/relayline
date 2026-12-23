@@ -12,6 +12,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from ccx.agents import NAMES  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.settings import SETTINGS, set_setting  # noqa: E402
 
@@ -137,7 +138,10 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "defaults.ab_self_rate": number("defaults.ab_self_rate"),
     "defaults.max_escalations": whole("defaults.max_escalations"),
     "defaults.capacity_fallback": on_off("defaults.capacity_fallback"),
-    "defaults.crash_fallback": on_off("defaults.crash_fallback"),
+    "defaults.crash_fallback": (
+        {**on_off("")[0], "claude": ["claude"], " claude ; antigravity;": ["claude", "antigravity"]},
+        {v: f"defaults.crash_fallback needs a true | false | list of agent names: {v!r} is not true, false or names of "
+            f"{', '.join(NAMES)} separated by ';'" for v in ("", "maybe", "claude;codx", "claude,antigravity")}),
     "defaults.focused_retry": on_off("defaults.focused_retry"),
     "escalate.on_self_checked": choice("escalate.on_self_checked", "review, rung or off", "review", "rung", "off"),
     "defaults.max_parallel": whole("defaults.max_parallel"),

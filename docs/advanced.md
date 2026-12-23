@@ -140,7 +140,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 
 | Group | Options | Label |
 |---|---|---|
-| Task | `brief ...` (or `--brief-file`, stdin), `--user-task-file`, `--label`, `--cwd`, `--project`, `--rules-ok` | Shipped |
+| Task | `brief ...` (or `--brief-file`, stdin), `--user-task-file`, `--label`, `--cwd`, `--project`, `--rules-ok`, `--carry-on TOOL[:SESSION]`, `--old-stopped`, `--not-agent PID` (go on with a conversation that stopped here, [features](features.md)) | Shipped; these three Experimental (fake CLIs only) |
 | What and where | `--mode read\|write`, `--worktree`, `--no-worktree`, `--base head\|upstream`, `--new`, `--fork`, `--seat NAME`, `--mcp` | Shipped; `--seat` Experimental (seats: fake CLIs only) |
 | Acceptance | `--check CMD`, `--review auto\|on\|off`, `--reviewer AGENT[:MODEL[:EFFORT]]`, `--namecheck warn\|fail\|off`, `--strict-brief` | `--reviewer` (fake CLIs only so far) and `--strict-brief` Experimental; the rest Shipped |
 | Background | `--bg`, `--wait SECONDS` | Shipped |
@@ -148,7 +148,7 @@ Most runs need only the task, `--check` and sometimes `--mode`, `--worktree`, `-
 | Routing rubric | `--files`, `--independent-parts`, `--coupling`, `--clarity`, `--risk`, `--novelty`, `--b`, `--minutes`, `--kind` | Shipped |
 | Limits | `--budget USD` (its own sub-agents), `--max-usd USD` (the whole delegation), `--max-tokens N` (the same in tokens), `--allow-subagents`, `--no-subagents`, `--subagents auto\|off\|N`, `--parallel` | Shipped; `--budget`, `--allow-subagents`, `--subagents` (its own sub-agent limits) Experimental (not run live, F11 did not fire); `--max-tokens` Experimental (fake CLIs only) |
 | Context | `--context auto\|on\|off`, `--user-words-file PATH` | `--context` Measured, best case by design (tasks built to need the lead's context; one A/B, 42 pairs; [shared-context A/B](research/2026-10-25-shared-context-ab.md), [Measured](measured.md)); `--user-words-file` Experimental |
-| Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--again` (run it although the same task is still going), `--no-ab` | Shipped (L0/L1); `--autonomy L2` Experimental (auto-merge end to end is not verified); `--quota` Experimental (quota ordering and reassignment: fake CLIs and replayed samples only) |
+| Autonomy and queue | `--autonomy L0\|L1\|L2`, `--approved`, `--proposal`, `--task`, `--step`, `--quota AGENT=USED`, `--force`, `--again` (run it although the same task is still going; with `--carry-on`, although a run has gone on with that session already), `--no-ab` | Shipped (L0/L1); `--autonomy L2` Experimental (auto-merge end to end is not verified); `--quota` Experimental (quota ordering and reassignment: fake CLIs and replayed samples only) |
 | Look first | `--dry-run`: the rungs it would try; runs nothing | Shipped |
 
 Other commands' options not in the tables above: `ccx q add` (`--brief --dep --parent --check --minutes --mode --kind --to
@@ -157,7 +157,7 @@ Other commands' options not in the tables above: `ccx q add` (`--brief --dep --p
 --state --include-evals --builtin --b --agent-id`), `route` and `propose` (`--lead --ctx-files --ctx-tokens --lead-ctx
 --turns-left --requests --needs --quota`). All are **Shipped** except `--quota` on `route` and `propose`, which is **Experimental** (quota ordering: fake CLIs and replayed samples only); read `ccx <command> -h`.
 
-A queued write piece that finishes with no evidence (no passed check, no passed independent review and no verdict of yours) is marked `unverified`, not `done` (#1339): what depends on it keeps waiting, and `q ls` and `q run` list it. Read its diff, then `ccx q accept <id>` accepts it (merging its branch when it ran in a worktree); a read piece and a piece whose check or review passed are `done` as before. **Experimental** (fake CLIs only).
+A queued write piece that finishes with no evidence (no passed check, no passed independent review and no verdict of yours) is marked `unverified`, not `done` (#1339): what depends on it keeps waiting, and `q ls` and `q run` list it. `q accept` asks the same question, so the two agree: a passed check that may have run a program from the task directory that is new, changed or of unknown age ([#774](threat-model.md)) is no evidence for either; `q ls` then says which program, and the pieces after it say what they wait on. `q accept --all-ready` leaves unverified pieces out and names them in `left_unverified`. Read its diff, then `ccx q accept <id>` accepts it (merging its branch when it ran in a worktree); a read piece and a piece whose check or review passed are `done` as before. **Experimental** (fake CLIs only).
 
 ## Config keys (`ccx config set <key> <value>`)
 
@@ -182,7 +182,7 @@ Defaults are the shipped values in `config/tiers.toml`.
 | `routing.cold_start` (`false`) | with no learned outcome for the candidates, the first tier comes from `[cold_start]` | Experimental (bounds provisional) |
 | `defaults.ab_self_rate` (0: off), env `CCX_AB_RATE` | share of routable tasks the lead does itself to measure savings; 0 = off | Shipped |
 | `defaults.max_escalations` (1) | stronger rungs to try after a verified failure | Shipped |
-| `defaults.crash_fallback` (`false`) | an agent whose program ends without a result: another vendor goes on once, a review's fix round included; a quota stop then asks every agent that can take work now | Experimental (fake CLIs only) |
+| `defaults.crash_fallback` (`["claude", "antigravity"]`) | an agent whose program ends without a result: another vendor goes on once, a review's fix round included, between the agents named (`true`: all, `false`: none); a quota stop then asks these as well as Claude and Codex. Antigravity goes on only with a model for it in `tiers.toml`, at the job's tier or above | Experimental (Claude and Antigravity ran for real, three small jobs each way, cut off on purpose; the rest fake CLIs only) |
 | `defaults.capacity_fallback` (`true`) | skip models at capacity, at most two switches | Experimental (model-busy switching: fake CLIs only) |
 | `defaults.focused_retry` (`false`) | a retry after a failed `--check` resumes the session with the failing output | Experimental (the r6a retries were slow; waits for a measured round) |
 | `defaults.max_parallel` (3) | parallel sub-agents in `ccx batch` | Shipped |

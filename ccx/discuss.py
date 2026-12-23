@@ -13,7 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import ledger
+from . import gitconfig, ledger
 from .config import Paths
 from .metering import cost_unknown
 
@@ -369,6 +369,14 @@ def run(p: Paths, question: str, names: list[str], *, rounds: int = MAX_ROUNDS, 
         d["usd"] = round(d["usd"] + usd, 6)
         if n := sum(map(cost_unknown, rec.get("attempts") or [])):       # its cost is not (all) known (#1564)
             d["usd_unknown"] = d.get("usd_unknown", 0) + n
+        if rec.get("git_config_changed") or rec.get("git_held"):                  # #1656: a turn's change is the talk's
+            d.pop("needs_lead", None)                                             # said again below, for all turns
+            gitconfig.note(d, sorted({*(d.get("git_config_changed") or []), *(rec.get("git_config_changed") or [])}),
+                           rec.get("git_held"))
+        if rec.get("changed_meanwhile"):                                          # #1228: also of a turn that failed
+            d.setdefault("changed_meanwhile", []).append({"run_id": rec.get("run_id"), **rec["changed_meanwhile"]})
+        if rec.get("git_config_not_compared"):
+            d["git_config_not_compared"] = True
         ok = rec.get("ok") and (rec.get("result") or {}).get("status") == "done"
         return rec if ok else {**rec, "ok": False}, usd
 
@@ -444,7 +452,8 @@ def view(d: dict) -> dict:
     """What `ccx discuss` prints and the page lists: no briefs, just the talk and its outcome."""
     return {k: d.get(k) for k in ("id", "state", "question", "roles", "tiers", "rounds", "agreed", "judge_independent",
                                   "result", "usd", "error", "ts", "ended", "cwd")} | \
-        ({"usd_unknown": d["usd_unknown"]} if d.get("usd_unknown") else {}) | \
+        {k: d[k] for k in ("usd_unknown", "git_config_changed", "git_held", "git_config_not_compared",
+                           "changed_meanwhile", "needs_lead") if d.get(k)} | \
         {"turns": [{k: t.get(k) for k in ("round", "role", "agent", "model", "summary", "points", "usd",
                                           "usd_unknown", "run_id", "verdict", "format_retry", "unparsed") if k in t}
                    for t in d.get("turns") or []]}

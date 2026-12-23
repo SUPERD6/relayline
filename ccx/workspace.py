@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import codecs
 import difflib
+import errno
 import glob
 import json
 import os
@@ -12,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unicodedata
@@ -21,6 +23,7 @@ from pathlib import Path
 from . import holds, ledger, printed
 from .check_programs import CMD_INTERNAL
 from .config import Paths, check_no_cwd_exe, check_skip_new_programs, load_config, worktree_location
+from .newname import rename_new
 from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonical, worktree_repo, z_names
 from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
@@ -2177,10 +2180,71 @@ def _windows_undo_target(repo: Path, src: Path | None, dst: Path, *, backup_left
             raise
 
 
-def _move_new_windows(repo: Path, src: Path, dst: Path) -> None:
-    with _windows_undo_target(repo, src, dst) as target:
-        # Windows rename fails if another copy has appeared at the destination.
-        os.rename(_undo_path(src), target)
+def _rename_new(src: Path, dst: Path) -> None:
+    """macOS and Linux: move a file, a link or a folder, but never onto something that is there."""
+    try:
+        rename_new(src, dst)
+        return
+    except OSError as e:
+        # macOS has two numbers for "not supported"
+        if e.errno not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOTSUP):
+            raise
+    if _real_folder(os.lstat(src)):              # a folder has no second name; one with files in it is not replaced
+        if os.path.lexists(dst):
+            raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(dst))
+        os.rename(src, dst)
+        return
+    try:
+        os.link(src, dst, follow_symlinks=False)
+    except FileExistsError:
+        raise
+    except (OSError, NotImplementedError):       # a disk without second names (exFAT, some shares)
+        _copy_new(src, dst)
+    os.unlink(src)
+
+
+def _copy_new(src: Path, dst: Path) -> None:
+    """A copy of a file or a link under a name that nothing has; no half copy stays behind."""
+    import stat
+    was = os.lstat(src)
+    if stat.S_ISLNK(was.st_mode):
+        os.symlink(os.readlink(src), dst)
+        return
+    if not stat.S_ISREG(was.st_mode):
+        raise OSError(errno.EOPNOTSUPP, "not a file, a link or a folder", str(src))
+    with open(src, "rb") as old, open(dst, "xb") as new:
+        try:
+            shutil.copyfileobj(old, new)
+            new.flush()
+            os.fsync(new.fileno())
+            shutil.copystat(src, dst, follow_symlinks=False)
+            now = os.lstat(src)
+            if not os.path.samestat(now, was) or (now.st_size, now.st_mtime_ns) != (was.st_size, was.st_mtime_ns):
+                raise OSError(errno.EBUSY, "the file changed while it was copied", str(src))
+        except BaseException:
+            with suppress(OSError):
+                if os.path.samestat(os.lstat(dst), os.fstat(new.fileno())):
+                    os.unlink(dst)
+            raise
+
+
+def _make_parents(repo: Path, dst: Path) -> None:
+    """The folders for a copy, none of them a link that leads elsewhere."""
+    rel = dst.relative_to(repo).as_posix()
+    if not _blocked_parents(repo, [rel], strict=True):
+        dst.parent.mkdir(parents=True, exist_ok=True)
+    if _blocked_parents(repo, [rel], strict=True):
+        raise NotADirectoryError(str(dst.parent))
+
+
+def _move_new(repo: Path, src: Path, dst: Path) -> None:
+    """Fails if another copy has appeared at the destination."""
+    if os.name == "nt":
+        with _windows_undo_target(repo, src, dst) as target:
+            os.rename(_undo_path(src), target)
+        return
+    _make_parents(repo, dst)
+    _rename_new(src, dst)
 
 
 def _in_way(blocked: list[str]) -> str:
@@ -2410,7 +2474,7 @@ def _checked_index_backup(handles: ExitStack, repo: Path, rel: str, dst: Path) -
         _pin_undo_file(handles, repo, dst)
         path = _undo_path(dst)
         info = os.lstat(path)
-        if not stat.S_ISREG(info.st_mode) or info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        if not stat.S_ISREG(info.st_mode) or _reparse(info):
             return False
         with path.open("rb") as saved:
             if not os.path.samestat(os.fstat(saved.fileno()), info):
@@ -2480,24 +2544,39 @@ def _free_root(trash: Path, rels: list[str]) -> Path:
 @contextmanager
 def _backup_path(repo: Path, dst: Path, src: Path | None = None, *, leftovers: list[str],
                  index_data: bytes | None = None):
-    """Publish only a complete copy. On Windows, hold both directory chains until the no-replace rename."""
+    """Publish only a complete copy, and only where nothing is. On Windows, hold both directory chains until then."""
     if os.name == "nt":
         with _windows_undo_target(repo, src, dst, backup_leftovers=leftovers, index_data=index_data) as tmp:
             yield tmp
         return
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(dst.name + ".ccx-tmp")
+    _make_parents(repo, dst)
+    # A fresh folder: a name beside the copy (`<file>.ccx-tmp`) may itself be a recovery copy.
+    scratch = Path(tempfile.mkdtemp(prefix=".ccx-", dir=dst.parent))
+    tmp = scratch / "copy"
     try:
         yield tmp
-        os.replace(tmp, dst)
-    except OSError:
-        with suppress(OSError):
-            tmp.unlink()
-        raise
+        if src is not None and src.is_symlink():
+            if not tmp.is_symlink() or os.readlink(tmp) != os.readlink(src):
+                raise OSError("incomplete recovery copy")
+        else:
+            with tmp.open("rb") as copy:
+                _check_backup_bytes(copy.fileno(), src, index_data)
+        _rename_new(tmp, dst)
+    finally:
+        try:
+            tmp.unlink(missing_ok=True)
+            scratch.rmdir()
+        except OSError:                          # something else is in there: not ours to remove
+            leftovers.append(str(scratch))
 
 
 def _pin_undo_file(handles: ExitStack, repo: Path, path: Path) -> None:
-    """Keep verified files readable and their parent folders in place through the last comparison."""
+    """Keep verified files readable and their parent folders in place through the last comparison. macOS and Linux have
+    no such hold: there the comparison alone counts, made as late as it can be."""
+    if os.name != "nt":
+        if _blocked_parents(repo, [path.relative_to(repo).as_posix()], strict=True):
+            raise NotADirectoryError(str(path.parent))
+        return
     import ctypes
     from ctypes import wintypes as w
 
@@ -2519,6 +2598,21 @@ def _pin_undo_file(handles: ExitStack, repo: Path, path: Path) -> None:
         parent /= part
         pin(parent, True)
     pin(path, False)
+
+
+def _stamp(path: Path) -> tuple[int, ...] | None:
+    """Changes with every write to the file, and when another one takes its name."""
+    try:
+        st = os.lstat(_undo_path(path))
+        return st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+    except OSError:
+        return None
+
+
+def _reparse(info: os.stat_result) -> bool:
+    """Windows: a file that stands for something else."""
+    import stat
+    return bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def _undo_index(repo: Path, names: list[str]) -> dict[str, list[str]] | None:
@@ -2589,7 +2683,7 @@ def _working_version(handles: ExitStack, repo: Path, rel: str) -> bytes | str | 
         info = os.lstat(path)
         if stat.S_ISLNK(info.st_mode):
             return os.readlink(path)
-        if stat.S_ISREG(info.st_mode) and not info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        if stat.S_ISREG(info.st_mode) and not _reparse(info):
             with path.open("rb") as stream:
                 if os.path.samestat(os.fstat(stream.fileno()), info):
                     return hashlib.file_digest(stream, "sha256").digest()
@@ -2989,7 +3083,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         out["warning"] += (f". {_in_the_way(blocked, aside)}; --apply refuses to run until you move it out of the "
                            "repository (for a link or junction, remove only the link, not what it points to)")
     index_at_plan, stage_only, same_entry, working_at_plan = None, set(), set(), {}
-    if apply and os.name == "nt":
+    if apply:
         index_at_plan = _undo_index(repo, [*restore, *planned])
         missing = [r for r in restore if kind[r] == "gone" and r in (index_at_plan or {})]
         start = _index_at_start(repo, base, snap.get("head"), snap.get("start_index"))
@@ -3055,7 +3149,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         why.append(f"{_in_the_way(blocked, aside)}. {_way_out(again)}")
     # _free_root checks paths *inside* the recovery folder. Check the path to it for copies and moves alike.
     needs_recovery = new_files or gone or (foreign and foreign["copyable"])
-    check_recovery = os.name == "nt" and bool(needs_recovery) and (apply or grant_preview)
+    check_recovery = bool(needs_recovery) and (apply or grant_preview)
     if check_recovery and (obstacles := _blocked_parents(repo, [f".ccx/undo/{run_id}/"])):
         why.append(f"the recovery path goes through a file or link: {_names(obstacles)}. {_way_out(again)}")
     if (apply or grant_preview) and why:
@@ -3126,32 +3220,38 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
         saved = set(backed_up)
         changed_copies = set()
         changed_index = set()
+        stamps: dict[str, list] = {}
         with ExitStack() as copies_held:
-            if os.name == "nt":
-                for rel in gone:
-                    if rel not in saved:
-                        continue
-                    matches = _checked_index_backup(copies_held, repo, rel, trash / rel)
-                    if matches is not True:
-                        if matches is None:
-                            changed_index.add(rel)
-                        else:
-                            changed_copies.add(rel)
-                        not_restored.append(rel)
+            for rel in gone:
+                if rel not in saved:
+                    continue
+                stamps[rel] = [_stamp(repo / rel), _stamp(trash / rel)]
+                matches = _checked_index_backup(copies_held, repo, rel, trash / rel)
+                if matches is not True:
+                    if matches is None:
+                        changed_index.add(rel)
+                    else:
+                        changed_copies.add(rel)
+                    not_restored.append(rel)
             with ExitStack() as checks:
-                if os.name == "nt":
-                    # Compare each saved file under a read handle. Keep earlier files stable until all of
-                    # the potentially slow comparisons finish. Git needs write access at checkout.
-                    for rel in copyable:
-                        if rel in saved and not _checked_working_backup(checks, copies_held, repo, repo / rel, trash / rel):
-                            changed_copies.add(rel)
-                            not_restored.append(rel)
-                    # Only a path which is still missing can be restored without a backup.
-                    bare = [x for x in candidates if x not in saved and x not in not_restored]
-                    for rel, state in _kinds(repo, bare).items():
-                        if state != "gone":
-                            changed_copies.add(rel)
-                            not_restored.append(rel)
+                # Compare each saved file under a read handle. Keep earlier files stable until all of
+                # the potentially slow comparisons finish. Git needs write access at checkout.
+                for rel in copyable:
+                    stamps[rel] = [_stamp(repo / rel), _stamp(trash / rel)]
+                    if rel in saved and not _checked_working_backup(checks, copies_held, repo, repo / rel, trash / rel):
+                        changed_copies.add(rel)
+                        not_restored.append(rel)
+                # Only a path which is still missing can be restored without a backup.
+                bare = [x for x in candidates if x not in saved and x not in not_restored]
+                for rel, state in _kinds(repo, bare).items():
+                    if state != "gone":
+                        changed_copies.add(rel)
+                        not_restored.append(rel)
+                # Where nothing holds them (macOS, Linux), one compared early may have changed since.
+                for rel, was in stamps.items():
+                    if rel in saved and rel not in not_restored and [_stamp(repo / rel), _stamp(trash / rel)] != was:
+                        changed_copies.add(rel)
+                        not_restored.append(rel)
                 failed_pairs = set()
                 for new, old in staged_pairs.items():
                     if new not in planned:
@@ -3162,12 +3262,11 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                     missing = old not in saved and old not in not_restored
                     if missing or old in changed_copies or not _one_file(repo, new, old, uncertain) or uncertain:
                         failed_pairs.add(new)
-                if os.name == "nt":
-                    # Read the index last, after all filesystem checks, including both spellings of a rename.
-                    changed_index.update(_changed_index(repo, index_at_plan, [*candidates, *planned]))
-                    # A different staged blob also differs from its backup. Report the index change.
-                    changed_copies.difference_update(changed_index.intersection(gone))
-                    not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
+                # Read the index last, after all filesystem checks, including both spellings of a rename.
+                changed_index.update(_changed_index(repo, index_at_plan, [*candidates, *planned]))
+                # A different staged blob also differs from its backup. Report the index change.
+                changed_copies.difference_update(changed_index.intersection(gone))
+                not_restored.extend(x for x in sorted(changed_index) if x not in not_restored)
                 for new, old in staged_pairs.items():
                     if new in planned and (new in failed_pairs or {new, old} & changed_index):
                         not_restored.extend(x for x in (new, old) if x not in not_restored)
@@ -3197,7 +3296,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             # #896: after the checkout, which may still find the other spelling's entry. Not the other spelling of a file
             # that was not put back: that file stays as it is, in the index too
             drop = [x for x in planned if x not in not_restored and staged_pairs.get(x) not in not_restored]
-            if drop and os.name == "nt":
+            if drop:
                 # These entries have no recovery copy, only the working file checked before checkout.
                 relied_on = [x for x in drop if x in working]
                 for rel, state in _kinds(repo, relied_on).items():
@@ -3207,7 +3306,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                         changed_copies.add(rel)
                         not_restored.append(rel)
                 drop = [x for x in drop if x not in changed_copies]
-            if drop and os.name == "nt":
+            if drop:
                 # Check after the potentially slow file reads and any unrelated checkout.
                 later_index = _changed_index(repo, index_at_plan, drop, checked_out=todo)
                 changed_index.update(later_index)
@@ -3236,7 +3335,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
             dst = trash / rel
             try:
                 if check_recovery:
-                    _move_new_windows(repo, src, dst)
+                    _move_new(repo, src, dst)
                 else:
                     if os.path.lexists(dst):  # #880: never overwrite an earlier copy
                         not_moved.append(rel)
@@ -3280,11 +3379,10 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
                 out["warning"] += f". NOT put back, because checkout would remove a git index entry: {_names(conflicts)}"
             if len(drop) < len(unstage):
                 left_in_index = [x for x in unstage if x not in drop]
-                if os.name == "nt":
-                    entries = _undo_index(repo, left_in_index)
-                    if entries is None:
-                        out["warning"] += f". Could not verify the git index: {_names(left_in_index)}"
-                    left_in_index = [x for x in left_in_index if x in (entries or {})]
+                entries = _undo_index(repo, left_in_index)
+                if entries is None:
+                    out["warning"] += f". Could not verify the git index: {_names(left_in_index)}"
+                left_in_index = [x for x in left_in_index if x in (entries or {})]
                 if left_in_index:
                     out["warning"] += f". Kept in the git index: {_names(left_in_index)}"
         if piece is not None:            # one piece of a merged run: the run itself stands, no verdict

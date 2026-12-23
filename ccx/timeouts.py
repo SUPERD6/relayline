@@ -1,7 +1,6 @@
 """Additive timeout evidence and an opt-in, up-front deadline reminder."""
 from __future__ import annotations
 
-import json
 import os
 import subprocess
 from pathlib import Path

@@ -29,7 +29,6 @@ import os
 import shutil
 import stat
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import ExitStack, suppress
@@ -39,6 +38,7 @@ from typing import NamedTuple
 from . import ledger, sessionguard
 from .config import Paths, claude_home, load_config
 from .memory import append_separator, loads_line, log_lines, read_log_text
+from .newname import rename_new as _posix_rename_new
 from .agents import bin_argv
 from .runners import exe_path, group_flags, kill_tree
 from .sessionguard import guarded, running_sessions
@@ -277,11 +277,8 @@ def _archived_ids(state, after_run=True):
             and all((agent, sid) in available for agent, sid, _ in e["sessions"])}
 
 
-def finished_runs(p: Paths, older_than_h: float = 0) -> list[str]:
-    return _finished_runs(p, older_than_h, archived_ids(p))
-
-
-def _finished_runs(p, older_than_h, done):
+def finished_runs(p: Paths, older_than_h: float = 0, done=None) -> list[str]:
+    done = archived_ids(p) if done is None else done
     cutoff = time.time() - older_than_h * 3600
     return [r["run_id"] for r in ledger.rows(p)
             if not r.get("type") and r["run_id"] not in done
@@ -595,26 +592,6 @@ def _saved_stamp(path: Path, files: dict, key: tuple) -> _Stamp:
     return stamp
 
 
-def _posix_rename_new(src: Path, dst: Path) -> None:
-    """Move a session without replacing another file. Plain POSIX rename would clobber dst."""
-    old, new = os.fsencode(src), os.fsencode(dst)
-    try:
-        import ctypes
-
-        if sys.platform == "linux":
-            # AT_FDCWD for both paths, RENAME_NOREPLACE
-            rc = ctypes.CDLL(None, use_errno=True).renameat2(-100, old, -100, new, 1)
-        elif sys.platform == "darwin":
-            rc = ctypes.CDLL(None, use_errno=True).renamex_np(old, new, 4)  # RENAME_EXCL
-        else:
-            raise OSError(errno.ENOSYS, "exclusive rename unavailable")
-    except (ImportError, AttributeError) as e:
-        raise OSError(errno.ENOSYS, "exclusive rename unavailable") from e
-    if rc != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code), str(dst))
-
-
 def _publish_new(src: Path, dst: Path) -> bool:
     """Create dst exclusively. True means it is a hard link and src still needs retiring."""
     if os.name == "nt":
@@ -816,7 +793,7 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
         if apply:
             state.pin_observed(p)
         if run_ids is None:
-            run_ids = _finished_runs(p, older_than_h, done_ids)
+            run_ids = finished_runs(p, older_than_h, done_ids)
             if startup:
                 run_ids = [rid for rid in run_ids if state.runs.get(rid, {}).get("tries", 0) < AUTO_TRIES]
         else:

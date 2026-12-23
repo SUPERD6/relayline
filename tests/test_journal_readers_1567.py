@@ -448,6 +448,8 @@ LOOKS = {"exists", "is_file", "stat", "resolve"}            # asking about the f
 NAMED_ELSEWHERE = {
     ("config.py", "ledger.jsonl"): "Paths.ledger: where the hub keeps it",
     ("commands/board.py", "board.jsonl"): "asks only whether the project has a board, on every prompt",
+    ("project.py", "board.jsonl"): "left_outside asks only whether there is anything in it (#1425)",
+    ("project.py", "queue/queue.jsonl"): "left_outside asks only whether there is anything in it (#1425)",
 }
 
 

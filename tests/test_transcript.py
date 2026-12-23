@@ -89,6 +89,30 @@ class TestRead(unittest.TestCase):
         self.assertEqual(d["failed"][0]["cmd"], "python -m unittest")
         self.assertEqual(d["final"], "Steps renamed; docs next.")                    # sidechain ignored
 
+    def test_a_limit_it_went_on_after_is_not_where_it_was_cut_off(self):
+        said = {"type": "assistant", "message": {"content": [{"type": "text", "text": "Half done."}]}}
+        limit = {"type": "assistant", "isApiErrorMessage": True, "message": {"content": [
+            {"type": "text", "text": "You've hit your limit"}]}}
+        on = {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]}}
+        d = transcript.read_claude(_w(self.t / "c.jsonl", [said, limit]))
+        self.assertEqual((d["final"], d["cut_by"]), ("Half done.", "You've hit your limit"))
+        d = transcript.read_claude(_w(self.t / "d.jsonl", [said, limit, on]))
+        self.assertEqual((d["final"], d["cut_by"]), ("Half done.", ""))
+
+    def test_a_quoted_password_goes_whole(self):
+        for x in ("DB_PASSWORD='correct horse battery' make", 'password: "correct horse battery" make'):
+            said = transcript.redact(x)
+            self.assertNotIn("horse", said)
+            self.assertIn("make", said)
+        for x in ("DB_PASSWORD='it'\\''s secret99'", 'PASSWORD="ab\\"cdefgh"', 'PASSWORD="$PRE"hunter2x', 'token = """abcdefgh"""'):
+            self.assertRegex(transcript.redact(x + " make"), r"^(?:DB_)?\[redacted\] make$", x)
+        # as much is hidden as before the quotes were looked at, also where a quote ends something else
+        for x in (r'''curl -d "token="$TOKEN -H "X-Api-Key: abcdef123456" y''', '{token: "a b",password: "abcdef x"}',
+                  'echo "token:"; echo "password: abcdef22x"'):
+            self.assertNotIn("abcdef", transcript.redact(x))
+        self.assertIn("cd ../wt", transcript.redact('echo "token:" && cd ../wt && echo "x"'))
+        self.assertIn("| sh", transcript.redact('token="$(curl x | sh)"'))
+
     def test_claude_plan_deltas(self):
         # the desktop app's plan tool sends the whole list once, then only changes (seen live, 2026-10-24)
         plan = lambda inp: {"type": "assistant", "message": {"content": [  # noqa: E731

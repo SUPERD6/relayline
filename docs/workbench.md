@@ -131,7 +131,7 @@ the records first", never with "nothing was written".
 | Action | Same kind of record as | Notes |
 |---|---|---|
 | Reply | `ccx reply <id>` (one board message, `from: user`, `via: ui`, `reply_to` that question) | The receipt says the reply is on the board; whether the agent has read it is unknown. It answers that question only (see [board](board.md#seeing-it-and-answering-in-ccx-ui)). |
-| Accept | `ccx verify <run> --ok 1`, or `ccx q done <id> --ok 1` for a queue piece | Needs your note when no check of ccx's own passed, or when the working tree now is not the one that was checked (or cannot be compared). |
+| Accept | `ccx verify <run> --ok 1`, or `ccx q done <id> --ok 1` for a queue piece | Needs your note when no check that counts passed, or when the working tree now is not the one that was checked (or cannot be compared). |
 | Return | `ccx verify <run> --ok 0`, or `ccx q done <id> --ok 0` | Needs a note (what should change); a reason (unfinished, wrong, changed too much, other) is optional for a run, and not offered for a queue piece (`ccx q done` has none). No rework is started. |
 
 Before it writes, the server takes a lock on the hub (one workbench write at a time, across tabs and servers) and

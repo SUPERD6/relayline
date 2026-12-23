@@ -344,13 +344,6 @@ def plugin_version_row(running: str, copies: dict[str, str], running_from: str =
     return "ok", "the plugin's bundled ccx and this one are the same version (or none was found)"
 
 
-def plugin_version_drift(running: str, copies: dict[str, str], running_from: str = "") -> str | None:
-    """A warning when the plugin's bundled ccx differs from the ccx running now, else None (terminal direction
-    only; `plugin_version_row` also covers running from the plugin copy)."""
-    status, detail = plugin_version_row(running, copies, running_from, standalone=running)
-    return detail if status == "WARN" else None
-
-
 def plugin_ccx(tools: list[str], which=None) -> tuple[str, str]:
     """The relayline plugin carries its own copy of ccx: its hooks and Claude Code's Bash tool run that one. A
     terminal, Codex as the lead and `ccx setup` need ccx installed too; say so when it isn't (the copy the plugin
@@ -482,8 +475,11 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
 
     add("python", "ok" if sys.version_info >= (3, 11) else "FAIL", sys.version.split()[0])
     try:
-        load_config(p)
+        cfg = load_config(p)
         add("tiers.toml", "ok")
+        from . import takeover_run
+        if bad := takeover_run.wrong(cfg):
+            add("defaults.crash_fallback", "WARN", bad)
     except Exception as e:  # noqa: BLE001
         add("tiers.toml", "FAIL", str(e))
     add("ccx config", *config_row(p))

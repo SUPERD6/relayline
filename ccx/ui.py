@@ -1998,7 +1998,9 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
         try:
             r = subprocess.run(real, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=90, cwd=str(p.state), **flags)
-            out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": (r.stderr or "")[-600:]}
+            # the page gives `err` as the reason; a "ccx: note:" is none, the error itself is then in `out` (#1425)
+            err = "".join(x for x in (r.stderr or "").splitlines(True) if not x.startswith("ccx: note: "))
+            out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": err[-600:]}
             if left := _left_over(r.stdout or ""):
                 out["left"] = left
         except subprocess.TimeoutExpired:

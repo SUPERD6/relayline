@@ -19,7 +19,7 @@ is what `ccx lead`, `ccx sum` and `ccx fresh` are for. `ccx report` shows the di
 `ccx trial` runs a week-long comparison.
 
 **I'm on a subscription, not the API.** Costs are shown at API prices so runs can be compared; the dashboard also
-shows how much of each tool's quota went where. When one tool runs out, the work moves to the other (experimental: tested with stand-ins only, no real quota stop yet).
+shows how much of each tool's quota went where. When one tool runs out, the work moves to the other (experimental: switched once for real, Antigravity to Claude; the rest is tested with stand-ins only).
 
 **Is it safe to let a sub-agent edit files?** With Codex, edits stay inside the workspace sandbox. Claude's allow-list is not a sandbox: its `git`, `python`,
 `npm` and `node` commands can write outside the folder. For a repo you do not trust, use `--worktree` (edits land in a separate checkout) or a Codex sub-agent. Every write run is snapshotted for `ccx undo` (the snapshot covers only the task folder). Codex's `--mode read` is a sandbox; for Claude it is an allow-list plus a pre-run check of each shell command (#706) and the older partial deny rules (#672), and it is still not a write barrier (the check follows bash only, is measured only on Windows with Claude Code 2.1.316, and does not cover repo config that runs programs, #682; see [threat-model.md](threat-model.md)). `--worktree` keeps Codex's edits (and Claude's Edit/Write) off your branch, but Claude's shell commands can still reach other folders, so read the diff. Details in [SECURITY.md](../SECURITY.md).
@@ -38,7 +38,7 @@ work to Claude); ccx tells it from the environment and records the lead's vendor
 model is recognised from its config or `CCX_LEAD=deepseek-codex`, not tested as a lead. Gemini CLI and the configured providers cannot lead. **Sub-agents:** Claude Code and Codex in both directions; DeepSeek through Claude Code
 (calibrated on real tasks), through Codex (one small read-only task) and as `dsh` (read, write and resume run for real;
 ccx also finds the `dsh` that ships in the DeepSeek Harness desktop app on Windows). Gemini CLI is adapted
-(community) but **experimental, untested**; Antigravity CLI (`agy`, [features](features.md)) is experimental, with an account only read-only runs so far; Kimi, GLM, Qwen and OpenRouter are configured, untested. One adapter per CLI (`ccx/agents/`);
+(community) but **experimental, untested**; Antigravity CLI (`agy`, [features](features.md)) is experimental, with an account a few read-only runs and small write tasks so far; Kimi, GLM, Qwen and OpenRouter are configured, untested. One adapter per CLI (`ccx/agents/`);
 `ccx agents` lists what each can do (`unavailable`: what a tool cannot do in ccx, such as leading or having its quota
 read). With only a tool that cannot lead installed (Gemini CLI or Antigravity CLI alone), `ccx setup` still finishes,
 says what does not work with it, and you delegate from a terminal with `--to`. Adding one is described in
@@ -74,6 +74,14 @@ follow up in the same sub-session, `ccx say --to codex --now` into a live Codex 
 board (`ccx say`) for open sessions in one project. For a costly decision, `ccx discuss` runs up to three rounds
 between models from different vendors (one proposes, one finds faults, one judges), passing only the points between
 turns; the lead asks you before starting one.
+
+**My queue, board, memory or handoffs are gone in a repository inside another project.** They are still there. A
+repository inside another project's folder has its own since #1425; before, it used those of the project around it,
+unless it had its own `.ccx/context.md`. As long as it has nothing of its own, `ccx q`, `ccx board`, `ccx say`, `ccx
+reply`, `ccx mem add --project`, `ccx project`, `ccx inbox`, `ccx handoff` and `ccx fresh` say on stderr where those
+of the outer project are, for example `/work/outer/.ccx`. If you did use them from here, run the command in
+`/work/outer` (or with `--cwd /work/outer`, where it takes that) to go on with them; if you never did, nothing is
+missing.
 
 **Chinese text in a run's JSON looks like `���`.** On a Chinese Windows, Python prints to a pipe in the code page (cp936/GBK), and a tool reading that pipe as UTF-8 shows `���`; the files ccx writes are UTF-8 and fine. Read them with `ccx show <run>`, or set `PYTHONUTF8=1` for the shell that runs your own Python one-liners. When ccx reads a sub-agent CLI's output (its stdout and stderr, Codex's last message) it tries UTF-8, then the machine's code page, and keeps undecodable bytes as `\xNN` rather than replacing them (#335).
 
