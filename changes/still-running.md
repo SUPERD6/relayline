@@ -4,4 +4,4 @@
   open, wake by themselves when that ends and go on, so two would have changed the same files. It now asks for `--old-stopped`
   while anything the conversation started was not seen to end; for Codex, which does not wake, because its command may still change files.
 - The notice at the start of a session says "ask first" about such a turn of Claude Code or Antigravity when it is the last one, instead of
-  nothing, and also when that turn stopped on a limit or an error, instead of "it stopped".
+  nothing, and adds it when that turn stopped on a limit or an error.

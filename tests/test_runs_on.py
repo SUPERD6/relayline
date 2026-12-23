@@ -142,7 +142,7 @@ class TestRunsOn(Base):
                   ("done", "", [], [*BACK, *killed, words()]), ("done", "", [], [*BACK, *seen, words()]),
                   ("done", "", [], [*BACK, words(), note("b1", "stopped")]),          # opened again: it was lost
                   ("done", "", ["command"], [*BACK, words(), *claude_lines("x", ask="and now?")[:1], *TOOL, DONE_CLAUDE]),
-                  ("open", "quota", ["command"], [*TOOL, *BACK, QUOTA_CLAUDE]), ("interrupted", "", ["command"], [*TOOL, *BACK, STOPPED]),
+                  ("stopped", "quota", ["command"], [*TOOL, *BACK, QUOTA_CLAUDE]), ("interrupted", "", ["command"], [*TOOL, *BACK, STOPPED]),
                   ("open", "left", ["command"], [*TOOL, *BACK, words(), note("b1", "paused"), words()]))
 
     def test_words_in_what_was_read_are_not_it(self):
@@ -188,7 +188,8 @@ class TestRunsOn(Base):
                   ("done", "", [], (step(SENT), MADE, step(("manage_subagents", {"Action": "kill", "ConversationIds": json.dumps([CHILD])})), gone, step(text="x"))),
                   ("open", "left", ["agent"], (step(EDIT, SENT), result(), MADE, step(("manage_subagents", {"Action": "kill", "ConversationIds": '["other"]'})), gone, step(text="x"))),
                   ("open", "left", ["agent"], (step(EDIT, SENT), result(), came("Created the following subagent:\nr", 3), step(text=SAYS))),
-                  ("open", "left", ["agent"], swarm), ("open", "left", ["agent"], (*swarm, system("done", CHILD), step(text="ok"))),
+                  ("open", "left", ["agent"], swarm), ("open", "left", ["agent"], swarm[2:]),
+                  ("open", "left", ["agent"], (*swarm, step(("manage_subagents", {"Action": "kill_all"})), gone, step(text="x"))), ("open", "left", ["agent"], (*swarm, system("done", CHILD), step(text="ok"))),
                   ("done", "", [], (*swarm, step(("swarm", {"action": "kill", "name": "w"})), worker[1], step(text="ok"))),
                   # its words are not the program's: a sub-agent's answer that begins like an end
                   ("open", "left", ["agent", "command"], (step(RUN, SENT), background(), {**MADE, "step_index": 3}, step(text=SAYS), *(
@@ -210,6 +211,9 @@ class TestRunsOn(Base):
                 ("open", [said, step(text="ok")], [user("do it"), step(EDIT), result(), *sent]),                    # it goes on
                 ("open", [said, step(text="ok")], [user("do it"), *SLOW, *sent, step(text="child waits")]),
                 ("open", [], [user("do it"), step(text="child done")]),                                             # its answer comes yet
+                ("done", [said, step(text="ok")], [system("do it", CID), step(EDIT), result(), *sent, step(text="child done")]),
+                ("open", [said, step(("send_message", {"Recipient": CHILD, "Message": "more"})), came(f'Message sent to "{CHILD}".', 8), step(text="ok")],
+                 [system("do it", CID), step(EDIT), result(), *sent, step(text="child done")]),                    # given more to do
                 ("open", [said, step(text="ok")], None)):
             f = self.conversation(user(ASK), step(EDIT, SENT), result(), {**MADE, "step_index": 3}, step(text=SAYS), *main)
             log = f.parents[3] / CHILD / f.relative_to(f.parents[2])
@@ -277,9 +281,16 @@ class TestRunsOn(Base):
         self.assertIn("before a command, sub-agent or timer it had started was seen to end", out)
         self.assertIn(f"--from-transcript antigravity --session {CID}", out)
 
-    def test_one_that_stopped_on_its_limit_is_not_said_to_have_stopped(self):
-        self.claude(claude_lines(*TOOL, *BACK, QUOTA_CLAUDE))
-        self.assertIn("it has probably stopped, but with no finish mark it may still be running", self.delta())
+    def test_one_that_stopped_on_its_limit_is_told_at_once_with_what_runs_on(self):
+        again = claude_lines(ask="go on", uuid="u-2")[:1]
+        for records in ([*TOOL, *BACK, QUOTA_CLAUDE], [*TOOL, *BACK, QUOTA_CLAUDE, *again, QUOTA_CLAUDE]):      # and tried again, for nothing
+            with self.subTest(len(records)):
+                f = self.claude(claude_lines(*records))
+                st = self.last("claude", f)
+                self.assertEqual((st["turn"], st["why"], st["left"], st["ask"]), ("stopped", "quota", True, "fix the parser and add tests"))
+        self.assertIn("was not seen to end: that may still change files", self.delta())
+        self.claude(claude_lines(*TOOL, *BACK, note("b1"), QUOTA_CLAUDE))
+        self.assertFalse(self.last("claude", f)["left"])
 
     def test_it_is_not_told_of_one_left_from_an_earlier_turn(self):
         self.conversation(user(ASK), *SLOW, user("and now?", i=5),

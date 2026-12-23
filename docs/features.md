@@ -973,7 +973,7 @@ the newest that stopped at work here; of several that stopped within minutes of 
 An older one with no finish mark, and one opened here whose commands, reads and changed files were all somewhere else (the notice then names that place; the temp folder does not count), get a place only when no other needs it. When a
 newer conversation exists here, the notice says that it may have gone on with the work. An older conversation with no finish mark counts only
 once quiet for 30 minutes. A turn that ended with words while a command in the background, a sub-agent or a timer it had started itself
-was not seen to end counts as unfinished too, and one that stopped on a limit or an error meanwhile is not said to have stopped: if that
+was not seen to end counts as unfinished too, and for one that stopped on a limit or an error meanwhile the notice says so and asks first: if that
 conversation is still open, Claude Code and Antigravity wake by themselves when it ends and go on (#1842; Codex does not, so about its
 own there is no notice). For this the notice looks at the last 256 KB of the log; `ccx run --carry-on` reads all of it.
 A finished turn, a turn the person stopped (Esc / Ctrl+C; Codex writes a closed window the same way, so

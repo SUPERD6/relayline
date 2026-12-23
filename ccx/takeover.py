@@ -89,6 +89,7 @@ class Reader:
         going  what it started that was not seen to end (`started`, `over`): a command in the background, a sub-agent, a
                timer. When that ends the tool, if still open, wakes the model, which goes on. So a turn that was "done" is given as
                "open" with why "left" while something it started itself is among these (`last_turn`)
+        left   True: it "stopped" while something it started itself is among these: the notice says that too
         ask    the person's last request (raw: the flow redacts it)
         marks  turn boundaries were seen at all (False = the format was not understood: no notice)
         key    what identifies this turn, so the same stop is shown once and a later one again
@@ -292,7 +293,7 @@ def blank() -> dict:
     return {"turn": None, "work": False, "ask": "", "why": "", "marks": False, "key": "", "at": "", "full": False,
             "final": None, "files": [], "dirs": [], "said": [], "ran": [], "past": [], "cwd": "", "base": "",
             "gap": False, "begun": False, "before": None, "unseen": True,
-            "going": {}, "reads": None}     # reads: True: the last turn could change no file; None: not told
+            "going": {}, "left": False, "reads": None}     # reads: True: the last turn could change no file; None: not told
 
 
 _LEFT = ("ask", "key", "why", "files", "dirs", "said", "ran", "cwd", "base",
@@ -313,8 +314,9 @@ def begin(st: dict, **turn) -> None:
             left, unseen = st["before"], st["unseen"]
     # for ccx/whereabouts.py: what was done since the last turn that was finished
     past = [] if st["turn"] == "done" else [*st["past"], {k: st[k] for k in ("files", "dirs", "ran", "base", "gap")}]
-    for x in st["going"].values():
-        x["now"] = False
+    if st["turn"] in ("done", "interrupted"):           # else that one is what is left to do, with what it started
+        for x in st["going"].values():
+            x["now"] = False
     st.update(turn="open", work=False, past=past, ask="", why="", files=[], dirs=[], said=[], ran=[], gap=False,
               begun=True, before=left, unseen=unseen)
     st.update(turn)
@@ -332,7 +334,7 @@ def looks_back(st: dict) -> bool:
 
 def started(st: dict, key: str, kind: str, wakes: bool = True, **more) -> None:
     """Note something that runs on by itself: `kind` "command" | "agent" | "timer"; `wakes`: when it ends the model is
-    told and goes on, with nobody asking. `now`: the last turn started it (or woke it again)."""
+    told and goes on, with nobody asking. `now`: started (or woken again) since the last turn that was finished."""
     st["going"][key] = {"kind": kind, "wakes": wakes, "now": True, **more}
 
 
@@ -361,7 +363,7 @@ def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callabl
     a line holds that says something runs on; a finished turn counts as finished when the last TAIL bytes hold none.
     `settle(st)`: see `Reader`."""
     st = state(tail(fh, size, GLANCE)[1])
-    if settled(st) and not (st["turn"] in ("done", "stopped") and _holds(fh, size, waits)):
+    if settled(st) and not (st["turn"] == "done" and _holds(fh, size, waits)):
         return st
     st, at = read_end(size)
     left, seen, end = st["before"], st, size
@@ -381,7 +383,7 @@ def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callabl
     if st["going"] and settle:
         settle(st)
     if wakes(st):
-        st.update(turn="open", why="left" if st["turn"] == "done" else st["why"])
+        st.update({"turn": "open", "why": "left"} if st["turn"] == "done" else {"left": True})
     return st
 
 
@@ -928,6 +930,8 @@ def _note(s: _Stop, others: list[float], p, lang: str) -> str:
     out = [say("takeover_note_above", p, lang=lang)] if s.above else \
         [say("takeover_note_away", p, lang=lang, where=_path(s.away))] if s.away else \
         [say("takeover_note_where", p, lang=lang, where=_path(", ".join(s.where)))] if s.where else []
+    if s.st["left"]:
+        out.append(say("takeover_note_left", p, lang=lang))
     if any(t > s.mtime for t in others):
         out.append(say("takeover_note_newer", p, lang=lang))
     return "".join(out)
