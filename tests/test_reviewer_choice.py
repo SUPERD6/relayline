@@ -178,6 +178,15 @@ class TestReviewerRun(AdapterEnv):
         self.assertIn("need another vendor", r.stdout + r.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_the_writer_of_a_resume_is_who_goes_on_not_the_provider_the_run_left(self):
+        first = json.loads(self.write("--review", "off").stdout)["run_id"]
+        f = self.hub / "ccx" / "runs" / first / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "provider": "deepseek"}), encoding="utf-8")
+        self.assertEqual(self.ccx("config", "set", "review.mode", "tests").returncode, 0)
+        r = self.ccx("resume", first, "more", "--bg", "--reviewer", "codex")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("need another vendor", r.stdout + r.stderr)
+
     def test_one_that_is_gone_by_the_fix_round_leaves_the_work_and_says_so(self):
         first = json.loads(self.write("--review", "off").stdout)["run_id"]
         with mock.patch.dict(os.environ, {**self.env, "FAKE_WRITE": "half.py=x = 5"}):

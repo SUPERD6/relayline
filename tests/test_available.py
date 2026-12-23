@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import agents, available, doctor, ledger, quota      # doctor now: imported later it would keep a fake find_bin
+from ccx import agents, available, doctor, ledger, quota, quotaprobe      # doctor now: imported later it would keep a fake find_bin
 from ccx.config import claude_home, codex_home, load_config, paths
 from test_ccx import FAKES, Env
 from vendor_combo import installed
@@ -667,7 +667,7 @@ def test_models_the_person_does_not_allow_are_the_reason(monkeypatch):
 
 def test_refresh_leaves_a_current_reading_alone(monkeypatch):
     installed(monkeypatch, ("codex", "claude"))
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: pytest.fail(f"asked {agent}"))
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: pytest.fail(f"asked {agent}"))
     no_own_answer(monkeypatch)
     logged_in("codex", "claude")
     codex_quota(20)
@@ -679,7 +679,7 @@ def test_refresh_leaves_a_current_reading_alone(monkeypatch):
 def test_one_old_or_reset_window_is_enough_for_refresh_and_a_failure_is_said(monkeypatch):
     installed(monkeypatch, ("claude",))
     logged_in("claude")
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: {"ts": time.time(), "agent": agent, "error": "no network"})
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: {"ts": time.time(), "agent": agent, "error": "no network"})
     p, cfg = paths(), load_config(paths())
     claude_quota(0.1)
     assert available.survey(p, cfg, refresh=True)["refreshed"] == {}
@@ -694,7 +694,7 @@ def test_one_old_or_reset_window_is_enough_for_refresh_and_a_failure_is_said(mon
 def test_a_reset_window_alone_is_enough_for_refresh(monkeypatch):
     installed(monkeypatch, ("claude",))
     logged_in("claude")
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: {"ts": time.time(), "agent": agent, "error": "no network"})
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: {"ts": time.time(), "agent": agent, "error": "no network"})
     p = paths()
     claude_quota(0.1, resets_in_h=-0.01)
     with open(p.state / "quota.jsonl", "a", encoding="utf-8") as fh:
@@ -714,7 +714,7 @@ def test_nothing_installed(monkeypatch):
 def test_refresh_never_asks_a_tool_that_is_out_or_excluded(monkeypatch):
     installed(monkeypatch, ("codex", "claude"))
     probed, own_asked = [], no_own_answer(monkeypatch)
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: probed.append(agent) or {"ts": time.time(), "agent": agent})
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: probed.append(agent) or {"ts": time.time(), "agent": agent})
     p, cfg = paths(), load_config(paths())
     agents.cache_login(p, "claude", False)
     logged_in("codex")
@@ -731,7 +731,7 @@ def test_fresh_refreshes_only_a_reading_that_is_too_old(monkeypatch):
     installed(monkeypatch, ("codex", "claude"))
     monkeypatch.delenv("CCX_NO_QUOTA_PROBE")
     probed = []
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: probed.append(agent) or {"ts": time.time(), "agent": agent})
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: probed.append(agent) or {"ts": time.time(), "agent": agent})
     logged_in("codex", "claude")
     p, cfg = paths(), load_config(paths())
     codex_quota(20, age_min=5)
@@ -745,7 +745,7 @@ def test_fresh_refreshes_only_a_reading_that_is_too_old(monkeypatch):
 @pytest.fixture
 def real_start(monkeypatch, asks):
     """The fakes are really started for these questions. Never a request to a model."""
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, agent: pytest.fail(f"a model request to {agent}"))
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, agent: pytest.fail(f"a model request to {agent}"))
     monkeypatch.setattr(available, "_run", _doctor_run)
 
 
@@ -1030,7 +1030,7 @@ def test_codex_falls_back_to_the_small_request(monkeypatch, asks):
     installed(monkeypatch, ("codex",))
     logged_in("codex")
     sent = []
-    monkeypatch.setattr(quota, "_probe_agent", lambda p, a: sent.append(a) or {"ts": time.time(), "agent": a, "source": "probe"})
+    monkeypatch.setattr(quotaprobe, "_probe_agent", lambda p, a: sent.append(a) or {"ts": time.time(), "agent": a, "source": "probe"})
     got = available.survey(paths(), load_config(paths()), ["codex"], refresh=True)
     assert sent == ["codex"] and got["requests"] == ["codex"]
     assert "tiny model request: codex" in available.text(got, {"agent": None, "usable": "no", "why": ""})
