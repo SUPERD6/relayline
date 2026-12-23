@@ -65,6 +65,7 @@ class State(dict):
     taken: Dirs | None = None
     asked: Dirs | None = None
     ids: Set[str] = frozenset()     # of `taken`: a run can rename the folder around it
+    leads: dict[Path, Dirs | None] = {}     # the other working trees of that repository (holds.leads)
 
 
 def _files(common: Path, own: Path) -> tuple[Path, Path, Path]:
@@ -141,6 +142,7 @@ def state(cwd: Path) -> State | None:
     except (OSError, subprocess.SubprocessError):
         return None
     out.taken, out.ids = taken, holds.ids_of(taken or ())
+    out.leads = holds.leads(taken[0]) if taken else {}
     try:
         out.asked = _ask(cwd)
     except holds.Held:
@@ -174,41 +176,50 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
     look = dict(before)
     now = None
     if cwd:
-        now, there = _folders(cwd)
-        if now and not before.taken:                     # made during the run
-            look = {f: before.get(f, {}) for f in _files(*now)} | look
-        more = [d for d in there if not {*_files(*d)} <= {*look}]
-        if more or (before.taken and now != before.taken):       # also one git passes over: by ccx's reading, not git's
+        now, _ = _folders(cwd)
+        if now and not before.taken:                     # made during the run, or put right: all in it is new to git
+            look |= {f: {} for f in _files(*now)}
+        elif now != before.taken:
             risky.add(MOVED)
-            look_at = _files(*(more[0] if more else now or before.taken))[0]
-    own = [s for f, s in before.items() if s and f.name == "config.worktree"]
-    made = [f for f in _worktrees(before.taken) if cwd and f not in look]
-    look |= {f: {} for f in made}
+            look_at = _files(*(now or before.taken))[0]
+        if before.taken:                                 # git in another working tree of this repository
+            for place, dirs in holds.leads(before.taken[0], before.leads).items():
+                if dirs != before.leads[place] if place in before.leads else not dirs or dirs[0] != before.taken[0]:
+                    risky.add(MOVED)
+                    look_at = look_at or (_files(*dirs)[0] if dirs else place)
+            look |= {f: {} for f in _worktrees(before.taken) if f not in look}
     mine = _files(*before.taken) if before.taken else ()     # elsewhere only what git acts on is worth a word
-    for path, old in look.items():
-        try:
-            new = _read(path)
-        except (OSError, subprocess.SubprocessError):
-            new = None
-        if path not in mine and not os.path.lexists(path.parent):
-            continue                                     # that worktree is gone, and git with it
-        if path in made and new:                         # `git worktree add` copies what this one has
-            old = {k: v for s in own for k, v in s.items() if v == new.get(k)}
+    after: State = State()
+    for path in look:
+        if path in mine or os.path.lexists(path.parent):     # else that repository or worktree is gone
+            try:
+                after[path] = _read(path)
+            except (OSError, subprocess.SubprocessError):
+                after[path] = None
+
+    def moved(k: str) -> bool:                           # `git sparse-checkout` takes it out of the one into the other
+        one, other = ([v for f in mine[:2] for v in (x.get(f) or {}).get(k, [])] for x in (before, after))
+        return k == "core.worktree" and one == other
+    for path, new in after.items():
+        old = look[path]
         if new is None:
             if old is not None:
                 risky.add(UNREADABLE)
                 look_at = look_at or path
             continue
+        only_risky = path not in mine or old is None
         if old is None:                                  # nobody can say what was in it
             names |= {UNREADABLE} if path in mine else set()
             old = {}
-            only_risky = True
-        else:
-            only_risky = path not in mine
+        if path not in mine and path.name == "config.worktree":     # `git worktree add` copies what another one has
+            old = old | {k: v for f, x in before.items() if f.name == path.name and x for k, v in x.items()
+                         if v == new.get(k)}
         remotes = {".", *(k.split(".", 1)[1].rpartition(".")[0] for k in {*old, *new} if k.startswith("remote."))}
         for k in {*old, *new}:
             if old.get(k) != new.get(k) and not _ordinary(k, new.get(k, []), remotes):
                 if RISKY.fullmatch(k):
+                    if path in mine and moved(k):
+                        continue
                     risky.add(_shown(k))
                     look_at = look_at or path
                 elif not only_risky:

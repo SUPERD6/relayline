@@ -112,6 +112,26 @@ def git_folders(cwd: Path | str) -> list[tuple[Path, Path]]:
     return out
 
 
+def leads(common: Path, more: Iterable[Path] = ()) -> dict[Path, tuple[Path, Path] | None]:
+    """Where the files that send git somewhere lead (None: nowhere): the one of the shared git folder, and for every
+    linked worktree its own folder's and the `.git` in its working tree. `more`: places to look at too, if they are
+    still there."""
+    places = [common, *more]
+    with suppress(OSError):
+        for own in sorted(common.glob("worktrees/*")):
+            places.append(own)
+            with suppress(OSError, ValueError, RuntimeError):
+                places.append(own / _path_in(own / "gitdir"))
+    out: dict[Path, tuple[Path, Path] | None] = {}
+    for place in places:
+        if os.path.lexists(place):
+            try:
+                out[place] = _follow(place)
+            except (OSError, ValueError, RuntimeError):
+                out[place] = None
+    return out
+
+
 def _key(path: Path | str) -> str:
     """Two names for one folder on a disk that takes them for the same (macOS keeps the case it was asked with)."""
     return unicodedata.normalize("NFC", str(path)).casefold()
