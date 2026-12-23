@@ -107,6 +107,9 @@ def test_what_python_was_given_ends_inside_a_quote(line, raw, args, want):
     ([f'{C} /c ccx now', f'{C} /c my.cmd', f'{C} /c "my.cmd "{THREE}""'], "now", ["now"], CUT),
     ([f'{C}  /S /D /c" ccx now "', C], "now ", ["now"], ["now"]),
     ([f'{C} /c ""{S}" handoff "one two" --to claude"', C], 'handoff "one two" --to claude', ["handoff", "one two", "--to", "claude"], ["handoff", "one two", "--to", "claude"]),
+    *(([f'{C} /c {x}', C], "now", ["now"], ["now"]) for x in ('"ccx" now', '"ccx now" 2>nul', f'""{S}" now --x "a b"" 2>nul')),
+    ([f'{C} /c "ccx handoff "one', C], "handoff one", ["handoff", "one"], CUT), ([f'{C} /c ""{S}" handoff "say "hi" now', C], "handoff say hi now", ["handoff", "say", "hi", "now"], CUT),
+    ([f'{C} /c ccx handoff "5\\" pipe', C], 'handoff "5\\" pipe', ["handoff", '5" pipe'], CUT),
     ([f'{C} /c "{S}" handoff "one two"', C], 'handoff "one two"', ["handoff", "one two"], ["handoff", "one two"]), ([f'{C} /c "ccx now"', f'{C} /c "x"\r\n'], "now", ["now"], ["now"]),
     # nothing of what a variable held behind its first line is in the line
     ([f'{C} /c "ccx handoff --to claude "note %TEXT%""'], 'handoff --to claude "note ', ["handoff", "--to", "claude", "note "], CUT),

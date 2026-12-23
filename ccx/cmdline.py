@@ -77,7 +77,10 @@ def _ends_inside(line: str) -> bool:
     """Whether the line a cmd.exe gave to another one ends inside a quote. `/c` takes the first and the last quote off, so
     with an even number the last one is then not at the end: `cmd /c ""C:\\ccx.cmd" handoff "one`."""
     m = _CMD.match(line)
-    return bool(line.count('"') % 2 or m and _body(m[2]) != m[2] and m[2].rpartition('"')[2].strip())
+    if line.count('"') % 2 or not m or _body(m[2]) == m[2] or not m[2].rpartition('"')[2].strip():
+        return line.count('"') % 2 == 1
+    # closed, with more behind it: `"ccx" now`, `"ccx now" 2>nul`, `""C:\\ccx.cmd" now --x "a b"" 2>nul`
+    return not (re.fullmatch(r'"[^"]*[^"\s]"\s[^"]*', m[2]) or re.search(r'""\s+\d?>[^\s"]*\s*\Z', m[2]))
 
 
 def whole(args: list[str], lines: list[str], raw: str = "") -> list[str]:
