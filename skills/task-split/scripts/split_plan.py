@@ -34,6 +34,7 @@ except ImportError:  # pragma: no cover
     sys.exit("task-split needs Python 3.11+")
 
 import os
+import time
 
 HERE = Path(__file__).resolve().parent
 CFG = tomllib.loads((HERE.parent / "data" / "horizons.toml").read_text(encoding="utf-8"))
