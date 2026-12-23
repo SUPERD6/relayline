@@ -1,4 +1,5 @@
 """End-to-end tests with fake codex/claude CLIs. Run: python -m unittest -v"""
+import errno
 import json
 import os
 import subprocess
@@ -39,6 +40,13 @@ def read_fake_calls(log: Path):
     else:
         text = log.read_text(encoding="utf-8")
     return [json.loads(l) for l in text.splitlines()]
+
+
+def held_for_a_moment(exc, windows=os.name == "nt") -> bool:
+    """Is this clean-up error one that goes away by itself? Windows: a process that just ended still holds a folder as its
+    cwd (PermissionError) or a deleted file in it ("not empty", 145, #1793). Elsewhere "not empty" means that something
+    still writes there: not to be tried away."""
+    return isinstance(exc, PermissionError) or windows and exc.errno == errno.ENOTEMPTY
 
 
 class Env(unittest.TestCase):
@@ -85,10 +93,8 @@ class Env(unittest.TestCase):
                 self.tmp.cleanup()
                 self.assertEqual(left, [], "a --bg run's record had ended 20 s ago and its process still ran")
                 return
-            except PermissionError:
-                # Windows: a background ccx (--bg) that just finished still holds the work folder as its cwd for a
-                # moment; the folder can't go until it has exited
-                if i == 39:
+            except OSError as exc:
+                if i == 39 or not held_for_a_moment(exc):
                     raise
                 time.sleep(0.25)
 
@@ -119,6 +125,17 @@ class Env(unittest.TestCase):
 
     def calls(self):
         return read_fake_calls(self.log)
+
+
+class TestHeldForAMoment(unittest.TestCase):
+    def test_not_empty_is_tried_again_on_windows_only(self):
+        for exc, windows, again in ((PermissionError(errno.EACCES, "x"), True, True),
+                                    (PermissionError(errno.EACCES, "x"), False, True),
+                                    (OSError(errno.ENOTEMPTY, "x"), True, True),
+                                    (OSError(errno.ENOTEMPTY, "x"), False, False),
+                                    (OSError(errno.ENOSPC, "x"), True, False)):
+            with self.subTest(exc=exc, windows=windows):
+                self.assertEqual(held_for_a_moment(exc, windows), again)
 
 
 class TestRouting(unittest.TestCase):
