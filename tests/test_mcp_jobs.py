@@ -119,7 +119,6 @@ class TestJobs(AdapterEnv):
             for rid in left:
                 self.ccx("stop", rid, "--wait", "5")
             time.sleep(0.02)
-        left = self._going()
         super().tearDown()
         self.assertEqual(left, [], "still running after ccx stop")
 
@@ -612,8 +611,11 @@ class TestJobs(AdapterEnv):
         try:
             c = self.client()
             db = sqlite3.connect(self.state / "receipts.sqlite3")
+            started = {"pid": alive.pid, "start": runners.proc_start(alive.pid), "host": socket.gethostname(),
+                       "clock": runners.clock_base()}                       # as every run writes it
             for i in range(mcp_jobs.LIVE):
-                rid = self._record_of(state="running", ccx_pid=alive.pid, host=socket.gethostname())
+                rid = self._record_of(state="running", ccx_pid=alive.pid, ccx_start=runners.proc_start(alive.pid),
+                                      host=socket.gethostname(), started_by=started)
                 with db:
                     db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) "
                                "VALUES('one','claude',?,'d',?,'x',0,?)", (f"r{i}", time.time(), rid))

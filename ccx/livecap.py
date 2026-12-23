@@ -5,6 +5,7 @@ Where a CLI's usage can be read before its end is said by its adapter (`usage_li
 the cap is looked at between the steps, as before, and the run says so before it starts."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from . import learn, sessions
@@ -19,9 +20,19 @@ LATE_NOTE = ("{flag} cannot stop {who} while it works: its usage is known only w
              "{who} 只在结束时报用量，{flag} 不能中途停它，只在每一步之后检查；单次尝试最长由时间上限（{minutes:g} 分钟）结束")
 
 
+BLIND_NOTE = ("ccx: its session file records usage in a form this ccx does not know: {flag} cannot stop it as long "
+              "as that is all there is")
+
+
 def readable(cli: str) -> bool:
     from .agents import NAMES, get
     return cli in NAMES and bool(get(cli).usage_live)
+
+
+def over(cli: str, stdout: str) -> bool:
+    """Has it done its work and is only slow to go?"""
+    from .agents import get
+    return bool(get(cli).ended and get(cli).ended(stdout))
 
 
 def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, before: dict | None = None,
@@ -32,7 +43,7 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     from .agents import get
     from .recover import partial_usage, stream_floor
     # nothing left to stop. Not taken from the parsed result: what a CLI at work says can hold JSON that looks like one
-    if get(cli).ended and get(cli).ended(stdout):
+    if over(cli, stdout):
         return []
     if get(cli).usage_live == "stream":
         got = get(cli).parse(stdout, "", 0, None)
@@ -60,19 +71,21 @@ def at_least(usage: dict | None, floor: dict) -> dict:
 
 
 def children(cli: str, session: str, cwd: Path, since: float, home: Path | None = None, kids: dict | None = None,
-             counted: bool = False) -> list[tuple]:
+             counted: bool = False, unread: list | None = None) -> list[tuple]:
     """The same for the attempt's own sub-agents, whose requests are in files of their own. `counted`: they go on the
-    receipt now, so a tool that keeps what it counted in `kids` notes them there."""
+    receipt now, so a tool that keeps what it counted in `kids` notes them there. `unread` gets the ids of those whose
+    usage cannot be read."""
     read = getattr(sessions.of(cli), "children", None)
-    return read(session, cwd, since, home, kids if counted else dict(kids or {})) if read else []
+    return read(session, cwd, since, home, kids if counted else dict(kids or {}), unread) if read else []
 
 
 def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: float, home: Path | None, kids: dict,
-                  price) -> tuple[dict, float]:
+                  price, unread: list | None = None) -> tuple[dict, float]:
     """(the usage read back for an attempt the cap stopped with its own sub-agents' added, their USD): the cap counted
     them, so the receipt and the ledger do, at the same price: Claude's each at its own model's, Codex's (their files
-    are summed without a model) at the attempt's. Marks Codex's as counted in `kids`."""
-    parts = children(cli, session, cwd, since, home, kids, counted=True) if session else []
+    are summed without a model) at the attempt's. Marks Codex's as counted in `kids`. With ids in `unread` the sum is a
+    lower bound."""
+    parts = children(cli, session, cwd, since, home, kids, counted=True, unread=unread) if session else []
     out = dict(usage)
     for _model, u, _requests in parts:
         for k, v in u.items():
@@ -107,6 +120,11 @@ def flag(cap: dict) -> str:
     return "--max-tokens" if cap.get("unit") == "tokens" else "--max-usd"
 
 
+def flags(usd: float | None, tokens: int | None) -> str:
+    """The caps that are set, as one names them."""
+    return " / ".join(f for f, x in (("--max-usd", usd), ("--max-tokens", tokens)) if x is not None)
+
+
 def amount(cap: dict, key: str = "cap", digits: str = "g") -> str:
     """`cap` or `spent` of such a record, for a sentence."""
     return f"{cap[key]:,} tokens" if cap.get("unit") == "tokens" else f"${cap[key]:{digits}}"
@@ -115,10 +133,12 @@ def amount(cap: dict, key: str = "cap", digits: str = "g") -> str:
 class Cap:
     """The caps of one attempt. `spent`: what the delegation had cost before it; `usage(text)`: so_far; `price(part)`:
     its USD; `tokens`: (the cap in tokens or None, those used before it). `cap` is None when only the other one can hold.
-    watch() is `runners.execute`'s, called in another thread than add()."""
+    `unread(text)`: whether it has used something that cannot be read. watch() is `runners.execute`'s, called in another
+    thread than add()."""
 
-    def __init__(self, cap: float | None, spent: float, price, usage, tokens: tuple[int | None, int] = (None, 0)):
-        self.cap, self.spent, self.price, self.usage, self.tokens = cap, spent, price, usage, tokens
+    def __init__(self, cap: float | None, spent: float, price, usage, unread=None,
+                 tokens: tuple[int | None, int] = (None, 0)):
+        self.cap, self.spent, self.price, self.usage, self.tokens, self.unread = cap, spent, price, usage, tokens, unread
         self.lines: list[str] = []
         self.hit = None              # the cap that was reached and what the delegation had come to by then
 
@@ -126,10 +146,14 @@ class Cap:
         self.lines.append(line)
 
     def watch(self):
-        parts = self.usage("".join(self.lines))
+        text = "".join(self.lines)
+        parts = self.usage(text)
         usd = [x for x in map(self.price, parts) if x is not None] if self.cap is not None else []
         most, before = self.tokens
         used = tokens([x[1] for x in parts])["tokens"] if most is not None else 0
+        if not usd and not used and self.unread and self.unread(text):
+            self.unread = None         # said once; what can be read later still counts
+            print(BLIND_NOTE.format(flag=flags(self.cap, most)), file=sys.stderr, flush=True)
         if usd and self.spent + sum(usd) >= self.cap:
             self.hit = {"cap": self.cap, "spent": round(self.spent + sum(usd), 4)}
         elif used and before + used >= most:
@@ -141,7 +165,7 @@ class Cap:
 
 
 def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model: str, usage, since: float | None = None,
-                tokens: tuple[int | None, int] = (None, 0)) -> Cap | None:
+                unread=None, tokens: tuple[int | None, int] = (None, 0)) -> Cap | None:
     """None: no cap, a CLI that reports only at its end, or a model without a price and no cap in tokens (the receipt says
     both)."""
     if cap is not None and learn.price_usd(p, agent, model, {"output_tokens": 1}) is None:
@@ -154,7 +178,7 @@ def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model:
         usd = learn.price_usd(p, agent, its_model, used, ts=since, requests=requests) if its_model else None
         # a sub-agent's model without a price counts at the attempt's own, never as nothing
         return learn.price_usd(p, agent, model, used, ts=since, requests=requests) if usd is None else usd
-    return Cap(cap, spent, price, usage, tokens)
+    return Cap(cap, spent, price, usage, unread, tokens)
 
 
 def together(cap: Cap | None, other, every: float):
@@ -181,10 +205,10 @@ def together(cap: Cap | None, other, every: float):
 
 def late(cap: float | None, plan: list[dict], clis: dict, minutes: float, tokens: int | None = None) -> dict | None:
     """The agents of a plan the caps cannot stop while they work, for the receipt, the dry run and stderr."""
-    given = [f for f, x in (("--max-usd", cap), ("--max-tokens", tokens)) if x is not None]
+    given = flags(cap, tokens)
     who = sorted({x["agent"] for x in plan if not readable(clis.get(x["agent"], x["agent"]))}) if given else []
     return {"cap": cap, **({"max_tokens": tokens} if tokens is not None else {}), "agents": who,
-            "note": LATE_NOTE.format(flag=" / ".join(given), who=", ".join(who), minutes=minutes)} if who else None
+            "note": LATE_NOTE.format(flag=given, who=", ".join(who), minutes=minutes)} if who else None
 
 
 def unpriced(p, cap: float | None, plan: list[dict], minutes: float, tokens: int | None = None) -> dict | None:

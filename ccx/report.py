@@ -38,6 +38,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import accuracy, learn, ledger, tiermodels, usage
+from .agents.codex_log import UNKNOWN_FORM
 from .config import Paths, load_config
 from .readscope import once
 from .runners import exe_path
@@ -175,7 +176,7 @@ def collect(p: Paths, days: int = 30, include_lead: bool = True, compressed: boo
             "relay_usage": [r for r in rows if r.get("type") == "relay_usage"],
             "selfruns": selfruns, "quota": quota, "lead_models": cfg.get("lead", {}),
             "lead_seen": include_lead, "billing": {"mode": billing["mode"]},
-            "codex_compressed_unread": len(unread),
+            **usage.unread_fields(unread),
             "lead_not_read": [{"agent": a, "why": w} for a, w in failed]}
 
 
@@ -327,20 +328,23 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
 
     # A/B: measured self-runs vs delegated runs of similar difficulty
     ab = []
-    buckets: dict[int, dict] = defaultdict(lambda: {"self": [], "delegated": []})
+    # one of unknown cost is counted apart: as $0, or as its known part, it would lower the mean (#1564)
+    buckets: dict[int, dict] = defaultdict(lambda: {k: [] for k in ("self", "delegated", "self_unknown", "delegated_unknown")})
     for s in data["selfruns"]:
         b = _difficulty(s.get("b"))
         if b is not None:
-            buckets[round(b)]["self"].append(ledger._ok_num(s.get("ae_usd"), 0.0) or 0.0)
+            ae = ledger._ok_num(s.get("ae_usd"), None)
+            buckets[round(b)]["self" if ae is not None else "self_unknown"].append(ae)
+    unsure = {r["run_id"] for r in data["runs"] if ledger.row_cost_unknown(r)}
     for rr in run_rows:
         if rr["b"] is not None:
-            buckets[round(rr["b"])]["delegated"].append(rr["ae"])
+            buckets[round(rr["b"])]["delegated_unknown" if rr["run_id"] in unsure else "delegated"].append(rr["ae"])
     for b, v in sorted(buckets.items()):
         if v["self"]:
             ab.append({"b": b, "self_n": len(v["self"]), "delegated_n": len(v["delegated"]),
                        "self_mean": round(sum(v["self"]) / len(v["self"]), 5),
                        "delegated_mean": round(sum(v["delegated"]) / len(v["delegated"]), 5)
-                       if v["delegated"] else None})
+                       if v["delegated"] else None, **{k: len(v[k]) for k in ("self_unknown", "delegated_unknown") if v[k]}})
 
     # per-task cost: Claude Code's own sub-agents (one transcript = one task) vs ccx sub-agent runs
     per_task: dict[str, list[float]] = defaultdict(list)
@@ -415,8 +419,7 @@ def summarize(p: Paths, data: dict, compressed: bool = False) -> dict:
                               for d, v in sorted(quota_by_day.items())],
         "runs": sorted(run_rows, key=lambda r: r["run_id"], reverse=True),
         **({"relay": relay_summary(data)} if data.get("relay_usage") else {}),
-        **({"codex_compressed_unread": data["codex_compressed_unread"]}
-           if data.get("codex_compressed_unread") else {}),
+        **{k: data[k] for k in ("codex_compressed_unread", "codex_format_unread") if data.get(k)},
         **({"lead_not_read": data["lead_not_read"]} if data.get("lead_not_read") else {}),
         "ab": ab, "trial": tr, "quota": list(quota.values()), "compare": compare,
         "accuracy": accuracy.summary(p, include_evals=bool(data.get("include_evals"))),
@@ -506,6 +509,11 @@ document.querySelectorAll('[data-tip]').forEach(el=>{
   tip.style.left=Math.min(e.clientX+12,innerWidth-tip.offsetWidth-8)+'px';tip.style.top=(e.clientY+12)+'px'});
  el.addEventListener('mouseleave',()=>tip.style.display='none');});
 """
+
+
+def _unknown_n(row: dict, side: str) -> str:
+    n = row.get(f"{side}_unknown")
+    return f" + {n} of unknown cost" if n else ""
 
 
 def _usd(v) -> str:
@@ -707,8 +715,9 @@ def render_html(s: dict) -> str:
         ab_html += ('<div class="card"><h2>A/B check — lead did it itself vs delegated (same difficulty b)</h2>'
                    '<div class="scroll"><table class="tbl"><tr><th>b</th><th class="r">self-runs</th>'
                    '<th class="r">mean AE$ self</th><th class="r">delegated runs</th><th class="r">mean AE$ delegated</th></tr>'
-                   + "".join(f'<tr><td>{a["b"]}</td><td class="r">{a["self_n"]}</td><td class="r">{_usd(a["self_mean"])}</td>'
-                             f'<td class="r">{a["delegated_n"]}</td><td class="r">{_usd(a["delegated_mean"])}</td></tr>'
+                   + "".join(f'<tr><td>{a["b"]}</td><td class="r">{a["self_n"]}{_unknown_n(a, "self")}'
+                             + f'</td><td class="r">{_usd(a["self_mean"])}</td>'
+                             f'<td class="r">{a["delegated_n"]}{_unknown_n(a, "delegated")}</td><td class="r">{_usd(a["delegated_mean"])}</td></tr>'
                              for a in s["ab"])
                    + '</table></div><p class="note">Measured samples from the runs the lead did itself (`ab_self_rate`); '
                      'a few runs per difficulty are noise, `ccx trial` is the measurement.</p></div>')
@@ -754,6 +763,9 @@ def render_html(s: dict) -> str:
         missed = "could not be read in full" if rolloutcache.available() else "were not read"
         lead_note += (f'<p class="note">{n:,} compressed Codex session file(s) (.jsonl.zst) in this window {missed}: '
                       "lead and built-in sub-agent usage and quota readings may be missing here.</p>")
+    if n := s.get("codex_format_unread"):
+        lead_note += (f'<p class="note">{n:,} Codex session file(s) in this window record {UNKNOWN_FORM} (a newer Codex?): '
+                      "lead and built-in sub-agent usage is missing here.</p>")
     for x in s.get("lead_not_read") or []:      # a tool whose reader failed: its lead usage is left out (#1199)
         lead_note += (f'<p class="note">{_esc(x["agent"])} lead usage could not be read ({_esc(x["why"])}): '
                       "it is left out here.</p>")
@@ -800,6 +812,7 @@ def write(p: Paths, days: int = 30, out: Path | None = None, include_lead: bool 
         result["billing"] = s["billing"]
     for key in ("relay",         # #524: only when a relay was launched in the window
                 "codex_compressed_unread",           # #904: only when there are such files
+                "codex_format_unread",               # #1564: the same
                 "lead_not_read"):                    # #1199: only when a tool's reader failed
         if key in s:
             result[key] = s[key]

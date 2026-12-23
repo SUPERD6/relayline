@@ -36,18 +36,26 @@ class Sessions:
         `since` (not ccx sub-runs, not its own sub-agents), for what setup reads on a new hub; None = not listed.
     live_file(session, home=None) -> Path | None: the file of a conversation still being written, by its id, for the
         page's live view of a run; None = `session_file` is used.
+    live_tokens(state, line) -> state: folds one line of that conversation's file into state["tokens"], the tokens so
+        far, for the page's live view of a run (it starts from {"tokens": 0}; other keys are the reader's own). A plain
+        function: its name and the file are the key the state is kept under. None = the page says live tokens are not
+        supported for this tool.
     skill_loads(home, since) -> [(skill name, time)]: each time a shared skill was loaded in its conversations
         (`ccx skills stats`); None = ccx cannot count them for this tool.
+    lost(start, end, exclude, session=None, compressed=False, memo=None) -> [file name]: files with usage between the
+        two times that is there but in a form ccx does not know (#1564), only that conversation's and its own
+        sub-agents' when named: their sum is unknown. None = the tool's reader does not tell.
     last_answer(since, home=None) -> {"ok" / "failed" / "auth" / "spent" / "unsure": (time, quota window named or "")}:
         what the service last said in the person's own conversations since `since`: an answer; any error; a refused
         login; that the quota is used up; a refusal that may mean that (`ccx agents --now`). What came before the last answer is left out.
     by_request(session, cwd, since, home=None) -> (usage, [the usage of each request]): what that conversation used
         since `since`, while it is still being written, for `--max-usd` (ccx/livecap.py): a price can depend on the
         size of one request; None = recover.partial_usage, without the single requests.
-    children(session, cwd, since, home, kids) -> [(model or None for the conversation's own, usage, [the usage of each
+    children(session, cwd, since, home, kids, unread=None) -> [(model or None for the conversation's own, usage, [the usage of each
         request] or None)]: the same for its own sub-agents, whose requests are not in its file. `kids` (a dict the
         caller keeps) is for a tool that only gives running totals: it reads there what was counted before, and
-        writes there what it counts now; None = ccx cannot see them for this tool."""
+        writes there what it counts now. `unread`: a list that gets the ids of those whose usage cannot be read
+        (#1564). None = ccx cannot see them for this tool."""
     find: Callable
     read: Callable
     events: Callable
@@ -61,6 +69,8 @@ class Sessions:
     recent: Callable | None = None
     skill_loads: Callable | None = None
     live_file: Callable | None = None
+    live_tokens: Callable | None = None
+    lost: Callable | None = None
     last_answer: Callable | None = None
     by_request: Callable | None = None
     children: Callable | None = None
@@ -117,6 +127,11 @@ def read(agent: str, path: Path) -> dict:
 def events(agent: str, since: float, exclude: set[str], **kw) -> tuple[list[dict], list[dict]]:
     s = of(agent)
     return s.events(since, exclude, **kw) if s else ([], [])
+
+
+def lost(agent: str, start: float, end: float, exclude: set[str], session: str | None = None, **kw) -> list[str]:
+    s = of(agent)
+    return s.lost(start, end, exclude, session, **kw) if s and s.lost else []
 
 
 def stream_floor(agent: str, stdout: str) -> dict:

@@ -153,6 +153,20 @@ class TestTokens(CapEnv):
         self.assertEqual((out["kind"], out["cap_used"]["tokens"]), ("quota", 0))
         self.assertNotIn("recovered", self.record(out)["attempts"][0])
 
+    def test_usage_that_cannot_be_read_is_unknown_not_nothing(self):
+        """#1564: a Codex that calls a usage field something else. While it works that is said, by the name of the cap that is set."""
+        out = self.go("codex", None, "--max-tokens", "1", env={"FAKE_HANG_S": "7", "FAKE_USAGE_RENAMED": "1"})
+        self.assertIsNone(out.get("max_usd"))
+        self.assertEqual((self.err.count("--max-tokens cannot stop it"), self.err.count("--max-usd")), (1, 0))
+        out = self.go("codex", None, "--no-fallback", env={"FAKE_STATUS_CODEX": "quota_after_work", "FAKE_USED": "990",
+                                                           "FAKE_USAGE_RENAMED": "1"})
+        a = self.record(out)["attempts"][0]
+        self.assertEqual((a["kind"], a.get("usage_partial")), ("quota", True))
+        out = self.go("codex", None, "--no-fallback", env={"FAKE_STATUS_CODEX": "quota_after_work", "FAKE_USED": "990",
+                                                           "FAKE_BIG_CHILD": "1", "FAKE_CHILD_RENAMED": "1"})
+        a = self.record(out)["attempts"][0]
+        self.assertEqual((a["usage"]["input_tokens"], a["usage_partial"], a["subagents_unread"]["n"]), (990, True, 1))
+
     def test_the_default_and_what_is_refused(self):
         self.assertEqual(self.ccx("config", "set", "run.max_tokens", "100").returncode, 0)
         out = self.go("codex", None)
@@ -192,7 +206,7 @@ class TestCount(unittest.TestCase):
     def test_each_token_once_and_what_was_spent_before(self):
         u = {"input_tokens": 10, "cache_write_tokens": 5, "cached_input_tokens": 100, "output_tokens": 3}
         self.assertEqual(livecap.tokens([u, None, u]), {"tokens": 236, "cache_reads": 200})
-        cap = livecap.Cap(None, 0.0, None, lambda text: [(None, u, None)] * text.count("x"), (300, 100))
+        cap = livecap.Cap(None, 0.0, None, lambda text: [(None, u, None)] * text.count("x"), tokens=(300, 100))
         cap.add("x")
         self.assertIsNone(cap.watch())
         cap.add("x")
@@ -202,7 +216,7 @@ class TestCount(unittest.TestCase):
     def test_whichever_is_reached_first(self):
         u = {"input_tokens": 10}
         for usd, most, unit in ((1.0, 1000, None), (50.0, 10, "tokens")):
-            cap = livecap.Cap(usd, 0.0, lambda part: 2.0, lambda text: [(None, u, None)], (most, 0))
+            cap = livecap.Cap(usd, 0.0, lambda part: 2.0, lambda text: [(None, u, None)], tokens=(most, 0))
             cap.watch()
             self.assertEqual(cap.hit.get("unit"), unit)
 

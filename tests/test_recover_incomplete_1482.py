@@ -630,7 +630,7 @@ def test_session_history_before_the_interruption_window(tmp_path, monkeypatch, b
     for second, value in rows:
         stamp = f"1970-01-01T00:00:0{second}Z" if second is not None else None
         events.append({"timestamp": stamp, "payload": {"type": "token_count",
-                       "info": {"total_token_usage": {"input_tokens": value}}}})
+                       "info": {"total_token_usage": {"input_tokens": value, "output_tokens": 0}}}})
     (sessions / "rollout-demo-sid.jsonl").write_text("\n".join(map(json.dumps, events)), encoding="utf-8")
 
     p = Paths(tmp_path)
@@ -703,18 +703,20 @@ def test_missing_totals_never_prove_a_fresh_session(tmp_path, monkeypatch, evide
     now, past = "1970-01-01T00:00:05Z", "1970-01-01T00:00:01Z"
 
     def reading(t, i):
-        return dict(timestamp=t, payload={"type": "token_count", "info": {"total_token_usage": {"input_tokens": i}}})
+        return dict(timestamp=t, payload={"type": "token_count", "info": {"total_token_usage": {
+            "input_tokens": i, "output_tokens": 0}}})
 
     if evidence == "old-attempt":
         attempts.append(dict(agent="codex", session_id="sid", usage={"input_tokens": 10, "output_tokens": None},
                              seconds=1))
     elif evidence == "last-request-only":
-        rows.append(dict(timestamp=past, payload={"type": "token_count", "info": {"last_token_usage": {"input_tokens": 2}}}))
+        rows.append(dict(timestamp=past, payload={"type": "token_count", "info": {"last_token_usage": {
+            "input_tokens": 2, "output_tokens": 0}}}))
     elif evidence == "prior-request":
-        rows.append(dict(timestamp=past, type="token_usage_record", payload={"usage": {"input_tokens": 2}}))
+        rows.append(dict(timestamp=past, type="token_usage_record", payload={"usage": {"input_tokens": 2, "output_tokens": 0}}))
     else:
         rows.extend([reading(now, 10),
-                     dict(timestamp=now, type="token_usage_record", payload={"usage": {"input_tokens": 5}})])
+                     dict(timestamp=now, type="token_usage_record", payload={"usage": {"input_tokens": 5, "output_tokens": 0}})])
     mixed = evidence == "mixed-clocks"
     rows.append(reading(None if mixed else now, 15))
     (sessions / "rollout-demo-sid.jsonl").write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
