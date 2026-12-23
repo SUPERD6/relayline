@@ -677,6 +677,11 @@ def rows(p, cfg: dict, names=None, **how) -> list[dict]:
     return survey(p, cfg, names, **how)["agents"]
 
 
+def row_for(p, cfg: dict, agent: str, model: str) -> dict:
+    """Its row for this one model: judged by the quota that model uses, not by all those its tiers use."""
+    return rows(p, {**cfg, "tiers": {"T1": {agent: {"model": model}}}}, [agent])[0]
+
+
 def by_preference(rows_: list[dict], cfg: dict) -> list[list[dict]]:
     """The rows of the tools that can take work, best first, in groups: quota left and read lately, worked just now,
     not known, tight; inside a group official tools, then the one with most quota left. Whoever also weighs price or

@@ -569,19 +569,55 @@ def test_a_tool_with_one_filled_tier_is_not_started_when_its_quota_just_stopped_
     assert got is None and "quota used up" in takeover_run.why_not(p, cfg, "claude")
 
 
+def agy_quota(tmp_path, gemini, others):
+    state = Paths(tmp_path).state
+    state.mkdir(parents=True, exist_ok=True)
+    read = [{"window": f"{group}-5h", "minutes": 300, "used": used, "resets_at": time.time() + 7200, "group": group}
+            for group, used in (("gemini", gemini), ("3p", others))]
+    (state / "agents-asked.jsonl").write_text(json.dumps({"ts": time.time() - 5, "agent": "antigravity", "quota": read}) + "\n",
+                                              encoding="utf-8")
+
+
 @pytest.mark.parametrize("tiers", [["T2"], ["T1", "T2", "T3", "T4"]])
 @pytest.mark.parametrize("gemini, others, taken", [(1.0, 1.0, False), (1.0, 0.1, False), (0.2, 1.0, True)])
 def test_antigravity_with_its_models_quota_used_up_is_not_started(tmp_path, monkeypatch, tiers, gemini, others, taken):
-    p = Paths(tmp_path)
-    p.state.mkdir(parents=True, exist_ok=True)
-    read = [{"window": f"{group}-5h", "minutes": 300, "used": used, "resets_at": time.time() + 7200, "group": group}
-            for group, used in (("gemini", gemini), ("3p", others))]
-    (p.state / "agents-asked.jsonl").write_text(json.dumps({"ts": time.time() - 5, "agent": "antigravity", "quota": read}) + "\n",
-                                                encoding="utf-8")
+    agy_quota(tmp_path, gemini, others)
     got, _, (p, cfg, _) = target(tmp_path, monkeypatch, tool="antigravity",
                               tiers=dict.fromkeys(tiers, {"model": "gemini-3-pro", "effort": "medium"}))
     assert bool(got) == taken, got
     assert taken or "used up" in takeover_run.why_not(p, cfg, "claude")
+
+
+OPUS, PRO = ({"model": m, "effort": "medium"} for m in ("claude-opus-x", "gemini-3-pro"))      # one on each quota
+
+
+@pytest.mark.parametrize("tiers, gemini, others, takes, said", [
+    ({"T2": OPUS, "T3": PRO}, 0.2, 0.3, "claude-opus-x", "Claude and GPT models in Antigravity 3p-5h quota 70% left"),
+    ({"T2": OPUS, "T3": PRO}, 0.2, 1.0, "gemini-3-pro", "Gemini models in Antigravity gemini-5h quota 80% left"),
+    ({"T2": PRO, "T3": OPUS}, 1.0, 0.1, "claude-opus-x", "Claude and GPT models in Antigravity 3p-5h quota 90% left"),
+    ({"T1": OPUS, "T2": PRO}, 1.0, 0.1, None, "gemini-3-pro: "),                  # the lighter one is no stand-in
+    ({"T2": PRO, "T3": PRO, "T4": PRO, "T1": OPUS}, 1.0, 0.1, None, "used up")])
+def test_antigravity_goes_on_with_a_model_whose_own_quota_is_left(tmp_path, monkeypatch, tiers, gemini, others, takes, said):
+    agy_quota(tmp_path, gemini, others)
+    got, _, (p, cfg, unfit) = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers)
+    assert (got or {}).get("model") == takes
+    assert said in (got["why"] if got else takeover_run.why_not(p, cfg, "claude", unfit=unfit))
+    if takes == "gemini-3-pro":
+        got, _, _ = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers, settings=[("quota", "routing", False)])
+        assert got["model"] == "claude-opus-x"                       # the person said not to look at the quota
+
+
+def test_so_it_does_where_the_difficulty_picks_and_where_the_account_lacks_the_model(tmp_path, monkeypatch):
+    from ccx import plan
+    agy_quota(tmp_path, 1.0, 0.1)
+    monkeypatch.setattr("ccx.learn.pick", lambda p, b, names, *a, allow=None, **kw: {"rung": "antigravity:%s:medium" % next(
+        m for m in ("gemini-3-pro", "claude-opus-x") if allow is None or allow("antigravity", m))})
+    tiers = {"T2": PRO, "T3": PRO, "T4": OPUS}
+    got, _, (p, cfg, _) = target(tmp_path, monkeypatch, tool="antigravity", tiers=tiers, b=0.4)
+    assert got["model"] == "claude-opus-x" and "Claude and GPT" in got["why"]
+    cfg["tiers"]["T2"]["antigravity"] = {"model": "gone", "effort": "medium"}
+    spec = {"agent": "antigravity", "model": "gone", "effort": "medium", "rung": "antigravity:gone:medium", "tier": "T2"}
+    assert plan.swap_no_weaker(p, cfg, {**spec, "floor": spec}, None)["model"] == "claude-opus-x"
 
 
 @pytest.mark.parametrize("settings", [[("quota", "routing", False)], []])

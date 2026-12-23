@@ -1751,8 +1751,8 @@ when, and at the end who can take work, with a reason. A share is always what is
   enough, but such a tool comes after those with a model in every tier).
 - What it was sent is kept as `prompt-takeover.md` beside the run's `prompt.md`, with secrets masked (`takeover.prompt`, `quota_fallback.prompt`).
 - Antigravity has two quotas, one for Gemini models and one for the others (`group` in the rows). Only those of the
-  models in your settings count; when one of two is used up, it stays usable and `tight`, and when one could not be
-  read it is `unknown`. An Antigravity older than
+  models in your settings count; when one of two is used up, it stays usable and `tight` (whoever takes over there gets a
+  model of the other one), and when one could not be read it is `unknown`. An Antigravity older than
   1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
 - The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until

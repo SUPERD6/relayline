@@ -650,7 +650,8 @@ def _fallback_target(req: Request, p: Paths, cfg: dict, failed: dict, exclude: t
     for group in groups:
         spec, turned_down = _rung_among(req, p, cfg, failed, group, allow, takeover, {} if why is None else why)
         if spec:
-            return spec | {"instead_of": failed.get("rung"), "why": known.get(spec["agent"]) or ranked.get("why", "")}
+            return spec | {"instead_of": failed.get("rung"),
+                           "why": spec.get("why") or known.get(spec["agent"]) or ranked.get("why", "")}
         left_out = left_out or turned_down
     if left_out:        # the list is what left no fallback: the run record says so (the first candidate it turned down)
         not_listed(req, cfg, left_out, "the fallback to another agent")
@@ -662,22 +663,28 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     """(the rung to go on with on one of `candidates`, the first model security.allowed_models turned down). A job picked
     by its difficulty is picked by it again. Any other, and one that had climbed above its pick, goes on no weaker than
     what stopped: with the model its tier gives the next agent (a takeover: or a stronger one's, when that agent has none
-    there), else, a model somebody named included, by how able that model is (`_no_weaker`)."""
+    there), else, a model somebody named included, by how able that model is (`_no_weaker`). Of a tool with several
+    quotas only the models whose own quota is not used up (`_own_quotas`)."""
     from .agents import model_hint
     route, work = req.route or {}, _working_tiers(cfg)
     b, tier = route.get("b"), failed.get("tier") if failed.get("tier") in cfg["tiers"] else None
     if tier:                    # not the lower one of a cheap first attempt (dispatch.cheap_first)
         tier = max((t for t in (tier, req.tier, route.get("tier")) if t in cfg["tiers"]), key=list(cfg["tiers"]).index)
+    own, can = _own_quotas(p, cfg, candidates, allow)
+
+    def told(spec: dict) -> dict:                   # what is left of the quota it will use, not of its tool's other one
+        row = own(spec["agent"], spec["model"])
+        return {**spec, "why": row["why"]} if row else spec
     named = _model_named(req)
     if not tier and not named and (not req.resume_run or req.continued) and (b is None or route.get("source") == "tier"):
         tier = next((t for t in (req.tier, route.get("tier")) if t in cfg["tiers"]), None)     # it ran on the account's own model
     if (b is not None and not named and route.get("source") != "tier"
             and not learn.stronger(p, failed["agent"], failed.get("model"), failed.get("effort"), route.get("rung"))):
         try:
-            pk = learn.pick(p, float(b), candidates, route.get("tradeoff", "save"), mode=req.mode, allow=allow)
+            pk = learn.pick(p, float(b), candidates, route.get("tradeoff", "save"), mode=req.mode, allow=can)
             if pk.get("not_considered"):
                 _fallback_note(req, "not_considered", pk["not_considered"], "the fallback")
-            return _rung_spec(pk["rung"]), None
+            return told(_rung_spec(pk["rung"])), None
         except learn.SkillError as e:       # #1565: the run goes on by tier; what broke is said and recorded
             _fallback_note(req, "routing_error", str(e), "the fallback is picked by tier")
         except Exception:  # noqa: BLE001
@@ -690,25 +697,56 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
     broke = functools.partial(skill_failed, req)    # #1565: said once and recorded
     for to in candidates:
         if named:
-            rungs, why[to] = _no_weaker(p, cfg, failed, to, allow, broke)
+            rungs, why[to] = _no_weaker(p, cfg, failed, to, can, broke)
         else:
             rungs = _tier_rungs(cfg, tier, to)
             rungs = rungs if takeover else [r for r in rungs if r["tier"] == tier]
             why[to] = f"no model is set up for it at {tier}{' or above' if takeover else ''}{model_hint(to, tier)}"
         for spec in rungs:
-            if allow is None or allow(to, spec["model"]):
+            if can is None or can(to, spec["model"]):
                 spec = {**spec, "floor": failed if named else spec}
                 if not named and learn.is_unavailable(p, to, spec["model"], broke):   # known: what would be swapped in later
                     spec = swap_no_weaker(p, cfg, spec, allow, broke)
                     if spec is None:
                         why[to] = "this account lacks its model for the job, and no other of it is known to be as able"
                         continue
-                return spec, None
-            if to not in refused:             # the list, not its ability, is what left it out: the first model it refused
+                return told(spec), None
+            by_list = allow is not None and not allow(to, spec["model"])
+            if to not in refused:             # not its ability is what left it out: the first model that was refused
                 refused.add(to)
-                why[to] = f"{spec['model']} is not in security.allowed_models"
+                why[to] = (f"{spec['model']} is not in security.allowed_models" if by_list else
+                           f"{spec['model']}: {own(to, spec['model'])['why']}")
+            if not by_list:
+                continue
             left_out = left_out or {"agent": to, "model": spec["model"]}
     return None, left_out
+
+
+def _own_quotas(p: Paths, cfg: dict, tools: list[str], allow) -> tuple:
+    """A tool whose models are on several quotas can work while one of them is used up, only not with the models on that one
+    (#1675). (function (agent, model) -> what `ccx agents --now` would say of it with that model alone; None for a tool with
+    one quota, when the person switched such checks off and when nothing can be read; `allow` with the models left out that cannot run now)."""
+    from . import available
+    from .agents import NAMES, get, require_ready
+    several = {ag: get(ag).quota_group for ag in tools if ag in NAMES and get(ag).quota_group}
+    if not several or not quota_routing(cfg) or not require_ready(cfg):
+        return (lambda agent, model: None), allow
+    seen: dict = {}
+
+    def own(agent: str, model: str) -> dict | None:
+        if agent not in several:
+            return None
+        key = agent, several[agent](model)
+        if key not in seen:
+            try:
+                seen[key] = available.row_for(p, cfg, agent, model)
+            except Exception:  # noqa: BLE001 — as _who_can_now: what cannot be read stops no run
+                seen[key] = None
+        return seen[key]
+
+    def can(agent: str, model: str) -> bool:
+        return (allow is None or allow(agent, model)) and (own(agent, model) or {}).get("usable") != "no"
+    return own, can
 
 
 def _fallback_note(req: Request, key: str, text: str, said: str) -> None:
@@ -774,6 +812,7 @@ def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow, broke=None) ->
 def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow, broke=None) -> dict | None:
     """The model to use instead of `spec`'s, which this account turned out not to have, when `spec` went on with a job
     whose next model may not be weaker than spec["floor"]. None: nothing of that agent is known to be as able."""
+    allow = _own_quotas(p, cfg, [spec["agent"]], allow)[1]
     for r in _no_weaker(p, cfg, spec["floor"], spec["agent"], allow, broke)[0]:
         if r["model"] != spec["model"] and (allow is None or allow(r["agent"], r["model"])):
             return {**r, "floor": spec["floor"], "instead_of": spec.get("instead_of"), "substituted_for": spec["rung"]}
