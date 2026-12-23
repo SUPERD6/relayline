@@ -168,7 +168,7 @@ def _by_request(session, cwd, since, home=None):
 
 def _children(session, cwd, since, home=None, kids=None, unread=None):
     from ..subagents import claude_children
-    return [(c["model"] or None, c["usage"], [c["usage"]]) for c in claude_children(session, cwd, home, since)]
+    return [(c["model"] or None, c["usage"], [c["usage"]]) for c in claude_children(session, cwd, home, since, unread)]
 
 
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,

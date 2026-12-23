@@ -86,8 +86,10 @@ def cap_usd(budget: float | None, cfg: dict) -> float:
     return float((cfg.get("subagents") or {}).get("max_usd", DEFAULT_CAP_USD))
 
 
-def claude_children(session: str, cwd: Path, home: Path | None = None, since: float = 0.0) -> list[dict]:
-    """Usage of a Claude session's own sub-agents so far, from <projects>/<cwd slug>/<session>/subagents/.
+def claude_children(session: str, cwd: Path, home: Path | None = None, since: float = 0.0,
+                    unread: list | None = None) -> list[dict]:
+    """Usage of a Claude session's own sub-agents so far, from <projects>/<cwd slug>/<session>/subagents/, a
+    workflow's one level deeper (usage._helper_parent). `unread` gets the names of the files that cannot be opened.
 
     One entry per request (message id): a message logged on several lines keeps its last line, which has the final
     output count (#811). `since` (#819, `time.time()` seconds, default 0 = everything, as before) is the start of
@@ -102,10 +104,12 @@ def claude_children(session: str, cwd: Path, home: Path | None = None, since: fl
     d = next((x / session / "subagents" for x in claude_project_dirs(Path(cwd), home or claude_home())
               if (x / session / "subagents").exists()), Path(cwd) / session / "subagents")
     by_id: dict = {}
-    for f in sorted(d.glob("agent-*.jsonl")) if d.exists() else []:
+    for f in sorted([*d.glob("agent-*.jsonl"), *d.glob("workflows/*/agent-*.jsonl")]) if d.exists() else []:
         try:
             lines = f.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
+            if unread is not None:
+                unread.append(f.stem)
             continue
         for line in lines:
             if '"usage"' not in line:
