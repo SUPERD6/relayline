@@ -162,6 +162,24 @@ class TestUnverified(QEnv):
         self.q("accept", w)
         self.assertEqual(self.q("ls", "--long")["ready"], [dep])
 
+    def test_what_waits_on_a_part_of_a_split_piece_says_which_part(self):
+        big = queue.add(self.work, "big", "all of it", status="split")["id"]
+        w = self.writer()
+        queue.update(self.work, w, parent=big)
+        dep = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", big)["id"]
+        out = self.q("run")
+        self.assertEqual((out["unverified"], out["open"]), ([w], [big, dep]))
+        self.assertTrue(out["next"].endswith(f"`ccx q accept {w}`; then `ccx q run` again"), out["next"])
+        row = next(r for r in self.ccx("q", "ls").stdout.splitlines() if r.startswith(dep + " "))
+        self.assertIn(f"waits on {w} (unverified: see its line), after {big}", row)
+        queue.update(self.work, big, parent=big)                         # a mistyped --parent: each piece is read once
+        self.assertIn(row, self.ccx("q", "ls").stdout)
+
+    def test_a_record_with_half_of_what_a_check_covers_is_still_read(self):
+        from ccx.verdicts import evidence
+        rec = {"mode": "write", "check": {"cmd": "x", "passed": True, "exit": 0, "covers": {"basis_changed": True}}}
+        self.assertIn("basis changed: a test edited", evidence(rec))
+
     def test_a_part_judged_wrong_does_not_close_its_parent_as_done(self):
         """#1366: also a part that was `done` already, because its check had passed."""
         for before in ("unverified", "done"):

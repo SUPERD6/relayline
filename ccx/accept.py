@@ -8,7 +8,8 @@ done <id> --ok 1` would (its run gets the lead's verdict, what waited on it is r
 ledger (`q_accept` rows, runs/<run>/merge.json).
 
 --all-ready skips unverified pieces and names them (`left_unverified`). Naming one in `q accept` manually accepts it
-and lands its branch, if any. Alternatively, `ccx verify <run_id> --ok 1` confirms the run first. Use `q accept` for any branch still outstanding.
+and lands its branch, if any. Alternatively, `ccx verify <run_id> --ok 1` confirms the run
+first. Use `q accept` for any branch still outstanding.
 Refused, each with why: a piece that is not done (running, failed, no_changes, review_failed, blocked, still
 todo), a done piece with no evidence (older queues), a piece whose review is still running, whose branch is
 missing, whose run was said to be wrong or that builds on such a

@@ -187,6 +187,15 @@ def _record_done(p, root, it, decision, note, fields) -> str | None:
     return skipped
 
 
+def _unverified_behind(q: dict, it: dict, on=()) -> list[str]:
+    """The unverified pieces a todo piece waits on: among its dependencies, the parts of one that was split, and `on`."""
+    items, look = q["items"], list(dict.fromkeys([*it.get("deps", []), *on]))
+    for i in look:                       # grows while it is read; each piece once, also when a piece is its own parent
+        if items.get(i, {}).get("status") == "split":
+            look += [kid["id"] for kid in wq.children(q, i) if kid["id"] not in look]
+    return [i for i in look if items.get(i, {}).get("status") == "unverified"]
+
+
 def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
     """`ccx q ls`: one line per piece (id, state, agent, seconds, $, then what to do or wait on, then the title)
     and one line about the queue. A finished worktree piece not landed yet shows as `unmerged`. `--long` prints
@@ -206,7 +215,9 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         else:
             left[u["id"]] = u
     on_rejected = {w["id"]: w["rejected"] for w in waits if w.get("rejected")}    # #1224
-    on_unverified = {w["id"]: no for w in waits if (no := [x for x in w["on"] if q["items"][x]["status"] == "unverified"])}
+    waits_on = {w["id"]: w["on"] for w in waits}
+    on_unverified = {i: no for i in q["order"] if (it := q["items"][i])["status"] == "todo"
+                     and (no := _unverified_behind(q, it, waits_on.get(i, ())))}
     for i in q["order"]:
         it = q["items"][i]
         st = it["status"]
@@ -1283,16 +1294,22 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
         if need:
             out["needs_approval"] = [i for i in q["order"] if i in need]
             actions.append("approve a new batch for " + ", ".join(out["needs_approval"]))
+    again = False
     if pending:
+        again = not out.get("waiting") and any(
+            it["status"] == "todo" and _unverified_behind(q, it) for it in q["items"].values())
         records = {i: _run_record(paths(), q["items"][i]["run"]) for i in pending if q["items"][i].get("run")}
         actions.append("review the unverified work, then `ccx q accept " + " ".join(pending) + "`")
         # ccx's own words only: the notice at the end of a `--bg` batch carries this line, and a program's name is the
         # sub-agent's
         if odd := [i for i, rec in records.items() if check_not_counted(rec)]:
             actions.append(f"the check of {', '.join(odd)} passed but is not counted: it may have run a program from the "
-                           "task directory that is new or changed since the run began; `ccx q ls` names it, read it first")
+                           "task directory that is new or changed since the run began, or nobody can tell since when; "
+                           "`ccx q ls` names it, read it first")
     if out.get("next"):
         actions.append(out["next"])
+    if again:                            # what waits on a part of a split piece is not in `waiting`
+        actions.append("then `ccx q run` again")
     if actions:
         out["next"] = "; ".join(actions)
     if stop and stop.get("stopped") == "backpressure" and not out["open"]:
