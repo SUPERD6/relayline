@@ -132,11 +132,13 @@ class TestReviewerRun(AdapterEnv):
         self.assertEqual(self.ccx("config", "set", "review.mode", "tests").returncode, 0)
         tid = subprocess.run([sys.executable, str(CHECKPOINT), "init", "--title", "long job", "--step", "part a"],
                              cwd=self.work, capture_output=True, text=True, env=self.env).stdout.strip()
-        self.write("--no-fallback", "--task", tid, "--step", "1", "--reviewer", "claude", FAKE_STATUS_CODEX="quota")
+        self.write("--no-fallback", "--task", tid, "--step", "1", "--reviewer", "claude", "--risk", "critical",
+                   FAKE_STATUS_CODEX="quota")
         r = self.ccx("task", "resume", tid, env={**self.env, "FAKE_WRITE": "half.py=x = 4"})      # claude writes now
         self.assertTrue(r.stdout, r.stderr)
         rec = self.rec(json.loads(r.stdout)["run_id"])
         self.assertEqual((rec["to"], rec["review"]["verdict"], rec["review"]["independent"]), ("claude", "unknown", False))
+        self.assertEqual(rec["risk"], "critical")                          # what may run it depends on this
         again = self.ccx("resume", rec["run_id"], "more", env={**self.env, "FAKE_WRITE": "half.py=x = 5"})
         self.assertEqual(self.rec(json.loads(again.stdout)["run_id"])["reviewer"], "claude")
 
@@ -175,6 +177,15 @@ class TestReviewerRun(AdapterEnv):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("need another vendor", r.stdout + r.stderr)
         self.assertEqual(self.calls(), [])
+
+    def test_the_writer_of_a_resume_is_who_goes_on_not_the_provider_the_run_left(self):
+        first = json.loads(self.write("--review", "off").stdout)["run_id"]
+        f = self.hub / "ccx" / "runs" / first / "run.json"
+        f.write_text(json.dumps({**json.loads(f.read_text(encoding="utf-8")), "provider": "deepseek"}), encoding="utf-8")
+        self.assertEqual(self.ccx("config", "set", "review.mode", "tests").returncode, 0)
+        r = self.ccx("resume", first, "more", "--bg", "--reviewer", "codex")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("need another vendor", r.stdout + r.stderr)
 
     def test_one_that_is_gone_by_the_fix_round_leaves_the_work_and_says_so(self):
         first = json.loads(self.write("--review", "off").stdout)["run_id"]

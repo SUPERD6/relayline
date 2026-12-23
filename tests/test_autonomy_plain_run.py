@@ -274,6 +274,19 @@ def test_l0_q_run_names_the_ready_pieces(tmp_path):
     assert out["plan"]["ready"][0]["id"] == "q1", out
 
 
+def test_l0_q_run_names_a_piece_the_run_would_release(tmp_path):
+    """Its dependency was accepted, but the queue was busy before that reached this one (#1629)."""
+    from ccx import queue as wq
+    level(tmp_path, "L0")
+    env, d = run_env(tmp_path), work(tmp_path)
+    queue_one(env, d)
+    wq.add(d, "after", "look", deps=["q1"])
+    wq.update(d, "q2", status="dep_blocked", blocked_by=["q1"])
+    wq.update(d, "q1", status="done", verdict=True)
+    code, out = run_ccx(env, "q", "run", "--from", "claude", "--cwd", str(d))
+    assert [x["id"] for x in out["plan"]["ready"]] == ["q2"], out
+
+
 def test_l0_q_resume_names_what_it_would_continue(tmp_path):
     from ccx import queue as wq
     level(tmp_path, "L0")
