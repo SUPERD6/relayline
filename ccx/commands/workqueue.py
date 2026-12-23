@@ -534,6 +534,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if resume and (agent := ledger.load_run(p, resume).get("to")):
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
+            route.pop("not_considered", None)     # said about that pick (#1757)
         if warm and (resume or ledger.load_run(p, warm).get("to") != kw["to"]):
             warm = None                    # it goes on in its own session, or (#1612) was routed to another agent
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`

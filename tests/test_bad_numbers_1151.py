@@ -207,6 +207,6 @@ class TestRepair(Base):
         self.check(_record("bad", 2, [_attempt(2, codex_total={"input": HUGE, "cached": 0, "output": 0})]))
 
     def test_ordinary_numbers_are_not_skipped(self):
-        self.add_bad(_record("bad", 2, [_attempt(2, seconds=2.5, ae_usd=3)]))
+        self.add_bad(_record("bad", 2, [_attempt(2, seconds=2.5, ae_usd=3, model="gpt-6-luna")]))
         out = ledger_repair.repair(self.p, apply=False)
         self.assertNotIn("skipped_runs", out)

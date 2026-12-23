@@ -171,15 +171,24 @@ def careful(req: Request, p: Paths, cfg: dict, plan: list[dict]) -> list[dict]:
     for x in plan:
         effort = x["effort"]
         if named is None or effort != named[1] or named[0] not in (None, x["model"]):
-            effort = learn.not_routine(p, x["agent"], x["model"], effort)
+            effort = learn.not_routine(p, x["agent"], x["model"], effort, functools.partial(skill_failed, req))
         if effort != x["effort"]:
             x = {**x, **_rung_spec(f"{x['agent']}:{x['model']}:{effort}"), "careful_from": x["rung"]}
             raised.add(x["rung"])
         if x["rung"] not in raised or x["rung"] not in [o["rung"] for o in out]:
             out.append(x)
     if len(out) < len(plan):                 # two became one: the climb goes on above it
-        out += [_rung_spec(r) for r in learn.ladder_after(p, out[-1]["rung"], len(plan) - len(out))]
+        out += [_rung_spec(r) for r in _ladder(req, p, out[-1]["rung"], len(plan) - len(out))]
     return out
+
+
+def _ladder(req: Request, p: Paths, rung: str, n: int) -> list[str]:
+    """`learn.ladder_after`, or no escalation path when the installed skill breaks or is not there (`skill_failed`)."""
+    try:
+        return learn.ladder_after(p, rung, n)
+    except (learn.SkillError, OSError) as e:
+        skill_failed(req, e)
+        return []
 
 
 def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
@@ -191,10 +200,7 @@ def _plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> list[dict]:
             return [{"agent": req.to, "model": req.model, "effort": effort, "lean": effort == "low", "rung": rung}]
         ladder = list((req.route or {}).get("ladder") or [])
         if not ladder and not (req.route or {}).get("role_fixed_model"):
-            try:
-                ladder = learn.ladder_after(p, rung, max_esc)
-            except Exception:  # noqa: BLE001 — routing skill missing: no escalation path
-                ladder = []
+            ladder = _ladder(req, p, rung, max_esc)
         nxt = learn.escalates_to(p, req.to)           # e.g. a DeepSeek ladder continues on Claude
         # the first rung is the user's own model and effort as given, not text cut again (`--effort a:b` would move
         # a part of the effort into the model, #1223)
@@ -245,11 +251,7 @@ def _strict_start(req: Request, p: Paths, cfg: dict, out: list[dict]) -> list[di
         return out
     stronger = out[1:]
     if not stronger:
-        try:
-            ladder = learn.ladder_after(p, first["rung"], 1)
-        except Exception:  # noqa: BLE001 — no routing skill: the configured T2 floor still applies
-            ladder = []
-        if ladder:
+        if ladder := _ladder(req, p, first["rung"], 1):          # none: the configured T2 floor still applies
             stronger = [_rung_spec(ladder[0])]
         else:
             spec = tier_spec(cfg, "T2", first["agent"])
@@ -680,10 +682,11 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
             if pk.get("not_considered"):
                 _fallback_note(req, "not_considered", pk["not_considered"], "the fallback")
             return _rung_spec(pk["rung"]), None
-        except learn.SkillError as e:       # #1565: the run goes on by tier; what broke is said and recorded
-            _fallback_note(req, "routing_error", str(e), "the fallback is picked by tier")
-        except Exception:  # noqa: BLE001
+        except ValueError:                  # none of them has a rung that may be used: by tier
             pass
+        except Exception as e:              # #1565: the run goes on by tier; what broke is said and recorded
+            _fallback_note(req, "routing_error", str(e) if isinstance(e, learn.SkillError) else f"{type(e).__name__}: {e}",
+                           "the fallback cannot be picked by difficulty")
         tier = tier_for_difficulty(cfg, learn.task_kind(req.mode), b) or tier
     if tier and tier not in work:
         tier = work[0] if work else None            # T0, "do it yourself": the lightest that delegates
@@ -750,7 +753,7 @@ def _no_weaker(p: Paths, cfg: dict, failed: dict, to: str, allow, broke=None) ->
     ability values decide when they rate both; else the tiers do: a model the person put in a tier counts as good enough
     for it. The job's tier is then the lowest whose model of the agent that stopped is no weaker than the one at work, or
     the highest that has that same model: it was good enough for all of them. `broke`: gets the error of an
-    installed skill that breaks (learn._off)."""
+    installed skill that breaks (learn._say)."""
     from .agents import model_hint
     agent, model, effort = failed["agent"], failed.get("model") or "", failed.get("effort") or ""
     asked = f"{agent}:{model}:{effort}"
@@ -782,7 +785,7 @@ def swap_no_weaker(p: Paths, cfg: dict, spec: dict, allow, broke=None) -> dict |
     return None
 
 
-def skill_failed(req: Request, e: learn.SkillError) -> None:
+def skill_failed(req: Request, e: Exception) -> None:
     """#1565: a run goes on without an answer the installed skill broke on: said once on stderr and kept in the run
     record (`route.routing_error`)."""
     if req.route is None:

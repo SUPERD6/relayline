@@ -111,7 +111,7 @@ class TestRepairNonFiniteTsAe(Env):
             self.assertEqual([r["run_id"] for r in out["runs"]], ["bad", "r3"])
 
     def test_ae_finite_number_is_not_skipped(self):
-        self.add_bad(_record("bad", 2, [_attempt(2, ae_usd=0.25)]))
+        self.add_bad(_record("bad", 2, [_attempt(2, ae_usd=0.25, model="gpt-6-luna")]))
         out = ledger_repair.repair(self.p, apply=False)
         self.assertNotIn("skipped_runs", out)
         self.assertEqual(out["runs_fixed"], 2)
