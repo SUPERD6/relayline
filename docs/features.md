@@ -492,7 +492,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    or a passing review is `UNVERIFIED`, never `DONE`. Self-authored checks remain `SELF_CHECKED`;
    weak, unknown-coverage or changed-basis checks alone do not establish `DONE`.
    `DONE` means the recorded check/review evidence passed, not proof of general correctness.
-   **`ok=true` only means execution completed; it does not mean the task was done correctly.**
+   **`ok=true` only means that nothing is known to have gone wrong; it does not mean the task was done correctly.**
    Edited existing tests or undefined-name hits do not support `DONE`. "Edited" (`edited_tests`) also covers a line that
    switches an existing test off (skip, xfail, `.only`) and test settings (`pytest.ini`, `pyproject.toml`,
    `conftest.py`, `package.json`, `jest.config.*` ...) where a line that chooses which tests run or what counts as a
@@ -505,12 +505,15 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    Check output retention is also a default addition: `stdout_path`, `stderr_path`, `stdout_truncated`,
    `stderr_truncated`, and `failed_cases`, with at most 2 × 256 KiB of stdout/stderr per check, even with
    baseline comparison off. The existing `tail` is unchanged; see [check records](check-baseline.md).
-   `ok` retains its execution meaning: `compact()` in `ccx/receipt.py` derives it from `exit_ok(record)`,
-   excluding worker statuses `blocked` / `failed` and environment failures. `exit_ok()` rejects review issues,
-   failed reviews, broken checks, no changes and no answer, but does **not** reject `check_failed`.
+   `ok` is false for whatever is known to have gone wrong: a failed check (`kind` `check_failed` or
+   `check_baseline_failed`) as well as review issues, failed reviews, broken checks, no changes, no answer, worker
+   statuses `blocked` / `failed` and environment failures (`receipt_ok()` in `ccx/assessment.py`). Until v0.8.2 a run
+   with a failed check still said `ok=true`. `ccx show`, with `--full` too, gives the same `ok` for old runs as well;
+   the stored `run.json` and the ledger keep what they had there: whether the sub-agent ended well.
    A run whose sub-agent reports that only part is done ends with exit code 0 and `"ok": true` in the JSON as well,
    but its last line says `status=partial ok?`, never `ok=true` (#826).
-   A run can therefore have `ok=true`, a failed check, and exit code 0. `status` is the worker's report with
+   The exit code of `ccx run` / `ccx resume` did not change: it is 0 for a run whose check failed, so a script reads
+   `ok` or `kind`, not only the exit code. `status` is the worker's report with
    existing receipt adjustments; it is not an independent correctness verdict either. Acceptance requires
    reading `check`, `kind`, review and outstanding work; `ok=true` alone never establishes it.
    The P4-only wrapper also puts the headline first in execution-ok task receipts; see the
@@ -764,8 +767,13 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      last 20 such runs of queue pieces in the ledger, else of this queue's dearest of the other mode. When nothing is
      known, one piece runs first; if its cost cannot be told either (no price, no usage), others of its mode no longer wait. A piece that does not fit waits for a running one to
      end, with a line on stderr. Writers that take turns because of the budget still get a worktree each, as parallel ones do.
-     A piece that would run alone starts as long as the budget is not used up, so the queue can
-     still go over by that piece, and by more when a piece costs more than was held for it. A budget of 0 means that nothing
+     With nothing else running, a piece is not started when what is left is less than such a piece usually costs here: the
+     median cost of the pieces of the same mode this queue has run (one that failed counts, and so do a piece's earlier tries; one
+     that cost $0 or was stopped does not), and no more than its own `--budget` leaves it. The
+     queue then ends with `stopped: "budget reached"`, `left_usd`, `next_usd` (that estimate) and an `ask`: raise the budget if it is
+     worth it. Nothing stops a piece that has started, so the queue can still go over: by the first piece of its mode,
+     whose cost nothing here tells yet (it starts as long as anything is left), or by what a piece costs above the estimate;
+     side by side, by what each of them costs above what was held for it. A budget of 0 means that nothing
      may be spent: no piece starts (unlike `--max-usd 0`, which is no limit).
    - How to use a preset, step by step: [pipeline](pipeline.md).
    - The docs stage of `ccx way --preset` (experimental, effect Unknown; e.g. the built-in `full`) starts only after
@@ -1365,8 +1373,10 @@ Before running generated tests, ccx checks the returning reviewer and every vend
 A missing launch time does not erase an author when the attempt shows usage or other evidence of execution.
 If ccx cannot establish that the test authors are independent of the implementation, the review stops with `unknown`.
 
-A vendor can review if the handover shows it left no changes. When the tree verifiably matches the review base,
-later resumes and fixes stop tracing writers there. The diff and undo still use the original base. Of an
+A vendor can review if the handover shows it left no changes. Not so in a review's fix round: whoever gave the answer
+that stood counts as a writer, also when it only argued against the review and left the files alone. When the tree
+verifiably matches the review base, later resumes and fixes stop tracing writers there. The diff and undo still use the
+original base. Of an
 existing untracked file at most a hash is recorded, so this handover check does not clear its possible writer.
 Git can hide edits to files marked `assume-unchanged` or `skip-worktree`. While either flag is present in the
 reviewed tree, the handover cannot establish that a writer left no changes. The same applies when staged content

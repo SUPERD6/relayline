@@ -343,9 +343,9 @@ class TestCheckReceipt(unittest.TestCase):
         out = delegate.compact(record)
         return record, out, delegate.recap(record, out)
 
-    def test_check_failed_recap_names_failure_without_changing_ok_or_exit(self):
+    def test_check_failed_recap_names_failure_is_not_ok_and_keeps_the_exit_code(self):
         record, out, text = self.receipt("check_failed", False, 1)
-        self.assertTrue(out["ok"])
+        self.assertIs(out["ok"], False)
         self.assertTrue(assessment.exit_ok(record))
         self.assertIn("status=partial outcome=check_failed check=failed (exit 1)", text)
         self.assertNotIn("ok=true", text)

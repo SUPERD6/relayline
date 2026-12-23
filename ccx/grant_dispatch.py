@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 from . import grants, ledger, project, queue as wq, queuerules, recover, workspace
+from .budget_hold import Holds
 from .config import load_config
 from .modes import resolve_mode
 from .userfile import user_file
@@ -107,7 +108,7 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
     retry = args.get("retry")
     spent = wq.spent(q)
     if not live:
-        queuerules._check_retry_options(retry, args.get("force"), args.get("reason"))
+        queuerules._check_retry_options(retry, args.get("force"), args.get("reason"), q)
         if spent >= limit:
             raise BatchNotReady("queue budget reached, review the limit with ccx q budget USD before approving")
         if retry is not None:
@@ -132,12 +133,17 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
     if not live and not pieces:
         raise BatchNotReady("no pieces in this batch, check ccx q ls or add work with ccx q add")
     if not live:
-        ready = 1  # a specific retry already passed _check_retry
+        ready, fit = 1, [q["items"][i] for i in pieces]  # a specific retry already passed _check_retry
         if retry is None:
             view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))
-            ready = len(wq.ready(view, args.get("gate", False)))
+            fit = wq.ready(view, args.get("gate", False))
+            ready = len(fit)
             if not ready and not any(it["status"] == "doing" for it in pieces.values()):
                 raise BatchNotReady("no ready pieces, check ccx q ls for dependencies and unanswered questions")
+        if (not any(it["status"] == "doing" for it in pieces.values())
+                and Holds(p, lambda q: limit, lambda it: queuerules._mode(it)["mode"]).none_fits(q, fit)):
+            raise BatchNotReady("what is left of the queue budget does not cover what a piece usually costs here, "
+                                "review the limit with ccx q budget USD before approving")
         if preview is not None:  # advisory only, not part of the target rechecked at admission
             preview["ready_count"] = ready
             if n := wq.cost_open(q):        # `spent_usd` below leaves (a part of) their cost out (#1564)

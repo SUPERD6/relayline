@@ -25,8 +25,22 @@ def _mode(it: dict) -> dict:
     return resolve_mode(it.get("mode"), it.get("mode_from") or it.get("brief", ""))
 
 
-def _check_retry_options(retry, force, reason) -> None:
+def _not_yet(it: dict | None, i: str) -> str | None:
+    """Why a piece whose run was stopped cannot be named yet, or need not be, with the command that comes first."""
+    if it and it["status"] == "doing":
+        return (f"{i} is still marked as being worked on. When its `ccx q run` is gone, `ccx q resume` writes down how it "
+                f"ended; if it was stopped, `ccx q run --retry {i}` then goes on with it")
+    return f"{i} has not been started, or is to be started again: `ccx q run` does that when it is its turn" if it and it["status"] == "todo" else None
+
+
+def _check_retry_options(retry, force, reason, q: dict) -> None:
+    """A piece the person stopped goes on by its name alone; a failed one needs --force and what changed."""
     if retry is not None:
+        i = wq.norm_id(retry, q["items"])
+        if wq.is_stopped(it := q["items"].get(i)) and reason is None:
+            return
+        if not force and (first := _not_yet(it, i)):
+            raise ValueError(first)
         if not force or not (reason or "").strip() or len(reason.splitlines()) != 1:
             raise ValueError("retry needs --force and --reason with one non-empty line")
     elif reason is not None:
@@ -37,8 +51,8 @@ def _check_retry(q: dict, i: str, gate: bool) -> None:
     it = q["items"].get(i)
     if it:
         decisions.require_answered(it)
-    if not it or it["status"] != "failed" or it.get("verdict") is False:
-        raise ValueError(f"{i} is not a failed dispatch")
+    if not it or it["status"] != "failed" and not wq.is_stopped(it) or it.get("verdict") is False:
+        raise ValueError("; ".join(filter(None, (f"{i} is not a failed dispatch, nor one that was stopped", _not_yet(it, i)))))
     if wq.children(q, i):
         raise ValueError(f"{i} is a split parent; retry its failed child instead (see ccx q tree)")
     candidate = {**it, "status": "todo"}

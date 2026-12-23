@@ -1,5 +1,6 @@
-"""Who wrote a change, over every attempt and every earlier run it goes on from, and whether a review by some agent can
-count as independent of them. Read from the run records alone; when they do not say, the answer is "unknown", never a guess."""
+"""Who wrote a change (or answered for it in a review's fix round), over every attempt and every earlier run it goes on
+from, and whether a review by some agent can count as independent of them. Read from the run records alone; when they do
+not say, the answer is "unknown", never a guess."""
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
@@ -95,7 +96,14 @@ def _contributing_attempts(source: dict, record: dict, *, incomplete_base: bool 
             rows.append(cur)
             disputed = saved  # conflicting identities also cast doubt on whose no-op this was
     reset = _checked_reset(source, incomplete_base)
+    # An agent that answered a review's fix round speaks for the change, also when it only argued against the review and
+    # left the files alone: it would judge its own answer. Only the answer that stood counts, the last one given.
+    fix_round = isinstance(source.get("review_round"), int) and source["review_round"] >= 1
+    answered = next((a for a in reversed(attempts) if a.get("ok") is True), None) if fix_round else None
     for a in reversed(attempts):
+        if a is answered and a.get("contribution_check") == HANDOFF_CONTENT_CHECK:
+            rows.append(a)
+            continue
         if a.get("contributed") is False and a is not disputed:
             check = a.get("contribution_check")
             # Comparing the full tree before and after this attempt does not need the original base.
