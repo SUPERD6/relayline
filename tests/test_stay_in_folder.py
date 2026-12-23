@@ -123,6 +123,11 @@ def test_a_task_in_a_part_of_the_repository_may_use_the_rest_of_it(tmp_path, mon
     (tmp_path / ".git").mkdir()
     assert stayin.top_of(part) is None                                   # git passes over an empty one
     a_repository(tmp_path / ".git")
+    between = tmp_path / "home" / ".claude" / "settings.json"
+    between.parent.mkdir()
+    between.write_text(json.dumps(allows("Read")), encoding="utf-8")     # a folder between the task's and the top
+    assert "the repository's Claude settings allow more" in delegate.stay_in_folder([], {}, part, [])[0]
+    between.unlink()
     more = delegate.stay_in_folder([], {}, part, [])[1]
     assert more == {"stay_in": (tmp_path.resolve(),)}
     from ccx.agents.claude import claude_invocation
@@ -172,7 +177,7 @@ def allows(*rules, **more):
 
 @pytest.mark.parametrize("data, said", [
     (allows("Read"), "allow Read"), (allows("Bash(ls)", "Grep(*)", "Read(~/x)"), "allow Grep(*), Read(~/x)"),
-    (allows("Read(//srv/**)"), "allow Read(//srv/**)"), (allows("Edit(../x)"), "allow Edit(../x)"), (allows("Read(D:/x)"), "allow Read(D:/x)"),
+    (allows("Read(//srv/**)"), "allow Read(//srv/**)"), (allows("Edit( ../x)"), "allow Edit( ../x)"), (allows("Read(D:/x)"), "allow Read(D:/x)"),
     (allows(additionalDirectories=["/srv"]), "count /srv as inside"), (allows(defaultMode="bypassPermissions"), "set the mode bypassPermissions"),
     (allows("Bash(git:*)", "Read(src/**)", "Read(./a)", 3, defaultMode="acceptEdits"), None), ({"permissions": {"allow": "Read"}}, None),
     ([], None), ({}, None)])
@@ -207,6 +212,11 @@ def test_words_out_of_a_file_are_said_in_one_plain_line():
             assert said.isprintable() and said.encode() and ("ccx" in said) == (who != stayin.REPO)
     assert stayin.opened_by([], [(stayin.REPO, {"hooks": {"PreToolUse": []}})]) == [f"{stayin.REPO} have hooks, which can approve a tool"]
     assert stayin.opened_by([], [(stayin.OWN, {"hooks": {"PreToolUse": []}})]) == []
+
+
+def test_settings_whose_permissions_are_no_table_do_not_stop_the_start(monkeypatch):
+    monkeypatch.setenv("CCX_CLAUDE_SETTINGS", '{"permissions": ["Read"]}')
+    assert json.loads(value(start(), "--settings"))["permissions"] == {"blockWritesOutsideWorkingDirectories": True}
 
 
 def test_what_the_permissions_themselves_open_is_said(tmp_path, monkeypatch):

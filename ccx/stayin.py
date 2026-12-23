@@ -103,7 +103,7 @@ def _bare(rule: str) -> bool:
 
 def _opens(rule: str) -> bool:
     """Whether an allow rule may let a file tool out of the folder. When in doubt, yes."""
-    name, _, spec = rule.strip().partition("(")
+    name, _, spec = re.sub(r"\s", "", rule).partition("(")
     return name in (*_TOOLS, "*") and (not spec or _bare(rule) or spec[0] in "/~\\" or ".." in spec or spec[1:2] == ":")
 
 
@@ -120,7 +120,7 @@ UNREAD = object()          # a settings file that is there and ccx cannot read
 def opened_by(perm: list[str], found: list[tuple[str, object]]) -> list[str]:
     """What else opens more than the folder: perm itself (before `narrow`) and the settings in `found` (whose they are,
     what they hold or UNREAD). A repository's own words are not repeated. Not looked at: an organization's managed
-    settings, and your own hooks and skills, which can approve a tool too."""
+    settings, your own hooks, and skills, which can approve a tool too."""
     out, values = [], []
     for i, x in enumerate(perm):
         flag, _, joined = x.partition("=")

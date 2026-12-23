@@ -625,7 +625,8 @@ def stay_in_folder(perm: list[str], cfg: dict, cwd: Path, files: list[Path], rep
         pass
     places = [(stayin.OWN, claude_home() / "settings.json")]
     if repo_settings:
-        places += [(stayin.REPO, d / ".claude" / n) for d in (here, *more) for n in ("settings.json", "settings.local.json")]
+        up = [here, *(d for d in here.parents if top and (d == top or top in d.parents))]       # every folder to the top
+        places += [(stayin.REPO, d / ".claude" / n) for d in up for n in ("settings.json", "settings.local.json")]
     for who, path in places:
         if os.path.lexists(path):
             try:
