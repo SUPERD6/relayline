@@ -295,7 +295,7 @@ hook_file = ""
 进程不联网、不查询账号、不标记已读、不派活，也不打开收件箱附件。
 
 如果已经在记录 Claude Code 或 Codex 钩子摘要，把 `hook_file` 设为本地 UTF-8 JSONL 文件的绝对路径。
-留空时读 `<hub>/ccx/notify-hooks.jsonl`。每条记录占一个完整行，包含 `who`（`claude` 或 `codex`）、
+留空时读 `<hub>/ccx/notify-hooks.jsonl`。每条记录占一个完整行，包含 `who`（`claude` 或 `codex`，即适配器里有 `start_hook` 的工具，其他行跳过）、
 `session`（匿名会话标识）、`t`（Unix 秒，整数或小数）和 `event`（`PermissionRequest`、`Stop`、`StopFailure`
 或 `Notification`，最后一种还需 `kind` 为 `permission_prompt`、`elicitation_dialog` 或 `agent_needs_input`）。
 这个命令不会安装钩子。请省略正文，并跳过已有 ccx 运行记录的子会话，避免同一件事从两处上报。
@@ -327,7 +327,7 @@ RemoteSigned 仅对该子进程生效，通知挂在系统为 Windows PowerShell
    `review not run (<原因>)`，这些摘要使用 `stopped` / `partial` 和 `ok?`，保留原有 `ok_self_checked` 措辞及命令退出码。
    序列化的一行 JSON 默认新增首字段 `headline`，例如 `{"headline":"DONE",...}`。
    `CHECK_FAILED` / `CHECK_BROKEN` 优先于完成状态；其他提示包括 `REVIEW_ISSUES`、`PARTIAL`、
-   `STOPPED`、`SELF_CHECKED`、`UNVERIFIED`。标签只概括已有证据，不新增判定；原生 line 模式仍把需关注的结果展开为完整 JSON。
+   `STOPPED`、`SELF_CHECKED`、`UNVERIFIED`、`WAITING_FOR_YOU`（等你看过才开工，`ccx held`）。标签只概括已有证据，不新增判定；原生 line 模式仍把需关注的结果展开为完整 JSON。
    完整运行结果、`ccx show`（含 `--full`、`--wait`、`--any`）和 `ccx ui` 也显示 `headline`，
    与执行状态分开。执行结束但没有独立检查通过、也没有审查通过时显示 `UNVERIFIED`，不显示 `DONE`。
    自写测试仍标 `SELF_CHECKED`；仅有弱检查、覆盖未知或依据已改动的检查也不足以显示 `DONE`。
@@ -542,6 +542,10 @@ Electron），四条命令会把它们算进数字里：
   照旧算进去，所以它和 `CCX_ZSTD_DECODER=none`（完全不读缓存）并不完全一样。
 - 没能完整读完的文件（损坏、被截断、超过上限、超时、没有解码器）记在 `codex_compressed_unread` 里；被截断的文件已读到
   的部分照用。`ccx trial report` 还把主导会话没读全的那次委派运行列在 `unmeasured` 里（那个文件同时也算进 `codex_compressed_unread`）。
+- 没压缩的会话文件，如果用量的写法这个版本的 ccx 不认识（比如新版 Codex 给字段改了名，#1564），上面这几个报告把它记在
+  `codex_format_unread` 里：读得懂的部分照用，其余说明缺了，不当成 0。运行的用量读不懂时，这次运行的费用记为未知。
+  如果只是这次运行自己开的子智能体读不懂，这次尝试保留已知部分、标 `usage_partial`，花费上限按已知部分算；运行记录里的
+  `subagents_unread` 和运行中 stderr 的一行会说明哪个花费上限都没算进这些会话。
 
 下面这些输出会说有几个压缩文件没有完整读到（`codex_compressed_unread`）：
 
@@ -639,7 +643,7 @@ long_prompt_mult`）。运行内部子智能体的请求没有逐条记录，仍
 逐条加价（它们在别的文件里，按统一价算；Haiku 请求全是子 agent 的运行，如上面那三条流，不会因这次改动而变，#814）；
 被截停（`over_budget`、超时、`ccx stop`）或中途消失的尝试，用量只从 transcript 读回，不用 stream 的占位值；
 没有 transcript（ephemeral 运行、审查、`ccx ask`）时花费记「未知」，不记 0：这次尝试保留输出流里确定的部分（输入和
-缓存数；输出记 0）作为已知下限，标 `usage_partial`；没有会话文件的 Codex 没有下限。花费上限（`--max-usd`、队列预算）
+缓存数；输出记 0）作为已知下限，标 `usage_partial`；没有会话文件的 Codex 没有下限（自己的子智能体用量读不懂的 Codex 尝试也这样标，#1564）。花费上限（`--max-usd`、队列预算）
 按这个已知下限算，不会因为花费未知就停下；回执里的 `max_usd_unpriced` 写明上限只按已知部分算。CLI 自己说明了原因
 的失败（例如当场 API 400）照旧算没花钱（#818、#1214；账本行用 `ae_unknown` 记这类尝试数；`ccx stats` 的
 `cost_unknown_runs` 是整本账里有花费未知的运行数，`--summary` 的 `runs_cost_unknown` 是 `--days` 范围内的同一计数）；进程被硬杀时 transcript 最后几行是否已写盘无法验证（没写盘的那条消息就漏算）；核对过的 Claude Code
@@ -771,8 +775,9 @@ tiers.toml 也算）、按难度选模型用的那张表、`[review] by` 和 `al
 - `opus`、`sonnet`、`haiku` 一直指 Claude Code 里最新的那个。想固定在某一版：`ccx models use claude-opus-5-5 --for opus`。
 
 **发现新型号（实验性）。** `ccx models --check` 去问官方工具自己的程序，你的账号有哪些型号：Codex（`codex app-server` 的
-model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后 `ccx models` 在每个工具下面，把以前的型号表里没有的（或当时还隐藏的）列为
-「to try」（待试），留 30 天，再列出其余 ccx 没在用的。找到的型号不会自己上岗：用 `--model` 试，用 `ccx models use` 换上。
+model/list）和 Antigravity 1.6.1 起（`agy models`）。不调模型。之后 `ccx models` 在每个工具下面，把以前的型号表里没有的
+（或当时还隐藏的）列为「to try」（待试），留 30 天，再列出其余 ccx 没在用的。找到的型号不会自己上岗：用 `--model` 试，或让它和
+旧型号各做五道固定的小题（[bench/try_model.py](../bench/README.zh.md#新型号值不值得换实验性)），再用 `ccx models use` 换上。
 - `ccx config set routing.find_models on`：每天第一次开会话时在后台问一次（会话不等它），下一次开会话时说一声有新型号，只说一次
   （开了 `lead.slim_context` 时不说，自己看 `ccx models`）。
   出厂是关的。
@@ -1157,6 +1162,9 @@ UI 数据原有 `quota` 数组补充 `freshness`、`projected_at_reset`，用量
   联合检查前后，每个依赖项都必须对应同一次交付。队列会记下实际判定的运行编号（`verdict_run`）。
   另一次运行单独获得的好评不能替代队列对它的批准。旧队列的批准对原运行仍然有效。
   如果要换成修复版，请先核对它的内容，再用 `ccx q done <id> --ok 1` 确认。
+  只有一个例外：已经批准过、后来又用 `ccx verify` 判为不通过的项，`ccx verify <续跑的运行编号> --ok 1` 也会批准它。
+  中间某次运行的记录读不了时，这一项仍然是不通过，`not_updated` 会说明原因。
+  用 `ccx q done <id> --ok 0` 判为不通过的项，仍要用 `ccx q done <id> --ok 1` 批准。
   最后写入时，ccx 会锁定当前项和依赖项的判定，包括这些任务的续跑，然后再核对队列和运行记录。
   其他命令没能拿到锁时，会提示对应运行的判定没有写入。请核对现状后重试。后台检查会跳过正在写入的运行。
   如果保存判定失败，ccx 会在解锁前核对记录。记录没变时会尝试撤回本次合并。若可能只写了一部分，

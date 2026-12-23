@@ -32,6 +32,7 @@ ccx 自己写了一个小客户端（`ccx/agents/acp_client.py`，只用标准�
 
 **权限请求从不点同意。** 回的是对方给出的「拒绝一次」，没有这一项就回「取消」；从不回「允许」，也不回「总是」。向用户提的问题一律取消；
 `[permissions.antigravity]` 里写了全部放行的参数（`--dangerously-skip-permissions`、`--yolo`）就不启动。ccx 也不向它提供读写文件或终端的能力。
+仓库自带给 agy 用的设置（`.agents/` 等）时，只读任务要等你先看过，走 ACP 也一样，见[威胁模型](threat-model.zh.md#仓库自带的设置)。
 agy 有些事不问就做，那由它的模式决定，不由 ccx 决定，见下面的限制。
 `security.allowed_models`、时限、`ccx stop`、`--check` 和审查都和别家一样照常起作用。
 

@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import config, ledger, nested, runners
 from .handoff_store import BODY, KEY, Mailbox, Rejected
+from .leadview import waits_for_the_person
 
 LEVELS = ("look", "read", "write")
 JOB = r"^\d{8}-\d{6}-[0-9a-z]{4,}$"
@@ -78,6 +79,24 @@ def _cut(value, size: int) -> str:
 
 def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
+
+
+def _to_look_at(rec: dict, first: dict | None = None) -> dict:
+    """What the person has to do about settings the repository brings itself (ccx/repofiles.py), for the AI to pass on.
+    first: the record the job began with, where a correction after its review has one of its own."""
+    stop = rec.get("repo_settings_stop")
+    changed = list(dict.fromkeys(x for r in (first or {}, rec) for x in r.get("repo_settings_changed") or []))
+    unknown = rec.get("repo_settings_not_compared") or (first or {}).get("repo_settings_not_compared")
+    out = {}
+    if stop and stop.get("for_the_person"):
+        out = {"for_the_person": stop["for_the_person"],
+               "next": "show the person for_the_person as it is: the line in it is for them to type, not for you. Once they have, the task can be started again. Or give it to another AI"}
+    if changed or unknown:
+        out["settings_to_look_at"] = (f"this job changed {_cut(', '.join(changed), 200)}, which an AI tool loads from this repository: the "
+                                      "person looks at them before that tool is started here again (ccx held)" if changed else
+                                      "ccx could not tell whether this job changed settings that AI tools load from this repository: the "
+                                      f"person looks at them before the next job ({_cut(unknown, 200)})")
+    return out
 
 
 def _cap(d: dict) -> str | None:
@@ -159,9 +178,9 @@ class Jobs:
     def _db(self):
         return Mailbox(*self.where).db
 
-    def _may_start(self) -> None:
-        if why := nested.inside_job(self.p):                       # looked at again: the server may have started first
-            raise Rejected(f"no job started: {why}. Do the work yourself or say what is missing in your answer.")
+    def _may_start(self, answer: str = "no job started", *, sure: bool = False) -> None:
+        if why := nested.inside_job(self.p, lasting=sure):         # looked at again: the server may have started first
+            raise Rejected(f"{answer}: {why}. Do the work yourself or say what is missing in your answer.")
 
     def run(self, a: dict, cancel) -> dict:
         self._may_start()
@@ -224,7 +243,7 @@ class Jobs:
             finally:
                 self._ccx("stop", rid, "--wait", "10")
             raise Rejected("cancelled")
-        if out["state"] == "not started":                  # nothing ran: the same request_id may be sent again
+        if out["state"] != "running":                      # nothing ran: the same request_id may be sent again
             self._forget(seq, rid)
         return out
 
@@ -275,11 +294,12 @@ class Jobs:
                 db.execute("BEGIN IMMEDIATE")
                 old = db.execute("SELECT * FROM jobs WHERE room=? AND sender=? AND request_id=?",
                                  (self.room, self.actor, rid)).fetchone()
-                if old and old["digest"] != digest:
-                    raise Rejected("this request_id was used for another call; use a new one")
                 if old:
-                    if not self._nothing_ran(old["run_id"]) and not self._cancelled(old["run_id"]):
-                        return 0, "", {"id": old["run_id"], "state": "already started", "next": "ccx_show"}
+                    if not self._nothing_ran(old["run_id"]):       # else the id is free again
+                        if old["digest"] != digest:
+                            raise Rejected("this request_id was used for another call; use a new one")
+                        if not self._cancelled(old["run_id"]):
+                            return 0, "", {"id": old["run_id"], "state": "already started", "next": "ccx_show"}
                     db.execute("DELETE FROM jobs WHERE seq=?", (old["seq"],))
                 live = [r for r in db.execute(*recent).fetchall() if r["run_id"] not in ended and self._live(r["run_id"])]
                 if len(live) >= LIVE:
@@ -476,7 +496,9 @@ class Jobs:
             if rec.get("state") != "running":
                 break
         if rec.get("kind") in NOTHING_RAN:
-            return {"state": "not started", "why": _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300)}
+            look = _to_look_at(rec)
+            return {"state": "needs the person" if "next" in look else "not started",
+                    "why": None if "next" in look else _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300), **look}
         return _kept({"id": rid, "state": "running", "by": rec.get("first_rung"), "why": self._reason(rec.get("rung_why")),
                       "mode": mode, "mode_why": why, "reviewer": rec.get("reviewer"),
                       "own_copy": self._apart(rec), "cost_cap": _cap(rec)})
@@ -611,9 +633,13 @@ class Jobs:
         state = {"user_stopped": "stopped", "interrupted": "interrupted", "check_failed": "check failed",
                  "review_issues": "review found problems",
                  "max_usd": "stopped at its cost cap"}.get(rec.get("kind"), state)
+        look = _to_look_at(rec, ledger.load_run(self.p, rid) if rec.get("run_id") != rid else None)
+        if asks := waits_for_the_person(rec):
+            state = "needs the person"
         return _kept({
-            "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
-            "summary": _cut(res.get("summary"), 400), "problem": _cut(rec.get("error"), 200) if not res["ok"] else None,
+            **look, "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
+            "summary": None if asks else _cut(res.get("summary"), 400),
+            "problem": _cut(rec.get("error"), 200) if not res["ok"] and not asks else None,
             "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "files_from": source,
             "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),
@@ -739,7 +765,8 @@ class Jobs:
         return [_cut(f"{r.get('by')}: {r.get('decision')} {r.get('note') or ''}", 160) for r in rows[-3:]]
 
     def decide(self, a: dict, cancel) -> dict:
-        self._may_start()
+        # stop: also while it is open whether this AI is in a job, as ending one it started may be what settles that
+        self._may_start("not done", sure=a["decision"] == "stop")
         self._sweep()
         rec, running = self._record(a["id"])
         if a["decision"] == "stop":

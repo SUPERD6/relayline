@@ -159,7 +159,7 @@ details.hist summary{cursor:pointer;color:var(--muted);font-weight:650;font-size
 .tag{display:inline-block;font-size:12px;font-weight:650;padding:2px 8px;border-radius:999px;margin-bottom:6px}
 .tag.decide{background:var(--redSoft);color:var(--red)}.tag.review{background:var(--amberSoft);color:var(--amber)}
 .drawer .what{font-weight:650;margin:2px 0 6px;overflow-wrap:anywhere}
-.drawer .why{color:var(--muted);font-size:14px;margin:0 0 10px;overflow-wrap:anywhere}
+.drawer .why{white-space:pre-line;color:var(--muted);font-size:14px;margin:0 0 10px;overflow-wrap:anywhere}
 .drawer h3{font-size:13px;color:var(--muted);margin:12px 0 4px}
 .acts{display:flex;flex-wrap:wrap;gap:8px}
 .btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:8px 12px;font-size:14px;cursor:pointer;min-height:40px}
