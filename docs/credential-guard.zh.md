@@ -48,10 +48,10 @@ Codex（#289 起）改用 **permission profile** 运行，不再用旧的沙箱�
 `ccx config set security.credential_guard false` 会把它们撤掉：第一次点到一个路径时，ccx 在自己的 hub 里记下（只记路径）
 哪些文件在 Windows 上当时已经有这种条目；原来就有的不动、列出来，改了的、没改成的、没找到的也都列出来。第一次之后你自己加的条目，会当成 ccx 加的。
 文件夹只撤它自己那一条，里面的文件是从它继承的。还在跑的 Codex 活可能把条目又加回来，也可能有盘没接上：那时再打一次这条命令。
-为此 ccx 在 Windows 上会列出带 `*` 的写法对应哪些文件名；一条写法对应超过 200 个文件会拒绝（改写成文件夹）。手改设置文件不会撤。ccx 开始记之前留下的、以及别的，用
+为了知道是哪些文件，ccx 在 Windows 上会列出带 `*` 的写法对应的文件名；第一次点到时就超过 200 个，会在 Codex 启动前拒绝这次运行（改写成文件夹）。手改设置文件不会撤。ccx 开始记之前留下的、以及别的，用
 `icacls <路径> /remove:d CodexSandboxUsers`。这件事用顶替 `icacls` 的假程序试过，测试在 Windows 上用真的 `icacls`、假文件和
 `Guests` 组；没在真的 Codex 跑完之后试过。**只把开工时就在的文件告诉 Codex**，免得在不存在的位置上造出东西来
-（带 `*` 的写法，看它开头那个文件夹在不在）；干活途中才出现的文件，带 `*` 的写法管不管得到没查过。
+（带 `*` 的写法，看它开头那个文件夹在不在）；干活途中才出现的文件，在 Linux 上带 `*` 的写法管不到，Windows 上没查过。
 `security.credential_dirs` 里写了却不存在的，会在提醒里点名。Codex 的 permission profile 仍是 **beta**。
 不覆盖：MCP 服务器、Codex 进程内的工具（如看图）以及 Codex 主进程自己的读取。Codex 文档说任何已加载配置文件里的
 `sandbox_mode` 会让它改用旧沙箱；实测 codex-cli 0.164.0 仍按 `-c` 的 profile 执行，所以 ccx 不拒绝，但记录

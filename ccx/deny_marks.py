@@ -70,7 +70,7 @@ def _notes(state: Path) -> tuple[dict[str, str], set[str], list[str], list[str]]
         files = _files(path)
         named.update({_one(f): f for f in files})
         had.update(map(_one, before))
-        if not files and "*" not in path:
+        if not files:
             gone.append(path)
     return named, had, bad, gone
 
@@ -104,7 +104,7 @@ def remember(state: Path, paths: list[str]) -> None:
 
 def take_back(state: Path) -> dict:
     """Remove the entries ccx caused: {"removed": files, "left": those that had one before ccx, "failed": files,
-    "not_there": files}; {} when ccx never wrote anything down. The notes stay: a job still running can bring an entry
+    "not_there": paths and patterns}; {} when ccx never wrote anything down. The notes stay: a job still running can bring an entry
     back, and a drive that is not there now can come back with one."""
     named, had, bad, gone = _notes(state)
     out: dict = {"removed": [], "left": [], "failed": bad, "not_there": gone}

@@ -67,13 +67,14 @@ guard switched off); they affect only Codex's sandbox accounts, not you or the C
 hub, paths only) which files Windows showed such an entry on already; those are left alone and listed, and so are the
 files it changed, could not change or did not find. An entry you add yourself after that first time counts as ccx's. Of a
 folder it takes the folder's own entry, which its files inherit. A Codex job still running can bring entries back, and a
-drive can be away: run the command again then. For this ccx lists, on Windows, the names a pattern stands for; one that
-stands for more than 200 files is refused (name the folder instead). Editing the settings file by hand takes nothing
+drive can be away: run the command again then. To know the
+files, ccx lists on Windows the names a pattern stands for; if that is more than 200 when it is first named, the run is
+refused before Codex starts (name the folder instead). Editing the settings file by hand takes nothing
 back. For entries from before ccx wrote this down, and any other: `icacls <path> /remove:d CodexSandboxUsers`. This was
 tried with a stand-in for `icacls`, and the tests use the real one on Windows with made-up files and the group
 `Guests`; not after a real Codex run. **Only files that are there when the run starts are named to Codex**, so that
-nothing is made in the place of a missing one (for a pattern, the folder it starts from has to be there); whether one
-that appears during the run is covered by a pattern was not checked. An entry of `security.credential_dirs` that is not
+nothing is made in the place of a missing one (for a pattern, the folder it starts from has to be there); a file
+that appeared during the run was not covered by a pattern on Linux; on Windows that was not checked. An entry of `security.credential_dirs` that is not
 there is named in the warning. Codex's permission profiles are **beta**. Not covered: MCP servers, Codex's in-process tools (for
 example image viewing), and reads by the Codex process itself. Codex docs say a `sandbox_mode` in any loaded config
 file selects the legacy sandbox instead of a profile; codex-cli 0.164.0 still applied the `-c` profile when checked,

@@ -137,6 +137,8 @@ def test_a_pattern_for_very_many_files_is_refused(tmp_path, acl, monkeypatch):
     with pytest.raises(ValueError, match="name the folder"):
         deny_marks.remember(tmp_path / "state", [f"{tmp_path.as_posix()}/s/*.env"])
     assert not acl.asked and not note(tmp_path / "state")
+    deny_marks.remember(tmp_path / "none", [f"{tmp_path.as_posix()}/s/x*"])
+    assert deny_marks.take_back(tmp_path / "none") == said([], not_there=[f"{tmp_path.as_posix()}/s/x*"])
     deny_marks.remember(tmp_path / "state", [f"{tmp_path.as_posix()}/s", f"{tmp_path.as_posix()}/s/1*"])
 
 
