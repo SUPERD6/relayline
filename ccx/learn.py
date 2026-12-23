@@ -18,7 +18,8 @@ import os
 import sys
 import time
 import traceback
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from functools import lru_cache
 from pathlib import Path
 
@@ -102,8 +103,33 @@ RELINK = "`ccx skills install --replace --apply` links ccx's own copy"
 
 
 class SkillError(RuntimeError):
-    """A TypeError inside the installed skill script (#1565). A RuntimeError, so a command line prints it as its error
-    (cli.main); the TypeError is its __cause__."""
+    """An error inside the installed skill script (#1565). A RuntimeError, so a command line prints it as its error
+    (cli.main); the first error is its __cause__."""
+
+
+@contextmanager
+def _asking(p: Paths | None) -> Iterator[None]:
+    """Around a question to task-routing that no error answers: whatever is raised comes out as a SkillError that names the
+    script (#1757)."""
+    script = "task-routing"
+    try:
+        script = _skill_file(p, "routing")
+        yield
+    except SkillError:
+        raise
+    except Exception as e:
+        at = traceback.extract_tb(e.__traceback__)[-1]
+        relink = "" if isinstance(e, OSError) else f"; {RELINK}"
+        raise SkillError(f"the installed skill script {script} cannot be used: {type(e).__name__}: {e} "
+                         f"(at {Path(at.filename).name}:{at.lineno}){relink}") from e
+
+
+def _say(e: SkillError, failed=None) -> None:
+    """What broke goes to `failed`, the caller that notes it; without one, to stderr."""
+    if failed:
+        failed(e)
+    else:
+        print(f"ccx: {e}", file=sys.stderr)
 
 
 def _skill_path(fn) -> str:
@@ -119,7 +145,7 @@ def _call(fn, *args, **kw) -> tuple:
     """Call a skill function with those of `kw` its signature takes -> (result, names left out). An older installed
     copy takes fewer; no error is read as a sign of that, so the function is called once and its own error comes out
     (#1565). One without a readable signature gets everything. None, {} or a default (_NOT_SAID) says nothing, so leaving
-    it out is not named."""
+    it out is not named. A ValueError is an answer (no rung is left), any other error a broken copy (#1757)."""
     try:
         params = inspect.signature(fn).parameters
     except (TypeError, ValueError):
@@ -129,10 +155,12 @@ def _call(fn, *args, **kw) -> tuple:
     left_out = [k for k, v in kw.items() if k not in params and v not in (None, {}, _NOT_SAID.get(k))]
     try:
         return fn(*args, **{k: v for k, v in kw.items() if k in params}), left_out
-    except TypeError as e:
+    except ValueError:
+        raise
+    except Exception as e:
         at = traceback.extract_tb(e.__traceback__)[-1]
         raise SkillError(f"the installed skill script {_skill_path(fn)} failed in {getattr(fn, '__name__', fn)}(): "
-                         f"TypeError: {e} (at {Path(at.filename).name}:{at.lineno}); {RELINK}") from e
+                         f"{type(e).__name__}: {e} (at {Path(at.filename).name}:{at.lineno}); {RELINK}") from e
 
 
 def _not_considered(fn, left_out: list[str]) -> dict:
@@ -144,13 +172,23 @@ def _not_considered(fn, left_out: list[str]) -> dict:
                               f"skill copy {_skill_path(fn)} is older and does not take them; {RELINK})"}
 
 
-def not_routine(p: Paths, agent: str, model: str, effort: str) -> str:
+def not_routine(p: Paths, agent: str, model: str, effort: str, failed=None) -> str:
     """The effort for a review or for work at risk critical: `effort`, or the model's weakest one, no weaker, that
-    priors.toml does not mark `routine` (a low effort whose ability is only guessed) when it is."""
-    try:
-        rows = [r for r in module(p, "routing").load_priors()["rungs"] if (r["agent"], r["model"]) == (agent, model)]
-    except Exception:  # noqa: BLE001 — no routing skill, or a broken copy: nothing is marked
-        return effort
+    priors.toml does not mark `routine` (a low effort whose ability is only guessed) when it is. Where the installed
+    table cannot be read (`failed`: see _say) or does not have that effort (an older copy), ccx's own table says (#1759)."""
+    rows = []
+    for at in (p, None):                         # the installed one, ccx's own
+        try:
+            with _asking(at):
+                own = _skill_file(None, "routing")
+                if not at and _skill_file(p, "routing").samefile(own):
+                    break
+                tr = module(p, "routing") if at else _load(str(own), str(p.hub))
+                rows = [r for r in tr.load_priors()["rungs"] if (r["agent"], r["model"]) == (agent, model)]
+                if any(r["effort"] == effort for r in rows):
+                    break
+        except SkillError as e:
+            _say(e, failed)
     marked = max((r["theta"] for r in rows if r["effort"] == effort and r.get("routine")), default=None)
     if marked is None:
         return effort
@@ -215,8 +253,10 @@ def pick(p: Paths, b: float, agents: list[str], tradeoff: str, verifiable: bool 
     """-> {rung, agent, model, effort, ladder:[rung...], p, advice, b}, and `not_considered` (a sentence) when an older
     installed skill copy could not take everything. With `allow`, raises ValueError when no allowed rung is left for
     `agents`. At risk critical never a `routine` rung (see `not_routine`)."""
-    tr = module(p, "routing")
-    pri, st = _listed(_priors(p, tr), allow, careful=risk == "critical"), tr.load_state()
+    with _asking(p):
+        tr = module(p, "routing")
+        pri, st = _priors(p, tr), tr.load_state()
+    pri = _listed(pri, allow, careful=risk == "critical")
     res, left_out = _call(tr.route, b, pri, st, agents, tradeoff=model_tradeoff(tradeoff), verifiable=verifiable,
                           max_escalations=max_escalations, mode=mode, kind=kind or task_kind(mode),
                           quota=known_quota(quota, p), risk=risk or "low")
@@ -352,8 +392,12 @@ def rated(p: Paths, agents: list[str]) -> list[str]:
 
 def ladder_after(p: Paths, rung: str, n: int) -> list[str]:
     """Next n stronger rungs of the same agent (escalation path for an explicit --model/--effort), then of the
-    agent it escalates to."""
-    tr = module(p, "routing")
+    agent it escalates to. SkillError when the installed skill breaks."""
+    with _asking(p):
+        return _ladder_after(module(p, "routing"), rung, n)
+
+
+def _ladder_after(tr, rung: str, n: int) -> list[str]:
     pri, st = tr.load_priors(), tr.load_state()
     agent = rung.split(":", 1)[0]
     th = lambda r: r["theta"] + st["offsets"].get(tr.rung_key(r), 0.0)   # noqa: E731
@@ -391,34 +435,33 @@ def _with_cli(fn, *args, cli: str):
 
 
 def mark_unavailable(p: Paths, agent: str, model: str) -> None:
-    tr = module(p, "routing")
-    with tr._Lock(tr.state_path()):
-        st = tr.load_state()
-        _with_cli(tr.mark_unavailable, st, agent, model, cli=cli_version(agent))
-        tr.save_state(st)
+    with _asking(p):
+        tr = module(p, "routing")
+        with tr._Lock(tr.state_path()):
+            st = tr.load_state()
+            _with_cli(tr.mark_unavailable, st, agent, model, cli=cli_version(agent))
+            tr.save_state(st)
 
 
-def _off(tr, st: dict, agent: str, model: str, failed=None, **cli) -> bool:
+def _off(p: Paths, tr, st: dict, agent: str, model: str, failed=None, **cli) -> bool:
     """The skill's `unavailable`. When it breaks (#1565) nobody knows whether a mark still counts, so every mark does:
-    a model this account was seen not to have is not started on a guess. `failed` gets the error; without it, stderr."""
+    a model this account was seen not to have is not started on a guess. `failed`: see _say."""
     try:
-        return _call(tr.unavailable, st, agent, model, **cli)[0]
+        with _asking(p):
+            return _call(tr.unavailable, st, agent, model, **cli)[0]
     except SkillError as e:
-        if failed:
-            failed(e)
-        else:
-            print(f"ccx: {e}", file=sys.stderr)
+        _say(e, failed)
         return f"{agent}:{model}" in (st.get("unavailable") or {})
 
 
 def is_unavailable(p: Paths, agent: str, model: str, failed=None) -> bool:
     """A mark made under another CLI version is dropped here, so routing stops skipping the model too. `failed`: see
-    _off."""
+    _say."""
     try:
         tr = module(p, "routing")
         st, cli = tr.load_state(), cli_version(agent)
         key = f"{agent}:{model}"
-        off = _off(tr, st, agent, model, failed, cli=cli)
+        off = _off(p, tr, st, agent, model, failed, cli=cli)
         if key in (st.get("unavailable") or {}) and not off:
             with tr._Lock(tr.state_path()):
                 st = tr.load_state()
@@ -457,7 +500,7 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None, failed
     An agent the table rates under another name (`rated_as`, dsh: #885) is looked up there; which models this account
     can use is still its own (`unavailable` is keyed by `agent`).
     `allow` (security.allowed_models, #1059): a function model -> bool; a model it refuses is not a candidate, and the
-    order of the others is as it was. None = every model may be. `failed`: see _off."""
+    order of the others is as it was. None = every model may be. `failed`: see _say."""
     tr = module(p, "routing")
     pri, st = tr.load_priors(), tr.load_state()
     rows = _rated_rungs(pri, agent)
@@ -469,7 +512,7 @@ def substitute(p: Paths, agent: str, model: str, effort: str, allow=None, failed
         return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
 
     def there(m):
-        return not _off(tr, st, agent, m, failed) and (allow is None or allow(m))
+        return not _off(p, tr, st, agent, m, failed) and (allow is None or allow(m))
 
     def usable(r):                                  # a replaced model only where the one that runs instead cannot
         new = r.get("replaced_by")
@@ -526,12 +569,14 @@ def as_able(p: Paths, agent: str, model: str, effort: str, to: str, allow=None,
     """The rungs of `to` in the price table that are at least as able as agent:model:effort and think at least as hard,
     the least able first: who may go on with a job without being weaker. None = the table does not rate one of the two
     agents' models, so they cannot be compared. `allow`: a function model -> bool (security.allowed_models).
-    `failed`: see _off."""
+    `failed`: see _say."""
     try:
-        tr = module(p, "routing")
-        pri, st = tr.load_priors(), tr.load_state()
-        rows, mine = _rated_rungs(pri, to), _rated_rungs(pri, agent)
-    except Exception:  # noqa: BLE001 — no routing skill, or a broken copy: nothing is rated
+        with _asking(p):
+            tr = module(p, "routing")
+            pri, st = tr.load_priors(), tr.load_state()
+            rows, mine = _rated_rungs(pri, to), _rated_rungs(pri, agent)
+    except SkillError as e:                         # nothing is rated
+        _say(e, failed)
         return None
     base, need = _ability(mine, model, effort), EFFORT_RANK.get(effort)
     if not rows or base is None:
@@ -541,7 +586,7 @@ def as_able(p: Paths, agent: str, model: str, effort: str, to: str, allow=None,
         return not (r.get("unmeasured") and not (st.get("counts") or {}).get(tr.rung_key(r)))
 
     def there(m):
-        return not _off(tr, st, to, m, failed) and (allow is None or allow(m))
+        return not _off(p, tr, st, to, m, failed) and (allow is None or allow(m))
     good = [r for r in rows if r["theta"] >= base and EFFORT_RANK.get(r["effort"], 9) >= (need or 0) and there(r["model"])
             and not (r.get("replaced_by") and there(r["replaced_by"]))]      # what `ccx models use` put in its place runs
     return [(r["model"], r["effort"]) for r in sorted(good, key=lambda r: not fresh(r))]
