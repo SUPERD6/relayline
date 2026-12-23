@@ -15,8 +15,10 @@ carries; and after a stop: seconds until ccx had control back, and which of the 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import shutil
 import statistics
 import sys
 import tempfile
@@ -35,7 +37,7 @@ TEXT = "ok"
 WAYS = ("headless", "acp")
 LONGER = "Write a story of 3000 words into story.txt in the current folder, then read it and correct it twice."
 STOP_AFTER_S = 3.0             # a run is stopped this long after its session opened
-SETTLE_S = 5.0                 # how long its processes get to be gone
+SETTLE_S = 5.0                 # how long its processes, and then its folder, get to be gone
 
 
 def family(pid: int) -> dict[int, str | None]:
@@ -54,11 +56,28 @@ def still_there(procs: dict[int, str | None]) -> list[int]:
             if runners.pid_alive(p) and runners.same_process(p, start) and not runners.unreaped(p)]
 
 
+@contextlib.contextmanager
+def folder():
+    """An empty temporary folder, removed at the end. Windows can hold one for a moment after the process that worked in
+    it ended: tried again until SETTLE_S is over, then it is named on stderr."""
+    d = tempfile.mkdtemp(prefix="ccx-compare-")
+    try:
+        yield d
+    finally:
+        end = time.monotonic() + SETTLE_S
+        shutil.rmtree(d, ignore_errors=True)
+        while os.path.exists(d) and time.monotonic() < end:
+            time.sleep(0.1)
+            shutil.rmtree(d, ignore_errors=True)
+        if os.path.exists(d):
+            print(f"compare_ways: could not remove {d}", file=sys.stderr)
+
+
 def one(agent: str, way: str, model: str, effort: str, cfg: dict, stop: bool, timeout: int) -> dict:
     name = f"{runners.command_name(agent)}.txt"
     task = LONGER if stop else f"Create a file {name} in the current folder that holds exactly this text: {TEXT}\n" \
                                "Do nothing else."
-    with tempfile.TemporaryDirectory(prefix="ccx-compare-", ignore_cleanup_errors=True) as d:
+    with folder() as d:
         work, state = Path(d, "work"), Path(d, "state")
         work.mkdir()
         state.mkdir()
