@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import folderhold, takeover, whereabouts
 from ..changed import is_test_file
-from ..config import load_config, paths
+from ..config import paths
 from ..testrules import edited_before, is_test_settings
 from ..transcript import VALUE, redact, redacted
 
@@ -305,12 +305,8 @@ def _line(a, tool: str, session: str, folder: Path) -> str:
     more = f" --mode {a.mode}" if a.mode else ""
     if a.autonomy:
         more += f" --autonomy {a.autonomy}"
-    elif a.project:                         # left out below: its level goes with it, or that of the folder when stricter
-        from .. import autonomy
-        from .delegation import plain_l0
-        p = paths()
-        levels = [autonomy.level_for(str(x), p)["level"] for x in (a.cwd, folder)]      # a.cwd: the project's folder
-        named += f" --autonomy {'L0' if plain_l0(p, load_config(p), folder) else min(levels)}"
+    elif getattr(a, "_level", None):        # for the --project that is left out below
+        named += f" --autonomy {a._level(folder)}"
     out, left, words = [], [], iter(getattr(a, "_typed", None) or ["run", "--carry-on", tool, "--to", a.to])
     for word in words:
         name, given, _ = word.partition("=")
