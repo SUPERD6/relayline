@@ -148,6 +148,25 @@ class TestSkillErrors(SkillCopy):
                 run = json.loads((self.p.runs / json.loads(r.stdout)["run_id"] / "run.json").read_text(encoding="utf-8"))
                 self.assertEqual((run["state"], run["attempts"][0]["ae_usd"]), ("finished", None))
 
+    def test_a_rung_without_a_price_costs_only_its_own(self):
+        """Another agent's: what was learned is still written, and other models keep their price."""
+        self.install("")
+        table = self.p.skills / "task-routing" / "data" / "priors.toml"
+        text = table.read_text(encoding="utf-8")
+        table.write_text(text.replace('theta = 2.5, price = "haiku"', "theta = 2.5"), encoding="utf-8", newline="")
+        self.assertNotEqual(text, table.read_text(encoding="utf-8"))
+        learn._load.cache_clear()
+        used = {"input_tokens": 1000}
+        self.assertGreater(learn.price_usd(self.p, "codex", LUNA, used), 0)
+        self.assertIsNone(learn.price_usd(self.p, "claude", "haiku", used))
+        record = {"route": {"b": 3}, "attempts": [{"agent": "codex", "model": LUNA, "effort": "low"}]}
+        self.assertEqual(len(learn.record_outcomes(self.p, record, True)), 1)
+
+    def test_a_price_the_person_wrote_wrong_is_unknown(self):
+        row = {"input": 1, "cached": 1, "output": 1, "cache_write_5m_mult": "x"}
+        with mock.patch.object(learn, "_own_prices", return_value=lambda agent, model: row):
+            self.assertIsNone(learn.price_usd(self.p, "mine", "m", {"input_tokens": 1}))
+
     def test_a_handoff_goes_on_without_a_pick(self):
         self.install(STATE)
         err = io.StringIO()

@@ -209,7 +209,7 @@ def _table(tr) -> dict:
     cannot be parsed does: not later, in the middle of the work (#1757)."""
     pri = tr.load_priors()
     for r in pri["rungs"]:
-        r["agent"], r["model"], r["effort"], r["price"], r["theta"] + 0.0
+        r["agent"], r["model"], r["effort"], r["theta"] + 0.0
     pri["prices"].keys()
     return pri
 
@@ -752,14 +752,12 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
     if not r and (model or "") not in named:
         r = next((r for r in rs if r["model"] in (model or "")            # "claude-opus-5-5" -> opus; a replacement's
                   and not r.get("guess_of")), None)                       # name is no such family: NEW-pro is another
-    key = r["price"] if r else named.get(model or "")
+    key = r.get("price") if r else named.get(model or "")
     pr = pri["prices"].get(key) if isinstance(key, str) else None
-    if pr and not _is_price(pr):    # unknown, not a crash after the work is done (#1757). Bad `usage` still raises: the
-        return None                 # ledger's repair leaves such a record out by it
     if not pr:                       # a provider can carry its own prices: [providers.<name>] prices."<model>"
         pr = _own_prices(p)(agent, model or "")
-        if not pr:
-            return None
+    if not _is_price(pr):           # unknown, not a crash after the work is done (#1757). Bad `usage` still raises: the
+        return None                 # ledger's repair leaves such a record out by it
 
     def flat(u: dict) -> float:
         w = u.get("cache_write_tokens", 0) or 0
