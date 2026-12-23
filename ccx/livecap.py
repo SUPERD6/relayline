@@ -77,27 +77,29 @@ def children(cli: str, session: str, cwd: Path, since: float, home: Path | None 
 
 
 def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: float, home: Path | None, kids: dict,
-                  price, unread: list) -> tuple[dict, float]:
+                  price, unread: list | None = None) -> tuple[dict, float]:
     """(the usage read back for an attempt that ended without its final usage line, with its own sub-agents' added,
     their USD): --max-usd counts them, and so does a normal end (#1734). The price is the cap's: Claude's each at its own
     model's, Codex's (their files are summed without a model) at the attempt's. Marks Codex's as counted in `kids`. With
     ids in `unread` the sum is a lower bound."""
     try:
         parts = children(cli, session, cwd, since, home, kids, counted=True, unread=unread) if session else []
+        usd = sum(price(x) or 0.0 for x in parts)
     except Exception:  # noqa: BLE001 — accounting must never break a run
-        parts = []
-        unread.append(session)
+        parts, usd = [], 0.0
+        if unread is not None:
+            unread.append(session)
     out = dict(usage)
     for _model, u, _requests in parts:
         for k, v in u.items():
             out[k] = (out.get(k) or 0) + v
-    return out, sum(price(x) or 0.0 for x in parts)
+    return out, usd
 
 
 def blind_note(n: int) -> str:
     from .agents.codex_log import UNKNOWN_FORM
-    return (f"{n} session(s) of its own sub-agents record {UNKNOWN_FORM}: no spending cap counts them (nor does "
-            "--max-usd), and the cost of this attempt is unknown")
+    return (f"{n} session(s) of its own sub-agents record {UNKNOWN_FORM} or cannot be read: no spending cap "
+            "counts them (nor does --max-usd), and the cost of this attempt is unknown")
 
 
 def session_now(record: dict, resumed: str | None, forking: bool) -> str | None:

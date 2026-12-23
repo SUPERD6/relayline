@@ -89,6 +89,30 @@ class TestStoppedWithSubAgents(tr.RecoverEnv):
                     self.counted(a)
                     self.assertEqual([t["output"] for t in rec["codex_children"].values()], [KID_OUT])
 
+    @pytest.mark.serial
+    def test_claude_that_ends_after_a_first_result(self):
+        """It printed a `result` and works on: that result's usage and price are the first turn's."""
+        env = {"FAKE_TRANSCRIPT_OUT": "900", "FAKE_CHILD_OUT": "9000", "FAKE_FIRST_TURN": "7"}
+        self.tiers("[defaults]\ntimeout_sec = 5\n")
+        for kind, status in (("timeout", "hang"), ("error", "vanish")):
+            with self.subTest(kind):
+                _, a = self.ended(*CLAUDE, **{**env, "FAKE_STATUS": status})
+                self.assertEqual((a["kind"], a["usage"]["output_tokens"], a["cost_usd"]), (kind, 9900, None))
+                self.counted(a, 9000)
+        _, a = self.ended(*CLAUDE, FAKE_FIRST_TURN="7", FAKE_STATUS="vanish")            # no transcript: a lower bound
+        self.assertEqual((a["usage"]["output_tokens"], a["usage_partial"]), (7, True))
+
+    def test_claudes_files_a_workflows_too_and_one_that_cannot_be_opened(self):
+        folder = self.work / "s1" / "subagents"
+        for n, where in enumerate((folder, folder / "workflows" / "wf_1")):
+            where.mkdir(parents=True)
+            row = {"type": "assistant", "message": {"id": f"m{n}", "model": "claude-sonnet", "usage": {"output_tokens": 10}}}
+            (where / f"agent-{n}.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+        (folder / "agent-shut.jsonl").mkdir()                       # reading a folder is an OSError everywhere
+        unread = []
+        usage, usd = livecap.with_children("claude", {"output_tokens": 1}, "s1", self.work, 0.0, None, {}, lambda part: 1.0, unread)
+        self.assertEqual((usage["output_tokens"], usd, unread), (21, 2.0, ["agent-shut"]))
+
     def test_a_look_that_breaks_costs_the_figure_not_the_run(self):
         own = {"input_tokens": 5, "output_tokens": 1}
         for cli in ("claude", "codex"):
@@ -97,3 +121,8 @@ class TestStoppedWithSubAgents(tr.RecoverEnv):
                     mock.patch("ccx.usage.codex_children", side_effect=AttributeError):
                 got = livecap.with_children(cli, own, "s1", self.work, 0.0, None, {}, lambda part: 1.0, unread)
             self.assertEqual((got, unread), ((own, 0), ["s1"]), cli)
+        with mock.patch("ccx.subagents.claude_children", return_value=[{"model": ["odd"], "usage": own}]):
+            unread = []
+            price = livecap.pricer(Paths(self.hub), "claude", "sonnet", 0.0)
+            self.assertEqual(livecap.with_children("claude", own, "s1", self.work, 0.0, None, {}, price, unread), (own, 0))
+            self.assertEqual(unread, ["s1"])

@@ -2173,11 +2173,11 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         recovered, partial = None, oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
         # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
         # final usage line and no price of its own: read back like a stopped one
-        lost = oc.kind == "error" and bool(oc.started_at) and oc.cost_usd is None
         used = any((oc.usage or {}).values())
-        # #1616: one that prints a result and goes on for another turn (Claude) can be stopped by the cap in it: that
-        # result's usage is the first turn's, the cap counted both
-        later_turn = used and agents.get(cli).turns_after_result and oc.kind == "max_usd"
+        # #1616, #1734: one that prints a result and goes on for another turn, or for its own sub-agents (Claude), can end
+        # in it: that result's usage is the first turn's
+        later_turn = used and agents.get(cli).turns_after_result and not livecap.over(cli, so)
+        lost = oc.kind == "error" and bool(oc.started_at) and (oc.cost_usd is None or later_turn)
         if (oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or lost) and (not used or later_turn):
             # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
             sid = oc.session_id or session
@@ -2214,6 +2214,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         session = oc.session_id or session
         codex_total = None
         blind = getattr(kids_watch, "blind", [])     # its own sub-agents' sessions whose usage cannot be read (#1564)
+        if recovered and recovered[0]:
+            blind = []                          # the last look, below, says it: with_children
         if recovered and cli == "codex":
             codex_total = recovered[1]          # already this attempt's own usage; remember the running total
             if codex_total and oc.session_id:
@@ -2256,7 +2258,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             oc.usage, extra_usd = livecap.with_children(
                 cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids,
                 livecap.pricer(p, to, spec["model"], t0), missed)
-            blind, partial = missed or blind, partial or bool(missed)
+            blind, partial = missed, partial or bool(missed)
             ae = None if ae is None else ae + extra_usd
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
