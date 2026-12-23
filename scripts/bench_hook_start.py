@@ -3,7 +3,8 @@
 Builds a fake hub and a fake project in a temporary folder (never a real hub; HOME is a temporary folder too),
 then runs the real command in a fresh Python process, with the hook time limit switched off, and prints
 (a) wall time from process start to exit and (b) the inclusive time of each step, as the median of several runs.
-Detached helper processes (archive, project scan, benchmark refresh) are not started; they are only counted.
+Detached helper processes (archive, project scan, benchmark refresh, the start summary of #1689) are not started;
+they are only counted. Without the start summary the hook does its counts and upkeep itself: the most it can take.
 
     python scripts/bench_hook_start.py --repo . [--runs 30,300,3000] [--repeat 7] [--case base|projects|tasks|all]
                                        [--bytecode] [--busy K]
@@ -189,7 +190,7 @@ def gen(root: Path, n: int, case: str) -> tuple[Path, Path, Path]:
 
 def child(repo: Path, hub: Path, home: Path, proj: Path) -> dict:
     env = {**os.environ, "CCX_HUB": str(hub), "HOME": str(home), "USERPROFILE": str(home), "CCX_NO_START_ARCHIVE": "1",
-           "CCX_NO_BENCH_REFRESH": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+           "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_START_SUMMARY": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     for k in ("CCX_ROLE", "CCX_HOOK_TIMEOUT_S", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME"):
         env.pop(k, None)
     t = time.perf_counter()
@@ -206,7 +207,7 @@ def child(repo: Path, hub: Path, home: Path, proj: Path) -> dict:
 def plain(repo: Path, hub: Path, home: Path, proj: Path) -> float:
     """The command as the hook runs it (`python ccx.py mem delta --as claude`), nothing instrumented: wall ms."""
     env = {**os.environ, "CCX_HUB": str(hub), "HOME": str(home), "USERPROFILE": str(home), "CCX_NO_START_ARCHIVE": "1",
-           "CCX_NO_BENCH_REFRESH": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+           "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_START_SUMMARY": "1", "PYTHONDONTWRITEBYTECODE": "1"}
     for k in ("CCX_ROLE", "CCX_HOOK_TIMEOUT_S", "CODEX_HOME", "CODEX_SQLITE_HOME", "CLAUDE_CONFIG_DIR", "DSH_HOME") + (
             ("PYTHONDONTWRITEBYTECODE",) if BYTECODE else ()):
         env.pop(k, None)

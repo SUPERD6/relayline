@@ -70,7 +70,8 @@ class TestWaitingCache(Env):
         self.assertEqual(list(p.state.glob("waiting-count.json*")), [])
 
     def test_session_start_uses_the_cache(self):
-        with mock.patch.object(ui, "waiting_hint", return_value=4) as hinted, \
+        from ccx import waitcount
+        with mock.patch.object(waitcount, "waiting_count", return_value=(4, time.time())) as hinted, \
              mock.patch.object(ui, "waiting", side_effect=AssertionError("counted at start")):
             from types import SimpleNamespace
             from ccx.commands.memory import cmd_mem

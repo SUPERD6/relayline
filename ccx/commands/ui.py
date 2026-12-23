@@ -6,12 +6,13 @@ import os
 import sys
 from pathlib import Path
 
-from .. import desk_seen, ui
+from .. import desk_seen
 from ..config import paths
 from .common import _out
 
 
 def _serve(p, project, days: float, a) -> int:
+    from .. import ui            # the web UI (http.server, email, ssl): only for the page, not to register (#1686)
     workbench = getattr(a, "workbench", False)
     if workbench and a.export:
         print("--workbench is a live page only: use --export without it for a snapshot", file=sys.stderr)
