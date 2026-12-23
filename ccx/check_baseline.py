@@ -11,7 +11,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
-from .runners import exe_path, real_objects
+from .runners import git_exe, real_objects
 
 LOG_BYTES = 256 * 1024                 # per stream, per check
 BASELINE_FAILED = "check_baseline_failed"
@@ -70,7 +70,7 @@ def _git(root: Path, *args: str) -> str:
     # Read as bytes and decode here: text mode would turn a CR inside a `-z` name into LF (#1018, like #1007), so
     # only the other commands get the newline translation text mode did. Only a separate `-z` argument counts as
     # the `-z` kind (not `--null`, not a short option bundled as `-zs`).
-    result = subprocess.run([exe_path("git"), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL,
+    result = subprocess.run([git_exe(root), *args], cwd=root, capture_output=True, stdin=subprocess.DEVNULL,
                             timeout=60, env=real_objects({**os.environ, "GIT_OPTIONAL_LOCKS": "0"}))
     if result.returncode:
         raise OSError(f"git {args[0]} failed (exit {result.returncode})")
@@ -291,6 +291,12 @@ class Checks:
             kwargs["stop_file"] = self.stop_file
         check = self.runner(cmd, self.cwd, self.timeout, log_dir=self.run_dir,
                             log_name=f"check.{len(checks) + 1}", **kwargs)
+        for k in ("git_config_changed", "git_held"):
+            if check.get(k):                 # from run_check itself, where no run compares
+                self.record[k] = sorted({*check[k], *(self.record.get(k) or [])})
+        if self.record.get("git_held"):      # #1656: the check changed git's settings: no git here from now on
+            checks.append(check)
+            return check
         if self.snapshot is not None:        # at once: a baseline run, the review and the closing all come after
             self.tree = self.snapshot(self.cwd)
         checks.append(check)

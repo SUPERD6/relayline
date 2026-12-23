@@ -9,10 +9,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import config, demo, oslock
+from . import config, demo, holds, oslock
 from .handoff_store import Rejected, init, validate_id
 from .mcp_jobs import OURS
-from .runners import exe_path, which
+from .runners import git_exe, which
 
 MARK = "ccx-practice.txt"
 LOCK = "setup.lock"
@@ -83,13 +83,14 @@ def _set_up(folder: Path, mark: Path, actor: str, ask: bool, agree: bool) -> tup
         "GIT_CEILING_DIRECTORIES": os.pathsep.join((str(folder), str(folder.parent))),      # never up into a repository that the folder lies in
         "CCX_AB_RATE": "0", "CCX_NO_BENCH_REFRESH": "1", "CCX_NO_QUOTA_PROBE": "1", "CCX_NO_LOCATE": "1", "CCX_NO_AUTO_ARCHIVE": "1",
         "CCX_PRACTICE": "run the command of this practice server once more with --agree at its end"})
-    if subprocess.run([exe_path("git"), "rev-parse", "--verify", "-q", "HEAD"], cwd=project, capture_output=True,
-                      stdin=subprocess.DEVNULL).returncode or not (project / ".git").exists():       # also after a first start cut short
+    if not holds.held(project, "git") and (                    # #1656: a job here got it held, so it has begun before
+            subprocess.run([git_exe(project), "rev-parse", "--verify", "-q", "HEAD"], cwd=project, capture_output=True,
+                           stdin=subprocess.DEVNULL).returncode or not (project / ".git").exists()):   # also after a first start cut short
         (project / "README.md").write_text("A project to practise on.\n", encoding="utf-8")
         for name, code in (("passes", "print('ok')"), ("fails", "raise SystemExit('practice: this check always fails')")):
             (project / f"{name}.py").write_text(code + "\n", encoding="utf-8")
         for args in (["init", "-q"], ["add", "README.md", "passes.py", "fails.py"], ["commit", "-qm", "start"]):
-            _run(exe_path("git"), *args, cwd=project)
+            _run(git_exe(project), *args, cwd=project)
     store = state / "receipts.sqlite3"
     if not store.is_file() or not store.stat().st_size:
         init(state, ROOM, project, sorted({made_for, *PLAYED}))

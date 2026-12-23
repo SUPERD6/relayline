@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
+from . import holds
 from .workspace import _git, worktree_repo
 
 # what ends a lane's session: the next piece then starts a new one
@@ -65,7 +66,7 @@ def used(rec: dict) -> int:
 def commit_block(rec: dict) -> str | None:
     """Inside a ccx worktree, one commit per piece, so a piece is undone with `git revert <sha>` there."""
     cwd = rec.get("cwd") or ""
-    if rec.get("mode") != "write" or worktree_repo(cwd) is None:
+    if rec.get("mode") != "write" or worktree_repo(cwd) is None or holds.held(cwd, "git"):      # held: #1656
         return None
     wt = Path(cwd)
     _, dirty = _git(wt, "status", "--porcelain")

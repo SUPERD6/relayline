@@ -8,7 +8,7 @@ import time
 
 from pathlib import Path
 
-from .. import hooktimeout, leadmodel, learn, memory
+from .. import hooktimeout, leadmodel, learn, memory, runners
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads, start_notices
 from ..handoff_files import FRESH_PROMPT, paste_line
@@ -761,6 +761,7 @@ def _unfinished_tasks(git=None) -> str:
         spec = importlib.util.spec_from_file_location("ccx_checkpoint", script)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        mod.subprocess = runners.AsksFirst()              # #1656
         own_root = getattr(mod, "root", None)
         if git is not None and git.cwd == Path.cwd().resolve() and callable(own_root):
 

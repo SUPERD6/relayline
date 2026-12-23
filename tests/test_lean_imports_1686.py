@@ -4,6 +4,7 @@ command, and none of the four hooks (mem delta, turn, lead --hint, the StopFailu
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -165,6 +166,9 @@ print(json.dumps(out))
 """
 
 
+OF_HOLDS = {"ccx.holds.fingerprints", "ccx.holds.now_there"}
+
+
 class TestEachCommandAloneMissesNothing(unittest.TestCase):
     """A table another module fills when it is imported (holds.fingerprints from repofiles) is as full with only the
     command's own module as with every one: a command run alone does not quietly do a step less (#1760)."""
@@ -180,4 +184,16 @@ class TestEachCommandAloneMissesNothing(unittest.TestCase):
         for mod in commands.NAMES:
             with self.subTest(module=mod):
                 alone = self.tables(mod)
+                if mod != "held":                        # see the test below
+                    alone = {k: n for k, n in alone.items() if k not in OF_HOLDS}
                 self.assertEqual({k: (n, full[k]) for k, n in alone.items() if k in full and n != full[k]}, {})
+
+    def test_only_who_fills_the_tables_of_holds_asks_for_what_is_in_them(self):
+        """Since #1656 nearly every command has ccx/holds.py: git is started through it, for a kind (`git`) that is in
+        neither table. The functions that read them are called by repofiles, which fills them, and by `ccx held`, which
+        imports it for that; whoever else calls one has to import it too."""
+        reads = re.compile(r"\bholds\.(?:fingerprints|now_there|content|there|let_go|looked)\b")
+        users = {f.relative_to(ROOT / "ccx").as_posix() for f in (ROOT / "ccx").rglob("*.py")
+                 if any(reads.search(x.partition("#")[0]) for x in f.read_text(encoding="utf-8").splitlines())}
+        self.assertEqual(users, {"repofiles.py", "commands/held.py"})
+        self.assertNotIn(0, [self.tables("held")[k] for k in OF_HOLDS])

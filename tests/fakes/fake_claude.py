@@ -159,6 +159,8 @@ if model and model in os.environ.get("FAKE_UNSUPPORTED_CLAUDE", "").split(","): 
     sys.exit(1)
 if mode == "blocked" or (mode == "blocked_then_done" and not resuming) or         model in (os.environ.get("FAKE_BLOCK_MODELS") or "").split(","):
     status = "blocked"
+if mode == "failed":
+    status = "failed"
 split_if = os.environ.get("FAKE_SPLIT_IF")
 if split_if and split_if in prompt:
     status = "blocked"

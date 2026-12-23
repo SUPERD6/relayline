@@ -80,6 +80,7 @@ tools = [
     "credential_guard",
     "deny_marks",
     "ghpriv",
+    "gitconfig",
     "lead",
     "metering",
     "pickable",

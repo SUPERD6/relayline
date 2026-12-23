@@ -305,7 +305,7 @@ def test_every_git_call_of_these_modules_reads_the_objects_themselves():
             if not (isinstance(c, ast.Call) and ast.unparse(c.func) in ("subprocess.run", "subprocess.Popen")):
                 continue
             argv = ast.unparse(c.args[0]) if c.args else ""
-            if "exe_path('git')" not in argv or "'fetch'" in argv:
+            if "git_exe(" not in argv or "'fetch'" in argv:
                 continue
             calls += 1
             env = next((ast.unparse(k.value) for k in c.keywords if k.arg == "env"), "")

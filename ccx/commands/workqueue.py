@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
+from .. import decisions, gitconfig, grants, holds, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
 from ..assessment import assess
 from ..budget_hold import Holds
 from ..config import load_config, paths
@@ -24,6 +24,7 @@ from ..stop import DispatchStopped, queue_runner
 from ..verdicts import receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve, user_file
+from ..gitconfig import said_held
 
 
 def cmd_q(a) -> int:
@@ -473,6 +474,8 @@ def _tree_fields(rec: dict) -> tuple[dict, str | None]:
     cwd = str(canonical(cwd))
     from ..lanes import commit_block
     from ..workspace import _git
+    if holds.held(cwd, "git"):                            # #1656: no git there now; the work is not accepted either
+        return {"worktree": cwd, "branch": None, "verdict": None}, None
     sha = commit_block(rec)
     _, branch = _git(Path(cwd), "rev-parse", "--abbrev-ref", "HEAD")
     return {"worktree": cwd, "branch": branch or None, "verdict": None}, sha
@@ -615,7 +618,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
-            return {"id": it["id"], "split_into": kids}
+            out = {"id": it["id"], "split_into": kids}
+            gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
+            return out
         attempt, why = _settle(rec)
         fields.update(wq.outcome(it, attempt, cfg))
         if why:
@@ -628,6 +633,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             out["for_the_person"] = res["for_the_person"]
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
+        gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
         if route.get("not_considered"):                  # an older installed task-routing copy (#1565)
             out["not_considered"] = route["not_considered"]
         if unknown or it.get("cost_unknown"):
@@ -657,6 +663,17 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
+        if isinstance(e, holds.Held) and not isinstance(rec, dict) and (not live or _dropped_empty_run(p, live)):
+            # #1656: a person has to look at the repository first. The piece never started: no failure of it
+            why, left = str(e), {}
+            try:
+                if live:
+                    _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why))
+            except OUT_OF_REACH as e2:
+                left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
+            if got is not None:
+                got["stop"] = {"stopped": "held", "ask": why}
+            return {"id": it["id"], "skipped": why, **left}
         why = f"{type(e).__name__}: {e}"[:300]
         if isinstance(e, OUT_OF_REACH):
             if finished:                 # the piece stays `doing` with this run as `live`: that is where resume looks
@@ -751,6 +768,8 @@ def _budget_stop(q, batch):
 
 def _backpressure(kind: str, rec: dict | None) -> dict:
     rid = (rec or {}).get("run_id")
+    if (rec or {}).get("git_held"):
+        return {"stopped": "backpressure", "kind": kind, "run": rid, "ask": said_held(rec["git_held"])}
     if kind == "env":
         return {"stopped": "backpressure", "kind": kind, "run": rid,
                 "ask": "a run's sub-agent could not start a process on this machine (an environment problem, see "
@@ -1222,6 +1241,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
 
 
 def _run(a, root: Path) -> int:
+    if getattr(a, "q_cmd", None) == "resume":
+        holds.free(root, "git")             # #1656: before a piece is touched: its finished work is committed with git
     if getattr(a, "bg", False):
         if getattr(a, "retry", None) is not None:
             p = paths()
