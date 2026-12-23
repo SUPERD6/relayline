@@ -104,12 +104,12 @@ def _started_by_ccx(f: Path, deadline: float = float("inf")) -> bool:
     return False
 
 
-def find(folders: list[Path], deadline: float, skip=frozenset(), above=()):
+def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every=False):
     since, rows, seen = time.time() - tk.MAX_AGE_S, [], set()
     for group in (folders, above):                      # apart: a busy folder further up does not crowd this one out
         new = [x for x in conversations(group, since) if x[3] not in seen] if group else []
         seen.update(x[3] for x in new)                  # opened in both: this workspace's own
-        rows += new[:MAX_ROWS]
+        rows += new[:None if every else MAX_ROWS]
     for mtime, size, f, cid, opened in sorted(rows, key=lambda x: x[0], reverse=True):
         tk.check(deadline)
         if cid not in skip and not _started_by_ccx(f, deadline):
@@ -159,8 +159,10 @@ def _where(st: dict, e: dict) -> None:
             continue
         if c.get("name") in FILES:
             tk.changed(st, (args.get("Path"),))
-        elif isinstance(args.get("Cwd"), str) and args["Cwd"]:
-            st["cwd"] = args["Cwd"]
+        elif "CommandLine" in args:
+            to = args["Cwd"] if isinstance(args.get("Cwd"), str) else ""
+            tk.ran_in(st, to)
+            st["cwd"] = to or st["cwd"]
 
 
 def _prompt(line: bytes) -> bool:

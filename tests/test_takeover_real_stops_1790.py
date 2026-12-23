@@ -164,7 +164,9 @@ class TestOpenedFurtherUp(Tree):
         for i, lines in enumerate(([*edit(self.two / "a.py"), *edit(self.one / "b.py")],
                                    [*self.ran(f"cd {self.two} && make"), *self.ran("make")],     # half of them is not most
                                    [*self.ran(f"cd {self.two} && make") * 3, *self.ran("cd src && make")],
-                                   [*self.ran(f"cd {self.two / 'not-there'} && make")], edit(plan))):
+                                   [*self.ran(f"cd {self.two / 'not-there'} && make")], edit(plan),
+                                   # work here by commands alone, and one note written into another folder
+                                   [*self.ran("make") * 2, *edit(self.two / "notes.md", "Write"), *self.ran("make")])):
             self.in_one(*lines, QUOTA_CLAUDE, sid=f"{i}" + S2[1:])
             with mock.patch.dict(self.env, {"HOME": str(plan.parents[2]), "USERPROFILE": str(plan.parents[2])}):
                 out = self.at(self.one)
@@ -213,11 +215,30 @@ class TestOpenedFurtherUp(Tree):
             self.assertEqual(r.returncode, 0, r.stderr)
             return r.stdout
         self.assertIn("No unfinished work seen here", listed())
+        self.assertIn("No unfinished work seen here", listed(CLAUDECODE="1", CLAUDE_CODE_SESSION_ID=CSID))
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE), folder=self.plain, age=HOUR, sid=S2)
         self.claude(claude_lines(*TOOL, QUOTA_CLAUDE), folder=self.plain, age=HOUR)
         out = listed(CLAUDE_CODE_SESSION_ID=CSID)
         self.assertIn(S2, out)
         self.assertNotIn(CSID, out)
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "handoff", "--unfinished", "--to", "codex"],
+                           cwd=self.plain, env={**self.env, "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": CSID},
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertIn(f"--session {S2} --to codex --print", r.stdout)              # asked from Claude, for Codex
+        self.assertNotIn(CSID, r.stdout)
+
+    def test_the_list_has_no_limit_on_how_many_files_it_looks_at(self):
+        for i in range(45):                                                       # newer ones about other folders
+            self.codex(codex_lines(*WORK, DONE_CODEX, cwd=str(self.one)), name=f"rollout-7-{i}.jsonl", age=60 + i)
+        self.codex(codex_lines(*WORK, QUOTA_CODEX, cwd=str(self.two)), name="rollout-8.jsonl", age=HOUR)
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "handoff", "--unfinished", "--to", "claude"],
+                           cwd=self.two, env=self.env, capture_output=True, text=True, encoding="utf-8")
+        self.assertIn("1. codex", r.stdout, r.stderr)
+
+    def test_the_list_takes_no_other_task(self):
+        r = subprocess.run([sys.executable, str(self.ccx_entrypoint), "handoff", "--unfinished", "--next", "x"],
+                           cwd=self.two, env=self.env, capture_output=True, text=True, encoding="utf-8")
+        self.assertIn("--unfinished only lists", r.stdout + r.stderr)
 
     def test_a_worktree_of_this_project_is_not_somewhere_else(self):
         wt = self.up / "one-wt"
@@ -225,7 +246,23 @@ class TestOpenedFurtherUp(Tree):
         wt.mkdir()
         (wt / ".git").write_text(f"gitdir: {self.one / '.git' / 'worktrees' / 'one-wt'}\n", encoding="utf-8")
         self.in_one(*tool("Bash"), QUOTA_CLAUDE, cwd=wt)
-        self.assertNotIn(AWAY, self.at(self.one))
+        self.in_one(*edit(wt / "a.py"), *edit(self.two / "note.md"), QUOTA_CLAUDE, sid=S2)
+        out = self.at(self.one)
+        self.assertIn(TWO, out)
+        self.assertNotIn(AWAY, out)
+
+    def test_codex_one_look_somewhere_else_is_not_working_there(self):
+        run = lambda d: {"type": "response_item", "payload": {                   # noqa: E731
+            "type": "function_call", "name": "shell", "arguments": json.dumps({"command": ["ls"], **d})}}
+        there = {"workdir": str(self.two)}
+        for sid, runs, away in ((S2, [{}, {}, there], False), (S3, [there, {}, there], True)):
+            meta, *rest = codex_lines({"type": "turn_context", "payload": {"cwd": str(self.one)}}, *map(run, runs),
+                                      QUOTA_CODEX, cwd=str(self.one))
+            meta["payload"]["id"] = sid
+            self.codex([meta, *rest], name=f"rollout-6-{sid}.jsonl")
+            out = self.at(self.one, "claude")
+            self.assertIn("codex's session in this folder stopped mid-task", out)
+            self.assertEqual(AWAY in out, away, runs)
 
     def test_places_go_first_to_what_stopped_at_work_here(self):
         self.in_one(*edit(self.one / "a.py"), QUOTA_CLAUDE, ask="the real one", sid=S2, age=9 * HOUR)
@@ -567,6 +604,7 @@ class TestMoreThanOneConversation(Base):
         self.assertIn("the newest", first)
         self.assertIn("the second", first)
         self.assertNotIn("the older one", first)
+        self.assertIn("Older ones may be unfinished too; to list them all: `ccx handoff --unfinished", first)
         self.assertIn("the older one", second)
         self.assertNotIn(TWO, second)
         self.assertNotIn("mid-task", self.delta("codex"))

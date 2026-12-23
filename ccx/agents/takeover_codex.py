@@ -93,11 +93,11 @@ def _main(f: Path, here) -> tuple[str, str] | None:
     return str(meta.get("id") or meta.get("session_id") or ""), opened
 
 
-def find(folders: list[Path], deadline: float, skip=frozenset(), above=()):
+def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every=False):
     from ..config import codex_home
     from ..transcript import _resolved
     here = {_resolved(x): x for x in (*above, *folders)}
-    for mtime, size, f in _files(codex_home(), time.time())[:MAX_HEADERS]:
+    for mtime, size, f in _files(codex_home(), time.time())[:None if every else MAX_HEADERS]:
         tk.check(deadline)
         got = _main(f, here)
         if got is not None and got[0] not in skip:
@@ -147,7 +147,9 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
         elif kind == "response_item" and typ in ("function_call", "custom_tool_call", "local_shell_call"):
             name = str(pl.get("name") or "")
             st["work"] = st["work"] or name not in NOT_WORK
-            _where(st, pl)
+            named = _where(st, pl)
+            if name not in NOT_WORK and name != "apply_patch":
+                tk.ran_in(st, named)
             if name in ASK and st["turn"] == "open":
                 st["turn"] = "asking"
         elif kind == "response_item" and typ in ("function_call_output", "custom_tool_call_output"):
@@ -183,8 +185,9 @@ def _name(st: dict, pl: dict) -> None:
         st["key"] = str(pl.get("turn_id") or st["key"])
 
 
-def _where(st: dict, d: dict) -> None:
-    """The files a call or its result names as changed, and the folder a command ran in."""
+def _where(st: dict, d: dict) -> str:
+    """Note the files a call or its result names as changed, and the folder a command ran in; -> that folder, "" when
+    it names none."""
     if isinstance(d.get("changes"), dict):
         tk.changed(st, d["changes"])
     args = d.get("arguments") or d.get("input") or d.get("action")
@@ -194,10 +197,12 @@ def _where(st: dict, d: dict) -> None:
         for x in text if isinstance(text, list) else (text,):
             if isinstance(x, str) and "*** " in x:
                 tk.changed(st, (m.strip() for m in _PATCHED.findall(x)))
+    named = ""
     for src in (d, args if isinstance(args, dict) else {}):
         cwd = src.get("workdir") or src.get("cwd") or src.get("working_directory")
         if isinstance(cwd, str) and cwd:                # from the turn's own folder, not the last command's
-            st["cwd"] = str(Path(st.get("base") or "", cwd))
+            st["cwd"] = named = str(Path(st["base"], cwd))
+    return named
 
 
 def _rate_full(windows: list | None) -> bool:

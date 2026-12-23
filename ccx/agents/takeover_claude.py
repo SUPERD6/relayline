@@ -81,14 +81,14 @@ def _main_here(f: Path, here, deadline: float = float("inf")) -> str:
     return opened
 
 
-def find(folders: list[Path], deadline: float, skip=frozenset(), above=()):
+def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every=False):
     from ..config import claude_home
     from ..transcript import _resolved, claude_project_dirs
     here = {_resolved(x): x for x in (*above, *folders)}
     files, home, now = [], claude_home(), time.time()
     for group in (folders, above):                      # apart: a busy folder further up does not crowd this one out
         dirs = dict.fromkeys(d for x in group for d in claude_project_dirs(x, home))
-        files += tk.recent_files((e for d in dirs for e in tk.jsonl_entries(d)), "", now)[:MAX_FILES]
+        files += tk.recent_files((e for d in dirs for e in tk.jsonl_entries(d)), "", now)[:None if every else MAX_FILES]
     for mtime, size, f in sorted(dict.fromkeys(files), key=lambda x: x[0], reverse=True):
         tk.check(deadline)
         opened = "" if f.stem in skip else _main_here(f, here, deadline)
@@ -142,7 +142,7 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
                         tk.ran_in(st, _went(c["input"].get("command")))
             elif text.strip() and not (text.strip() == NO_REPLY and msg.get("model") == "<synthetic>"):
                 st["turn"] = "done"
-        st["cwd"] = cwd or st["cwd"]                    # after `begin`, which keeps the folder of the turn before
+        st["cwd"] = st["base"] = cwd or st["cwd"]     # after `begin`, which keeps the folder of the turn before
     return st
 
 

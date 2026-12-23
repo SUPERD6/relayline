@@ -33,8 +33,11 @@ def cmd_handoff(a) -> int:
     if getattr(a, "unfinished", False):     # read-only: what the takeover notice had no place for
         from .. import takeover
         from .common import lead_session_id
-        me = a.to if takeover.known(a.to) else _caller(None)
-        print(takeover.unfinished(me, (a.skip_session or [lead_session_id(me) or ""])[0], here, paths()))
+        if a.from_transcript or a.file or a.text or a.next or getattr(a, "print", False) or getattr(a, "ack", None):
+            raise ValueError("--unfinished only lists: use it with --to, --cwd and --skip-session alone")
+        by = _caller(None)
+        asking = {*(a.skip_session or ()), lead_session_id(by) or ""} - {""}
+        print(takeover.unfinished(a.to or by, frozenset(asking), here, paths()))
         return 0
     if getattr(a, "ack", None):
         by = a.by or _caller(None)
