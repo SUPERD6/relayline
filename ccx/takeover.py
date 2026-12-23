@@ -101,11 +101,13 @@ class Reader:
     parent_env: variables set when this tool started the current process (its own session is then busy waiting
         on this one, not stopped): that tool is skipped.
     state(lines) -> dict: `read`'s answer from these lines alone, for ccx/whereabouts.py, which reads a file whole.
-        It notes with `did` what the turn did and where. Without it `ccx run --carry-on` refuses the tool."""
+        It notes with `did` what the turn did and where. Without it `ccx run --carry-on` refuses the tool.
+    settle(file, st, deadline): calls `over` for what `going` holds and another file shows to have ended (optional)."""
     find: Callable
     read: Callable
     parent_env: tuple = ()
     state: Callable | None = None
+    settle: Callable | None = None
 
 
 class _Late(Exception):
@@ -345,17 +347,21 @@ def woken(st: dict) -> None:
 
 
 def wakes(st: dict) -> bool:
-    """The last turn ended with words while something it started runs on that will wake the model."""
-    return st["turn"] == "done" and any(x["now"] and x["wakes"] for x in st["going"].values())
+    """The last turn ended, with words or on a limit or an error, while something it started runs on that will wake the
+    model. (Stopped by the person, it is woken as well; what they stopped is not offered to the next one, only asked
+    about by `ccx run --carry-on`.)"""
+    return st["turn"] in ("done", "stopped") and any(x["now"] and x["wakes"] for x in st["going"].values())
 
 
-def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callable, waits: tuple[bytes, ...] = ()) -> dict:
+def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callable, waits: tuple[bytes, ...] = (),
+              settle: Callable | None = None) -> dict:
     """What `Reader.read` returns, for a file of JSON lines. `state(lines)`: a reader's own parsing; `read_end(size)`
     -> (state of the file's last turn, were it `size` bytes long; where the earliest turn begins of those it read,
     needed only when that state `looks_back`). While it does, the file is read again as if it ended there. `waits`: what
-    a line holds that says something runs on; a finished turn counts as finished when the last TAIL bytes hold none."""
+    a line holds that says something runs on; a finished turn counts as finished when the last TAIL bytes hold none.
+    `settle(st)`: see `Reader`."""
     st = state(tail(fh, size, GLANCE)[1])
-    if settled(st) and not (st["turn"] == "done" and _holds(fh, size, waits)):
+    if settled(st) and not (st["turn"] in ("done", "stopped") and _holds(fh, size, waits)):
         return st
     st, at = read_end(size)
     left, seen, end = st["before"], st, size
@@ -372,8 +378,10 @@ def last_turn(fh, size: int, deadline: float, state: Callable, read_end: Callabl
         cut = left["why"] == "cut"                      # maybe the person's own stop: a limit hit later changes nothing
         st.update(left, work=True, marks=st["marks"] or seen["marks"], key=left["key"] or f"@{end}",
                   turn="open" if cut else st["turn"], why="cut" if cut else st["why"] or left["why"])
+    if st["going"] and settle:
+        settle(st)
     if wakes(st):
-        st.update(turn="open", why="left")
+        st.update(turn="open", why="left" if st["turn"] == "done" else st["why"])
     return st
 
 
