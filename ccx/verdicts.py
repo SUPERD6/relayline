@@ -7,8 +7,8 @@ import time
 from pathlib import Path
 
 from . import learn, ledger, oslock
-from .assessment import check_status, review_status, task_program
-from .coverage import reviewed_ok
+from .assessment import assess, check_status, review_status, task_program
+from .coverage import reviewed_ok, text
 from .config import Paths
 from .ledger import write_record as _write_record
 
@@ -19,12 +19,38 @@ SOFT_AFTER_H = 12.0          # a finished run nobody judged for this long, with 
 REASONS = ("unfinished", "wrong", "overreach", "other")
 
 
-def unverified_write(record: dict, facts: dict) -> bool:
-    """A reported write needs a passed check, independent review or explicit lead acceptance; one that --max-usd
-    stopped before a step needs the acceptance, as accept.evidence has it (#1367)."""
-    return (record.get("mode") == "write" and facts["decision"] != "accepted"
-            and (bool(record.get("max_usd")) or facts["review"] != "passed"
-                 and facts["check"] not in ("passed", "weak", "self_checked")))
+def evidence(record: dict) -> str | None:
+    """What says a piece's work is right: its check passed, its review passed, or your verdict. None = nothing.
+    The one answer to that: `q run` and `q resume` settle a piece with it (unverified_write), `q accept` and
+    `q done` of several pieces ask it too."""
+    said = assess(record)
+    if said["decision"] == "accepted":
+        return "your verdict: ok"
+    if record.get("max_usd"):           # P0-15: --max-usd stopped a step (its review, say): only your verdict counts
+        return None
+    # A self-written, edited or otherwise weak check stays evidence: an ordinary run. #774: one that may have run a
+    # program the run brought in is none
+    if said["check"] in ("passed", "self_checked", "weak") and not record["check"].get("program_from_task_dir"):
+        c = record["check"]
+        cov, note = text(c.get("covers")), task_program(c)
+        return f"check passed{f' ({cov})' if cov else ''}: {c.get('cmd')}{f' ({note})' if note else ''}"
+    if said["review"] == "passed":      # an independent one: the writer's own vendor is no evidence (#1796)
+        return "review passed"
+    return None
+
+
+def unverified_write(record: dict) -> bool:
+    """A write that ended with no evidence: the queue keeps it, and what depends on it, for the lead's acceptance."""
+    return record.get("mode") == "write" and evidence(record) is None
+
+
+def check_not_counted(record: dict | None) -> str:
+    """Why a check that passed was no evidence for this work, "" when that is not what it lacks. For the lead: without
+    it, the piece looks stuck although its check passed."""
+    if not record or evidence(record) is not None or check_status(record) != "weak":
+        return ""
+    return (f"its check passed but is not counted: {task_program(record['check'])}"
+            if record["check"].get("program_from_task_dir") else "")
 
 
 def receipt_matches(p: Paths, expected: dict, receipt: dict, run_id: str) -> bool:
@@ -147,7 +173,6 @@ def soft_verdicts(p: Paths, min_age_h: float = SOFT_AFTER_H, now: float | None =
             continue
         why = "ccx check passed"
         if check.get("covers"):
-            from .coverage import text
             why += f" ({text(check['covers'])})"
         if rev == "passed":
             why += ", review passed"

@@ -70,7 +70,9 @@ worked in. ccx looks there before the check runs (`ccx/check_programs.py`):
   labelled: something the check starts may use it.
 - `passed` and `exit` say what the command did, but a pass with either field is weak evidence: the headline is
   `UNVERIFIED` until a review by another vendor passed, `[review] mode = auto` asks for one, and the automatic merge
-  leaves it to you.
+  leaves it to you. With `program_from_task_dir` and nothing else to go by, a queued write is `unverified`, for `ccx q run`
+  as for `ccx q accept`: what depends on it waits, and `ccx q ls` says why, until you have read that program and typed
+  `ccx q accept <id>`.
 
 A committed, unchanged file is neither (compared the way git does, so line-ending conversion does not count). "Since the
 run began" is the run's start snapshot, with the program files that lay in the task directory then, git-ignored ones too;
