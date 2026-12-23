@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import allowlist, fence, learn, ledger
+from .assessment import task_program
 from .changed import (CODE_SUFFIXES, UNTRACKED_READ_CHARS, _git, _norm, _per_file, changes, cut_note,  # noqa: F401
                       diff_base, edited_tests, is_test_file)                      # (moved there, #1589)
 from .fixrounds import fix_rounds
@@ -421,6 +422,8 @@ def weak_reason(p: Paths, rc: dict, record: dict, now: float | None = None, cwd:
         why = "existing tests edited: " + ", ".join(edited[:3])
     elif check.get("weak"):
         why = "weak check: this acceptance command let wrong work through before"
+    elif task_program(check):
+        why = "weak check: " + task_program(check)
     elif not check:
         res = record.get("result") or {}
         why = ("only the sub-agent's own check" if res.get("verification", "not-run") not in ("", "not-run")
@@ -595,7 +598,8 @@ def with_room_first(p: Paths, cfg: dict, cands: list[tuple[str, str, str]]) -> t
     seen: dict = {}
 
     def rank(agent: str, model: str, effort: str) -> tuple[int, str]:
-        key = (agent, *available._groups(agent, [model]))    # judged for the quota this model uses, not the tiers'
+        # judged for the quota this model uses, not the tiers'
+        key = (agent, model) if available.by_model(p, cfg, agent) else (agent,)
         if key not in seen:
             seen[key] = available.row_for(p, cfg, agent, model)
         if seen[key]["usable"] == "no":
@@ -970,6 +974,12 @@ def must_needs_repro(rc: dict) -> str:
     return v if v in ("downgrade", "confirm") else "off"
 
 
+def repro_for(rc: dict, check: dict, edited, self_checked) -> str:
+    """must_needs_repro for this run: "off" where ccx's own check is no strong evidence."""
+    strong = check.get("passed") and not check.get("weak") and not edited and not self_checked and not task_program(check)
+    return must_needs_repro(rc) if strong else "off"
+
+
 def _musts(v: dict) -> list[str]:
     """The items an "issues" verdict starts a fix round on: every item, tagged [must] or not (untagged problems, a
     "- **[must]**" bullet, a [should] under REVIEW: issues all count, or they would slip past the rule)."""
@@ -1052,8 +1062,10 @@ def verdict(result: dict | None) -> dict:
         out["summary_full"] = s
     if lenient:
         out["format"] = "lenient"
-    if v == "pass" and full:
-        out["notes"] = [x[:ISSUE_CHARS] for x in full[:3]]
+    # #1437: a problem listed without a [must] beside one with it starts no fix round, but is not lost either
+    left = full if v == "pass" else [x for x in non_notes if x not in picked] if must_full else []
+    if left:
+        out["notes"] = [x[:ISSUE_CHARS] for x in left[:3]]
     # #1055: a reviewer that did not finish cannot certify, but the problems it already named still count.
     # Applied after lenient parsing: only [note] items can also imply a pass.
     if "status" in r:
@@ -1236,8 +1248,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     # P1-10: only when ccx's own check passed (the review of a run whose check failed does not count anyway)
     # off where a passed check is weak evidence: edited pre-existing tests, a command that passed wrong work before,
     # or a check on the agent's own tests only (P0-8)
-    repro_mode = (rv.must_needs_repro(rc) if chk.get("passed") and not chk.get("weak") and not edited and not selfc
-                  else "off")
+    repro_mode = rv.repro_for(rc, chk, edited, selfc)
     task, task_unread = find_task(p, req)
     if task_unread:
         task = f"[ccx: {task_unread}]\n\n{task}"
@@ -1456,7 +1467,7 @@ def clean_skip(rc: dict, *, mode: str, risk: str | None, result: dict, check: di
         miss.append("no check")
     elif chk.get("passed") is not True:
         miss.append("check not passed")
-    elif chk.get("weak") or chk.get("broken"):
+    elif chk.get("weak") or chk.get("broken") or task_program(chk):
         miss.append("check weak")
     if chk and chk.get("sensitivity") != "sensitive":
         miss.append(f"check sensitivity {chk.get('sensitivity') or 'off'} (not shown to fail before the change)")

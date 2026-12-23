@@ -14,6 +14,7 @@ every fact with its source and the time it was read. What could not be found out
   set_model on a row without one, also with `by_name`: how to choose it. {"file": where to, "tiers": those without
           one (None for a provider, whose models are in its own table), "some": other tiers have one, "limited":
           security.allowed_models limits it, "example": one from its own list, or None}
+  models_stopped  those of `models` that are at a limit of their own, while the others still run (#1665)
   old     on a row of `quota`: read longer ago than quota.auto_refresh_min
   tight   a window is above quota.avoid_above or on course to run out: still usable, but `pick` takes it last
 
@@ -299,8 +300,8 @@ def _run(argv):
 def _last_runs(p) -> dict[str, dict]:
     """agent -> {"ok": when its last run that worked ended, "failed": when the service last did not serve it, "auth": when
     it last refused it for its login, "spent": (when it last said in the tool's own conversations that the quota is
-    used up, the window it named), "unsure": when it refused there in words that may mean that, "models": models that
-    have worked here}, from the ledger and, for "ok", "failed" and "auth", those conversations too."""
+    used up, the window it named), "unsure": when it refused there in words that may mean that, "models": {model
+    that has worked here: when it last did}}, from the ledger and, for "ok", "failed" and "auth", those conversations too."""
     from . import ledger, sessions
     from .rungs import split_rung
     out: dict[str, dict] = {}
@@ -321,7 +322,7 @@ def _last_runs(p) -> dict[str, dict]:
         got = out.setdefault(agent, _no_runs())
         if r.get("ok"):
             got["ok"] = max(got["ok"], at)
-            got["models"].add(model)
+            got["models"][model] = max(got["models"].get(model, 0), at)
         elif r.get("kind") in NO_ANSWER:
             got["failed"] = max(got["failed"], at)
             if r["kind"] == "auth":
@@ -343,7 +344,7 @@ def _last_runs(p) -> dict[str, dict]:
 
 
 def _no_runs() -> dict:
-    return {"ok": 0, "failed": 0, "auth": 0, "spent": (0, ""), "unsure": 0, "models": set()}
+    return {"ok": 0, "failed": 0, "auth": 0, "spent": (0, ""), "unsure": 0, "models": {}}
 
 
 def _login(state: dict, ran: dict, now: float, max_age: float) -> dict:
@@ -412,7 +413,7 @@ def _stopped(p, agent: str, since: float, now: float, own: tuple[float, str], wi
     ends = next((w["resets_at"] for (_, name), w in wins.items() if name == window and (w["resets_at"] or 0) > at), None)
     most = min(hold, 5 * 3600) if window == "five_hour" else hold
     seen = {"reset": ends, "model": None} if at > since and (ends > now if ends else now - at < most) else None
-    row = next((r for r in reversed(quota.recent_stops(p, 50)) if isinstance(r, dict) and r.get("agent") == agent), None)
+    row = next((r for r in reversed(quota.recent_stops(p, 50)) if isinstance(r, dict) and r.get("agent") == agent and not _only(agent, r)), None)
     if not row or not quota._unix_seconds(row.get("ts")) or row["ts"] <= since:
         return seen
     reset = row.get("retry_after")
@@ -422,6 +423,50 @@ def _stopped(p, agent: str, since: float, now: float, own: tuple[float, str], wi
         return {"reset": reset, "model": row.get("model")} if reset > now else (
             seen if at > reset or window == "seven_day" and not ends else None)
     return {"reset": None, "model": row.get("model")} if now - row["ts"] < hold else seen
+
+
+def _model_stops(p, agent: str, worked: dict, now: float, hold: float) -> dict[str, float | None]:
+    """{the word in the names of the models a limit of their own stopped ("opus"): when it resets, None = not known}, while
+    the tool's other models still run (#1665). It ends with its reset, or when one of these models worked since (`worked`: model ->
+    when); a reading of the tool's own windows says nothing about it. One without a known reset holds for `hold` seconds."""
+    out: dict = {}
+    for row in quota.recent_stops(p, 50):
+        if not (word := _only(agent, row)):
+            continue
+        if any(word in m and at > row["ts"] for m, at in worked.items()):
+            continue
+        # known from its words alone, the time beside it is another window's
+        reset = row.get("retry_after") if row.get("by") == "rate_limit_event" else None
+        if quota._unix_seconds(reset) and reset:
+            if reset > now:
+                out[word] = reset          # the newest one says when
+            else:
+                out.pop(word, None)
+        elif now - row["ts"] < hold:
+            out.setdefault(word, None)     # a reset known from before still holds
+    return out
+
+
+def _only(agent: str, row) -> str | None:
+    """The word of `_model_stops` for one kept quota stop; None for a stop of the whole tool or of another one."""
+    if not isinstance(row, dict) or row.get("agent") != agent or not quota._unix_seconds(row.get("ts")):
+        return None
+    of = agents.get(agent).model_limit if agent in agents.NAMES else None
+    return of(row) if of else None
+
+
+def by_model(p, cfg: dict, agent: str) -> bool:
+    """Can one of its models be used up while another still runs: it has several quotas, or one model is at its own limit now."""
+    if agent not in agents.NAMES:
+        return False
+    ad = agents.get(agent)
+    return bool(ad.quota_group or ad.model_limit and _model_stops(p, agent, {}, time.time(), _hold(cfg)))
+
+
+def _hold(cfg: dict) -> float:
+    """How long a stop without a known reset counts, in seconds: at least as long as a reading does, one from before the
+    stop must not come back as quota left."""
+    return max(3600, _max_age(cfg) * 60)
 
 
 def _clock(ts) -> str:
@@ -454,7 +499,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
     # it can still be named: then it runs on the account's own model, and which that is nobody knows beforehand
     by_name = agent in agents.NAMES and not agents.has_any_model(agent, cfg) and agents.own_model(agent)
     offered = _asked(p, agent)["models"]
-    row["models"]["verified"] = bool(models) and set(models) <= ran["models"] | set(offered["models"] if offered else ())
+    row["models"]["verified"] = bool(models) and set(models) <= {*ran["models"], *(offered["models"] if offered else ())}
     if offered:                            # when that list was read
         row["models"]["at"] = round(offered["ts"])
     if offered and not models and not _models(cfg, agent, limited=False):       # nothing chosen yet: what it shows
@@ -508,12 +553,18 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         known, old, wins = ({n: w for n, w in part.items() if n[0] not in out_of} for part in (known, old, wins))
     elif spent:
         return used_up("no")
-    # at least as long as a reading counts: one from before the stop must not come back as quota left
-    since, hold = max(newest, ran["ok"]), max(3600, _max_age(cfg) * 60)
+    since, hold = max(newest, ran["ok"]), _hold(cfg)
     stop = _stopped(p, agent, since, now, ran["spent"], wins, hold)
     if stop:                               # stopped on a model by name: the account's own may be on the other quota
         return end("unknown" if by_name and stop["model"] != by_name["model"] else "no",
                    "avail_why_stopped" if stop["reset"] else "avail_why_stopped_now", reset=_clock(stop["reset"]))
+    if limits := _model_stops(p, agent, ran["models"], now, hold):       # #1665: some of its models only
+        off = [m for m in models if any(word in m for word in limits)]
+        if off and len(off) == len(models):
+            until = min((at for word, at in limits.items() if at and any(word in m for m in models)), default=0)     # the first one back
+            return end("no", "avail_why_stopped" if until else "avail_why_stopped_now", reset=_clock(until))
+        if off:
+            row["models_stopped"] = off
     if not models and not by_name:         # last of what stops it: with a model it could take work (plan._who_can_now)
         row["no_model"] = True
         if _models(cfg, agent, limited=False):
@@ -527,7 +578,7 @@ def _row(p, cfg: dict, agent: str, state: dict, ran: dict, words) -> dict:
         return end("unknown", "avail_why_noquota")
     if row["login"]["state"] == "unknown":
         return end("unknown", "avail_why_login_unknown")
-    if offered and models and not set(models) & (set(offered["models"]) | ran["models"]):
+    if offered and models and not set(models) & {*offered["models"], *ran["models"]}:
         return end("unknown", "avail_why_not_offered")
     if pv is not None or (ad and ad.pay_per_token):
         return end("yes", "avail_why_paid")
@@ -769,6 +820,8 @@ def text(got: dict, choice: dict, lang: str = "en") -> str:
         models = r["models"]["list"]
         if models:                         # a tool's own list can be long: the rows (--json) have it
             parts.append(", ".join(models) if len(models) <= MODELS_SHOWN else w("avail_models", n=len(models)))
+        if r.get("models_stopped"):
+            parts.append(w("avail_models_stopped", names=", ".join(r["models_stopped"])))
         out.append(" · ".join(parts))
     if absent:
         out.append(w("avail_absent", names=", ".join(absent)))

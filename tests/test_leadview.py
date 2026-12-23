@@ -208,6 +208,21 @@ class TestReceiptHonesty(Env):
         shown = self.run_json("show", out["run_id"])
         self.assertIn("stopped: budget $1e-07 reached, review not run", shown["recap"])
 
+    def test_a_part_done_run_is_not_reported_as_plain_ok(self):
+        """#826: the sub-agent itself says that it is not all done. Only what is shown changes: `ok` and the exit code
+        stay what they were."""
+        self.init_repo()
+        for n, check in enumerate(((), ("--check", "python -c pass")), 2):
+            with self.subTest(check=check):
+                out = self.run_json("run", "--from", "user", "--to", "codex", "--model", "gpt-6-luna", "--effort", "low",
+                                    "--review", "off", *check, "change x to 2",
+                                    env={"FAKE_WRITE": f"a.py=x = {n}\n", "FAKE_STATUS_CODEX": "partial"})
+                self.assertIs(out["ok"], True)
+                self.assertIn("status=partial ok?", out["recap"])
+                self.assertNotIn("ok=true", json.dumps(out))
+                shown = self.run_json("show", out["run_id"])
+                self.assertIn("status=partial ok?", shown["recap"])
+
     def test_review_error_is_not_reported_as_plain_ok(self):
         self.init_repo()
         config = self.hub / "ccx" / "tiers.toml"

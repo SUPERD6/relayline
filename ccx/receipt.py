@@ -202,6 +202,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
         out["dispatch"] = record["dispatch"]
     if "git_pending" in record:
         out["git_pending"] = record["git_pending"]
+    if record.get("changed_meanwhile"):                 # #1228: a read-only run
+        out["changed_meanwhile"] = record["changed_meanwhile"]
     if last.get("substituted_for"):
         out["substituted_for"] = last["substituted_for"]
     if record.get("diffstat"):
@@ -350,7 +352,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                         **({"status": "check_broken"} if c.get("broken") else {})}
         for key in ("stdout_path", "stderr_path", "stdout_truncated", "stderr_truncated",
                     "baseline_comparison", "new_failures", "sensitivity", "fixed_cases", "sensitivity_seconds",
-                    "program_from_task_dir", "stopped", "started"):
+                    "program_from_task_dir", "programs_passed_over", "stopped", "started"):
             if key in c:
                 out["check"][key] = c[key]
         if c.get("sensitivity") == "insensitive":

@@ -162,6 +162,9 @@ SETTINGS = {
     "check.no_cwd_exe": (_bool, "true | false: Windows only, for untrusted repos: a --check run by cmd.exe no longer "
                                 "finds a bare program name (git, ruff) in the task directory before PATH; a program "
                                 "in the repo root then needs .\\name (default false)"),
+    "check.skip_new_programs": (_bool, "true (default) | false: Windows only: a program file that came in during the run "
+                                       "and is named like one on PATH is not the one a --check finds (false: it is "
+                                       "found first, as cmd.exe does, and only labelled)"),
     "review.mode": Setting(str, "read (default) | tests (experimental task-derived tests); legacy auto/on/off remain "
                                 "valid", choices=("read", "tests", "auto", "on", "off")),
     "review.tests_model": (str, "test reviewer model or vendor:model[:effort]; empty keeps the cross-vendor candidate"),
@@ -386,6 +389,9 @@ def _write_settings(path: Path, text: str) -> None:
             tmp.unlink(missing_ok=True)
 
 
+LOCK_WAIT_S = 10.0
+
+
 def set_setting(p: Paths, key: str, raw: str) -> dict:
     if key not in SETTINGS:
         raise ValueError(f"unknown setting {key!r}; known: {', '.join(SETTINGS)}")
@@ -402,14 +408,18 @@ def set_setting(p: Paths, key: str, raw: str) -> dict:
         raise ValueError(f"{key} needs a {typ.__name__}: {e}") from e
     if spec.after:
         spec.after(key, val)
-    cur = {}
-    if p.settings.exists():
-        cur = tomllib.loads(p.settings.read_text(encoding="utf-8"))
-    sec, name = key.split(".", 1)
-    cur.setdefault(sec, {})[name] = val
-    lines = ["# written by `ccx config set`; edit with that command"]
-    for s, vals in cur.items():
-        lines.append(f"\n[{s}]")
-        lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
-    _write_settings(p.settings, "\n".join(lines) + "\n")
+    from . import oslock
+    # #1401: the file is read, changed and written whole; a second `ccx config set` (or the web page) in between would
+    # put this change back. Busy after the wait: nothing written.
+    with oslock.hold(p.state / "settings.lock", LOCK_WAIT_S, "ccx's settings"):
+        cur = {}
+        if p.settings.exists():
+            cur = tomllib.loads(p.settings.read_text(encoding="utf-8"))
+        sec, name = key.split(".", 1)
+        cur.setdefault(sec, {})[name] = val
+        lines = ["# written by `ccx config set`; edit with that command"]
+        for s, vals in cur.items():
+            lines.append(f"\n[{s}]")
+            lines += [f"{k} = {_toml_value(v)}" for k, v in vals.items()]
+        _write_settings(p.settings, "\n".join(lines) + "\n")
     return {key: val}

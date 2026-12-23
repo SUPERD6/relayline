@@ -94,6 +94,40 @@ class TestUnverified(QEnv):
         self.q("run")
         self.assertEqual(self.items()[w]["status"], "done")
 
+    def test_a_run_that_max_usd_stopped_is_settled_as_the_accept_has_it(self):
+        """#1367: its check passed, but the step after it never ran: only the lead's word counts, here and there."""
+        from ccx.accept import evidence
+        rec = {"ok": True, "mode": "write", "kind": "ok", "result": {"status": "done"},
+               "check": {"cmd": "x", "passed": True, "exit": 0}, "review": {"verdict": "pass"}}
+        stopped = {**rec, "max_usd": {"usd": 0.1, "stopped_before": "review"}}
+        for r, right in ((rec, True), (stopped, False), ({**stopped, "verdict": {"ok": True}}, True),
+                         ({**stopped, "verdict": {"ok": True, "soft": True}}, False)):
+            self.assertEqual(_settle(r)[0], "done" if right else "unverified", r)
+            self.assertEqual(bool(evidence(r)), right, r)
+
+    def test_a_part_judged_wrong_does_not_close_its_parent_as_done(self):
+        """#1366: also a part that was `done` already, because its check had passed."""
+        for before in ("unverified", "done"):
+            with self.subTest(before):
+                self.part_judged_wrong(before)
+                self.tearDown()
+                self.setUp()
+
+    def part_judged_wrong(self, before):
+        w = self.writer()
+        rid = self.q("run")["results"][0]["run"]
+        queue.update(self.work, w, status=before)
+        big = queue.add(self.work, "big", "all of it", status="split")["id"]
+        queue.update(self.work, w, parent=big)
+        dep = self.q("add", "reader", "--brief", "read a.py", "--mode", "read", "--dep", big)["id"]
+        self.assertNotIn("closed_parents", self.j("verify", rid, "--ok", "0"))
+        queue.close_parents(self.work)                      # what the end of every `ccx q run` does
+        self.assertEqual(self.items()[big]["status"], "split")
+        self.assertEqual(self.q("ls", "--long")["ready"], [])
+        self.j("verify", rid, "--ok", "1")                  # looked again: right after all
+        self.assertEqual(self.items()[big]["status"], "done")
+        self.assertEqual(self.q("ls", "--long")["ready"], [dep])
+
     def test_read_review_and_lead_verdict(self):
         rec = {"ok": True, "mode": "write", "result": {"status": "done"}}
         for evidence in ({"mode": "read"}, {"review": {"verdict": "pass"}}, {"verdict": {"ok": True}}):

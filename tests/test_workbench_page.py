@@ -164,7 +164,8 @@ def test_a_piece_you_accepted_that_still_waits_for_its_merge_does_not_ask_for_a_
     root = tmp_path / "work"
     _run(desk.p, root, label="q:q1", check={"passed": True})
     queue.add(root, "piece", "brief")
-    queue.update(root, "q1", status="unverified", run="receipt", worktree="its-own")
+    (tmp_path / "its-own").mkdir()
+    queue.update(root, "q1", status="unverified", run="receipt", worktree=str(tmp_path / "its-own"))
     assert cli.main(["q", "done", "q1", "--ok", "1", "--note", "read it", "--cwd", str(root)]) == 0
     row = _find(desk, run_id="receipt")
     assert row["status"] == "blocked"

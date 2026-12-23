@@ -362,7 +362,8 @@ ccx q add --plan plan.json            # a whole plan: {"tasks": ...} or task-spl
 ccx q add ... --request-id KEY        # not sure an earlier `q add` arrived? ask again with the same KEY: what is already
                                       # queued is returned (failed or done too: it is not run again), not added twice;
                                       # the same KEY for other work, or for a changed plan file, is refused
-ccx q run --gate                      # dependents start only after `ccx q done <id> --ok 1` (default off); parallel
+ccx q run --gate                      # dependents start only after your yes (`ccx verify RUN --ok 1` or `ccx q done
+                                      # <id> --ok 1`; default off); parallel
                                       # writers get worktrees (clean checkout only), and what waits on one waits for
                                       # your merge + verdict; a piece whose dependency failed is marked dep_blocked
                                       # retry in a result means the next q run tries again. Before manual takeover,
@@ -370,8 +371,8 @@ ccx q run --gate                      # dependents start only after `ccx q done 
                                       # --retry cannot restore a parked piece. Finish it and use ccx q done ID --ok 1.
 ccx q run --retry ID --force --reason "what changed"  # unparked, at the limit; also bypasses routing.mode=off and self_first
 ccx q ls [--long]                     # one line a piece: id, state, agent, seconds, $ (a worktree piece not landed
-                                      # yet shows `unmerged` with `next: ccx q done qN --ok 1, then ccx q
-                                      # accept qN`, or `next: ccx q accept qN` once judged; an unfinished attempt
+                                      # yet shows `unmerged` with `next: read its changes, ccx verify RUN --ok 1,
+                                      # then ccx q accept qN`, or `next: ccx q accept qN` once judged; an unfinished attempt
                                       # that left changes on a worktree branch shows that branch and how to go on,
                                       # and `q run` lists it under `unfinished`, not `unmerged`); --long = the full JSON
 ccx q accept q1 q2 | --all-ready [--check CMD] [--dry-run]   # land worktree pieces: merge in dependency order,

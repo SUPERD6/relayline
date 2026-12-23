@@ -29,8 +29,8 @@ import time
 from dataclasses import replace as _copy_request
 from pathlib import Path
 
-from . import agents, allowlist, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
-from . import metering, plan_check, quota, recover, repofiles, subagents
+from . import agents, allowlist, check_programs, childenv, context_share, dispatch, gitconfig, holds, lang, learn, ledger, livecap
+from . import metering, plan_check, quota, readwatch, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH, off_provider_lead  # noqa: F401  (HOST_AUTH: re-exported)
@@ -47,7 +47,7 @@ from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim
                                   repo_settings_state, setting_sources_check)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
 from .plan import NoRungLeft, _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
-from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
+from .prompts import (READ_GIT_NOTE, READ_PERMISSION, UNSENT, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
                       for_antigravity_read, with_project_notes,
@@ -600,9 +600,10 @@ def _child_env(to: str, run_id: str, extra: dict | None = None, provider: bool =
     cfg = load_config() if cfg is None else cfg
     env = dict(os.environ)
     scrubbed = note = None               # (rule, before, after) of the credential scrub this child got, if any
-    # #910: `provider` is "has an env table"; one without is a provider all the same and is scrubbed as one. Not with
-    # the switch off: that run keeps what it got before
-    if provider or (childenv.scrub_on(cfg) and agent and provider_of(cfg, agent) is not None):
+    pv = provider_of(cfg, agent) if agent else None
+    provider = provider or pv is not None                   # with an env table or without (#910)
+    # without one and with the switch off, the variables stay as they were: security.env_scrub = false says so
+    if provider and (pv is None or pv.get("env") or childenv.scrub_on(cfg)):
         before, env = env, childenv.for_provider(env, cfg, agent)
         scrubbed = "provider", before, dict(env)
     env.update(extra or {})
@@ -933,6 +934,26 @@ def _since_then(p: Paths, prev: dict) -> str:
             + (f"\n\nAnother agent worked on it already and reported:\n{said[:2000]}" if said else ""))
 
 
+def _unsent(p: Paths, prev: dict, words: str) -> str:
+    """#1681: what earlier runs of this session were asked to pass on and never did, before `words`: its next message
+    is the only one that can still say it. "" when the last run did reach the session."""
+    said, rec, seen = [], prev, set()
+    while isinstance(rec, dict) and rec.get("run_id") not in seen and len(seen) < 50 and ledger.never_sent(rec):
+        seen.add(rec.get("run_id"))
+        new = bool(rec.get("continued"))           # a new task for an old session: what came before it was another one
+        try:
+            text = (p.runs / str(rec["run_id"]) / ("brief.md" if new else "follow-up.md")).read_text(encoding="utf-8").strip()
+        except (OSError, KeyError, UnicodeDecodeError):
+            text = ""
+        if text and text not in words and text not in said:
+            said.append(text)
+        try:
+            rec = None if new or not rec.get("resumed_from") else ledger.load_run(p, rec["resumed_from"])
+        except (OSError, ValueError):
+            break
+    return UNSENT.format(said="\n\n".join(reversed(said))) if said else ""
+
+
 def _restarted_as(p: Paths, rid: str, scan: int = 300) -> str | None:
     """#1215: the newest run that already started `rid` anew in a new session (its record has fresh_session and
     resumed_from rid), else None."""
@@ -1167,6 +1188,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                  f"with status blocked and start the summary with {NEEDS_WRITE}: what you would change and why"
                  if req.mode == "read" else "you may edit files in the workspace; keep changes minimal and on-task")
     reviewer = req.caller == REVIEW_CALLER and req.mode == "read"   # ccx's reviewer: reads, runs no tests
+    read_watch = readwatch.Watch(cwd, run_dir) if req.mode == "read" and not reviewer else None        # #1228
     if reviewer:
         # the CLI the reviewer runs on (a provider agent runs on another one's): its tools decide the wording
         pv = provider_of(cfg, req.provider or req.to)
@@ -1262,7 +1284,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             run_id=run_id, caller=req.caller, cwd=cwd, brief=brief, mode_text=mode_text, selfcheck=selfcheck,
             lead_note=lead_note, guidance_line=guidance_line)
     elif prev and not restart:
-        first_prompt = FOLLOWUP.format(run_id=run_id, brief=req.brief)
+        first_prompt = FOLLOWUP.format(run_id=run_id, brief=(
+            "" if req.side_message else _unsent(p, prev, req.brief)) + req.brief)
     else:
         first_prompt = fresh_prompt = make_fresh_prompt()
     from . import user_words
@@ -1440,6 +1463,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         except Exception:  # noqa: BLE001 — a missing git or an odd old record never fails the run
             snap = None
         if snap:
+            # #774: a run that goes on with other work under a snapshot of its own (a commit in between, a piece on its own)
+            if (before := None if cont else req.resume_run or req.merge_of) and not snap.get("chain_from"):
+                # followed back past a run that ended before it had an undo.json
+                snap["chain_start"] = check_programs.first_start(run_snapshot(p, {"resumed_from": before}))
             keep_snapshot(run_dir, snap)
         # A joined resume reviews the whole chain. review_of is set only after the fix has been reviewed.
         if prev and (not snap or not (cont or req.side_message)):
@@ -1586,8 +1613,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             _write_record(run_dir, record)
             break
         to = spec["agent"]
-        record["to"] = to
         cli, extra = pv_env.get(to, (to, {}))       # a provider agent runs on another agent's CLI
+        foreign = provider_of(cfg, to) is not None  # ... whether or not it has an env table (#954)
         cfg_perm = list(cfg["permissions"][cli][req.mode])
         prov_args = [str(x) for x in (provider_of(cfg, to) or {}).get("args") or []]   # e.g. Codex's model provider
         perm = cfg_perm + prov_args
@@ -1622,6 +1649,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             kept_back = held.why
             _write_record(run_dir, record)
             break
+        if read_watch:
+            read_watch.start()
         if req.mode == "write" and (line := repofiles.notice(cli, cwd)) and line not in repo_lines:
             repo_lines.append(line)
             record["repo_settings_note"] = repo_lines
@@ -1644,7 +1673,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             perm += ["--fork-session"]
         elif cli == "claude":
             # clean: the Agent tool's definition only when --parallel asked for sub-agents (B3 item 4)
-            perm += claude_slim_flags(cfg, req.mode, req.mcp, agent_tool=req.allow_subagents and not extra
+            perm += claude_slim_flags(cfg, req.mode, req.mcp, agent_tool=req.allow_subagents and not foreign
                                       and (req.parallel or not clean_claude))
         if req.ephemeral and not req.keep_session:
             perm += {"claude": ["--no-session-persistence"], "codex": ["--ephemeral"]}.get(cli, [])
@@ -1656,7 +1685,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 # one flag with one value: how the CLI treats a repeated flag is unverified (#650), and a
                 # lost read-mode deny (git --output) would be silent
                 add_disallowed(perm, ("Agent",))
-        elif cli == "codex" and extra:
+        elif cli == "codex" and foreign:
             # through a provider, Codex's own sub-agents would ask for OpenAI's models on the provider's server; and
             # apps/plugins send every connector's full tool list there: ~210k extra input tokens per request with
             # DeepSeek (codex-cli 0.164, measured 2026-10-24: 219k with them, 10k without)
@@ -1681,15 +1710,15 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # [subagent] codex_lean_tools: a write piece without web search, image generation and goals (read and
             # research runs keep web); apps / plugins too on OpenAI's own server (a provider run has them off above)
             from .agents.codex import LEAN_TOOLS, LEAN_TOOLS_NATIVE
-            perm += [*LEAN_TOOLS, *([] if extra else LEAN_TOOLS_NATIVE)]
-        if extra and cli == "claude":
+            perm += [*LEAN_TOOLS, *([] if foreign else LEAN_TOOLS_NATIVE)]
+        if foreign and cli == "claude":
             # --bare: auth is strictly ANTHROPIC_API_KEY, OAuth and keychain are never read (claude 2.1.309 --help),
             # so the caller's Claude login can't reach the provider's server
             perm += ["--bare"]
         # opt-in ([review] cache_ttl, default off): ccx's one-shot reviewer is never resumed, so a 1-hour cache
         # write (the subscription default for -p runs) is paid for and never read; lead and builder runs untouched
         ttl = str((cfg.get("review") or {}).get("cache_ttl") or "").strip()
-        kw = {"cache_ttl": ttl} if (cli == "claude" and not extra and reviewer and ttl in ("5m", "1h")) else {}
+        kw = {"cache_ttl": ttl} if (cli == "claude" and not foreign and reviewer and ttl in ("5m", "1h")) else {}
         if cli == "codex" and not switches["codex_memories"]:
             kw["memories"] = False             # [subagent] codex_memories = false: every Codex rung
         if cli == "claude" and clean_claude:
@@ -1761,7 +1790,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         sent = prompt
         # #733: decided per attempt, on the CLI that really runs: Claude's own CLI (not through a provider), read mode,
         # not ccx's reviewer, switch on. A fallback or capacity switch to Codex gets the fresh prompt without it.
-        if cli == "claude" and not extra and req.mode == "read" and not reviewer and read_project_notes(cfg):
+        if cli == "claude" and not foreign and req.mode == "read" and not reviewer and read_project_notes(cfg):
             sent = with_project_notes(prompt, slim)
         elif cli == "codex" and kw.get("repo_settings") is False and not reviewer:
             sent = with_project_notes(prompt, slim)          # Codex leaves AGENTS.md out with the settings
@@ -1795,8 +1824,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if lost:
                 record["read_git_env"] = f"on; dropped {lost} unreadable `git -c` setting(s) of the caller"
         env_report: dict = {}             # #907 / #909: env_withheld (names only) or env_scrub, for this attempt
-        child_env = _child_env(cli, run_id, env, provider=bool(extra), clean_home=chome, cfg=cfg, agent=to,
+        child_env = _child_env(cli, run_id, env, provider=foreign, clean_home=chome, cfg=cfg, agent=to,
                                report=env_report, argv=inv.argv)
+        login = childenv.codex_login_note(to, child_env, inv.argv) if foreign and cli == "codex" else None
+        if login and record.get("provider_login") != login:
+            record["provider_login"] = login
+            print(f"ccx: note: {login}", file=sys.stderr, flush=True)
         if git_env_on:
             # `git -c` writes GIT_CONFIG_PARAMETERS, which outranks the GIT_CONFIG_COUNT entries above; git_guard_env
             # has turned the caller's settings into entries ahead of ours, so the variable itself must not stay
@@ -1840,6 +1873,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             else:
                 before_handoff = _handoff_state(cwd)
         t0 = time.time()
+        # #1635: together, once it is really going to start: a new agent never has the one before's session on its record
+        record.update(to=to, session_id=session)
         # the attempt in flight: if this process dies, `ccx stop` / the sweep turn it into an attempt (ccx/recover.py)
         record["current"] = {"n": len(record["attempts"]), "agent": to, "vendor": vendor, "cli": cli,
                              "tier": spec.get("tier"),
@@ -1938,9 +1973,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         used = any((oc.usage or {}).values())
         # #1616, #1734: one that prints a result and goes on for another turn, or for its own sub-agents (Claude), can end
         # in it: that result's usage is the first turn's.
-        # One that ran out of quota on the way may have done a lot before it (Codex names no usage then); refused at once,
-        # nothing is found and it stays at nothing
-        refused = oc.kind in ("quota", "capacity")
+        # One that ran out of quota (or lost its login or model, #1755) on the way may have done a lot before it (Codex names no usage
+        # then); refused at once, nothing is found and it stays at nothing
+        refused = oc.kind in ("quota", "capacity", "auth", "model")
         ended_early = oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or refused
         later_turn = (used and agents.get(cli).turns_after_result and (ended_early or oc.kind == "error")
                       and not livecap.over(cli, so))
@@ -1974,7 +2009,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if oc.kind == "timeout":
             from .timeouts import timeout_context
             timeout_detail = timeout_context(cli, so, run_snapshot(p, record))
-        if cli == "claude" and not extra and "rate_limit_event" in so:
+        if cli == "claude" and not foreign and "rate_limit_event" in so:
             try:                       # Claude's quota windows only show up here: keep them for pacing
                 from . import quota
                 quota.save_claude(p, quota.rate_limit_events(so))
@@ -2012,7 +2047,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             partial = partial or any(oc.usage.values()) and not any(oc.own_usage.values())
             oc.usage = oc.own_usage if any(oc.own_usage.values()) else {}
         req_usages = None
-        if cli == "claude" and not extra and oc.usage:
+        if cli == "claude" and not foreign and oc.usage:
             try:                       # a request over the model's long-prompt threshold is priced higher (#759)
                 from . import reqstats
                 if req.ephemeral and not req.keep_session:       # no transcript is kept: the stream is all there is
@@ -2024,6 +2059,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             except Exception:  # noqa: BLE001 — only refines the estimate
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
+        if ae is not None and oc.cumulative_from and not recovered:      # that usage has its own sub-agents' in it
+            ae = livecap.with_own_prices(cli, oc.usage, session, inv.cwd or cwd, t0, Path(own_home).expanduser() if own_home else None,
+                                         livecap.pricer(p, to, spec["model"], t0), req_usages, ae)
         if recovered and recovered[0]:      # its own sub-agents' too, as a normal end has them (#1734)
             missed: list = []
             oc.usage, extra_usd = livecap.with_children(
@@ -2035,7 +2073,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 from .agents.claude import claude_growth
                 first = claude_growth(*first, prior_total, oc.cumulative_from)
             if missed and first:            # a lower bound: not below what its first result said, sub-agents in it
-                usd = None if extra else first[1]                   # through a provider: another vendor's prices
+                usd = None if foreign else first[1]                   # through a provider: another vendor's prices
                 usd = learn.price_usd(p, to, spec["model"], first[0], ts=t0) if usd is None else usd
                 oc.usage, ae = livecap.at_least(oc.usage, first[0]), None if ae is None else max(ae, usd or 0.0)
         record["attempts"].append({
@@ -2051,7 +2089,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             **({"started_at": oc.started_at, "first_event_at": oc.first_event_at,
                 "startup_seconds": oc.startup_seconds} if oc.started_at else {}),
             # through a provider the CLI still prices with its own vendor's table: only ccx's price is right
-            "cost_usd": None if extra else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
+            "cost_usd": None if foreign else oc.cost_usd, "ae_usd": round(ae, 6) if ae is not None else None,
             "error": oc.error, "auth_problem": oc.auth_problem, "retry_after": oc.retry_after,
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
@@ -2065,6 +2103,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             elif (before_handoff and handoff_visible(cwd, HANDOFF_TIMEOUT)
                   and _handoff_state(cwd) == before_handoff):
                 record["attempts"][-1].update(contributed=False, contribution_check=HANDOFF_CONTENT_CHECK)
+        elif read_watch and oc.started_at and (meanwhile := read_watch.stop()):
+            record["changed_meanwhile"] = meanwhile
         if capacity_signal:
             record["attempts"][-1]["capacity_stop"] = capacity_signal
         if req.pinned:
@@ -2190,7 +2230,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 session = None
                 i += 1
                 continue
-        if oc.kind == "quota" and cli == "codex" and to == "codex" and not extra                 and not req.ephemeral and req.caller != "ccx-review":
+        if oc.kind == "quota" and cli == "codex" and to == "codex" and not foreign                 and not req.ephemeral and req.caller != "ccx-review":
             try:                       # #525: no fallback took it, so keep a relay packet for `ccx relay continue`
                 from . import relay
                 notice = relay.capture_from_run(cwd, "codex", oc.session_id or session or "", so,
@@ -2545,6 +2585,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # #1526: nothing learned; `learned` stays unset, so the lead's `ccx verify` learns it. The sweep only judges
             # runs that ended ok and done: a failed run is learned only when someone gives it a verdict.
             print(f"ccx: run {record.get('run_id')} written, its outcome not learned (routing state busy); "
+                  f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
+        except learn.SkillError as e:      # #1565: a bug in the installed skill: the run stands, said
+            print(f"ccx: run {record.get('run_id')} written, its outcome not learned: {e}; "
                   f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
         except Exception:  # noqa: BLE001 — learning is best effort
             pass

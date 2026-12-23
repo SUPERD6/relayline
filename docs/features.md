@@ -340,7 +340,7 @@ nothing, and is not a verdict by itself; while the run, or a run that goes on fr
 put back files the run did not change, such as a file you deleted after the run, or would leave files that appeared or changed after the
 run ended as they are, such as your own later edits, or would also undo a later resume of it (`also_undone`, #890), the page refuses and points to `ccx undo <id>` in a terminal; after an undo the card says **Undone**, or **Partly undone** with the names when the run's `undone.json` lists files left in place, not put back because their copy failed, new files of the run that were left because they were added to git after it ended, or not moved aside, or says that the record cannot be read; records written by older versions do not carry all of these, so such a card may still say Undone), and a run whose independent review still finds problems has **The review is
 wrong: accept** (`ccx verify <id> --ok 1` with a note saying so). A queue piece in a worktree goes in one order, in the
-page and in `ccx q ls` alike: your verdict first (`ccx q done`), then **Merge into the project** (`ccx q accept`, in
+page and in `ccx q ls` alike: your verdict on its run first (`ccx verify <run> --ok 1`: the queue then knows it, and what waits on the piece waits for the merge, #1219), then **Merge into the project** (`ccx q accept`, in
 the background, after its `--dry-run` says it would merge: a protected branch checked out is said on the page; it merges the branch the piece's worktree has checked out
 and refuses a detached or moved worktree, see [Safety](#safety)). After a verdict the side panel moves on to the next piece that waits for you (also j / k). Each
 project card says who leads it, with a link to its switch-lead panel; text meant for your lead (not a command) is
@@ -501,6 +501,8 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
    `ok` retains its execution meaning: `compact()` in `ccx/receipt.py` derives it from `exit_ok(record)`,
    excluding worker statuses `blocked` / `failed` and environment failures. `exit_ok()` rejects review issues,
    failed reviews, broken checks, no changes and no answer, but does **not** reject `check_failed`.
+   A run whose sub-agent reports that only part is done ends with exit code 0 and `"ok": true` in the JSON as well,
+   but its last line says `status=partial ok?`, never `ok=true` (#826).
    A run can therefore have `ok=true`, a failed check, and exit code 0. `status` is the worker's report with
    existing receipt adjustments; it is not an independent correctness verdict either. Acceptance requires
    reading `check`, `kind`, review and outstanding work; `ok=true` alone never establishes it.
@@ -743,7 +745,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      reports only at its end, and a model without a price (most Antigravity ones) cannot be counted in dollars at all: ccx says so
      before it starts, in `--dry-run` and on the receipt (`max_usd_late`, `max_usd_unpriced`), and only the time limit
      (`defaults.timeout_sec`, 30 min) ends a long attempt there. A running review finishes (a review stage of `ccx way --preset` is stopped like any attempt). Cache reads count at their own lower
-     price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's; an attempt that ends by itself is priced as a whole by its own model (#1650).
+     price, a sub-agent of Claude Code's at its own model's (without a price: at the attempt's), Codex's at the attempt's. The cost of an attempt that ended by itself is counted the same way (#1650).
      `--max-tokens N` (experimental, tested with fake CLIs only; default `[run] max_tokens`, 0 = no limit) is the same cap counted in tokens: fresh input, cache writes,
      cache reads and output, each once. It also holds for a model without a price. With both, the one reached first stops it. The
      result is the same `max_usd` stop, with `unit: "tokens"`. A CLI's own total may be lower: Antigravity's leaves cache reads out. With either cap the receipt has
@@ -1275,6 +1277,21 @@ each check in `check_timing` and copies `review_timing`. `scripts/eval/handover_
 startup and check/review wall time; rows written before have none and stay `Unknown`. Receipts (the one line and the
 whole result) are unchanged, and no default changes.
 
+### A read-only run after which files are different
+
+A read-only run (`--mode read`) is held to that by its CLI's own settings, and not every CLI's are a guarantee. So ccx
+also looks itself (#1228): before the CLI starts and once it ended, it compares size and time of the files git knows of
+(tracked, or untracked and not ignored) and the commit HEAD is at. When something is different, the receipt's last line
+says `N files were written or removed (…) while this read-only run worked: by it, or by someone else here`, and
+`changed_meanwhile` in the receipt and in `run.json` names up to eight of them. It is a notice only: ccx cannot tell who
+did it, since you or another session may be at work in the same folder, so it puts nothing back and `ok` stays as it is.
+The repository's own git settings and hooks (`.git/config` without its branch entries, `config.worktree`,
+`info/attributes`, `info/exclude`, `hooks/`) are among them, since git would start what they name. A file saved again
+with the same content counts as written; one only added to the index, committed or newly ignored does not. What ccx's own
+check writes comes later and is not counted. Not seen: files `.gitignore` leaves out, a submodule's or another inner
+repository's files, `.ccx/`, a change or a moved-in file that keeps size and time, hooks in a `core.hooksPath` folder git ignores, anything outside the repository, a folder that is no git
+repository, and the reviews ccx starts itself. When git does not answer within 20 seconds, nothing is said.
+
 ### Who can independently review a change after a handover? (#1475)
 
 Normal reviews, confirmations and test reviews exclude every vendor that contributed to the patch. Each attempt
@@ -1430,7 +1447,7 @@ as shipped ([what that is, how it differs, how to switch it on](acp.md)). Instal
 own tiers.toml set one for good. Without such rows ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
 selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
-read-only guarantee, and ccx does not check whether a read run changed files). In that mode `agy` refuses every
+read-only guarantee; ccx says so when files were written while a read run worked, see [below](#a-read-only-run-after-which-files-are-different)). In that mode `agy` refuses every
 command, `git status` included, and on its own flags stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
 tools only: give a task that needs a command to another agent. A write run passes `--mode auto`: `accept-edits` would deny every command, tests included, and
 `--dangerously-skip-permissions` approves everything. `auto` needs the CLI's terminal sandbox and a personal account,
@@ -1781,6 +1798,9 @@ when, and at the end who can take work, with a reason. A share is always what is
   models in your settings count; when one of two is used up, it stays usable and `tight` (whoever takes over there gets a
   model of the other one), and when one could not be read it is `unknown`. An Antigravity older than
   1.6.1 is not asked anything but its version, and Gemini CLI has no such commands: `unknown`.
+- A Claude model can also be at a limit of its own ("You've hit your Opus limit") while the others still run. Only the
+  models of that name are left out then, until that limit resets or one of them has worked again: `models_stopped` in the
+  rows. The tool is `no` when that is all of the models in your settings. (Read from the documented message; not yet seen on a real run.)
 - The models come from your settings; `verified` says that each is in the tool's own list or has worked on this
   computer, `at` when that list was read. With none configured the rows list what the tool offers (`source: official_cli`), and it stays `no` until
   you configure one or name one with `--model`: the line then says "no model set" instead of "not usable", with how to set
@@ -1971,9 +1991,17 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   A dependency must still refer to the same delivery after the joint check. Queue decisions name the run
   they cover (`verdict_run`). A separate verdict on another run cannot transfer that approval. Older queue
   entries still apply to the original run. Check a replacement and use `ccx q done <id> --ok 1` to approve it.
-  One exception: a piece that was accepted and then rejected with `ccx verify` is also approved by
+  One exception: a piece that was rejected with `ccx verify` is also approved by
   `ccx verify <the resumed run> --ok 1`. If a run between the two cannot be read, it stays rejected and
-  `not_updated` says so. A piece rejected with `ccx q done <id> --ok 0` needs `ccx q done <id> --ok 1`.
+  `not_updated` says so. Only a yes to the newest of its resumes counts: after a yes to an older one the piece stays
+  rejected and `not_updated` names the newer run to look at, or the one that cannot be read (#1652). A piece rejected with `ccx q done <id> --ok 0` needs `ccx q done <id> --ok 1`.
+  A yes to a worktree piece (`ccx verify <run> --ok 1` or `ccx q done <id> --ok 1`) is about its work: what waits on the
+  piece starts once that work is merged: by `ccx q accept`, or by hand before you say `ccx q done <id> --ok 1`. If you
+  said yes first and merged by hand afterwards, or git cannot show the merge (a squash that you edited, work you did
+  yourself, files in its worktree that are not committed), say `ccx q done <id> --ok 1` once more; when the piece's
+  worktree is gone, once is enough. After that second word what waits starts whether the work is in the project or not,
+  so do not say it before the merge. The answer of `ccx q done` (`not_merged`) says what still waits and what does not
+  (#1219).
   For the final write, ccx locks the verdicts for the piece and its prerequisites,
   including runs that resumed those tasks. It then rechecks the queue and run records.
   If another command cannot acquire a verdict lock, it reports
@@ -2016,7 +2044,9 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   with the lines to take it out. Nothing new of that piece is merged on top of it either: when its worktree
   has new commits since, its accept is refused until the merge is settled (take it out with the lines given, then
   accept it again: old and new changes land and are checked together; after a revert, revert that revert first). A renamed branch keeps its record.
-  A verdict given before the accept (`ccx q done --ok 1`) does not settle it: only `merged` in the queue does. A
+  A verdict given before the accept (`ccx q done --ok 1`) does not settle it: only `merged` in the queue does. Nor does
+  one given after it was cut off (`ccx q done` or `ccx verify`, #1521): it is written, `not_merged` says that the check is
+  still to be run, and what waits on the piece starts only once `ccx q accept` has run it. A
   record that no longer matches (the merge was taken out or reverted, the piece recorded as merged since, the branch
   gone) is dropped, with `unfinished_cleared` saying so once. The workbench's Merge button shows the same `next`.
   `ccx autonomy merge --apply` (so L2's auto-merge, and `--auto` after a run) looks at the same records, holding the
@@ -2036,9 +2066,20 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
   default. A native Claude / Codex / dsh / Gemini sub-agent keeps its own vendor's; a provider run (and a Claude
   sub-agent of a lead that runs on a provider, when ccx recognises that lead's address) starts without anyone's. Each
   attempt in run.json says which rule applied (`env_rule`) and lists the names withheld (`env_withheld`).
-- A provider run does not read your Codex `config.toml`, a custom provider with no `env` table included: a listed
-  key (another provider's, or `OPENAI_API_KEY`) whose name is only written there has to be in the provider's own
-  `env` table too (a provider key can also be passed with `security.env_pass`).
+- A provider run takes no variable names from your Codex `config.toml`, a custom provider with no `env` table included:
+  a listed key (another provider's, or `OPENAI_API_KEY`) whose name is only written there has to be in the provider's
+  own `env` table too (a provider key can also be passed with `security.env_pass`).
+- An agent is a provider when its name is in `[providers.*]`, with an `env` table or without: how it is started, what
+  it is given and how its cost and limits are booked follow from that alone (#954). One that says neither in `env` nor
+  in `args` (for the `claude` CLI: a `--settings` file) which server and key to use is refused before it starts: write
+  them in its `env` table. On the `codex` CLI the server is chosen by `-c model_provider=...` in `args`, as in
+  `[providers.deepseek-codex]`; without it (or a `CODEX_HOME` of its own in `env`) it is refused too. Or use
+  `--to claude` / `--to codex` if you mean that tool itself.
+- A provider on the `codex` CLI may be set up to use Codex's OpenAI sign-in (`requires_openai_auth = true` and no key of
+  its own, or only a `CODEX_HOME`). That is your choice and it runs; before it starts, one line on stderr says which
+  folder's sign-in it uses (or that it is the key in `CODEX_API_KEY`, which comes first) and which server gets it, and
+  `run.json` keeps it as `provider_login` (#954). It is read from `args`, that folder's `config.toml` and the profile
+  named with `--profile`; with a relative `CODEX_HOME` those files are not read and the line may be missing.
 - The new lead of `ccx relay continue --launch` gets the same cleanup as a native sub-agent of its CLI, and its
   launch record the same two fields ([relay](relay.md)).
 - `security.env_pass` names variables to pass on anyway: `ccx config set security.env_pass "GEMINI_API_KEY;ZAI_API_KEY"`

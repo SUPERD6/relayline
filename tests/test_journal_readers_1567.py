@@ -257,7 +257,7 @@ def test_a_verdict_is_refused_before_a_damaged_queue_can_refuse_half_of_it(
         assert shown["title"] == "One" and shown["actions"] == [] and desk.snapshot()["incomplete"] == 1
 
 
-@pytest.mark.parametrize("run, asks_on", [("receipt", False), ("resume", False), ("redo", False), ("other", True)])
+@pytest.mark.parametrize("run, asks_on", [("receipt", False), ("resume", False), ("resume2", False), ("other", True)])
 def test_the_check_stops_at_the_queue_the_verdict_goes_to(tmp_path, desk, monkeypatch, run, asks_on):  # noqa: F811
     """The piece keeps its first run, was rejected with a resume of it and then redone: a verdict on any of the three
     goes to its own queue, so a damaged one asked after it is no reason to refuse."""
@@ -267,8 +267,13 @@ def test_the_check_stops_at_the_queue_the_verdict_goes_to(tmp_path, desk, monkey
     queue.add(damaged, "Another", "a")
     with queue.journal(damaged).open("ab") as f:
         f.write(b"null\n")
+    first = json.loads((desk.p.runs / "receipt" / "run.json").read_text(encoding="utf-8"))
+    for rid, up in (("resume", "receipt"), ("resume2", "resume"))[:2 if run == "resume2" else 1]:
+        (desk.p.runs / rid).mkdir()
+        (desk.p.runs / rid / "run.json").write_text(json.dumps({**first, "run_id": rid, "resumed_from": up}),
+                                                    encoding="utf-8")
     monkeypatch.setattr(queuerules, "_verdict_queues", lambda record: [(mine, "q1"), (damaged, "q1")])
-    rec = {"run_id": run, "label": "q:q1", "verdict": {"ok": True}, **({"resumed_from": "resume"} if run == "redo" else {})}
+    rec = {**first, "run_id": run, "verdict": {"ok": True}, **({"resumed_from": "resume"} if run == "resume2" else {})}
     for step in (queuerules.check_run_verdict, lambda r, p: queuerules.record_run_verdict(r, p=p)):
         with pytest.raises(ValueError) if asks_on else nullcontext():
             step(rec, desk.p)

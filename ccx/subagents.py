@@ -128,8 +128,10 @@ def claude_children(session: str, cwd: Path, home: Path | None = None, since: fl
                 if t is not None and t < since:
                     continue
             # a row with no message id cannot be matched to another: each counts on its own
+            cc = u.get("cache_creation") or {}
             key = m.get("id") if m.get("id") is not None else ("noid", len(by_id))
             by_id[key] = {"model": m.get("model") or "", "usage": usage_dict(
                 fresh=u.get("input_tokens", 0) or 0, write=u.get("cache_creation_input_tokens", 0) or 0,
+                write_1h=cc.get("ephemeral_1h_input_tokens", 0) or 0,        # costs more than a 5-minute one (#1650)
                 cached=u.get("cache_read_input_tokens", 0) or 0, out=u.get("output_tokens", 0) or 0)}
     return list(by_id.values())

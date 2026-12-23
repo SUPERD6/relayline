@@ -2,8 +2,9 @@
 import json
 import os
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_ccx import Env, FAKES
 from ccx.config import Paths
@@ -12,9 +13,12 @@ from ccx.relay import continue_packet, sync_hook
 
 
 
+@contextmanager
 def no_git_config():
-    """For a test that replaces subprocess.Popen for the whole process: git's settings are not read (#1656)."""
-    return patch.multiple("ccx.gitconfig", state=lambda *a, **k: {}, settle=lambda *a, **k: False)
+    """For a test that replaces subprocess.Popen for the whole process: git's settings (#1656) and tree (#774) are not read."""
+    with (patch.multiple("ccx.gitconfig", state=lambda *a, **k: {}, settle=lambda *a, **k: False),
+          patch("ccx.workspace.full_tree", return_value=None)):
+        yield
 
 
 class TestRelay(Env):
@@ -335,6 +339,15 @@ class TestRelay(Env):
         self.assertIn("git diff --cached", call["prompt"])
         self.assertEqual((self.git("diff", "--cached"), self.git("diff")), (staged, diff))
         self.assertEqual(self.ccx(*args, "--launch").returncode, 3)  # no duplicate writer
+
+    def test_changes_that_were_there_already_belong_to_the_start(self):
+        from ccx import check_programs
+        self.enable()
+        (self.work / "tracked.txt").write_text("changed before\n", encoding="utf-8")
+        packet, begin = self.capture(), Mock(wraps=check_programs.begin)
+        with patch.dict(os.environ, self.env, clear=True), patch.object(check_programs, "begin", begin):
+            continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
+        self.assertEqual(self.git("show", begin.call_args.args[1] + ":tracked.txt").strip(), "changed before")
 
     def test_timestamps_utc_fixed_format_and_old_records_still_read(self):
         import re

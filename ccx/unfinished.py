@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 
 from . import autonomy, landing
+from .workspace import canonical
 
 
 def _stem(top: Path) -> str:
@@ -106,6 +107,20 @@ def look(p, root: Path, top: Path, items, ref: str, clear: bool) -> tuple[dict |
         else:
             elsewhere.append(found["elsewhere"])
     return cut, "; ".join(cleared) or None, "; ".join(elsewhere) or None
+
+
+def of_piece(p, root: Path, top: Path, it: dict) -> dict | None:
+    """#1521: the merge of this piece that a cut-off accept left, while it still stands unchecked in a local branch.
+    Such a merge is in the branch, but no verdict makes it one that was checked: only its accept does. Reads only."""
+    for f in sorted(p.state.glob(f"{_stem(top)}-*.open.json")) if p.state.is_dir() else []:
+        try:
+            rec = json.loads(f.read_text(encoding="utf-8"))
+            mine = rec["id"] == it["id"] and (not rec.get("root") or canonical(rec["root"]) == canonical(root))
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        if mine and (found := _judge(p, root, top, f, {it["id"]: it}, "")[0]):
+            return found
+    return None
 
 
 def settle(p, root: Path, top: Path, cut: dict, items: dict) -> bool:

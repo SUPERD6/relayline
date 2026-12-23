@@ -91,7 +91,7 @@ from . import uiactions
 from . import queue as wq
 from .assessment import review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
-from .metering import cost_unknown
+from .metering import _is_finite_num, cost_unknown
 from .needsyou import _act, _who_rung, is_test, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
@@ -853,7 +853,8 @@ def _queue_pieces(rd: Reader, root: Path, q: dict, recs: dict, verdicts: dict, n
             land = st == "unverified" and it.get("worktree") and not it.get("merged")
             if land:
                 b[0] = _btn("b_q_merge", ["ccx", "q", "accept", it["id"], "--cwd", str(root)], "primary")
-            else:
+            elif not (_unmerged(it) and it.get("run")):
+                # else it stays the verdict on its run, as `ccx q ls` says (#1219)
                 b[0] = _btn(b[0]["label"], ["ccx", "q", "done", it["id"], "--ok", "1", "--cwd", str(root)], b[0]["style"])
             b[1] = _btn(b[1]["label"], ["ccx", "q", "done", it["id"], "--ok", "0", "--note", "{note}", "--cwd",
                                         str(root)], b[1]["style"])
@@ -1199,7 +1200,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
             "asked": min(float(it.get("added") or now) for it in q["items"].values()), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
-            "spent": wq.spent(q), "spent_unknown": wq.cost_open(q), "budget": q.get("budget_usd"), "pieces": pieces,
+            "spent": wq.spent(q), "spent_unknown": wq.cost_open(q),
+            "budget": q["budget_usd"] if _is_finite_num(q.get("budget_usd")) else None, "pieces": pieces,
             "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
@@ -2694,6 +2696,7 @@ class UI:
 
             def _agent_setting(self):
                 """One boolean only, using the same settings writer as ccx config set."""
+                from .oslock import Busy
                 from .settings import set_setting
                 if not self._same_origin():
                     return self._deny("origin")
@@ -2711,7 +2714,7 @@ class UI:
                                                    b'"copy":"ccx config set ui.agent_friendly off"}')
                         set_setting(ui.p, "ui.agent_friendly", "on" if body["enabled"] else "off")
                     return self._send(200, json.dumps(body).encode())
-                except (OSError, ValueError, TypeError):
+                except (OSError, ValueError, TypeError, Busy):
                     return self._send(400, b'{"error":"af_save_error"}')
 
             def _suggestion(self):

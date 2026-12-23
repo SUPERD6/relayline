@@ -56,10 +56,10 @@ def check():
 @contextmanager
 def within(seconds: float):
     """Give the steps inside at most `seconds` of the running hook's time: past that, `check()` raises Late (#1746).
-    Outside a hook command (no budget) it limits nothing."""
+    Outside a hook command (no budget), or in one without a limit (`[hooks] timeout_s = 0`), it limits nothing."""
     b = getattr(_local, "budget", None)
     old = getattr(_local, "share", None)
-    if b is not None:
+    if b is not None and b.deadline is not None:
         end = b.clock() + seconds
         _local.share = end if old is None else min(old, end)
     try:
@@ -81,6 +81,12 @@ def checkpoint(text, on_saved=None):
         on_saved()
     if b:
         b.check()
+
+
+def saved() -> str:
+    """What `checkpoint` saved last in this hook command ('' for none), for a step that failed after it (#1555)."""
+    b = getattr(_local, "budget", None)
+    return b.ready.removesuffix("\n") if b else ""
 
 
 def hook_text(text: str, as_: str | None) -> str:

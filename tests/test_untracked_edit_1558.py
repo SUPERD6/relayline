@@ -6,6 +6,8 @@ import os
 import subprocess
 import sys
 import threading
+import unittest
+from pathlib import Path
 
 import pytest
 
@@ -54,6 +56,24 @@ class TestRuns(Env):
         self.assertNotEqual(rec["review"]["verdict"], "not-run", rec["review"])
         self.assertIn("x = 222", self.reviewer_saw())
         self.assertIn("review", out)
+
+    @unittest.skipUnless(os.name == "nt", "only git on Windows lists what is behind a linked folder")
+    def test_an_edit_behind_a_junction_is_a_change(self):
+        """#1654, a whole run: the junction was there before it."""
+        outside = Path(self.tmp.name) / "outside"
+        outside.mkdir()
+        (outside / "notes.txt").write_text("one SECRET\n", encoding="utf-8")
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(self.work / "linked"), str(outside)], check=True,
+                       capture_output=True, stdin=subprocess.DEVNULL)
+        listed = subprocess.run([*GIT, "status", "--short", "--untracked-files=all"], cwd=self.work, check=True,
+                                capture_output=True, encoding="utf-8").stdout
+        self.assertIn("?? linked/notes.txt", listed)
+        out, rec = self.run_ccx("--review", "off", write=f"linked{os.sep}notes.txt=two two SECRET\n")
+        self.assertNotEqual(out.get("kind"), "no_changes", out)
+        self.assertIn("1 changed file that git did not track", rec["diffstat"])
+        self.assertNotIn("SECRET", (Paths(self.hub).runs / out["run_id"] / "undo.json").read_text(encoding="utf-8"))
+        out, _ = self.run_ccx("--review", "off", write=None)
+        self.assertEqual(out["kind"], "no_changes")
 
     def test_an_edit_of_a_staged_new_file_is_reviewed(self):
         git(self.work, "add", "half.py")
@@ -338,6 +358,44 @@ def test_what_was_behind_a_link_all_along_is_left_out(repo, tmp_path_factory, mo
     snap = {"repo": str(repo), "untracked": names, "untracked_marks": workspace._untracked_marks(repo, names),
             "taken": 1e12}
     assert workspace.untracked_changed(snap) == {}
+
+
+def lists_too(monkeypatch, name):
+    """What git on Windows does for a file behind a junction; there, it does so by itself."""
+    real = subprocess.run
+
+    def run(argv, *args, **kw):
+        r = real(argv, *args, **kw)
+        if "--others" in argv and os.name != "nt":
+            r.stdout += name.encode() + b"\0" if isinstance(r.stdout, bytes) else name + "\0"
+        return r
+    monkeypatch.setattr(subprocess, "run", run)
+
+
+def test_an_edit_behind_a_link_that_was_there_counts(repo, tmp_path_factory, monkeypatch):
+    """#1654: told by size and write time; its text is neither read nor shown."""
+    outside = tmp_path_factory.mktemp("outside")
+    write(outside / "n.py", "def f():\n    return SECRET\n")
+    write(outside / "same.py", "y = 1\n")
+    _link_folder(repo / "notes", outside)
+    git(repo, "config", "core.symlinks", "true")
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.write_text("" if os.name == "nt" else "/notes\n", encoding="utf-8")     # only the files behind it matter here
+    lists_too(monkeypatch, "notes/n.py")
+    snap = json.loads(json.dumps(workspace.undo_snapshot(repo)))
+    assert "notes/n.py" in snap["untracked"]
+    assert workspace.unchanged(snap) is True and workspace.untracked_changed(snap) == {}
+    write(outside / "n.py", "def f():\n    return SECRET + 1\n")
+    os.utime(outside / "n.py", (snap["taken"] + 5, snap["taken"] + 5))
+    assert workspace.unchanged(snap) is False
+    assert workspace.untracked_changed(snap) == {"notes/n.py": "changed"}
+    names, diff = review.changes(repo, snap)
+    assert names == ["notes/n.py"] and "SECRET" not in diff and "its folder is a link" in diff
+    assert "SECRET" not in json.dumps(snap)
+    # someone else's edit after the run ended is not the next run's
+    later = {**snap}
+    workspace._marks_for_next(later, snap["untracked_marks"])
+    assert workspace.untracked_changed(later) == {}
 
 
 def test_a_new_file_behind_a_link_is_named_without_its_text(repo, tmp_path_factory, monkeypatch):

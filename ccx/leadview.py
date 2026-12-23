@@ -5,7 +5,7 @@ for again and again (129 passed write runs of a real hub, 2026-10: median 860 by
 the check passed and the review passed (or none ran) and nothing asks for the lead (no needs_lead, hint, kind,
 edited tests, namecheck hits, policy blocks, open questions, next step, review notes, L2 merge or project answer,
 a fix round;
-no weak, unchanged-tree, unknown-coverage or changed-yardstick check), the lead gets one JSON line:
+no weak, unchanged-tree, unknown-coverage or changed-yardstick check, no program from the task directory), the lead gets one JSON line:
 what was done (summary, files, diffstat, a --worktree run's commit state cut short), the check as it was (cmd, passed, exit, what it covers), and the recap (status, check, review, cost, `ccx show <id>` for the rest).
 Everything else is as before, whole. `ccx show <id>` always gives the whole result.
 
@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import os
 
-from .assessment import assess, review_shown
+from .assessment import assess, review_shown, task_program
 
 SUMMARY_CHARS = 300
 COMMIT_FILES = 5     # a --worktree run's uncommitted files kept in the one line (#350); the rest as a count
@@ -24,6 +24,7 @@ NOTE_CHARS = 200     # its note is cut to this; `next` is a command with the wor
 # any of these in a result means the lead has something to look at: the whole result goes out
 ATTENTION = ("needs_lead", "hint", "kind", "edited_tests", "namecheck", "policy_blocked", "cost_chain_error",
              "base", "retry_after", "open_questions", "next_step", "brief_warnings", "credential_guard_warnings",
+             "changed_meanwhile",        # files written while a read-only run worked (#1228)
              "autonomy", "project",      # an L2 merge's outcome (merged, why not, undo), a project's approval rules
              "fixed_after_review_of")    # passed after a fix round: the first review's issues are worth a look
 
@@ -52,7 +53,7 @@ def clean(res: dict) -> bool:
         return False
     c = res.get("check") or {}
     if c.get("passed") is not True or c.get("weak") or c.get("status") or c.get("note") \
-            or c.get("basis_changed") or c.get("covers_unknown"):
+            or c.get("basis_changed") or c.get("covers_unknown") or task_program(c):
         return False
     rv = res.get("review") or {}
     # "skipped": [review] skip_when_clean (#427) found the run clean, which only a passed, sensitive check allows
@@ -81,6 +82,9 @@ def receipt_notes(res: dict) -> list[str]:
         notes.append("branch: " + res["branch_note"])
     if res.get("session_not_held"):                 # #1216: no lock on this file system
         notes.append("session not held (no file lock here)")
+    if res.get("changed_meanwhile"):                # #1228: a read-only mode is not a guarantee with every CLI
+        from .readwatch import said
+        notes.append(said(res["changed_meanwhile"]))
     pending = res.get("git_pending") or {}
     if pending.get("steps"):
         notes.append("Git pending: " + "; ".join(pending["steps"]))
@@ -120,10 +124,9 @@ def receipt_notes(res: dict) -> list[str]:
         n = missed.get("count")
         notes.append(f"namecheck: {n} file{'s' if n != 1 else ''} not checked" if n else
                      "namecheck: the changed files were not checked")
-    planted = (res.get("check") or {}).get("program_from_task_dir")
-    if planted:                                     # #774: a label only; passed/failed is unchanged
-        notes.append(f"check's program {planted} came from the task directory and is new or changed since the run "
-                     "began (or the folder is not a git repo): read it before trusting the check")
+    planted = task_program(res.get("check") or {})  # #774: passed/failed is unchanged
+    if planted:
+        notes.append(planted)
     return notes
 
 
@@ -142,6 +145,8 @@ def receipt_outcome(res: dict) -> str:
         return f"outcome={res['kind']}"
     if not res.get("ok"):
         return "ok=false"
+    if res.get("status") not in ("done", None):         # #826: its own words are that it is not (all) done
+        return "ok?"
     if res.get("kind") != "ok_self_checked" and (
             res.get("max_usd") or quota_reassigned(res) or review_not_run(res)):
         return "ok?"
@@ -194,7 +199,7 @@ def receipt_headline(res: dict) -> str:
     if res.get("edited_tests") or hits:
         return "UNVERIFIED"
     checked = (check.get("passed") is True and not any(check.get(k) for k in
-               ("weak", "status", "note", "basis_changed", "covers_unknown")))
+               ("weak", "status", "note", "basis_changed", "covers_unknown")) and not task_program(check))
     reviewed = review_shown(review) == "pass" and not review.get("edited_tests")      # #1315: not the same vendor's
     if a is not None:
         checked, reviewed = checked and a.get("check") == "passed", reviewed and a.get("review") == "passed"

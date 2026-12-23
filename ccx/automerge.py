@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from . import autonomy, landing, ledger
-from .assessment import assess
+from .assessment import assess, task_program
 from .config import Paths, load_config
 from .printed import shown
 
@@ -108,6 +108,8 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
         no.append("the check failed")
     elif c.get("weak"):
         no.append(f"the check is weak here ({c['weak']})")
+    elif planted := task_program(c):                # #774
+        no.append(planted)
     rv = (rec.get("review") or {}).get("verdict")
     if rv == "pass" and (rec.get("review") or {}).get("downgraded"):
         no.append("the review's [must] items were only downgraded for lack of a repro (must_needs_repro)")
@@ -123,7 +125,8 @@ def _merge(p: Paths, run_id: str, info: dict, cfg: dict | None, rules: list | No
     if (rec.get("result") or {}).get("status") == "partial":
         no.append("the sub-agent reported partial: the work is not finished")
     # #1134: what the record's own fields refused already; assessment.assess adds only what they missed
-    told = {k for k, said in (("check", not c or c.get("stopped") or not c.get("passed") or c.get("weak")),
+    told = {k for k, said in (("check", not c or c.get("stopped") or not c.get("passed") or c.get("weak")
+                               or task_program(c)),
                               ("review", rv != "pass" or (rec.get("review") or {}).get("downgraded")
                                or (rec.get("review") or {}).get("independent") is False),
                               ("delivery", (rec.get("result") or {}).get("status") == "partial")) if said}

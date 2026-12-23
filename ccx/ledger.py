@@ -56,6 +56,14 @@ def interrupted_identity(record: dict, attempt: dict) -> dict | None:
     return fields
 
 
+def never_sent(rec: dict) -> bool:
+    """No sub-agent of this run was ever started with its text (held or stopped before the first attempt, or its
+    program did not start): #1681, #1715. False when the record does not say."""
+    tried = rec.get("attempts")
+    return (isinstance(tried, list) and not rec.get("current")
+            and all(isinstance(a, dict) and "(ccx launch " in str(a.get("error")) for a in tried))
+
+
 def record_quota(record: dict, cfg: dict) -> dict[str, float]:
     """Each attempt uses its own provider/model, including cross-provider fallback."""
     billing_config(cfg)
@@ -836,12 +844,15 @@ def rows(p: Paths) -> list[dict]:
 
 def read_row(line: str) -> dict | None:
     """One ledger line, the only place that knows its shape (#1567): a row, or None when it is blank, damaged, not an
-    object, or a verdict or dismissal that names no run."""
+    object, names its run by anything but text (#1667), or is a verdict or dismissal that names no run."""
     try:
         row = loads_line(line.strip())
     except ValueError:  # includes JSONDecodeError and integers over Python's digit limit
         return None
-    if not isinstance(row, dict) or row.get("type") in ("verify", "dismiss") and not isinstance(row.get("run_id"), str):
+    if not isinstance(row, dict):
+        return None
+    run_id = row.get("run_id")
+    if not isinstance(run_id, str) and (run_id is not None or row.get("type") in ("verify", "dismiss")):
         return None
     return row
 

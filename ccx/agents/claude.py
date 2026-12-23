@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from ..config import RESULT_SCHEMA, claude_home
@@ -220,7 +221,8 @@ def parse_claude(stdout: str, stderr: str, rc: int, _last: Path | None = None) -
             at, name = info.get("resetsAt") or info.get("resets_at"), str(info.get("rateLimitType"))
             if str(info.get("status", "")).lower() in ("rejected", "exceeded", "blocked"):
                 out.kind = "quota"
-                refused, refused_until = name, at
+                if refused is None or _MODEL_WINDOW.fullmatch(refused) or not _MODEL_WINDOW.fullmatch(name):
+                    refused, refused_until = name, at       # one model's own limit does not hide the whole tool's (#1665)
             if at:
                 until = ends[name] = at
     results = [e for e in events if e.get("type") == "result" or "structured_output" in e]
@@ -315,6 +317,20 @@ def claude_growth(usage: dict, cost, prior: dict | None,
                       cached=d["cached_input_tokens"], out=d["output_tokens"]), new_cost
 
 
+# One model's own limit, the others still run: "You've hit your Opus limit" (code.claude.com/docs/en/errors) and the window
+# types seven_day_opus / seven_day_sonnet of the SDK's rate_limit_event (both read 2026-12-23, never seen on a real run)
+_MODEL_LIMIT = re.compile(r"\b(?:hit|reached) your (opus|sonnet|haiku|fable) limit\b", re.I)
+_MODEL_WINDOW = re.compile(r"seven_day_(opus|sonnet|haiku|fable)")
+
+
+def model_limit(stop: dict) -> str | None:
+    """The model family a quota stop was for, None when it was for all of them (adapter `model_limit`)."""
+    event = stop.get("event")
+    said = (_MODEL_WINDOW.fullmatch(str(event.get("rateLimitType"))) if isinstance(event, dict) else
+            _MODEL_LIMIT.search(str(stop.get("text") or "")))
+    return said.group(1).lower() if said else None
+
+
 # Model arguments (#1081, security.allowed_models): `--model <model>` and `--fallback-model <model>` (a comma-separated
 # list to try in order), each also as --flag=value. Checked 2026-12-12 against claude 2.1.316 `claude --help`; there is
 # no short flag for the model. `--settings <file-or-json>` takes a file or an inline JSON string (same --help): a model
@@ -335,7 +351,7 @@ ADAPTER = Adapter(
     can_lead=True, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=True, quota_source="claude_runs",
     live_cost=True, usage_live="session", ended=claude_ended, turns_after_result=True,
     turn_hook=True,          # its sub-agents' spend: <session>/subagents/*.jsonl, live (F12)
-    model_args=MODEL_ARGS,
+    model_args=MODEL_ARGS, model_limit=model_limit,
     repo_files=(".claude/settings.json", ".claude/settings.local.json", ".mcp.json"), repo_files_off=True,
     label="Claude Code", long_wait={},           # its own limit: 30 minutes without an answer (docs, 2026-12-23)
     login_files=(".credentials.json",), login_how=("claude", "/login"),

@@ -204,6 +204,13 @@ Rules still apply; """ + KEEP_TESTS + """
 Finish with the JSON result again."""
 
 
+UNSENT = """Asked earlier, in a run that ended before you were started, so you have not seen it yet:
+{said}
+
+Asked now (where the two disagree, this counts):
+"""
+
+
 CONTINUE = """[ccx sub-task {run_id}, same session] The previous task in this session is finished. New task for {caller}; reuse what you already read and know.
 Workspace: {cwd}
 Permission: {mode_text}; do not commit, push or switch branches, even if the task says to (leave changes uncommitted); """ + KEEP_TESTS + """

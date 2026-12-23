@@ -92,6 +92,7 @@ CASES = {   # key -> ({raw: stored value}, {raw: whole error message}), in the o
     "check.plan_commands": ({"pytest -q": ["pytest -q"], " pytest -q tests ; ruff check . ;;": ["pytest -q tests", "ruff check ."],
                              "": []}, {}),
     "check.no_cwd_exe": on_off("check.no_cwd_exe"),
+    "check.skip_new_programs": on_off("check.skip_new_programs"),
     "review.mode": choice("review.mode", "read, tests, auto, on or off", "read", "tests", "auto", "on", "off"),
     "review.tests_model": text(),
     "review.tests_effort": text(),

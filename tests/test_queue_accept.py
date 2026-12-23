@@ -737,10 +737,14 @@ class TestPipelineEndToEnd(AcceptEnv):
         self.assertEqual({r["id"] for r in out["results"]}, set(w))
         why = self.why()                                                    # what to read when one did not finish
         ls = self.ccx("q", "ls").stdout
-        self.assertLess(len(ls.encode("utf-8")), 400 + 80)                  # 3 lines of pieces + the queue line
+        self.assertLess(len(ls.encode("utf-8")), 400 + 160)                  # 3 lines of pieces + the queue line
         for i in w:
             self.assertIn(f"{i} unmerged codex", ls, why)
-            self.assertIn(f"next: ccx q done {i} --ok 1, then ccx q accept {i}", ls)   # verdict first, as in ccx ui
+            run = self.items()[i]["run"]                                    # verdict first, as in ccx ui
+            self.assertIn(f"next: read its changes, ccx verify {run} --ok 1, then ccx q accept {i}", ls)
+        self.ccx("verify", self.items()[w[0]]["run"], "--ok", "1")          # the first step as it is written
+        self.assertTrue(wq.awaiting_merge(self.items()[w[0]]))              # releases nothing before the merge (#1219)
+        self.assertIn(f"next: ccx q accept {w[0]}", self.ccx("q", "ls").stdout)
         acc = self.accept("--all-ready")
         self.assertEqual([x["id"] for x in acc["accepted"]], w)
         self.assertIn("ccx q run", acc["next"])

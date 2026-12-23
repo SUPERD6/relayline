@@ -14,7 +14,7 @@ from .. import decisions, gitconfig, grants, holds, lanes, ledger, plan_check, p
 from ..assessment import assess
 from ..budget_hold import Holds
 from ..config import load_config, paths
-from ..delegate import Request, run
+from ..delegate import NotInstalled, Request, not_installed, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
 from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, finish_done, settlement
@@ -132,6 +132,9 @@ def cmd_q(a) -> int:
         approved = a.grant is not None or a.approved
         if a.grant is not None or (info and a.approved):
             from ..grant_dispatch import prepare
+            if why := _none_here(a, p, root):
+                return _refused_batch(a, root, {"delegated": False, "refused": "not_installed", "why": why},
+                                      os.environ.get(BG))
             try:
                 a.admission = prepare(p, a) if a.grant is not None else None
                 refusal = None if a.admission else dispatch_grant(p, a, dispatch_op(a, root))
@@ -230,10 +233,15 @@ def compact_ls(root: Path, q: dict, gate: bool = False) -> str:
         elif wq.repair_to_judge(it):
             row += f" next: {wq.repair_next(it)}"
         elif unm and it.get("verdict") is None and i not in loose:
-            # one order, the same as ccx ui: your verdict first, then the merge
-            row += f" next: ccx q done {i} --ok 1, then ccx q accept {i}"
+            # one order, the same as ccx ui: your verdict on the run first, then the merge (#1219)
+            if it.get("run") and assess(rec)["decision"] != "accepted":
+                row += f" next: read its changes, ccx verify {it['run']} --ok 1, then ccx q accept {i}"
+            else:
+                row += f" next: ccx q accept {i}"
         elif unm and it.get("verdict") is False:
             row += " rejected: not merged"
+        elif unm and not Path(it["worktree"]).exists():
+            row += f" its worktree is gone: ccx q accept {i} says how to go on"
         elif unm:
             row += f" next: ccx q accept {i}"
         elif st == "dep_blocked" and it.get("blocked_by"):
@@ -494,6 +502,32 @@ def _retry_hint(fields: dict, cfg: dict) -> dict:
     return {}
 
 
+def _not_here(it: dict, why: str) -> dict:
+    """The answer for a piece whose AI has no program on this machine: it stays as it was, the other pieces run."""
+    return {"id": it["id"], "status": it.get("status", "todo"), "skipped": why, "refused": "not_installed"}
+
+
+def _none_here(a, p, root: Path) -> str | None:
+    """Why no piece this batch would start can start: each one names an AI whose program is not here (#1663), so a
+    one-time yes would be used up for nothing. None once one may, or when there is nothing to start."""
+    cfg = load_config(p)
+    q = wq.view(wq.with_parents_closed(wq.judged(p, wq.load(root))), wq.failure_limit(cfg))
+    if a.q_cmd == "resume" and any(it["status"] == "doing" for it in q["items"].values()):
+        return None                                    # its run may have finished: no program is needed to take that
+    if getattr(a, "retry", None) is not None:
+        items = [it] if (it := q["items"].get(wq.norm_id(a.retry, q["items"]))) else []
+    else:
+        items = wq.ready(q, bool(getattr(a, "gate", False)))
+    said = {}
+    for it in items:
+        run_id = it.get("run") if it.get("resume") else None
+        agent = (_run_record(p, run_id) or {}).get("to") if run_id else it.get("to")
+        if not agent or not (why := not_installed(cfg, agent)):
+            return None
+        said.setdefault(why, []).append(it["id"])
+    return "; ".join(f"{', '.join(ids)}: {why}" for why, ids in said.items()) or None
+
+
 def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got: dict | None = None,
          worktree: bool = False, user_force: bool = False) -> dict:
     """Route and run one queue item; write its outcome back. Never raises (a thread must report).
@@ -501,6 +535,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
     worktree: a write item that runs beside other writers works in its own git worktree (as `ccx batch`)."""
     rec, live = None, None
     published = finished = False
+    earlier = {k: it[k] for k in ("run", "verdict_run") if it.get(k)}     # put back when nothing was started,
+    if wq.preserve_branch(it):                                            # with where that run's work is (#1219)
+        earlier |= {"worktree": it["worktree"], "branch": it.get("branch"), "left_branches": it.get("left_branches", [])}
 
     def stale():
         return {"id": it["id"], "status": "ignored", "why": "stale_receipt"}
@@ -546,6 +583,8 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             note.update(wq.preserve_branch(it))
         if it.get("why") == "stale_receipt":
             note["why"] = None
+        if not resume and it.get("run"):
+            note["run"] = None             # a verdict given before this one is written back must not go to that one (#1659)
         batch = (got or {}).get("batch")
         if batch:
             def can_start(q, current):
@@ -582,6 +621,16 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         current = _until_in_reach(lambda: wq.load(root))["items"][it["id"]]
         if not _still_live(p, current, live):
             return stale()
+        if rec.get("git_held") and not rec.get("attempts") and not rec.get("review_of"):
+            # #1681: held just before its first attempt: like a piece refused before it started (Held, below). Not so a
+            # held fix round (review_of): the work before it was done and paid for
+            why = str(rec.get("error") or gitconfig.said_held(rec["git_held"]))
+            if not _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
+                                                       **earlier)):
+                return stale()
+            if got is not None:
+                got["stop"] = {"stopped": "held", "ask": why}
+            return {"id": it["id"], "skipped": why, "run": rec["run_id"]}
         if rec.get("kind") == "stale_receipt":
             # Our worker finished without a usable result. A plain q run can resume it next time.
             # Charge this dispatch's work, but never write back over a newer dispatch.
@@ -652,21 +701,29 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         why = str(e)
         left = {}
         try:
-            _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why))
+            _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
+                                                **earlier))
         except OUT_OF_REACH as e2:
             left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
         if got is not None:
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
-        if isinstance(e, holds.Held) and not isinstance(rec, dict) and (not live or _dropped_empty_run(p, live)):
-            # #1656: a person has to look at the repository first. The piece never started: no failure of it
+        if (isinstance(e, (holds.Held, NotInstalled)) and not isinstance(rec, dict)
+                and (not live or _dropped_empty_run(p, live)
+                     # the prompt is written before a stand-in turns out not to be here; the record is not
+                     or isinstance(e, NotInstalled) and not (Path(p.runs) / live / "run.json").exists())):
+            # #1656: a person has to look at the repository first (#1663: or install a program). The piece never
+            # started: no failure of it
             why, left = str(e), {}
             try:
                 if live:
-                    _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why))
+                    _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why,
+                                                        **earlier))
             except OUT_OF_REACH as e2:
                 left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
+            if isinstance(e, NotInstalled):
+                return {**_not_here(it, why), **left}
             if got is not None:
                 got["stop"] = {"stopped": "held", "ask": why}
             return {"id": it["id"], "skipped": why, **left}
@@ -696,7 +753,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
                 pass
             row["run"] = rec["run_id"]
         elif live and _dropped_empty_run(p, live):
-            pass                                         # its folder was empty and is gone (#1141): no run to name
+            ran = earlier                                # its folder was empty and is gone (#1141): no run to name
         elif live:
             ran = {"run": live}                          # no record yet but the folder holds something: name it
             row["run"] = live
@@ -1172,9 +1229,7 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
             first = q["items"][part[0]]
             more = f" (also only part done: {','.join(part[1:])})" if part[1:] else ""
             steps.append(f"{part[0]} holds the pieces that share a file with it{more}; "
-                         + _partial_next(part[0], first.get("run") or "<run>", first.get("worktree"))
-                         + ("; `ccx q done` alone already releases them, so accept the branch first"
-                            if first.get("worktree") else ""))
+                         + _partial_next(part[0], first.get("run") or "<run>", first.get("worktree")))
         steps += [f"{x}: {no[x]}" for x in dict.fromkeys(x for w in waits for x in w.get("rejected", []))]
         out["next"] = "; ".join([*steps, "then `ccx q run` again"])
     waited_on = {x for w in waits for x in w["on"]}
@@ -1430,7 +1485,8 @@ def register(sub) -> None:
         r.add_argument("--lanes", type=int, metavar="N", help="warm lanes: ready items for the same agent share at "
                        "most N sub-sessions, one item after another (default: [lanes] default, 0 = off)")
         r.add_argument("--gate", action="store_true", help="an item's dependents start only after your verdict "
-                       "on it (`ccx q done <id> --ok 1`), not as soon as its run reports done (default: off)")
+                       "on it (`ccx q done <id> --ok 1` or `ccx verify RUN --ok 1`; a worktree piece also needs its "
+                       "merge), not as soon as its run reports done (default: off)")
         r.add_argument("--from", dest="caller")
         r.add_argument("--force", action="store_true", help="delegate even with routing.mode off")
         r.add_argument("--approved", action="store_true", help="the person said yes to this dispatch (passes an "

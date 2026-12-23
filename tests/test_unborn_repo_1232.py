@@ -134,7 +134,7 @@ def test_a_repo_with_commits_is_read_as_before(repo):
     stage(repo, "a.py", CLEAN)
     git(repo, "commit", "-qm", "init")
     clean = workspace.undo_snapshot(repo)
-    assert sorted(clean) == ["base", "head", "repo", "untracked"]      # no new field
+    assert sorted(clean) == ["base", "head", "programs", "repo", "untracked"]      # no field of its own
     assert clean["base"] == clean["head"] == git(repo, "rev-parse", "HEAD").strip()
     stage(repo, "b.py", CLEAN)
     by_hand = {"repo": str(repo), "base": "HEAD", "untracked": []}      # `ccx namecheck` without --run

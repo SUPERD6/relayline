@@ -98,7 +98,7 @@ class TestDoneStaysUnmerged(UnfinishedEnv):
         self.assertEqual([u["id"] for u in wq.unmerged(wq.load(self.work))], [a])      # b is not in it
         line = self.line(a)
         self.assertIn("unmerged", line)
-        self.assertIn(f"next: ccx q done {a} --ok 1, then ccx q accept {a}", line)
+        self.assertRegex(line, f"next: read its changes, ccx verify \\S+ --ok 1, then ccx q accept {a}")
         out = self.summary()
         self.assertEqual([u["id"] for u in out["unmerged"]], [a])
         self.assertEqual([u["id"] for u in out["unfinished"]], [b])

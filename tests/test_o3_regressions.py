@@ -43,6 +43,19 @@ class TestHookRegressions(test_relay.TestRelay):
                 relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
         assert not list((self.work / ".ccx/relay").glob("*.launch-lock"))
 
+    def test_the_start_is_read_with_the_packet_still_free_to_give_back(self):
+        """#774: Ctrl+C there gives the packet back; no room for git's temporary index stops nothing."""
+        self.enable()
+        packet = self.capture()
+        env = patch.dict("os.environ", self.env, clear=True)
+        with env, patch("ccx.workspace.full_tree", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
+            relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, True)
+        folder = self.work / ".ccx/relay"
+        assert not list(folder.glob("*.launch-lock"))
+        assert [json.loads(f.read_text(encoding="utf-8"))["state"] for f in folder.glob("*.continue-*.json")] == ["interrupted"]
+        with env, patch("ccx.workspace.full_tree", side_effect=OSError("no space left")):
+            assert relay.continue_packet(self.work.resolve(), packet, "codex", 30, True, True)["exit_code"] == 0
+
     def test_different_packets_share_workspace_lock(self):
         self.enable()
         first, second = self.capture(), self.capture()

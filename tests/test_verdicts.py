@@ -46,6 +46,16 @@ class TestVerdicts(Env):
         summary = self.run_ccx("stats", "--summary")["totals"]
         self.assertEqual((summary["verified"], summary["soft_verified"], summary["reasons"]), (1, 0, {"wrong": 1}))
 
+    def test_a_check_with_a_program_from_the_task_directory_waits_for_the_person(self):
+        for field, value in (("program_from_task_dir", "ruff.cmd"), ("programs_passed_over", ["ruff.cmd"])):    # #774
+            run = self.run_ccx("run", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off",
+                               "--check", "exit 0", "change x")["run_id"]
+            f = self.hub / "ccx" / "runs" / run / "run.json"
+            rec = json.loads(f.read_text(encoding="utf-8"))
+            rec["check"][field] = value
+            f.write_text(json.dumps(rec), encoding="utf-8")
+            self.assertEqual(self.run_ccx("verify", "--sweep", "--after-h", "0")["recorded"], [])
+
     def test_a_same_vendor_review_is_not_review_evidence_for_a_probable_verdict(self):
         run = self.run_ccx("run", "--to", "codex", "--tier", "T1", "--mode", "write", "--review", "off",
                            "--check", "exit 0", "change x")["run_id"]

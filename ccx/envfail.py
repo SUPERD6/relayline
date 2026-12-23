@@ -80,6 +80,10 @@ def env_cause(err: str | None, agent: str | None = "codex") -> str:
 
 def env_hint(record: dict) -> str:
     agent, rid = record.get("to") or "the agent", record["run_id"]
+    if record.get("git_held") and not record.get("attempts") and not record.get("review_of"):   # #1681: nothing ran yet
+        return (f"no sub-agent was started and nothing was changed; first a person {gitconfig.way_out(record)}; after "
+                f"that `ccx resume {rid}{' --env-fixed' if gitconfig.not_kept(record) else ''}` starts it, with what "
+                "this run was asked")
     if record.get("git_held"):
         return ("the sub-agent's own answer is in the summary, its work is where it left it and nothing checked it; "
                 f"first a person {gitconfig.way_out(record)}; after that "

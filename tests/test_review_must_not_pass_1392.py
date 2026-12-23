@@ -107,3 +107,14 @@ def test_formatted_review_lines_and_notes_are_no_problem(first):
 def test_problem_on_the_review_line_is_kept(item, kept):
     result = review.verdict({"summary": "REVIEW: issues", "open_questions": [item, "[note] style"]})
     assert (result["verdict"], result["issues"]) == ("issues", [kept])
+
+
+@pytest.mark.parametrize("items", [
+    ["a.py:3 — the loop skips the last row\n[must] b.py:1 — returns None"],
+    ["a.py:3 — the loop skips the last row", "[must] b.py:1 — returns None", "[note] naming"],
+])
+def test_an_untagged_problem_beside_a_must_is_kept_as_a_note(items):
+    """#1437: only the [must] starts a fix round, as the reviewer was told; the other problem is not lost."""
+    result = review.verdict({"summary": "REVIEW: issues", "open_questions": items})
+    assert (result["verdict"], result["issues"]) == ("issues", ["[must] b.py:1 — returns None"])
+    assert result["notes"] == ["a.py:3 — the loop skips the last row"]

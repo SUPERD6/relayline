@@ -478,6 +478,8 @@ def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict
     text, a new wording of a real limit) can be found and the hints corrected, without spending quota to test."""
     from .quota_signals import _RESET_RE, _RESET_TODAY_RE
     from .cliparts import quota_hint
+    from .agents.claude import model_limit
+    met = None
     if cli == "claude":
         for line in stdout.splitlines():
             if '"rate_limit_event"' not in line:
@@ -490,8 +492,13 @@ def stop_evidence(cli: str, stdout: str, stderr: str, error: str | None) -> dict
             if not isinstance(info, dict):      # not an object, or no such field: nothing to read here (#1109)
                 continue
             if str(info.get("status", "")).lower() in ("rejected", "exceeded", "blocked"):
-                return {"by": "rate_limit_event", "event": {k: info.get(k) for k in (
+                now = {"by": "rate_limit_event", "event": {k: info.get(k) for k in (
                     "status", "rateLimitType", "resetsAt", "overageStatus", "isUsingOverage") if k in info}}
+                # the last one, as its reset time (parse_claude); one model's limit does not hide the whole tool's (#1665)
+                if met is None or model_limit(met) or not model_limit(now):
+                    met = now
+        if met:
+            return met
     text = " ".join(x for x in (error, stderr[-4000:], stdout[-4000:]) if x)
     match = quota_hint(text)
     if match:

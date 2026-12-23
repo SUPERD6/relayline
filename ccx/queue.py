@@ -344,6 +344,9 @@ def read_event(line: str) -> dict | None:
         return None
     if not isinstance(ev, dict) or not _is_finite_num(ev.get("ts")) or not _is_finite_num(ev.get("updated", 0)):
         return None
+    if (ev.get("cost_usd") is not None and not _is_finite_num(ev["cost_usd"])
+            or any(not isinstance(ev.get(k), (str, type(None))) for k in ("run", "worktree"))):
+        return None                     # it would stop whoever adds the costs up or looks the run or its folder up (#1667)
     known = ev.get("ev") == "meta" or ev.get("ev") in ("add", "update") and isinstance(ev.get("id"), str)
     return ev if known else None
 
@@ -540,8 +543,8 @@ def verdict_fields(it: dict, ok: bool) -> dict:
 
 def accepted(it: dict, gate: bool = False, q: dict | None = None) -> bool:
     """Does a finished item release the items that wait on it? Done, and, when its work sits in a worktree (not in
-    the project folder, so a dependent started now would not see it) or under `q run --gate`, also accepted by
-    the lead (`ccx q done <id> --ok 1`, after merging that worktree's branch). A split item (q given) releases
+    the project folder, so a dependent started now would not see it), merged, or under `q run --gate` accepted by
+    the lead (`ccx q done <id> --ok 1`). A split item (q given) releases
     them when every part does: its parts' work may sit in worktrees too."""
     if it.get("status") != "done" or it.get("rejected") or awaiting_merge(it):
         return False
@@ -564,7 +567,7 @@ def repair_to_judge(it: dict) -> str | None:
 
 def repair_next(it: dict, run: str | None = None) -> str:
     """What to do about it. ccx merges a piece once: what the repair changed after that merge is for the lead to merge.
-    One still in its worktree is landed after the yes, or what waits on it starts without its work."""
+    One still in its worktree is landed after the yes; what waits on it waits for that."""
     branch = f", merge what is new on its branch {it['branch']}" if it.get("merged") and it.get("branch") else ""
     return (f"check the repair {run or repair_to_judge(it)}{branch} and confirm it with `ccx q done {it['id']} --ok 1` "
             "if it is right" + (f", then land it with `ccx q accept {it['id']}`"
@@ -1069,7 +1072,8 @@ def _closable(q: dict, failed: bool = True) -> list[tuple[str, str, str]]:
     out = []
     for it in q["items"].values():
         kids = children(q, it["id"]) if it["status"] == "split" else []
-        if kids and all(k["status"] == "done" for k in kids):
+        # #1366: a part judged wrong keeps its parent open until a repair of it is right
+        if kids and all(k["status"] == "done" and k.get("verdict") is not False for k in kids):
             out.append((it["id"], "done", f"all {len(kids)} parts done"))
         elif failed and any(k["status"] == "failed" for k in kids):
             out.append((it["id"], "failed", "a part failed"))

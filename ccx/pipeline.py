@@ -649,13 +649,19 @@ def run(p: Paths, cfg: dict, lineup: Lineup, task: str, *, check: str | None = N
     rs = {"version": 1, "task": task, "label": label, "kind": kind, "max_diff": max_diff, "lead": lineup.lead,
           "seats": {s.kind: _seat_doc(s) for s in lineup.seats}, "order": [s.kind for s in lineup.seats],
           "done": [], "runs": {}, "costs": {}, "unsettled": {}, "recheck": [], "final": "",
-          "tree": full_tree(lineup.cwd), "head": head_of(lineup.cwd), "docs": {"start": None, "runs": []},
+          "tree": (began := full_tree(lineup.cwd)), "began": began, "head": head_of(lineup.cwd), "docs": {"start": None, "runs": []},
           "running": None, "max_usd": max_usd, "max_usd_from": max_usd_from if max_usd else ""}
     keep_listing(folder, lineup.cwd, rs["tree"])
     with _Lock(folder, wid) as lock:
         if lock.not_held:
             out["lock_note"] = lock.not_held
         return _drive(p, cfg, out, rs, folder, max_usd, runner)
+
+
+def programs_start(rs: dict):
+    """What the folder held when the pipeline began, for run_check (#774); None in a record from before that."""
+    from .check_programs import Start
+    return Start(rs["began"], untracked=()) if rs.get("began") else None
 
 
 def head_of(cwd: Path) -> dict | None:
@@ -1328,7 +1334,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             return end("stopped", "docs", stopped_before)
         # its output kept in this run's folder; `ccx stop <docs run>` ends it (stop.request, as in delegate.run)
         chk = run_check(check, cwd, log_dir=run_dir if run_dir.is_dir() else None,
-                        log_name="check-after-docs", stop_file=run_dir / "stop.request")
+                        log_name="check-after-docs", stop_file=run_dir / "stop.request", base=programs_start(rs))
         rs["checking"] = None
         rec["check"] = {**chk, "by": "the pipeline, after the docs stage"}
         said = ("stopped" if chk.get("stopped") else "broken" if chk.get("broken") else

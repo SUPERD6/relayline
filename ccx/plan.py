@@ -735,11 +735,11 @@ def _rung_among(req: Request, p: Paths, cfg: dict, failed: dict, candidates: lis
 
 def _own_quotas(p: Paths, cfg: dict, tools: list[str], allow) -> tuple:
     """A tool whose models are on several quotas can work while one of them is used up, only not with the models on that one
-    (#1675). (function (agent, model) -> what `ccx agents --now` would say of it with that model alone; None for a tool with
+    (#1675); the same for a model at a limit of its own (#1665). (function (agent, model) -> what `ccx agents --now` would say of it with that model alone; None for a tool with
     one quota, when the person switched such checks off and when nothing can be read; `allow` with the models left out that cannot run now)."""
     from . import available
-    from .agents import NAMES, get, own_model, require_ready
-    several = {ag for ag in tools if ag in NAMES and get(ag).quota_group}
+    from .agents import own_model, require_ready
+    several = {ag for ag in tools if available.by_model(p, cfg, ag)}
     if not several or not quota_routing(cfg) or not require_ready(cfg):
         return (lambda agent, model: None), allow
     seen: dict = {}

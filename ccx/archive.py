@@ -22,6 +22,7 @@ after_run and hours modes; `ccx archive` does it on demand.
 from __future__ import annotations
 
 import errno
+import glob
 import hashlib
 import json
 import os
@@ -37,7 +38,7 @@ from typing import NamedTuple
 
 from . import ledger, sessionguard
 from .config import Paths, claude_home, load_config
-from .memory import loads_line, log_lines, read_log_text
+from .memory import append_separator, loads_line, log_lines, read_log_text
 from .agents import bin_argv
 from .runners import exe_path, group_flags, kill_tree
 from .sessionguard import guarded, running_sessions
@@ -242,9 +243,23 @@ class _ArchiveState:
 
 
 def _record(p: Paths, entry: dict) -> None:
-    _log(p).parent.mkdir(parents=True, exist_ok=True)
-    with _log(p).open("a", encoding="utf-8") as f:
-        f.write(json.dumps({**entry, "ts": time.time()}) + "\n")
+    """One row, whole or not at all: on an error (a full disk) what was written of it is cut off again."""
+    log = _log(p)
+    log.parent.mkdir(parents=True, exist_ok=True)
+    row = (append_separator(log) + json.dumps({**entry, "ts": time.time()}) + "\n").encode("utf-8")
+    size = log.stat().st_size if log.exists() else 0
+    try:
+        with log.open("ab") as f:
+            f.write(row)
+    except OSError:
+        with suppress(OSError):                 # left torn, the next row still starts on its own line
+            if log.stat().st_size > size:
+                os.truncate(log, size)
+        raise
+
+
+def _not_recorded(p: Paths, e: OSError) -> str:
+    return f"the archive record {_log(p)} could not be written ({e})"
 
 
 def archived_ids(p: Paths, after_run: bool = True) -> set[str]:
@@ -302,6 +317,35 @@ def _claude_transcript(sid: str) -> Path | None:
 
 def _archive_path(original: Path) -> Path:
     return claude_home() / "ccx-archive" / original.parent.name / original.name
+
+
+def _left_archived(sid: str) -> list[Path]:
+    """The original paths of this session's files in ccx-archive. For a session the journal does not know: an archive
+    that was cut off, or could not be recorded, after the move (#1473). The folder there names the project folder."""
+    return [claude_home() / "projects" / f.parent.name / f.name
+            for f in sorted((claude_home() / "ccx-archive").glob(f"*/{glob.escape(sid)}.jsonl"))]
+
+
+def _several(sid: str, left: list[Path]) -> str:
+    return (f"failed: {sid} is not in the archive record and has {len(left)} files: "
+            f"{', '.join(str(_archive_path(x)) for x in left)}. Keep the right one there, move the others elsewhere and "
+            "retry")
+
+
+def _is_back(key: tuple[str, str], original: str | None, files: dict) -> bool:
+    """Is a session the journal calls archived at its own path again, with nothing left in the archive? So after a
+    restore that could not be recorded (#1473)."""
+    agent, _ = key
+    if not (agent == "claude" and original):
+        return False
+    live, known = Path(original), files.get(key)
+    try:
+        if os.path.lexists(_archive_path(live)):
+            return False
+        stamp = _transcript_stamp(live)
+        return known is None or _is_saved(live, stamp, known)
+    except (OSError, ValueError):
+        return False
 
 
 def _transcript_problem(agent: str, sid: str, original: str | None, files: dict) -> str:
@@ -530,6 +574,12 @@ def _saved_as(path: Path, stamp: _Stamp) -> _Saved:
     return _Saved(*stamp[:2])
 
 
+def _is_saved(path: Path, stamp: _Stamp, known: _Saved) -> bool:
+    if known.digest:              # a file cut off or overwritten in place keeps its id: the content decides
+        return stamp[2] >= known.size and _digest(path, stamp, known.size) == known.digest
+    return stamp[1] == known.ino
+
+
 def _saved_stamp(path: Path, files: dict, key: tuple) -> _Stamp:
     """The archive as it is now, once it is known to be the archived transcript or, if none was noted, noted as it."""
     stamp, known = _transcript_stamp(path), files.get(key)
@@ -538,11 +588,7 @@ def _saved_stamp(path: Path, files: dict, key: tuple) -> _Stamp:
         if stamp[1] and (known is None or now.digest):
             files[key] = now
         return stamp
-    if known.digest:              # a file cut off or overwritten in place keeps its id: the content decides
-        same = stamp[2] >= known.size and _digest(path, stamp, known.size) == known.digest
-    else:
-        same = stamp[1] == known.ino
-    if not same:
+    if not _is_saved(path, stamp, known):
         raise OSError(f"archive file changed at {path}. Keep it, put the archived file back and retry. If this is the "
                       "right transcript and nothing is at its original path, copy it there and use --restore")
     return stamp
@@ -694,6 +740,9 @@ def _move_transcript(src: Path, dst: Path, *, restore: bool, files: dict, key: t
             # Not known as the archived file, but the same bytes are at the live path: nothing is left to decide.
             if not (restore and dst.is_file()):
                 raise
+            if not os.path.lexists(src):
+                return False, (f"failed: nothing at {src}, and {dst} is not the file ccx archived. It was left as it is. "
+                               f"If it is the right transcript, copy it to {src} and retry {retry}")
             if not _same_transcript(src, dst):        # the live one may be newer: never copy over it
                 return False, (f"failed: {src} is not the file ccx archived, and {dst} is a different one that may be "
                                "newer. Both were left as they are. Compare them, keep a copy of the other one elsewhere, "
@@ -774,13 +823,15 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
     if not run_ids:
         return {"applied": apply, "runs": 0, "sessions": [], "failed": [], "archived": 0,
                 "note": "" if apply else "dry run: add --apply"}
-    retry = state.unsure | state.unlisted_dsh()
+    retry = state.unsure | state.unlisted_dsh() | {key for key, (_, original) in state.sessions.items()
+                                                   if _is_back(key, original, state.files)}
     # Do not undo any part of a pending restore through another run sharing its sessions.
     protected = set().union(*state.restoring.values()) if startup else set()
     # Keep the original path for restore even when a retry skips a successful move.
     handled = {key: (rid, True, original) for key, (rid, original) in state.sessions.items() if key not in retry}
     patience = ledger.Patience()          # one for all: the archive lock is held meanwhile, and a resume waits for it
     busy, unread, quiet = running_sessions(p, patience)
+    stopped = ""
     for run_id in dict.fromkeys(run_ids):
         try:
             sessions = _sessions(p, run_id, patience)
@@ -806,10 +857,11 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
                                    "left alone"} for agent, sid in sessions)
             continue
         previous = state.runs.get(run_id, {})
-        done, errors, reconfirmed = [], {}, []
+        done, errors, reconfirmed, moved = [], {}, [], []
         for agent, sid in sessions:
-            ok, original = False, None
+            ok, original, fresh = False, None, True
             if (agent, sid) in handled:       # auto-continued runs share a session: archive it once
+                fresh = False
                 first, ok, original = handled[(agent, sid)]
                 action = "already archived" if first == run_id else f"same session as {first}: handled there"
                 if ok and (problem := state.problem((agent, sid), original)):
@@ -828,6 +880,7 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
                 original = DSH_LIST
                 if apply:
                     ok, msg = dsh_mark(sid, archived=True)
+                    fresh = msg != "already so"
                     if msg == NO_DSH_WORKSPACE:
                         if not state.tried(p, (agent, sid), patience):
                             rows.append({"run_id": run_id, "agent": agent, "session": sid, "action": msg})
@@ -836,7 +889,16 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
                     action += (" -> " + ("ok" if msg in ("ok", "already so") else msg)) if ok else f" -> failed: {msg}"
             elif agent == "claude":
                 src = _claude_transcript(sid)
-                if not src:
+                left = [] if src else _left_archived(sid)
+                if len(left) > 1:
+                    action = _several(sid, left)
+                elif left:                    # moved earlier, and that was not recorded: what is missing is the record
+                    original = str(left[0])
+                    problem = _transcript_problem(agent, sid, original, state.files)
+                    ok = apply and not problem
+                    action = (("failed: " if apply else "") + problem if problem else
+                              f"already at {_archive_path(left[0])}, not recorded until now")
+                elif not src:
                     action = ("failed: " if apply else "") + "no transcript (not saved)"
                 else:
                     dst = _archive_path(src)
@@ -856,6 +918,9 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
             rows.append(row)
             if apply and ok:
                 done.append([agent, sid, original])
+                if fresh:
+                    moved.append((row, original))
+                    state.problems.pop((agent, sid), None)    # it was looked at before this move
             elif apply:
                 errors[sid] = agent
                 failed.append(row)
@@ -879,18 +944,77 @@ def archive(p: Paths, run_ids: list[str] | None, apply: bool = False, why: str =
                   and previous.get("why", "") == why):
                 state.pin_observed(p)
                 continue                     # explicit retry of a run already archived the same way
-            elif not deferred:
-                archived += bool(done)
-            _record(p, entry)
+            try:
+                _record(p, entry)
+            except OSError as e:
+                # An unrecorded session could not be found again. Later runs would only fail the same way.
+                stopped = _not_recorded(p, e)
+                failed += _undo_moves(run_id, moved, rows, state, stopped)
+                break
+            archived += bool(done and not errors and not deferred)
             state.recorded_files.update((key, state.files[key]) for key in sessions if key in state.files)
     return {"applied": apply, "runs": len(run_ids), "sessions": rows, "failed": failed, "archived": archived,
             **({"unreadable_runs": unread + quiet} if unread or quiet else {}),
-            "note": "" if apply else "dry run: add --apply"}
+            "note": f"stopped: {stopped}" if stopped else "" if apply else "dry run: add --apply"}
+
+
+def _undo_moves(run_id: str, moved: list, rows: list, state: _ArchiveState, why: str) -> list[dict]:
+    """The run's archive could not be recorded: put what it just moved back. Returns its failed rows."""
+    if not moved:
+        rows.append({"run_id": run_id, "agent": None, "session": None, "action": f"failed: {why}. Retry --apply"})
+        return rows[-1:]
+    for row, original in moved:
+        ok, action = _unarchive(row["agent"], row["session"], original, state.files)
+        row["action"] = f"failed: {why}. " + (f"Not archived ({action}). Retry --apply" if ok else
+                                              f"It could not be put back either ({action})")
+    return [row for row, _ in moved]
 
 
 @guarded
 def restore(p: Paths, run_id: str) -> dict:
-    return _restore(p, _ArchiveState(p), run_id)
+    state = _ArchiveState(p)
+    out = _restore(p, state, run_id) if state.active(state.runs.get(run_id, {})) else None
+    try:
+        sessions = _sessions(p, run_id)
+    except (FileNotFoundError, Unreadable):
+        sessions = []
+    lost = [r for agent, sid in sessions if (r := _restore_unrecorded(state, run_id, agent, sid))]
+    if not out and not lost:
+        raise FileNotFoundError(f"run {run_id} is not archived")
+    out = out or {"run_id": run_id, "restored": [], "failed": []}
+    for r in lost:
+        out["restored"] += r["restored"]
+        out["failed"] += r["failed"]
+    return out
+
+
+def _restore_unrecorded(state: _ArchiveState, run_id: str | None, agent: str, sid: str) -> dict | None:
+    """Put back a Claude session that is in ccx-archive although the journal does not know it. The journal needs no
+    row for that: it never called the session archived."""
+    left = _left_archived(sid) if agent == "claude" and (agent, sid) not in state.sessions else []
+    if not left or _claude_transcript(sid):
+        return None
+    ok, action = (False, _several(sid, left)) if len(left) > 1 else _unarchive(agent, sid, str(left[0]), {})
+    row = [{"session": sid, "action": action}]
+    return {"run_id": run_id, "restored": row if ok else [], "failed": [] if ok else row}
+
+
+def _unarchive(agent: str, sid: str, original: str | None, files: dict) -> tuple[bool, str]:
+    if agent == "codex":
+        ok, msg = _codex("unarchive", sid)
+        return ok, "codex unarchive -> " + ("ok" if ok else f"failed: {msg}")
+    if agent == "dsh":
+        ok, msg = dsh_mark(sid, archived=False)
+        if msg == NO_DSH_WORKSPACE:
+            msg = "workspace.json is missing. Retry --restore when it is available"
+        return ok, ("dsh desktop: removed from archivedSessionIds" if ok and msg in ("ok", "already so")
+                    else f"dsh desktop: {msg}")
+    if agent == "claude" and original:
+        dst = Path(original)
+        if _is_back((agent, sid), original, files):
+            return True, f"already at {dst}"
+        return _move_transcript(_archive_path(dst), dst, restore=True, files=files, key=(agent, sid))
+    return False, f"{agent}: cannot restore this session"
 
 
 def _restore(p: Paths, state: _ArchiveState, run_id: str, only: tuple[str, str] | None = None) -> dict:
@@ -904,21 +1028,7 @@ def _restore(p: Paths, state: _ArchiveState, run_id: str, only: tuple[str, str] 
         if (agent, sid) not in requested:
             remaining.append([agent, sid, original])
             continue
-        if agent == "codex":
-            ok, msg = _codex("unarchive", sid)
-            action = "codex unarchive -> " + ("ok" if ok else f"failed: {msg}")
-        elif agent == "dsh":
-            ok, msg = dsh_mark(sid, archived=False)
-            if msg == NO_DSH_WORKSPACE:
-                msg = "workspace.json is missing. Retry --restore when it is available"
-            action = ("dsh desktop: removed from archivedSessionIds" if ok and msg in ("ok", "already so")
-                      else f"dsh desktop: {msg}")
-        elif agent == "claude" and original:
-            dst = Path(original)
-            src = _archive_path(dst)
-            ok, action = _move_transcript(src, dst, restore=True, files=state.files, key=(agent, sid))
-        else:
-            ok, action = False, f"{agent}: cannot restore this session"
+        ok, action = _unarchive(agent, sid, original, state.files)
         (out if ok else failed).append({"session": sid, "action": action})
         if not ok:
             remaining.append([agent, sid, original])
@@ -931,9 +1041,13 @@ def _restore(p: Paths, state: _ArchiveState, run_id: str, only: tuple[str, str] 
             entry["restore_session"] = list(only)
         else:
             entry.pop("restore_session", None)
-        _record(p, entry)
     else:
-        _record(p, {"run_id": run_id, "restored": True})
+        entry = {"run_id": run_id, "restored": True}
+    try:
+        _record(p, entry)
+    except OSError as e:          # what came back stays; a retry finds it at its own path and records that
+        failed.append({"session": None, "action": f"failed: {_not_recorded(p, e)}, so ccx still counts this run as "
+                                                  "archived. Retry --restore"})
     return {"run_id": run_id, "restored": out, "failed": failed}
 
 
@@ -1003,7 +1117,7 @@ def bring_back(p: Paths, session: str | None, agent: str | None = None) -> dict 
     for key, (run_id, _) in reversed(state.sessions.items()):
         if key[1] == session and (not agent or key[0] == agent):
             return _restore(p, state, run_id, only=key)
-    return None
+    return _restore_unrecorded(state, None, agent or "claude", session)
 
 
 def start_resumed(p, record, publish):

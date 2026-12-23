@@ -192,6 +192,7 @@ def test_a_clean_merge_preview_only_gains_the_field(tmp_path):
     ({"result": None}, "did not report done (delivery: unknown)"),
     ({"check": {"cmd": "true", "passed": True, "exit": 1}}, "the check did not pass (failed)"),
     ({"check": {"cmd": "true", "passed": True, "exit": 0, "started": False}}, "the check did not pass (unknown)"),
+    ({"check": {"cmd": "true", "passed": True, "exit": 0, "programs_passed_over": ["x.cmd"]}}, "x.cmd"),        # #774
     ({"review": {"verdict": "pass", "error": "x"}}, "review did not pass (unknown)"),
     ({"checked_tree": None}, "cannot tell whether the content changed"),          # revision unknown
     ({"checked_tree": "0" * 40}, "the worktree changed after the run's check"),    # revision changed

@@ -146,8 +146,8 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
    所以在这一轮里等：`ccx q ls`（`live` 是运行号），再 `ccx show <live ids> --any --wait`，直到没有 `live`。每块按 agent-delegate 第 4 节看。
 10. 合进来：worktree 里的块用 `ccx q accept <ids>`（默认每块跑自己的检查；只有真有联合检查时才给 `--check`，它会替每块作证）；
     `--into-protected` 只在用户同意后用。没有检查（或检查没跑）的块：读过 diff 后 `ccx verify <run_id> --ok 1 --note "..."`
-    （只给那次运行记结论），再 `q accept`。在当前目录跑的块：`ccx q done <id> --ok 1|0`。worktree 里的块合进来之前不要
-    `q done --ok 1`，`ccx q ls` 提示的顺序也不照做：等它的块会从没有它改动的代码开始。runner 停了、还有块在等：
+    （只给那次运行记结论），再 `q accept`。在当前目录跑的块：`ccx q done <id> --ok 1|0`。worktree 里的块说过「对」、
+    还没合并时，不要再说 `q done --ok 1`：第二次说「对」会直接放行等它的块，不管合没合并。runner 停了、还有块在等：
     再 `ccx q run --bg --max <N>`。
 11. 汇报：同一张表加一列结果（已合入 / 失败 / 在等，实际用的型号：从 `ccx q ls --long` 拿每块的 `run`，再 `ccx show <run>`；
     花了多少），写明没验的。
@@ -160,8 +160,7 @@ L2 自动合并（ccx 全部检查；`ccx autonomy merge <run_id>` 只检查不�
 - 要手动接手，等 `ccx q ls` 显示没有 runner，再用 `ccx q done <id> --ok 0` 停掉自动重试（也会把已有运行记为做错）。
   停掉后不能用 `--retry` 放回队列。自己完成，或在有运行编号时用 `ccx resume <run_id> "缺什么"` 续跑，
   确认完成后用 `ccx q done <id> --ok 1`。先停再接手，避免队列同时派出同一份工作。
-  worktree 里的块：续跑不会提交，先按回执里的 `commit_state.next` 提交（不提交的话 `q accept` 看不到新东西，
-  会当成已经合过而拒绝）；然后等 `ccx q ls` 显示没有 runner，`ccx q done <id> --ok 1`，紧接着 `ccx q accept <id>`，
+  worktree 里的块：续跑不会提交，先按回执里的 `commit_state.next` 提交；然后等 `ccx q ls` 显示没有 runner，`ccx q done <id> --ok 1`，紧接着 `ccx q accept <id>`，
   再 `ccx q run --bg --max <N>`。或者自己做、再拆。你自己（在它的 worktree 外）做完的：先提交你的改动（后面的 worktree 从分支开始），
   `git worktree remove --force <它的 worktree>`（分支留着），再 `ccx q done <id> --ok 1 --note "done by the lead"` 放行等它的块
   （这也会把那次运行记成做对，要在 note 里写明）。不管 `not_merged` 怎么提示，都不要 `q accept` 这块：会把失败那次的半成品合到
