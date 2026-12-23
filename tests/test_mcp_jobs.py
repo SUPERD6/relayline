@@ -1255,8 +1255,10 @@ class TestJobs(AdapterEnv):
         answers.append(jobs._begin({"task": "x"}, threading.Event(), 1, "r1", str(self.repo), "write", "asked", None))
         jobs._forget.assert_called_once()
         for out in answers:
-            self.assertEqual((out["state"], out["why"]), ("needs the person", why), out)
+            self.assertEqual((out["id"], out["state"], out["why"]), ("r1", "needs the person", why), out)
             self.assertEqual(str(out).count("--ok"), 1)
+        for out in (*answers, jobs._refused({"error": why, "hint": ""})):
+            self.assertTrue(out["decide"] and out["only_the_person"] and out["next"], out)
 
     def test_a_job_held_for_git_that_also_ended_for_another_reason_says_both(self):
         words = mcp_jobs._to_look_at({"git_held": ["core.pager"], "git_config_changed": ["core.pager"]})["git_settings"]

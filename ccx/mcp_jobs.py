@@ -757,7 +757,7 @@ class Jobs:
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
         hint = re.sub(r"(^|[;,]\s*)(or )?(add )?--force\b.*", "", str(out.get("next") or out.get("hint") or ""))     # not offered here
-        return _kept({**_not_started(why), "next": _cut(hint, 200)})
+        return _kept({"next": _cut(hint, 200)} | _not_started(why))
 
     def _started(self, rid: str, mode: str, why: str) -> dict:
         rec, until = {}, time.time() + 4
@@ -775,7 +775,8 @@ class Jobs:
             look = _to_look_at(rec)
             if "next" in look:
                 return look | {"id": rid, "state": "needs the person"}
-            return _not_started(rec.get("error") or (rec.get("result") or {}).get("summary")) | look
+            said = _not_started(rec.get("error") or (rec.get("result") or {}).get("summary")) | look
+            return said | ({"id": rid} if said["state"] == "needs the person" else {})
         return _kept({"id": rid, "state": "running", "by": rec.get("first_rung"), "why": self._reason(rec.get("rung_why")),
                       "mode": mode, "mode_why": why, "reviewer": rec.get("reviewer"),
                       "own_copy": self._apart(rec), "cost_cap": _cap(rec)})
