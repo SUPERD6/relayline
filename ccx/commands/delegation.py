@@ -1312,8 +1312,14 @@ def _cmd_verify(a) -> int:
     with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
         queue.check_run_verdict(ledger.load_run(p, a.run_id), p)
         result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-        more = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p) or {}
-    _out({**result, **more})
+        record = ledger.load_run(p, a.run_id)
+        more = queue.record_run_verdict(record, p=p) or {}
+    try:
+        from .. import newmodels
+        worse = newmodels.after_verdict(p, record)
+    except Exception:  # noqa: BLE001 — a remark; the verdict is already recorded
+        worse = None
+    _out({**result, **more, **({"model_note": worse} if worse else {})})
     return 0
 
 
