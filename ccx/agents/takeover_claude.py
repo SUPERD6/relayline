@@ -149,7 +149,8 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
                                 if c.get("name") in CHANGES and isinstance(c.get("input"), dict)))
                 for c in blocks:
                     if c.get("name") in ABOUT and isinstance(c.get("input"), dict):
-                        tk.ran_in(st, os.path.join(cwd or st["cwd"], ABOUT[c["name"]](c["input"])))
+                        tk.ran_in(st, os.path.join(cwd or st["cwd"], ABOUT[c["name"]](c["input"])),
+                                  str(c["input"].get("command") or ""))
             elif text.strip() and not (text.strip() == NO_REPLY and msg.get("model") == "<synthetic>"):
                 st["turn"] = "done"
         st["cwd"] = cwd or st["cwd"]                    # after `begin`, which keeps the folder of the turn before
@@ -196,7 +197,7 @@ def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
         return {**st, "gap": True}, None
     st = state(tk.whole_lines(fh, at, start, deadline))
     gap = fh.tell() < start
-    st = {**state(lines, st), "gap": gap}
+    st = {**state(lines, st), "gap": gap or st["gap"]}
     if not st["work"]:
         st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
     return st, at

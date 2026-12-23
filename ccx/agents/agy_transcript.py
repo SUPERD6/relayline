@@ -162,9 +162,9 @@ def _where(st: dict, e: dict) -> None:
             tk.changed(st, (args.get("Path"),))
         elif isinstance(args.get("Path"), str) and args["Path"]:        # it read there
             tk.ran_in(st, os.path.dirname(args["Path"]))
-        elif c.get("name") in WORK:                     # a command, or a sub-agent (which works where this one is)
+        else:                                           # a command; a sub-agent or a search is where this one is
             to = args["Cwd"] if isinstance(args.get("Cwd"), str) else ""
-            tk.ran_in(st, to)
+            tk.ran_in(st, to, str(args.get("CommandLine") or ""))
             st["cwd"] = to or st["cwd"]
 
 
@@ -198,7 +198,7 @@ def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
         return {**st, "gap": True}, None
     st = state(tk.whole_lines(fh, at, start, deadline))
     gap = fh.tell() < start
-    st = {**state(lines, st), "gap": gap}
+    st = {**state(lines, st), "gap": gap or st["gap"]}
     if not st["work"]:
         st["work"] = tk.rfind_back(fh, start, deadline, (b'"PLANNER_RESPONSE"',), _work_line, floor=at) is not None
     return st, at

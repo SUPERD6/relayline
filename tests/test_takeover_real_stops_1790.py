@@ -170,6 +170,8 @@ class TestOpenedFurtherUp(Tree):
                                    [*self.ran("make"), *self.ran(f"cd {self.two} && make") * 70],
                                    [*self.ran(f"cd {self.two} && make") * 3, *self.ran("cd src && make")],
                                    [*self.ran(f"cd {self.two} && make") * 3, *self.ran(f"cd {self.up} && ls")],
+                                   self.ran(f"cd {self.two} && cp a.py {self.one}/"),
+                                   self.ran(f"cd {self.two} && make; cd {self.one / 'src'} && make"),
                                    # read here, a note written into another folder
                                    [*self.read(self.one / "a.py"), *edit(self.two / "notes.md", "Write")],
                                    [*tool("Grep"), *edit(self.two / "notes.md", "Write")],
@@ -189,6 +191,36 @@ class TestOpenedFurtherUp(Tree):
         temp.mkdir()
         self.in_one(*edit(temp / "note.md", "Write"), *self.ran(f"cd {self.two} && make") * 5, QUOTA_CLAUDE)
         with mock.patch.dict(self.env, {k: str(temp) for k in ("TMPDIR", "TEMP", "TMP")}):
+            self.assertIn(f"{AWAY}: {self.two};", self.at(self.one))
+
+    def test_a_worktree_of_this_project_in_the_temp_folder_is_this_project(self):
+        temp, note = self.up.parent / "temp", edit(self.two / "notes.md", "Write")
+        tree = temp / "tree"
+        tree.mkdir(parents=True)
+        (self.one / ".git" / "worktrees" / "tree").mkdir(parents=True)
+        (tree / ".git").write_text(f"gitdir: {self.one / '.git' / 'worktrees' / 'tree'}\n", encoding="utf-8")
+        self.in_one(*self.ran(f"cd {tree} && make") * 3, *note, QUOTA_CLAUDE)
+        with mock.patch.dict(self.env, {k: str(temp) for k in ("TMPDIR", "TEMP", "TMP")}):
+            out = self.at(self.one)
+        self.assertIn(STOPPED, out)
+        self.assertNotIn(AWAY, out)
+
+    def test_opened_in_a_hidden_folder_of_the_home(self):
+        home = self.up.parent / "home"
+        here = home / ".config" / "tool"
+        (here / "src").mkdir(parents=True)
+        self.claude(claude_lines(*({"cwd": str(here), **x} for x in (
+            *self.read(here / "src" / "a.py"), *edit(self.two / "notes.md", "Write"), QUOTA_CLAUDE))), folder=here)
+        with mock.patch.dict(self.env, {"HOME": str(home), "USERPROFILE": str(home)}):
+            out = self.at(here)
+        self.assertIn(STOPPED, out)
+        self.assertNotIn(AWAY, out)
+
+    def test_a_file_in_the_home_itself(self):
+        home = self.up.parent / "home"
+        home.mkdir()
+        self.in_one(*self.read(home / ".gitconfig"), *self.ran(f"cd {self.two} && make"), QUOTA_CLAUDE)
+        with mock.patch.dict(self.env, {"HOME": str(home), "USERPROFILE": str(home)}):
             self.assertIn(f"{AWAY}: {self.two};", self.at(self.one))
 
     def test_a_turn_read_only_in_part_is_never_called_somewhere_else(self):

@@ -149,7 +149,7 @@ def state(lines: Iterable[str], st: dict | None = None) -> dict:
             st["work"] = st["work"] or name not in NOT_WORK
             named = _where(st, pl)
             if name not in NOT_WORK and name != "apply_patch":
-                tk.ran_in(st, named)
+                tk.ran_in(st, named, str(pl.get("arguments") or pl.get("input") or pl.get("action") or ""))
             if name in ASK and st["turn"] == "open":
                 st["turn"] = "asking"
         elif kind == "response_item" and typ in ("function_call_output", "custom_tool_call_output"):
@@ -264,7 +264,7 @@ def _read(f: Path, fh, size: int, deadline: float) -> tuple[dict, int | None]:
             st = state(tk.lines_between(fh, begin, at, begin == 0))
             st = state(tk.whole_lines(fh, at, start, deadline), st)
             gap = fh.tell() < start
-            st = {**state(lines, st), "gap": gap}
+            st = {**state(lines, st), "gap": gap or st["gap"]}
             if not st["work"] and st["turn"] in ("open", "stopped", "asking"):
                 st["work"] = tk.rfind_back(fh, start, deadline, _WORK, _work_line, floor=at) is not None
         elif cut:

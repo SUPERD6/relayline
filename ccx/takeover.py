@@ -281,11 +281,12 @@ def find_on(fh, start: int, end: int, needles: tuple[bytes, ...], wanted) -> int
 
 def blank() -> dict:
     return {"turn": None, "work": False, "ask": "", "why": "", "marks": False, "key": "", "at": "", "full": False,
-            "final": None, "files": [], "dirs": [], "cwd": "", "base": "",
+            "final": None, "files": [], "dirs": [], "said": [], "cwd": "", "base": "",
             "gap": False, "begun": False, "before": None, "unseen": True}
 
 
-_LEFT = ("ask", "key", "why", "files", "dirs", "cwd", "base", "gap")  # kept of an unfinished turn when the next begins
+_LEFT = ("ask", "key", "why", "files", "dirs", "said", "cwd", "base",
+         "gap")     # kept of an unfinished turn when the next begins
 
 
 def begin(st: dict, **turn) -> None:
@@ -300,8 +301,8 @@ def begin(st: dict, **turn) -> None:
             left = {k: st[k] for k in _LEFT}
         else:
             left, unseen = st["before"], st["unseen"]
-    st.update(turn="open", work=False, ask="", why="", files=[], dirs=[], gap=False, begun=True, before=left,
-              unseen=unseen)
+    st.update(turn="open", work=False, ask="", why="", files=[], dirs=[], said=[], gap=False, begun=True,
+              before=left, unseen=unseen)
     st.update(turn)
 
 
@@ -348,10 +349,12 @@ def changed(st: dict, names) -> None:
             st["files"] = [*st["files"][-99:], x]
 
 
-def ran_in(st: dict, folder: str) -> None:
+def ran_in(st: dict, folder: str, said: str = "") -> None:
     """Note the folder a command (or a search) of this turn was about; "" when it names none: it ran in
     `st["base"]`, the folder the turn began in (the one the session was opened in when that is ""). After 60 only
-    folders not noted yet."""
+    folders not noted yet. `said`: the command, which may name other places too."""
+    if said:
+        st["said"].append(said)
     if len(st["dirs"]) < 60 or folder not in st["dirs"]:
         st["dirs"].append(folder)
 
@@ -606,12 +609,12 @@ def projects(st: dict, opened: Path) -> list[tuple[Path, Path]]:
 
 def _away(st: dict, opened: Path, deadline: float) -> Path | None:
     """The project outside the folder a session was opened in that its unfinished turn was at: every command it ran,
-    file it changed and place it read was there (one real session stood in its own folder while all it did was `cd`
-    somewhere else and temp files, #1790). Anything here, in another checkout of this project or not known to be a
-    folder, or a part of the turn that was not read (`gap`): None. Saying nothing costs a hint, a wrong place the
-    work."""
+    file it changed and place it read was there, and no command names this folder (one real session stood in its own
+    folder while all it did was `cd` somewhere else and temp files, #1790). Anything here, in another checkout of this
+    project or not known to be a folder, or a part of the turn that was not read (`gap`): None. Saying nothing costs a
+    hint, a wrong place the work."""
     opened = Path(os.path.realpath(opened))
-    if st["gap"] or projects(st, opened):
+    if st["gap"] or projects(st, opened) or _named(opened, st["said"]):
         return None
     base = _folder(st["base"] or ".", str(opened)) or opened
     ran = [x or "." for x in st["dirs"]] + [os.path.dirname(x) or "." for x in st["files"]]
@@ -619,15 +622,29 @@ def _away(st: dict, opened: Path, deadline: float) -> Path | None:
     for x in dict.fromkeys(ran or [st["cwd"] or "."]):  # where it stood, when that is all there is to go by
         check(deadline)
         d = _folder(x, str(base))
-        if d and _scratch(d, opened):
-            continue
-        if not d or _within(d, opened) or _within(opened, d) or not d.is_dir():
+        if not d or _within(d, opened) or _within(opened, d):
             return None
-        tops[x] = (scope(d) or [d])[-1]
-        if _same(_main_tree(tops[x]), mine):
+        there, skip = d.is_dir(), _scratch(d, opened)
+        if not there and (not skip or x in st["dirs"]):
             return None
+        top = (scope(d) or [d])[-1]
+        if there and _same(_main_tree(top), mine):      # before `skip`: a worktree may be in the temp folder
+            return None
+        if not skip:
+            tops[x] = top
     at = [tops[x] for x in reversed(ran or list(tops)) if x in tops]
     return max(at, key=at.count) if at else None        # the one most of it was in, the last one of equals
+
+
+def _named(folder: Path, said: list[str]) -> bool:
+    """Whether a command names this folder, or something in it, by its whole path."""
+    def flat(x: str) -> str:
+        x = re.sub(r"[\\/]+", "/", x)
+        return re.sub(r"(?<![\w])([a-z]):/", r"/\1/", x.lower()) if os.name == "nt" else x
+    names = [flat(str(folder))]
+    if _within(folder, Path.home().resolve()):
+        names.append(flat("~/" + str(folder.relative_to(Path.home().resolve()))))
+    return any(re.search(re.escape(n) + r"(?![\w.-])", flat(x)) for x in said for n in names)
 
 
 def _scratch(d: Path, opened: Path) -> bool:
@@ -635,10 +652,10 @@ def _scratch(d: Path, opened: Path) -> bool:
     import tempfile                                     # here: most starts never need it
     home = Path.home().resolve()
     temps = {tempfile.gettempdir(), *(("/tmp", "/var/tmp") if os.name != "nt" else ())}
-    if _within(opened, d):
-        return _same(d, home)
-    return any(_within(d, t) and not _within(opened, t) for t in (Path(os.path.realpath(x)) for x in temps)) \
-        or _within(d, home) and (d.parts[len(home.parts)].startswith(".") or d.parts[len(home.parts)] == "AppData")
+    if any(_within(d, t) and not _within(opened, t) for t in (Path(os.path.realpath(x)) for x in temps)):
+        return True
+    first = d.parts[len(home.parts):][:1] if _within(d, home) else ("",)
+    return not first or first[0].startswith(".") or first[0] == "AppData"
 
 
 def _main_tree(top: Path) -> Path:
