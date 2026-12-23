@@ -541,14 +541,15 @@ def changed(before: State | None, cwd: Path | None = None) -> list[str]:
 
 
 def _settled(before: State | None, cwd: Path) -> tuple[set[str], set[str], list[tuple[Path, Path | None]]]:
-    """`_changes`, once more when all that stops the run is a file that cannot be read just now."""
+    """`_changes`, and again when all that stops the run may be a file nobody can read just now. Git, too, says then that
+    it takes no repository there."""
     for wait in (*WAITS, None):
         try:
             found = _changes(before, cwd)
         except Exception:  # noqa: BLE001 — whatever a run left there that ends the comparison: nobody has looked at it
             config = _files(*(before.taken or before.asked or (cwd / ".git",) * 2))[0]
             found = {UNREADABLE}, {UNREADABLE}, [(config, config.parent)]
-        if wait is None or found[1] != {UNREADABLE}:
+        if wait is None or not found[1] or found[1] - {UNREADABLE, MOVED}:
             break
         time.sleep(wait)
     return found

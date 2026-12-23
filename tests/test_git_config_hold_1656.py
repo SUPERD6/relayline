@@ -907,16 +907,17 @@ class TestWhatCounts(Held):
         """#1840: on Windows nobody can open one that another process is writing. `git push -u` over there is enough."""
         git(self.work, "config", "core.hooksPath", ".husky")            # the person's own: known before, so no finding after
         (self.work / ".husky").mkdir()
-        for at, name in (("state", "_read"), ("settle", "_read"), ("settle", "_hook_files"), ("settle", "_submodules")):
+        for at, name in (("state", "_read"), ("settle", "_read"), ("settle", "_hook_files"), ("settle", "_submodules"),
+                         ("settle", "_ask")):
             real, left = getattr(gitconfig, name), 2
 
             def busy(*args, name=name, real=real):
                 nonlocal left
-                if left and (name == "_submodules" or args[0].name in ("config", ".husky")):
+                if left and (name in ("_submodules", "_ask") or args[0].name in ("config", ".husky")):
                     left -= 1
                     if name == "_submodules":
                         raise PermissionError(13, "busy")
-                    return None
+                    return (None, None) if name == "_ask" else None
                 return real(*args)
             patch = mock.patch.object(gitconfig, name, busy)
             with self.subTest(at, name=name), mock.patch.dict(os.environ, self.env), mock.patch.object(gitconfig, "WAITS", (0, 0, 0)):
