@@ -344,6 +344,9 @@ def read_event(line: str) -> dict | None:
         return None
     if not isinstance(ev, dict) or not _is_finite_num(ev.get("ts")) or not _is_finite_num(ev.get("updated", 0)):
         return None
+    if (ev.get("cost_usd") is not None and not _is_finite_num(ev["cost_usd"])
+            or not isinstance(ev.get("run"), (str, type(None)))):
+        return None                     # it would stop whoever adds the costs up or looks the run up (#1667)
     known = ev.get("ev") == "meta" or ev.get("ev") in ("add", "update") and isinstance(ev.get("id"), str)
     return ev if known else None
 

@@ -91,7 +91,7 @@ from . import uiactions
 from . import queue as wq
 from .assessment import review_shown
 from .config import Paths, claude_home, codex_home, display_snapshot, load_config
-from .metering import cost_unknown
+from .metering import _is_finite_num, cost_unknown
 from .needsyou import _act, _who_rung, is_test, waiting
 from .pagebuttons import _btn, _button_key, _op, person_kind
 from .workspace import UndoRecordError, _names_of, canonical, worktree_repo
@@ -1199,7 +1199,8 @@ def collect(p: Paths, project: Path | None = None, days: float = 7, rd: Reader |
             "kind": "queue", "title": lead.get("title") or (roots_items[0]["title"] if len(roots_items) == 1 else ""),
             "asked": min(float(it.get("added") or now) for it in q["items"].values()), "last": last,
             "lead": {"agent": lead.get("agent"), "model": lead.get("model")}, "helpers": [],
-            "spent": wq.spent(q), "spent_unknown": wq.cost_open(q), "budget": q.get("budget_usd"), "pieces": pieces,
+            "spent": wq.spent(q), "spent_unknown": wq.cost_open(q),
+            "budget": q["budget_usd"] if _is_finite_num(q.get("budget_usd")) else None, "pieces": pieces,
             "ctl": [_btn("b_budget", ["ccx", "q", "budget", "{usd}", "--cwd", str(root)])],
             "hist": sorted(hist, key=lambda h: h.get("ts") or 0)[-40:]})
 
