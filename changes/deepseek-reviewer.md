@@ -8,5 +8,8 @@
 - A read-only run through a provider on Claude Code has no shell any more: such a run starts with `--bare`, which runs no
   hook, so the check of each command was off there. It gets a search of ccx's own that only reads (`ccx/readsearch.py`);
   before, it had neither Grep nor Glob.
-- New setting `routing.auto_paid` (default `true`, as before): `false` keeps agents billed per token out of `--to auto`,
-  so they work only when you name them or write them in `[review]`.
+- **Changed default:** `--to auto` no longer picks an agent billed per token. Before, setting `DEEPSEEK_API_KEY` was enough
+  for unnamed work to go to DeepSeek and cost money. Such an agent now works only when you name it (`--to deepseek`) or
+  write it in `[review]`. If you relied on the automatic pick, run `ccx config set routing.auto_paid true`; without it
+  that work goes to your subscriptions, and with no subscription logged in it fails until you name the agent or turn the
+  setting on (#1791).

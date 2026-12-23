@@ -1435,8 +1435,9 @@ DeepSeek Harness (`--to dsh`): deepseek-flash at low / high / max for T1-T3, dee
 **Pay-per-token agents** (the providers in `[providers.*]` and `dsh`) spend real money, so each has a `daily_usd` cap
 (default $1); a provider whose key isn't in your environment takes part in nothing (`ccx agents` shows `ready`). A
 model without a known price is refused, since its spend couldn't be counted against the cap. They are never picked as
-a quota fallback or as a reviewer on their own; only DeepSeek through Claude Code is in automatic routing (it has
-calibration and prices), the others need `--provider` / `--to` until they are calibrated.
+a quota fallback or as a reviewer on their own; automatic routing leaves them out
+as shipped, and with `ccx config set routing.auto_paid true` takes only DeepSeek through Claude Code (it has calibration
+and prices); the others need `--provider` / `--to` until they are calibrated.
 
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
 1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613); write
