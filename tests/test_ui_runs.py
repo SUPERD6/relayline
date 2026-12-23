@@ -820,7 +820,8 @@ class HeadlessBrowser:
             else:
                 raise AssertionError(f"the browser did not start (exit code {self.proc.poll()}): {self.err_tail()}")
             opener = build_opener(ProxyHandler({}))
-            with opener.open(Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT"), timeout=5) as resp:
+            left = max(5, end - time.monotonic())     # the port is written before a cold browser can answer on it (#1758)
+            with opener.open(Request(f"http://127.0.0.1:{port}/json/new?about:blank", method="PUT"), timeout=left) as resp:
                 page = json.load(resp)
             url = urlsplit(page["webSocketDebuggerUrl"])
             self.sock = socket.create_connection(("127.0.0.1", port), timeout=15)

@@ -247,6 +247,12 @@ kind = "own"
 why = "a built-in sub-agent rung: Claude Code's Agent tool"
 
 [[allow]]
+file = "ccx/practice.py"
+code = '''('claude', 'codex')'''
+kind = "demo"
+why = "the two AIs the practice command pretends to be"
+
+[[allow]]
 file = "ccx/prompts.py"
 code = '''cli == 'claude''''
 kind = "own"
