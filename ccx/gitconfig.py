@@ -13,14 +13,16 @@ said so (`holds.py`, `ccx held --kind git --ok`). ccx never puts the file back.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
+from collections.abc import Set
 from contextlib import suppress
 from pathlib import Path
 
 from . import holds
-from .runners import exe_path, real_objects
+from .runners import exe_path, git_exe, real_objects
 
 # what `git push -u`, `git checkout --track`, `git branch -m`, `git submodule add` / `init` and editors write
 ORDINARY = re.compile(r"branch\..+\.(?:merge|rebase|description|vscode-merge-base)|submodule\..+\.(?:url|active)",
@@ -54,19 +56,58 @@ NOT_KEPT = "(ccx could not write down that it stopped here)"
 NOT_READ = "(ccx cannot read what it stopped earlier)"
 KEPT = 50
 
-State = dict[Path, "dict[str, list[str]] | None"]     # None: git cannot read the file
+Dirs = tuple[Path, Path]        # (the git folder the worktrees share, this working tree's own one)
 
 
-def _dirs(cwd: Path) -> tuple[Path, Path, Path] | None:
+class State(dict):
+    """config file -> its keys, None when it cannot be read. Of every git folder from the run's folder up, `taken` (the
+    one git goes by) first: a run can make git pass over that one and take another. `asked`: what git itself says."""
+    taken: Dirs | None = None
+    asked: Dirs | None = None
+    ids: Set[str] = frozenset()     # of `taken`: a run can rename the folder around it
+
+
+def _files(common: Path, own: Path) -> tuple[Path, Path, Path]:
+    # the main working tree's own file too: a run in a linked one can write it
+    return common / "config", common / "config.worktree", own / "config.worktree"
+
+
+def _folders(cwd: Path) -> tuple[Dirs | None, list[Dirs]]:
+    """(the one git takes, every one from `cwd` up)."""
     try:
-        return holds.repo_dirs(cwd)
+        found = holds.repo_dirs(cwd)
+        return found and found[1:], holds.git_folders(cwd)
+    except (OSError, ValueError, RuntimeError):
+        return None, []
+
+
+def _ask(cwd: Path) -> Dirs | None:
+    """`taken` in git's own words, None when it takes none or refuses. ccx reads the folders by itself as well, for it
+    has to know them where it must not start git; this is for what git reads in another way. These two questions start
+    no program, whatever the config says: no index, no working tree, no alias, no pager."""
+    cwd = next((x for x in (cwd, *cwd.parents) if x.is_dir()), cwd)         # a run can move the folder it started in
+    r = subprocess.run([git_exe(cwd), "rev-parse", "--git-common-dir", "--absolute-git-dir"], cwd=cwd,
+                       capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=20)
+    said = [os.fsdecode(x.rstrip(b"\r")) for x in r.stdout.split(b"\n")]
+    try:
+        return ((cwd / said[0]).resolve(), Path(said[1]).resolve()) if r.returncode == 0 and len(said) == 3 else None
     except (OSError, ValueError, RuntimeError):
         return None
 
 
+def _same(a: Dirs | None, b: Dirs | None) -> bool:
+    try:
+        return a == b or bool(a and b) and all(os.path.samefile(x, y) for x, y in zip(a, b, strict=True))
+    except OSError:
+        return False
+
+
 def _read(path: Path) -> dict[str, list[str]] | None:
-    if not path.exists():
-        return {}
+    try:
+        if not path.exists():
+            return {}
+    except OSError:                                      # in a folder that is closed to us (Python up to 3.13)
+        return None
     # from the top of the drive: inside a repository git reads that one's config first, and stops if it is broken.
     # With the files it includes: a change there counts as much, and only `include.path` would show
     r = subprocess.run([exe_path("git"), "config", "--file", str(path), "--includes", "--list", "-z"],
@@ -85,15 +126,19 @@ def _read(path: Path) -> dict[str, list[str]] | None:
 def state(cwd: Path) -> State | None:
     """The repository's own config files as they are now; empty outside a repository, None when git cannot be run. It
     holds the values: keep it in memory, never write it to a record."""
-    found = _dirs(cwd)
-    if not found:
-        return {}
-    _, common, own = found
+    taken, all_of_them = _folders(cwd)
     try:
-        # the main working tree's own file too: a run in a linked one can write it
-        return {f: _read(f) for f in (common / "config", common / "config.worktree", own / "config.worktree")}
+        out = State({f: _read(f) for dirs in ([taken] if taken else []) + all_of_them for f in _files(*dirs)})
     except (OSError, subprocess.SubprocessError):
         return None
+    out.taken, out.ids = taken, holds.ids_of(taken or ())
+    try:
+        out.asked = _ask(cwd)
+    except holds.Held:
+        pass                                             # nothing goes on here either way
+    except (OSError, subprocess.SubprocessError):
+        return None if out else out                      # without git there is nothing to compare outside a repository
+    return out
 
 
 def _shown(key: str) -> str:
@@ -110,33 +155,60 @@ def _ordinary(key: str, values: list[str], remotes: set[str]) -> bool:
     return bool(ORDINARY.fullmatch(key))
 
 
-def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]]:
-    """(all names, those of them git would act on by itself)."""
+def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str], Path | None]:
+    """(all names, those of them git would act on by itself, the file to look at for those)."""
     names: set[str] = set()
     risky: set[str] = set()
+    look_at = None
     if before is None:
-        return names, risky
-    now = _dirs(cwd) if cwd else None
-    made = {}
-    if before and cwd and (not now or now[1] / "config" not in before or now[2] / "config.worktree" not in before):
-        risky.add(MOVED)
-    elif now and not before:                             # made during the run: only what git acts on is worth a word
-        made = {f: {} for f in (now[1] / "config", now[1] / "config.worktree", now[2] / "config.worktree")}
-    for path, old in (made or before).items():
+        return names, risky, look_at
+    look = dict(before)
+    now = None
+    if cwd:
+        now, there = _folders(cwd)
+        if now and not before.taken:                     # made during the run
+            look = {f: before.get(f, {}) for f in _files(*now)} | look
+        more = [d for d in there if not {*_files(*d)} <= {*look}]
+        if more or (before.taken and now != before.taken):       # also one git passes over: by ccx's reading, not git's
+            risky.add(MOVED)
+            look_at = _files(*(more[0] if more else now or before.taken))[0]
+    mine = _files(*before.taken) if before.taken else ()     # elsewhere only what git acts on is worth a word
+    for path, old in look.items():
         try:
             new = _read(path)
         except (OSError, subprocess.SubprocessError):
             new = None
-        if old is None or new is None:
-            if (old is None) != (new is None):
-                (risky if new is None else names).add(UNREADABLE)
+        if new is None:
+            if old is not None:
+                risky.add(UNREADABLE)
+                look_at = look_at or path
             continue
+        if old is None:                                  # nobody can say what was in it
+            names |= {UNREADABLE} if path in mine else set()
+            old = {}
+            only_risky = True
+        else:
+            only_risky = path not in mine
         remotes = {".", *(k.split(".", 1)[1].rpartition(".")[0] for k in {*old, *new} if k.startswith("remote."))}
         for k in {*old, *new}:
-            if old.get(k) != new.get(k) and not _ordinary(k, new.get(k, []), remotes) \
-                    and (not made or RISKY.fullmatch(k)):
-                (risky if RISKY.fullmatch(k) else names).add(_shown(k))
-    return names | risky, risky
+            if old.get(k) != new.get(k) and not _ordinary(k, new.get(k, []), remotes):
+                if RISKY.fullmatch(k):
+                    risky.add(_shown(k))
+                    look_at = look_at or path
+                elif not only_risky:
+                    names.add(_shown(k))
+    if cwd and not risky:                                # git is asked only where nothing speaks against starting it
+        try:
+            asked = _ask(cwd)
+        except holds.Held:
+            return names, risky, look_at                 # somebody else's run: settle says so
+        except (OSError, subprocess.SubprocessError):
+            asked = None
+        # where git took none before (or refused), it may take what ccx sees there as well
+        if not _same(asked, before.asked) and (before.asked or not _same(asked, now)):
+            risky.add(MOVED)
+            look_at = _files(*(asked or before.taken or before.asked))[0]
+    return names | risky, risky, look_at
 
 
 def changed(before: State | None, cwd: Path | None = None) -> list[str]:
@@ -148,15 +220,15 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
     """Write what changed since `before` into the run's record (`by`: what did it, when it is no run). True when git
     would act on some of it by itself: the repository is then held (holds.py) until a person has looked. True as well
     when somebody else's run got it held in the meantime: what comes next would start git there all the same."""
-    names, risky = _changes(before, cwd)
+    names, risky, look_at = _changes(before, cwd)
     if names:
         # the ones that stop the run first: they are not what the limit leaves out
         record["git_config_changed"] = [*sorted(risky), *sorted(names - risky)][:KEPT]
     if risky:
         record["git_held"] = sorted(risky)[:KEPT]
-        found = next(iter(before), None) or _dirs(cwd)[1] / "config"
         try:
-            holds.hold("git", cwd, look_at=found, names=record["git_held"], repo=found.parent, run_id=run_id,
+            holds.hold("git", cwd, look_at=look_at, names=record["git_held"], run_id=run_id,
+                       repo=before.taken and before.taken[0], also=look_at.parent, ids=before.ids,
                        why="ccx starts no git and no sub-agent in this repository, and you should run no git there "
                            f"either, because {by or f'run {run_id}'} changed settings that make git start a program or "
                            "read from another place")
@@ -180,9 +252,7 @@ def way_out(record: dict) -> str:
     """What a person does about `git_held`, after "a person": for the lines that point to said_held."""
     if not_kept(record):
         return "looks at .git/config and lets ccx write to its hub again"
-    if record["git_held"][:1] == [NOT_READ]:
-        return "looks at the file `ccx held` names, then types `ccx held --kind git --ok`"
-    return "looks at .git/config, then types `ccx held --kind git --ok`"
+    return "looks at the file `ccx held` names, then types `ccx held --kind git --ok`"
 
 
 def note(out: dict, names: list[str] | None, held: list[str] | None = None) -> None:
@@ -211,5 +281,5 @@ def said_held(names: list[str]) -> str:
             + ("the next run would not know of it: start no git and no sub-agent in this repository until a person "
                "has opened its .git/config in an editor and put right what is not wanted" if names[:1] == [NOT_KEPT] else
                "ccx starts no git and no sub-agent in this repository until a person has looked: run no git here "
-               "either, ask the person to open the repository's .git/config in an editor and then type "
+               "either, ask the person to open the file `ccx held` names in an editor and then type "
                "`ccx held --kind git --ok` in a terminal"))
