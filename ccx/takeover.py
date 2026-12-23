@@ -608,6 +608,18 @@ def projects(st: dict, opened: Path) -> list[tuple[Path, Path]]:
 
 
 def _away(st: dict, opened: Path, deadline: float) -> Path | None:
+    """`_elsewhere`; None too when it can't tell (a folder this user may not look into, say): a hint less, never the
+    unfinished work itself."""
+    try:
+        return _elsewhere(st, opened, deadline)
+    except (_Late, hookbudget.Exhausted):
+        raise
+    except Exception as e:  # noqa: BLE001 — see above
+        hooktimeout.note(e, "takeover away")
+        return None
+
+
+def _elsewhere(st: dict, opened: Path, deadline: float) -> Path | None:
     """The project outside the folder a session was opened in that its unfinished turn was at: every command it ran,
     file it changed and place it read was there, and no command names this folder (one real session stood in its own
     folder while all it did was `cd` somewhere else and temp files, #1790). Anything here, in another checkout of this
@@ -637,13 +649,14 @@ def _away(st: dict, opened: Path, deadline: float) -> Path | None:
 
 
 def _named(folder: Path, said: list[str]) -> bool:
-    """Whether a command names this folder, or something in it, by its whole path."""
+    """Whether a command names this folder, or something in it, by its whole path, from the home or beside it."""
     def flat(x: str) -> str:
         x = re.sub(r"[\\/]+", "/", x)
         return re.sub(r"(?<![\w])([a-z]):/", r"/\1/", x.lower()) if os.name == "nt" else x
-    names = [flat(str(folder))]
+    names = [flat(str(folder)), flat(f"../{folder.name}")]
     if _within(folder, Path.home().resolve()):
-        names.append(flat("~/" + str(folder.relative_to(Path.home().resolve()))))
+        below = folder.relative_to(Path.home().resolve())
+        names += [flat(f"{x}/{below}") for x in ("~", "$HOME", "${HOME}", "$env:USERPROFILE", "%USERPROFILE%")]
     return any(re.search(re.escape(n) + r"(?![\w.-])", flat(x)) for x in said for n in names)
 
 
@@ -703,11 +716,11 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
     `others`. The newest session counts with or without a stop mark; an older one without a mark only once it is
     quiet for OLDER_QUIET_S (another window may still be working), and then only `second`, like one that was at work
     somewhere else (`_away`): they take the places no other needs. Stops at LOOK sessions, or at SHOW and all that
-    stopped together with those (True: there are more, not looked at); `every`: neither, and what was shown before
-    counts too."""
+    stopped together with those (True: there are more, not looked at); `every`: neither, what was shown before
+    counts too, and True: one could not be read."""
     up = above(folders)
     at_top = {os.path.normcase(x) for x in up}
-    newest, seen, mine, looked, last = True, {} if every else _seen(p), 0, 0, 0.0
+    newest, seen, mine, looked, last, lost = True, {} if every else _seen(p), 0, 0, 0.0, False
     for f, sid, mtime, size, opened in rd.find(folders, deadline, skip, up, **({"every": True} if every else {})):
         if not every and (looked >= LOOK or mine >= SHOW and last - mtime > TOGETHER_S):
             return True
@@ -724,6 +737,7 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
             raise
         except Exception as e:  # noqa: BLE001 — one damaged file must not hide the others
             hooktimeout.note(e, f"takeover read {name}")
+            lost = every
             continue
         if higher and not (v and _worked_here(folders, worked)):
             continue                                    # opened further up, and not (or not known to be) about this
@@ -745,7 +759,7 @@ def _of_tool(name: str, rd: Reader, folders: list[Path], deadline: float, p, ski
             mine, last = mine + 1, mtime
         found.append(_Stop(name, f, sid, mtime, v, st, key, names, higher, str(away or ""),
                            bool(stood) and _same(stood, folders[0]), second))
-    return False
+    return lost
 
 
 def _ranked(found: list[_Stop]) -> list[_Stop]:
@@ -777,8 +791,9 @@ def _stops(me: str, folders: list[Path], p, deadline: float, starting: Callable[
                 continue
             skip = every if every is not None else frozenset({sid} if own else ())
             try:
-                unseen |= _of_tool(name, rd, folders, deadline, p, skip, own or started_me, found, others,
-                                   every is not None)
+                more = _of_tool(name, rd, folders, deadline, p, skip, own or started_me, found, others,
+                                every is not None)
+                unseen, late = unseen or more, late or more and every is not None
             except (_Late, hookbudget.Exhausted):
                 raise
             except Exception as e:  # noqa: BLE001 — one tool's reader must not hide another's stop

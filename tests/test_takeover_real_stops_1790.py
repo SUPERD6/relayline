@@ -171,6 +171,7 @@ class TestOpenedFurtherUp(Tree):
                                    [*self.ran(f"cd {self.two} && make") * 3, *self.ran("cd src && make")],
                                    [*self.ran(f"cd {self.two} && make") * 3, *self.ran(f"cd {self.up} && ls")],
                                    self.ran(f"cd {self.two} && cp a.py {self.one}/"),
+                                   self.ran(f"cd {self.two} && cp a.py ../one/"),
                                    self.ran(f"cd {self.two} && make; cd {self.one / 'src'} && make"),
                                    # read here, a note written into another folder
                                    [*self.read(self.one / "a.py"), *edit(self.two / "notes.md", "Write")],
@@ -215,6 +216,15 @@ class TestOpenedFurtherUp(Tree):
             out = self.at(here)
         self.assertIn(STOPPED, out)
         self.assertNotIn(AWAY, out)
+
+    def test_a_folder_that_may_not_be_looked_into_hides_no_work(self):
+        from ccx import takeover as tk
+        st = {**tk.blank(), "dirs": [str(self.two)], "base": str(self.one)}
+        self.assertEqual(tk._away(st, self.one, time.monotonic() + 60), self.two)
+        with mock.patch.object(Path, "is_dir", side_effect=PermissionError("no")), \
+                mock.patch.object(tk.hooktimeout, "note") as note:
+            self.assertIsNone(tk._away(st, self.one, time.monotonic() + 60))
+        note.assert_called_once()
 
     def test_a_file_in_the_home_itself(self):
         home = self.up.parent / "home"
