@@ -63,10 +63,12 @@ sandbox refuses to start any thread with deny-read entries, and the **elevated**
 `CodexSandboxUsers:(DENY)(R)` ACEs to the matching files and directories. **Those ACEs stay after the run** and
 apply to every later Codex sandbox command on the machine (other projects, your own Codex sessions, runs with the
 guard switched off); they affect only Codex's sandbox accounts, not you or the Codex process itself.
-`ccx config set security.credential_guard false` takes them back: before a run ccx writes down (in its hub, paths only) what
-it names and which of those files Windows showed such an entry on already; those are left alone and listed, and so is
-what could not be changed. Of a folder it takes the folder's own entry, which its files inherit. A Codex job still
-running can bring entries back: run the command again when it is done. Editing the settings file by hand takes nothing
+`ccx config set security.credential_guard false` takes them back: the first time it names a path, ccx writes down (in its
+hub, paths only) which files Windows showed such an entry on already; those are left alone and listed, and so are the
+files it changed, could not change or did not find. An entry you add yourself after that first time counts as ccx's. Of a
+folder it takes the folder's own entry, which its files inherit. A Codex job still running can bring entries back, and a
+drive can be away: run the command again then. For this ccx lists, on Windows, the names a pattern stands for; one that
+stands for more than 200 files is refused (name the folder instead). Editing the settings file by hand takes nothing
 back. For entries from before ccx wrote this down, and any other: `icacls <path> /remove:d CodexSandboxUsers`. This was
 tried with a stand-in for `icacls`, and the tests use the real one on Windows with made-up files and the group
 `Guests`; not after a real Codex run. **Only files that are there when the run starts are named to Codex**, so that

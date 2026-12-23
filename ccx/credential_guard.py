@@ -1,4 +1,5 @@
-"""Opt-in credential tool denies; no credential content reads or directory listings."""
+"""Opt-in credential tool denies; no credential content reads. Folders are listed only on Windows, to find what a pattern
+given to Codex stands for (deny_marks)."""
 from __future__ import annotations
 
 import json

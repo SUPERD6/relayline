@@ -45,8 +45,8 @@ def cmd_config(a) -> int:
             back = take_back(p.state)
             if back:
                 out["codex_deny_entries"] = back
-                out["next"] = ("a Codex job still running can bring entries back, and `failed` was not changed: run the "
-                               "same command again later (docs/credential-guard.md)")
+                out["next"] = ("a Codex job still running can bring entries back, `failed` was not changed and `not_there` "
+                               "may be on a drive that is away: run the same command again then (docs/credential-guard.md)")
         _out(out)
         return 0
     cfg = load_config(p)
