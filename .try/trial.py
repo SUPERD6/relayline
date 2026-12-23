@@ -124,7 +124,11 @@ def ask_key() -> str:
         print("要在你自己的终端窗口里跑，才能输入密钥。")
         return ""
     print(f"会花真钱：合计最多约 {ALL} 美元，预计 0.05 到 0.15。粘贴密钥（终端里点右键），回车就开始；直接回车是不跑。")
-    key = "".join(c for c in getpass.getpass("密钥（不会显示）：") if c.isprintable()).strip()
+    try:
+        key = "".join(c for c in getpass.getpass("密钥（不会显示）：") if c.isprintable()).strip()
+    except (KeyboardInterrupt, EOFError):
+        print("没有开始。")
+        return ""
     if more_typed():
         print("粘贴的内容不止一行，没有开始。只复制密钥本身，再跑一次。")
         return ""
@@ -165,7 +169,7 @@ def wipe(root: Path) -> None:
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
     tops, looked, wiped, left, unread = [root], 0, 0, [], []
     say("正在查有没有留下密钥（按原文找）……")
-    for where in (claude / "projects", claude / "ccx-archive", *Path(tempfile.gettempdir()).glob("claude*")):
+    for where in (claude / "projects", claude / "ccx-archive", *(x for x in Path(tempfile.gettempdir()).glob("claude*") if x.is_dir())):
         for d, dirs, _ in os.walk(where, onerror=lambda e: isinstance(e, FileNotFoundError) or unread.append(str(e.filename))):
             tops += [Path(d) / x for x in dirs if root.name in x]
             dirs[:] = [x for x in dirs if root.name not in x]
@@ -222,6 +226,27 @@ def wait(p: subprocess.Popen) -> tuple[str, str]:
                 raise
 
 
+def stopped(p: subprocess.Popen, env: dict) -> bool:
+    """End ccx and all it started; whether that is certain. Each step is tried whatever became of the one before."""
+    own = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
+
+    def run(*cmd) -> bool:
+        try:
+            return subprocess.run(cmd, env=env, capture_output=True, timeout=60, **own).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    sure = run(*CCX, "stop", "--all")
+    if os.name == "nt":                                           # what is left of ccx itself; an error when it is gone
+        run("taskkill", "/T", "/F", "/PID", str(p.pid))
+    p.kill()
+    try:
+        p.wait(30)
+    except subprocess.TimeoutExpired:
+        return False
+    return sure or run(*CCX, "stop", "--all")                     # not sure while ccx was still going: ask again
+
+
 def ccx(hub: Path, cwd: Path, *args: str) -> tuple[dict, float]:
     t = time.monotonic()
     env = {**os.environ, "CCX_HUB": str(hub), "DEEPSEEK_API_KEY": KEY}
@@ -232,18 +257,8 @@ def ccx(hub: Path, cwd: Path, *args: str) -> tuple[dict, float]:
     except BaseException:                                         # Ctrl+C too: nothing may go on spending or writing
         signal.signal(signal.SIGINT, signal.SIG_IGN)              # a second Ctrl+C must not cut this or the search short
         say("  正在停下，等它收尾……")
-        clean = {k: v for k, v in env.items() if k != "DEEPSEEK_API_KEY"}
-        own = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {}
-        try:
-            sure = subprocess.run([*CCX, "stop", "--all"], env=clean, capture_output=True, timeout=120, **own).returncode == 0
-            if os.name == "nt":                                   # what is left of ccx itself; an error when it is gone
-                subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True, timeout=60, **own)
-            p.kill()
-            p.wait(30)
-        except (OSError, subprocess.TimeoutExpired):
-            sure = False
-        if not sure:
-            say("  没停干净：打开任务管理器，看有没有留下的 claude，它可能还在花钱。")
+        if not stopped(p, {k: v for k, v in env.items() if k != "DEEPSEEK_API_KEY"}):
+            say("  没停干净：可能还有这次试跑留下的 claude 或 python 在跑、在花钱。最稳的办法是重启电脑。")
         raise
     out, err = (x.replace(KEY, "[密钥]") for x in (out, err))
     told = "\n    ".join(x for x in err.splitlines() if x.strip() and not x.startswith("ccx: tip"))

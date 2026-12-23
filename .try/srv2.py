@@ -36,7 +36,7 @@ class H(BaseHTTPRequestHandler):
             self.send_response(200); self.send_header('content-type','application/json'); self.end_headers(); self.wfile.write(b'{"input_tokens":10}'); return
         ms=b["messages"]; al=json.dumps(ms); tools={t.get("name"):t for t in b.get("tools",[])}; n=sum(m["role"]=="assistant" for m in ms)
         log.write(json.dumps({"model":b.get("model"),"tools":list(tools),"n":n,"last":json.dumps(ms[-1])[-300:]})+"\n"); log.flush()
-        if MODE=="slow":
+        if MODE=="slow" or MODE=="slowreview" and "mcp__ccx_read__search" in tools and "Edit" not in tools:
             import time; time.sleep(600)
         if MODE=="401":
             out=json.dumps({"type":"error","error":{"type":"authentication_error","message":"Authentication Fails, Your api key: "+self.key+" is invalid"}}).encode()

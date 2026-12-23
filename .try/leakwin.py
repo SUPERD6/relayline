@@ -19,7 +19,12 @@ s = (HERE / "smoke.py").read_text(encoding="utf-8").replace('.parent / "src" / "
 if env.get("LIMIT"):
     assert "+ 3600" in s
     s = s.replace("+ 3600", "+ " + env["LIMIT"])
+if env.get("STUCK"):                 # a `ccx stop` that never answers
+    n = s.count('run(*CCX, "stop", "--all")')
+    assert n == 2 and s.count("timeout=60, **own") == 1
+    s = s.replace('run(*CCX, "stop", "--all")', 'run(sys.executable, "-c", "import time; time.sleep(99)")').replace("timeout=60, **own", "timeout=5, **own")
 (HERE / "smoke.py").write_text(s, encoding="utf-8")
+(Path(env["TEMP"]) / "claude-1234-cwd").write_text("x", encoding="utf-8")       # Claude Code leaves such files there
 ps = subprocess.Popen(["powershell", "-NoProfile", "-Command",
                        "while (1) { (Get-CimInstance Win32_Process).CommandLine; Start-Sleep -Milliseconds 50 }"],
                       stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
@@ -65,7 +70,7 @@ try:
     time.sleep(1)
     t.write(env.get("PASTE", "").replace("n", "\r") + KEY + "\r")
     if env.get("STOP_AFTER"):
-        print("job 1 started:", until("第 1 件", 60))
+        print("job started:", until(env.get("STOP_IN") or "第 1 件", 200))
         time.sleep(float(env["STOP_AFTER"]))
         at = time.monotonic()
         t.write("\x03")

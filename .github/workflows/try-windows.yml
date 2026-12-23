@@ -17,6 +17,11 @@ jobs:
           - { name: "401", mode: "401" }
           - { name: "ctrl-c, no answer", mode: slow, stop: "15" }
           - { name: "ctrl-c twice", mode: slow, stop: "15", twice: "1" }
+          - { name: "ctrl-c in the review, 1", mode: slowreview, stop: "14", in: "第 2 件" }
+          - { name: "ctrl-c in the review, 2", mode: slowreview, stop: "20", in: "第 2 件" }
+          - { name: "ctrl-c in the review, 3", mode: slowreview, stop: "9", in: "第 2 件" }
+          - { name: "ctrl-c just after the start", mode: slow, stop: "1" }
+          - { name: "ccx stop hangs", mode: slow, stop: "15", stuck: "1" }
           - { name: "script stops it itself", mode: slow, limit: "25" }
           - { name: "line break before the key", paste: "n" }
           - { name: "line break inside the key", paste: "sk-abcdefn" }
@@ -36,6 +41,8 @@ jobs:
           PYTHONUTF8: "1"
           MODE: ${{ matrix.mode }}
           STOP_AFTER: ${{ matrix.stop }}
+          STOP_IN: ${{ matrix.in }}
+          STUCK: ${{ matrix.stuck }}
           TWICE: ${{ matrix.twice }}
           LIMIT: ${{ matrix.limit }}
           PASTE: ${{ matrix.paste }}
