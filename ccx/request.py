@@ -79,3 +79,4 @@ class Request:
     before_start: Callable | None = None  # after all admission checks, before reserving a run folder
     user_words_text: str | None = None  # the exact file contents checked for this dispatch
     restart_task: str | None = None  # original brief checked for a granted resume without a session
+    private: bool = False           # add nothing of the person's own (see delegate._asked_by): a review of such a run
