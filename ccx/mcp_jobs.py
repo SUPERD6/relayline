@@ -1241,7 +1241,7 @@ class Jobs:
             "review": review_word(rec.get("review")), "reviewed_by": review.get("by"),
             "not_independent": True if review.get("independent") is False else None,
             "review_problem": _cut(review.get("error"), 200) if review.get("verdict") == "not-run" else None,
-            "not_asked": [_cut(x, 160) for x in (review.get("passed_over") or [])[:2]],
+            "passed_over": [_cut(x, 160) for x in (review.get("passed_over") or [])[:4]],
             "findings": [_cut(x, 160) for x in (review.get("issues") or [])[:3]],
             "questions": [_cut(x, 160) for x in (res.get("open_questions") or [])[:3]],
             "moved": f"{moved.get('from')} -> {moved['to']}" if moved else None,

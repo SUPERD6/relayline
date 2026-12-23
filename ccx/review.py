@@ -444,7 +444,7 @@ REVIEW_B = 3.0           # a review reads one diff against one brief: routed lik
 
 def mark_independence(review: dict, writers: tuple[Writer, ...], reviewed: dict, incomplete: bool, unlisted=()) -> None:
     """Say on `review`, what `reviewed` answered about the work of `writers`, when it is no independent one and why.
-    Every review ccx puts on a run goes through here: a pass without the mark counts as an independent one."""
+    A pass without the mark counts as an independent one. (A review that writes tests marks itself: review_tests.)"""
     same, unknown = review_overlap(writers, reviewed, wrote_tests=False)
     if same:
         note = SAME_VENDOR_NOTE
@@ -503,7 +503,7 @@ def _cannot_review(cfg: dict, rung, installed) -> str:
 
 def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool = False,
               unlisted: list | None = None, coauthors: tuple[str | Writer, ...] = (),
-              unusable: list | None = None) -> list[tuple[str, str, str]]:
+              unusable: dict | None = None) -> list[tuple[str, str, str]]:
     """(agent, model, effort) candidates for reviewing `worker`'s work, best first: models of another vendor (I3),
     never a cash provider. Order: what the person pinned in [review] by; then, per installed agent of another
     vendor, the rung routing finds cheapest for an easy read (I4: from data, not a fixed table); then
@@ -511,9 +511,8 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
     twice in the 2026-10-24 trial). `cheapest`: only the pinned and T1 rungs, no routing pick and no [review] also.
     security.allowed_models (#1059) leaves out the candidates it does not allow; their names go to `unlisted`. A vendor
     whose T1 model it does not allow is asked with the cheapest model it does (routing's pick; needs `p`).
-    `unusable` gets a line for each reviewer the person wrote that cannot be asked, and why (#1791). No line for one
-    of the writer's vendor that is written for another writer or in `also` (nothing is wrong with it), nor for `also`
-    as shipped."""
+    `unusable` gets each reviewer the person wrote that cannot be asked, and why (#1791); not one of the writer's vendor
+    that is written for another writer or in `also` (nothing is wrong with it), nor `also` as shipped."""
     from .agents import NAMES, get, others, vendor
     from .rungs import split_rung
     rc = cfg.get("review") or {}
@@ -536,8 +535,9 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
         for agent in filter(installed, others(anchor, cfg, only_installed=False, tier="T1")):
             rungs += _routed(p, agent, allow)
     out, pinned = [], set(filter(None, by.values()))
-    also = [] if cheapest else list(rc.get("also") or [])
-    theirs, told = pinned | (set(also) - _shipped_also()), {}
+    also = rc.get("also") or []
+    also = [] if cheapest else [also] if isinstance(also, str) else list(also)
+    theirs, told = pinned | (set(also) - _shipped_also(p) if unusable is not None else set()), {}
     for rung in filter(None, rungs + also):
         if why := _cannot_review(cfg, rung, installed):
             told[rung] = why
@@ -557,16 +557,19 @@ def reviewers(cfg: dict, worker: str | Writer, installed, p=None, cheapest: bool
                 continue
             out.append((agent, model, effort))
     if unusable is not None:
-        unusable += [f"{rung}: {why}" for rung, why in told.items() if rung in theirs]
+        unusable.update({rung: why for rung, why in told.items() if rung in theirs})
     return out
 
 
-def _shipped_also() -> set:
-    """[review] also as ccx ships it: it names two tools so that one is there for either writer."""
+def _shipped_also(p: Paths | None) -> set:
+    """[review] also as ccx ships it, with the models of `ccx models use`: it names two tools so that one is there for
+    either writer."""
     import tomllib
-    from .config import DEFAULT_TIERS
+    from . import modelswaps
+    from .config import DEFAULT_TIERS, models_in_use, paths
     try:
-        return set(tomllib.loads(DEFAULT_TIERS.read_text(encoding="utf-8"))["review"]["also"])
+        shipped = tomllib.loads(DEFAULT_TIERS.read_text(encoding="utf-8"))
+        return set(modelswaps.apply(shipped, models_in_use(p or paths()))["review"]["also"])
     except (OSError, ValueError, KeyError):
         return set()
 
@@ -1154,6 +1157,16 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     writers = implementation_writers(req, record, cfg)
     worker = writers[0]
     passed_over: list[str] = []          # who was put behind others or left out, and why: said in the receipt
+    unusable: dict[str, str] = {}        # those of them the person wrote in [review] and ccx cannot ask (#1791)
+
+    def not_asked(tried=()) -> list[str]:
+        """`passed_over` with `unusable` before it, said on stderr too; not one that was asked after all (the writer's
+        own company, when nobody else could)."""
+        from .config import _warn_once
+        lines = [f"{rung}: {no}" for rung, no in unusable.items() if rung not in tried]
+        for line in lines:
+            _warn_once(f"reviewer not asked, see [review] in tiers.toml: {line}")
+        return lines + passed_over
     if req.reviewer:                  # named for this run: that one or none, also when it is of the writer's own vendor
         try:
             cands = [rv.named_reviewer(cfg, req.reviewer, find_bin)]
@@ -1162,23 +1175,19 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
             return
         cfg = {**cfg, "review": {**rc, "tests_model": "", "tests_effort": ""}}
     else:
-        unusable: list[str] = []
         cands = rv.reviewers(cfg, worker, find_bin, p, cheapest=weak, unlisted=unlisted, coauthors=writers[1:],
                              unusable=unusable)
         cands = at_full_effort(p, cfg, cands)
         if not (review_tests.mode(rc) == "tests" and rc.get("tests_model")):     # a named test reviewer stays that one
             cands, passed_over = with_room_first(p, cfg, cands)
-            passed_over += _left_out(unlisted, cands)
-        for line in unusable:             # the person wrote it, and it was not asked: never without a word (#1791)
-            from .config import _warn_once
-            _warn_once(f"reviewer not asked, see [review] in tiers.toml: {line}")
-        passed_over = unusable + passed_over
+            said = {str(rung).split(":")[0] for rung in unusable}         # what the person wrote has its own line
+            passed_over += _left_out([x for x in unlisted if x.split(":")[0] not in said], cands)
     nobody = "no reviewer from another vendor installed" if not unlisted else (
         f"every reviewer candidate ({', '.join(dict.fromkeys(unlisted))}) is outside security.allowed_models: "
         "nothing was started; list a model of another vendor, or review it yourself")
     if review_tests.mode(rc) == "tests":
         review_tests.run_review(req, p, cfg, record, cwd, run_dir, cands, why, cancel, run_agent=run_agent)
-        if passed_over:
+        if passed_over := not_asked():
             record["review"]["passed_over"] = passed_over
         if not cands and unlisted:
             record["review"]["unknown_reasons"][0] = nobody
@@ -1195,6 +1204,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         else:
             passed_over += _left_out(own, [], "--reviewer")
     if not cands:
+        passed_over = not_asked()
         record["review"] = {"verdict": "not-run", "reason": why, "error": nobody,
                             **({"passed_over": passed_over} if passed_over else {})}
         if edited:
@@ -1312,7 +1322,7 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
         record["review"].update(first_run_id=rev["run_id"], **{f"first_{k}": value for k, value in first.items()})
     if len(tried) > 1:
         record["review"]["tried"] = tried
-    if passed_over:
+    if passed_over := not_asked(tried):
         record["review"]["passed_over"] = passed_over
     if focus:
         record["review"]["rereview"] = "focus"

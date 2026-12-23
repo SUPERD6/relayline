@@ -1016,7 +1016,7 @@
     if (p.native && p.native.length) drill += ` <span class="native">${t("native", {n: p.native.length})}</span>`;
     const from = p._from ? `<div class="pr">${t("from", {w: agentName(p._from.worker), t: p._from.title})}</div>` : "";
     const dim = (filt === "mine" && !p.act) || (filt === "run" && p.status !== "run") ? " dim" : "";
-    const rev = p.reviewer ? `<div class="pr">${t("rev", {w: p.reviewer})}</div>` : "";
+    const rev = p.reviewer ? `<div class="pr">${t("rev", {w: p.reviewer})}${p.review && p.review.verdict === "not-independent" ? " · " + t("rv_not-independent") : ""}</div>` : "";
     return `<div class="piece ${cls}${dim}${sel === p.id ? " on" : ""}" role="button" tabindex="0" data-sel="${esc(p.id)}">${flag}${from}<div class="pt">${esc(p.title)}</div>${rev}${statusHTML(p)}${dots}${drill}</div>`;
   }
   function columns(list) {

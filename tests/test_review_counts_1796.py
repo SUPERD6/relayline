@@ -15,7 +15,7 @@ from test_review_who_can import LUNA, TestTheReceipt as _Receipt  # noqa: E402
 from test_third_vendor import _path_with_only_python_and_git  # noqa: E402
 from test_ui import put_run  # noqa: E402
 
-from ccx import accept, assessment, handoff_store, pipeline, relaypack, review, stop, ui, ways  # noqa: E402
+from ccx import accept, assessment, autonomy, handoff_store, modeltable, pipeline, relaypack, review, stop, ui, ways  # noqa: E402
 from ccx.agents import NAMES  # noqa: E402
 from ccx.config import DEFAULT_TIERS, Paths, load_config, paths  # noqa: E402
 from ccx.mcp_jobs import Jobs  # noqa: E402
@@ -88,6 +88,11 @@ def test_a_pass_that_does_not_count_is_nowhere_a_plain_pass(tmp_path, case):
         assert ui.STEP["review"] in card["skip"]             # drawn as a step that was not done
 
 
+def test_no_automatic_merge_on_a_review_by_the_writers_own_company(tmp_path):
+    said = assessment.assess(_rec(tmp_path, independent=False))
+    assert [x for x in autonomy._assessed(said, {"check"}) if "same vendor" in x]
+
+
 def test_a_real_pass_reads_as_before(tmp_path):
     rec = _rec(tmp_path, by="codex:gpt-6-luna:low")
     rec["review"]["by"] = "claude:haiku:low"                 # only the name _lines looks for
@@ -151,13 +156,16 @@ def test_a_planner_that_accepts_its_own_companys_work_says_so(tmp_path, ran, cou
     assert (assessment.review_status(build) == "passed") is counts
 
 
-def test_the_settings_as_shipped_are_no_news_whoever_is_installed():
+@pytest.mark.parametrize("replaced", [False, True])
+def test_the_settings_as_shipped_are_no_news_whoever_is_installed(replaced):
+    if replaced:                                             # `ccx models use` rewrites [review] also, not the person
+        modeltable.use(paths(), load_config(paths()), "gpt-6.3-astra", LUNA, "codex")
     cfg = load_config(paths())
     for writer in NAMES:
         for here in ({"codex"}, {"claude"}, {"gemini"}, set(NAMES)):
-            told: list = []
+            told: dict = {}
             review.reviewers(cfg, writer, here.__contains__, paths(), unusable=told)
-            assert told == [], (writer, here)
+            assert told == {}, (writer, here)
 
 
 def test_the_settings_file_names_who_can_be_written_there():
@@ -167,8 +175,8 @@ def test_the_settings_file_names_who_can_be_written_there():
 
 def test_the_ai_that_asked_through_mcp_is_told_who_was_not_asked(tmp_path):
     why = ["codx:x:low: ccx knows no tool named 'codx' that can review"]
-    assert _jobs(tmp_path)._short(RID, _rec(tmp_path, passed_over=why), False)["not_asked"] == why
-    assert "not_asked" not in _jobs(tmp_path / "2")._short(RID, _rec(tmp_path), False)
+    assert _jobs(tmp_path)._short(RID, _rec(tmp_path, passed_over=why), False)["passed_over"] == why
+    assert "passed_over" not in _jobs(tmp_path / "2")._short(RID, _rec(tmp_path), False)
 
 
 class TestAReviewerThatCannotBeAsked(Base):
@@ -212,6 +220,23 @@ class TestAReviewerThatCannotBeAsked(Base):
         rv, why = self.said('by = { claude = "claude:haiku:low" }')
         self.assertEqual((rv["verdict"], why), (
             "pass", ["claude:haiku:low: of the company that did the work, so not an independent reviewer"]))
+
+    def test_it_is_not_called_passed_over_when_it_reviewed_after_all(self):
+        """Nobody else could, so the fresh session of the writer's own company is the one that was written."""
+        for name in ("CCX_GEMINI_BIN", "CCX_CODEX_BIN"):
+            self.env.pop(name)
+        rv, why = self.said('by = { claude = "claude:haiku:low" }', PATH=_path_with_only_python_and_git())
+        self.assertEqual((rv["verdict"], rv["by"], rv["independent"], why), ("pass", "claude:haiku:low", False, []))
+
+    def test_a_model_that_is_not_allowed_is_said_once(self):
+        self.allow("codex:an-unpriced-model")
+        rv, why = self.said(f'by = {{ claude = "codex:{LUNA}:high" }}')
+        self.assertEqual((rv["by"].split(":")[0], why), (
+            "gemini", [f"codex:{LUNA}:high: its model is not in security.allowed_models"]))
+
+    def test_also_written_as_one_text(self):
+        rv, why = self.said('also = "codx:x:low"')
+        self.assertEqual((rv["verdict"], len(why)), ("pass", 1))
 
     def test_a_wrong_one_in_also(self):
         rv, why = self.said(f'also = ["codx:x:low", "codex:{LUNA}:high"]')

@@ -1110,12 +1110,18 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                    + (f" (kind {kind_})" if kind_ else "") + (f"; the limit resets at {_when(reset)}" if reset else "")
                    + git_said)
 
+    def marked(build: dict, v: dict, rec: dict) -> dict:
+        """The verdict `v` of the review run `rec`, saying so when it is no independent one."""
+        return rv.stage_review(build, v, rec, reason="preset review stage", by=seat["review"].agent,
+                               usd=round(_usd(rec), 6))
+
     def reviewed(build: dict, rnd: int) -> dict | None:
         name = ("review", "review (again)")[rnd]
         at["stage"] = name
         if name in rs["done"]:                            # `ccx resume`: its verdict stands, and was written back
-            v = rv.verdict(_record(p, rs["runs"][name]).get("result"))
-            made["review"] = v
+            rec = _record(p, rs["runs"][name])
+            v = rv.verdict(rec.get("result"))
+            made["review"] = marked(build, v, rec)
             return v
         failed: list[str] = []
         builds = ("build", "build (fix)")[:rnd + 1]
@@ -1172,16 +1178,14 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if rec is None:
             return None
         v = rv.verdict(rec.get("result"))
-        made["review"] = v
+        made["review"] = marked(build, v, rec)
         row = row_of(name)
         row["verdict"] = v["verdict"]
-        said_so = rv.stage_review(build, v, rec, reason="preset review stage", by=seat["review"].agent,
-                                  usd=round(_usd(rec), 6))
-        row.update({k: x for k, x in said_so.items() if k in ("independent", "note")})      # a pass that does not count
+        row.update({k: made["review"][k] for k in ("independent", "note") if k in made["review"]})     # it does not count
         if check or v["verdict"] == "issues":
             # on the build's record, as `ccx way` does; not a pass without a check: the headline would read it as
             # verified (#917 §7)
-            build["review"] = said_so
+            build["review"] = made["review"]
             _save_record(p, build)
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
@@ -1237,7 +1241,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             refs.append(f"## The change (from before the build stage to now)\n{reference(_diff(p, first, max_diff))}")
             v = made.get("review")
             if v:
-                said = "\n".join([f"REVIEW: {v['verdict']}", *(f"- {x}" for x in v.get("issues_full") or v.get("issues")
+                said = "\n".join([f"REVIEW: {review_word(v)}", *(f"- {x}" for x in v.get("issues_full") or v.get("issues")
                                                                 or [])])
                 refs.append(f"## The review\n{reference(_cut(said, REVIEW_CHARS))}")
             brief = DOCS.format(wid=wid, task=task, note=_note(s), patterns=", ".join(pats), refs="\n\n".join(refs))
