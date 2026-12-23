@@ -398,34 +398,6 @@ def _short(text: str) -> str:
 
 
 # ------------------------------------------------------------------ live usage from the sub-agent's session file
-def _fold_codex(state: dict, line: str) -> dict:
-    if '"token_count"' in line:
-        try:
-            info = ((json.loads(line).get("payload") or {}).get("info") or {})
-        except ValueError:
-            return state
-        tot = info.get("total_token_usage")
-        if tot:
-            state = {**state, "tokens": int(tot.get("input_tokens", 0) or 0) + int(tot.get("output_tokens", 0) or 0)}
-    return state
-
-
-def _fold_claude(state: dict, line: str) -> dict:
-    if '"assistant"' in line and '"usage"' in line:
-        try:
-            e = json.loads(line)
-        except ValueError:
-            return state
-        m = e.get("message") or {}
-        u = m.get("usage") or {}
-        if e.get("type") == "assistant" and u and m.get("id") not in state["ids"]:
-            state["ids"].add(m.get("id"))
-            state["tokens"] += sum(int(u.get(k, 0) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
-                                                                    "cache_read_input_tokens", "output_tokens"))
-            state["model"] = m.get("model") or state.get("model")
-    return state
-
-
 def _session_file(rd: Reader, agent: str, sid: str) -> Path | None:
     """The session file of `sid` under the agent's own folder (its adapter's home), found by the reader its adapter
     names (`live_file`, else `session_file`); None for a tool whose reader does not find a file by its id (#1199)."""
@@ -444,7 +416,8 @@ def cli_of(name: str | None, cfg: dict) -> str | None:
 
 
 def live(rd: Reader, rec: dict) -> dict:
-    """Tokens so far and the last sign of life of a running run."""
+    """Tokens so far and the last sign of life of a running run, both from its own session file through the reader its
+    adapter names; `unsupported`: the tool's name when that reader has no `live_tokens` (or there is no reader)."""
     beat = 0.0
     run_dir = rd.p.runs / rec["run_id"]
     for f in (run_dir, run_dir / "run.json"):
@@ -455,16 +428,19 @@ def live(rd: Reader, rec: dict) -> dict:
     out = {"beat": beat, "tokens": None}
     sid = rec.get("session_id")
     cli = cli_of(rec.get("to"), rd.cfg())
-    if sid and cli in ("codex", "claude"):
+    s = sessions.of(cli)
+    fold = s.live_tokens if s else None
+    if fold is None and cli in agents.NAMES:
+        out["unsupported"] = agents.get(cli).display()
+    if sid and s:
         f = _session_file(rd, cli, sid)
         if f:
             try:
                 out["beat"] = max(beat, f.stat().st_mtime)
             except OSError:
                 pass
-            st = rd.lines(f, _fold_codex, {"tokens": 0}) if cli == "codex" else \
-                rd.lines(f, _fold_claude, {"tokens": 0, "ids": set(), "model": None})
-            out["tokens"] = st["tokens"]
+            if fold:
+                out["tokens"] = rd.lines(f, fold, {"tokens": 0})["tokens"]
     return out
 
 
@@ -757,6 +733,8 @@ def _act(rec: dict, verdict: dict | None, now: float, beat: float | None) -> dic
         return {"kind": "decide", "what": "a_env",
                 "why": [why, {"agent": agent, "err": err, "rid": rid}],
                 "buttons": [show, _btn("b_doctor", "ccx doctor", "primary")]}
+    if words := leadview.waits_for_the_person(rec):
+        return {"kind": "decide", "what": "a_look", "why": ["w_look", {"s": words}], "buttons": [show]}
     if not rec.get("ok") or res.get("status") in ("failed", "blocked"):
         return {"kind": "decide", "what": "a_failed", "why": ["w_failed", {}],
                 "buttons": [show, _btn("b_retry", ["ccx", "resume", rid, "Try again: " + (
@@ -989,8 +967,9 @@ def piece_of_run(rd: Reader, rec: dict, verdict: dict | None, now: float, title:
         "headline": leadview.record_headline(rec),
         "model": model, "effort": last.get("effort"), "mode": rec.get("mode"), "status": status, "step": step,
         "skip": skip, "secs": secs, "usd": _usd(rec), "quota_units": _quota_units(rec, rd.cfg()),
-        "tokens": lv["tokens"] if running and lv["tokens"] else _tokens(rec),
+        "tokens": lv["tokens"] if running else _tokens(rec),       # running: None = unknown, not the attempts before
         "live": running, "beat": lv["beat"], "ts": rec.get("ts"),
+        **({"no_live_tokens": lv["unsupported"]} if lv.get("unsupported") else {}),     # said, not left blank (#1568)
         "reviewer": _who_rung(rv.get("by")) if rv.get("verdict") not in (None, "not-run", "skipped") else None,
         "summary": res.get("summary") or rec.get("error") or "", "files": res.get("files_changed") or [],
         "verification": _clip(res.get("verification"), JUDGE_TEXT_MAX),     # U1: what the agent says it checked
@@ -1144,18 +1123,11 @@ def _codex_leads(since: float, mine: set[str]) -> list[dict]:
             src = meta.get("source")
             if isinstance(src, dict) and src.get("subagent"):
                 continue
-            model = ""
-            for line in reversed(_tail_lines(f)):
-                if '"turn_context"' in line:
-                    try:
-                        model = ((json.loads(line).get("payload") or {}).get("model")) or ""
-                    except ValueError:
-                        continue
-                    break
             from .usage import codex_children
-            kids = codex_children(sid, since)
-            out.append({"agent": "codex", "model": model, "session": sid, "cwd": meta.get("cwd") or "",
-                        "last": mt, "helpers": [{"id": k[-8:], "model": ""} for k in kids]})
+            unread: list = []
+            kids = dict.fromkeys([*codex_children(sid, since, unread=unread), *unread])
+            out.append({"agent": "codex", "model": agents.codex_log.last_model(_tail_lines(f)), "session": sid,
+                        "cwd": meta.get("cwd") or "", "last": mt, "helpers": [{"id": k[-8:], "model": ""} for k in kids]})
     return out
 
 
@@ -1181,13 +1153,7 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
             if f:
                 model = _last_model(f) if agent == "claude" else ""
                 if agent == "codex":
-                    for line in reversed(_tail_lines(f)):
-                        if '"turn_context"' in line:
-                            try:
-                                model = ((json.loads(line).get("payload") or {}).get("model")) or ""
-                            except ValueError:
-                                continue
-                            break
+                    model = agents.codex_log.last_model(_tail_lines(f))
                 return {"agent": agent, "model": model, "title": _first_user_text(f, agent)}
         return {"agent": caller if _can_lead(caller) else None, "model": "", "title": ""}
     return rd.every(f"lead:{sid}", 30, look)
@@ -1196,7 +1162,7 @@ def _lead_of_session(rd: Reader, sid: str, caller: str | None) -> dict:
 # ------------------------------------------------------------------ quota (readings only, never the probe)
 def _fold_rate(state: dict, line: str) -> dict:
     """Codex quota samples, as usage.codex_events reads them (token_count lines carry rate_limits)."""
-    if '"rate_limits"' not in line:
+    if agents.codex_log.LIMITS_MARK not in line:
         return state
     from .quota import _codex_sample, collect_lines
     state["bad"] += collect_lines([line], lambda e: _codex_sample(e, state["rows"], token_only=True))
@@ -2816,6 +2782,16 @@ def handoff_result(argv: list[str], out: str) -> dict | None:
 
 
 # ------------------------------------------------------------------ running a button's ccx command (K6)
+def _left_over(stdout: str) -> str:
+    """What a command that did its work says is still to do (#1629): exit 0 alone would read as "all of it"."""
+    try:
+        got = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return ""
+    late = [got.get(k) for k in ("not_updated", "not_merged")] if isinstance(got, dict) else []
+    return " ".join(str(x[k]).rstrip(".") + "." for x in late if isinstance(x, dict) for k in ("why", "next") if x.get(k))
+
+
 def execute(p: Paths, argv: list[str], background: bool) -> dict:
     """Run one ccx command a button offers: this copy of ccx, an argument list (no shell), no console window.
     One that records something runs now and its answer comes back; one that starts a sub-agent runs in the
@@ -2842,6 +2818,8 @@ def execute(p: Paths, argv: list[str], background: bool) -> dict:
             r = subprocess.run(real, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", timeout=90, cwd=str(p.state), **flags)
             out = {"exit": r.returncode, "out": (r.stdout or "")[-1500:], "err": (r.stderr or "")[-600:]}
+            if left := _left_over(r.stdout or ""):
+                out["left"] = left
         except subprocess.TimeoutExpired:
             out = {"exit": None, "out": "", "err": "still running after 90 s"}
     with open(log, "a", encoding="utf-8") as fh:

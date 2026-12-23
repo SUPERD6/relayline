@@ -353,6 +353,13 @@ def test_a_copied_ability_moves_no_other_model(p, new, old):
     assert now[f"codex:{new}:xhigh"] > was[f"codex:{old}:xhigh"]
 
 
+def test_a_guessed_effort_is_raised_never_lowered_when_one_model_replaced_two(p):
+    for old in ("gpt-6.3-astra", "gpt-6-luna"):
+        use(p, "gpt-7-all", old)
+    assert rungs(p, "gpt-7-all")["medium"]["routine"] and rungs(p, "gpt-7-all")["low"]["theta"] < 3      # low: the weaker's
+    assert [learn.not_routine(p, "codex", "gpt-7-all", e) for e in ("medium", "xhigh")] == ["xhigh", "xhigh"]
+
+
 def test_the_persons_list_of_models_comes_first(p):
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
     p.user_tiers.write_text('[security]\nallowed_models = ["codex:gpt-6.3-astra"]\n', encoding="utf-8")
@@ -421,7 +428,7 @@ def test_a_tool_paid_per_token_needs_a_routing_table_that_follows(p, monkeypatch
 def test_a_spend_cap_counts_an_unknown_price_as_the_old_models(p, monkeypatch):
     from ccx import subagents, usage
     from ccx.delegate import _spend_watch
-    monkeypatch.setattr(usage, "codex_children", lambda *a: {"kid": {"input": 1_000_000, "cached": 0, "output": 0}})
+    monkeypatch.setattr(usage, "codex_children", lambda *a, **k: {"kid": {"input": 1_000_000, "cached": 0, "output": 0}})
     use(p, NEW, SOL)
     assert learn.price_usd(p, "codex", NEW, USAGE) is None
     old = learn.price_usd(p, "codex", SOL, USAGE)

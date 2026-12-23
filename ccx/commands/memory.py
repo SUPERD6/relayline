@@ -11,7 +11,7 @@ from pathlib import Path
 from .. import hooktimeout, leadmodel, learn, memory
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads, start_notices
-from .common import _caller, _out, hook_text, read_user_text
+from .common import _caller, _out, hook_text, read_user_text, user_file
 
 import re
 
@@ -57,7 +57,7 @@ def cmd_handoff(a) -> int:
                              else "--print needs a session to read, and " + _whose_session(None))
         unread: list = []
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, False,
-                                 where=here, unread=unread)
+                                 where=here, unread=unread, skip=a.skip_session)
         if src is None:
             raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)"
                              + _missed(unread))
@@ -69,11 +69,11 @@ def cmd_handoff(a) -> int:
     by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
     if by == "user":
         raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
-    text = read_user_text(a.file) if a.file else (" ".join(a.text) if a.text else "")
+    text = read_user_text(a.file, "--file", or_text=True) if a.file else (" ".join(a.text) if a.text else "")
     src, unread = None, []
     if a.from_transcript:
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, not a.no_model,
-                                 where=here, unread=unread)
+                                 where=here, unread=unread, skip=a.skip_session)
         if src is None:
             raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)"
                              + _missed(unread))
@@ -124,6 +124,8 @@ def cmd_handoff(a) -> int:
             out["lead_model"] = lm
             flag = " ".join(leadmodel.start_argv(lm))
             out["start"] = (f"start the new {a.to} conversation with {flag}" if flag else
+                            f"start the new {a.to} conversation; {leadmodel.not_started(lm)}"
+                            if leadmodel.not_started(lm) else
                             f"start the new {a.to} conversation on the model it normally runs on")
     if not text and not out.get("duplicate"):
         out["note"] = f"empty template written: fill in {out['handoff']} before switching"
@@ -280,6 +282,8 @@ def cmd_fresh(a) -> int:
                     f"{shown} \"{prompt}\"" + ("" if a.launch else " (or ccx fresh --launch)"))
     if lm:
         out["lead_model"] = lm
+        if leadmodel.not_started(lm):
+            out["next"] += f". {leadmodel.not_started(lm)}"
     if a.launch:
         if not sys.stdin.isatty():
             out["launch"] = "skipped: not in a terminal"
@@ -292,14 +296,16 @@ def cmd_fresh(a) -> int:
 
 def transcript_handoff(p, root: Path, agent: str, session: str | None = None, max_chars: int | None = None,
                        use_model: bool = True, where: Path | None = None,
-                       unread: list | None = None) -> tuple[Path, str] | None:
+                       unread: list | None = None, skip: list | None = None) -> tuple[Path, str] | None:
     """(session file, handoff text) assembled by code from `agent`'s newest main session in `where` (the lead's own
     folder) or else `root`. They differ in a git worktree inside the main checkout: the project layer is the main
-    checkout's, but the lead's session and its git state belong to the worktree."""
+    checkout's, but the lead's session and its git state belong to the worktree. `skip`: session ids passed over
+    (#1741: the conversation asking, so a tool reads its own earlier one)."""
     from .. import ledger, queue, transcript
     import contextlib
     import io
     mine = {s for r in ledger.rows(p) for s in [r.get("session_id"), *(r.get("sessions") or [])] if s}
+    mine.update(x for x in skip or () if x)
     f = None
     if unread is not None:
         transcript.begin_decoding()                     # one budget for all of this handoff's decoding (#904)
@@ -422,6 +428,9 @@ def _handoff_by_model(p, root: Path, agent: str, f: Path) -> tuple[str, str] | N
                          "tier": "auto", "cwd": str(root)}, _caller(None), p, load_config(p))
     except ModelNotAllowed:                  # the model list leaves nothing to pick (#1059): no model summary, the rest works
         return None
+    except learn.SkillError as e:            # #1565: nor does a broken skill stop the rest; said
+        print(f"ccx: no summary by a model: {e}", file=sys.stderr)
+        return None
     if kw is None:
         return None
     rec = run(Request(brief=brief, mode="write", mode_source="explicit", cwd=root, caller=_caller(None),
@@ -505,7 +514,9 @@ def cmd_mem(a) -> int:
             slim = [minimal_memory_block() if p.snapshot_external else "", relay]
             hints(slim, a.as_)
             hook = now_hook.start_input(p)
-            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hook))
+            hin = takeover._hook_input() if hook is None else hook    # read once, for the late line and the notice
+            hints([*slim, takeover.pending_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hin)], a.as_)  # #1741
+            slim.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(relay), hook=hin))
             hints(slim, a.as_)             # saved before the notice is marked shown, as on the full path
             if not a.peek:
                 takeover.commit(p)
@@ -567,7 +578,11 @@ def cmd_mem(a) -> int:
         relay = pending_line(Path.cwd(), a.as_, p, git=git)
         parts.append(relay)
         hints(parts, a.as_)
-        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in.get("in")))
+        if "in" not in hook_in:
+            hook_in["in"] = takeover._hook_input()          # read once, for the late line and the notice
+        hints([*parts, takeover.pending_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in["in"])],
+              a.as_)                                        # #1741: what a hook cut off in the step prints
+        parts.append(takeover.start_line(a.as_, Path.cwd(), p, skip=bool(for_me or relay), hook=hook_in["in"]))
         hints(parts, a.as_)
         if not a.peek:
             takeover.commit(p)                     # only once the notice is in the saved output
@@ -821,8 +836,10 @@ def cmd_inbox(a) -> int:
     if not root:
         raise ValueError("no project here: run `ccx project init` first")
     src = Path(a.file) if a.file else None
-    if src is not None and not src.exists():
-        raise FileNotFoundError(f"{src} not found")
+    if src is not None:
+        with user_file(a.file, "--file"):
+            if src.stat() and src.is_dir():
+                raise IsADirectoryError(a.file)
     text = None if src else (sys.stdin.read() if not sys.stdin.isatty() else "")
     _out(project.inbox_add(root, src, " ".join(a.note), by=a.by or _caller(None), text=text, name=a.name))
     return 0
@@ -900,6 +917,9 @@ def register(sub) -> None:
                     "write nothing (no handoff file, no suggested notes, never a model): for the lead taking over a "
                     "stopped session")
     adv.add_argument("--session", help="with --from-transcript: a specific session id instead of the newest")
+    adv.add_argument("--skip-session", action="append", metavar="ID",
+                     help="with --from-transcript: pass over this session (repeatable): the newest other one is read, "
+                          "e.g. a tool's own earlier conversation rather than the one asking")
     adv.add_argument("--no-model", action="store_true", help="with --from-transcript: code only; when the code "
                      "can't read the session file's format, don't fall back to a routed sub-agent reading it")
     adv.add_argument("--max-chars", type=int, help="with --from-transcript: size cap (default about one page)")

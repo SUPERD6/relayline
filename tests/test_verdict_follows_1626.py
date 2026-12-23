@@ -2,6 +2,7 @@
 in when it was accepted."""
 import json
 import time
+from unittest import mock
 
 from ccx import ledger
 from ccx import queue as wq
@@ -95,6 +96,42 @@ class TestVerdictFollows(GrantEnv):
         last = self.redone_after_the_merge(self.redone_after_the_merge(run), "2100")
         self.verify(last, "1")
         self.assertEqual((self.item(i)["verdict"], self.item(i)["verdict_run"]), (True, last))
+
+    def test_a_repair_whose_middle_run_cannot_be_read_says_so(self):
+        i, run, _ = self.accepted()
+        self.verify(run, "0")
+        middle = self.redone_after_the_merge(run)
+        last = self.redone_after_the_merge(middle, "2100")
+        f = self.p.runs / middle / "run.json"
+        whole = f.read_text(encoding="utf-8")
+        for text, why in (("{", ledger.cannot_read(middle)), (None, f"no record of run {middle}")):
+            f.write_text(text, encoding="utf-8") if text else f.unlink()
+            said = self.verify(last, "1")["not_updated"]
+            self.assertIn(why, said["why"])
+            again = said["next"].rsplit(": ccx ", 1)[1].split()
+            self.assertIs(self.item(i)["verdict"], False)
+            self.assertNotIn("not_updated", self.verify(last, "0"))       # nothing to bring up to date
+        f.write_text(whole, encoding="utf-8")
+        self.assertNotIn("not_updated", json.loads(self.ccx(*again).stdout))     # what it told the person to do works
+        self.assertIs(self.item(i)["verdict"], True)
+
+    def test_a_verdict_reaches_its_own_queue_past_one_that_cannot_tell(self):
+        """The repository and a folder in it have a queue each, both with this id."""
+        i, run, _ = self.accepted()
+        self.verify(run, "0")
+        middle = self.redone_after_the_merge(run)
+        (self.p.runs / middle / "run.json").write_text("{", encoding="utf-8")
+        last = self.redone_after_the_merge(run, "2100")
+        sub = self.work / "sub"
+        sub.mkdir()
+        self.assertEqual(wq.add(sub, "one", "its own piece")["id"], i)
+        with wq._lock(sub):
+            wq._append(sub, {"ev": "update", "id": i, "status": "done", "run": last, "verdict": False})
+        record = {**ledger.load_run(self.p, last), "resumed_from": middle, "cwd": str(sub), "verdict": {"ok": True}}
+        with mock.patch("ccx.gitpaths.worktree_repo", return_value=self.work):
+            self.assertIsNone(wq.record_run_verdict(record, p=self.p))
+        self.assertIs(wq.load(sub)["items"][i]["verdict"], True)
+        self.assertIs(self.item(i)["verdict"], False)
 
     def test_a_run_that_only_went_on_in_the_session_is_no_repair(self):
         i, run, _ = self.accepted()

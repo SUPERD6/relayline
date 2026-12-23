@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import grants, ledger, project, queue as wq, recover, workspace
 from .commands import workqueue
+from .commands.common import user_file
 from .config import load_config
 from .modes import resolve_mode
 
@@ -36,7 +37,8 @@ def operation(p, a, files=None) -> dict:
             files = {}
         for key in ("brief_file", "user_task_file", "user_words_file"):
             if path := payload.get(key):
-                raw = Path(path).read_bytes()
+                with user_file(path, "--" + key.replace("_", "-"), or_text=key == "brief_file"):
+                    raw = Path(path).read_bytes()
                 text = raw.decode("utf-8-sig")
                 files[key] = text if key == "user_words_file" else text.replace("\r\n", "\n").replace("\r", "\n")
                 payload[key] = {"path": str(workspace.canonical(path)), "sha256": hashlib.sha256(raw).hexdigest()}
@@ -132,7 +134,7 @@ def target(p, op, *, live=False, prev=None, files=None, preview=None):
     if not live:
         ready = 1  # a specific retry already passed _check_retry
         if retry is None:
-            view = wq.view(wq.judged(p, q), wq.failure_limit(load_config(p)))
+            view = wq.view(wq.with_parents_closed(wq.judged(p, q)), wq.failure_limit(load_config(p)))
             ready = len(wq.ready(view, args.get("gate", False)))
             if not ready and not any(it["status"] == "doing" for it in pieces.values()):
                 raise BatchNotReady("no ready pieces, check ccx q ls for dependencies and unanswered questions")

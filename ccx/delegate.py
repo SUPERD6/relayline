@@ -32,7 +32,7 @@ from dataclasses import dataclass, replace as _copy_request
 from pathlib import Path
 
 from . import agents, allowlist, childenv, context_share, dispatch, learn, ledger, livecap, plan_check, quota
-from . import recover, repofiles, subagents
+from . import lang, recover, repofiles, subagents
 from .allowlist import ModelNotAllowed  # noqa: F401  (security.allowed_models, #1059)
 from .check_baseline import BASELINE_FAILED, Checks, only_baseline
 from .childenv import HOST_AUTH  # noqa: F401  (re-exported)
@@ -42,7 +42,7 @@ from .runners import BUILDERS, CLOCK_BASE_AT_START, Outcome, clock_base, execute
 from .rungs import split_rung
 # split out by job (J11); re-exported so `from ccx.delegate import ...` keeps working
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
-from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, other, swap_no_weaker  # noqa: F401
+from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
@@ -123,6 +123,7 @@ class Request:
     given: dict | None = None       # what the person named (to/model/effort/tier/provider): rung reasons only (#379)
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
+    rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
@@ -771,16 +772,25 @@ class _Heartbeat:
                 self._worker.join(timeout=1.0)
 
 
+def _blind_note(n: int) -> str:
+    from .agents.codex_log import UNKNOWN_FORM
+    return (f"{n} session(s) of its own sub-agents record {UNKNOWN_FORM}: no spending cap counts them (nor does "
+            "--max-usd), and the cost of this attempt is unknown")
+
+
 def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since: float,
                  budget: float | None = None, cwd: Path | None = None):
     """While a sub-agent runs, what its own sub-agents have spent; a reason to stop once over the cap: this
     piece's budget, else `[subagents] max_usd` (default $2 API-equivalent per attempt). Codex: its child session
-    files; Claude: <session>/subagents/*.jsonl (F12)."""
+    files; Claude: <session>/subagents/*.jsonl (F12). A child whose usage cannot be read (#1564) is not counted: that is
+    said once on stderr, and `check.blind` holds the ids of the last look for the run's record."""
     from .agents import NAMES, get
     if cli not in NAMES or not get(cli).live_cost:      # its sub-agents' spend is seen while it runs (#1199)
         return None
     cap = subagents.cap_usd(budget, cfg)
     where = "--budget" if budget is not None else "[subagents] max_usd"
+    blind: list = []
+    said = []
 
     def check():
         sid = record.get("session_id")
@@ -789,7 +799,13 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
         usd = 0.0
         if cli == "codex":
             from .usage import codex_children
-            for tot in codex_children(sid, since - 5).values():
+            unread: list = []
+            found = codex_children(sid, since - 5, unread=unread)
+            blind[:] = unread
+            if unread and not said:
+                said.append(True)
+                print(f"ccx: {record['run_id']}: {_blind_note(len(unread))} (cap: {where})", file=sys.stderr, flush=True)
+            for tot in found.values():
                 usd += learn.price_usd(p, "codex", spec["model"], usage_dict(
                     fresh=max(0, tot["input"] - tot["cached"]), cached=tot["cached"], out=tot["output"]),
                     estimate=True) or 0.0
@@ -807,6 +823,7 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
             return (f"stopped: its own sub-agents spent {money(usd)} (cap {money(cap)}, {where}); add budget and "
                     f"continue with `ccx resume {record['run_id']} --budget <usd>`, or split it with `ccx q`")
         return None
+    check.blind = blind
     return check
 
 
@@ -981,7 +998,13 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         req.to = req.provider                  # a provider is its own agent: own rungs, prices and learning
     elif provider_of(cfg, req.to):
         req.provider = req.to
-    plan = _plan(req, p, cfg, max_esc)
+    old = req.route or {}                  # #1565: what broke in an earlier run is not this one's; a resume shares its route
+    back = old.get("fallback") if isinstance(old.get("fallback"), dict) else {}
+    if old.get("routing_error") or "routing_error" in back or "not_considered" in back:
+        req.route = {k: v for k, v in old.items() if k not in ("routing_error", "fallback")}
+        if back := {k: v for k, v in back.items() if k not in ("routing_error", "not_considered")}:
+            req.route["fallback"] = back
+    plan = careful(req, p, cfg, _plan(req, p, cfg, max_esc))
     requested = plan[0]
     note = None
     if allow is not None:
@@ -998,7 +1021,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                                 "wanted": plan[0]["model"], "role": "cheap-first"})
         plan, cheap_dispatch = planned, False
     if not req.pinned:                       # #917: a pinned model is tried as it is; the CLI says if it cannot
-        plan = [_usable(p, x, allow) for x in plan]
+        plan = careful(req, p, cfg, [_usable(p, x, allow, req) for x in plan])
     if allow is not None:
         kept = [x for x in plan if allow(x["agent"], x["model"])]
         note["removed"] += [{"rung": x["rung"], "agent": x["agent"], "wanted": x["model"], "role": "escalation"}
@@ -1013,6 +1036,14 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     pv_env = _provider_envs(cfg, plan)       # missing key for the first rung -> clear error before anything runs
     before_budget = list(plan)
     plan = _within_budget(p, cfg, plan)
+    # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
+    gone = [x for x in plan if x["agent"] != (req.provider or req.to) and not_installed(cfg, x["agent"])]
+    req.rungs_not_installed = [x["rung"] for x in gone]
+    plan = [x for x in plan if x not in gone]
+    if not plan:
+        raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget, "
+                           f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
+                           f"{not_installed(cfg, gone[0]['agent'])}")
     return plan, requested, cheap_dispatch, pv_env, before_budget
 
 
@@ -1029,22 +1060,45 @@ def _stopped_by_list(record: dict, item: dict) -> None:
 
 
 def check_listed(req: Request, p: Paths, cfg: dict) -> None:
-    """security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
+    """#1658: raise NotInstalled when the agent asked for has no program on this machine, list or no list.
+    security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
     words run() would use. Before spending a grant, check the whole first plan even without a list and propagate
     every refusal. Otherwise leave other refusals to the real call. Use a copy as first_plan sets fields. For
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
+    require_installed(cfg, req.provider or req.to)
     if not req.before_start and allowlist.predicate(cfg) is None:
         return
     try:
         # first_plan writes into the route, which a resume shares with the run's record
         route = {"route": dict(req.route)} if req.route is not None else {}
         first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
-    except ModelNotAllowed:
+    except (ModelNotAllowed, NotInstalled):
         raise
     except ValueError:
         if req.before_start:
             raise
+
+
+class NotInstalled(FileNotFoundError):
+    """#1658: no agent this run may start on has its program on this machine: the one asked for, or, when that one is
+    not to be used now, what would take its place. No sub-agent was started and no record says `running`."""
+
+
+def require_installed(cfg: dict, agent: str) -> None:
+    """Raise NotInstalled when it is not. For a caller that spends something before check_listed: a one-time yes."""
+    why = not_installed(cfg, agent)
+    if why:
+        raise NotInstalled(why)
+
+
+def not_installed(cfg: dict, agent: str) -> str | None:
+    """runners.missing for the program this agent runs on (a provider runs on another agent's); a name no adapter has
+    is left to the checks that know it."""
+    from .runners import missing
+    pv = provider_of(cfg, agent)
+    cli = pv.get("agent", "claude") if pv else agent
+    return missing(cli) if cli in agents.NAMES else None
 
 
 def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
@@ -1521,6 +1575,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "task_id": task_id, "dispatch_id": run_id,
         "requested_agent": requested["agent"], "requested_model": requested["model"],
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
+        **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev else None,
@@ -1701,6 +1756,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
             unfit = {}
             fb = fb or _fallback_plan(req, p, cfg, spec, exclude=exclude, takeover=wide, why=unfit)
+        record["route"] = req.route                     # skill_failed starts one when the run had none
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit
 
@@ -1767,6 +1823,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc = Outcome(ok=False, kind="max_usd", error=("budget cap reached before the next attempt"
                                                               + (f"; the last one: {last}" if last else ""))[:400])
             break
+        plan[i:] = careful(req, p, cfg, plan[i:])                # a model swapped in or a fallback on the way, too
         spec = plan[i]
         # #1059: the last look before a model starts, whichever step put this rung in the plan (first_plan has already
         # left out the ones ccx adds, so this does not fire in practice; it holds for a step added later). Not kind
@@ -1803,12 +1860,16 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         if record["attempts"]:
             look_at_repo_settings()            # what the check of the attempt before may have written
         held = repofiles.why_not(cli, cwd, req.mode, _loads_repo_settings(cfg, cli, req.mode, perm)) or (
-            "not started: ccx could not record whether this run changed settings that AI tools load from this "
-            f"repository ({record['repo_settings_not_compared']})" if record.get("repo_settings_not_compared") else None)
+            repofiles.Stop("not started: ccx could not record whether this run changed settings that AI tools load from this "
+                           f"repository ({record['repo_settings_not_compared']})") if record.get("repo_settings_not_compared") else None)
         if held:
-            record["repo_settings_stop"] = {"agent": to, "why": held}
+            record["repo_settings_stop"] = {"agent": to, "kind": cli, "why": held.why}
+            if words := repofiles.for_the_person(
+                    cli, cwd, held, lang.of_task(cfg, prev and not cont and _task_text(p, prev) or req.user_task or req.brief),
+                    first=not record["attempts"] and not req.review_round):
+                record["repo_settings_stop"]["for_the_person"] = words
             if oc is None:
-                oc = Outcome(ok=False, kind="refused", error=held)
+                oc = Outcome(ok=False, kind="refused", error=held.why)
             _write_record(run_dir, record)
             break
         if req.mode == "write" and (line := repofiles.notice(cli, cwd)) and line not in repo_lines:
@@ -2049,7 +2110,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             p, req.max_usd, req.chain_usd + _spent(record), to, cli, spec["model"],
             lambda text, _s=resume_id, _f=forking, _b=seen.get(resume_id): livecap.so_far(
                 cli, livecap.session_now(record, _s, _f), text, cwd, t0, _b,
-                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0)
+                Path(own_home).expanduser() if own_home else None, kids if req.allow_subagents else None), since=t0,
+            unread=lambda text, _s=resume_id, _f=forking: not livecap.over(cli, text) and recover.unread(
+                cli, livecap.session_now(record, _s, _f), t0))
         late_now = livecap.late(req.max_usd, [spec], {to: cli}, timeout / 60)
         if late_now and to not in (record.get("max_usd_late") or {}).get("agents", ()):     # moved to it on the way
             print(f"ccx: {late_now['note']}", file=sys.stderr, flush=True)
@@ -2059,8 +2122,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             print(f"ccx: {no_price['note']}", file=sys.stderr, flush=True)
             said_unpriced.update(no_price["unpriced"])
             record["max_usd_no_price"] = sorted(said_unpriced)
+        kids_watch = _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None
         watch, watch_every = livecap.together(
-            cap, _spend_watch(p, cfg, cli, spec, record, t0, req.budget_usd, cwd) if req.allow_subagents else None,
+            cap, kids_watch,
             float((cfg.get("subagents") or {}).get("watch_every_sec", 20)))
 
         def on_line(line, _log=events, _cap=cap):
@@ -2155,6 +2219,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             (run_dir / f"stderr.{n}.log").write_text(se, encoding="utf-8")
         session = oc.session_id or session
         codex_total = None
+        blind = getattr(kids_watch, "blind", [])     # its own sub-agents' sessions whose usage cannot be read (#1564)
         if recovered and cli == "codex":
             codex_total = recovered[1]          # already this attempt's own usage; remember the running total
             if codex_total and oc.session_id:
@@ -2165,7 +2230,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 oc.usage = _codex_growth(codex_total, seen[resume_id])
             if oc.session_id:
                 seen[oc.session_id] = codex_total
-                oc.usage = _add_children(oc.usage, oc.session_id, t0, kids)
+                blind = []
+                oc.usage = _add_children(oc.usage, oc.session_id, t0, kids, blind)
+        partial = partial or bool(blind and oc.usage)       # what is known counts for the caps, the cost is unknown
         if (prior_total and cli == "claude" and oc.usage and oc.cumulative_from and not recovered
                 and oc.session_id == resume_id):
             from .agents.claude import claude_growth
@@ -2191,8 +2258,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
         if cap and oc.kind == "max_usd" and recovered and recovered[0]:      # the cap counted its own sub-agents too
+            missed: list = []
             oc.usage, extra_usd = livecap.with_children(
-                cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids, cap.price)
+                cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids, cap.price, missed)
+            blind, partial = missed or blind, partial or bool(missed)
             ae = (ae or 0.0) + extra_usd
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
@@ -2212,6 +2281,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),
+            **({"subagents_unread": {"n": len(blind), "note": _blind_note(len(blind))}} if blind else {}),
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
         if req.mode == "write":
@@ -2287,6 +2357,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             if not prev or cont:
                 remaining, envs, fell_back = capacity.next_plan(
                     req, p, cfg, plan, i, record["attempts"], fell_back, unfit)
+                remaining = careful(req, p, cfg, remaining)
             else:
                 unfit[""] = "a resumed run stays with its agent when a model is at capacity"
             stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the target is not in the list
@@ -2294,6 +2365,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 _stopped_by_list(record, {**stopped, "step": f"the capacity switch from {spec['rung']}"})
                 unfit[stopped["agent"]] = f"{stopped['wanted']} is not in security.allowed_models"
             target = remaining[0]["rung"] if remaining else None
+            record["route"] = req.route             # as after a model swap below
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
                 "action": "switch" if target else "stop",
@@ -2355,15 +2427,18 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Fresh session (the failed one holds nothing), and drop later rungs on the same model.
             over = None
             try:
-                learn.mark_unavailable(p, to, spec["model"])
+                try:
+                    learn.mark_unavailable(p, to, spec["model"])
+                except learn.SkillError as e:       # #1565: the swap below needs no mark; the next run asks again
+                    skill_failed(req, e)
                 listed = allowlist.predicate(cfg)
-                new = swap_no_weaker(p, cfg, spec, listed) if spec.get("floor") else None
+                new = swap_no_weaker(p, cfg, spec, listed, lambda e: skill_failed(req, e)) if spec.get("floor") else None
                 sub = None if req.pinned or spec.get("floor") else learn.substitute(
-                    p, to, spec["model"], spec["effort"],
+                    p, to, spec["model"], spec["effort"], failed=lambda e: skill_failed(req, e),
                     allow=None if listed is None else (lambda m, _to=to: listed(_to, m)))
                 if sub is None and listed is not None and not req.pinned and not spec.get("floor"):
                     # #1059: say so when the list is what left nothing to swap in (the swap without it would exist)
-                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"])
+                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"], failed=lambda e: skill_failed(req, e))
                     v = allowlist.verdict(cfg, to, unlimited[0]) if unlimited else {"allowed": True}
                     if not v["allowed"]:
                         _stopped_by_list(record, {
@@ -2380,6 +2455,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                         sub = new = None
             except Exception:  # noqa: BLE001
                 sub = new = None
+            record["route"] = req.route             # skill_failed starts one when the run had none
             if sub:
                 new = {**_rung_spec(f"{to}:{sub[0]}:{sub[1]}"), "substituted_for": spec["rung"],
                        **({"tier": spec["tier"]} if spec.get("tier") else {})}
@@ -3399,6 +3475,8 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                  if record.get("repo_settings_not_compared") else None):
         if said:
             out["needs_lead"] = ((out["needs_lead"] + "; ") if out.get("needs_lead") else "") + said
+    if words := (record.get("repo_settings_stop") or {}).get("for_the_person"):
+        out["for_the_person"] = words          # to pass on as it is
     if not out["ok"] and record.get("state") != "running":
         # #907 / #909: a variable this run no longer gets may be why it did not finish
         if cfg is None and any(a.get("env_withheld") for a in atts):
@@ -3520,7 +3598,9 @@ def human_summary(record: dict, res: dict) -> list[str]:
     """Three plain lines after `ccx run`'s JSON when its stdout is a terminal (a person reading, not a lead or a
     script): what came of it, what it cost, what to run next."""
     from .coverage import reviewed_ok
-    from .leadview import receipt_notes, receipt_outcome, receipt_status
+    from .leadview import receipt_notes, receipt_outcome, receipt_status, waits_for_the_person
+    if words := waits_for_the_person(res):    # nothing failed: what to look at and the line to copy, and no more
+        return words.splitlines()
     rid, status = record["run_id"], receipt_status(res)
     notes, outcome = receipt_notes(res), receipt_outcome(res)
     said = " ".join(str(res.get("summary") or "").split())
@@ -3552,4 +3632,5 @@ def human_summary(record: dict, res: dict) -> list[str]:
         nxt = res["hint"]
     else:
         nxt = f"ccx show {rid} --full"
-    return [f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}"]
+    return [f"Result: {head}" + (f": {said}" if said else ""), cost, f"Next: {nxt}",
+            *res.get("for_the_person", "").splitlines()]

@@ -5,7 +5,7 @@ from unittest.mock import patch
 from ccx import delegate, ledger, queue
 from ccx.commands import workqueue
 from ccx.config import RESULT_SCHEMA, Paths
-from ccx.prompts import bind_receipt
+from ccx.runners import bind_receipt
 from ccx.runners import Invocation
 from ccx.verdicts import receipt_matches
 from ccx.workspace import canonical

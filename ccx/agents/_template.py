@@ -93,6 +93,9 @@ ADAPTER = Adapter(
     takeover=None,                        # "ccx.agents.takeover_<name>:READER" once ccx can read its sessions: a
                                           # takeover.Reader with find / read / parent_env (see ccx/takeover.py and
                                           # ccx/agents/takeover_codex.py); the shared flow then covers it unchanged
+    context=None,                         # "ccx.agents.context_<name>:READER" (a ccx.context_share.Reader) once ccx can
+                                          # read what its open session is about; `events` alone will do when sessions=
+                                          # is filled in; None: `ccx peek` says it is not supported
     handoff=None,                         # "ccx.agents.<module>:NAME" with find / read for `ccx handoff
                                           # --from-transcript` alone, when `sessions` (usage too) is not there yet
     start_notice=None,                    # "injectSteps": a start hook that shows only the takeover notice (Antigravity)

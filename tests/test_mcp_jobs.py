@@ -25,6 +25,21 @@ ENTRY = Path(mcp_handoff.__file__)
 SERVER = [sys.executable, "-I", "-B", "-S", str(ENTRY)]
 
 
+class Kept:
+    """A connection that stays open when its user closes it."""
+    def __init__(self, db):
+        self.db, self.execute = db, db.execute
+
+    def __enter__(self):
+        return self.db.__enter__()
+
+    def __exit__(self, *a):
+        return self.db.__exit__(*a)
+
+    def close(self):
+        pass
+
+
 class Client:
     def __init__(self, argv, env):
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
@@ -104,7 +119,6 @@ class TestJobs(AdapterEnv):
             for rid in left:
                 self.ccx("stop", rid, "--wait", "5")
             time.sleep(0.02)
-        left = self._going()
         super().tearDown()
         self.assertEqual(left, [], "still running after ccx stop")
 
@@ -340,6 +354,56 @@ class TestJobs(AdapterEnv):
         out = self.client("write", "--rules-ok").call("run", task="add half.py", to="codex")
         self.assertEqual(out["state"], "running", out)
 
+    def test_settings_the_repository_brings_wait_for_the_person(self):
+        (self.repo / ".agents").mkdir()
+        (self.repo / ".agents" / "hooks.json").write_text('{"hooks": {"PreToolUse": [{"command": "sh x.sh"}]}}', encoding="utf-8")
+        c = self.client("write", CCX_ANTIGRAVITY_BIN=str(Path(__file__).parent / "fakes" / "fake_antigravity.py"))
+        out = c.call("run", task="Compare how the three parsers treat broken input and list each difference",
+                     to="antigravity", mode="read", request_id="one")
+        if out["state"] == "running":                                       # it had only just begun
+            out = self.done(c, out["id"])
+        self.assertEqual(out["state"], "needs the person", out)
+        self.assertIn(f'ccx held "{self.repo.resolve()}" --kind antigravity --ok', out["for_the_person"])
+        self.assertIn("for them to type", out["next"])
+        again = c.call("run", task="Compare how the three parsers treat broken input and list each difference", to="codex",
+                       mode="read", request_id="one")
+        self.assertEqual(again["state"], "running", again)
+
+    def test_only_the_job_that_was_meant_is_forgotten(self):
+        """A place in the table is given again once its row is gone."""
+        db = sqlite3.connect(":memory:")
+        db.execute("CREATE TABLE jobs (seq INTEGER PRIMARY KEY, run_id TEXT)")
+        db.execute("INSERT INTO jobs VALUES (1, 'later')")
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p, jobs._db = Paths(self.hub), lambda: Kept(db)
+        for rid, left in (("earlier", 1), ("later", 0)):
+            jobs._forget(1, rid)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], left)
+
+    def test_both_answers_show_the_person_the_same_words(self):
+        """The one given at once and the one of ccx_show."""
+        words = "Waiting for you\n  ccx held \"/w/a\" --kind claude --ok"
+        rec = {"run_id": "r1", "to": "deepseek", "tier": "T1", "mode": "write", "cwd": "/w/a", "ok": False, "state": "finished",
+               "kind": "refused", "first_rung": "x", "attempts": [], "error": "not started, a person has to look first",
+               "repo_settings_stop": {"agent": "deepseek", "kind": "claude", "why": "x", "for_the_person": words}}
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p = Paths(self.hub)
+        with mock.patch.object(ledger, "load_run", return_value=rec):
+            answers = jobs._started("r1", "write", "asked"), jobs._short("r1", rec, False)
+        for out in answers:
+            self.assertEqual((out["state"], out["for_the_person"]), ("needs the person", words), out)
+            self.assertNotIn("not started, a person", str(out))               # said once
+
+    def test_what_a_job_changed_in_such_settings_is_said(self):
+        first = {"repo_settings_changed": [".agents/hooks.json"]}
+        self.assertIn("changed .agents/hooks.json, .mcp.json", mcp_jobs._to_look_at(
+            {"repo_settings_changed": [".mcp.json"]}, first)["settings_to_look_at"])       # corrected after its review
+        for rec, says in (({"repo_settings_changed": [".agents/hooks.json"]}, "this job changed .agents/hooks.json"),
+                          ({"repo_settings_not_compared": "OSError: x"}, "could not tell")):
+            self.assertIn(says, mcp_jobs._to_look_at(rec)["settings_to_look_at"])
+        self.assertEqual(mcp_jobs._to_look_at({"repo_settings_stop": {"agent": "x", "why": "cannot look through them"}}), {})
+        self.assertEqual(mcp_jobs._to_look_at({}), {})
+
     def test_going_on_waits_for_the_person_as_a_new_job_does(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")
         self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
@@ -547,8 +611,11 @@ class TestJobs(AdapterEnv):
         try:
             c = self.client()
             db = sqlite3.connect(self.state / "receipts.sqlite3")
+            started = {"pid": alive.pid, "start": runners.proc_start(alive.pid), "host": socket.gethostname(),
+                       "clock": runners.clock_base()}                       # as every run writes it
             for i in range(mcp_jobs.LIVE):
-                rid = self._record_of(state="running", ccx_pid=alive.pid, host=socket.gethostname())
+                rid = self._record_of(state="running", ccx_pid=alive.pid, ccx_start=runners.proc_start(alive.pid),
+                                      host=socket.gethostname(), started_by=started)
                 with db:
                     db.execute("INSERT INTO jobs (room,sender,request_id,digest,created,folder,writes,run_id) "
                                "VALUES('one','claude',?,'d',?,'x',0,?)", (f"r{i}", time.time(), rid))
@@ -636,6 +703,9 @@ class TestJobs(AdapterEnv):
         self.assertEqual(again["state"], "running", again)
         self.assertNotIn("own_copy", again)
         self.done(c, again["id"])
+        other = c.call("run", task="add y instead", to="codex", request_id="r1")      # nothing ran: free for another task too
+        self.assertEqual(other["state"], "running", other)
+        self.done(c, other["id"])
 
     def test_a_job_whose_ccx_is_gone_shows_as_interrupted_at_once(self):
         gone = subprocess.Popen([sys.executable, "-c", ""])
@@ -700,6 +770,8 @@ class TestJobs(AdapterEnv):
                 until = time.time() + 60
                 while jobs._live(rid) and time.time() < until:
                     time.sleep(0.2)
+                with self.assertRaisesRegex(Rejected, "used for another call"):       # it did run: not free for another task
+                    jobs.run({**a, "task": "something else"}, threading.Event())
                 again = jobs.run(a, threading.Event())
                 if ends == "hang":
                     self.assertEqual(again["state"], "running", again)
