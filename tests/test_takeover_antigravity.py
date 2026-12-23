@@ -8,7 +8,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from test_ccx import Env
+from test_ccx import FAKES, Env
 
 CID = "aaaa1111-2222-4333-8444-555566667777"
 ASK = "add a custom delimiter to loader.py and tests"
@@ -52,6 +52,8 @@ READ = ("read_file", {"Path": "loader.py"})
 
 
 class Base(Env):
+    ccx_entrypoint = FAKES / "ccx_in_no_hurry.py"
+
     def setUp(self):
         super().setUp()
         self.agy = Path(self.tmp.name) / "agy"

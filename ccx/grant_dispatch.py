@@ -8,6 +8,7 @@ from pathlib import Path
 from . import grants, ledger, project, queue as wq, queuerules, recover, workspace
 from .config import load_config
 from .modes import resolve_mode
+from .userfile import user_file
 
 COMMANDS = {"run", "resume", "q run", "q resume"}
 # Bind new options and new item fields unless explicitly exempted.
@@ -35,7 +36,8 @@ def operation(p, a, files=None) -> dict:
             files = {}
         for key in ("brief_file", "user_task_file", "user_words_file"):
             if path := payload.get(key):
-                raw = Path(path).read_bytes()
+                with user_file(path, "--" + key.replace("_", "-"), or_text=key == "brief_file"):
+                    raw = Path(path).read_bytes()
                 text = raw.decode("utf-8-sig")
                 files[key] = text if key == "user_words_file" else text.replace("\r\n", "\n").replace("\r", "\n")
                 payload[key] = {"path": str(workspace.canonical(path)), "sha256": hashlib.sha256(raw).hexdigest()}

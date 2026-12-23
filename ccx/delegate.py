@@ -47,7 +47,7 @@ from .receipt import (KEY_UNPRICED, NO_CHANGES_NOTE, _spent, _unknown, actual_fi
 from .agents.claude_start import (READ_DENIED_TOOLS, add_disallowed, claude_slim_flags, named_write_tools, read_guard_state,
                                   repo_settings_state, setting_sources_check)
 from .agents.codex import _add_children, _codex_growth, _codex_seen, _codex_total  # noqa: F401
-from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, swap_no_weaker  # noqa: F401
+from .plan import _fallback_plan, _model_named, _plan, _provider_envs, _rung_spec, _usable, _within_budget, careful, other, skill_failed, swap_no_weaker  # noqa: F401
 from .prompts import (READ_GIT_NOTE, READ_PERMISSION, CLEAN_LANG, CHECK_RETRY, CHECK_RETRY_SAME, CHECK_RETRY_STRONGER, CHECK_TAIL_CHARS, CONTINUE, ESCALATE, FOLLOWUP, LEAD_NOTE, NEEDS_WRITE, REVIEW_LINE, POLICY_MARKERS, POLICY_RETRY, PROMPT,  # noqa: F401
                       CONTINUE_SLIM, GUIDANCE_FILE, GUIDANCE_LINE, PROMPT_SLIM, SELFCHECK_CMD_SLIM, SELFCHECK_SLIM, guidance_text,
                       REVIEW_CALLER, REVIEW_FINISH, REVIEW_PERMISSION, SELF_CHECKED_RETRY, SELFCHECK, SELFCHECK_BASH_FORM, SELFCHECK_CMD, SELFCHECK_CMD_READ, SELFCHECK_CMD_READ_SLIM, SELFCHECK_PLAN, SELFCHECK_PLAN_SLIM, SELFCHECK_WRITE, _policy_rejections,
@@ -129,6 +129,7 @@ class Request:
     given: dict | None = None       # what the person named (to/model/effort/tier/provider): rung reasons only (#379)
     explicit_session: bool = False  # `ccx resume` / --seat: the person named this session, so a claim on it refuses (#855)
     not_agent: tuple[int, ...] = ()  # #1213 `ccx resume --not-agent PID` (repeatable): the person looked, not the sub-agent
+    rungs_not_installed: list | None = None   # #1658: set by first_plan: rungs of its own it passed over
     allowlist_note: dict | None = None  # #1059: set by first_plan only when security.allowed_models limits an agent
     pinned: bool = False            # #917: ccx changes neither the agent, the model nor the effort, it stops instead
     pipeline: dict | None = None    # #917: {id, stage} of the `ccx way --preset` stage this run is; kept on a resume
@@ -790,6 +791,12 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
         req.to = req.provider                  # a provider is its own agent: own rungs, prices and learning
     elif provider_of(cfg, req.to):
         req.provider = req.to
+    old = req.route or {}                  # #1565: what broke in an earlier run is not this one's; a resume shares its route
+    back = old.get("fallback") if isinstance(old.get("fallback"), dict) else {}
+    if old.get("routing_error") or "routing_error" in back or "not_considered" in back:
+        req.route = {k: v for k, v in old.items() if k not in ("routing_error", "fallback")}
+        if back := {k: v for k, v in back.items() if k not in ("routing_error", "not_considered")}:
+            req.route["fallback"] = back
     plan = careful(req, p, cfg, _plan(req, p, cfg, max_esc))
     requested = plan[0]
     note = None
@@ -807,7 +814,7 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
                                 "wanted": plan[0]["model"], "role": "cheap-first"})
         plan, cheap_dispatch = planned, False
     if not req.pinned:                       # #917: a pinned model is tried as it is; the CLI says if it cannot
-        plan = careful(req, p, cfg, [_usable(p, x, allow) for x in plan])
+        plan = careful(req, p, cfg, [_usable(p, x, allow, req) for x in plan])
     if allow is not None:
         kept = [x for x in plan if allow(x["agent"], x["model"])]
         note["removed"] += [{"rung": x["rung"], "agent": x["agent"], "wanted": x["model"], "role": "escalation"}
@@ -822,6 +829,14 @@ def first_plan(req: Request, p: Paths, cfg: dict, max_esc: int) -> tuple[list[di
     pv_env = _provider_envs(cfg, plan)       # missing key for the first rung -> clear error before anything runs
     before_budget = list(plan)
     plan = _within_budget(p, cfg, plan)
+    # #1658: a rung of ccx's own choosing whose program is not here is passed over. The agent asked for is check_listed's
+    gone = [x for x in plan if x["agent"] != (req.provider or req.to) and not_installed(cfg, x["agent"])]
+    req.rungs_not_installed = [x["rung"] for x in gone]
+    plan = [x for x in plan if x not in gone]
+    if not plan:
+        raise NotInstalled(f"{requested.get('raised_from') or requested['rung']} is not to be used now (its daily budget, "
+                           f"or strict_escalate) and what would take its place, {gone[0]['rung']}, is not installed: "
+                           f"{not_installed(cfg, gone[0]['agent'])}")
     return plan, requested, cheap_dispatch, pv_env, before_budget
 
 
@@ -835,22 +850,45 @@ def _stopped_by_list(record: dict, item: dict) -> None:
 
 
 def check_listed(req: Request, p: Paths, cfg: dict) -> None:
-    """security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
+    """#1658: raise NotInstalled when the agent asked for has no program on this machine, list or no list.
+    security.allowed_models (#1059): raise ModelNotAllowed when the first rung of `req` is not in the list, in the
     words run() would use. Before spending a grant, check the whole first plan even without a list and propagate
     every refusal. Otherwise leave other refusals to the real call. Use a copy as first_plan sets fields. For
     a caller that has to know before it claims, writes or starts something: a pre-authorised proposal, a way's steps,
     a batch, a discussion."""
+    require_installed(cfg, req.provider or req.to)
     if not req.before_start and allowlist.predicate(cfg) is None:
         return
     try:
         # first_plan writes into the route, which a resume shares with the run's record
         route = {"route": dict(req.route)} if req.route is not None else {}
         first_plan(_copy_request(req, **route), p, cfg, max_escalations(req, cfg))
-    except ModelNotAllowed:
+    except (ModelNotAllowed, NotInstalled):
         raise
     except ValueError:
         if req.before_start:
             raise
+
+
+class NotInstalled(FileNotFoundError):
+    """#1658: no agent this run may start on has its program on this machine: the one asked for, or, when that one is
+    not to be used now, what would take its place. No sub-agent was started and no record says `running`."""
+
+
+def require_installed(cfg: dict, agent: str) -> None:
+    """Raise NotInstalled when it is not. For a caller that spends something before check_listed: a one-time yes."""
+    why = not_installed(cfg, agent)
+    if why:
+        raise NotInstalled(why)
+
+
+def not_installed(cfg: dict, agent: str) -> str | None:
+    """runners.missing for the program this agent runs on (a provider runs on another agent's); a name no adapter has
+    is left to the checks that know it."""
+    from .runners import missing
+    pv = provider_of(cfg, agent)
+    cli = pv.get("agent", "claude") if pv else agent
+    return missing(cli) if cli in agents.NAMES else None
 
 
 def rung_why(req: Request, plan: list[dict], requested: dict, cheap: bool,
@@ -1296,6 +1334,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         "task_id": task_id, "dispatch_id": run_id,
         "requested_agent": requested["agent"], "requested_model": requested["model"],
         "agent": None, "model": None, "effort": None,  # populated only after an attempt actually ran
+        **({"rungs_not_installed": req.rungs_not_installed} if req.rungs_not_installed else {}),
         "caller_vendor": _vendor(req.caller, cfg),
         "tier": plan[0].get("tier", "rung"), "start_tier": req.tier if not req.model else "rung",
         "mode": req.mode, "cwd": str(cwd), "session_id": prev.get("session_id") if prev else None,
@@ -1476,6 +1515,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         for exclude in ([tried + spared] if spared else []) + [tried + reviewed_by]:
             unfit = {}
             fb = fb or _fallback_plan(req, p, cfg, spec, exclude=exclude, takeover=wide, why=unfit)
+        record["route"] = req.route                     # skill_failed starts one when the run had none
         stopped = (req.allowlist_note or {}).pop("stopped", None)     # #1059: the one to go on is not in the list
         return fb, None if fb else stopped, unfit
 
@@ -2084,6 +2124,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 _stopped_by_list(record, {**stopped, "step": f"the capacity switch from {spec['rung']}"})
                 unfit[stopped["agent"]] = f"{stopped['wanted']} is not in security.allowed_models"
             target = remaining[0]["rung"] if remaining else None
+            record["route"] = req.route             # as after a model swap below
             record.setdefault("capacity_recovery", []).append({
                 "from": spec["rung"], "to": target, "reason": "model_at_capacity",
                 "action": "switch" if target else "stop",
@@ -2145,15 +2186,18 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # Fresh session (the failed one holds nothing), and drop later rungs on the same model.
             over = None
             try:
-                learn.mark_unavailable(p, to, spec["model"])
+                try:
+                    learn.mark_unavailable(p, to, spec["model"])
+                except learn.SkillError as e:       # #1565: the swap below needs no mark; the next run asks again
+                    skill_failed(req, e)
                 listed = allowlist.predicate(cfg)
-                new = swap_no_weaker(p, cfg, spec, listed) if spec.get("floor") else None
+                new = swap_no_weaker(p, cfg, spec, listed, lambda e: skill_failed(req, e)) if spec.get("floor") else None
                 sub = None if req.pinned or spec.get("floor") else learn.substitute(
-                    p, to, spec["model"], spec["effort"],
+                    p, to, spec["model"], spec["effort"], failed=lambda e: skill_failed(req, e),
                     allow=None if listed is None else (lambda m, _to=to: listed(_to, m)))
                 if sub is None and listed is not None and not req.pinned and not spec.get("floor"):
                     # #1059: say so when the list is what left nothing to swap in (the swap without it would exist)
-                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"])
+                    unlimited = learn.substitute(p, to, spec["model"], spec["effort"], failed=lambda e: skill_failed(req, e))
                     v = allowlist.verdict(cfg, to, unlimited[0]) if unlimited else {"allowed": True}
                     if not v["allowed"]:
                         _stopped_by_list(record, {
@@ -2170,6 +2214,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                         sub = new = None
             except Exception:  # noqa: BLE001
                 sub = new = None
+            record["route"] = req.route             # skill_failed starts one when the run had none
             if sub:
                 new = {**_rung_spec(f"{to}:{sub[0]}:{sub[1]}"), "substituted_for": spec["rung"],
                        **({"tier": spec["tier"]} if spec.get("tier") else {})}

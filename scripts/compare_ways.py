@@ -54,12 +54,24 @@ def still_there(procs: dict[int, str | None]) -> list[int]:
             if runners.pid_alive(p) and runners.same_process(p, start) and not runners.unreaped(p)]
 
 
+def cleared(folder: tempfile.TemporaryDirectory) -> bool:
+    """Remove the run's folder. On Windows a process that was just ended holds the folder it worked in a moment longer
+    than its number shows it running, so a refusal is tried again until SETTLE_S is over."""
+    until = time.monotonic() + SETTLE_S
+    while True:
+        folder.cleanup()
+        if (gone := not os.path.exists(folder.name)) or time.monotonic() > until:
+            return gone
+        time.sleep(0.1)
+
+
 def one(agent: str, way: str, model: str, effort: str, cfg: dict, stop: bool, timeout: int) -> dict:
     name = f"{command_name(agent)}.txt"
     task = LONGER if stop else f"Create a file {name} in the current folder that holds exactly this text: {TEXT}\n" \
                                "Do nothing else."
-    with tempfile.TemporaryDirectory(prefix="ccx-compare-", ignore_cleanup_errors=True) as d:
-        work, state = Path(d, "work"), Path(d, "state")
+    folder, row = tempfile.TemporaryDirectory(prefix="ccx-compare-", ignore_cleanup_errors=True), {}
+    try:
+        work, state = Path(folder.name, "work"), Path(folder.name, "state")
         work.mkdir()
         state.mkdir()
         flag, pids, procs, pressed = state / "stop", [], {}, []
@@ -81,18 +93,23 @@ def one(agent: str, way: str, model: str, effort: str, cfg: dict, stop: bool, ti
         oc = runners.execute(agent, inv, timeout, env, on_session=on_session, on_start=pids.append,
                              stop_file=flag if stop else None)[0]
         end = time.monotonic()
-        row = {"way": way, "kind": oc.kind, "error": oc.error, "seconds": round(end - t0, 1),
-               "session_open_s": round(opened[0], 1) if opened else None, "sent_chars": len(inv.stdin)}
+        row |= {"way": way, "kind": oc.kind, "error": oc.error, "seconds": round(end - t0, 1),
+                "session_open_s": round(opened[0], 1) if opened else None, "sent_chars": len(inv.stdin)}
         if stop:
-            while still_there(procs) and time.monotonic() - end < SETTLE_S:
+            # one look is not enough to call a process left: one reaped in the middle of a look seems to be running
+            while (left := still_there(procs)) and time.monotonic() - end < SETTLE_S:
                 time.sleep(0.1)
-            row |= {"stopped": oc.kind == "user_stopped", "processes": len(procs), "left": still_there(procs),
+            row |= {"stopped": oc.kind == "user_stopped", "processes": len(procs), "left": left,
                     "back_after_s": round(end - pressed[0], 1) if pressed else None}
         else:
             made = work / name
             row |= {"ok": oc.ok, "refused": oc.permission_denials or 0, "tokens": oc.usage,
                     "file_right": made.is_file() and made.read_text(encoding="utf-8", errors="replace").strip() == TEXT}
-        return row
+    finally:
+        if not cleared(folder):
+            row["folder_left"] = folder.name
+            print(f"could not remove {folder.name}: something still uses it", file=sys.stderr)
+    return row
 
 
 def table(rows: list[dict]) -> str:
