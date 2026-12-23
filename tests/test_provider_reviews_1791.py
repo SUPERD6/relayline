@@ -373,7 +373,7 @@ class TestAWholeReview(Base):
         from ccx import archive, ledger
         p = Paths(self.hub)
         [row] = [r for r in ledger.rows(p) if r.get("run_id") == rec["run_id"]]
-        self.assertTrue(row["session_kept"])                    # `ccx archive` can put its session away
+        self.assertTrue(row["session_kept"])                    # the record says its session was kept
         self.assertIn(rec["run_id"], archive.finished_runs(p))
         self.assertGreater(rec["attempts"][0]["ae_usd"], 0)
 
