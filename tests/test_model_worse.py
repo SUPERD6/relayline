@@ -54,7 +54,7 @@ def judge(rid, ok, capsys):
 def test_a_clearly_worse_model_is_said_once_and_stays_in_use(swapped, capsys):
     did(OLD, 36, 4, 30)
     did(NEW, 5, 4, 5)
-    assert compared()["worse"] is None and "9 judged pieces of work" in shown(capsys)
+    assert compared()["worse"] is None and "compared with the one before it after 10 judged" in shown(capsys)
     last = did(NEW, 1, 0, 1, judged=False)
     note = judge(last, "0", capsys)
     assert note == (f"{NEW} looks worse than {OLD}. Not right the first time: 5 of 10 pieces, {OLD} before it 4 of "
@@ -71,8 +71,8 @@ def test_a_clearly_worse_model_is_said_once_and_stays_in_use(swapped, capsys):
 
 def test_as_good_as_the_old_one_or_only_a_little_worse_is_not_a_warning(swapped, capsys):
     did(OLD, 18, 4, 30)
-    did(NEW, 7, 3, 5)
-    assert compared()["worse"] is False
+    did(NEW, 6, 3, 5)
+    assert judge(did(NEW, 1, 0, 4, judged=False), "1", capsys) is None and compared()["worse"] is False
     out = shown(capsys)
     assert f"not right the first time: 3 of 10 pieces, {OLD} before it 4 of 22; of two equally" in out
     assert "looks worse" not in out
@@ -118,9 +118,31 @@ def test_it_waits_for_good_work_that_is_not_judged_yet(swapped, capsys):
     did(NEW, 6, 0, 0.05)
     p = paths()
     did(NEW, 1, 0, 0.3, judged=False, kind="read")             # not compared: nothing waits for it
-    assert compared()["judged"] == 4 and "wait for work not judged yet" in shown(capsys)
+    assert compared()["judged"] == 4
     later = newmodels.compare(p, modeltable.read(p), "codex", OLD, now=time.time() + DAY)
-    assert later["judged"] == 10                      # nobody will judge those 30 any more
+    assert (later["judged"], later["unjudged"]) == (10, 30)     # nobody judged those 30 in time
+
+
+def test_good_work_no_session_start_has_judged_yet_counts_before_it_warns(swapped, capsys):
+    did(OLD, 36, 4, 30)
+    did(NEW, 0, 9, 2)
+    good = {"judged": False, "check": {"cmd": "pytest -q tests/test_a.py", "passed": True}}
+    p = paths()
+    for i in range(30):
+        rid = did(NEW, 1, 0, 1, **good)
+        ledger.append_event(p, {"run_id": rid, "ok": True, "status": "done", "ts": time.time() - DAY})
+    assert judge(did(NEW, 0, 1, 0.6, judged=False), "0", capsys) is None
+    assert "10 of 40 pieces" in shown(capsys) and ledger.load_run(p, rid)["verdict"]["soft"]
+
+
+def test_a_late_or_changed_verdict_is_not_one_more_look(swapped, capsys):
+    did(OLD, 36, 4, 30)
+    late = did(NEW, 1, 0, 6, judged=False)
+    did(NEW, 6, 3, 5)
+    right = did(NEW, 1, 0, 4, judged=False)
+    assert judge(right, "1", capsys) is None and "3 of 10" in shown(capsys)
+    assert judge(late, "0", capsys) is None and compared()["worse"]          # 4 of the first 10 now
+    assert judge(right, "0", capsys) is None and "3 of 10" in shown(capsys)
 
 
 def test_harder_work_is_not_a_worse_model(swapped):
@@ -157,8 +179,9 @@ def test_put_in_use_again_it_starts_anew(swapped, capsys):
 
 def test_too_little_known_of_the_old_one_says_so(swapped, capsys):
     did(OLD, 12, 0, 30)
-    did(NEW, 0, 10, 5)
-    assert compared()["worse"] is None and "needs 20 of its own (12)" in shown(capsys)
+    did(NEW, 0, 9, 5)
+    assert judge(did(NEW, 1, 0, 4, judged=False), "0", capsys) is None and compared()["worse"] is None
+    assert f"{OLD} was judged on 12 pieces of such work, 20 are needed" in shown(capsys)
 
 
 def test_after_a_second_change_it_is_compared_with_the_one_before(capsys):
@@ -170,6 +193,20 @@ def test_after_a_second_change_it_is_compared_with_the_one_before(capsys):
     did("gpt-8-sol", 0, 10, 8)
     got = compared()
     assert (got["new"], got["before"], got["worse"]) == ("gpt-8-sol", NEW, True)
+    note = judge(did("gpt-8-sol", 0, 1, 7, judged=False), "0", capsys)
+    assert note.endswith(f"Go back: ccx models use {NEW} --for gpt-8-sol --agent codex")      # `back` would undo luna's
+    assert note.split("Go back: ")[1] in shown(capsys)
+    assert cli.main(note.split("Go back: ccx ")[1].split()) == 0
+    use = modeltable.in_use(p)["codex"]
+    assert use.get(OLD) == NEW and use["gpt-6-luna"] == "gpt-7-luna" and use.get("gpt-8-sol") == NEW
+
+
+def test_a_damaged_run_record_is_left_out(swapped, capsys):
+    did(OLD, 36, 4, 30)
+    did(NEW, 1, 0, 5, ts="yesterday")
+    did(NEW, 0, 9, 5)
+    did(NEW, 1, 0, 5, effort=["high"])
+    assert "10 of 10" in judge(did(NEW, 1, 0, 4, judged=False), "0", capsys)
 
 
 def test_nothing_replaced_reads_no_run(monkeypatch, capsys):

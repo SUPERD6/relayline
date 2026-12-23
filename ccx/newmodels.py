@@ -106,95 +106,112 @@ def _chance(bad: int, groups) -> float:
     return sum(odds[bad:])
 
 
-def compare(p, table: dict, agent: str, old: str, pieces: list[dict] | None = None,
-            now: float | None = None) -> dict | None:
+def compare(p, table: dict, agent: str, old: str, now: float | None = None) -> dict | None:
     """How the model that runs for `old` has done since it was put in use, next to the one before it: judged pieces of
     real work not right the first time, like with like (kind of work and effort). {"new", "before", "judged": pieces of
     the new one so far, "n" and "bad": of them at the last look (every LOOK_EVERY pieces), "old_n" and "old_bad": the
-    old one's, "expected": how many of the `n` would be wrong if both were equally good, "waiting": later pieces left out
-    for now, "worse"}; "worse" None: too few to say."""
+    old one's, "expected": how many of the `n` would be wrong if both were equally good, "unjudged": how many were left
+    out because nobody judged them in time, "worse"}; "worse" None: too few to say."""
     from . import ways
     from .verdicts import SOFT_AFTER_H
     if not (found := _since(table, agent, old)):
         return None
     change, before = found
     now, new, at = now or time.time(), table["use"][agent][old], change.get("at") or 0
-    if pieces is None:
-        pieces = ways.pieces(p, days=(now - at) / 86400 + OLD_DAYS)
-    theirs, mine, waiting = {}, [], False
-    for x in sorted(pieces, key=lambda x: x.get("ts") or 0):
+    theirs, mine, unjudged = {}, [], 0
+    for ts, x in sorted(((_number(x.get("ts")), x) for x in ways.pieces(p, days=(now - at) / 86400 + OLD_DAYS)),
+                        key=lambda pair: pair[0]):
         who, model, effort = x.get("began") or (None, None, None)
-        ts, group = x.get("ts") or 0, (x["kind"], effort)
+        group = (str(x["kind"]), str(effort))
         wrong = x["judged"] and (not x["first_right"] or x["opening_failed"] or x["attempt_failed"])
         if who != agent:
             continue
         if model == before and x["judged"] and at - OLD_DAYS * 86400 <= ts < at:
             theirs.setdefault(group, []).append(wrong)
         elif model == new and ts >= at and group in theirs:
-            # wrong work is judged at once, good work often by itself after SOFT_AFTER_H: not past a piece still waiting
-            waiting = waiting or not x["judged"] and now - ts < SOFT_AFTER_H * 3600
-            if x["judged"] and not waiting:
+            if x["judged"]:
                 mine.append((group, wrong))
+            elif now - ts < SOFT_AFTER_H * 3600:
+                break                      # wrong work is judged at once, good work often by itself after SOFT_AFTER_H
+            else:
+                unjudged += 1
     look = mine[:len(mine) // LOOK_EVERY * LOOK_EVERY]
     groups = {g: ([w for k, w in look if k == g], theirs[g]) for g in {g for g, _ in look}}
     out = {"new": new, "before": before, "judged": len(mine), "n": len(look), "bad": sum(w for _, w in look),
            "old_n": sum(len(o) for _, o in groups.values()),
            "old_bad": sum(sum(o) for _, o in groups.values()),
            "expected": round(sum(len(n) * (sum(n) + sum(o)) / (len(n) + len(o)) for n, o in groups.values()), 1),
-           "waiting": waiting, "worse": None}
+           "unjudged": unjudged, "worse": None}
     if look and out["old_n"] >= OLD_MIN:
         out["worse"] = _chance(out["bad"], [(len(n), len(o), sum(n) + sum(o)) for n, o in groups.values()]) <= CHANCE
     return out
 
 
-def said(got: dict, agent: str) -> str:
-    """`compare` in words."""
-    wait = "; later ones wait for work not judged yet" if got["waiting"] else ""
+def _number(x) -> float:
+    return x if isinstance(x, (int, float)) else 0
+
+
+def undo(table: dict, agent: str, old: str) -> str:
+    """The command that makes the model before it run for `old` again: `back` takes the tool's last change back only."""
+    found = _since(table, agent, old)
+    if found and next(c for c in reversed(table["changes"]) if c["agent"] == agent) is found[0]:
+        return f"ccx models back --agent {agent}"
+    return f"ccx models use {found[1] if found else old} --for {table['use'][agent][old]} --agent {agent}"
+
+
+def said(got: dict, go_back: str) -> str:
+    """A look (`compare`) in words."""
     if got["worse"] is None:
-        return (f"{got['judged']} judged pieces of work that {got['before']} was judged on too; compared with it from "
-                f"{LOOK_EVERY} on" + (f", which needs {OLD_MIN} of its own ({got['old_n']})" if got["n"] else "")
-                + wait)
+        return (f"after {got['n']} judged pieces it could not be compared: {got['before']} was judged on {got['old_n']} "
+                f"pieces of such work, {OLD_MIN} are needed")
     counts = (f"ot right the first time: {got['bad']} of {got['n']} pieces, {got['before']} before it "
               f"{got['old_bad']} of {got['old_n']}; of two equally good models it would be about {got['expected']:g} of "
-              f"those {got['n']}{wait}")
-    return (f"looks worse than {got['before']}. N{counts}. Go back: ccx models back --agent {agent}"
-            if got["worse"] else "n" + counts)
+              f"those {got['n']}")
+    return f"looks worse than {got['before']}. N{counts}. Go back: {go_back}" if got["worse"] else "n" + counts
 
 
 def after_verdict(p, record: dict) -> str | None:
-    """A verdict just came in: the line to show when it makes a model put in use look worse than the one before it, None
-    otherwise. Said once, and again only when the share that went wrong grew (`told` in that change)."""
+    """A verdict just came in. When it makes LOOK_EVERY more judged pieces of a model put in use, the model is compared
+    with the one before it, once: the look is kept in that change (`ccx models` shows it), and a verdict that comes late
+    or changes waits for the next one. -> the line to show when it looks worse, and by more than was said before."""
     ran = {(a.get("agent") or record.get("provider") or record.get("to"), a.get("model"))
            for a in record.get("attempts") or () if isinstance(a, dict)}
     for agent, old in [(a, old) for a, olds in modeltable.in_use(p).items() for old, new in olds.items() if (a, new) in ran]:
-        got = compare(p, modeltable.read(p), agent, old)
-        if not got or not got["worse"]:
+        table = modeltable.read(p)
+        if not (got := compare(p, table, agent, old)) or got["n"] <= _looked(table, agent, old):
             continue
+        if got["unjudged"]:                # good work a session start would have judged by now
+            from .verdicts import soft_verdicts
+            soft_verdicts(p)
+            got = compare(p, table, agent, old)
 
         def edit(table: dict, agent=agent, old=old, got=got) -> bool:
-            share = got["bad"] / got["n"]
-            found = _since(table, agent, old) if table["use"].get(agent, {}).get(old) == got["new"] else None
-            if not found or share <= found[0].get("told", 0):
+            if table["use"].get(agent, {}).get(old) != got["new"] or got["n"] <= _looked(table, agent, old):
                 return False
-            found[0]["told"] = share
-            return True
+            change, share = _since(table, agent, old)[0], got["bad"] / got["n"]
+            change["look"] = got
+            if tell := bool(got["worse"]) and share > change.get("told", 0):
+                change["told"] = share
+            return tell or None
         if modeltable._change(p, edit):
-            return f"{got['new']} {said(got, agent)}"
+            return f"{got['new']} {said(got, undo(modeltable.read(p), agent, old))}"
     return None
 
 
+def _looked(table: dict, agent: str, old: str) -> int:
+    """How many pieces the last look at the model that runs for `old` was made of."""
+    return ((_since(table, agent, old) or ({}, ""))[0].get("look") or {}).get("n", 0)
+
+
 def rows(p, cfg: dict) -> list[dict]:
-    """The rows of modeltable.rows, each with "compared": {old: see `compare`} and "not_used" (see above); and one for a
-    tool without tiers that has a list."""
+    """The rows of modeltable.rows, each with "compared": {old: the last look, see `after_verdict`}, "undo": {old:
+    command} and "not_used" (see above); and one for a tool without tiers that has a list."""
     got = modeltable.rows(p, cfg)
     can_say = [a for a in agents.NAMES if agents.get(a).ask_models]
     have = {r["agent"] for r in got}
     got += [{"agent": a, "tiers": {}, "replaced": {}} for a in can_say if a not in have and not_used(p, cfg, a)]
-    table, pieces = {}, None
-    if any(r["replaced"] for r in got):
-        from . import ways
-        table = modeltable.read(p)
-        first = min((c.get("at") or 0 for c in table["changes"]), default=time.time())
-        pieces = ways.pieces(p, days=(time.time() - first) / 86400 + OLD_DAYS)
-    return [{**r, "compared": {old: x for old in r["replaced"] if (x := compare(p, table, r["agent"], old, pieces))},
+    table = modeltable.read(p)
+    return [{**r, "compared": {old: found[0]["look"] for old in r["replaced"]
+                               if (found := _since(table, r["agent"], old)) and found[0].get("look")},
+             "undo": {old: undo(table, r["agent"], old) for old in r["replaced"]},
              "not_used": not_used(p, cfg, r["agent"]) if r["agent"] in can_say else None} for r in got]

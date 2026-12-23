@@ -5,7 +5,7 @@ change back.
   {"v": 1,
    "use": {"codex": {"gpt-6.1-sol": "gpt-6.5-sol"}},
    "seen": {"codex": {"gpt-6.5-sol": "gpt-6.1-sol"}},
-   "changes": [{"at": 1766400000, "agent": "codex", "before": {}, "told": 0.5}]}
+   "changes": [{"at": 1766400000, "agent": "codex", "before": {}, "look": {"n": 10, "bad": 5, ...}, "told": 0.5}]}
 
 `use` reads: where a table says gpt-6.1-sol for Codex, run gpt-6.5-sol. `seen` keeps every model ever put in use, with
 the name in ccx's tables it ran for: `back` leaves it, so that what its runs cost can still be worked out. The tables that start a model follow it: [tiers],
