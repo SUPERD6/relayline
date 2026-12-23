@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import tomllib
 from pathlib import Path
+
+from .config import check_names
 
 CLAUDE_LOGIN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_AWS_API_KEY",
                 "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
@@ -46,7 +47,7 @@ HOST_AUTH = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", 
 # Codex's two Bedrock provider ids; the page gives one API-key variable (learn.chatgpt.com/docs/amazon-bedrock,
 # read 2026-12-08)
 CODEX_BEDROCK = ("amazon-bedrock", "amazon-bedrock-runtime")
-_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
 
 # hint(): a Claude or OpenAI login or address of the caller's is never named. security.env_pass cannot give these
 # back to a provider run, or to Claude under a provider lead, either: that would send them to a third party (#845)
@@ -59,15 +60,6 @@ UNRELATED_KINDS = frozenset(("quota", "capacity", "timeout", "env", "user_stoppe
 SUBSCRIPTION_SUFFIXES = ("_API_KEY", "_AUTH_TOKEN", "_BASE_URL")
 SUBSCRIPTION_OLD = (*HOST_AUTH, "CLAUDECODE", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_USE_BEDROCK",
                     "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
-
-
-def check_names(names) -> None:
-    """security.env_pass: a list of variable names, no wildcards."""
-    if not isinstance(names, list):
-        raise ValueError("security.env_pass must be a list of variable names")
-    for name in names:
-        if not isinstance(name, str) or not _NAME.match(name):
-            raise ValueError(f"security.env_pass: {name!r} is not a variable name (no wildcards)")
 
 
 def check(cfg: dict) -> None:

@@ -23,7 +23,7 @@ class TheRepository(unittest.TestCase):
     def test_no_new_wrong_way_import_and_every_module_has_a_layer(self):
         wrong, _ = layers.check(*layers.imports(), REAL)
         self.assertEqual(wrong, [], "\n".join(wrong))
-        self.assertEqual(len({*REAL["known"], *REAL["moving"]}), 28,
+        self.assertEqual(len({*REAL["known"], *REAL["moving"]}), 21,
                          "the lists of old wrong-way imports in scripts/layers.toml only get shorter: fewer lines, "
                          "lower this number (again, after a merge that lowered it too); more, take the new import out")
 

@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, quotaprobe, router, usage
 from ..agents import NAMES, reads_lead
-from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
+from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths, tier_spec_safe
 from ..delegate import (ModelNotAllowed, NotInstalled, Request, check_listed, compact, exit_ok, human_summary, recap,
                         require_installed, run)
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
@@ -28,7 +28,6 @@ from .common import (SIZE_SIGNALS, _brief, read_user_text, user_file, _caller, _
     apply_mode, auto_agents, auto_pool, find_seat, installed_agents, lead_session_id, parse_quota, person_named_to,
     picked_tier,
     provider_agents, resolve, tier_policy)
-from .install import tier_spec_safe
 from ..plan import routing_mode
 from ..subagents import parse_spec as subagents_spec
 

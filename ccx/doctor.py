@@ -4,24 +4,15 @@ from __future__ import annotations
 import json
 import re
 import os
-import subprocess
 import sys
 
 from . import memory
 from .available import ask_cli, login_line, remember  # noqa: F401 — login_line: imported from here before
 from .config import Paths, claude_home, codex_home, load_config, worktree_location
+from .osproc import run_text as _run
 from .runners import bin_argv, find_bin
 from .runners import which as runners_which
 from .sync import BEGIN, PLUGIN, codex_hook_needs_call_operator, plugin_tools
-
-
-def _run(argv, timeout=20):
-    try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL,
-                           encoding="utf-8", errors="replace")
-        return r.returncode, (r.stdout + r.stderr).strip()
-    except Exception as e:  # noqa: BLE001
-        return -1, str(e)
 
 
 def _absent(agent: str) -> str:
@@ -309,7 +300,7 @@ def plugin_update_hint(target: str, pins: dict | None = None, checkout: bool = F
     pinned = {a: p for a, p in sorted((pins or {}).items()) if re.fullmatch(r"v\d+\.\d+\.\d+", str(p.get("ref") or ""))}
     if not pinned:
         return "Update both together (`pipx upgrade relayline` and `claude plugin update relayline`)"
-    from .setup import plugin_switch_manual, tag_problem
+    from .plugintag import plugin_switch_manual, tag_problem
     why = tag_problem(target, checkout)
     if why:
         return ("Update ccx with `pipx upgrade relayline`; " + "; ".join(
@@ -342,7 +333,7 @@ def plugin_version_row(running: str, copies: dict[str, str], running_from: str =
         return "ok", f"the plugin's bundled ccx and the standalone one are both {running}"
     other = {p: v for p, v in copies.items() if v != running}
     if checkout is None:
-        from .setup import _in_source_checkout
+        from .plugintag import _in_source_checkout
         checkout = _in_source_checkout()
     hint = plugin_update_hint(running, pins, checkout)
     if other:
@@ -606,7 +597,7 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
         pins = plugin_pins()
         add("plugin version", *plugin_version_row(running, copies, __file__, standalone_ccx_version(copies), pins=pins))
         if pins.get("codex", {}).get("missing"):
-            from .setup import plugin_pin_note
+            from .plugintag import plugin_pin_note
             add("plugin marketplace", "WARN", " ".join((plugin_pin_note("codex", pins) or "").split()))
     if (cp := codex_plugin(claude_home())):
         add("codex-plugin-cc", *cp)

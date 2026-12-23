@@ -55,6 +55,9 @@ why_stop(assessment, *, ok) -> str | None   "the previous step did not pass: doe
     a value added later, or a missing key, stops it. No check and no review, a weak or self-written check, a
     provisional decision and an unknown revision do not stop it: this answers "did it fail or stay unfinished",
     not "was it verified".
+
+exit_ok(record) -> bool              does `ccx run` / `resume` exit with 0? The one function here that needs a record with
+    an `ok` and raises without it.
 """
 from __future__ import annotations
 
@@ -246,3 +249,11 @@ def why_stop(assessment: object, *, ok: object) -> str | None:
     if a.get("review") not in _REVIEW_GOES:
         return f"the previous step's review did not pass (review: {a.get('review')})"
     return None
+
+
+def exit_ok(record: dict) -> bool:
+    """What decides `ccx run` / `resume`'s exit code (0 or 2), as before `ok` also said no for status blocked/failed:
+    exit codes of existing commands stay as they were."""
+    # review_issues as a final kind = the review found problems and no fix round ran: not a success either
+    return bool(record["ok"]) and record.get("kind") not in ("review_issues", "review_failed", "check_broken",
+                                                              "no_changes", "no_answer")
