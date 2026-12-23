@@ -11,7 +11,7 @@ from .. import hooktimeout, leadmodel, learn, memory
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads, start_notices
 from ..handoff_files import FRESH_PROMPT, paste_line
-from .common import _caller, _out, hook_text, read_user_text
+from .common import _caller, _out, hook_text, read_user_text, user_file
 
 import re
 
@@ -69,7 +69,7 @@ def cmd_handoff(a) -> int:
     by = a.by or a.from_transcript or _caller(None)    # from a transcript, the old lead is the one handing off
     if by == "user":
         raise ValueError("say who hands off: --by " + "|".join(sorted(leads())))
-    text = read_user_text(a.file) if a.file else (" ".join(a.text) if a.text else "")
+    text = read_user_text(a.file, "--file", or_text=True) if a.file else (" ".join(a.text) if a.text else "")
     src, unread = None, []
     if a.from_transcript:
         src = transcript_handoff(paths(), root, a.from_transcript, a.session, a.max_chars, not a.no_model,
@@ -124,6 +124,8 @@ def cmd_handoff(a) -> int:
             out["lead_model"] = lm
             flag = " ".join(leadmodel.start_argv(lm))
             out["start"] = (f"start the new {a.to} conversation with {flag}" if flag else
+                            f"start the new {a.to} conversation; {leadmodel.not_started(lm)}"
+                            if leadmodel.not_started(lm) else
                             f"start the new {a.to} conversation on the model it normally runs on")
     if not text and not out.get("duplicate"):
         out["note"] = f"empty template written: fill in {out['handoff']} before switching"
@@ -260,6 +262,8 @@ def cmd_fresh(a) -> int:
                     f"{shown} \"{prompt}\"" + ("" if a.launch else " (or ccx fresh --launch)"))
     if lm:
         out["lead_model"] = lm
+        if leadmodel.not_started(lm):
+            out["next"] += f". {leadmodel.not_started(lm)}"
     if a.launch:
         if not sys.stdin.isatty():
             out["launch"] = "skipped: not in a terminal"
@@ -401,6 +405,9 @@ def _handoff_by_model(p, root: Path, agent: str, f: Path) -> tuple[str, str] | N
         kw, _ = resolve({"to": "auto", "brief": brief, "mode": "write", "kind": "write", "minutes": 10, "force": True,
                          "tier": "auto", "cwd": str(root)}, _caller(None), p, load_config(p))
     except ModelNotAllowed:                  # the model list leaves nothing to pick (#1059): no model summary, the rest works
+        return None
+    except learn.SkillError as e:            # #1565: nor does a broken skill stop the rest; said
+        print(f"ccx: no summary by a model: {e}", file=sys.stderr)
         return None
     if kw is None:
         return None
@@ -746,8 +753,10 @@ def cmd_inbox(a) -> int:
     if not root:
         raise ValueError("no project here: run `ccx project init` first")
     src = Path(a.file) if a.file else None
-    if src is not None and not src.exists():
-        raise FileNotFoundError(f"{src} not found")
+    if src is not None:
+        with user_file(a.file, "--file"):
+            if src.stat() and src.is_dir():
+                raise IsADirectoryError(a.file)
     text = None if src else (sys.stdin.read() if not sys.stdin.isatty() else "")
     _out(project.inbox_add(root, src, " ".join(a.note), by=a.by or _caller(None), text=text, name=a.name))
     return 0

@@ -142,13 +142,31 @@ def _skill_loads(home, since):
     return claude_loads(home, since)
 
 
+def _live_tokens(state, line):
+    """Every request's four buckets, each message id once (its lines repeat the same usage)."""
+    import json
+    if '"assistant"' in line and '"usage"' in line:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            return state
+        m = e.get("message") or {}
+        u = m.get("usage") or {}
+        seen = state.setdefault("ids", set())
+        if e.get("type") == "assistant" and u and m.get("id") not in seen:
+            seen.add(m.get("id"))
+            state["tokens"] += sum(int(u.get(k, 0) or 0) for k in ("input_tokens", "cache_creation_input_tokens",
+                                                                    "cache_read_input_tokens", "output_tokens"))
+    return state
+
+
 def _by_request(session, cwd, since, home=None):
     from ..reqstats import claude_request_usages
     usage, lines = _claude_partial(session, cwd, since, home)
     return usage, claude_request_usages(lines)
 
 
-def _children(session, cwd, since, home=None, kids=None):
+def _children(session, cwd, since, home=None, kids=None, unread=None):
     from ..subagents import claude_children
     return [(c["model"] or None, c["usage"], [c["usage"]]) for c in claude_children(session, cwd, home, since)]
 
@@ -156,7 +174,7 @@ def _children(session, cwd, since, home=None, kids=None):
 SESSIONS = Sessions(find=_find, read=_read, events=_events, session_file=_session_file, last_turn=_last_turn,
                     latest_user=_latest_user, session_id=lambda f: f.stem, stream_floor=_stream_floor,
                     has_session=_has_session, turn_parts=True, recent=_recent, skill_loads=_skill_loads,
-                    last_answer=_last_answer, by_request=_by_request, children=_children)
+                    live_tokens=_live_tokens, last_answer=_last_answer, by_request=_by_request, children=_children)
 
 
 def _claude_usage(lines) -> dict:
