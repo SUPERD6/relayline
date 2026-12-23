@@ -6,6 +6,8 @@ import sys
 from pathlib import Path
 
 from .. import agents, holds
+from .. import repofiles  # noqa: F401  fills holds.fingerprints and holds.now_there: without it, run on its own
+#                           (#1686), `ccx held --ok` could not say what a yes is for and kept none (#1760)
 from ..lang import LANGS, current, say
 from .common import _out, lead_identity
 

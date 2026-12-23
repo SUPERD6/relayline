@@ -105,6 +105,7 @@ from .viewdata import (
     _short, shown_project, shown_root, ui_lang, _undo_state, _waits,
 )
 from .viewreader import Reader, _later, board_entries
+from .waitcount import WAITING_TTL_S, waiting_hint  # noqa: F401  (moved so a session start skips this module; ui.waiting_hint stays, #1686)
 
 STATIC = Path(__file__).resolve().parent / "ui_static"
 LEAD_MIN = 15                 # a lead conversation counts as current when written to this recently
