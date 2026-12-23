@@ -24,7 +24,7 @@ _CUT = ("{}: cmd.exe, which runs ccx.cmd, ends a command at its first line break
 
 def split(line: str) -> tuple[list[str], bool, str]:
     """(the arguments of a Windows command line, by the rules of Microsoft's C runtime, which python.exe follows;
-    whether every quote is closed and no line break is outside of them; what stands outside of them)."""
+    whether every quote is closed; what stands outside of them)."""
     out, arg, quoted, bare, i = [], None, False, "", 0
     while i < len(line):
         c = line[i]
@@ -52,7 +52,7 @@ def split(line: str) -> tuple[list[str], bool, str]:
             bare += "" if quoted else c
             arg = (arg or "") + c
         i += 1
-    return out + ([] if arg is None else [arg]), not quoted and not re.search(r"[\r\n]", bare), bare
+    return out + ([] if arg is None else [arg]), not quoted, bare
 
 
 def _same(got: list[str], args: list[str]) -> bool:
@@ -67,24 +67,31 @@ def _body(text: str) -> str:
     return head + tail
 
 
+def _ran(line: str) -> str:
+    """What a cmd.exe with this line runs; the whole line when it is not `cmd /c` or `/k`."""
+    m = _CMD.match(line)
+    return (_body(m[2].rstrip()) if m else line).rstrip()
+
+
 def whole(args: list[str], lines: list[str], raw: str = "") -> list[str]:
     """`args`, or all of what was given when cmd.exe cut it. ValueError when a part is lost, or may be. `lines`: what the
-    cmd.exe that ran ccx was started with, then the cmd.exe that started that one, and so on. `raw`: `args` as python.exe
-    got them, not taken apart."""
-    line, *outer = [x.rstrip() for x in lines] or [""]
-    raw = raw.strip()
-    m = _CMD.match(line)
-    text = _body(m[2]).rstrip() if m else line
-    if not re.search(r"[\r\n]", text):
-        if args and any(re.search(r"[\r\n]", x) for x in outer):
+    cmd.exe that ran ccx was started with, then the cmd.exe that started that one, and so on; none: no cmd.exe took part,
+    or Windows does not say. `raw`: `args` as python.exe got them, not taken apart."""
+    if not args or not lines:
+        return args
+    broken = [bool(re.search(r"[\r\n]", _ran(x))) for x in lines]
+    if not broken[0]:
+        if any(broken):
             raise ValueError(_CUT.format(_MAYBE))
+        raw = raw.strip()
         meant = re.search(r'(?:^|\s)"(?:\w:|\.{0,2}\\)[^"]*\\"\Z', raw)              # `--cwd "C:\x\"` was meant to be closed
-        if not split(raw)[1] and not meant and not line.rstrip('" ').endswith(raw.rstrip('" ')):
+        if not split(raw)[1] and not meant and not _ran(lines[0]).rstrip('" ').endswith(raw.rstrip('" ')):
             raise ValueError(_CUT.format("the command ends inside a quote, so " + _MAYBE))
         return args
-    if m and m[1].lower() == "c" and (own := _SELF.match(text) or _SELF.match(m[2])):           # /k: a window, where later commands see the same line
-        full, clean, bare = split(own[1] or "")
-        if clean and not re.search(r"[&|<>^]|%[^%]+%|![^!]+!", bare) and _same(split(re.split(r"[\r\n]", own[1])[0])[0], args):
+    m = _CMD.match(lines[0].rstrip())
+    if m and m[1].lower() == "c" and (own := _SELF.match(_ran(lines[0])) or _SELF.match(m[2])):  # /k: a window, where later commands see the same line
+        full, closed, bare = split(own[1] or "")
+        if closed and not re.search(r"[&|<>^\r\n]|%[^%]+%|![^!]+!", bare) and _same(split(re.split(r"[\r\n]", own[1])[0])[0], args):
             return full
     raise ValueError(_CUT.format(_MAYBE))
 
@@ -123,7 +130,7 @@ def _processes(args: list[str]) -> tuple[list[str], str]:
             kernel.CloseHandle(handle)
 
     lines: list[str] = []
-    pid, raw = os.getppid(), re.split(r'ccx\.(?:py|exe)"?(?=\s|\Z)', ask(os.getpid())[1], maxsplit=1)[-1]
+    pid, raw = os.getppid(), re.split(r'(?:ccx\.(?:py|exe)"?|-m\s+ccx)(?=\s|\Z)', ask(os.getpid())[1], maxsplit=1)[-1]
     for _ in range(9):
         program, line, above = ask(pid)
         if program.lower().endswith("\\cmd.exe"):
@@ -136,4 +143,8 @@ def _processes(args: list[str]) -> tuple[list[str], str]:
 
 def given(args: list[str]) -> list[str]:
     """`whole` for this process."""
-    return whole(args, *_processes(args))
+    try:
+        lines, raw = _processes(args)
+    except (OSError, AttributeError, ImportError):          # a Windows that cannot be asked: ccx works as it did before
+        return args
+    return whole(args, lines, raw)

@@ -39,7 +39,7 @@ def got(line, *args, raw=""):
     (f'{C} /c ""{S}" handoff "one two""', ["handoff", "one two"], ["handoff", "one two"]),
     ("cmd /c \"ccx now\n\"", ["now"], ["now"]), ('cmd /c "cd x && ccx now --x "a b"\n"', ["now", "--x", "a b"], ["now", "--x", "a b"]),
     # nothing is, perhaps, but that cannot be told from a text with quotes in it, or one that a batch file passed on
-    (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', ["now"], CUT), (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', [], CUT),
+    (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', ["now"], CUT),
     (f'{C} /c ""C:\\ccx\\build.cmd" "{THREE}""', ["now"], CUT),
     (f'{C} /c "ccx mem add "one" && echo "x\ny""', ["mem", "add", "one"], CUT),
     (f'{C} /c "cd /d C:\\w && ccx mem add "one" 2>&1 && git commit -m "one\n\nmore""', ["mem", "add", "one"], CUT),
@@ -67,8 +67,7 @@ def got(line, *args, raw=""):
     (f'{C} /c ""{S}" handoff "50%PATH%\ntwo""', ["handoff", "50C:\\bin"], CUT),
     (f'{C} /c ""{S}" handoff one\ntwo"', ["handoff", "one"], CUT),
     (f'{C} /c ""{S}" handoff "one\ntwo', ["handoff", "one"], CUT),
-    (f'{C} /c ""{S}" handoff "one\ntwo""', [], CUT),
-    # not in quotes: cmd.exe takes the text itself for commands
+    # not in quotes: cmd.exe ends the arguments there
     *((f'{C} /c ""{S}" handoff A{x}B\nC"', ["handoff", y], CUT) for x, y in (("->", "A-"), ("&", "A"), ("|", "A"))),
     (f'{C} /c "cd x && ccx handoff A->B\nC"', ["handoff", "A-"], CUT),
     (f'{C} /c "cd x && ccx handoff "say \\"a & b\\"\ntwo""', ["handoff", 'say "a '], CUT),
@@ -76,7 +75,7 @@ def got(line, *args, raw=""):
     (f'{C} /c my.cmd "50%\ntwo"', ["handoff", "50"], CUT), (f'{C} /c my.cmd "a^b\ntwo"', ["handoff", "a^^b"], CUT),
     (f'{C} /v:on /c "cd x && ccx handoff "done!\ntwo""', ["handoff", "done"], CUT),
     (f'{C} /v:on /c "ccx handoff "one\ntwo" --cwd !HOME!"', ["handoff", "one"], CUT),
-    # PowerShell writes a quote within a text as it is, and cmd.exe takes what comes then for commands
+    # PowerShell writes a quote within a text as it is, and the arguments end earlier
     *((f'{C} /c ""{S}" handoff --to claude "{x}""', ["handoff", "--to", "claude", y], CUT) for x, y in (
         ('say "a & b"\ntwo', "say a"), ('run "x && y" now\ntwo', "run x"), ('"A -> B"\ntwo', "A -"), ('one\nrun "x && y"', "one"))),
     (f'{C} /c ""{S}" handoff --cwd D:\\R&D "one\ntwo""', ["handoff", "--cwd", "D:\\R"], CUT),
@@ -118,6 +117,28 @@ def test_the_cmd_that_started_this_one_is_looked_at(lines, raw, args, want):
     ["a", "", "b c", 'q"q', "back\\", 'back\\"', "\\\\srv\\x", 'end\\\\ "x"', "tab\tx"], ["ü 你好", "a\\\\b", '"', '""']])
 def test_split_reads_what_python_writes(args):
     assert cmdline.split(subprocess.list2cmdline(args))[:2] == (args, True)
+
+
+@pytest.mark.parametrize("raw, args", [
+    ("handoff 第一行\n第二行", ["handoff", "第一行\n第二行"]),            # Python writes no quotes where there is no blank
+    ('handoff "the 5" pipe"', ["handoff", "the 5 pipe"]), ('handoff "ends with a \\"', ["handoff", 'ends with a "'])])
+def test_without_cmd_nothing_is_refused(raw, args):
+    assert got([], *args, raw=raw) == args
+
+
+def test_a_whole_text_without_a_blank_is_not_an_open_quote():
+    assert got([C], "handoff", "一\n二", raw="handoff 一\n二") == ["handoff", "一\n二"]
+
+
+def test_a_line_break_behind_the_whole_command_cuts_nothing():
+    assert got([f'{C}  /S /D /c" ccx now "', f'"{C}" /d /s /c "build.cmd\n"'], "now", raw="now ") == ["now"]
+
+
+def test_a_windows_that_cannot_be_asked(monkeypatch):
+    def fails(args):
+        raise OSError("no such function")
+    monkeypatch.setattr(cmdline, "_processes", fails)
+    assert cmdline.given(["handoff", "one"]) == ["handoff", "one"]
 
 
 def test_ccx_stops_before_it_does_anything(monkeypatch, capsys):
@@ -220,6 +241,26 @@ def test_a_ccx_cmd_of_the_persons_own(script, shell, tmp_path):
         own.write_text(f'@echo off\r\n"{exe}" -X utf8 "{script.parent.parent / "ccx.py"}" %*\r\n', encoding="utf-8", newline="")
         shutil.copy(own, script)
         assert through(shell, script, THREE + " .", tmp_path) == ["handoff", "--to", "claude", THREE + " .", "end"], exe
+
+
+@win
+@pytest.mark.parametrize("text", ["第一行\n第二行", THREE + " .", 'the 5" pipe', "ends with \\", 'say "a | b"\ntwo'])
+def test_without_cmd_all_is_as_given(script, text):
+    """`python ccx.py`, and how ccx starts itself again in the background."""
+    p = subprocess.run([sys.executable, str(script.parent.parent / "ccx.py"), "run", "--bg", text], capture_output=True, text=True, encoding="utf-8")
+    assert said(script) == [["run", "--bg", text]], (p.stdout, p.stderr)
+
+
+@win
+def test_what_arrived_whole_can_be_passed_on(script, tmp_path):
+    """ccx.cmd, then ccx again with the text, as `run --bg` does: that one has a cmd.exe further up, whose line is not its own."""
+    again = script.parent.parent / "ccx.py"
+    again.write_text(again.read_text(encoding="utf-8") + "if said[-1] != '--again': import subprocess; subprocess.run([sys.executable, __file__, *said, '--again'])\n",
+                     encoding="utf-8")
+    p = subprocess.run([str(script), "run", "第一行\n第二行 ."], capture_output=True, text=True, encoding="utf-8")
+    assert said(script) == [["run", "第一行\n第二行 ."], ["run", "第一行\n第二行 .", "--again"]], (p.stdout, p.stderr)
+    p = subprocess.run([sys.executable, str(again), "run", "第一行\n第二行"], capture_output=True, text=True, encoding="utf-8")
+    assert said(script) == [["run", "第一行\n第二行"], ["run", "第一行\n第二行", "--again"]], (p.stdout, p.stderr)
 
 
 @win
