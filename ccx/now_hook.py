@@ -37,13 +37,14 @@ def _digest(value):
 
 
 def _reader(p, agent, data, cwd):
-    from . import agents, ui
+    from . import agents
+    from .runroot import project_root
     agent = lead_name(agent)
     sid = data.get("session_id") or os.environ.get("CCX_LEAD_SESSION")
     if not sid:
         sid = next((os.environ[k] for k in agents.get(agent).session_env if os.environ.get(k)), None)
     if isinstance(sid, str) and sid.strip():
-        key = _digest([agent, sid, str(ui.project_root(str(cwd)))])
+        key = _digest([agent, sid, str(project_root(str(cwd)))])
         return (agent, sid), p.state / "now-readers" / (key + ".json")
     return None, None  # never share an anonymous cursor across sessions
 

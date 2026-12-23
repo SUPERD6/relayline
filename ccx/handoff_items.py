@@ -18,10 +18,9 @@ import re
 import time
 from pathlib import Path
 
-from . import project
-from .project import HANDOFF_BULLET, is_first_heading
+from .handoff_files import HANDOFF_BULLET, _HEAD, _order, _seen, is_first_heading
 
-# heading words -> kind; decision / constraint headings are project.is_first_heading, the same as the summary.
+# heading words -> kind; decision / constraint headings are handoff_files.is_first_heading, the same as the summary.
 # The first kind whose word is in the lower-cased heading wins; "done" is last so "Next (done ones removed)" is next.
 KINDS = (
     ("next", ("next", "todo", "to-do", "下一步", "接下来", "待办")),
@@ -193,7 +192,7 @@ def _header(f: Path):
     """The `<!-- ccx:handoff ... -->` line of a handoff file, read from its first bytes only."""
     try:
         with f.open("r", encoding="utf-8", errors="replace") as fh:
-            return project._HEAD.match(fh.read(300))
+            return _HEAD.match(fh.read(300))
     except OSError:
         return None
 
@@ -202,7 +201,7 @@ def previous(hist: Path, name: str) -> Path | None:
     """The handoff to compare `name` with: the nearest older one that is either handed to the writer (to the writer,
     or to anyone, from somebody else) or from the same writer to the same reader. None when there is none: an
     unrelated handoff is not a comparison. Only the first line of each file is read."""
-    files = sorted(hist.glob("*.md"), key=project._order)
+    files = sorted(hist.glob("*.md"), key=_order)
     names = [f.name for f in files]
     if name not in names:
         return None
@@ -288,7 +287,7 @@ def record(root: Path, me: str, results: list[tuple[str, int, list[dict], str]])
     mine = dict(rec[me]) if isinstance(rec.get(me), dict) else {}
     for name, total, miss, sha in results:
         mine[name] = {"total": total, "missing": [i["id"] for i in miss], "sha": sha}
-    keep = sorted(mine, key=lambda n: project._order(Path(n)))[-KEEP_RECORDS:]
+    keep = sorted(mine, key=lambda n: _order(Path(n)))[-KEEP_RECORDS:]
     rec[me] = {n: mine[n] for n in keep}
     _write(_shown_file(root), rec)
 
@@ -343,13 +342,13 @@ def report(root: Path, last: int = 5) -> list[dict]:
 
 def _report(root: Path, last: int) -> list[dict]:
     hist = root / ".ccx" / "handoffs"
-    files = sorted(hist.glob("*.md"), key=project._order) if hist.exists() else []
-    seen, shown, slim = project._seen(root), shown_record(root), _slim()
+    files = sorted(hist.glob("*.md"), key=_order) if hist.exists() else []
+    seen, shown, slim = _seen(root), shown_record(root), _slim()
     out = []
     for idx in range(max(0, len(files) - last), len(files)):
         f = files[idx]
         text = f.read_text(encoding="utf-8", errors="replace")
-        m = project._HEAD.match(text)
+        m = _HEAD.match(text)
         cur = load(hist, f.name, text)
         its = cur["items"]
         row = {"file": f.relative_to(root).as_posix(), "from": m.group(1) if m else None,

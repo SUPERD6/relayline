@@ -168,7 +168,7 @@ class TestErrorInsideTheSkill(SkillCopy):
                 mock.patch("ccx.learn.known_quota", return_value=QUOTA), redirect_stderr(err):
             for _ in range(2):
                 plan._fallback_target(req, self.p, load_config(self.p), {"agent": "claude", "tier": "T2"}, why={})
-        self.assertEqual(err.getvalue().count("the fallback is picked by tier"), 1, err.getvalue())
+        self.assertEqual(err.getvalue().count("the fallback cannot be picked by difficulty"), 1, err.getvalue())
         self.assertIn("boom in route", req.route["fallback"]["routing_error"])
         self.assertEqual(req.route["fallback"]["why"], "most quota left")
 

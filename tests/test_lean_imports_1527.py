@@ -28,6 +28,8 @@ with ccx.sessionguard._lock(p, name="archive.lock", timeout=1):
 import ccx.runroot
 ccx.runroot.project_root(sys.argv[1])
 assert 'ccx.ui' not in sys.modules, 'a lock or project_root loaded the UI'
+import ccx.console, ccx.desk_events, ccx.notify, ccx.now, ccx.workbench_actions     # the page's reader is in viewreader
+assert 'ccx.ui' not in sys.modules, 'reading for a page loaded the page'
 print("ok")
 """
 
@@ -77,7 +79,7 @@ class TestLeanImports(unittest.TestCase):
     def test_a_session_lock_that_cannot_be_opened_is_not_a_held_session(self):
         # a real failure, no fake open: the lock path is a folder. Resume's archive lock (oslock.wait_lock) is taken
         # as before, and the session lock (oslock.take) says "not held", never SessionHeld.
-        from ccx import sessionguard
+        from ccx import archive, sessionguard
         from ccx.config import Paths
         with tempfile.TemporaryDirectory() as hub:
             p = Paths(Path(hub))
@@ -87,7 +89,7 @@ class TestLeanImports(unittest.TestCase):
             def publish():                            # resume's order: inside start's archive lock, then the session
                 held.append(sessionguard._held.paths)
                 held.append(sessionguard.hold_session(p, "s1", "test"))
-            sessionguard.start(p, record, publish)
+            archive.start_resumed(p, record, publish)
             self.assertTrue((p.state / "archive.lock").is_file(), "start took no archive lock")
             self.assertNotIn("archive_restore_lock_timeout", record)
             self.assertIn(p.state.resolve(), held[0])  # publish ran holding the archive lock

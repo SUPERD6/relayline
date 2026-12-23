@@ -229,7 +229,7 @@ class TestWorktreeLocation(StopEnv):
 
     def test_inside_consumers_keep_the_project_after_location_changes(self):
         from ccx import handoff, ledger, ui
-        from ccx.commands.workqueue import _here
+        from ccx.queueruns import _here
         from ccx.workspace import worktree_repo
 
         self.location("inside")

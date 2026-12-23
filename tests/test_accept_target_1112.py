@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ccx import accept as acc, autonomy, queue as wq
+from ccx import accept as acc, autonomy, queue as wq, stillthere
 from ccx.config import Paths, load_config
 from test_queue_accept import AcceptEnv, git
 
@@ -310,7 +310,7 @@ class TestDuringTheCheck(TargetEnv):
         self.assertIn("a.txt, shared.txt", self.land()[0]["refused"][0]["why"])
         for known in (True, False):                             # a commit that ccx did not make is looked at only here
             with self.subTest(known=known), mock.patch.object(acc, "_gone", return_value=set()), mock.patch.object(
-                    acc, "_merge_tree", acc._merge_tree if known else lambda *a: None):
+                    stillthere, "_merge_tree", stillthere._merge_tree if known else lambda *a: None):
                 why = self.land()[0]["refused"][0]["why"]
                 self.assertIn("does not mean lost: a.txt, shared.txt", why)
                 self.assertEqual(("2.40" in why, "cannot tell" in why), (not known, not known))

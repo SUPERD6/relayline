@@ -17,7 +17,7 @@ from test_accept_lock_1212 import wait_for
 from test_accept_unfinished_1229 import PASS, KilledEnv
 from test_queue_accept import git
 
-from ccx import autonomy, queue as wq
+from ccx import automerge, autonomy, queue as wq
 from ccx.commands import autonomy as cmd
 from ccx.config import Paths
 from ccx.workspace import full_tree
@@ -38,12 +38,12 @@ class AutoEnv(KilledEnv):
         return run_id
 
     def merge(self, run_id, apply=True):
-        """autonomy.merge once the killed accept's lock is gone (how soon the system lets go is up to the system)."""
+        """automerge.merge once the killed accept's lock is gone (how soon the system lets go is up to the system)."""
         out = {}
 
         def free():
             nonlocal out
-            out = autonomy.merge(Paths(self.hub), run_id, L2, apply=apply)
+            out = automerge.merge(Paths(self.hub), run_id, L2, apply=apply)
             return "busy" not in out
         self.assertTrue(wait_for(free), out)
         return out
@@ -186,7 +186,7 @@ class TestReviewOfPR1287(AutoEnv):
         run_id = self.auto_run(q2)
         self.holding(q1, 0)                                # q1 is merged and in its check; its record is there
         self.assertEqual(len(self.records()), 1)
-        out = autonomy.merge(Paths(self.hub), run_id, L2)  # the preview holds no lock and must not say "cut off"
+        out = automerge.merge(Paths(self.hub), run_id, L2)  # the preview holds no lock and must not say "cut off"
         for k in NEW_KEYS:
             self.assertNotIn(k, out)
         self.assertEqual(len(self.records()), 1)

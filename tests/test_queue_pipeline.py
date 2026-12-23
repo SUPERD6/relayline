@@ -169,7 +169,7 @@ class TestWorktrees(QEnv):
         self.assertTrue(all(r["status"] == "done" and "worktree" not in r for r in out["results"]))
 
     def test_resume_finds_a_run_in_a_worktree(self):
-        from ccx.commands.workqueue import _here
+        from ccx.queueruns import _here
         root = self.work
         wt = root.parent / ".ccx-worktrees" / root.name / "20261026-000000-abcd"
         self.assertTrue(_here(root, root))

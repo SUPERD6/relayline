@@ -29,12 +29,12 @@ and its ledger row), and a `merge` ledger event lists each piece's outcome: what
 from __future__ import annotations
 
 import dataclasses
-import os
 import re
 from pathlib import Path
 
 from . import gitconfig, plan_check
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
+from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
 
 DEFAULTS = {"default": False, "max_pieces": 5, "piece_minutes": 5.0, "total_minutes": 15.0}
 # a piece line as models write it: "- [p1] done: ...", "**[p1]** — DONE", "1. `[p1]`: 完成", several on one line
@@ -65,7 +65,6 @@ FIX = ("[ccx merged pieces] ccx checked each piece after your run. These are not
        "Fix only these pieces; keep the other pieces and the rest of your change as they are. Do not start sub-agents. "
        "Finish with the JSON result again, summary beginning with one `[id] done|partial|failed: ...` line per piece "
        "you worked on.")
-REVIEW_LINE = " Begin the summary with one `[id] done|partial|failed: ...` line for each piece the fix touched."
 
 
 def settings(cfg: dict) -> dict:
@@ -95,13 +94,6 @@ def choose(merge_flag, lanes_flag, cfg: dict) -> tuple[bool, str | None]:
     if lanes_flag is None and lanes_cfg and merge_flag is None:
         return False, None              # both from config: lanes, as before [merge] existed
     return True, None
-
-
-def _norm(f: str) -> str:
-    f = str(f).replace("\\", "/").strip()
-    while f.startswith("./"):
-        f = f[2:]
-    return os.path.normcase(f).replace("\\", "/")
 
 
 def _files(t: dict) -> set[str]:
@@ -230,10 +222,6 @@ def _piece_files(t: dict, changed: list[str]) -> list[str] | None:
     return [f for f in changed if _under(_norm(f), declared)]
 
 
-def _under(f: str, declared: set[str]) -> bool:
-    return f in declared or any(f.startswith(d.rstrip("/") + "/") for d in declared)
-
-
 def _summary_lines(p, rec: dict) -> dict[str, str]:
     """Piece lines of a run's summary; for a review fix round's record, the run it fixed first (its lines are the
     fuller ones: the fix round lists only what it touched)."""
@@ -265,7 +253,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     first one's too), a `merge` ledger event, and returns {"results": [per piece, plan order], "merged": {...}}."""
     import time
     from . import ledger
-    from .delegate import Request, compact, run  # noqa: F401
+    from .delegate import Request, run  # noqa: F401
+    from .receipt import compact
     from .workspace import run_check
     cwd = Path(rec["cwd"])
     first = rec.get("review_of") or rec["run_id"]       # run() hands back a review fix round's record
@@ -468,24 +457,3 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         results.append(out)
     return {"results": results, "merged": {"run_id": rec["run_id"], **merged}}
 
-
-def piece_files(rec: dict, piece: str) -> list[str]:
-    """`ccx undo <run> --piece <id>`: the paths that piece declared; a ValueError says why there are none."""
-    rows = rec.get("pieces") or []
-    if not rows:
-        raise ValueError(f"run {rec.get('run_id')} is not a merged run (no pieces): undo the whole run")
-    row = next((x for x in rows if x.get("id") == piece), None)
-    if row is None:
-        raise ValueError(f"no piece {piece!r} in run {rec.get('run_id')}: pieces are "
-                         + ", ".join(str(x.get("id")) for x in rows))
-    if not row.get("paths"):
-        raise ValueError(f"piece {piece!r} declared no paths, so its changes cannot be told apart: undo the whole run")
-    return list(row["paths"])
-
-
-def restrict(paths: list[str], declared: list[str]) -> list[str]:
-    """The paths that fall under the declared ones (same file or inside a folder). `paths` are real names, as
-    `git ... -z` gives them: nothing is unquoted here, so a name that really starts and ends with a double quote is
-    matched as it is (#1039)."""
-    d = {_norm(x) for x in declared}
-    return [f for f in paths if _under(_norm(f), d)]

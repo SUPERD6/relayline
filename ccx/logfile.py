@@ -5,11 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import sys
 import time
 from pathlib import Path
-
-from . import hooktimeout
 
 
 def append_separator(path: Path) -> str:
@@ -98,15 +95,6 @@ def collect_lines(lines, collect) -> int:
         if not collect(record):
             bad += 1
     return bad
-
-
-def say_skipped(what: str, errors: list[str]) -> None:
-    """One stderr line per error type for the damaged records of one batch: type names and counts, never content."""
-    for name in dict.fromkeys(errors):
-        n = errors.count(name)
-        said = f"a damaged {what} was" if n == 1 else f"{n} damaged {what}s were"
-        print(f"ccx: {said} skipped ({name})", file=sys.stderr)
-        hooktimeout.note(name, f"damaged {what}", n)
 
 
 def replace(tmp: Path, dst: Path) -> None:

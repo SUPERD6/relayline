@@ -220,8 +220,8 @@ def test_ledger_row_marks_a_skipped_review():
 
 def test_autonomy_says_skipped_not_failed():
     import inspect
-    from ccx import autonomy
-    assert "skipped as clean" in inspect.getsource(autonomy)
+    from ccx import automerge
+    assert "skipped as clean" in inspect.getsource(automerge)
 
 
 def test_ui_shows_skipped_neutral_with_text():

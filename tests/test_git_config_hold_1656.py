@@ -19,7 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import cli, delegate, gitconfig, holds, ledger, runners, ui, workspace  # noqa: E402
+from ccx import cli, delegate, gitconfig, holds, ledger, receipt, runners, ui, workspace  # noqa: E402
 from ccx.commands import workqueue  # noqa: E402
 from ccx.config import Paths, paths  # noqa: E402
 from test_ccx import Env  # noqa: E402
@@ -278,7 +278,7 @@ class TestTheRunEndsThere(Held):
             hint, page = delegate.env_hint(rec), ui._act(rec, None, time.time(), None)
             self.assertIn(has, hint)
             self.assertNotIn(lacks, hint)
-            self.assertIn(has.replace("`", ""), delegate._next(rec))
+            self.assertIn(has.replace("`", ""), receipt._next(rec))
             what, (why, values) = page["what"], page["why"]
             for lang in ("zh", "en"):
                 text = words[lang][why].format(**values)
@@ -428,7 +428,8 @@ class TestTheRunEndsThere(Held):
         out = json.loads(self.ccx("q", "run", "--max", "2", env=self.plant).stdout)
         self.assertTrue(any(r.get("worktree") for r in out["results"]), out)
         self.assertFalse([r for r in out["results"] if r.get("status") == "done"], out)
-        self.no_git()
+        # no `no_git` here: what one sub-agent wrote is found when its turn ends, and the git ccx starts for the other
+        # piece just before that can meet it (docs/features.md)
 
     def test_the_desk_and_the_page_ask_the_person(self):
         out, _ = self.go("--review", "off")

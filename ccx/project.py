@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import memory
+from .handoff_files import HANDOFF_BULLET, HANDOFF_KEEP, _HEAD, _order, _seen, is_first_heading
+from .osproc import git_exe
 from .runners import git_exe
 
 CONTEXT_TEMPLATE = """# 项目上下文 / Project context
@@ -69,16 +71,53 @@ class ProjectPaths:
         return self.root / ".ccx" / "inbox"
 
 
-def find_root(start: Path | None = None) -> Path | None:
-    """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees)."""
+@dataclass(frozen=True)
+class GitDirs:
+    """What git said about a folder: the shared git dir (main checkout's `.git` in a worktree) and this working
+    tree's top; None where git gave no answer (not a repo, inside `.git` itself). `error`: git could not be run or
+    did not answer in time (OSError, TimeoutExpired), kept so a caller that used to see it still records it."""
+    cwd: Path
+    common: Path | None
+    top: Path | None
+    error: BaseException | None = None
+
+
+def _rev_parse(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run([git_exe(cwd), "rev-parse", *args], cwd=cwd, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=20)
+
+
+def git_dirs(start: Path | None = None) -> GitDirs:
+    """One git process for both answers the session start needs (#1678): find_root wants the common dir, the relay
+    hint the top, the task-checkpoint lines either. Inside `.git` git prints the common dir and then fails on
+    `--show-toplevel`; that line still counts, as it did when it was asked alone. Any other answer that is not two
+    absolute paths (git before 2.31 does not know --path-format and prints it back, and gives the common dir
+    relative) is asked again the old way, one question at a time."""
     cwd = (start or Path.cwd()).resolve()
     try:
-        r = subprocess.run([git_exe(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=cwd,
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           stdin=subprocess.DEVNULL, timeout=20)
-        common = Path(r.stdout.strip()) if r.returncode == 0 else None
-    except (OSError, subprocess.TimeoutExpired):
-        common = None
+        r = _rev_parse(cwd, "--path-format=absolute", "--git-common-dir", "--show-toplevel")
+        lines = [x.strip() for x in r.stdout.splitlines() if x.strip()]
+        absolute = [Path(x).is_absolute() for x in lines]
+        if r.returncode == 0 and len(lines) == 2 and all(absolute):
+            return GitDirs(cwd, Path(lines[0]), Path(lines[1]))
+        if r.returncode != 0 and len(lines) == 1 and all(absolute):
+            return GitDirs(cwd, Path(lines[0]), None)          # inside `.git`
+        if r.returncode != 0 and not lines:
+            return GitDirs(cwd, None, None)                    # not a repository
+        c = _rev_parse(cwd, "--git-common-dir")                # an older git: the old questions
+        t = _rev_parse(cwd, "--show-toplevel")
+        common = (cwd / c.stdout.strip()).resolve() if c.returncode == 0 and c.stdout.strip() else None
+        top = Path(t.stdout.strip()) if t.returncode == 0 and t.stdout.strip() else None
+        return GitDirs(cwd, common, top)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return GitDirs(cwd, None, None, e)
+
+
+def find_root(start: Path | None = None, *, git: GitDirs | None = None) -> Path | None:
+    """Nearest folder with .ccx/context.md, stopping at the repo top (main worktree for worktrees). `git`: the
+    answer of an earlier `git_dirs` for the same folder, so no second git process runs."""
+    cwd = (start or (git.cwd if git else None) or Path.cwd()).resolve()
+    common = (git if git is not None and git.cwd == cwd else git_dirs(cwd)).common
     candidates = [cwd, *cwd.parents]
     if common and common.name == ".git":
         candidates.append(common.parent)
@@ -228,9 +267,6 @@ def handoff(root: Path, by: str, to: str, text: str) -> dict:
     return result
 
 
-_HEAD = re.compile(r"<!-- ccx:handoff from=(\S+) to=(\S+) ts=(\S+) -->")
-
-
 def _adopt_legacy_latest(root: Path, hist: Path) -> None:
     """A .ccx/handoff.md that ccx wrote before handoffs/ existed has no copy there, so the "unedited ccx copy"
     test would call it hand-written and never update it again. While handoffs/ is still empty and handoff.md
@@ -345,14 +381,6 @@ def _seen_in(val, name: str, ts: str) -> bool:
     if isinstance(val, list):
         return name in val
     return isinstance(val, str) and ts <= val        # old format: the last timestamp shown
-
-
-def _seen(root: Path) -> dict:
-    f = root / ".ccx" / "handoff.seen.json"
-    try:
-        return json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
-    except json.JSONDecodeError:
-        return {}
 
 
 _handoff_commit = None      # what `commit_handoff` still has to mark as shown (#1502)
@@ -522,12 +550,6 @@ def _not_in_text(root: Path, me: str, todo: list, shown: str, advance: bool, lat
         return ""
 
 
-def _order(f: Path) -> tuple[str, int]:
-    """Time order of handoff files: name, then the -2, -3 ... of a second handoff in the same second."""
-    m = re.match(r"(.*?)(?:-(\d+))?$", f.stem)
-    return m.group(1), int(m.group(2) or 1)
-
-
 def _first_line(text: str) -> str:
     """What a handoff is about, in one line: its first line of text that is not a heading or ccx's own note."""
     for line in text.splitlines():
@@ -539,26 +561,8 @@ def _first_line(text: str) -> str:
 
 HANDOFF_WHOLE = 2000      # shorter handoffs are shown whole at session start
 HANDOFF_OLDER_MAX = 5     # cap older unseen handoff one-liners at session start (#1500)
-# sections a new lead needs to start; finished "- [x]" items are left out
-HANDOFF_KEEP = ("next", "stopped", "open question", "key file", "note", "rule", "todo", "to-do",
-                "接下来", "下一步", "待办", "停在", "未解决", "问题", "关键文件", "注意", "规则",
-                "未决定", "待决定", "undecided", "open decision", "pending decision")   # not yet decided: still open
-
-# What was decided and what must still be obeyed: shown first and kept out of the length cut (a long handoff used
-# to lose its "Decisions" section entirely). English words match whole words, so "disagreed" is not "agreed".
-_FIRST_EN = re.compile(r"\b(?:decisions?|constraints?|must[- ]keep|agreed)\b", re.I)
-_FIRST_ZH = ("决定", "约定", "约束", "必须保留", "已定")
-HANDOFF_FIRST_CAP = 3000  # their own budget (about 750 tokens), apart from `limit`; cut per item, with a note
-# one list item per line: "- x", "* x", "+ x", "1. x", "1) x", "1、x" (also used to number the items, #1258)
-HANDOFF_BULLET = re.compile(r"^(\s*)(?:[-*+]\s+|\d{1,3}(?:[.)]\s+|[、．]\s*))(.*\S)\s*$")
-
-
-def is_first_heading(heading: str) -> bool:
-    """A "## " heading of a decision / constraint / must-keep section; "not decided yet" ones are open questions."""
-    low = heading.lower()
-    if any(k in low for k in HANDOFF_KEEP[-5:]):
-        return False
-    return bool(_FIRST_EN.search(heading)) or any(k in heading for k in _FIRST_ZH)
+# decisions and constraints: their own budget (about 750 tokens), apart from `limit`; cut per item, with a note
+HANDOFF_FIRST_CAP = 3000
 
 
 def handoff_entries(lines: list[str]) -> list[str]:

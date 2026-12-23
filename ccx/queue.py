@@ -709,7 +709,7 @@ def note_resume(p, parent: str, child: str, *, publish=None) -> None:
     if not _is_run_id(parent) or not _is_run_id(child):
         raise ValueError("cannot record an invalid resume identifier")
     # A decision can lock the parent before it knows the child exists. Take that same
-    # lock before sessionguard.start takes the archive lock, as verify_locked does.
+    # lock before archive.start_resumed takes the archive lock, as verify_locked does.
     with verdicts.verdict_lock(p, parent):
         if publish is not None:
             publish()
@@ -937,8 +937,8 @@ def _maybe_rejected(p, q: dict) -> bool:
 
 
 def _run_ok(record: dict) -> bool:
-    """The `ok` of the run's receipt, as delegate.compact gives it (why_stop asks for it)."""
-    from .delegate import exit_ok
+    """The `ok` of the run's receipt, as receipt.compact gives it (why_stop asks for it)."""
+    from .assessment import exit_ok
     try:
         return (exit_ok(record) and (record.get("result") or {}).get("status") not in ("blocked", "failed")
                 and record.get("kind") != "env")
