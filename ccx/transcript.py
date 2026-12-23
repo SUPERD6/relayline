@@ -27,7 +27,7 @@ MAX_CHARS = 6000            # about one page (~1.5k tokens); --max-chars to chan
 _EDIT_TOOLS = ("Edit", "Write", "MultiEdit", "NotebookEdit", "edit", "write")       # the tool calls that change a file, in Claude Code and dsh
 _SECRET = re.compile(
     r"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|gh[ousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abp]-[A-Za-z0-9-]{10,}"
-    r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)\S{6,}"
+    r"|(?i:bearer)\s+[A-Za-z0-9._-]{20,}|(?i:(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*)(?:\"[^\"\n]*\"|'[^'\n]*'|\S{6,})"
     r"|\b[0-9a-f]{40,}\b"
     r"|github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])[sr]k_(?:live|test)_[A-Za-z0-9]{10,}|AIza[0-9A-Za-z_-]{30,}"
     r"|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}"
@@ -194,12 +194,17 @@ def read_claude(path: Path) -> dict:
                     d["failed"].append({"cmd": bash[c["tool_use_id"]], "exit": "error", "out": redact(out)[-300:]})
         elif e.get("type") == "assistant":
             texts = [c.get("text") or "" for c in content or [] if isinstance(c, dict) and c.get("type") == "text"]
-            if any(t.strip() for t in texts):
+            if e.get("isApiErrorMessage") and d["final"]:
+                d["cut_by"] = " ".join(t for t in texts if t.strip())
+            elif any(t.strip() for t in texts):
+                d["cut_by"] = ""
+                # #1809: "You've hit your limit" is the tool's notice; what the model said before it stays
                 d["final"] = "\n".join(t for t in texts if t.strip())
                 d["texts"].append(d["final"])
             for c in content or []:
                 if not isinstance(c, dict) or c.get("type") != "tool_use":
                     continue
+                d["cut_by"] = ""                        # it went on
                 name, inp = c.get("name") or "", c.get("input") or {}
                 if name in ("Edit", "Write", "MultiEdit", "NotebookEdit") and inp.get("file_path"):
                     d["files"].append(inp["file_path"])
@@ -596,7 +601,8 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
         "## The person's recent messages\n" + ("\n".join(f"- {u[:600]}" for u in recent) or "(none)")
         + ("\n\nEarlier, first sentences only:\n" + "\n".join(f"- {_first_sentence(u)}" for u in earlier[-8:])
            if earlier else ""),
-        "## Where it stopped (the agent's last conclusion)\n" + ((d["final"] or "(none)")[-1500:]),
+        "## Where it stopped (the agent's last conclusion)\n" + ((d["final"] or "(none)")[-1500:])
+        + (f"\n\nAfter that it was cut off: {redact(d['cut_by'])[:200]}" if d.get("cut_by") else ""),
         "## Files it changed\n" + ("\n".join(f"- {f}" for f in files[-25:]) or "(none recorded)")
         + ("\n\nLast failed commands:\n" + "\n".join(f"- `{x['cmd'][:160]}` (exit {x['exit']}): {x['out'][-160:]}"
                                                      for x in d["failed"][-3:]) if d["failed"] else ""),
