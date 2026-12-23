@@ -59,6 +59,12 @@ happens when a piece fails, a quota runs out or you change your mind: `skills/pr
 Experimental: checked with fake CLIs only (all pieces succeed, one fails, two share a file, one vendor installed);
 whether a real model picks the skill from your sentence has not been measured yet.
 
+**A piece is told what the ones before it left (#1834).** The brief of a piece that waited for others ends with a short
+part ccx writes: for each, how it stands by ccx's own record (check failed or not run, not reviewed, accepted by you), the
+files it changed, and its closing words. Those are another model's words, so they are marked as data, not instructions.
+It holds at most about 2,400 characters, up to 800 of them words of one piece; what is cut names the `ccx show <run>` that
+has it all. One that was redone with `ccx resume` is told as its newest run left it; one taken back with `ccx undo` is said to be undone. Nothing is added to a piece that waited for nobody, or that goes on in its own conversation.
+
 ## Shared ports, databases and files (experimental, #1259)
 
 A piece that starts a server or uses a test database can say so in the plan: `"uses": ["port:3000", "db:app_test"]`

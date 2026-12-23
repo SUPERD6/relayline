@@ -36,6 +36,19 @@ _SECRET = re.compile(
 # a value in quotes, whole; not `"token:"; cd …`, where the quote ends something
 VALUE = r"""(?:\\"[^\s"\\][^"\\\n]*\\"|"(?![\s;&|)]|\$\()(?:\\.|[^"\\\n])*"|'(?![\s;&|)])[^'\n]*')(?:\\''[^'\n]*'|[^\s"',;|&])*"""
 _SECRET_QUOTED = re.compile(r"(?:password|passwd|secret|token|api[_-]?key)\s*[=:]\s*" + VALUE, re.I)
+_NAMED = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
+# secrets as a command line has them, besides those `redact` knows by their looks: `redact(x, *COMMAND_SECRETS)`
+COMMAND_SECRETS = tuple(re.compile(x, re.I) for x in (
+    r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
+    + _NAMED,
+    r"""\s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t]+""" + _NAMED,
+    r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + _NAMED,
+    # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
+    r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s"',;|]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|]+)?)""",
+    # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
+    *(at + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair for at in (r"\s(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
+      for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + _NAMED, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
+    r"(?<=://)[^\s/@]+(?=@)"))
 _ADDED_BLOCKS = re.compile(
     r"<(pasted_content|system-reminder|task-notification|local-command-stdout|local-command-stderr)\b[^>]*>.*?</\1>",
     re.S | re.I,

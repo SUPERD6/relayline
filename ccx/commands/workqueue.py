@@ -10,7 +10,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, gitconfig, grants, holds, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
+from .. import decisions, gitconfig, grants, handdown, holds, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
 from ..assessment import assess, review_word
 from ..budget_hold import Holds, left_of
 from ..config import load_config, paths
@@ -667,7 +667,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         left = (max(0.0, float(it["budget_usd"]) - float(it.get("cost_usd") or 0))   # F11: the cap is what it has left
                 if it.get("budget_usd") is not None else None)
         brief = ((RESUME_NOTE + (_open_issues(p, resume) if wq.is_stopped(it) else "") if resume else "")
-                 + spec["brief"] + decisions.answers(questions))
+                 + spec["brief"]
+                 + ("" if resume else handdown.before(p, wq.load(root), it, root))      # its session has it
+                 + decisions.answers(questions))
         # a plan's or a split's check runs only listed commands; a typed one as typed (ccx/plan_check.py)
         check, not_run, origin = plan_check.for_item(it, cfg, p, root)
         if got is not None:

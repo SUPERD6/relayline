@@ -18,7 +18,7 @@ from .. import folderhold, takeover, whereabouts
 from ..changed import is_test_file
 from ..config import paths
 from ..testrules import edited_before, is_test_settings
-from ..transcript import VALUE, redact, redacted
+from ..transcript import COMMAND_SECRETS as _SECRETS, redact, redacted
 
 # with these the text of the task, or the folder it is done in, comes from somewhere else
 NOT_WITH = ("grant", "proposal", "role", "seat", "fork", "worktree")
@@ -26,19 +26,6 @@ ENV = "CCX_CARRY_ON_SESSION"        # the detached half of `--bg` goes on with t
 PAGE = 20_000                       # characters of the page about where it stood: more than it has, so nothing is cut
 WORDS, ONE = 24_000, 8_000          # characters of the person's own words given on, and of one message
 RAN, LINE = 20, 400                 # of its last commands, and characters of one
-_VALUE = r"""(?P<v>""" + VALUE + r"""|\\?["'][^\s;&|)]\S*|[^\s"',;|]+)"""
-# secrets as a command line has them, besides those `transcript.redact` knows by their looks
-_SECRETS = tuple(re.compile(x, re.I) for x in (
-    r"""(?:pass(?:word|wd|phrase)?|_pwd|secret|token|(?:api|access|private)[_-]?key|credentials?)[\w-]{0,40}["']?[ \t]*[=:][ \t]*"""
-    + _VALUE,
-    r"""\s--?[\w-]{0,40}(?:pass(?:word|wd|phrase)?|secret|token|key)[ \t]+""" + _VALUE,
-    r"""\b(?:mysql(?:dump|admin)?|mariadb|sshpass|docker[ \t]+login)(?=\s)[^\n;|&]*?\s(?-i:-p)[ \t]*""" + _VALUE,
-    # the word before the value may be its scheme (`OAuth …`) or the value itself: both go, an address or option after it stays
-    r"""\bauthorization["']?[ \t]*[=:][ \t]*["']?(?P<v>[^\s"',;|]+(?:[ \t]+(?!https?:|-[a-z][ \t]|--[a-z]|[&>])[^\s"',;|]+)?)""",
-    # NAME:VALUE of `-u`, bare or with the name in quotes, and with both in the same quotes
-    *(at + r"""[ \t=]*(?!\\?["']?[a-z]:[\\/])""" + pair for at in (r"\s(?:(?-i:-u)|--(?:proxy-)?user)", r"\bcurl(?=\s)[^\n;|&]*?\s(?-i:-U)")
-      for pair in (r"""(?:"[^"\n]*"|'[^'\n]*'|[^\s:"'])+:""" + _VALUE, r"""\\?(?P<q>["'])[^\s:"']+:(?P<v>[^"'\n]+)""")),
-    r"(?<=://)[^\s/@]+(?=@)"))
 BY_HAND = ("read it with `ccx handoff --from-transcript {tool} --session {session} --to any --print` and give the task "
            "to `ccx run` in your own words")
 
