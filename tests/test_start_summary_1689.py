@@ -182,7 +182,7 @@ class TestTheHook(Base):
                                                     {"name": "b", "path": str(self.work)}]}), encoding="utf-8")
             self.assertIn("2 projects", self.start(peek=True))      # a scan since: counted on the spot
 
-    def test_a_too_old_summary_is_counted_on_the_spot_and_the_upkeep_done_here(self):
+    def test_a_too_old_summary_is_counted_on_the_spot_and_the_upkeep_left_to_the_process(self):
         old = time.time() - ss.STALE_S - 5
         self.summary(at=old, projects={"n": 99, "at": old})
         from ccx import projects
@@ -192,8 +192,8 @@ class TestTheHook(Base):
              mock.patch.object(projects, "load", wraps=projects.load) as load:
             out = self.start()
         load.assert_called()
-        verdicts.assert_called_once()                # the whole upkeep in the hook, as before #1689
-        sched.assert_called_once_with(self.p, counts_only=True, s=mock.ANY)      # the process only counts: no upkeep twice
+        verdicts.assert_not_called()                 # the first start after a long break: the coldest disk
+        sched.assert_called_once_with(self.p, counts_only=False, s=mock.ANY)     # the process does the upkeep
         self.assertNotIn("99 projects", out)
         self.assertIn("the background start count is from " + ss.clock(old) + ", over 6 hours old; this start "
                       "counted the projects itself]", out)       # the waiting count's cache was young: not counted
@@ -503,3 +503,12 @@ class TestCounts(Base):
         self.assertFalse(ss.busy(self.p))            # the check itself does not keep it
         self.hold()
         self.assertTrue(ss.busy(self.p))
+
+    def test_a_lock_held_long_after_the_last_process_had_to_give_up_is_another_start_not_a_process(self):
+        then = time.time() - ss.DEADLINE_S - ss.SCHEDULE_GAP_S - 5
+        ss.scheduled_file(self.p).write_text("1", encoding="utf-8")
+        os.utime(ss.scheduled_file(self.p), (then, then))
+        self.hold()                                  # as another start's `busy` holds it for a moment
+        self.assertFalse(ss.busy(self.p))
+        os.utime(ss.scheduled_file(self.p))
+        self.assertTrue(ss.busy(self.p))             # scheduled just now: that one is counting

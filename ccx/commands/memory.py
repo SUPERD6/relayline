@@ -488,8 +488,10 @@ def cmd_mem(a) -> int:
             here = True                       # upkeep in this hook, as before #1689 (`maintain` skips it on peek)
         elif busy:
             here = False
-        else:                                 # late or stale: the upkeep here, the process only counts
-            here = late is not None or stale
+        else:                                 # late: the upkeep here, the process only counts
+            # a summary over 6 h old is the first start after a long break, the coldest disk: the upkeep stays in
+            # the process, which counts again after it anyway (#1760 review)
+            here = late is not None
             started = ss.schedule(p, counts_only=here, s=summary)
             here = not started or here
             # no process for a summary seconds old, and one an earlier start began left without writing (#1746)

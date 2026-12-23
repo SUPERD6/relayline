@@ -25,8 +25,8 @@ What the hook does (`busy`, `late`, `fresh`, `projects_count`):
 - the project count: used while the summary is younger than STALE_S and the catalog file did not change;
   otherwise counted on the spot;
 - the upkeep: left to the process; done in the hook as before when the process cannot be started (or
-  CCX_NO_START_SUMMARY=1), when the summary is older than STALE_S, or when the one scheduled at an earlier start
-  left without writing; the process then only counts.
+  CCX_NO_START_SUMMARY=1), or when the one scheduled at an earlier start left without writing; the process then
+  only counts. A summary older than STALE_S has its numbers counted on the spot, the upkeep still in the process.
 One line (`hint_summary`) says why the summary was not used, and which numbers this start counted itself.
 No model, no network (the benchmark refresh it may start is the same detached download as before)."""
 from __future__ import annotations
@@ -166,7 +166,8 @@ def command(p, counts_only: bool = False) -> tuple[list[str], dict]:
 
 def busy(p) -> bool:
     """The process holds its lock right now (it is still counting). One try, no wait; False when no lock can be
-    had here. Never raises."""
+    had here. A lock held while the last process was scheduled over DEADLINE_S (and a little) ago is another start
+    trying it at the same moment, not a process: that one has given up by now (#1760 review). Never raises."""
     from . import oslock
 
     class Held(Exception):
@@ -175,7 +176,8 @@ def busy(p) -> bool:
         oslock.let_go(oslock.take(p.state / LOCK, 0, Held))
         return False
     except Held:
-        return True
+        at = scheduled_at(p)
+        return at is None or time.time() - at < DEADLINE_S + SCHEDULE_GAP_S     # None: run by hand, or just now
     except (oslock.Unlockable, OSError):
         return False
 

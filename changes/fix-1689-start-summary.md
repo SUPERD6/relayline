@@ -5,8 +5,8 @@
   (`ccx/start_summary.py`, `start-summary.lock`; not the archive worker), started as `ccx mem delta` begins. The
   hook reads what it wrote (the waiting count's cache, `ccx/start-summary.json`), and each count says when it was
   taken. The waiting count is taken again on the spot, as in #1520, when the ledger changed or it is over 10 minutes
-  old; the project count when the catalog changed or the summary is over 6 hours old (then the hook also does the
-  upkeep). While the process still holds its lock the next start starts no second one; it gives up after 5 minutes.
+  old; the project count when the catalog changed or the summary is over 6 hours old (the upkeep stays in the
+  process). While the process still holds its lock the next start starts no second one; it gives up after 5 minutes.
   When the one an earlier start began left without writing, the hook does the upkeep itself. In those cases one line
   says why and which numbers that start counted itself. Its start finds this ccx on its own sys.path (else puts the package's parent first), so ccx/queue.py
   does not hide the standard library's `queue`. `CCX_NO_START_SUMMARY=1` keeps everything in the hook (the tests set
