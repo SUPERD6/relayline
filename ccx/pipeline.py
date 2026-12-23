@@ -20,6 +20,7 @@ from pathlib import Path
 from statistics import median
 
 from . import agents, allowlist, gitconfig, holds, learn, ledger, livecap, roles
+from .assessment import review_word
 from .config import Paths, provider_env, provider_of
 from .pipeline_lock import _Lock
 from .rungs import split_rung
@@ -1109,12 +1110,18 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
                    + (f" (kind {kind_})" if kind_ else "") + (f"; the limit resets at {_when(reset)}" if reset else "")
                    + git_said)
 
+    def marked(build: dict, v: dict, rec: dict) -> dict:
+        """The verdict `v` of the review run `rec`, saying so when it is no independent one."""
+        return rv.stage_review(build, v, rec, reason="preset review stage", by=seat["review"].agent,
+                               usd=round(_usd(rec), 6))
+
     def reviewed(build: dict, rnd: int) -> dict | None:
         name = ("review", "review (again)")[rnd]
         at["stage"] = name
         if name in rs["done"]:                            # `ccx resume`: its verdict stands, and was written back
-            v = rv.verdict(_record(p, rs["runs"][name]).get("result"))
-            made["review"] = v
+            rec = _record(p, rs["runs"][name])
+            v = rv.verdict(rec.get("result"))
+            made["review"] = marked(build, v, rec)
             return v
         failed: list[str] = []
         builds = ("build", "build (fix)")[:rnd + 1]
@@ -1171,14 +1178,14 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
         if rec is None:
             return None
         v = rv.verdict(rec.get("result"))
-        made["review"] = v
+        made["review"] = marked(build, v, rec)
         row = row_of(name)
         row["verdict"] = v["verdict"]
+        row.update({k: made["review"][k] for k in ("independent", "note") if k in made["review"]})     # it does not count
         if check or v["verdict"] == "issues":
             # on the build's record, as `ccx way` does; not a pass without a check: the headline would read it as
             # verified (#917 §7)
-            build["review"] = {**v, "reason": "preset review stage", "by": seat["review"].agent,
-                               "run_id": rec.get("run_id"), "usd": round(_usd(rec), 6)}
+            build["review"] = made["review"]
             _save_record(p, build)
             for r in out["stages"]:                       # its receipt line now says what its record says
                 if r["run_id"] == build.get("run_id"):
@@ -1234,7 +1241,7 @@ def _drive(p: Paths, cfg: dict, out: dict, rs: dict, folder: Path, max_usd: floa
             refs.append(f"## The change (from before the build stage to now)\n{reference(_diff(p, first, max_diff))}")
             v = made.get("review")
             if v:
-                said = "\n".join([f"REVIEW: {v['verdict']}", *(f"- {x}" for x in v.get("issues_full") or v.get("issues")
+                said = "\n".join([f"REVIEW: {review_word(v)}", *(f"- {x}" for x in v.get("issues_full") or v.get("issues")
                                                                 or [])])
                 refs.append(f"## The review\n{reference(_cut(said, REVIEW_CHARS))}")
             brief = DOCS.format(wid=wid, task=task, note=_note(s), patterns=", ".join(pats), refs="\n\n".join(refs))
@@ -1501,7 +1508,7 @@ def receipt_lines(out: dict) -> list[str]:
                f"{' (not checkable)' if s.get('model_check') else ''}" if s.get("actual_model")
                else "unknown")
         cost = f"${s['usd']:.4f}" + (" + unknown" if s.get("missing_cost_n") else "")
-        said = f"  review {s['verdict']}, nothing executed" if s.get("executed") and s.get("verdict") else ""
+        said = f"  review {review_word(s)}, nothing executed" if s.get("executed") and s.get("verdict") else ""
         cont = "  (continued)" if s.get("continued_from") else "  (cut off)" if s.get("cut_off") else ""
         rows.append(f"{s['stage']:<16}{s['who']} (model ran: {ran})  {s['headline']}{said}  {cost}  {s['run_id']}{cont}")
         if "allowed_paths" in s:                          # the docs stage: what it might change and what it did

@@ -540,6 +540,14 @@ class TestStopRequests(Unit):
         self.assertEqual((out["state"], out["stages"][-1]["check"]), ("done", "passed"))
         self.assertEqual(self.n["docs"], 1)
 
+    def test_the_docs_stage_hears_after_a_resume_too_that_the_review_is_not_independent(self):          # #1796
+        self.act["review"] = lambda n, rec, req: self.stop_file(req["pipeline"]["id"]).write_text("x", encoding="utf-8")
+        out = self.go(("build", "review", "docs"))
+        self.assertEqual((out["state"], self.n["docs"]), ("stopped", 0), out.get("why"))
+        self.resume(out["pipeline"])
+        self.assertEqual((self.n["review"], self.n["docs"]), (1, 1))
+        self.assertIn("REVIEW: pass (not independent: counts as not reviewed)", self.briefs[-1][1])
+
     def nothing_to_change(self, out):
         row = out["stages"][-1]
         self.assertEqual((out["state"], row["stage"], row["check"]), ("done", "docs", "passed"), out.get("why"))
