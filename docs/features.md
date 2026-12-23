@@ -1876,8 +1876,12 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     ones these commands, `git submodule` and editors write: it is in no diff, and `ccx undo` does not put it back. Names
     only, never values (#1656). What somebody else, or the check command (an install that sets up hooks), changes in the
     same minutes is named too, and so is a change in a file the config includes (not one
-    behind `includeIf`). Not compared: your global git config, a script in a folder
-    below the hooks folder that a hook calls, and a run whose ccx was killed, closed with `--abandon`, or ended
+    behind `includeIf`). Not compared: your global git config, a script
+    outside the hooks folder itself that a hook calls, the hooks folder `core.hooksPath` names in a repository around the
+    one a run starts in, in another worktree of a submodule, in the main folder of a bare repository or of one with its
+    git folder elsewhere when the run starts in a linked worktree, in a worktree moved by hand (its entry in `.git/worktrees`
+    does not lead to it), or, anywhere but where the run is, behind `includeIf` or with
+    a prefix of git's own (`%(prefix)`), and a run whose ccx was killed, closed with `--abandon`, or ended
     with Ctrl+C during its check or review.
   - Some of those settings make git **start a program by itself** or read from another place: `core.hooksPath`,
     `core.fsmonitor`, `core.sshCommand`, `credential.helper`, an alias, a filter, diff or merge driver, `include.path`,
@@ -1887,7 +1891,13 @@ inside the evaluation hub, events excluded by a note, unreadable note or packet 
     and ccx starts **no git and no sub-agent in that repository** (its linked worktrees included) until a person has
     looked. The same goes for the **hooks** git starts with no setting at all (#1674): a file added, changed or taken
     out in `.git/hooks` or in the folder `core.hooksPath` names, samples aside, is named as `hooks/<name>`; and for the
-    settings and hooks of the submodules (kept in `.git/modules` or elsewhere) and of any other repository the index names, which `git status` out here goes into. Installing hooks
+    settings and hooks of the submodules (kept in `.git/modules` or elsewhere) and of any other repository the index names, which `git status` out here goes into.
+    The folder is looked up in every working tree of the repository the run is in and in their submodules: a relative
+    `core.hooksPath` is another one in each (the one of your global config counts even where a repository has its own). A hook that one of these folders of the same repository had before the run,
+    word for word, does not count: `npm install` with husky in a new worktree stops nothing. husky's hooks only call the
+    scripts in `.husky/`, which each working tree has its own of: those are files of the project, so look at them in the
+    diff (another working tree's: with `git status` there). Where the hooks are files of the
+    project (`core.hooksPath = .githooks`), another version of one, by a change of branch in any of these working trees or in a new one, stops a run too. Installing hooks
     (`pre-commit install`, `git lfs install`) stops a run once. Open the file `ccx held` names, most often `.git/config`, in an editor (run no git there before), put right what you do not want, and type
     `ccx held --kind git --ok` in a terminal; `ccx resume <run>` then goes on and checks the work. An agent cannot say it for
     you: the command wants a terminal with no agent around it. When ccx can write nowhere in its hub that it stopped (a

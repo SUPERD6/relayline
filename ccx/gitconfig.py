@@ -24,7 +24,7 @@ import stat
 import struct
 import subprocess
 import sys
-from collections.abc import Set
+from collections.abc import Iterable, Set
 from contextlib import suppress
 from pathlib import Path
 
@@ -77,6 +77,9 @@ class State(dict):
     leads: dict[Path, Dirs | None] = {}     # the other working trees of that repository (holds.leads)
     hooks: dict[Path, Hooks | None] = {}    # hooks folder -> what is in it; None when it cannot be read
     hooks_at: Path | None = None    # the folder git takes (core.hooksPath)
+    hooks_of: dict[Path, Path] = {} # a folder core.hooksPath names, in any working tree -> the shared git folder there
+    hooks_all: str = ""             # core.hooksPath for every repository: the person's own config, the system's
+    trees: dict[Path, bool] = {}    # every working tree of these repositories -> has it a `.git`
     modules: dict[Path, bytes | None] = {}  # a submodule's config file as it is; git reads it only once it changed
 
 
@@ -166,32 +169,33 @@ def _real_folder(path: Path) -> bool:
     return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_file_attributes", 0) & 0x400
 
 
-def _trees(taken: tuple[Path, Path, Path] | None) -> list[tuple[Path, Path]]:
-    """(folder, its own git folder) of every working tree of the repository git takes."""
+def _trees(taken: tuple[Path, Path, Path] | None) -> list[tuple[Path, Path, Path]]:
+    """(folder, the shared git folder, its own one) of every working tree of the repository git takes."""
     if not taken:
         return []
-    top, common, own = taken
-    out = [(top, own), *([(common.parent, common)] if common.name == ".git" else [])]
+    common = taken[1]
+    out = [taken, *([(common.parent, common, common)] if common.name == ".git" else [])]
     for linked in common.glob("worktrees/*"):
         with suppress(OSError, ValueError):
-            out.append(((linked / holds.path_in(linked / "gitdir")).parent, linked))
+            out.append(((linked / holds.path_in(linked / "gitdir")).parent, common, linked))
     return out
 
 
-def _submodules(cwd: Path, all_of_them: list[Dirs]) -> tuple[list[Path], list[Path]]:
-    """(the git folders of the submodules and of theirs, the `.git` of those that have files here): first those the
-    working trees have, wherever their git folder is, then all that git keeps in `modules/` (a name can have slashes)."""
+def _submodules(cwd: Path, all_of_them: list[Dirs]) -> tuple[list[Path], list[Path], list[tuple[Path, Path, Path]]]:
+    """(the git folders of the submodules and of theirs, the `.git` of those that have files here, the working trees of
+    all as in `_trees`): first those the working trees have, wherever their git folder is, then all that git keeps in
+    `modules/` (a name can have slashes)."""
     found: set[Path] = set()
     places: list[Path] = []
-    trees, seen = [], set()
+    trees, seen = [], {}
     with suppress(OSError, ValueError, RuntimeError):
         trees = _trees(holds.repo_dirs(cwd))
-    for tree, own in trees:                                  # grows while it is gone through
+    for tree, common, own in trees:                          # grows while it is gone through
         with suppress(OSError, ValueError, RuntimeError):
             tree = tree.resolve()
-            if tree in seen:
+            if (tree, own) in seen:                          # two entries can name one folder
                 continue
-            seen.add(tree)
+            seen[tree, own] = (tree, common, own)
             links = [x for f in (own / "index", *own.glob("sharedindex.*")) for x in _index_links(_bytes(f) or b"")]
             for path in dict.fromkeys([*links, *_values(b"path", _bytes(tree / ".gitmodules") or b"")]):
                 with suppress(OSError, ValueError, RuntimeError):       # one that leads nowhere hides no other
@@ -200,7 +204,7 @@ def _submodules(cwd: Path, all_of_them: list[Dirs]) -> tuple[list[Path], list[Pa
                         places.append(inner / ".git")
                         dirs = holds.follow(inner / ".git")
                         found.update(dirs)
-                        trees.append((inner, dirs[1]))
+                        trees.append((inner, *dirs))
     kept = {*found, *(x for dirs in all_of_them for x in dirs)}
     for common, _ in all_of_them:
         with suppress(OSError, ValueError, RuntimeError):    # a run can write where this leads: into a closed folder
@@ -215,7 +219,7 @@ def _submodules(cwd: Path, all_of_them: list[Dirs]) -> tuple[list[Path], list[Pa
                 todo.append(Path(top) / "modules")
                 folders.clear()
             folders[:] = [x for x in folders if _real_folder(Path(top, x))]
-    return sorted(found), places
+    return sorted(found), places, list(seen.values())
 
 
 def _own_places(modules: dict[Path, bytes | None]) -> list[Path]:
@@ -243,9 +247,23 @@ def _hook_files(folder: Path) -> Hooks | None:
     return out
 
 
-def _hooks(all_of_them: list[Dirs], modules: list[Path], taken: Path | None) -> dict[Path, Hooks | None]:
+def _hooks(all_of_them: list[Dirs], modules: list[Path], named: Iterable[Path]) -> dict[Path, Hooks | None]:
     folders = [*(common / "hooks" for common, _ in all_of_them), *(x / "hooks" for x in modules)]
-    return {f: _hook_files(f) for f in dict.fromkeys([*folders, *([taken] if taken else [])])}
+    return {f: _hook_files(f) for f in dict.fromkeys([*folders, *named])}
+
+
+def _named_hooks(now: State, trees: list[tuple[Path, Path, Path]]) -> dict[Path, Path]:
+    """`hooks_of`: a relative core.hooksPath is another folder in every working tree, and a submodule has its own
+    setting. As git does, by the path as it is written: it can go through a link that leads elsewhere later."""
+    out: dict[Path, Path] = {}
+    for tree, common, own in trees:
+        paths = [now.hooks_all]
+        for f in dict.fromkeys(_files(common, own)):
+            paths += [v[1:] for v in (now.get(f) or {}).get("core.hookspath", [])]
+        for path in filter(None, paths):
+            with suppress(OSError, ValueError, RuntimeError):
+                out.setdefault(tree / os.path.expanduser(path), common)
+    return out
 
 
 def _bytes(path: Path) -> bytes | None:
@@ -272,6 +290,13 @@ def _ask(cwd: Path) -> tuple[Dirs | None, Path | None]:
     except (OSError, ValueError, RuntimeError):
         pass
     return None, None
+
+
+def _ask_all(cwd: Path) -> str:
+    """core.hooksPath as git takes it where no repository is around: a repository's own setting hides that one."""
+    r = subprocess.run([exe_path("git"), "config", "--get", "-z", "--type=path", "core.hooksPath"], cwd=cwd.anchor or None,
+                       capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=20)
+    return os.fsdecode(r.stdout.rstrip(b"\0")) if r.returncode == 0 else ""
 
 
 def _same(a: Dirs | None, b: Dirs | None) -> bool:
@@ -314,22 +339,30 @@ def state(cwd: Path) -> State | None:
     except (OSError, subprocess.SubprocessError):
         return None
     out.taken, out.ids = taken, holds.ids_of(taken or ())
-    subs, places = _submodules(cwd, all_of_them)
+    subs, places, trees = _submodules(cwd, all_of_them)
     out.modules = {f: _bytes(f) for x in subs for f in _files(x, x)[:2] if f not in out}
     out.leads = holds.leads(taken[0], [*places, *_own_places(out.modules)]) if taken else {}
     try:
-        # one that includes another file: a change there counts, too
-        out |= {f: _read(f) for f, text in out.modules.items() if text is None or b"include" in text.lower()}
+        # one that includes another file: a change there counts, too. And one that says where its hooks are
+        out |= {f: _read(f) for f, text in out.modules.items()
+                if text is None or any(x in text.lower() for x in (b"include", b"hookspath"))}
     except (OSError, subprocess.SubprocessError):
         return None
     out.hooks_at = None
     try:
         out.asked, out.hooks_at = _ask(cwd)
+        out.hooks_all = _ask_all(cwd)
     except holds.Held:
         pass                                             # nothing goes on here either way
     except (OSError, subprocess.SubprocessError):
         return None if out else out                      # without git there is nothing to compare outside a repository
-    out.hooks = _hooks(all_of_them, subs, out.hooks_at)
+    out.trees = {tree: os.path.lexists(tree / ".git") for tree, *_ in trees}
+    out.hooks_of = _named_hooks(out, trees)
+    if out.hooks_at and taken and out.hooks_at != taken[0] / "hooks":       # git knows more: `includeIf`, say
+        out.hooks_of.setdefault(out.hooks_at, taken[0])
+    # for a repository made during the run
+    mine = Path(os.path.realpath(cwd), out.hooks_all) if out.hooks_all and not taken else None
+    out.hooks = _hooks(all_of_them, subs, [*filter(None, (out.hooks_at, mine)), *out.hooks_of])
     return out
 
 
@@ -397,7 +430,8 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
                 else:
                     led |= {*dirs}
             look |= {f: {} for f in _worktrees(before.taken) if f not in look}
-    subs = sorted({*_submodules(cwd, all_of_them)[0], *led}) if cwd else []
+    found, _, trees = _submodules(cwd, all_of_them) if cwd else ([], [], [])
+    subs = sorted({*found, *led}) if cwd else []
     modules = {**{f: b"" for x in subs for f in _files(x, x)[:2] if f not in look}, **before.modules}
     for path, text in modules.items():
         if path not in look and _bytes(path) != text:        # unchanged, git need not read it
@@ -446,19 +480,30 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
                     see(path)
                 elif not only_risky:
                     names.add(_shown(k))
-    there = _hooks(all_of_them, subs, before.hooks_at)
+    # once more, for a working tree made during the run, or one that takes its hooks from elsewhere now: git starts what is
+    # there as well, and the next run takes it for known
+    after.hooks_all = before.hooks_all
+    hooks_of = _named_hooks(after, trees) | before.hooks_of
+    there = _hooks(all_of_them, subs, [*filter(None, [before.hooks_at]), *hooks_of])
+    gone = [tree for tree, had in before.trees.items() if had and not os.path.lexists(tree / ".git")]
     for folder in {**before.hooks, **there}:
         if not os.path.lexists(folder.parent):               # that repository is gone
             continue
+        # that working tree is (an empty folder stays of a submodule): so are its hooks, but a new one there counts
+        left = folder != before.hooks_at and any(folder.is_relative_to(tree) for tree in gone)
         old, new = before.hooks.get(folder) or {}, there[folder] if folder in there else _hook_files(folder)
-        place = folder.parent if folder.name == "hooks" and os.path.isdir(folder.parent / "objects") else None
+        common = hooks_of.get(folder)
+        place = folder.parent if folder.name == "hooks" and os.path.isdir(folder.parent / "objects") else common
         if new is None:
             if before.hooks.get(folder, {}) is not None:
                 risky.add(UNREADABLE)
                 look_at.append((folder, place))
             continue
         for name in sorted({*old, *new}):
-            if old.get(name) != new.get(name):
+            # the very same one was in another of them before this run: it is installed in this one, too
+            if old.get(name) != new.get(name) and not (left and name not in new) and not (common and name in new and any(
+                    (before.hooks.get(f) or {}).get(name) == new[name]
+                    for f, c in before.hooks_of.items() if c == common)):
                 risky.add(f"hooks/{name if PLAIN.fullmatch(name) else '…'}")
                 look_at.append((folder / name, place))
     if cwd and not risky:                                # git is asked only where nothing speaks against starting it
@@ -535,7 +580,7 @@ def note(out: dict, names: list[str] | None, held: list[str] | None = None) -> N
 
 
 def said(names: list[str]) -> str:
-    return (f"git_config: the repository's git config changed during this run ({holds.listed(names)}); it "
+    return (f"git_config: the repository's git config or hooks changed during this run ({holds.listed(names)}); it "
             "is in no diff and `ccx undo` does not put it back: look at it before you run git here")
 
 

@@ -394,6 +394,192 @@ class TestWhatCounts(Hooks):
         self.assertFalse([x for x in asked if "modules" in str(x)], asked)
 
 
+class TestTheFolderASettingNames(Hooks):
+    """core.hooksPath of a submodule, or one that is relative and so another folder in every working tree."""
+
+    def worktree(self, name="wt"):
+        wt = self.top / name
+        git(self.work, "worktree", "add", "-q", str(wt))
+        return wt
+
+    def test_of_a_submodule(self):
+        lib, own = self.lib()
+        git(lib, "config", "core.hooksPath", ".husky/_")
+        self.hook(lib / ".husky" / "_", "h")
+        with self.seen("hooks/post-index-change"):
+            self.hook(lib / ".husky" / "_", "post-index-change")
+        self.assertEqual(Path(self.look[0]), (lib / ".husky" / "_" / "post-index-change").resolve())
+        git(lib, "config", "--unset", "core.hooksPath")
+        extra = self.top / "extra"
+        extra.write_text("[core]\n\thooksPath = other\n", encoding="utf-8")
+        git(lib, "config", "include.path", extra.as_posix())
+        with self.seen("hooks/post-checkout"):
+            self.hook(lib / "other", "post-checkout")
+
+    def test_of_every_other_working_tree(self):
+        git(self.work, "config", "core.hooksPath", ".husky/_")
+        wt, third = self.worktree(), self.worktree("third")
+        for at, to in ((wt, self.work), (self.work, wt), (wt, third)):
+            with self.seen("hooks/post-merge", at=at):
+                self.hook(to / ".husky" / "_", "post-merge", text=f"echo {to.name}")
+
+    def test_an_install_in_a_new_worktree_that_writes_the_same_again_holds_nothing(self):
+        git(self.work, "config", "core.hooksPath", ".husky/_")
+        for name in ("h", "pre-commit"):
+            self.hook(self.work / ".husky" / "_", name)
+        wt, other = self.worktree(), self.worktree("other")
+        for at in (wt, self.work):
+            with self.seen(at=at):
+                for name in ("h", "pre-commit"):
+                    self.hook((wt if at == wt else other) / ".husky" / "_", name)
+        with self.seen("hooks/pre-commit", at=wt):
+            self.hook(wt / ".husky" / "_", text="something else")
+
+    def test_one_in_the_persons_global_config(self):
+        (lib, _), wt = self.lib(), self.worktree()
+        mine = self.top / "global.cfg"
+        mine.write_text("[core]\n\thooksPath = .hk\n[protocol \"file\"]\n\tallow = always\n", encoding="utf-8")
+        for to in (wt, lib):
+            with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(mine)}), self.seen("hooks/post-merge"):
+                self.hook(to / ".hk", "post-merge", text=to.name)
+        git(self.work, "config", "core.hooksPath", ".husky/_")          # hides the global one here, not in the submodule
+        for to in (self.work / ".husky" / "_", lib / ".hk"):
+            with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(mine)}), self.seen("hooks/pre-push"):
+                self.hook(to, "pre-push", text=to.name)
+        with self.seen():
+            self.hook(lib / ".husky" / "_")
+
+    def test_in_a_worktree_made_during_the_run(self):
+        git(self.work, "config", "core.hooksPath", ".husky/_")
+        self.hook(self.work / ".husky" / "_")
+        with self.seen():
+            self.hook(self.worktree("same") / ".husky" / "_")
+        with self.seen("hooks/pre-commit"):
+            self.hook(self.worktree("other") / ".husky" / "_", text="something else")
+
+    def test_in_a_submodule_that_got_its_files_during_the_run(self):
+        lib, _ = self.lib()
+        mine = self.top / "global.cfg"
+        mine.write_text("[core]\n\thooksPath = .hk\n[protocol \"file\"]\n\tallow = always\n", encoding="utf-8")
+        git(self.work, "submodule", "--quiet", "deinit", "-f", "--all")
+        with mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(mine)}), self.seen("hooks/pre-commit"):
+            git(self.work, "submodule", "--quiet", "update", "--init")
+            self.hook(lib / ".hk")
+
+    @posix
+    def test_a_link_on_the_way_that_leads_elsewhere_now(self):
+        git(self.work, "config", "core.hooksPath", ".husky/_")
+        for wt in (self.worktree(), self.work):
+            (wt / ".husky").mkdir()
+            (wt / ".husky" / "_").symlink_to(self.top / "one")
+            other = self.hook(self.top / f"to-{wt.name}", "post-merge", text=wt.name).parent
+            with self.seen("hooks/post-merge"):
+                (wt / ".husky" / "_").unlink()
+                (wt / ".husky" / "_").symlink_to(other)
+
+    def test_in_a_working_tree_without_its_git_file(self):
+        lib, _ = self.lib()
+        git(self.work, "config", "core.hooksPath", "lib/hooks")
+        wt = self.worktree()
+        with self.seen("hooks/post-merge"):
+            (lib / ".git").rename(self.top / "kept")
+            self.hook(lib / "hooks", "post-merge")
+        (self.top / "kept").rename(lib / ".git")
+        with self.seen("hooks/pre-push"):
+            (wt / ".git").unlink()
+            self.hook(wt / "lib" / "hooks", "pre-push")
+
+    def test_other_spellings_of_the_setting_in_a_submodule(self):
+        lib, own = self.lib()
+        text = (own / "config").read_text(encoding="utf-8")
+        for i, line in enumerate(("[core] hooksPath = .hk", "[core]\n\thooksPath = .hk # ours", '[core]\n\thooksPath = ".h"k')):
+            (own / "config").write_text(f"{text}{line}\n", encoding="utf-8", newline="")
+            with self.subTest(line), self.seen("hooks/pre-commit"):
+                self.hook(lib / ".hk", text=str(i))
+
+    def test_a_submodule_that_has_another_ones_git_folder_now(self):
+        lib, _ = self.lib()
+        git(self.work, "submodule", "--quiet", "add", str(self.top / "lib"), "lib2")
+        git(self.work, "commit", "-qm", "lib2")
+        git(self.work / "lib2", "config", "core.hooksPath", ".hk")
+        before = gitconfig.state(self.work)
+        (lib / ".git").write_text("gitdir: ../.git/modules/lib2\n", encoding="utf-8")
+        hook = self.hook(lib / ".hk")
+        self.assertIn(hook.resolve(), [p for p, _ in gitconfig._changes(before, self.work)[2]])
+
+    def test_in_a_working_tree_that_got_the_setting_of_another_one(self):
+        lib, own = self.lib()
+        git(self.work, "config", "extensions.worktreeConfig", "true")
+        wt, third = self.worktree(), self.worktree("third")
+        git(third, "config", "--worktree", "core.hooksPath", ".hk")
+        for at in (wt, lib):
+            with self.seen("alias.x", "hooks/post-merge"):              # another finding hides none
+                git(self.work, "config", "alias.x", f"!{at.name}")
+                git(at, "config", "extensions.worktreeConfig", "true")
+                git(at, "config", "--worktree", "core.hooksPath", ".hk")
+                self.hook(at / ".hk", "post-merge", text=at.name)
+
+    def test_a_repository_made_by_the_run_takes_the_persons_own_hooks(self):
+        mine = self.top / "global.cfg"
+        for said, at in ((self.top / "own").as_posix(), self.top / "own"), (".hk", self.top / "new2" / ".hk"):
+            new = self.top / ("new2" if said == ".hk" else "new")
+            new.mkdir()
+            mine.write_text(f"[core]\n\thooksPath = {said}\n", encoding="utf-8")
+            self.hook(at)
+            with self.subTest(said), mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(mine)}):
+                before = gitconfig.state(new)
+                git(new, "init", "-q")
+                self.assertEqual(gitconfig._changes(before, new)[1], set())
+                self.hook(at, text="something else")
+                self.assertEqual(gitconfig._changes(before, new)[1], {"hooks/pre-commit"})
+
+    def test_two_entries_for_one_worktree(self):
+        git(self.work, "config", "extensions.worktreeConfig", "true")
+        wt, third = self.worktree(), self.worktree("third")
+        for at in (wt, third):
+            git(at, "config", "--worktree", "core.hooksPath", ".hk")
+        entries = self.work / ".git" / "worktrees"
+        for name in "abcdefxyz":                            # read in no order: one of them comes first, most likely
+            (entries / name).mkdir()
+            (entries / name / "gitdir").write_bytes((entries / "wt" / "gitdir").read_bytes())
+        with self.seen("hooks/post-merge"):
+            self.hook(wt / ".hk", "post-merge")
+
+    @posix
+    def test_up_from_a_link(self):
+        git(self.work, "config", "core.hooksPath", "sub/../hk")
+        (self.work / "sub").mkdir()
+        self.hook(self.top / "far" / "hk")
+        (self.top / "far" / "sub").mkdir()
+        with self.seen("hooks/pre-commit"):
+            (self.work / "sub").rmdir()
+            (self.work / "sub").symlink_to(self.top / "far" / "sub")
+
+    def test_hooks_turned_off_or_a_worktree_moved_by_git(self):
+        git(self.work, "config", "core.hooksPath", ".hk")
+        wt = self.worktree()
+        self.hook(wt / ".hk")
+        with self.seen():
+            git(self.work, "worktree", "move", str(wt), str(self.top / "moved"))
+        git(self.work, "config", "core.hooksPath", os.devnull)
+        with self.seen():
+            self.hook(self.top / "moved" / ".hk", text="exit 1")
+
+    def test_a_submodule_without_its_files_holds_nothing(self):
+        lib, _ = self.lib()
+        git(lib, "config", "core.hooksPath", ".githooks")
+        self.hook(lib / ".githooks")
+        with self.seen():
+            git(self.work, "submodule", "--quiet", "deinit", "-f", "--all")
+
+    def test_a_worktree_taken_away_holds_nothing(self):
+        git(self.work, "config", "core.hooksPath", ".husky/_")
+        wt = self.worktree()
+        self.hook(wt / ".husky" / "_")
+        with self.seen():
+            git(self.work, "worktree", "remove", "--force", str(wt))
+
+
 class TestARun(Hooks):
     def test_a_hook_the_sub_agent_wrote_is_not_started(self):
         """The check would run a git command that starts it, and so would the review."""
