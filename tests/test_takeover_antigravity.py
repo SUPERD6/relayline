@@ -228,6 +228,14 @@ class TestHandoff(Base):
         self.assertIn("python -m pytest -q", r.stdout)
         self.assertNotIn("ADDITIONAL_METADATA", r.stdout)
 
+    def test_the_page_leads_to_the_conversation_it_went_on_with(self):
+        self.conversation(user(ASK), step(EDIT), result())
+        seen = self.hub / "ccx" / "takeover-seen.json"
+        seen.parent.mkdir(parents=True, exist_ok=True)
+        seen.write_text(json.dumps({"k": {"from": "claude", "session": "0123-abcd", "by": "antigravity", "by_session": CID,
+                                          "at": time.time()}}), encoding="utf-8", newline="")
+        self.assertIn("--from-transcript claude --session 0123-abcd", self.handoff().stdout)
+
     def test_session_by_id_and_none_found(self):
         self.conversation(user(ASK), step(EDIT), result())
         self.assertEqual(self.handoff("--session", CID).returncode, 0)

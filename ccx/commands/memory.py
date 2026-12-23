@@ -72,7 +72,7 @@ def cmd_handoff(a) -> int:
         if src is None:
             raise ValueError(f"no {a.from_transcript} session file found for {root} (give --session ID)"
                              + _missed(unread))
-        print(_printed(src[1], a.from_transcript, src[0]) + _missed_line(unread))
+        print(_printed(src[1], a.from_transcript, src[0]) + _missed_line(unread) + _way_back(a.from_transcript, a.to))
         return 0
     if not a.to:
         print("ccx handoff: error: the following arguments are required: --to", file=sys.stderr)
@@ -156,12 +156,23 @@ def _printed(text: str, agent: str, f: Path) -> str:
     from .. import sessions
     reader = sessions.of(agent)             # the session's id, as its adapter reads it from the file (#1199 step 4)
     sid = reader.session_id(f) if reader and reader.session_id else ""
+    if not reader and handoff_only(agent):
+        sid = str(handoff_only(agent).read(f).get("session") or "")
     before = takeover.took_over_from(paths(), agent, sid) if sid else None
     if before and takeover.known(before.get("from")) and takeover._SESSION_ID.fullmatch(str(before.get("session"))):
         text += (f"\n\n## Before this session\nIt was opened after {before['from']} session {before['session']} "
                  f"stopped mid-task; the original goal may be there: `ccx handoff --from-transcript {before['from']} "
                  f"--session {before['session']} --to any --print`")
     return head + text
+
+
+def _way_back(first: str, me: str | None) -> str:
+    """How to hand the work to the tool that had it first, once that one can go on again (#1828): a tool that took over
+    may have no ccx skill that says so."""
+    return "" if me in (None, "any", first) else (
+        f"\n\n## To hand it back\nOnly when the person asks for the work to go back to {first}: finish the piece in hand, run "
+        f"`ccx handoff --by {me} --to {first} \"what is done; what is next; what not to do again\"`, and leave the rest "
+        f"to it. A new {first} conversation in this folder is shown it where ccx's start hook is on.")
 
 
 def _missed(unread: list) -> str:

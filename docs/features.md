@@ -977,12 +977,15 @@ there the notice says it cannot tell and asks), one waiting on the
 person's answer, one that only read files, and a stop older than 72 hours say nothing. The notice quotes the person's
 last request there (redacted, one line, marked as data) and gives one read-only command:
 `ccx handoff --from-transcript <tool> --session <id> --to <this tool> --print` (assembles goal, plan, last messages, changed files and
-git state; writes nothing, never starts a model; when that session's first message only said "continue", the goal is taken from the
+git state, and how to hand the work back when the person asks for that, #1828; writes nothing, never starts a model; when that session's first message only said "continue", the goal is taken from the
 session it continued, #1694). The same tool's own earlier conversation counts too when a new one starts: the one starting is left out by the
 id in the hook's input, so a run without one (by hand) looks only at other tools; its own unfinished turn counts
 only once its file was not written for 2 minutes (it may be another window still working), and the notice says it may
 be another window (#1693). So a conversation reopened within 2 minutes of a crash is not told; a later start is, once the
-crashed one is quiet for 30 minutes. A stop on a usage limit or an error is offered at once. Shown once per stopped turn, only when a conversation starts
+crashed one is quiet for 30 minutes. A stop on a usage limit or an error is offered at once. A stop is shown once to a conversation of the tool that stopped and once to one of another tool
+(#1827), whichever opens first. When the first was told of this one stop alone, the second is not told if the first one's tool has handed
+something over to it since (`ccx handoff`, whatever it is about), or if that first conversation has itself stopped midway:
+then that one is shown, and its page leads to the one before. Only when a conversation starts
 (not on `resume` / `compact`), and marked as shown only when it was shown (a start where a handoff to this tool or to
 `any`, or a relay notice, covers it leaves it for the next start); a
 sub-agent ccx started never sees it (a CLI started by hand inside a session is not one). This passes the person's words from one vendor's session to the other's model; switch it
