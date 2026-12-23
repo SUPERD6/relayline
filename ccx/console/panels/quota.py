@@ -1,14 +1,13 @@
 """Quota schema 1. Only numbers, vendors and window names leave this module."""
-from ... import agents
+from ... import agents, quotaview
 from ...quota import _finite, window_minutes, window_name
 
 schema = 1
 
 
 def collect(ctx):
-    from ...ui import quota_view
     sources = {}
-    raw = quota_view(ctx.reader, wait=True, sources=sources)
+    raw = quotaview.quota_view(ctx.reader, wait=True, sources=sources)
     if not isinstance(raw, list):
         raise ValueError
     rows = []

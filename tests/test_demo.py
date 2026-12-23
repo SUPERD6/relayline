@@ -18,7 +18,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from ccx import demo, ui  # noqa: E402
+from ccx import demo, quotaview, ui  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from fakes.ccx_wait import joined_children  # noqa: E402
 
@@ -57,7 +57,7 @@ def built(monkeypatch):
     scopes its environment itself), then pointed at the demo. The own homes are kept to check nothing was written."""
     # whether this machine has these CLIs is no input: none here. The demo still offers its leads (Claude Code, Codex),
     # not dsh (#1199, #1227 review)
-    monkeypatch.setattr(ui, "_lead_ready", lambda agent: False)
+    monkeypatch.setattr(quotaview, "_lead_ready", lambda agent: False)
     own = {k: os.environ[k] for k in HOMES}
     before, env_before = listing(own), dict(os.environ)
     base = demo.new_base()
@@ -184,7 +184,7 @@ def test_receipt_and_token_page_have_every_part(server):
 def test_token_page_keeps_the_receipts_on_a_months_first_day(monkeypatch):
     """Built in the first hour of a month, the month's 36 ledger-only runs are the newest: they are one task on the
     token page (one label), so the hand-made runs stay on its list of 40 (a demo built on a 1st once lost demo-r-ok)."""
-    monkeypatch.setattr(ui, "_lead_ready", lambda agent: agent != "dsh")
+    monkeypatch.setattr(quotaview, "_lead_ready", lambda agent: agent != "dsh")
     t = time.localtime()
     now = time.mktime((t.tm_year, t.tm_mon, 1, 0, 30, 0, 0, 0, -1))
     base = demo.new_base()

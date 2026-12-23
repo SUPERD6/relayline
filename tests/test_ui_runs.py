@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from ccx import board, ledger, reqstats, ui, viewdata
+from ccx import board, ledger, quotaview, reqstats, ui, viewdata
 from ccx.config import Paths
 from ccx.workspace import canonical
 from test_ui import put_run
@@ -239,8 +239,8 @@ def test_daily_quota_endpoint_fresh_stale_unknown_reset_and_probe_errors_are_rea
     p.state.mkdir(parents=True, exist_ok=True)
     (p.state / "quota-refresh.json").write_text(json.dumps({"claude": {"ts": now, "error": "login required <error>"}}), encoding="utf-8")
     scan = mock.Mock(return_value=samples)
-    monkeypatch.setattr(ui, "_codex_rates", scan)
-    monkeypatch.setattr(ui, "_ui_providers", lambda rd: ("remote-provider",))
+    monkeypatch.setattr(quotaview, "_codex_rates", scan)
+    monkeypatch.setattr(quotaview, "_ui_providers", lambda rd: ("remote-provider",))
     monkeypatch.setattr(quota, "claude_readings", lambda p: [])
     probe = mock.Mock(side_effect=AssertionError("GET must not probe"))
     monkeypatch.setattr(quotaprobe, "refresh", probe)
@@ -277,12 +277,12 @@ def test_daily_quota_first_read_and_scan_failure_keep_vendor_rows(server, monkey
         entered.set()
         release.wait(5)
         return []
-    monkeypatch.setattr(ui, "_codex_rates", slow_read)
-    monkeypatch.setattr(ui, "_ui_providers", lambda rd: ("remote-provider",))
+    monkeypatch.setattr(quotaview, "_codex_rates", slow_read)
+    monkeypatch.setattr(quotaview, "_ui_providers", lambda rd: ("remote-provider",))
     monkeypatch.setattr(quota, "claude_readings", lambda p: [])
     monkeypatch.setattr(ui, "leads", lambda *a: [])
     monkeypatch.setattr(ui, "month_view", lambda *a: None)
-    monkeypatch.setattr(ui, "_lead_ready", lambda agent: True)    # a vendor whose CLI is not found gets no row
+    monkeypatch.setattr(quotaview, "_lead_ready", lambda agent: True)    # a vendor whose CLI is not found gets no row
     expected = {"codex", "claude", "gemini", "dsh", "antigravity", "remote-provider"}
     try:
         code, out = request(srv, "/api/quota")
@@ -296,7 +296,7 @@ def test_daily_quota_first_read_and_scan_failure_keep_vendor_rows(server, monkey
     assert {w["agent"] for w in ready} == expected
     assert all(not w["loading"] and w["unknown"] and not w["read_error"] for w in ready)
     srv.reader._timed.pop("quota", None)
-    monkeypatch.setattr(ui, "_codex_rates", mock.Mock(side_effect=OSError("unreadable quota logs")))
+    monkeypatch.setattr(quotaview, "_codex_rates", mock.Mock(side_effect=OSError("unreadable quota logs")))
     failed = quota_result(srv)["quota"]
     assert {w["agent"] for w in failed} == expected
     assert all(not w["loading"] and not w["unknown"] and "unreadable quota logs" in w["read_error"] for w in failed)
@@ -308,7 +308,7 @@ def test_daily_quota_bad_refresh_interval_does_not_break_data(server, monkeypatc
     srv, p, _ = server
     p.user_tiers.parent.mkdir(parents=True, exist_ok=True)
     p.user_tiers.write_text('[quota]\nauto_refresh_min="invalid"\n', encoding="utf-8")
-    monkeypatch.setattr(ui, "_codex_rates", lambda rd: [])
+    monkeypatch.setattr(quotaview, "_codex_rates", lambda rd: [])
     monkeypatch.setattr(quota, "claude_readings", lambda p: [])
     assert all(w["auto_refresh_min"] == 60 for w in quota_result(srv)["quota"])
     assert request(srv, "/api/data")[0] == 200

@@ -215,6 +215,7 @@ views = [
     "desk_reader",
     "leadcost",
     "now",
+    "quotaview",
     "relay_hint",
     "report",
     "tokenflow",
