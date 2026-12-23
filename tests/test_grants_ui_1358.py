@@ -282,7 +282,7 @@ def test_copy_only_in_browser(server, tmp_path, lang, monkeypatch):
     put_run(server.p.hub, "retry", root, kind="timeout")
     put_run(server.p.hub, "queued", root)
     wq.add(root, "Queue", "task")
-    wq.update(root, "q1", status="unverified", run="queued", worktree=True)
+    wq.update(root, "q1", status="unverified", run="queued", worktree=str(tmp_path / "wt"))
     wq.set_budget(root, 10)
     machine_six(root)
     settings.set_setting(server.p, "ui.lang", lang)
