@@ -782,12 +782,6 @@ class _Heartbeat:
                 self._worker.join(timeout=1.0)
 
 
-def _blind_note(n: int) -> str:
-    from .agents.codex_log import UNKNOWN_FORM
-    return (f"{n} session(s) of its own sub-agents record {UNKNOWN_FORM}: no spending cap counts them (nor do "
-            "--max-usd and --max-tokens), and the cost of this attempt is unknown")
-
-
 def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since: float,
                  budget: float | None = None, cwd: Path | None = None):
     """While a sub-agent runs, what its own sub-agents have spent; a reason to stop once over the cap: this
@@ -814,7 +808,7 @@ def _spend_watch(p: Paths, cfg: dict, cli: str, spec: dict, record: dict, since:
             blind[:] = unread
             if unread and not said:
                 said.append(True)
-                print(f"ccx: {record['run_id']}: {_blind_note(len(unread))} (cap: {where})", file=sys.stderr, flush=True)
+                print(f"ccx: {record['run_id']}: {livecap.blind_note(len(unread))} (cap: {where})", file=sys.stderr, flush=True)
             for tot in found.values():
                 usd += learn.price_usd(p, "codex", spec["model"], usage_dict(
                     fresh=max(0, tot["input"] - tot["cached"]), cached=tot["cached"], out=tot["output"]),
@@ -2205,15 +2199,18 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         recovered, partial = None, oc.usage_unsaid and oc.kind in learn.REFUSED_ON_THE_SPOT
         # #1214: a sub-agent that ended mid-run from outside (killed by the system or another program) failed with no
         # final usage line and no price of its own: read back like a stopped one
-        lost = oc.kind == "error" and bool(oc.started_at) and oc.cost_usd is None
         used = any((oc.usage or {}).values())
-        # #1616: one that prints a result and goes on for another turn (Claude) can be stopped by the cap in it: that
-        # result's usage is the first turn's, the cap counted both
-        later_turn = used and agents.get(cli).turns_after_result and oc.kind == "max_usd"
-        # one that ran out of quota on the way may have done a lot before it (Codex names no usage then); refused at once,
+        # #1616, #1734: one that prints a result and goes on for another turn, or for its own sub-agents (Claude), can end
+        # in it: that result's usage is the first turn's.
+        # One that ran out of quota on the way may have done a lot before it (Codex names no usage then); refused at once,
         # nothing is found and it stays at nothing
         refused = oc.kind in ("quota", "capacity")
-        if (oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or lost or refused) and (not used or later_turn):
+        ended_early = oc.kind in ("timeout", "over_budget", "max_usd", "user_stopped") or refused
+        later_turn = (used and agents.get(cli).turns_after_result and (ended_early or oc.kind == "error")
+                      and not livecap.over(cli, so))
+        first = (dict(oc.usage), oc.cost_usd) if later_turn else None
+        lost = oc.kind == "error" and bool(oc.started_at) and (oc.cost_usd is None or later_turn)
+        if (ended_early or lost) and (not used or later_turn):
             # killed before its final usage line: read back what it spent (Claude's transcript, Codex's session file)
             sid = oc.session_id or session
             ch = child_env.get("CLAUDE_CONFIG_DIR")
@@ -2232,7 +2229,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 partial = bool(oc.usage)
             if later_turn:
                 oc.cost_usd = None                  # the first turn's
-                if not recovered[0]:                # no transcript to read: what its stream shows is a lower bound
+                if not (recovered and recovered[0]):        # no transcript to read: what its stream shows is a lower bound
                     oc.usage = livecap.at_least(oc.usage, recover.stream_floor(cli, so))
                     recovered, partial = None, True
         n = len(record["attempts"])
@@ -2252,13 +2249,12 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
         session = oc.session_id or session
         codex_total = None
         blind = getattr(kids_watch, "blind", [])     # its own sub-agents' sessions whose usage cannot be read (#1564)
+        if recovered and recovered[0]:
+            blind = []                          # the last look, below, says it: with_children
         if recovered and cli == "codex":
             codex_total = recovered[1]          # already this attempt's own usage; remember the running total
             if codex_total and oc.session_id:
                 seen[oc.session_id] = codex_total
-            if refused and oc.session_id:           # its own sub-agents', as when it names its usage itself
-                blind = []
-                oc.usage = _add_children(oc.usage, oc.session_id, t0, kids, blind)
         elif cli == "codex" and (oc.usage or same_total):
             codex_total = same_total or _codex_total(oc.usage)
             if resume_id and resume_id in seen and not same_total:
@@ -2292,12 +2288,20 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             except Exception:  # noqa: BLE001 — only refines the estimate
                 req_usages = None
         ae = learn.price_usd(p, to, spec["model"], oc.usage, ts=t0, requests=req_usages) if oc.usage else None
-        if cap and oc.kind == "max_usd" and recovered and recovered[0]:      # the cap counted its own sub-agents too
+        if recovered and recovered[0]:      # its own sub-agents' too, as a normal end has them (#1734)
             missed: list = []
             oc.usage, extra_usd = livecap.with_children(
-                cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids, cap.price, missed)
-            blind, partial = missed or blind, partial or bool(missed)
-            ae = None if ae is None else ae + extra_usd         # no price: unknown, never $0 (#1060)
+                cli, oc.usage, session, cwd, t0, Path(own_home).expanduser() if own_home else None, kids,
+                livecap.pricer(p, to, spec["model"], t0), missed)
+            blind, partial = missed, partial or bool(missed)
+            ae = None if ae is None else ae + extra_usd
+            if missed and first and resume_id:      # that result has the whole session: this attempt's part (#817)
+                from .agents.claude import claude_growth
+                first = claude_growth(*first, prior_total, oc.cumulative_from)
+            if missed and first:            # a lower bound: not below what its first result said, sub-agents in it
+                usd = None if extra else first[1]                   # through a provider: another vendor's prices
+                usd = learn.price_usd(p, to, spec["model"], first[0], ts=t0) if usd is None else usd
+                oc.usage, ae = livecap.at_least(oc.usage, first[0]), None if ae is None else max(ae, usd or 0.0)
         record["attempts"].append({
             "dispatch_id": record["dispatch_id"],
             **({"receipt": record["receipt"]} if "receipt" in record else {}),
@@ -2316,7 +2320,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             "session_id": oc.session_id, "substituted_for": spec.get("substituted_for"),
             **({"recovered": True} if recovered and oc.usage else {}),
             **({"usage_partial": True} if partial else {}),
-            **({"subagents_unread": {"n": len(blind), "note": _blind_note(len(blind))}} if blind else {}),
+            **({"subagents_unread": {"n": len(blind), "note": livecap.blind_note(len(blind))}} if blind else {}),
             **({"permission_denials": oc.permission_denials} if oc.permission_denials is not None else {}),
             **({"codex_total": codex_total} if codex_total else {})})
         if req.mode == "write":
