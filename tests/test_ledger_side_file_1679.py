@@ -336,7 +336,7 @@ class TestADamagedSideFile(SideEnv):
 
     def test_a_row_the_ledger_refuses_is_refused_by_the_side_file_too(self):
         import os
-        row = {"type": "note", "run_id": "s1", "cwd": os.fsdecode(b"/home/caf\xe9") if os.name != "nt" else "\udce9"}
+        row = {"type": "note", "run_id": "s1", "cwd": os.fsdecode(b"/work/caf\xe9") if os.name != "nt" else "\udce9"}
         with self.assertRaises(UnicodeEncodeError):
             self.write_busy(ledger.append_event, row)
         self.assertEqual(self.side_files(), [])
