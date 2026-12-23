@@ -1695,7 +1695,8 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                      "--disable", "plugins"]
         elif cli == "codex":
             # F10/F13: how many at once and which model stay Codex's own choice; ccx narrows them only when the
-            # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24).
+            # lead gave a number or quota is tight (config keys from the Codex config reference, read 2026-10-24), and
+            # names the model whenever security.allowed_models limits Codex.
             # Their tokens are added to this attempt and watched against the cap either way.
             from .tiermodels import ladder
             sp = subagents.plan("codex", spec["model"], req.subagents, learn.known_quota(None, p), ladder(cfg),
