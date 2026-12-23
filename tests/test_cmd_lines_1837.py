@@ -14,15 +14,14 @@ from ccx import cmdline
 ROOT = Path(__file__).resolve().parent.parent
 THREE = "one\ntwo\nthree"
 C, S = r"C:\WINDOWS\system32\cmd.exe", r"C:\a b\bin\ccx.cmd"
-CUT = "only the first line of the text arrived"
-MAYBE = "it cannot be seen whether the whole text arrived"
+CUT = "it cannot be seen whether the whole text arrived"
 
 
 def got(line, *args, raw=""):
     try:
         return cmdline.whole(list(args), line, raw)
     except ValueError as e:
-        return CUT if str(e).startswith(CUT) else MAYBE if MAYBE in str(e) else str(e)
+        return CUT if CUT in str(e) else str(e)
 
 
 @pytest.mark.parametrize("line, args, want", [
@@ -38,17 +37,16 @@ def got(line, *args, raw=""):
     # nothing is cut
     (None, ["now"], ["now"]), ("", ["now"], ["now"]), (C, ["now"], ["now"]), (f'{C} /c ""{S}" now"\r\n', ["now"], ["now"]),
     (f'{C} /c ""{S}" handoff "one two""', ["handoff", "one two"], ["handoff", "one two"]),
-    # the break is in what another batch file was given, which then called ccx.cmd
-    (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', ["now"], ["now"]), (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', [], []),
-    (f'{C} /c ""C:\\ccx\\build.cmd" "{THREE}""', ["now"], ["now"]),
-    # ccx's own part of the line ended before the break
-    (f'{C} /c "ccx mem add "one" && echo "x\ny""', ["mem", "add", "one"], ["mem", "add", "one"]),
-    (f'{C} /c "cd /d C:\\w && ccx mem add "one" 2>&1 && git commit -m "one\n\nmore""', ["mem", "add", "one"], ["mem", "add", "one"]),
-    (f'{C} /c "ccx mem add a^&b & echo "x\ny""', ["mem", "add", "a&b"], ["mem", "add", "a&b"]),
-    (f'{C} /c "ccx now|find "x\ny""', ["now"], ["now"]),
-    # a window that stays open: its later commands see the line it was opened with
-    (f'{C} /k "ccx handoff "one\ntwo""', ["now"], ["now"]), (f'{C} /k "ccx handoff "one\ntwo""', ["handoff"], ["handoff"]),
-    (f'{C} /k "ccx handoff "one\ntwo""', ["handoff", "one"], MAYBE),
+    ("cmd /c \"ccx now\n\"", ["now"], ["now"]), ('cmd /c "cd x && ccx now --x "a b"\n"', ["now", "--x", "a b"], ["now", "--x", "a b"]),
+    # nothing is, perhaps, but that cannot be told from a text with quotes in it, or one that a batch file passed on
+    (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', ["now"], CUT), (f'{C} /c ""C:\\w\\build.cmd" "{THREE}""', [], CUT),
+    (f'{C} /c ""C:\\ccx\\build.cmd" "{THREE}""', ["now"], CUT),
+    (f'{C} /c "ccx mem add "one" && echo "x\ny""', ["mem", "add", "one"], CUT),
+    (f'{C} /c "cd /d C:\\w && ccx mem add "one" 2>&1 && git commit -m "one\n\nmore""', ["mem", "add", "one"], CUT),
+    (f'{C} /c "ccx mem add a^&b & echo "x\ny""', ["mem", "add", "a&b"], CUT),
+    (f'{C} /c "ccx now|find "x\ny""', ["now"], CUT),
+    (f'{C} /k "ccx handoff "one\ntwo""', ["now"], CUT), (f'{C} /k "ccx handoff "one\ntwo""', ["handoff"], CUT),
+    (f'{C} /k "ccx handoff "one\ntwo""', ["handoff", "one"], CUT),
     # a part is lost and cannot be put back for certain
     (f'{C} /c "ccx handoff "one\ntwo" 2>&1"', ["handoff", "one"], CUT),
     (f'{C} /c "ccx handoff "one\ntwo" > log.txt"', ["handoff", "one"], CUT),
@@ -57,28 +55,33 @@ def got(line, *args, raw=""):
     (f'{C} /c "ccx handoff > log "one\ntwo""', ["handoff", "one"], CUT),
     (f'{C} /c "ccx handoff "one" && ccx handoff "one\ntwo""', ["handoff", "one"], CUT),
     (f'{C} /c ""{S}" handoff "say \\"a & b\\"\ntwo""', ["handoff", 'say "a '], CUT),
-    (f'{C} /c "cd /d C:\\w && ccx handoff "say \\"hi\\"\ntwo""', ["handoff", 'say "hi"'], MAYBE),
-    (f'{C} /c "cd x && ccx handoff "at %CD%\ntwo""', ["handoff", "at C:\\w"], MAYBE),
+    (f'{C} /c "cd /d C:\\w && ccx handoff "say \\"hi\\"\ntwo""', ["handoff", 'say "hi"'], CUT),
+    (f'{C} /c "cd x && ccx handoff "at %CD%\ntwo""', ["handoff", "at C:\\w"], CUT),
     (f'{C} /v:on /c "ccx handoff "at !CD!\ntwo""', ["handoff", "at C:\\w"], CUT),
-    (f'{C} /c "(ccx handoff "one\ntwo")"', ["handoff", "one"], MAYBE),
+    (f'{C} /c "(ccx handoff "one\ntwo")"', ["handoff", "one"], CUT),
     # a batch file of the person's own that passes on what it was given
-    (f'{C} /c ""C:\\w\\my.cmd" "{THREE}""', ["handoff", "one"], MAYBE), (f'{C} /c my.cmd "{THREE}"', ["handoff", "note: one --to x"], MAYBE),
-    (f'{C} /c ""C:\\w\\ccx.bat" "{THREE}""', ["handoff", "one"], MAYBE), (f'{C} /c ""C:\\w\\ccx.cmd" "{THREE}""', ["handoff", "one"], CUT),
-    (f'{C} /c my.cmd "\ntwo"', ["handoff", ""], MAYBE), (f'my.cmd "{THREE}"', ["handoff", "one"], MAYBE),
-    (f'{C} /c "cd /d C:\\w && ccx.cmd handoff "{THREE}""', ["handoff", "one"], MAYBE),
+    (f'{C} /c ""C:\\w\\my.cmd" "{THREE}""', ["handoff", "one"], CUT), (f'{C} /c my.cmd "{THREE}"', ["handoff", "note: one --to x"], CUT),
+    (f'{C} /c ""C:\\w\\ccx.bat" "{THREE}""', ["handoff", "one"], CUT), (f'{C} /c ""C:\\w\\ccx.cmd" "{THREE}""', ["handoff", "one"], CUT),
+    (f'{C} /c my.cmd "\ntwo"', ["handoff", ""], CUT), (f'my.cmd "{THREE}"', ["handoff", "one"], CUT),
+    (f'{C} /c "cd /d C:\\w && ccx.cmd handoff "{THREE}""', ["handoff", "one"], CUT),
     (f'{C} /c ""{S}" handoff "50%PATH%\ntwo""', ["handoff", "50C:\\bin"], CUT),
     (f'{C} /c ""{S}" handoff one\ntwo"', ["handoff", "one"], CUT),
     (f'{C} /c ""{S}" handoff "one\ntwo', ["handoff", "one"], CUT),
     (f'{C} /c ""{S}" handoff "one\ntwo""', [], CUT),
     # not in quotes: cmd.exe takes the text itself for commands
     *((f'{C} /c ""{S}" handoff A{x}B\nC"', ["handoff", y], CUT) for x, y in (("->", "A-"), ("&", "A"), ("|", "A"))),
-    (f'{C} /c "cd x && ccx handoff A->B\nC"', ["handoff", "A-"], MAYBE),
-    (f'{C} /c "cd x && ccx handoff "say \\"a & b\\"\ntwo""', ["handoff", 'say "a '], MAYBE),
+    (f'{C} /c "cd x && ccx handoff A->B\nC"', ["handoff", "A-"], CUT),
+    (f'{C} /c "cd x && ccx handoff "say \\"a & b\\"\ntwo""', ["handoff", 'say "a '], CUT),
     # cmd.exe takes a % or ! out of what a batch file passes on, and doubles a ^
-    (f'{C} /c my.cmd "50%\ntwo"', ["handoff", "50"], MAYBE), (f'{C} /c my.cmd "a^b\ntwo"', ["handoff", "a^^b"], MAYBE),
-    (f'{C} /v:on /c "cd x && ccx handoff "done!\ntwo""', ["handoff", "done"], MAYBE),
+    (f'{C} /c my.cmd "50%\ntwo"', ["handoff", "50"], CUT), (f'{C} /c my.cmd "a^b\ntwo"', ["handoff", "a^^b"], CUT),
+    (f'{C} /v:on /c "cd x && ccx handoff "done!\ntwo""', ["handoff", "done"], CUT),
     (f'{C} /v:on /c "ccx handoff "one\ntwo" --cwd !HOME!"', ["handoff", "one"], CUT),
-    (f'{C} /k "ccx handoff "a\ntwo""', ["handoff"], ["handoff"]),
+    # PowerShell writes a quote within a text as it is, and cmd.exe takes what comes then for commands
+    *((f'{C} /c ""{S}" handoff --to claude "{x}""', ["handoff", "--to", "claude", y], CUT) for x, y in (
+        ('say "a & b"\ntwo', "say a"), ('run "x && y" now\ntwo', "run x"), ('"A -> B"\ntwo', "A -"), ('one\nrun "x && y"', "one"))),
+    (f'{C} /c ""{S}" handoff --cwd D:\\R&D "one\ntwo""', ["handoff", "--cwd", "D:\\R"], CUT),
+    (f'{C} /c my.cmd "say "a & b"\ntwo"', ["handoff", "say a"], CUT), (f'{C} /c my.cmd "say \\"a b\\"\ntwo"', ["handoff", 'say "a'], CUT),
+    (f'{C} /c "ccx mem add see\nhttps://example.com"', ["mem", "add", "see"], CUT), (f'{C} /d/s/c "ccx handoff one\ntwo"', ["handoff", "one"], CUT),
 ])
 def test_the_rest_is_put_back_or_it_is_refused(line, args, want):
     assert got(line, *args) == want
@@ -86,9 +89,10 @@ def test_the_rest_is_put_back_or_it_is_refused(line, args, want):
 
 @pytest.mark.parametrize("line, raw, args, want", [
     # a window, or a batch file: the line that started it does not show what ccx was given
-    (C, 'handoff "one', ["handoff", "one"], MAYBE), (f'{C} /c go.cmd', 'handoff "one', ["handoff", "one"], MAYBE),
-    (f'{C} /c "ccx handoff "%TEXT%""', 'handoff "one', ["handoff", "one"], MAYBE),
-    (f'{C} /c my.cmd "x\ny"', 'handoff "of its own', ["handoff", "of its own"], MAYBE),
+    (C, 'handoff "one', ["handoff", "one"], CUT), (f'{C} /c go.cmd', 'handoff "one', ["handoff", "one"], CUT),
+    (f'{C} /c "ccx handoff "%TEXT%""', 'handoff "one', ["handoff", "one"], CUT),
+    (f'{C} /c my.cmd "x\ny"', 'handoff "of its own', ["handoff", "of its own"], CUT),
+    (C, 'handoff "he said \\"hi\\"', ["handoff", 'he said "hi"'], CUT),
     (C, 'handoff "one" two', ["handoff", "one", "two"], ["handoff", "one", "two"]), (C, "", [], []),
     (C, 'now --cwd "C:\\a b\\"', ["now", "--cwd", 'C:\\a b"'], ["now", "--cwd", 'C:\\a b"']),
     (f'{C} /c ""{S}" handoff "5" pipe""', 'handoff "5" pipe"', ["handoff", "5 pipe"], ["handoff", "5 pipe"])])
@@ -115,7 +119,7 @@ def run(*args, **env):
 def test_ccx_stops_before_it_does_anything():
     p = run("handoff", "one", CCX_CMDLINE=f'{C} /c "cd x & ccx handoff "{THREE}""')
     assert p.returncode == 3 and json.loads(p.stdout)["ok"] is False
-    assert MAYBE in json.loads(p.stdout)["error"] and "--file" in p.stdout
+    assert CUT in json.loads(p.stdout)["error"] and "--file" in p.stdout
 
 
 # ---- the real cmd.exe -------------------------------------------------------------------------------------------
@@ -149,8 +153,9 @@ def through(shell, script, text, tmp_path):
                   f"& '{script}' handoff --to claude $t end")
         argv = [exe, "-NoProfile", "-NonInteractive", "-Command", run_it]
     p = subprocess.run(argv, capture_output=True, text=True, encoding="utf-8", timeout=120)
-    assert p.stdout.strip(), (p.returncode, p.stderr)
-    return json.loads(p.stdout)
+    said = p.stdout or "".join(x.read_text(encoding="utf-8") for x in Path.cwd().glob("B*"))      # `> B` in a text: cmd.exe writes there
+    assert said.strip(), (p.returncode, p.stderr)
+    return json.loads(said)
 
 
 @win
@@ -166,6 +171,16 @@ def test_lines_without_a_blank(script, shell, tmp_path):
     """PowerShell puts quotes around them; Python does not, and then it cannot be told where the text ends."""
     got = through(shell, script, "第一行\n第二行", tmp_path)
     assert CUT in got if shell == "CreateProcess" else got == ["handoff", "--to", "claude", "第一行\n第二行", "end"], got
+
+
+@win
+@pytest.mark.parametrize("text", ['say "a & b"\ntwo', 'run "x && y" now\ntwo', 'rename "A -> B"\ntwo', 'one\nrun "x && y"', 'say "hi there"\ntwo'])
+@pytest.mark.parametrize("shell", ["CreateProcess", "powershell", "pwsh"])
+def test_quotes_in_the_text(script, shell, text, tmp_path, monkeypatch):
+    """The shell may drop the quotes, as it does for every program; no line is lost without a word."""
+    monkeypatch.chdir(tmp_path)
+    got = through(shell, script, text, tmp_path)
+    assert CUT in got or got == ["handoff", "--to", "claude", got[3], "end"] and got[3].replace('"', "") == text.replace('"', ""), got
 
 
 @win
@@ -192,28 +207,30 @@ def test_within_a_longer_command_it_is_refused(script, tmp_path):
     other = tmp_path / "other.cmd"
     other.write_text(f'@echo off\r\ncall "{script}" now\r\n', encoding="utf-8")
     p = subprocess.run([str(other), THREE + " ."], capture_output=True, text=True, encoding="utf-8")
-    assert json.loads(p.stdout) == ["now"], p.stdout + p.stderr
+    assert CUT in p.stdout, p.stdout + p.stderr           # nothing was lost, which cannot be told
     other.write_text(f'@echo off\r\ncall "{script}" handoff %*\r\n', encoding="utf-8")
     p = subprocess.run([str(other), THREE + " ."], capture_output=True, text=True, encoding="utf-8")
-    assert MAYBE in p.stdout, (p.stdout, p.stderr)
+    assert CUT in p.stdout, (p.stdout, p.stderr)
     for body, text in (("%*", "50% done\ntwo ."), ("%*", "50%\ntwo ."), ("%*", "a^b\ntwo ."), ("%~1", THREE + " ."), ('"%~1"', "all of it\ntwo ."), ("--to claude %1", 'say "a & b"\ntwo')):
         other.write_text(f'@echo off\r\ncall "{script}" handoff {body}\r\n', encoding="utf-8")
         p = subprocess.run([str(other), text], capture_output=True, text=True, encoding="utf-8")
-        assert MAYBE in p.stdout, (body, text, p.stdout, p.stderr)
+        assert CUT in p.stdout, (body, text, p.stdout, p.stderr)
     other.write_text(f'@echo off\r\ncall "{script}" handoff "%TEXT%" --to "a b"\r\n', encoding="utf-8")
     for text, want in (("one\ntwo", None), ("one two", ["handoff", "one two", "--to", "a b"])):
         p = subprocess.run([str(other)], capture_output=True, text=True, encoding="utf-8", env={**os.environ, "TEXT": text})
-        assert MAYBE in p.stdout if want is None else json.loads(p.stdout) == want, (p.stdout, p.stderr)
-    for command, why in ((f'"{script}" handoff A->B\nC', CUT), (f'cd /d "{tmp_path}" && "{script}" handoff "say \\"a & b\\"\ntwo"', MAYBE),
-                         (f'cd /d "{tmp_path}" && "{script}" handoff "50%\ntwo"', MAYBE)):
+        assert CUT in p.stdout if want is None else json.loads(p.stdout) == want, (p.stdout, p.stderr)
+    for command, why in ((f'"{script}" handoff A->B\nC', CUT), (f'cd /d "{tmp_path}" && "{script}" handoff "say \\"a & b\\"\ntwo"', CUT),
+                         (f'cd /d "{tmp_path}" && "{script}" handoff "50%\ntwo"', CUT)):
         p = subprocess.run(f'cmd.exe /c "{command}"', capture_output=True, text=True, encoding="utf-8", cwd=tmp_path)
         shown = p.stdout + "".join(x.read_text(encoding="utf-8") for x in tmp_path.glob("B"))
         assert why in shown, (command, p.stdout, p.stderr)
     p = subprocess.run(["cmd.exe", "/q"], input=f'"{script}" handoff "one\ntwo"\n"{script}" now\n', capture_output=True, text=True, encoding="utf-8")
-    assert MAYBE in p.stdout and '["now"]' in p.stdout, (p.stdout, p.stderr)
+    assert CUT in p.stdout and '["now"]' in p.stdout, (p.stdout, p.stderr)
     p = subprocess.run(f'cmd.exe /c ""{script}" mem add "one" 2>&1 && echo "x\ny""', capture_output=True, text=True, encoding="utf-8")
-    assert json.loads(p.stdout.splitlines()[0]) == ["mem", "add", "one"], (p.stdout, p.stderr)
+    assert CUT in p.stdout, (p.stdout, p.stderr)
+    p = subprocess.run(f'cmd.exe /c ""{script}" now --x "a b"\n"', capture_output=True, text=True, encoding="utf-8")
+    assert json.loads(p.stdout) == ["now", "--x", "a b"], (p.stdout, p.stderr)
     p = subprocess.run(f'cmd.exe /c ""{script}" handoff "one\ntwo" 2>&1"', capture_output=True, text=True, encoding="utf-8")
     assert CUT in p.stdout, (p.stdout, p.stderr)
     p = subprocess.run(f'cmd.exe /c "cd /d "{tmp_path}" && "{script}" handoff "one\ntwo""', capture_output=True, text=True, encoding="utf-8")
-    assert MAYBE in p.stdout, (p.stdout, p.stderr)
+    assert CUT in p.stdout, (p.stdout, p.stderr)
