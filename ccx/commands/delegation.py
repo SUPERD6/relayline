@@ -14,10 +14,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 
-from .. import allowlist, grants, lanes, learn, ledger, merge, plan_check, quota, router, usage
+from .. import allowlist, grants, lanes, learn, ledger, livecap, merge, plan_check, quota, router, usage
 from ..agents import NAMES, reads_lead
 from ..config import DELEGATE_AGENTS, PROVIDER_AGENTS, TIER_ORDER, load_config, paths
-from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run, verify
+from ..delegate import ModelNotAllowed, Request, check_listed, compact, exit_ok, human_summary, recap, run
 from ..gitstate import SHARED_WHY, STALE_WHY, clean, in_git
 from ..runners import exe_path, find_bin
 from ..rungs import split_rung
@@ -743,8 +743,10 @@ def _run_task(a, admission, held) -> int:
     user_task = _user_task(a, text)
     caller = _caller(a.caller)
     spec = _run_spec(a, text)
-    if person_named_to(caller, a.to, a.force) and not a.proposal and not (proj or a.autonomy):
-        spec["person_to"] = True
+    if person_named_to(caller, a.to, a.force) and not a.proposal:
+        # with --project or --autonomy it is a manager's dispatch, which keeps small work like a lead's (#172): the
+        # refusal then says so, as the same words outside a listed project do start (#1662)
+        spec["managed_to" if proj or a.autonomy else "person_to"] = True
     if dry_run:
         spec["no_ab"] = True                     # a dry run opens no A/B self-run sample
     # what the person named on the command line: the rung reasons say so (#379); it changes no choice
@@ -953,12 +955,14 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
     if req.reviewer:
         from ..review import check_reviewer
         reviewer = check_reviewer(cfg, req)
-    plan, requested, cheap, _, before_budget = first_plan(req, p, cfg, max_escalations(req, cfg))
+    plan, requested, cheap, pv_env, before_budget = first_plan(req, p, cfg, max_escalations(req, cfg))
     if req.route and req.route.get("role_effort_auto"):        # as run() does before its reasons
         from ..roles import effort_receipt
         req.route["role_effort_reason"] = effort_receipt(req.route)
     why = rung_why(req, plan, requested, cheap, before_budget)
-    unpriced = _unpriced_rungs(p, req, plan)
+    minutes = int(cfg["defaults"].get("timeout_sec", 1800)) / 60
+    unpriced = livecap.unpriced(p, req.max_usd, plan, minutes)
+    late = livecap.late(req.max_usd, plan, {k: v[0] for k, v in pv_env.items()}, minutes)
     _out({"dry_run": True, "delegated": False, "to": plan[0]["agent"],
           "planned_first_rung": why["planned_first_rung"], "first_rung": why["first_rung"],
           "rungs": [x["rung"] for x in plan], "mode": req.mode, "rung_why": why,
@@ -967,28 +971,13 @@ def _dry_run(p, cfg: dict, req: Request, route: dict) -> int:
           **({"model_allowlist": req.allowlist_note} if req.allowlist_note is not None else {}),
           # #1060: only with a cap and a rung that has no price (without: no such key, the output as before)
           **({"max_usd_unpriced": unpriced} if unpriced else {}),
+          **({"max_usd_late": late} if late else {}),          # #1616: with a cap and a CLI that reports only at its end
           "route": _shown_route(route),
           "hint": "nothing ran; run the same command without --dry-run to delegate it"})
     human_tail([f"Rung: {reasons_text(why)}", "Cost: $0 (dry run, nothing ran)",
-                *([f"Cap: {unpriced['note']}"] if unpriced else []),
+                *([f"Cap: {x['note']}" for x in (unpriced, late) if x]),
                 "Next: run the same command without --dry-run"])
     return 0
-
-
-def _unpriced_rungs(p, req: Request, plan: list[dict]) -> dict | None:
-    """#1060: with --max-usd set, the rungs of the plan that have no price: their cost is unknown, so the cap holds
-    for the priced part only (the run is not stopped because of it). None without a cap or without such a rung."""
-    if req.max_usd is None:
-        return None
-    from .. import learn
-    bad = [f"{x['agent']}:{x.get('model') or '(default)'}" for x in plan
-           if learn.price_usd(p, x["agent"], x.get("model") or "", {"input_tokens": 1}) is None]
-    if not bad:
-        return None
-    return {"cap": req.max_usd, "unpriced": bad,
-            "note": (f"--max-usd counts only priced attempts; no price for {', '.join(bad)}, so if a run reaches them "
-                     "their cost may be unknown and the cap may not fully hold / "
-                     "走到这些型号时费用可能未知，上限可能只按已知部分计算")}
 
 
 def cmd_send(a) -> int:
@@ -1077,17 +1066,22 @@ def cmd_ask(a) -> int:
     rec = run(req, p)
     c = compact(rec)
     _out({**{k: c.get(k) for k in ("run_id", "agent", "model", "ok", "summary", "open_questions", "tokens", "kind",
-                                   "hint") if k in c or k not in ("kind", "hint")},
+                                   "hint", "for_the_person", "quota_no_switch")
+             if k in c or k not in ("kind", "hint", "for_the_person", "quota_no_switch")},
           **({"note": note} if note else {})})
+    human_tail(c.get("for_the_person", "").splitlines())
     return 0 if c["ok"] else 2
 
 
-def _run_records(p):
+def _run_records(p, unread: list):
+    """Every run record that can be read; `unread` gets the names of the others (#1566)."""
+    patience = ledger.Patience()
     for f in p.runs.glob("*/run.json") if p.runs.exists() else []:
-        try:
-            yield json.loads(f.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
+        rec, why = ledger.look_record(f, patience=patience)
+        if rec is not None:
+            yield rec
+        elif why != ledger.MISSING:
+            unread.append(f.parent.name)
 
 
 def _review_asked(p, row: dict) -> dict:
@@ -1107,18 +1101,36 @@ def _restart_step(p, a, root: Path, step: dict, last: dict, brief: str) -> int:
     first = last.get("first_rung") or ""
     rung = split_rung(first) if first.count(":") >= 2 else ()      # #1223: a model name may hold ':'
     model, effort = (rung[1], rung[2]) if rung and rung[0] == last["to"] else (None, None)
+    from ..takeover_run import inherit, provider
     req = Request(to=last["to"], brief=text, mode=last.get("mode") or "write", cwd=Path(last.get("cwd") or root),
                   caller=_caller(a.caller), task=a.task, step=step["n"],
                   label=last.get("label") or f"{a.task}#{step['n']}",    # the same step: keep its label
-                  model=model, effort=effort, provider=last.get("provider"),
-                  pinned=bool(last.get("pinned")),
+                  model=model, effort=effort, provider=provider(last),
+                  pinned=bool(last.get("pinned")), model_named=bool(model),
                   review=last.get("review_mode") or "auto", reviewer=last.get("reviewer"), reviewer_kept=True)
     # the earlier run's check: a typed one as it was, a plan's resolved again (ccx/plan_check.py::from_record)
     plan_check.take_from_record(req, last, load_config(p))
+    inherit(req, last)
     rec = run(req, p)
     _out(compact(rec) | {"restarted": last["run_id"], "why": "the earlier run was cut off before its session "
                          "started, so there was nothing to resume"})
     return 0 if rec["ok"] else 2
+
+
+def _weaker(p, last: dict, rec: dict, step: int) -> dict:
+    """{"weaker": a sentence} when the agent a person's `ccx task resume` handed the step to is less able than the one
+    that stopped, by the price table; a table that does not rate both says nothing."""
+    try:
+        before = (ledger.load_run(p, last["run_id"]).get("attempts") or [last])[-1]
+    except (OSError, ValueError, KeyError):
+        before = last
+    now = (rec.get("attempts") or [{}])[-1]
+    old, new = (split_rung(r) if r.count(":") >= 2 else () for r in (before.get("rung") or "", now.get("rung") or ""))
+    if not old or not new or not learn.stronger(p, *old, now["rung"]):
+        return {}
+    return {"weaker": f"{now['rung']} did this step and is rated below {before['rung']}, which did it before: look at the "
+                      f"result closely, or give it to a stronger one: ccx run --task {last['task']} --step {step} --to {new[0]} "
+                      "--model ..."}
 
 
 def cmd_task(a) -> int:
@@ -1138,20 +1150,24 @@ def cmd_task(a) -> int:
         _out({"task": a.task, "state": "all steps done", "next": "verify, then checkpoint finish"})
         return 0
     runs = [r for r in ledger.rows(p) if not r.get("type") and r.get("task") == a.task and r.get("step") == nxt["n"]]
+    unread: list[str] = []
     if not runs:
         # a run killed mid-way (closed window, crash) never reached the ledger; its record and session id are on disk
-        runs = sorted((r for r in _run_records(p) if r.get("task") == a.task and r.get("step") == nxt["n"]
-                       and r.get("session_id")), key=lambda r: r.get("ts") or 0)
-    brief = (t.dir / "checkpoint.md").read_text(encoding="utf-8")
-    if not runs:
-        started = sorted((r for r in _run_records(p) if r.get("task") == a.task and r.get("step") == nxt["n"]),
+        started = sorted((r for r in _run_records(p, unread) if r.get("task") == a.task and r.get("step") == nxt["n"]),
                          key=lambda r: r.get("ts") or 0)
-        if started:
-            # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
-            # resume, so start the step again from the person's brief instead of only printing advice
-            return _restart_step(p, a, root, nxt, started[-1], brief)
+        runs = [r for r in started if r.get("session_id")]
+        if unread and started:
+            print(f"ccx: going on from run {(runs or started)[-1]['run_id']}, but a later one may exist: the record of "
+                  f"{', '.join(unread)} cannot be read", file=sys.stderr, flush=True)
+    brief = (t.dir / "checkpoint.md").read_text(encoding="utf-8")
+    if not runs and started:
+        # killed before its agent session began (seen in a real run, killed after 12 s): there is no session to
+        # resume, so start the step again from the person's brief instead of only printing advice
+        return _restart_step(p, a, root, nxt, started[-1], brief)
     if not runs:
-        _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": False,
+        _out({"task": a.task, "step": nxt["n"], "title": nxt["title"], "delegated_before": None if unread else False,
+              **({"unreadable_runs": unread, "why": "whether this step was delegated before is not known: the records "
+                  "of these runs cannot be read; look at `git diff` and at runs/<id>/ first"} if unread else {}),
               "next": f"do step {nxt['n']} yourself, or: ccx run --task {a.task} --step {nxt['n']} \"...\"",
               "brief": brief})
         return 0
@@ -1179,7 +1195,7 @@ def cmd_task(a) -> int:
                       cwd=root, task=a.task, step=nxt["n"], label=last.get("label") or f"{a.task}#{nxt['n']}",
                       **asked)
         rec = run(req, p)
-        out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"}
+        out = compact(rec) | {"handoff": f"{last['to']} -> {to} (quota)"} | _weaker(p, last, rec, nxt["n"])
     else:
         req = Request(to=last["to"], brief=f"Continue step {nxt['n']} ({nxt['title']}) from where you stopped. "
                       "Do not redo finished work.", resume_run=last["run_id"], caller=_caller(a.caller),
@@ -1255,10 +1271,12 @@ def _cmd_verify(a) -> int:
         return 0
     if not a.run_id:
         raise ValueError("give a run id, or --builtin <rung> --b <b> for work your own sub-agent did")
-    from .. import queue
+    from .. import queue, verdicts
     p = paths()
-    result = verify(p, a.run_id, bool(a.ok), a.note, a.reason or "")
-    waits = queue.record_run_verdict(ledger.load_run(p, a.run_id))
+    with verdicts.verdict_lock(p, a.run_id):           # both writes: a verdict given meanwhile comes before or after
+        queue.check_run_verdict(ledger.load_run(p, a.run_id), p)
+        result = verdicts.verify_locked(p, a.run_id, bool(a.ok), a.note, a.reason or "")
+        waits = queue.record_run_verdict(ledger.load_run(p, a.run_id), p=p)
     _out({**result, "not_merged": waits} if waits else result)
     return 0
 
@@ -1346,7 +1364,7 @@ def _pipeline_resume(a, p) -> int:
     given = [flag for flag, on in (
         ("the follow-up text", a.brief), ("--brief-file", a.brief_file), ("--user-task-file", a.user_task_file),
         ("--bg", a.bg), ("--wait", a.wait is not None), ("--env-fixed", a.env_fixed), ("--not-agent", a.not_agent),
-        ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--model", a.model),
+        ("--tier", a.tier != "auto"), ("--from", a.caller), ("--no-escalate", a.no_escalate), ("--no-fallback", a.no_fallback), ("--model", a.model),
         ("--effort", a.effort), ("--budget", a.budget is not None),
         ("--review", a.review), ("--reviewer", a.reviewer), ("--check", a.check), ("--namecheck", a.namecheck)) if on]
     if given:
@@ -1412,7 +1430,7 @@ def _cmd_resume(a, admission=None) -> int:
         from ..delegate import check_resumable, refuse_if_busy
         refuse_if_busy(p, prev, claims=True, not_agent=tuple(getattr(a, "not_agent", None) or ()))
         check_resumable(p, prev)                     # #1215: a run that never had a session, as the child would
-        _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("provider") or prev.get("to"),
+        _check_reviewer(p, a, load_config(p), _caller(a.caller), prev.get("mode"), prev.get("to"),
                         a.reviewer, a.review)
         return _bg_maybe_wait(sys.argv[1:], p, a.wait)
     sweep(p)                            # closes it as interrupted first if its ccx process died mid-run
@@ -1421,6 +1439,7 @@ def _cmd_resume(a, admission=None) -> int:
                   user_task=_user_task(a), before_start=admission.start if admission else None,
                   restart_task=admission.files.get("restart_task") if admission else None,
                   caller=_caller(a.caller), escalate=False if a.no_escalate else None,
+                  fallback=not getattr(a, "no_fallback", False),
                   lead_session=lead_session_id(_caller(a.caller)),     # #1092: none around -> run() keeps the earlier one
                   model=a.model, effort=a.effort, budget_usd=a.budget, review=a.review, reviewer=a.reviewer, check=a.check,
                   max_usd=max_usd(a, load_config(p)),
@@ -1567,7 +1586,7 @@ def cmd_batch(a) -> int:
                     check=check, check_not_run=not_run, check_origin=plan_check.PLAN, check_spec=t.get("check"),
                     review=t.get("review", "auto"), reviewer=t.get("reviewer"), risk=t.get("risk"),
                     cwd=Path(t.get("cwd") or os.getcwd()), caller=caller, label=t.get("id", ""),
-                    task=t.get("task"), step=t.get("step"), **kw)
+                    task=t.get("task"), step=t.get("step"), model_named=bool(t.get("model")), **kw)
         try:       # #1059: a task the model list refuses is left out, said, and the others still run (not one
             check_listed(r, p, cfg)      # exception that ends the batch with no results)
         except ModelNotAllowed as e:
@@ -2213,8 +2232,10 @@ def register(sub) -> None:
                    "this piece (default [subagents] max_usd, $2); over it the run stops and can go on with "
                    "ccx resume --budget")
     adv.add_argument("--max-usd", type=float, metavar="USD", help="stop this whole delegation (rungs, review, fix "
-                     "round) once it has spent USD, API-equivalent; checked between steps, so a running attempt "
-                     "finishes (default [run] max_usd, 0 = no limit); an attempt with no price that used "
+                     "round) once it has spent USD, API-equivalent; a running attempt is stopped after the "
+                     "request that reaches it (its changes stay), except with a CLI that reports its usage only at the "
+                     "end, which is said before it starts; a running review finishes (default [run] max_usd, 0 = "
+                     "no limit); an attempt with no price that used "
                      "tokens, or ran and reported no usage, counts as unknown, not stopped: the cap then holds for "
                      "the known part only, and the preview and receipt say so")
     adv.add_argument("--parallel", action="store_true", help="tell it explicitly to use sub-agents for independent "
@@ -2332,6 +2353,8 @@ def register(sub) -> None:
     radv.add_argument("--tier", choices=["auto", *TIER_ORDER], default="auto")
     radv.add_argument("--from", dest="caller", choices=[*DELEGATE_AGENTS, *PROVIDER_AGENTS, "user"])
     radv.add_argument("--no-escalate", action="store_true")
+    radv.add_argument("--no-fallback", action="store_true", help="stay with this agent when its quota runs out (also "
+                      "so when the resumed run was started with --no-fallback)")
     rs.add_argument("--model")
     rs.add_argument("--effort")
     radv.add_argument("--budget", type=float, metavar="USD", help="a new spending cap for its own sub-agents (after "

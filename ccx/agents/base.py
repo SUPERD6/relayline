@@ -6,6 +6,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from ..config import loads_deep_safe
+
+
+def ends_with(*kinds: str) -> Callable:
+    """`Adapter.ended` of a CLI whose last line has one of these as its `type` (or `event`)."""
+    def ended(stdout: str) -> bool:
+        try:
+            ev = loads_deep_safe(stdout.rstrip().rsplit("\n", 1)[-1])
+        except ValueError:
+            return False
+        return isinstance(ev, dict) and (ev.get("type") or ev.get("event")) in kinds
+    return ended
+
 
 @dataclass(frozen=True)
 class Adapter:
@@ -37,6 +50,11 @@ class Adapter:
     takeover: str | None = None       # "module:NAME" of its takeover Reader (ccx/takeover.py, #1201): how ccx finds
                                       # its sessions for a folder and where the last turn stands, so the next lead
                                       # (another tool) is told it stopped mid-task; None = skipped quietly
+    handoff: str | None = None        # "module:NAME" of an object with find(root, exclude, session) and read(path) for
+                                      # `ccx handoff --from-transcript` alone (#1220), for a tool whose `sessions` (usage
+                                      # included) are not read; None = `sessions` does it, or the tool is not read
+    start_notice: str | None = None   # a session-start hook that shows only the takeover notice and handoffs (#610):
+                                      # "injectSteps" = Antigravity's JSON; None = none (a lead uses `start_hook`)
     command: str = ""                  # the program's name when it is not `name` (PATH lookup, messages)
     needs_tier_model: bool = False    # ccx ships no model for it: picked on its own only once the tiers table
                                       # gives it one (agents.has_model); naming it still tries it
@@ -70,11 +88,19 @@ class Adapter:
                                       # it cannot read them yet, and counts nothing for it
     quota_source: str = ""            # where its quota readings come from, for `ccx agents --now` (a word of
                                       # strings.json, avail_src_<this>); "" = ccx reads none (quota_readable is False)
+    usage_live: str = ""              # #1616: where the usage of its finished requests can be read while it works:
+                                      # "session" = its session file (recover.partial_usage), "stream" = `parse` counts
+                                      # it in the output so far; "" = only at its end (--max-usd then cannot stop it)
+    ended: Callable | None = None     # #1616: (its output so far) -> has it done its work and is only slow to go: the
+                                      # cap then no longer stops it (`ends_with` for one whose last line tells)
+    turns_after_result: bool = False  # #1616: it can print a result and go on for another turn: one stopped in that
+                                      # turn has used more than the result says
     ask_quota: Callable | None = None  # (argv, env) -> its quota as its own program gives it, without a model: a list
                                       # of {"window", "used", "resets_at", "window_minutes"[, "group"]} with every
                                       # window there is; raises ValueError / OSError. None = no such command
     quota_group: Callable | None = None  # (model) -> the "group" of ask_quota whose windows it uses; None = one quota
-    ask_models: Callable | None = None  # (argv, env) -> the models its own program lists for this account, no model asked
+    ask_models: Callable | None = None  # (argv, env) -> the models its own program lists for this account, no model
+                                      # asked: a list, or {name: False for one it can run but does not show}
     asks_since: tuple = ()            # first version login_argv, ask_quota and ask_models may be run on: an older or
                                       # unreadable version is not asked (agents.can_ask); () = every version
     lead_events: str | None = None    # older form of `sessions` (a "module:function" reading its lead usage): still

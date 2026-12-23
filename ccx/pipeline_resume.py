@@ -659,6 +659,7 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         else:
             out.pop("lock_note", None)
         out.setdefault("resumes", []).append(entry)
+        out.pop("for_the_person", None)           # looked at by now, or asked again
         if (changed or changed is None) and out.get("check"):
             chk = run_check(out["check"], cwd, stop_file=folder / STOP_FILE)
             said = ("stopped" if chk.get("stopped") else "passed" if chk.get("passed") else
@@ -678,6 +679,6 @@ def resume(p: Paths, cfg: dict, wid: str, *, yes: bool = False, max_usd=KEEP, ru
         rs["head"] = head or rs.get("head")
         rs["seats"].update(seats)
         for k in ("state", "stopped_at", "why", "headline", "summary", "next", "resume", "undo", "resets_at",
-                  "unverified", "max_usd_reached"):
+                  "undo_unclear", "unverified", "max_usd_reached"):
             out.pop(k, None)
         return _drive(p, cfg, out, rs, folder, cap, runner)

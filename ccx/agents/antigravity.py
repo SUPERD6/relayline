@@ -58,7 +58,7 @@ from ..config import RESULT_SCHEMA, loads_deep_safe
 from ..runners import (ASK_TIMEOUT, Invocation, Outcome, _json_from_text, bin_argv, classify, converse, usage_dict,
                        which)
 from . import acp
-from .base import Adapter
+from .base import Adapter, ends_with
 from .modelargs import finder
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
@@ -239,13 +239,16 @@ ADAPTER = Adapter(
     # modelProvider in settings.json too, so a variable alone proves nothing (login_env=()).
     login_argv=("login", "--status"), asks_since=(1, 6, 1), login_how=("agy login",),
     home=antigravity_home,
-    session_files="not read by ccx yet (experimental adapter, #612)",
+    session_files="brain/<id>/.system_generated/logs/transcript.jsonl: read for takeover and handoff only (#1220); usage not read (#612)",
+    takeover="ccx.agents.agy_transcript:READER", handoff="ccx.agents.agy_transcript:HANDOFF",
+    start_notice="injectSteps",             # its SessionStart hook (#610): only with hooks.antigravity_start = true, then `ccx sync --apply`
     context_file="AGENTS.md", start_hook=None,
     permissions="experimental; --mode plan --sandbox | --mode auto (config [permissions.antigravity]); over ACP every "
                 "request the mode leaves open is refused",
     can_lead=False, can_work=True, can_resume=True, builtin_subagents=True, quota_readable=False,
     ask_quota=ask_quota, quota_group=quota_group, ask_models=ask_models,     # for `ccx agents --now`; --to auto reads no quota here
-    live_cost=False, turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
+    live_cost=False, usage_live="stream", ended=ends_with("result", "acp.result"),
+    turn_hook=False, locate=locate_agy, model_args=MODEL_ARGS,
     command="agy", needs_tier_model=True, account_model=True, over_acp=True,
     used_model=acp.model_of,                # its own flags report none
     model_aliases=(("default", ""),),       # the account's own model: nothing to compare with
@@ -253,5 +256,5 @@ ADAPTER = Adapter(
     # trusted workspace and over ACP too; no option or setting turns it off (1.6.2 with a stand-in model, 2026-12-22)
     repo_files=tuple(f"{d}/{n}" for d in (".agents", ".agent", "_agents")
                      for n in ("hooks.json", "mcp_config.json", "plugins")),
-    label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; sessions are #612
+    label="Antigravity CLI (agy)",          # cannot lead: no lead_env / session_env; usage reading is #612
 )

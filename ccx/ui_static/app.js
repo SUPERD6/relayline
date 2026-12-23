@@ -218,7 +218,7 @@
       walk(tk.pieces, (p, ch) => { if (p.status === "run") running++; if (p.act) todos.push({pr, tk, p, ch}); });
     }
     const ct = convTodos();
-    let h = banner() + `<h1>${t("ov_title")}</h1>` + todayHTML();
+    let h = banner() + `<h1>${t("ov_title")}</h1>` + todayHTML() + unreadHTML();
     if (!tasks) {
       h += `<p class="lead">${t("empty")}</p>` + startHTML() + (ct.length ? `<h2>${t("todo_all")}</h2><div class="todo">${convTodoHTML(ct)}</div>` : "")
         + sugHTML() + leadsHTML() + discRecentHTML() + othersHTML() + weekHTML();
@@ -257,6 +257,8 @@
     return `<a class="${KCLS[kind]}" href="${link}"><span class="kchip k-${kind}">${t("k_" + kind)}</span><b>${action}</b>`
       + `<span class="said">${said}</span><span class="where">${place}</span></a>`;
   }
+  /* #1567: lines of the ledger, a board or a queue that ccx could not read: what they said is missing on this page */
+  function unreadHTML() { return D.unreadable_lines ? `<p class="stat"><span class="warn">${t("unreadable_lines", {n: D.unreadable_lines})}</span></p>` : ""; }
   function cut(s, n) { s = String(s || ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
   /* U4: every run going on now, with its agent, time so far, tokens when known, and the piece's own stop button
      (the same prepare -> exact command -> second click as everywhere; a snapshot shows the command) */
@@ -385,7 +387,7 @@
     if (!ms.length) return renderOverview();          /* nothing worked on yet: the overview's first steps */
     const m = ms.find(x => x.id === pid) || ms.find(x => x.id === MAPPID) || busiest(ms), pr = findProject(m.id);
     MAPPID = m.id;                                    /* the next poll keeps this project, it never jumps */
-    let h = banner() + `<h1>${t("map_title", {p: m.name})}</h1>` + todayHTML() + `<p class="lead">${t("map_intro")}</p>`;
+    let h = banner() + `<h1>${t("map_title", {p: m.name})}</h1>` + todayHTML() + unreadHTML() + `<p class="lead">${t("map_intro")}</p>`;
     if (ms.length > 1) h += `<nav class="mapproj" aria-label="${esc(t("projects"))}">` + ms.map(x =>
       `<a class="chip${x.id === m.id ? " cur" : ""}" href="${mapHref(x.id)}"${x.id === m.id ? ` aria-current="page"` : ""}>${esc(x.name)}</a>`).join("") + `</nav>`;
     return h + mapWaitHTML() + `<div class="map"><section class="m-top">${mapSpendHTML(m)}</section>`
@@ -856,6 +858,7 @@
     const tag = r.review ? ` <span class="cost">${t("tok_review")}</span>` : "";
     let h = `<tr><td><span class="mono">${esc(r.run_id)}</span>${tag}<br>${who(r.agent, r.model)} <span class="cost">${esc(r.status)}${r.ts ? " · " + clock(r.ts) : ""}${r.requests ? " · " + t("tok_req", {n: r.requests}) + (r.first_input ? " · " + t("tok_req_first", {f: tok(r.first_input)}) : "") + (r.prefix_tokens ? " · " + t("tok_req_each", {k: tok(r.prefix_tokens)}) : "") : ""}</span>`
       + (r.children_share != null ? `<br><span class="cost">${t("tok_kids", {n: (r.children || []).length + (r.children_more || 0), s: pct(r.children_share)})}</span>` : "")
+      + (r.children_unknown ? `<br><span class="warn">${t("tok_kids_unknown")}</span>` : "")
       + (r.children_share > 1 ? `<br><span class="warn">${t("tok_kids_over")}</span>` : "")
       + `</td>${tokCells(r.tokens)}<td>${money(r.usd)}</td></tr>`;
     for (const c of r.children || []) h += `<tr class="kid"><td>↳ <span class="mono">${esc(c.id)}</span> · ${esc(agentName(c.vendor))}</td>${tokCells(c.tokens)}<td>${money(c.usd)}</td></tr>`;
@@ -1281,7 +1284,8 @@
     const before = r.max_usd && r.max_usd.stopped_before;
     let status = r.max_usd ? t(before && before !== "review" ? "runs_budget_step" : "runs_budget_stop", {
       u: typeof cap === "number" ? usd(cap) : t("runs_unknown"),
-      step: before === "attempt" ? t("runs_next_attempt") : before === "fix round" ? t("runs_fix_round") : before})
+      step: before === "attempt" ? t("runs_next_attempt") : before === "fix round" ? t("runs_fix_round")
+        : before === "rest of the attempt" ? t("runs_rest_attempt") : before})
       : r.review_error ? t("runs_review_error", {e: r.review_error}) : esc(r.status);
     if (r.headline) status = `${esc(r.headline)}<br>${t("receipt_execution")}: ${status}`;
     if (r.max_usd && r.review_error) status += `<br>${t("runs_review_error", {e: r.review_error})}`;
@@ -1318,6 +1322,7 @@
       + `<label>${t("runs_status")}<select data-runfilter="status"><option value="">${t("runs_all")}</option>${statuses.map(s => `<option${RUNFILTER.status === s ? " selected" : ""}>${esc(s)}</option>`).join("")}</select></label>`
       + ["date", "until"].map(k => `<label>${t(k === "date" ? "runs_from" : "runs_until")}<input type="date" data-runfilter="${k}" value="${esc(RUNFILTER[k])}"></label>`).join("") + `</div>`
       + (RUNERR ? `<p role="alert">${esc(RUNERR)}</p>` : "")
+      + (RUNLIST && RUNLIST.unreadable ? `<p class="warn">${t("runs_unreadable", {n: RUNLIST.unreadable})}</p>` : "")
       + `<div class="run-table"><table><thead><tr>${["runs_time", "runs_who", "runs_task", "runs_status", "runs_cost", "runs_wall", "runs_receipt"].map(k => `<th>${t(k)}</th>`).join("")}</tr></thead><tbody>`
       + ((RUNLIST && RUNLIST.runs) || []).map(r => `<tr><td>${clock(r.ts)}</td><td>${esc(r.from)} → ${esc(r.rung || r.to)}</td><td><a href="${runHref(r.run_id)}">${esc(r.task || r.run_id)}</a><small>${esc(r.project_name)}</small></td><td>${runStatus(r)}</td><td>${usd(r.usd)}</td><td>${dur(r.seconds)}</td><td>${esc(r.summary)}</td></tr>`).join("") + `</tbody></table></div>`
       + (RUNLIST ? `<nav class="acts" aria-label="${esc(t("runs_pages"))}"><button class="btn" data-run-page="${RUNLIST.page - 1}"${RUNLIST.has_previous ? "" : " disabled"}>${t("runs_previous")}</button><span>${t("runs_page", {n: RUNLIST.page + 1, total: RUNLIST.total})}</span><button class="btn" data-run-page="${RUNLIST.page + 1}"${RUNLIST.has_next ? "" : " disabled"}>${t("runs_next")}</button></nav>` : "");
