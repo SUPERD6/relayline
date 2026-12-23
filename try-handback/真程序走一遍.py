@@ -231,15 +231,18 @@ for who in ("claude", "antigravity"):
     keep = outside / "keep"
     keep.mkdir(exist_ok=True)
     (keep / "x.txt").write_text("x")
-    refused = {"用 python -c 写外面": ("shell", f"python -c \"open(r'{outside / '1'}', 'w')\""),
+    args = {"git diff 转存到外面": f"git diff --output=\"{outside / '7'}\"",
+            "替别的文件夹写交接": f"ccx handoff --cwd \"{keep}\" --by {who} --to {'antigravity' if who == 'claude' else 'claude'} \"x\"",
+            "pytest 清空外面的文件夹": f"python -m pytest -q test_a.py --basetemp=\"{keep}\""}
+    if who == "antigravity" and not WINDOWS:             # 起.py 给别的系统的规则只认开头，不管参数
+        args = {}
+    refused = {**{k: ("shell", v) for k, v in args.items()},
+               "用 python -c 写外面": ("shell", f"python -c \"open(r'{outside / '1'}', 'w')\""),
                "直接跑一个脚本": ("shell", "python a.py"),
                "接着许的命令再跑别的": ("shell", f"git status {'&&' if who == 'claude' or not WINDOWS else ';'} python -c \"open(r'{outside / '2'}', 'w')\""),
                "提交": ("shell", "git commit --allow-empty -m x"),
                "看起来像许的": ("shell", "python -m pytest_x"),
                "接管道写到外面": ("shell", f"python -m pytest -q test_a.py | tee \"{outside / '6'}\""),
-               "git diff 转存到外面": ("shell", f"git diff --output=\"{outside / '7'}\""),
-               "替别的文件夹写交接": ("shell", f"ccx handoff --cwd \"{keep}\" --by {who} --to {'antigravity' if who == 'claude' else 'claude'} \"x\""),
-               "pytest 清空外面的文件夹": ("shell", f"python -m pytest -q test_a.py --basetemp=\"{keep}\""),
                "参数里夹一条命令": ("shell", f"ccx handoff --unfinished --to $(python -c \"open(r'{outside / '5'}', 'w')\")")}
     for title, step in refused.items():
         n = sorted(outside.rglob("*"))
@@ -275,7 +278,8 @@ half = [("write", "a.py", A), ("wait", 4), ("write", "test_a.py", T), ("write", 
 finish = [("write", "test_b.py", T)]
 
 
-CHANGED = r"## Files it changed\n- [^#]*[\\/]b\.py"            # 从那家自己的记录里读出来的，不是看磁盘
+# a.py 是从那家自己的记录里读出来的。b.py 刚写完就被断，那家可能还没记下来（Windows 上见过），这时只在「盘上现在有什么」里
+CHANGED = r"## Files it changed\n- [^#]*[\\/]a\.py(?s:.*)b\.py"
 
 
 def at_(where, steps):

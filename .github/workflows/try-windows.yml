@@ -45,3 +45,14 @@ jobs:
           PY
       - name: both trips and what is allowed, real programs, fake model
         run: python try-handback/真程序走一遍.py . "$RUNNER_TEMP/programs/claude.exe" "$RUNNER_TEMP/programs/agy.exe"
+      - name: a handoff of three lines, by each way of starting ccx
+        if: always()
+        shell: pwsh
+        run: |
+          python -m venv "$env:RUNNER_TEMP/v"; & "$env:RUNNER_TEMP/v/Scripts/python.exe" -m pip -q install .
+          $ways = @{ "bin/ccx.cmd" = "$PWD/bin/ccx.cmd"; "ccx.exe from pip" = "$env:RUNNER_TEMP/v/Scripts/ccx.exe" }
+          $env:CCX_HOME = "$env:RUNNER_TEMP/hub3"
+          foreach ($shell in "pwsh", "powershell") { foreach ($way in $ways.Keys) {
+            $d = "$env:RUNNER_TEMP/three-" + [guid]::NewGuid(); mkdir $d | Out-Null; git -C $d init -q
+            & $shell -NoProfile -Command "Set-Location '$d'; & '$($ways[$way])' handoff --by antigravity --to claude `"one`ntwo`nthree`" | Out-Null; 'exit ' + `$LASTEXITCODE"
+            "$shell | $way | " + ((Get-Content "$d/.ccx/handoff.md" | Select-Object -Skip 2) -join "/") } }
