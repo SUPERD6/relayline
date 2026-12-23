@@ -7,29 +7,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .. import config
+from ..viewreader import DisplayConfig, Reader
 from .panels import quota
 
 REGISTRY = {"quota": quota}
-
-
-class DisplayConfig:
-    """Only display reads may fall back. Commands, settings and action checks still use strict load_config."""
-    def __init__(self):
-        self.last = None
-
-    def read(self, p):
-        """Return both values together. A concurrent GET may repair the settings during collection."""
-        documents = {}
-        try:
-            cfg = config.load_config(p, documents=documents)
-        except (OSError, ValueError, RecursionError):
-            if self.last is not None:
-                return self.last, True
-            if config.DEFAULT_TIERS not in documents:
-                raise
-            return documents[config.DEFAULT_TIERS], True
-        self.last = cfg
-        return cfg, False
 
 
 @dataclass
@@ -83,7 +64,6 @@ def run_panel(name: str, ctx: Context, *, timeout: float = 2) -> dict:
         why, state, data = "config", "read_error", None
         config_stale = True
         try:
-            from ..ui import Reader
             if slot.reader is None:
                 slot.reader = Reader(ctx.p)
             cfg, config_stale = ctx.config.read(ctx.p)

@@ -8,7 +8,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import agents, board, ledger, ui
+from . import agents, board, gitconfig, holds, ledger, viewdata, viewreader
 
 
 def _decision(entry, summary):
@@ -46,7 +46,7 @@ def _stuck(reason, basis, since, now):
 
 
 def _needs_lead(rec, facts):
-    # delegate.compact derives needs_lead at print time. Read its stored signals, never run compact or parse its prose.
+    # receipt.compact derives needs_lead at print time. Read its stored signals, never run compact or parse its prose.
     review, check = rec.get("review"), rec.get("check")
     return (rec.get("needs_lead") or rec.get("max_usd")
             or rec.get("repo_settings_stop") or rec.get("repo_settings_changed")
@@ -77,12 +77,15 @@ def _state(p, entry, now):
             at = max(row.get("heartbeat") or 0, row.get("at") or 0, (row.get("activity") or {}).get("ts") or 0)
             if row.get("owner_alive") is False:
                 return _stuck("未检测到负责这项任务的进程", "process_gone", at, now)
-            if now - at >= ui.STALE_MIN * 60:
+            if now - at >= viewdata.STALE_MIN * 60:
                 return _stuck("很久没有新的运行记录或心跳", "inactive", at, now)
         return _unknown()
     if (item.get("status") in ("unverified", "needs_write") or item.get("needs_approval") is True
             or item.get("status") == "done" and item.get("worktree") and not item.get("merged")):
         return _decision(entry, "队列中的任务等你决定")
+    if status != "accepted" and rec.get("git_held") and (gitconfig.not_kept(rec)                       # #1656
+                                                         or holds.held(rec.get("cwd"), "git")):
+        return _decision(entry, "这次运行改了会让 git 自己跑程序的设置，ccx 在这个仓库停手了，等你看过放行")
     if status != "accepted" and _needs_lead(rec, facts):
         return _decision(entry, "审查发现问题，等你决定" if facts.get("review") == "issues" else "任务需要你核实或决定")
     if item.get("status") == "failed":
@@ -96,6 +99,8 @@ def _state(p, entry, now):
         except OSError:
             return _unknown()
         return _stuck("检查未通过" if facts["check"] == "failed" else "任务执行失败", "failure", at, now)
+    if status != "accepted" and rec.get("git_config_changed"):              # #1656
+        return _decision(entry, "这次运行期间仓库的 git 配置变了，等你看一眼")
     if (status not in ("unverified", "review", "accepted") or facts["delivery"] != "done" or rec.get("ok") is not True
             or rec.get("kind") not in (None, "ok", "ok_self_checked")
             or facts["check"] not in ("passed", "self_checked", "weak", "missing")
@@ -137,7 +142,7 @@ def _event(p, entry, now) -> dict:
 
 
 def _scratch_roots(p):
-    """Like ui.scratch_roots, but don't create tempfile's test file on a cold poll."""
+    """Like viewdata.scratch_roots, but don't create tempfile's test file on a cold poll."""
     if tempfile.tempdir is not None:
         candidates = [os.fsdecode(tempfile.tempdir)]
     else:
@@ -154,7 +159,7 @@ def _scratch_roots(p):
 def collect(p, project, days):
     """Decorate just the command's rows. The page's three fingerprints and its write rules stay untouched."""
     from . import workbench
-    index, entries = workbench.collect(ui.Reader(p, keep_last=False, wait=3), project, days, scratch=_scratch_roots(p))
+    index, entries = workbench.collect(viewreader.Reader(p, keep_last=False, wait=3), project, days, scratch=_scratch_roots(p))
     for entry in entries.values():
         entry.row["event"] = _event(p, entry, index["generated"])
     return index

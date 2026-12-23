@@ -3,9 +3,11 @@ ccx process that is continuing it."""
 import hashlib
 import json
 import os
+import re
 import threading
 import time
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
+from pathlib import Path
 from threading import local
 
 from . import oslock
@@ -38,37 +40,12 @@ def guarded(fn):
     return call
 
 
-def start(p, record, publish):
-    """Serialize resume startup when possible; a busy archive must not fail work."""
-    from . import archive
-    if not record.get("session_id"):
-        publish()
-        return
-    with ExitStack() as scope:
-        try:
-            scope.enter_context(lock(p))
-        except TimeoutError:
-            record["archive_restore_lock_timeout"] = True
-            # Fall back to the original unsynchronized, best-effort restore.
-            # Nested bring_back/restore guards must not wait for the same lock
-            # again. Restore the thread-local state even when publish fails.
-            held = getattr(_held, "paths", set())
-            _held.paths = held | {p.state.resolve()}
-            scope.callback(setattr, _held, "paths", held)
-        if record.get("session_id"):
-            try:
-                archive.bring_back(p, record["session_id"], agent=record.get("agent") or record.get("to"))
-            except Exception:  # preserve the resume's existing best-effort restoration
-                pass
-        publish()
-
-
 def running_sessions(p, patience=None):
     """(the sessions running runs work in, the runs that may be at work and whose record cannot be read: which session
     is theirs is not known, the other runs whose record cannot be read). #1634. Whether such a run may be at work is
     judged as `ccx undo` does (_look_for_undo)."""
     from . import ledger
-    from .workspace import _look_for_undo
+    from .recover import _look_for_undo
     sessions, unsure, quiet, patience = set(), [], [], patience or ledger.Patience()
     for f in ledger.record_files(p):
         record, may_run = _look_for_undo(f.parent, patience)
@@ -190,4 +167,47 @@ def held_elsewhere(p, key: str) -> str | None:
             return str(e)
         except _Unlockable:
             return None
+    return None
+
+
+CLAIM_MAX_AGE_SEC = 1800    # a claim is read only this long: guards against a reused pid being "alive" for ever
+
+
+def _claim_file(p, session_id: str) -> Path:
+    return p.state / "session-claims" / (re.sub(r"[^\w.-]", "_", session_id)[:120] or "_")
+
+
+def _record_of_pid(p, pid: int, scan: int = 300) -> bool:
+    """Has a run of this ccx process written its ccx_pid into run.json yet (delegate.on_start)? From then on
+    delegate._busy() sees the session while the run works, and the claim is no longer read."""
+    from . import ledger
+    from .runners import same_process
+    try:
+        dirs = sorted((d for d in p.runs.iterdir() if d.is_dir()), reverse=True)[:scan]
+    except OSError:
+        return False
+    for d in dirs:
+        try:
+            rec = ledger.read_record(d / "run.json") or {}
+            # #1045: a leftover record whose number the claimant took over later is not this process's record
+            if rec.get("ccx_pid") == pid and same_process(pid, rec.get("ccx_start")):
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def foreign_claim(p, session_id: str) -> int | None:
+    """The pid of another live ccx process whose claim on this session still counts (see claim_session in
+    commands/common.py), else None. Reads only: no lock, nothing written, and a missing or broken claim counts as none."""
+    from .runners import pid_alive
+    try:
+        c = json.loads(_claim_file(p, session_id).read_text(encoding="utf-8"))
+        other, ts = int(c["pid"]), float(c["ts"])
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return None                                     # none, or broken: as none
+    # a pid no process can have is broken too: pid_alive raises on a huge one, and POSIX kill(-1, 0) says "alive"
+    if (0 < other < 2 ** 31 and other != os.getpid() and time.time() - ts < CLAIM_MAX_AGE_SEC and pid_alive(other)
+            and not _record_of_pid(p, other)):
+        return other
     return None

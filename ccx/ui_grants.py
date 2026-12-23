@@ -1,12 +1,33 @@
 """Desktop agent mode: the server drafts and verifies, only a child command can consume."""
 from __future__ import annotations
 
+import argparse
 import threading
 import time
 
 from . import grants, ledger, personcheck
 
 START_WAIT_S = 3.0
+
+
+class _SilentParser(argparse.ArgumentParser):
+    """Subparsers inherit this class. Help, version and errors stay local to this request."""
+    def _print_message(self, message, file=None):
+        raise ValueError("invalid ccx command")
+
+    def exit(self, status=0, message=None):
+        raise ValueError("invalid ccx command")
+
+
+def op_for(p, argv) -> dict:
+    """Parse a dashboard command just as the acting process will. Never print argparse help/errors here."""
+    from . import cli, grant_actions, grant_dispatch    # command registration itself imports ui
+    if not argv or argv[0] != "ccx" or not all(isinstance(word, str) for word in argv):
+        raise ValueError("expected a ccx command")
+    a = cli.parse(argv[1:], parser_class=_SilentParser)
+    if grant_actions._command(a) in grant_dispatch.COMMANDS:
+        return grant_dispatch.operation(p, a)
+    return grant_actions._operation(p, a)
 
 
 def _row(p, gid, wait=grants.LOCK_WAIT_S):
@@ -17,7 +38,7 @@ def _row(p, gid, wait=grants.LOCK_WAIT_S):
 
 def draft(p, argv, ttl, *, undo_hash=None):
     from . import grant_actions  # command registration itself imports ui
-    op = grant_actions.op_for(p, argv)
+    op = op_for(p, argv)
     preview = {}
     guard = grant_actions.guard(p, preview=preview, undo_hash=undo_hash)
     grant = guard.draft(**op, strength=grants.VERIFIED, ttl_s=ttl)
@@ -73,7 +94,7 @@ class Prompts:
 def preview_current(p, gid, argv, expected_hash):
     """Recheck a draft for manual copying. Never approve, consume or create a grant here."""
     from . import grant_actions, grant_dispatch
-    op = grant_actions.op_for(p, argv)
+    op = op_for(p, argv)
     if op["executor"] in grant_dispatch.COMMANDS:
         # Use the live reader: drafting a resume can sweep interrupted runs.
         target = grant_dispatch.target(p, op, live=True)

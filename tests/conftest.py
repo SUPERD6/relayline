@@ -2,7 +2,7 @@
 itself (tests built on test_ccx.Env set their own on top). A test that forgot to would otherwise read or write the
 real ~/.ccx hub, ~/.codex, ~/.claude or ~/.dsh of the machine it runs on, and tests would share state with each
 other. No test finds a real agent CLI on its own either (e.g. a desktop app's bundled dsh from the registry):
-CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inherit it.
+CCX_NO_LOCATE is set before any test, so the ccx processes the tests start inherit it (CCX_NO_START_SUMMARY too).
 Nor does a test write into the checkout's own .ccx/ (tests/_ccx_repo_outputs.py, issue #506)."""
 import os
 import shutil
@@ -10,6 +10,9 @@ import shutil
 import pytest
 
 os.environ["CCX_NO_LOCATE"] = "1"
+# #1689: no session start in a test leaves the start summary's detached process behind; the upkeep runs in the hook,
+# as without it. Tests of the process switch it back on (tests/test_start_summary_1689.py pops this).
+os.environ["CCX_NO_START_SUMMARY"] = "1"
 
 # the login variables ccx/childenv.py lists (#907), the five built-in provider keys aside (the suffix loop below has
 # them); spelled out because the eval scripts copy this file alone into a task's repo

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .runners import which
+from .osproc import which
 
 
 _NPM_ENTRIES = {"claude": ("@anthropic-ai", "claude-code", "cli.js"),

@@ -158,7 +158,7 @@ def _ask_official(p, cfg: dict, agent: str, want: set) -> dict:
     """{"quota": [...]} and / or {"models": [...], "version"}, or {"error"}; `want` says which. No model is asked."""
     from . import childenv
     from .runners import bin_argv
-    ad, env = agents.get(agent), quota.subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
+    ad, env = agents.get(agent), childenv.subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
     got: dict = {}
     if "models" in want:
         try:
@@ -291,8 +291,8 @@ def _binary(agent: str) -> list:
 
 
 def _run(argv):
-    from .doctor import _run as run
-    return run(argv, timeout=10)
+    from .osproc import run_text
+    return run_text(argv, timeout=10)
 
 
 # ---------------------------------------------------------------- what ccx already has on record
@@ -632,7 +632,7 @@ def survey(p, cfg: dict, names=None, *, ask: bool = False, refresh: bool | str =
     missing or too old, and sends a request only where `ccx run` would (quotaprobe.maybe_refresh: an existing reading that is
     too old, with its cool-down; nothing when that is switched off). A tool that is missing, logged out or in `exclude`
     is never asked for its quota."""
-    from .commands.common import provider_agents
+    from .pickable import provider_agents
     names = list(dict.fromkeys(names if names is not None else (*agents.NAMES, *provider_agents(cfg))))
     none = _no_runs()
     ran = _last_runs(p)

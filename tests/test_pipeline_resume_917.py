@@ -18,7 +18,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import pipeline, pipeline_resume  # noqa: E402
+from ccx import pipeline, pipeline_lock, pipeline_resume  # noqa: E402
 from ccx.config import Paths  # noqa: E402
 from ccx.runners import pid_alive  # noqa: E402
 from test_pipeline_run_917 import Base  # noqa: E402
@@ -164,6 +164,10 @@ class TestCutOff(StopResume):
         self.wait_for(lambda: not pid_alive(pid), timeout=60)   # the fake builder ends after its wait
         saved = json.loads((self.hub / "ccx" / "ways" / wid / "pipeline.json").read_text(encoding="utf-8"))
         self.assertEqual((saved["state"], saved["progress"]["running"]["stage"]), ("running", "build"))
+        for f in (self.hub / "ccx" / "runs").glob("*/run.json"):     # #1656: what a run ended with Ctrl+C notes
+            rec = json.loads(f.read_text(encoding="utf-8"))
+            if (rec.get("pipeline") or {}).get("stage") == "build":
+                f.write_text(json.dumps({**rec, "git_config_changed": ["core.hookspath"]}), encoding="utf-8")
         # the builder wrote a.py before it was cut off: that is not as the pipeline left the tree, so it asks first
         ask = self.cli("resume", wid, code=1)
         self.assertEqual((ask["ran"], ask["needs_yes"]), (False, True))
@@ -174,6 +178,7 @@ class TestCutOff(StopResume):
         self.assertEqual(out["state"], "done")
         self.assertEqual(self.per_stage(wid), {"plan": 1, "build": 2, "review": 1, "docs": 1})
         cut = [s for s in out["stages"] if s.get("cut_off")]
+        self.assertEqual(cut[0]["git_config_changed"], ["core.hookspath"])
         self.assertEqual([s["stage"] for s in cut], ["build"])
         self.assertEqual(out["resumes"][0]["accepted_changes"], ["a.py"])
         self.assertTrue(out["outside_changes_accepted"])
@@ -926,9 +931,9 @@ class TestNoLock(Unit):
             said.update(pipeline_resume.stop(self.p, req["pipeline"]["id"], wait=0.5))
 
         def no(*a, **k):
-            raise pipeline_resume.oslock.Unlockable("no locks here")
+            raise pipeline_lock.oslock.Unlockable("no locks here")
         self.act["build"] = build
-        with mock.patch.object(pipeline_resume.oslock, "take", no):
+        with mock.patch.object(pipeline_lock.oslock, "take", no):
             out = self.go()
             self.assertIn("no lock", out["lock_note"])
             self.assertEqual(said["state"], "unknown", said)

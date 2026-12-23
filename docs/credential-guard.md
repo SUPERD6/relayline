@@ -16,7 +16,14 @@ Only credential targets are denied: `.credentials.json` and `auth*` in default
 and configured Claude homes; `auth*` (including `auth.json`) and root `*.sqlite*`
 databases/sidecars in default and configured Codex homes, and the same `*.sqlite*`
 in the database folder `CODEX_SQLITE_HOME` names when it is set; the entire project
-`.ccx/eval-codex-home`; and explicitly configured extra directories. Skills,
+`.ccx/eval-codex-home`; and explicitly configured extra directories. Of other sign-ins, those that are on the
+computer when the run starts: `~/.claude.json` (also in `CLAUDE_CONFIG_DIR`), Gemini CLI's `~/.gemini/oauth_creds*` and
+`~/.gemini/.env`, git's `~/.git-credentials` and `git/credentials`, GitHub CLI's `hosts.yml`,
+and `~/.ssh/id_*`, public keys included (not for Codex on Windows, where the deny would stay on your key and ssh is
+strict about who is named on it; not tried). Sign-ins kept in the system's keyring are no files and are not covered;
+name any other file or folder yourself in `security.credential_dirs` (denied on Windows too, ssh keys included).
+A `git push`, `gh` or `ssh` in the job that needs one of these files then fails, on Windows in later Codex sandbox
+sessions too (below). Skills,
 `projects/*/memory`, tool-results and other home contents are not blanket-denied.
 Original and child homes are both included. Relative environment home paths use
 the original task cwd or worker cwd, respectively, never ccx's process cwd.
@@ -43,7 +50,7 @@ OS isolation when these paths must be inaccessible to every process.
 Codex (since #289) runs under a **permission profile** instead of its legacy sandbox mode: ccx replaces its
 own `-c sandbox_mode="read-only"` / `"workspace-write"` with `-c default_permissions="ccx-credential-guard"` and
 an inline `-c permissions.ccx-credential-guard={extends=":read-only"|":workspace", filesystem={<target>="deny", ...}}`
-for the same targets as Claude, plus `--ignore-rules`: execpolicy `allow` rules run commands outside the sandbox, where the deny does not apply (this also drops `forbidden` rules for the run). Nothing is written to the user's Codex config; `exec resume` gets the same arguments.
+for the same targets as Claude (but for ssh keys on Windows, above), plus `--ignore-rules`: execpolicy `allow` rules run commands outside the sandbox, where the deny does not apply (this also drops `forbidden` rules for the run). Nothing is written to the user's Codex config; `exec resume` gets the same arguments.
 Launch is refused (configuration error, no attempt) when the arguments cannot be inspected or would defeat the
 profile: `--sandbox`/`-s`, `--dangerously-bypass-approvals-and-sandbox`, `--approve-for-me`, `-p/--profile`,
 `--full-auto`, `--yolo` (also as `--flag=value` or glued `-sVALUE`), `sandbox_mode="danger-full-access"`, an existing
@@ -55,18 +62,44 @@ on, a Claude-to-Codex fallback on such a machine therefore stops the run with ex
 sandbox refuses to start any thread with deny-read entries, and the **elevated** sandbox enforces them by adding
 `CodexSandboxUsers:(DENY)(R)` ACEs to the matching files and directories. **Those ACEs stay after the run** and
 apply to every later Codex sandbox command on the machine (other projects, your own Codex sessions, runs with the
-guard switched off); they affect only Codex's sandbox accounts, not you or the Codex process itself, and `icacls <path> /remove:d CodexSandboxUsers`
-removes them. Codex's permission profiles are **beta**. Not covered: MCP servers, Codex's in-process tools (for
+guard switched off); they affect only Codex's sandbox accounts, not you or the Codex process itself.
+`ccx config set security.credential_guard false` takes them back: the first time it names a path, ccx writes down (in its
+hub, paths only) which files Windows showed such an entry on already; those are left alone and listed, and so are the
+files it changed, could not change or did not find. An entry you add yourself after that first time counts as ccx's. Of a
+folder it takes the folder's own entry, which its files inherit. A Codex job still running can bring entries back, and a
+drive can be away: run the command again then. To know the
+files, ccx lists on Windows the names a pattern stands for; if that is more than 200 when it is first named, the run is
+refused before Codex starts (name the folder instead). Editing the settings file by hand takes nothing
+back. For entries from before ccx wrote this down, and any other: `icacls <path> /remove:d CodexSandboxUsers`. Taking
+back was tried on a Windows computer after `codex sandbox` (0.177.3) had marked made-up files: its entries were gone, the
+one from before stayed. The tests use a stand-in for `icacls`, and on Windows also the real one with the group `Guests`.
+A whole `ccx run` followed by switching off was not tried. **Only files that are there when the run starts are named to Codex**, so that
+nothing is made in the place of a missing one (for a pattern, the folder it starts from has to be there); **The
+deny is on the files as they were at the start. A sign-in file that a program replaces with a new one while the job runs
+is not covered from then on, nor is one that first appears then**, also where a pattern names it. `codex login`,
+`git credential-store` and Claude Code (`~/.claude.json`, `claude mcp add`) replaced the file when they saved; `gh config
+set -h <host>` wrote into the same `hosts.yml`; other commands were not looked at. A **folder** named in
+`security.credential_dirs` also covers what is made or replaced inside it. **On Windows it does not cover a file moved in
+from outside the folder**: the file keeps the permissions it had, and a later run does not add the entry either; on Linux
+such a file was covered. The default list names no whole folders:
+`~/.codex`, `~/.claude` and `~/.gemini` also hold skills, rules and programs that jobs use, and the other files are in
+your home folder or beside settings. So name a folder only if it holds nothing a job needs, and do not count on the
+guard for a file that is renewed during long jobs. All of this was seen with made-up files on 2026-12-23, on Linux (codex-cli
+0.178.0) and on a real Windows computer (0.177.3); which commands replace the file was looked at on Linux only. Claude's
+rules go by name, so a replaced file stays covered; of the other sign-ins above, one that first appears during the run
+is not, unless a pattern names it and its folder was there at the start. An entry of `security.credential_dirs` that is not
+there is named in the warning. Codex's permission profiles are **beta**. Not covered: MCP servers, Codex's in-process tools (for
 example image viewing), and reads by the Codex process itself. Codex docs say a `sandbox_mode` in any loaded config
 file selects the legacy sandbox instead of a profile; codex-cli 0.164.0 still applied the `-c` profile when checked,
 so ccx does not refuse but records `config_sets_sandbox_mode: true` and says so in the warning. Config files checked, in Codex's layering
 order (later wins): `CODEX_HOME/config.toml` (unless `--ignore-user-config`), then `.codex/config.toml` from the repository
-root down to the task directory (read even if Codex would not trust the project; that can only add refusals). Managed (`requirements`) config is not inspected. Linux/macOS enforcement (bubblewrap / Seatbelt per
-Codex docs) was **not** run here.
+root down to the task directory (read even if Codex would not trust the project; that can only add refusals). Managed (`requirements`) config is not inspected. On Linux, `codex sandbox` of
+codex-cli 0.178.0 with these entries refused to read made-up files in place of the other sign-ins above and still read an
+ordinary file (2026-12-23); a whole `ccx run` there, and macOS (Seatbelt per Codex docs), were **not** run.
 
 Codex records `credential_guard: {status: "Unknown", mechanism: "codex-permission-profile", rules_added: true,
 execpolicy_rules: "ignored"}`, plus `windows_sandbox: "elevated"` on Windows. Off Windows the warning says ccx did
-not measure enforcement there. Other adapters emit a warning **before launch**
+not measure enforcement there (a whole `ccx run`; for Linux see above). Other adapters emit a warning **before launch**
 and add `{status: "Unknown", mechanism: "unverified"}`; their sandbox arguments are preserved.
 Claude records `status: "Unknown"` and `mechanism: "claude-permissions-deny"`: injected rules do not prove isolation.
 `rules_added` means only that rules were injected into the launch settings.

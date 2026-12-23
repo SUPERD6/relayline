@@ -219,7 +219,10 @@ def test_a_record_that_cannot_be_read_is_said_as_that(repo, monkeypatch):
     go(monkeypatch, "antigravity", "read", repo)
     record, = (Path(os.environ["CCX_HUB"]) / "ccx" / "held").glob("*.json")
     record.write_text("{", encoding="utf-8")
-    words = delegate.compact(go(monkeypatch, "antigravity", "write", repo)[0])["for_the_person"]
+    with pytest.raises(holds.Held) as refused:                       # #1656: it may be about git, so no run is made
+        go(monkeypatch, "antigravity", "write", repo)
+    assert "cannot read" in str(refused.value) and record.name in str(refused.value) and "--ok" in str(refused.value)
+    words = repofiles.for_the_person("antigravity", repo, repofiles.why_not("antigravity", repo, "write"), "en")    # later on
     assert "cannot read a record of its own" in words and record.name in words and "An earlier job" not in words
     asked = io.StringIO()
     assert yes(repo, "--kind", "antigravity", err=asked) == 0 and "hooks.json, starts: sh ./tools/hello.sh" in asked.getvalue()
@@ -299,9 +302,12 @@ def test_a_git_folder_that_is_none_does_not_hide_what_is_above(repo, monkeypatch
 
 def test_the_command_knows_these_kinds_by_itself(repo, monkeypatch):
     """`ccx held --ok` in a process of its own keeps the yes only when it can say what the content is."""
-    code = "from ccx import cli, holds; print(sorted(holds.fingerprints))"
+    # what `ccx held ...` loads in a process of its own, since #1686 only its own command module (#1760)
+    code = ("from ccx import cli, holds; cli.parse(['held', '--ok', 'antigravity']); "
+            "print(sorted(holds.fingerprints), sorted(holds.now_there))")
     out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parent.parent, capture_output=True, text=True)
-    assert out.stdout.strip() == str(sorted(a.name for a in agents.all_adapters() if a.repo_files)), out.stderr
+    kinds = sorted(a.name for a in agents.all_adapters() if a.repo_files)
+    assert out.stdout.strip() == f"{kinds} {kinds}", out.stderr
 
 
 def test_what_ccx_cannot_look_through_is_never_started_in_a_read_run(repo, monkeypatch):
@@ -581,8 +587,8 @@ def test_a_run_that_leaves_them_as_they_were_or_removes_them_holds_nothing(repo,
 def test_a_record_that_cannot_be_read_still_holds(repo, monkeypatch):
     write(repo, ".claude/settings.json", CLAUDE)
     write(Path(os.environ["CCX_HUB"]), "ccx/held/x.json", "{")
-    rec, starts = go(monkeypatch, "claude", "write", repo)
-    assert not starts and "cannot read" in rec["error"]
+    with pytest.raises(holds.Held, match="cannot read"):         # #1656: it may be about git, so not even a run folder
+        go(monkeypatch, "claude", "write", repo, does=lambda d: pytest.fail("started"))
 
 
 @pytest.mark.parametrize("times", [2, 10 ** 6], ids=["for a moment", "for good"])

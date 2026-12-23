@@ -58,7 +58,7 @@ on it keeps its meaning, so a program can go by it. (`plan_only` answers `plan`:
 | State | Meaning |
 |---|---|
 | `running` | in progress, or a stop was asked for and it has not ended yet (`stop` says so) |
-| `needs the person` | not started: the project's rules or level ask for you. `why` and `rules` are the reason, `decide` is the question for you, `only_the_person` is the step no AI can take for you. Or settings in the repository have to be looked at first: then `for_the_person` holds the lines for you. For these `wait` does not wait: once you have done it the same call is sent again, and starts under a new id |
+| `needs the person` | not started: the project's rules or level ask for you. `why` and `rules` are the reason, `decide` is the question for you, `only_the_person` is the step no AI can take for you. Or settings in the repository have to be looked at first: then `for_the_person` holds the lines for you. For these `wait` does not wait: once you have done it the same call is sent again, and starts under a new id. When an earlier job changed settings that make git start a program, `why` ends with the line to type, and the job waits under its id as it does for the project's rules |
 | `done` | finished, and no check or review found a problem. `check` and `review` say whether there was one |
 | `partial` | the AI says it did part of it |
 | `blocked` | the AI says it could not go on; `questions` and `summary` say why |
@@ -160,7 +160,8 @@ A project in ccx's catalog keeps its own level: at L1, the default, a job that m
 earlier one. `plan_only` still says who would do it, so the AI can tell you before you decide. The same answer comes when a job is held because of
 settings in the repository that the chosen AI would start programs from: a read job of an AI that cannot leave them out, or any job after an
 earlier one changed them ([threat model](threat-model.md#settings-a-repository-brings-itself)). `for_the_person` then holds a few lines for
-you, with the one that is for you to type. Such a read job where ccx cannot look through the settings answers `not started`: give it to another AI. A small task can come back as `not started` with
+you, with the one that is for you to type. Such a read job where ccx cannot look through the settings answers `not started`: give it to another AI. A job that changed settings which make git start a program ends as `failed`, with the
+line for you to type at the end of `git_settings`; each job after it answers `needs the person`, with that line at the end of `why`. A small task can come back as `not started` with
 the reason that doing it yourself is cheaper.
 
 An accept or reject given here is a view. It is shown with the job and is not the person's verdict.

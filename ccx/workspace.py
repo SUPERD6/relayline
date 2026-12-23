@@ -5,13 +5,11 @@ from __future__ import annotations
 import codecs
 import difflib
 import glob
-import hashlib
 import json
 import os
 import queue
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import threading
@@ -20,11 +18,14 @@ import unicodedata
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from pathlib import Path
 
-from . import ledger, printed
+from . import holds, ledger, printed
 from .config import Paths, check_no_cwd_exe, load_config, worktree_location
-from .gitpaths import SIBLING_WORKTREE_DIR, canonical, worktree_repo
+from .gitpaths import SIBLING_WORKTREE_DIR, _known, _readable, _unquote, canonical, worktree_repo, z_names
+from .recover import _look_for_undo
 from .verdicts import _hard_verdict, verify
-from .runners import exe_path, real_objects
+from .runners import git_exe, real_objects
+from .untracked import (_blocked_parents, _git_z, _marks_for_next, _marks_now, _real_folder,  # noqa: F401
+                        _undo_path, _untracked_marks, untracked_by_run, untracked_changed)   # (moved there, #1589)
 
 # `git worktree add` reads every worktree already registered; one another `worktree add` is creating at that moment
 # has its .git/worktrees/<name>/ but no commondir yet, and git stops: "fatal: failed to read
@@ -81,7 +82,7 @@ def _upstream_state(root: Path, cfg: dict) -> dict | None:
         remote_branch = merge.removeprefix("refs/heads/")
         error = ""
         try:
-            proc = subprocess.Popen([exe_path("git"), "fetch", "--", remote, remote_branch], cwd=root,
+            proc = subprocess.Popen([git_exe(root), "fetch", "--", remote, remote_branch], cwd=root,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                     encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL,
                                     env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, **group_flags())
@@ -203,7 +204,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
     already made for it (deleting it first would read the worktrees again and meet the same race)."""
     from .config import WORKTREE_BASES, worktree_base
     cwd = canonical(cwd)
-    top = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=cwd, env=real_objects(),
+    top = subprocess.run([git_exe(cwd), "rev-parse", "--show-toplevel"], cwd=cwd, env=real_objects(),
                          capture_output=True, text=True, encoding="utf-8", errors="replace")
     if top.returncode != 0:
         raise RuntimeError("--worktree needs a git repository")
@@ -229,7 +230,7 @@ def make_worktree(cwd: Path, run_id: str, tries: int = 3, *, base_info: dict | N
         # start is a commit, which never sets up tracking; --no-track stays as a guard (branch.autoSetupMerge)
         args = ["--no-track", "-b", branch, str(wt), start] if start else ["-b", branch, str(wt)]
         for n in range(tries):
-            r = subprocess.run([exe_path("git"), "worktree", "add", *args], cwd=root, env=real_objects(),
+            r = subprocess.run([git_exe(root), "worktree", "add", *args], cwd=root, env=real_objects(),
                                capture_output=True, text=True, encoding="utf-8", errors="replace")
             if r.returncode == 0:
                 return wt
@@ -839,15 +840,24 @@ def _left_hint(e) -> str:
 
 def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
               log_dir: Path | None = None, log_name: str = "check", env: dict | None = None,
-              stop_file: Path | None = None) -> dict:
+              stop_file: Path | None = None, watch_git: bool = True) -> dict:
     """The lead's acceptance command, run by ccx after the sub-agent says it is done (not trusting its report).
     `broken` (status check_broken) = the command could not test anything, which is not a verdict on the work.
     `tail_chars`: how much of the end of its output is kept (a focused retry hands the sub-agent ~2000).
     `stop_file` (#828): once it is there the command is ended with its process tree, or not started; the result then
-    has no verdict (`passed` None, `stopped` True)."""
+    has no verdict (`passed` None, `stopped` True).
+    `watch_git` (#1656): a check that changed the repository's git config says so (`git_config_changed`), and does not
+    pass when git would start a program because of it (`git_held`). A run compares by itself, from its own start.
+    While the repository is held, whoever caused that, the command is not started and does not pass either."""
+    from . import gitconfig
     from .runners import without_launcher_vars
     from .check_shell import find_bash, needs_bash
 
+    not_run: dict = {}
+    if gitconfig.settle(None, cwd, None, not_run):              # #1656: a check may well start git
+        return {"cmd": cmd, "exit": -1, "passed": False, "seconds": 0.0, **not_run,
+                "tail": "not started: " + gitconfig.said_held(not_run["git_held"])}
+    git_config = gitconfig.state(cwd) if watch_git else None
     t0 = time.perf_counter()        # a duration: monotonic, unmoved by wall-clock changes (#392)
     ran = quote_k_expr(cmd)
     check_env = without_launcher_vars(os.environ if env is None else env)
@@ -914,6 +924,8 @@ def run_check(cmd: str, cwd: Path, timeout: int = 900, tail_chars: int = 800, *,
         stderr = broken
     out = {"cmd": cmd, "exit": code, "passed": None if stopped else code == 0,
            "seconds": round(time.perf_counter() - t0, 1), "tail": tail}
+    if gitconfig.settle(git_config, cwd, None, out, by="a check command") and watch_git and not stopped:
+        out.update(passed=False, tail=(tail + "\n" + gitconfig.said_held(out["git_held"])).strip())
     if tree_job:
         out["tree_job"] = tree_job
     if stopped:                         # neither passed nor failed, and none of the judgements below apply
@@ -970,7 +982,7 @@ def _check_doubt(cmd: str, cwd: Path) -> dict:
 
 def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]:
     run = subprocess.run if timeout is None else _run_tree
-    r = run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+    r = run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
             stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, r.stdout.strip()
 
@@ -978,25 +990,9 @@ def _git(cwd: Path, *args: str, timeout: float | None = None) -> tuple[int, str]
 def _git_said(cwd: Path, *args: str) -> tuple[int, str]:
     """Like _git, for a command that changes files: (exit code, what git said on stderr and stdout), so that a failure
     can say why (#896: `git checkout failed: ` with nothing after it)."""
-    r = subprocess.run([exe_path("git"), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       stdin=subprocess.DEVNULL, env=real_objects())
+    r = subprocess.run([git_exe(cwd), *args], cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", stdin=subprocess.DEVNULL, env=real_objects())
     return r.returncode, "\n".join(x for x in (r.stderr.strip(), r.stdout.strip()) if x)
-
-
-def z_names(raw: bytes) -> list[str]:
-    """The names in git's `-z` output: bytes split on NUL, each decoded as UTF-8 (a byte that is not UTF-8 becomes
-    U+FFFD). Never read this output in text mode: that turns a CR or CR LF inside a name into LF (#1007)."""
-    return [x.decode("utf-8", "replace") for x in raw.split(b"\0") if x]
-
-
-def _git_z(cwd: Path, *args: str) -> tuple[int, list[str]]:
-    """Like _git for a command that lists paths: real (unquoted) names, split on NUL.
-
-    Decoded as UTF-8 (git on Windows and macOS always emits UTF-8). A POSIX name that is not valid UTF-8 still
-    cannot be restored; it failed before too (it was quoted), so this is a known limit, not a regression."""
-    r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", args[0], "-z", *args[1:]], cwd=cwd, capture_output=True,
-                       stdin=subprocess.DEVNULL, env=real_objects())
-    return r.returncode, z_names(r.stdout)
 
 
 def _added_since(repo: Path, base: str, head: str | None = None,
@@ -1112,12 +1108,12 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
     work = Path(tempfile.mkdtemp(prefix="ccx-ignore-"))
     clean = real_objects({k: v for k, v in os.environ.items() if k not in _REPO_VARS})
     try:
-        r = subprocess.run([exe_path("git"), "init", "-q", "--template=", str(work)], capture_output=True,
+        r = subprocess.run([git_exe(work), "init", "-q", "--template=", str(work)], capture_output=True,
                            stdin=subprocess.DEVNULL, env=clean)
         if r.returncode != 0:
             return everything
         for n in rules:
-            r = subprocess.run([exe_path("git"), "cat-file", "blob", f"{base}:{n}"], cwd=repo, capture_output=True,
+            r = subprocess.run([git_exe(repo), "cat-file", "blob", f"{base}:{n}"], cwd=repo, capture_output=True,
                                stdin=subprocess.DEVNULL, env=real_objects())
             if r.returncode != 0:
                 return everything
@@ -1135,7 +1131,7 @@ def _ignored_at_start(repo: Path, base: str, before: set[str], paths: list[str])
         if exclude is not None and exclude.is_file():
             (work / ".git" / "info").mkdir(parents=True, exist_ok=True)
             shutil.copyfile(exclude, work / ".git" / "info" / "exclude")
-        r = subprocess.run([exe_path("git"), "check-ignore", "--no-index", "-z", "--stdin"], cwd=work,
+        r = subprocess.run([git_exe(work), "check-ignore", "--no-index", "-z", "--stdin"], cwd=work,
                            input=b"".join(b"./" + x.encode("utf-8") + b"\0" for x in paths), capture_output=True,
                            env=clean)
         if r.returncode not in (0, 1):
@@ -1161,7 +1157,7 @@ def _maybe_there_before(repo: Path, staged: list[str], before: set[str], at_star
     if rest:
         # check-ignore reads its input as pathspecs and has no --literal-pathspecs: `./` keeps a name that starts
         # with `:` from being read as pathspec magic; it matches no wildcard and says the path back as it was given
-        r = subprocess.run([exe_path("git"), "check-ignore", "--no-index", "-z", "--stdin"], cwd=repo,
+        r = subprocess.run([git_exe(repo), "check-ignore", "--no-index", "-z", "--stdin"], cwd=repo,
                            input=b"".join(b"./" + x.encode("utf-8") + b"\0" for x in rest), capture_output=True,
                            env=real_objects())
         ignored = ({n[2:] for n in z_names(r.stdout)} if r.returncode in (0, 1)
@@ -1183,7 +1179,7 @@ def _index_tree(top: Path) -> str | None:
     try:
         if src.is_file():
             shutil.copy2(src, Path(d) / "index")
-        r = subprocess.run([exe_path("git"), "write-tree"], cwd=top, capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run([git_exe(top), "write-tree"], cwd=top, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL,
                            env=real_objects({**os.environ, "GIT_INDEX_FILE": str(Path(d) / "index")}))
         return r.stdout.strip() or None if r.returncode == 0 else None
@@ -1223,7 +1219,7 @@ def undo_snapshot(cwd: Path, marks: bool = True) -> dict | None:
     if marks and untracked:
         snap["untracked_marks"], snap["taken"] = _untracked_marks(Path(top), untracked), time.time()
     # #1232: with no commit yet, `stash create` gives nothing and `base` is the word HEAD, which names no tree. Keep
-    # one of the tracked files as they are now, so that what the run changes can still be told (review.diff_base);
+    # one of the tracked files as they are now, so that what the run changes can still be told (changed.diff_base);
     # undo and a resume read it for the base when there is no commit (git_base)
     if born != 0 and (tree := full_tree(cwd, tracked_only=True)):
         snap["start_tree"] = tree
@@ -1268,141 +1264,9 @@ def _untracked_record(repo: Path, timeout: float | None = None) -> tuple[int, li
     (U+2028, U+0085), and the same list whatever `core.quotepath` is set to. An old snapshot wrote the C-quoted
     form of every non-ASCII name; compare through `_known`, which reads both."""
     run = subprocess.run if timeout is None else _run_tree
-    r = run([exe_path("git"), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
+    r = run([git_exe(repo), "ls-files", "-z", "--others", "--exclude-standard"], cwd=repo,
             capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
     return r.returncode, [_record_name(x) for x in r.stdout.split(b"\0") if x]
-
-
-def _known(names: object) -> set[str]:
-    """The real names in a record's list (or a fresh `_untracked_record`) for comparing: each item `_unquote` can read
-    as its real name, one it cannot (not UTF-8, #982) as it is, anything that is not a string left out. The one
-    measure for every reader that sets a list from an undo record against a fresh listing."""
-    return {_unquote(n) if _readable(n) else n for n in (names or []) if isinstance(n, str)}
-
-
-MARKS_MAX = 5000                # untracked files marked one by one; of the rest only a later write time counts
-MARK_HASH_BYTES = 1 << 20       # a longer file is marked by size and write time
-MARK_HASH_TOTAL = 32 << 20      # bytes read for all marks together, then size and write time too
-
-
-def _mark(f: Path, hashed: bool) -> str | list[int] | None:
-    """What tells whether a file is still the same: a hash of its bytes (of a link: where it points), or its size and
-    write time. None for a folder (a nested repository) and the like. OSError when it is gone."""
-    f = _undo_path(f)
-    st = os.lstat(f)
-    if stat.S_ISLNK(st.st_mode):
-        return "link " + hashlib.sha256(os.fsencode(os.readlink(f))).hexdigest()
-    if not stat.S_ISREG(st.st_mode):
-        return None
-    if hashed and st.st_size <= MARK_HASH_BYTES:
-        try:
-            return "sha256 " + hashlib.sha256(f.read_bytes()).hexdigest()
-        except PermissionError:                     # e.g. held by another program on Windows
-            pass
-    return [st.st_size, st.st_mtime_ns]
-
-
-def _behind_link(repo: Path, names: list[str]) -> set[str]:
-    """Those of these paths that lie below a folder that is a link (or a file) now: what is there is not the
-    repository's, and is never read."""
-    folders = {n.rstrip("/").rpartition("/")[0] for n in names} - {""}
-    blocked = tuple(b + "/" for b in _blocked_parents(repo, [d + "/." for d in folders]))
-    return {n for n in names if blocked and n.startswith(blocked)}
-
-
-def _untracked_marks(repo: Path, names: list[str]) -> dict[str, str | list[int] | None]:
-    """{name as the record writes it: its _mark, None when nothing can be told about it}; a file that is not in it
-    (past MARKS_MAX) is told by its write time alone."""
-    left, real = MARK_HASH_TOTAL, {n: _unquote(n) for n in names if _readable(n)}
-    outside = _behind_link(repo, list(real.values()))
-    out = {n: None for n, r in real.items() if r in outside}
-    for n in names[:MARKS_MAX]:
-        if n not in real or n in out or real[n].startswith(".ccx/"):
-            continue
-        out[n] = None
-        try:
-            f = repo / real[n]
-            size = os.lstat(_undo_path(f)).st_size
-            out[n] = _mark(f, size <= left)
-        except (OSError, ValueError):
-            continue
-        left -= size if isinstance(out[n], str) else 0
-    return out
-
-
-def _marks_now(repo: Path, marks: dict) -> dict[str, str | list[int]]:
-    """The marks of the same files as they are now, each of the same kind as before; a file that is gone is left out."""
-    out = {}
-    outside = _behind_link(repo, [_unquote(n) for n in marks])
-    for n, was in marks.items():
-        try:
-            if was is not None and _unquote(n) not in outside:
-                out[n] = _mark(repo / _unquote(n), isinstance(was, str))
-        except (OSError, ValueError):
-            pass
-    return out
-
-
-def _marks_for_next(snap: dict, ended: dict | None) -> None:
-    """A run that goes on from another one inherits its marks. A file that run left alone and someone changed after it
-    ended (`ended`: the marks at its end) gets the mark it has now: that edit is not the sub-agent's."""
-    start = snap.get("untracked_marks")
-    if isinstance(start, dict) and isinstance(ended, dict):
-        left_alone = {n: m for n, m in start.items() if m is not None and ended.get(n) == m}
-        now = _marks_now(Path(snap["repo"]), left_alone)
-        snap["untracked_marks"] = {**start, **{n: now.get(n) for n in left_alone}}
-
-
-def untracked_changed(snap: dict) -> dict[str, str]:
-    """{path: "changed" | "gone"} of the files that were untracked at the start, are not in git's index now either and
-    are not as they were (#1558). Empty for a snapshot of an older ccx, which kept only their names. One the run left
-    alone (its mark at the end is the one at the start) is not in it, whoever changed it since."""
-    marks, taken = snap.get("untracked_marks"), snap.get("taken")
-    if not isinstance(marks, dict) or not isinstance(taken, (int, float)):
-        return {}
-    repo, out = Path(snap["repo"]), {}
-    ended = snap.get("end_marks")
-    left_alone = {n for n, m in marks.items() if m is not None and isinstance(ended, dict) and ended.get(n) == m}
-    names = {raw: _unquote(raw) for raw in snap.get("untracked") or [] if _readable(raw) and raw not in left_alone}
-    outside = _behind_link(repo, list(names.values()))
-    for raw, n in names.items():
-        if n.startswith(".ccx/"):
-            continue
-        was = marks.get(raw)
-        if was is None and raw in marks:
-            continue
-        if n in outside:                            # its folder is a link now: the file that was there is gone
-            out[n] = "gone"
-            continue
-        try:
-            if was is None:
-                st = os.lstat(_undo_path(repo / n))
-                if stat.S_ISREG(st.st_mode) and st.st_mtime > taken:
-                    out[n] = "changed"
-            elif _mark(repo / n, isinstance(was, str)) != was:
-                out[n] = "changed"
-        except (FileNotFoundError, NotADirectoryError):
-            out[n] = "gone"
-        except (OSError, ValueError):
-            out[n] = "changed"                      # it could be read at the start
-    if out:                                         # one in the index now is told by git's own diff
-        rc, tracked = _git_z(repo, "ls-files", "--cached", "--full-name")
-        if rc == 0:
-            for n in tracked:                       # but not of one that was added and then deleted
-                if out.get(n) == "changed":
-                    del out[n]
-    return out
-
-
-def untracked_by_run(snap: dict) -> dict[str, bool]:
-    """{path: is it still as the run left it} of the files untracked before a finished run that it changed or removed,
-    by the marks at its start and at its end. One without a mark is not in it: nothing can be told about it."""
-    start, ended = snap.get("untracked_marks"), snap.get("end_marks")
-    if not isinstance(start, dict) or not isinstance(ended, dict):
-        return {}
-    ours = {n: m for n, m in start.items() if m is not None and _readable(n) and ended.get(n) != m}
-    now = _marks_now(Path(snap["repo"]), ours) if ours else {}
-    return {_unquote(n): now.get(n) == ended.get(n) for n in ours}
 
 
 def tree_state(cwd: Path) -> dict | None:
@@ -1412,6 +1276,11 @@ def tree_state(cwd: Path) -> dict | None:
         return None
     rc, tree = _git(cwd, "rev-parse", git_base(snap) + "^{tree}")           # #1237: with no commit, the tracked files
     return {"head": snap.get("head"), "tree": tree if rc == 0 else None, "untracked": sorted(snap["untracked"])}
+
+
+def keep_snapshot(run_dir: Path, snap: dict) -> None:
+    """Write the run's undo.json: the snapshot `ccx undo` goes by. Written only here."""
+    (run_dir / "undo.json").write_text(json.dumps(snap), encoding="utf-8")
 
 
 def mark_run_end(run_dir: Path, cwd: Path) -> None:
@@ -1428,7 +1297,7 @@ def mark_run_end(run_dir: Path, cwd: Path) -> None:
             if isinstance(snap.get("untracked_marks"), dict):
                 snap["end_marks"] = _marks_now(Path(str(snap["repo"])), snap["untracked_marks"])
             snap["merging"] = {0: True, 1: False}.get(_git(cwd, "rev-parse", "-q", "--verify", "MERGE_HEAD")[0])
-            f.write_text(json.dumps(snap), encoding="utf-8")
+            keep_snapshot(run_dir, snap)
     except (OSError, ValueError, TypeError):    # best effort: without it a resume just checks HEAD
         pass
 
@@ -1448,6 +1317,8 @@ def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = Fals
     removed and the answer is None. Without it the calls are as they always were and wait as long as git takes."""
     import shutil
     import tempfile
+    if holds.held(cwd, "git"):                           # #1656
+        return None
     deadline = None if timeout is None else time.monotonic() + timeout
 
     def left() -> float | None:
@@ -1459,7 +1330,7 @@ def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = Fals
         return rest
 
     def bounded(where: Path, env: dict | None, *args: str) -> tuple[int, str]:
-        r = _run_tree([exe_path("git"), *args], timeout=left(), cwd=where, text=True, encoding="utf-8",
+        r = _run_tree([git_exe(where), *args], timeout=left(), cwd=where, text=True, encoding="utf-8",
                       errors="replace", stdin=subprocess.DEVNULL, env=env)
         return r.returncode, r.stdout.strip()
 
@@ -1486,7 +1357,7 @@ def full_tree(cwd: Path, timeout: float | None = None, tracked_only: bool = Fals
         def g(*args: str) -> tuple[int, str]:
             if deadline is not None:
                 return bounded(Path(top), env, *args)
-            r = subprocess.run([exe_path("git"), *args], cwd=top, capture_output=True, text=True, encoding="utf-8",
+            r = subprocess.run([git_exe(top), *args], cwd=top, capture_output=True, text=True, encoding="utf-8",
                                errors="replace", stdin=subprocess.DEVNULL, env=env)
             return r.returncode, r.stdout.strip()
         # the glob alone: a literal ":(exclude).ccx" makes `git add` exit 1 when .ccx/ is ignored (#1054)
@@ -1529,7 +1400,7 @@ def fix_delta(p: Paths, prev_id: str | None, cwd: Path, attrs: str | None = None
         return None
     rc, top = _git(cwd, "rev-parse", "--show-toplevel")
     try:
-        r = subprocess.run([exe_path("git"), "-c", "core.quotepath=off", "diff", end["tree"], now],
+        r = subprocess.run([git_exe(cwd), "-c", "core.quotepath=off", "diff", end["tree"], now],
                            cwd=top if rc == 0 and top else cwd, capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, env=real_objects(attrs=attrs))
     except OSError:
@@ -1684,17 +1555,6 @@ def commit_state(cwd: Path, snap: dict | None) -> dict | None:
     return {"uncommitted": files, "committed": bool(before and head and head != before), "root": root or str(cwd)}
 
 
-def _unquote(name: str) -> str:
-    """A path as `git ls-files` prints it (C-quoted when core.quotepath is on and the name is not ASCII) -> the real
-    name. Unquoted names come back as they are. With core.quotepath=false git keeps the non-ASCII characters as they
-    are inside the quotes (#1005): the inner text goes to UTF-8 bytes first, so only the backslash escapes are decoded
-    and the characters survive (a lone surrogate, which has no UTF-8 form, stays a `\\udcXX` literal as before)."""
-    if len(name) >= 2 and name[0] == name[-1] == '"':
-        import codecs
-        return codecs.escape_decode(name[1:-1].encode("utf-8", "backslashreplace"))[0].decode("utf-8")
-    return name
-
-
 def _local_submodule(repo: Path, name: str) -> bool:
     """Only enter a real directory with its own .git or Git's local .git/modules/<path> layout."""
     import stat
@@ -1726,8 +1586,8 @@ HANDOFF_TIMEOUT = 10.0  # seconds per bounded check when a different vendor take
 _HANDOFF_SCOPE = ("--", ":(top)**", ":(exclude,top).ccx")
 
 
-def _handoff_git(module: bool) -> tuple[list[str], dict[str, str]]:
-    git = [exe_path("git"), "--no-optional-locks"]
+def _handoff_git(module: bool, cwd: Path) -> tuple[list[str], dict[str, str]]:
+    git = [git_exe(cwd), "--no-optional-locks"]
     env = real_objects()
     if module:
         # Inspect only the validated checkout, even with a redirected core.worktree or parent index.
@@ -1746,7 +1606,7 @@ def handoff_content_matches(cwd: Path, tree: str, timeout: float, *, module: boo
     import tempfile
     deadline = time.monotonic() + timeout
     try:
-        git, env = _handoff_git(module)
+        git, env = _handoff_git(module, cwd)
         with tempfile.TemporaryDirectory(prefix="ccx-handoff-") as d:
             env["GIT_INDEX_FILE"] = str(Path(d) / "index")
             git.extend(("-c", "core.splitIndex=false", "-c", "core.fsmonitor=false", "-c", "core.ignoreStat=false",
@@ -1794,7 +1654,7 @@ def handoff_visible(cwd: Path, timeout: float) -> bool:
         return remaining
 
     def listing(*args: str, module: Path | None = None) -> bytes | None:
-        git, env = _handoff_git(module is not None)
+        git, env = _handoff_git(module is not None, module or cwd)
         r = _run_tree([*git, *args], cwd=module or cwd, timeout=left(), stdin=subprocess.DEVNULL, env=env)
         return r.stdout if not r.returncode and not r.stderr else None
 
@@ -1877,7 +1737,7 @@ def unchanged(snap: dict | None, since: float | None = None, *, timeout: float |
         if snap.get("head") and head != snap["head"]:
             return False
         run = subprocess.run if timeout is None else _run_tree
-        git = [exe_path("git"), "--no-optional-locks"] if require_content else [exe_path("git")]
+        git = [git_exe(repo), "--no-optional-locks"] if require_content else [git_exe(repo)]
         r = run([*git, "diff", "--quiet", snap["base"], "--", ".", ":(exclude).ccx"], cwd=repo,
                 capture_output=True, stdin=subprocess.DEVNULL, env=real_objects(), timeout=timeout)
         if r.returncode == 1:
@@ -2017,18 +1877,6 @@ def _gap_added(snap: dict) -> list[str]:
     return [n for n in added if _readable(n)] if isinstance(added, list) else []
 
 
-def _readable(name: object) -> bool:
-    """A string that `_unquote` takes: a damaged record may hold C quotes around bytes that are not UTF-8, or around
-    a broken escape (both raise a ValueError)."""
-    if not isinstance(name, str):
-        return False
-    try:
-        _unquote(name)
-    except ValueError:
-        return False
-    return True
-
-
 def _may_join(p: Paths, names: list[str], group: set[str]) -> bool:
     for name in names:
         d = p.runs / name
@@ -2163,29 +2011,6 @@ def _kinds(repo: Path, rels: list[str]) -> dict[str, str]:
 
 def _inside(n: str, dirs: list[str]) -> bool:
     return any(n == d or n.startswith(d.rstrip("/") + "/") for d in dirs)
-
-
-def _undo_path(path: Path) -> Path:
-    """#1467: use extended Windows names only for filesystem calls, never in Git or the undo result.
-    Prefix the absolute spelling as-is: resolving it first would follow the very links we need to check."""
-    if os.name != "nt" or not path.is_absolute():
-        return path
-    name = str(path)
-    # Directory creation can hit the limit before a file does. Windows counts UTF-16 code units.
-    if name.startswith(("\\\\?\\", "\\\\.\\")) or len(name.encode("utf-16-le", "surrogatepass")) < 2 * 248:
-        return path
-    if name.startswith("\\\\"):
-        return Path("\\\\?\\UNC\\" + name[2:])
-    return Path("\\\\?\\" + name)
-
-
-def _real_folder(st: os.stat_result) -> bool:
-    import stat
-    # On Windows a junction (and a container's WCI link, ...) looks like a folder to S_ISDIR. What they share is the
-    # "name surrogate" bit of lstat's st_reparse_tag: the entry stands for another place. A plain folder has tag 0,
-    # a cloud placeholder has a tag without the bit. (os.path.isjunction is 3.12+ and knows junctions only.)
-    name_surrogate = 0x20000000
-    return stat.S_ISDIR(st.st_mode) and not getattr(st, "st_reparse_tag", 0) & name_surrogate
 
 
 def _delete_on_close(api, handle, *, readonly: bool = False) -> bool:
@@ -2368,28 +2193,6 @@ def _move_new_windows(repo: Path, src: Path, dst: Path) -> None:
         os.rename(_undo_path(src), target)
 
 
-def _blocked_parents(repo: Path, rels: list[str], *, strict: bool = False) -> list[str]:
-    """#895: what is in the way above these paths: folders that exist but are not real folders now (a file, a
-    symlink, a Windows junction or other link-like reparse point). `git checkout` would delete such a file without a
-    copy, or write through the link, outside the repository. Every level from the repository down, with lstat, so no
-    link is followed; a level that is not there at all is fine (the checkout makes it)."""
-    blocked: set[str] = set()
-    for rel in rels:
-        parts = rel.split("/")
-        for i in range(1, len(parts)):
-            above = "/".join(parts[:i])
-            try:
-                st = os.lstat(_undo_path(repo / above))
-            except OSError as exc:
-                if strict and not isinstance(exc, FileNotFoundError):
-                    raise
-                break
-            if not _real_folder(st):
-                blocked.add(above)
-                break
-    return sorted(blocked)
-
-
 def _in_way(blocked: list[str]) -> str:
     return (f"paths above tracked files to put back that are not real folders now: {_names(blocked)}. A file, a "
             "symlink or a junction is there, and putting the files back would delete it or write outside the "
@@ -2523,7 +2326,7 @@ def _undo_foreign(p: Paths, run_id: str, snap: dict, repo: Path, restore: list[s
         if said:                                      # #890: with the runs undone together, what they said too
             said = [*said, *(x for rid in also for x in said_by(rid))]
         if said:
-            from .merge import _norm, _under
+            from .pieces import _norm, _under
             names = []
             for x in said:
                 x = str(x).strip()
@@ -2598,7 +2401,7 @@ def _save_index_entry(repo: Path, rel: str, dst: Path, leftovers: list[str]) -> 
 
 
 def _index_bytes(repo: Path, rel: str) -> bytes:
-    r = subprocess.run([exe_path("git"), "cat-file", "blob", f":0:{rel}"], cwd=repo, capture_output=True,
+    r = subprocess.run([git_exe(repo), "cat-file", "blob", f":0:{rel}"], cwd=repo, capture_output=True,
                        stdin=subprocess.DEVNULL, env=real_objects())
     if r.returncode != 0:
         raise OSError(f"git cannot read the index entry of {rel}")
@@ -2850,38 +2653,6 @@ def _json_or_none(f: Path):
         return None
 
 
-def _changed_lately(f: Path) -> bool:
-    """Did `f` change within recover.STALE_SEC? When its date cannot be asked, its folder's stands for it: that one is
-    kept in the folder above, and changes whenever ccx replaces the record. Neither: nothing says that a run is at
-    work. A date further ahead than that says nothing either (the clock was put back)."""
-    from .recover import STALE_SEC
-    for x in (f, f.parent):
-        try:
-            return abs(time.time() - x.stat().st_mtime) <= STALE_SEC
-        except FileNotFoundError:
-            return False
-        except OSError:
-            continue
-    return False
-
-
-def _look_for_undo(run_dir: Path, patience: ledger.Patience) -> tuple[dict | None, bool]:
-    """(the run's record or None, whether it could not be read and the run may be at work). #1566: "cannot be read" is
-    not "not running", but one record that stays unreadable must not block every undo for good either. So it blocks only
-    while there is a sign that its run is at work, by the rule that takes a silent run for gone (recover.STALE_SEC):
-    a heartbeat younger than that. ccx beats from the moment the record exists until its row is written. A record that
-    could not be opened also counts by its own age: it may be being replaced now, by a ccx that writes no heartbeat. A
-    damaged one does not: ccx replaces the file whole, so its date says when it was damaged, not that a run works."""
-    f = run_dir / "run.json"
-    rec, why = ledger.look_record(f, ledger.SHOW_WAIT, patience)
-    if why in (None, ledger.MISSING):
-        return rec, False
-    if _changed_lately(run_dir / "beat") or why == ledger.REFUSED and _changed_lately(f):
-        rec, why = ledger.look_record(f, patience=patience)      # worth the long wait: a run may be writing it
-        return rec, why not in (None, ledger.MISSING)
-    return None, False
-
-
 def chain_running(p: Paths, run_id: str, patience: ledger.Patience | None = None) -> tuple[str, str | None] | None:
     """(a running run that goes on from this one, None): a resume or review fix round, by resumed_from, followed back
     a few links, or its undo snapshot's chain_from. Undoing then would change files under a working agent. Else (the
@@ -2961,7 +2732,7 @@ def undo_refused(run_id: str, blocked: tuple[str, bool, str | None]) -> dict:
 
 def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece: str | None = None, *,
          authorize=None) -> dict:
-    """See _undo. #1234: `apply` holds the merge lock of the run's project (autonomy.landing, which `ccx q accept` and
+    """See _undo. #1234: `apply` holds the merge lock of the run's project (landing.landing, which `ccx q accept` and
     `ccx autonomy merge --apply` hold) from its first look at the files to its last record: while an accept's joint
     check runs there, putting files back would change the tree it is checking. Turned away at once then (`busy`,
     `refused`: exit 2), nothing changed. The dry run looks without it. A snapshot that cannot be read is _undo's to
@@ -2972,15 +2743,15 @@ def undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece:
         except (OSError, ValueError, TypeError, KeyError):
             repo = None
         if isinstance(repo, str) and repo:
-            from . import autonomy
+            from . import landing
             what = f"ccx undo {run_id} --apply"
             try:
-                with autonomy.landing(p, Path(repo), what) as not_locked:
+                with landing.landing(p, Path(repo), what) as not_locked:
                     if authorize is not None:
                         return authorize(not_locked, Path(repo))
                     out = _undo(p, run_id, apply, wrong, piece)
                     return {**out, "not_locked": not_locked} if not_locked else out
-            except autonomy.Busy as e:
+            except landing.Busy as e:
                 return {"run_id": run_id, "applied": False, "busy": str(e),
                         "refused": f"not applied, nothing was changed: {e}",
                         "next": f"`{what}` again once the other one has finished: it looks at everything anew"}
@@ -3005,7 +2776,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     if piece is not None:
         if wrong:
             raise ValueError("--wrong records a verdict on the whole run; with --piece only files are put back")
-        from .merge import piece_files
+        from .pieces import piece_files
         declared = piece_files(ledger.load_run(p, run_id), piece)
     f = p.runs / run_id / "undo.json"
     if not f.exists():
@@ -3051,7 +2822,7 @@ def _undo(p: Paths, run_id: str, apply: bool = False, wrong: bool = False, piece
     all_new = list(new_files)                     # before --piece narrows it: #1222 asks whether any .gitignore is new
     restore = [x for x in changed if x]
     if declared is not None:
-        from .merge import restrict
+        from .pieces import restrict
         restore, new_files = restrict(restore, declared), restrict(new_files, declared)
     # #880: one file in both lists is only a tracked file to put back (copied, checked out, never moved aside after)
     uncertain: set[str] = set()

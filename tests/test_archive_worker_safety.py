@@ -69,7 +69,7 @@ class TestArchiveSafety(Env):
         with mock.patch.object(archive, "_run", side_effect=paused), \
              mock.patch.object(sessionguard, "_lock", side_effect=observed_lock):
             worker = threading.Thread(target=lambda: checked(lambda: archive_worker.run(p)))
-            resume = threading.Thread(name="resume-test", target=lambda: checked(lambda: sessionguard.start(
+            resume = threading.Thread(name="resume-test", target=lambda: checked(lambda: archive.start_resumed(
                 p, {"session_id": "shared"}, publish)))
             worker.start()
             try:
@@ -136,13 +136,13 @@ class TestArchiveSafety(Env):
             (support / "sitecustomize.py").write_text(
                 "import socket, sys\n"
                 f"sys.path.insert(0, {str(ROOT)!r})\n"
-                "from ccx import sessionguard\n"
-                "original = sessionguard.start\n"
+                "from ccx import archive\n"
+                "original = archive.start_resumed\n"
                 "def start(*args):\n"
                 f"    with socket.create_connection({server.getsockname()!r}, timeout=60) as signal:\n"
                 "        signal.sendall(b'ready')\n"
                 "    return original(*args)\n"
-                "sessionguard.start = start\n", encoding="utf-8")
+                "archive.start_resumed = start\n", encoding="utf-8")
             worker = threading.Thread(target=worker_fn)
             worker.start()
             child = None

@@ -17,7 +17,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from ccx import ui  # noqa: E402
+from ccx import ui, viewdata  # noqa: E402
 from ccx.workspace import undo  # noqa: E402
 from test_undo_shared_dir_833 import RID, end, env, start  # noqa: E402,F401  (env is a fixture)
 
@@ -609,7 +609,7 @@ def test_both_pages_list_every_kind_of_file_an_undo_left():
     static = Path(ui.__file__).parent / "ui_static"
     for page in ("app.js", "workbench.js"):
         text = (static / page).read_text(encoding="utf-8")
-        assert all(f'"{k}"' in text for k in ui.UNDO_LISTS), page
+        assert all(f'"{k}"' in text for k in viewdata.UNDO_LISTS), page
 
 
 def test_missing_case_pair_at_backup_time_keeps_the_staged_spelling(env):

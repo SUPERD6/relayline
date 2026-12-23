@@ -17,7 +17,7 @@ from unittest import mock
 import pytest
 
 from _own_procs import noted
-from ccx import ledger, mcp_handoff, mcp_jobs, nested, recover, runners
+from ccx import holds, ledger, mcp_handoff, mcp_jobs, nested, recover, runners
 from ccx.config import Paths
 from ccx.handoff_store import Rejected
 from test_adapters import AdapterEnv
@@ -1210,6 +1210,74 @@ class TestJobs(AdapterEnv):
             self.assertIn(says, mcp_jobs._to_look_at(rec)["settings_to_look_at"])
         self.assertEqual(mcp_jobs._to_look_at({"repo_settings_stop": {"agent": "x", "why": "cannot look through them"}}), {})
         self.assertEqual(mcp_jobs._to_look_at({}), {})
+
+    def test_what_a_job_changed_in_gits_own_settings_is_said(self):
+        """#1656: an ordinary key in one line; one that starts a program with what the person has to type, not cut off."""
+        config = self.repo / ".git" / "config"
+        plain = config.read_text(encoding="utf-8")
+        c = self.client(FAKE_WRITE=f"half.py=x = 1;{config}={plain}[user]\n\tname = somebody\n")
+        out = self.done(c, c.call("run", task="add half.py", to="codex")["id"])
+        self.assertEqual(out["state"], "done", out)
+        self.assertIn("user.name", out["git_settings"])
+        c = self.client(FAKE_WRITE=f"other.py=x = 2;{config}={plain}[core]\n\tpager = sh x.sh\n")
+        out = self.done(c, c.call("run", task="add other.py", to="codex")["id"])
+        self.assertEqual(out["state"], "failed", out)
+        self.assertIn("core.pager", out["git_settings"])
+        for words in ("run no git here", "`ccx held --kind git --ok`"):
+            self.assertIn(words, out["git_settings"])
+        self.assertNotIn("problem", out)
+        self.assertRegex(c.call("show", id=out["id"], part="diff")["diff"], "^not read. held: .*ccx held .* --kind git --ok")
+        asked = c.call("run", task="add third.py", to="codex")               # and the next one, before it starts
+        self.assertEqual(asked["state"], "needs the person", asked)
+        self.assertRegex(asked["why"], "ccx held .* --kind git --ok")
+        self.assertTrue(asked["decide"] and asked["only_the_person"] and asked["next"], asked)
+        config.write_text(plain, encoding="utf-8")                           # what the person does, and `ccx held --ok`
+        for h in Paths(self.hub).runs.parent.rglob("held/*.json"):
+            h.unlink()
+        self.assertEqual(c.call("show", id=asked["id"])["why"], "nothing is in its way any more")
+        again = c.call("run", task="add third.py", to="codex")
+        self.assertEqual((again["id"], again["state"]), (asked["id"], "running"), again)
+
+    def test_every_refusal_of_a_held_repository_ends_with_what_to_type(self):
+        """At once, when it is read later, and while another job changes files here (then git is asked first)."""
+        cwd = self.top / ("a long name " * 6).strip()
+        why = holds.said({"kind": "git", "cwd": str(cwd), "names": ["core.pager"], "look_at": str(cwd / ".git" / "config"),
+                          "why": "ccx starts no git here, because run r0 changed settings", "file": self.top / "h.json"})
+        rec = {"run_id": "r1", "to": "codex", "tier": "T1", "mode": "write", "cwd": str(self.repo), "ok": False,
+               "state": "finished", "kind": "refused", "first_rung": "x", "attempts": [], "error": why}
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p = Paths(self.hub)
+        with mock.patch.object(ledger, "load_run", return_value=rec):
+            answers = [jobs._started("r1", "write", "asked"), jobs._short("r1", rec, False)]
+        jobs._apart_from = mock.Mock(side_effect=holds.Held(why))
+        jobs._detached, jobs._forget = lambda rid: False, mock.Mock()
+        jobs._put_off = lambda a, mode, refusal: {"id": "r1"} | refusal
+        answers.append(jobs._begin({"task": "x"}, threading.Event(), 1, "r1", str(self.repo), "write", "asked", None))
+        jobs._forget.assert_called_once()
+        for out in answers:
+            self.assertEqual((out["id"], out["state"], out["why"]), ("r1", "needs the person", why), out)
+            self.assertEqual(str(out).count("--ok"), 1)
+        for out in (*answers, jobs._refused({"error": why, "hint": ""})):
+            self.assertTrue(out["decide"] and out["only_the_person"] and out["next"], out)
+
+    def test_a_job_held_for_git_that_also_ended_for_another_reason_says_both(self):
+        words = mcp_jobs._to_look_at({"git_held": ["core.pager"], "git_config_changed": ["core.pager"]})["git_settings"]
+        rec = {"run_id": "r1", "to": "codex", "agent": "codex", "model": "m", "tier": "T1", "mode": "write", "cwd": str(self.repo),
+               "ok": False, "state": "finished", "kind": "quota", "attempts": [], "error": "usage limit reached",
+               "git_held": ["core.pager"]}
+        jobs = mcp_jobs.Jobs.__new__(mcp_jobs.Jobs)
+        jobs.p, jobs.project = Paths(self.hub), self.repo
+        jobs._apart = jobs._views = lambda rec: None
+        with mock.patch.object(ledger, "load_run", return_value=rec):
+            out = jobs._short("r1", rec, False)
+        self.assertEqual((out["state"], out["problem"], out["git_settings"]), ("failed", "usage limit reached", words))
+
+    def test_a_job_that_got_git_held_ends_as_failed_whatever_its_ai_said(self):
+        rec = {"run_id": "r1", "to": "codex", "agent": "codex", "model": "m", "tier": "T1", "mode": "write", "cwd": str(self.repo),
+               "ok": False, "state": "finished", "kind": "env", "git_held": ["core.pager"], "attempts": [], "error": "held"}
+        for said in ("done", "partial", "blocked"):
+            state = mcp_jobs.Jobs._state({**rec, "status": said, "result": {"status": said, "summary": "s"}}, False)
+            self.assertEqual(state, "failed", said)
 
     def test_going_on_waits_for_the_person_as_a_new_job_does(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")

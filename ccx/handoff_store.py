@@ -6,11 +6,7 @@ import re
 import sqlite3
 import time
 import uuid
-from collections import Counter
 from pathlib import Path
-
-from . import now
-from .config import Paths
 
 NAME = r"^[a-z][a-z0-9_-]{0,31}$"
 KEY = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
@@ -70,25 +66,6 @@ def init(state, room, project, members):
         db.close()
 
 
-def checkpoints(root, state):
-    """Reuse the same checkpoint classification as ccx now. Never scan other rooms, CLIs or session logs."""
-    try:
-        base = root / ".ccx" / "tasks"
-        if root.resolve(strict=True) != root or not root.is_dir() or base.resolve() != base:
-            raise Rejected("source_unavailable")
-        if not base.is_dir():
-            return {"status": "unavailable", "scope": "checkpoints", "counts": None}
-        reader = now._Reader(Paths(state))
-        counts = Counter(item["group"] for item in now._checkpoints(root, [], reader))
-        # A finished plan proves we read part of the source even if there are no active tasks.
-        if reader.bad and not counts and not reader.finished_checkpoints:
-            return {"status": "unavailable", "scope": "checkpoints", "counts": None}
-        return {"status": "partial" if reader.bad else "complete", "scope": "checkpoints",
-                "counts": {g: counts[g] for g in ("running", "stuck", "queued", "delivered")}}
-    except (ValueError, OSError, RuntimeError, OverflowError):
-        return {"status": "unavailable", "scope": "checkpoints", "counts": None}
-
-
 def view(row, stamp):
     status = ("replied" if row["reply"] is not None else "expired" if row["expires"] <= stamp
               else "claimed" if row["claim_id"] else "requested")
@@ -110,8 +87,6 @@ class Mailbox:
     def call(self, tool, args):
         if tool == "ccx_peers":
             return {"room": self.room, "actor": self.actor, "peers": self.peers, "can_write": self.write}
-        if tool == "ccx_progress":
-            return checkpoints(self.project, self.state)
         if tool == "ccx_inbox":
             return self._inbox(**args)
         if not self.write:

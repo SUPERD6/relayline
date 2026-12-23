@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from ccx import ledger, report
+from ccx import ledger, ledger_repair, report
 from ccx.config import Paths
 from test_ccx import Env
 from test_ledger_repair_nonfinite_1119 import INF, NAN, _attempt, _dump, _record
@@ -155,21 +155,21 @@ class TestRepair(Base):
     def check(self, rec):
         """Preview and --apply give what they give with no bad run at all; the bad run's file and row are untouched,
         and nothing written to the ledger holds an Infinity or a NaN."""
-        good = ledger.repair(self.p, apply=False)
+        good = ledger_repair.repair(self.p, apply=False)
         self.assertEqual([r["run_id"] for r in good["runs"]], ["r3"])
         control = Path(tempfile.mkdtemp(prefix="ccx-1151-"))
         self.addCleanup(shutil.rmtree, control, True)
         control_hub = control / "hub"
         shutil.copytree(self.hub, control_hub)
         control_p = Paths(control_hub)
-        ledger.repair(control_p, apply=True)
+        ledger_repair.repair(control_p, apply=True)
         control_lines = control_p.ledger.read_text(encoding="utf-8").splitlines()
         f = self.add_bad(rec)
         bad_bytes = f.read_bytes()
         bad_row = self.p.ledger.read_text(encoding="utf-8").splitlines()[-1]
         for apply in (False, True):
             with self.subTest(apply=apply):
-                out = ledger.repair(self.p, apply=apply)
+                out = ledger_repair.repair(self.p, apply=apply)
                 self.assertEqual(out["applied"], apply)
                 self.assertEqual(out["runs"], good["runs"])
                 self.assertEqual(out["ae_before"], good["ae_before"])
@@ -207,6 +207,6 @@ class TestRepair(Base):
         self.check(_record("bad", 2, [_attempt(2, codex_total={"input": HUGE, "cached": 0, "output": 0})]))
 
     def test_ordinary_numbers_are_not_skipped(self):
-        self.add_bad(_record("bad", 2, [_attempt(2, seconds=2.5, ae_usd=3)]))
-        out = ledger.repair(self.p, apply=False)
+        self.add_bad(_record("bad", 2, [_attempt(2, seconds=2.5, ae_usd=3, model="gpt-6-luna")]))
+        out = ledger_repair.repair(self.p, apply=False)
         self.assertNotIn("skipped_runs", out)
