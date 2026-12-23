@@ -78,7 +78,8 @@ class TestPractice(unittest.TestCase):
                 self.assertEqual(out["state"], state, out)
                 self.assertEqual(bool(out.get("files")), more.get("mode") != "read" and state not in ("blocked", "failed"), out)
         out = self.end(c, "add a file. practice: no-quota")
-        self.assertEqual((out["state"], out.get("moved"), out["review"]), ("done", "codex -> claude", "pass"), out)
+        self.assertEqual((out["state"], out.get("moved"), out["review"]),        # nobody else was left to review it (#1796)
+                         ("done", "codex -> claude", "pass (not independent: counts as not reviewed)"), out)
         self.assertNotIn("files", self.end(c, "look at it", to="claude", mode="read"))
 
     def test_a_slow_one_can_be_followed_and_stopped(self):
