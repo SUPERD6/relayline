@@ -258,6 +258,7 @@ worktree 的块：和它第一次运行的开始比），`ccx relay` 和流水�
   `ccx run --mode read`（Codex 或 Claude，带不带 `--check`、`--context` 都一样）期间，ccx 在任务目录里启动的 git 只有 `ccx/git_pending.py` 的冲突检查（`rev-parse`、`diff --name-only`、`status`、`check-attr`，子 agent 前后各一次；
   用 `GIT_TRACE` 跟踪过），它们之前会运行这些程序。#1228 起，`ccx/readwatch.py` 也会问一次文件名（`rev-parse`、`ls-files`，每次尝试前后），不管开关怎么设都带着下面这些条目；`ls-files` 也不运行 `filter`。
   现在它们拿到和 Claude read 模式子 agent 一样的环境条目（`readguard.git_guard_env`：`core.fsmonitor=false`、空钩子目录、不存在的 gpg 程序、`GIT_OPTIONAL_LOCKS=0` 等），开关也是同一个，`[claude_subagent] read_guard`（`false` 恢复旧行为）。
+  `ccx/gitconfig.py` 在只读运行前后也对比 git 的设置和钩子（#1656、#1674），不带这些条目：在任务目录里运行 `rev-parse`，在仓库外面运行 `config --file` / `config --get`，其他工作树和子模块的文件不用 git、直接读；它们都不启动设置或钩子里写的程序。
   代价：read 运行里 ccx 自己的 `status` / `diff` 不再借用你的 fsmonitor 提速，也不刷新 index。
   实测环境：git 2.54.0.windows.1、Windows 11、2026-12-01 至 2026-12-02（`tests/test_read_run_git_766.py`，真 git 经 `ccx run` 加假 CLI，仓库里的 fsmonitor 程序和钩子只写标记文件）：开关关闭时每种情况（Codex 和 Claude，普通、`--check`、`--context on`）两个标记都写出，打开后一个都没有。
   没覆盖：`filter.<name>.clean` / `.process`（#765）：没有环境值能压住它们，所以 read 运行里 ccx 自己的 `git status` 仍可能运行其中一个。

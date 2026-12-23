@@ -1437,7 +1437,10 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                 return
     threading.Thread(target=_beat, name=f"ccx-beat-{run_id}", daemon=True).start()
     board_run({**record, "label": req.label or req.brief}, "started")      # as the UI shows it: what was asked
-    git_config = None
+    # #1656; there are values in it: never into the record. A read run too: its CLI's settings alone keep it from writing
+    git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before
+    if git_config is None:
+        record["git_config_not_compared"] = True
     repo_before = repofiles.before(cwd) if req.mode == "write" else None
 
     def look_at_repo_settings() -> None:
@@ -1448,10 +1451,6 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             # e.g. the hub cannot be written: never the end of a finished run, but no next attempt starts
             record["repo_settings_not_compared"] = f"{type(e).__name__}: {e}"[:300]
     if req.mode == "write":
-        # #1656; there are values in it: never into the record
-        git_config = gitconfig.state(cwd) if req.git_config_before is None else req.git_config_before
-        if git_config is None:
-            record["git_config_not_compared"] = True
         # a fresh task takes its own snapshot; a resume or review fix round inherits the one of the run it goes on
         # from (followed back the chain), so its review sees the whole change and `ccx undo` of any link in the
         # chain puts back what the chain changed. Before, a fix run had none: resuming it gave a review no diff.
@@ -2591,9 +2590,9 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
                   f"`ccx verify {record.get('run_id')} --ok 0|1` learns it", file=sys.stderr)
         except Exception:  # noqa: BLE001 — learning is best effort
             pass
+    if look_at_git_config() and oc.ok:             # during the review, or by something the sub-agent left running
+        oc = _git_stop(oc, record)
     if req.mode == "write":
-        if look_at_git_config() and oc.ok:         # during the review, or by something the sub-agent left running
-            oc = _git_stop(oc, record)
         snap = None
         try:                               # what changed, so the lead needs no `git diff --stat` of its own
             snap = run_snapshot(p, record)
