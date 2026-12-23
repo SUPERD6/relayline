@@ -3367,12 +3367,13 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
     blocked = sum(a.get("kind") == "policy" for a in atts)
     if blocked:
         out["policy_blocked"] = blocked
+    env_ok = " --env-fixed" if gitconfig.not_kept(record) else ""          # #1656: without it that resume is refused
     if record.get("kind") and record["kind"] != "ok":
         out["kind"] = record["kind"]
         if record["kind"] == "over_budget":
             out["hint"] = ((record.get("error") or "stopped over the sub-agent spending cap") +
                            f"; what it did so far: `ccx show {record['run_id']} --full`; to go on under a new cap: "
-                           f"`ccx resume {record['run_id']} --budget USD`")
+                           f"`ccx resume {record['run_id']}{env_ok} --budget USD`")
         if record["kind"] == "check_failed" and record["check"].get("reason") == "namecheck":
             out["hint"] = (f"the changed code uses names no scope defines (see namecheck; `{record['check']['cmd']}` "
                            f"re-runs it); fix them: ccx resume {record['run_id']} \"fix the undefined names\"")
@@ -3532,7 +3533,7 @@ def compact(record: dict, cfg: dict | None = None) -> dict:
                              + (f"; {out['needs_lead']}" if out.get("needs_lead") else ""))
         out["hint"] = (f"budget cap reached ({livecap.amount(m, 'spent', '.4f')} of {livecap.amount(m)}): the {m['stopped_before']} did not "
                        "run; check the work yourself, or go on with "
-                       f"`ccx resume {record['run_id']} \"...\" {livecap.flag(m)} "
+                       f"`ccx resume {record['run_id']}{env_ok} \"...\" {livecap.flag(m)} "
                        f"<{'tokens' if m.get('unit') else 'USD'} for the follow-up>`"
                        + (f"; {out['hint']}" if out.get("hint") else ""))
     if isinstance(before := record.get("cap_chain"), dict):       # #1616: in both units, whichever cap was set
