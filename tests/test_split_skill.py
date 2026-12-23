@@ -81,6 +81,31 @@ class TestDescriptions(unittest.TestCase):
         for n in ("task-split", "agent-delegate"):
             self.assertIn("project-manager", desc(n))
 
+    def test_split_and_do_has_a_way_without_project_manager(self):
+        """project-manager may not be installed: a bare "分工做 is project-manager" left the model nowhere to go."""
+        for n in ("task-split", "agent-delegate"):
+            d = desc(n)
+            self.assertIn("分工做", d, n)
+            self.assertIn("project-manager if installed, else your own way of dispatching work", d, n)
+            self.assertNotIn('"分工做" is project-manager', d, n)
+
+    def test_the_four_short_descriptions_stay_short(self):
+        """Clients cap the total length of skill descriptions: these four were 902 characters before, 806 after."""
+        four = {
+            "agent-delegate": ("派给 Codex/Claude", "ccx", "verify", "offer that in one line", "the person decides",
+                               "分工做", "token saving alone does not start a delegation"),
+            "task-routing": ("model/effort", "self vs. delegation", "approved delegation", "token saving alone",
+                             "no cost estimate"),
+            "task-split": ("multi-hour", "any the person asks to split", "checkable pieces", "dependencies",
+                           "怎么拆分/拆成几块", "no cost estimates needed", "分工做"),
+            "task-checkpoint": ("20+ min", "resumable before a quota cut or crash", "unfinished task", "从断点继续",
+                                '"继续" in another tool', "我不在时怎么样了", "ccx ui --changes"),
+        }
+        self.assertLessEqual(sum(len(desc(n)) for n in four), 820)
+        for n, words in four.items():
+            for w in words:                                    # each skill keeps its own trigger words
+                self.assertIn(w, desc(n), f"{n}: {w}")
+
     def test_descriptions_stay_within_the_budget(self):
         total = sum(skillstats.est_tokens(desc(n)) for n in NAMES)
         self.assertLessEqual(total, TOKEN_BUDGET, total)
