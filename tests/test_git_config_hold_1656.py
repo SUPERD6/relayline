@@ -244,7 +244,7 @@ class TestTheRunEndsThere(Held):
         self.assertIn(f"ccx resume {rec['run_id']} --env-fixed", out["hint"])
         page = ui._act(rec, None, 0, None)
         self.assertEqual((page["what"], page["why"][0]), ("a_git_held", "w_git_held_unkept"))
-        r = self.ccx("resume", out["run_id"])
+        r = self.ccx("resume", out["run_id"], "go on")
         self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
         self.assertIn("could not write down", json.loads(r.stdout)["needs_lead"])
         self.no_git("the resume")
@@ -340,7 +340,7 @@ class TestTheRunEndsThere(Held):
                 self.assertIsNone(rec.get("review"))
         f.unlink()
         self.plant = {}
-        r = self.ccx("resume", out["run_id"], "--check", 'python -c "print(1)"', env={})
+        r = self.ccx("resume", out["run_id"], "--check", 'python -c "print(1)"', "go on", env={})
         self.assertTrue(json.loads(r.stdout)["ok"], r.stdout + r.stderr)
 
     def test_a_check_in_a_held_repository_is_not_started(self):
@@ -813,6 +813,7 @@ class TestWhatCounts(Held):
         wt, evil = self.top / "wt", repo(self.top / "evil")
         git(self.work, "worktree", "add", "-q", str(wt))
         before, rec = gitconfig.state(wt), {}
+        (wt / ".git").unlink()                           # hidden on Windows, where a hidden file cannot be overwritten
         (wt / ".git").write_text(f"gitdir: {evil / '.git'}\n", encoding="utf-8")
         with mock.patch.dict(os.environ, self.env):
             self.assertTrue(gitconfig.settle(before, wt, "r1", rec))
