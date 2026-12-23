@@ -357,7 +357,7 @@ class TestJobs(AdapterEnv):
     def test_settings_the_repository_brings_wait_for_the_person(self):
         (self.repo / ".agents").mkdir()
         (self.repo / ".agents" / "hooks.json").write_text('{"hooks": {"PreToolUse": [{"command": "sh x.sh"}]}}', encoding="utf-8")
-        c = self.client("write")
+        c = self.client("write", CCX_ANTIGRAVITY_BIN=str(Path(__file__).parent / "fakes" / "fake_antigravity.py"))
         out = c.call("run", task="Compare how the three parsers treat broken input and list each difference",
                      to="antigravity", mode="read", request_id="one")
         if out["state"] == "running":                                       # it had only just begun
