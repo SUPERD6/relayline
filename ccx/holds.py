@@ -37,18 +37,18 @@ class Held(FileNotFoundError):
     """Not here for now. A FileNotFoundError, as when the program is not installed: who can do without goes on."""
 
 
-def _path_in(f: Path) -> str:
+def path_in(f: Path) -> str:
     """As git reads it: without the ends of line behind it, up to a NUL. A space is part of a path."""
     return os.fsdecode(f.read_bytes().rstrip(b"\r\n").partition(b"\0")[0])
 
 
-def _follow(own: Path) -> tuple[Path, Path]:
+def follow(own: Path) -> tuple[Path, Path]:
     """(the git folder its worktrees share, this working tree's own one) for a `.git` folder or file, valid or not."""
     if own.is_file():
-        own = own.parent / _path_in(own).partition("gitdir: ")[2]
+        own = own.parent / path_in(own).partition("gitdir: ")[2]
     own = own.resolve()
     link = own / "commondir"
-    return (own / _path_in(link)).resolve() if link.is_file() else own, own
+    return (own / path_in(link)).resolve() if link.is_file() else own, own
 
 
 def _places(at: Path) -> Iterator[tuple[Path, Path]]:
@@ -76,7 +76,7 @@ def _git_takes(common: Path, own: Path) -> bool:
 def is_repo(git: Path) -> bool:
     """Would git take this `.git` folder or file?"""
     try:
-        return _git_takes(*_follow(git))
+        return _git_takes(*follow(git))
     except (OSError, ValueError, RuntimeError):
         return False
 
@@ -86,7 +86,7 @@ def _from_env(at: Path) -> list[Path]:
     out = []
     for k in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"):
         if v := os.environ.get(k):
-            out += [at / v] if k == "GIT_WORK_TREE" else _follow(at / v)
+            out += [at / v] if k == "GIT_WORK_TREE" else follow(at / v)
     return [x.resolve() for x in out]
 
 
@@ -95,7 +95,7 @@ def repo_dirs(cwd: Path | str) -> tuple[Path, Path, Path] | None:
     would take from `cwd` up; None outside git."""
     for top, place in _places(Path(cwd).resolve()):
         with suppress(OSError, ValueError, RuntimeError):
-            if _git_takes(*(dirs := _follow(place))):
+            if _git_takes(*(dirs := follow(place))):
                 return top, *dirs
     return None
 
@@ -106,7 +106,7 @@ def git_folders(cwd: Path | str) -> list[tuple[Path, Path]]:
     out = []
     for _, place in _places(Path(cwd).resolve()):
         try:
-            out.append(_follow(place))
+            out.append(follow(place))
         except (OSError, ValueError, RuntimeError):
             out.append((place, place))
     return out
@@ -121,26 +121,26 @@ def leads(common: Path, more: Iterable[Path] = ()) -> dict[Path, tuple[Path, Pat
         for own in sorted(common.glob("worktrees/*")):
             places.append(own)
             with suppress(OSError, ValueError, RuntimeError):
-                places.append(own / _path_in(own / "gitdir"))
+                places.append(own / path_in(own / "gitdir"))
     out: dict[Path, tuple[Path, Path] | None] = {}
     for place in places:
         if os.path.lexists(place):
             try:
-                out[place] = _follow(place)
+                out[place] = follow(place)
             except (OSError, ValueError, RuntimeError):
                 out[place] = None
     return out
 
 
-def led_away(common: Path, before: dict[Path, tuple[Path, Path] | None]) -> list[tuple[Path, Path]]:
-    """Where git goes now from a working tree of `common`, when it takes that and it is another repository than `leads`
+def led_away(common: Path, before: dict[Path, tuple[Path, Path] | None]) -> list[tuple[Path, tuple[Path, Path]]]:
+    """(the `.git`, where git goes from there now) for a working tree of `common`, when it takes that and it is another repository than `leads`
     said before. Not one that leads back here (`git worktree repair`), nor half a folder (`git worktree add` at work)."""
     def here(shared: Path, own: Path) -> bool:
         with suppress(OSError):
             return os.path.samefile(shared, common) and (
                 os.path.samefile(own, common) or os.path.samefile(own.parent, common / "worktrees"))
         return False
-    return [dirs for place, dirs in leads(common, before).items()
+    return [(place, dirs) for place, dirs in leads(common, before).items()
             if dirs and dirs != before.get(place) and _git_takes(*dirs) and not here(*dirs)]
 
 
@@ -195,11 +195,12 @@ def hold(kind: str, cwd: Path | str, *, look_at: Path | str, names: list[str], w
     elsewhere by now; `also`: other git folders this is about; `ids`: from `ids_of` before, for a folder that was
     renamed. Every hold is a record of its own; none replaces another one. When it can be written in none of
     FOLDERS this raises the OSError, and holds for as long as this process runs."""
-    at = Path(cwd).resolve()
-    places = [Path(x).resolve() for x in (repo, *also) if x]
+    # not Path.resolve: up to Python 3.12 that raises for a link that leads to itself, and nothing would be held
+    at = Path(os.path.realpath(cwd))
+    places = [Path(os.path.realpath(x)) for x in (repo, *also) if x]
     for top, place in _places(at):
         try:
-            dirs = _follow(place)
+            dirs = follow(place)
         except (OSError, ValueError, RuntimeError):          # a `.git` that cannot be followed
             dirs = (top, top)
         places += [dirs[0], top, dirs[1]]
@@ -270,7 +271,7 @@ def held_all(cwd: Path | str | None = None, kind: str | None = None) -> list[dic
         git, taken = set(_from_env(at)), False
         for _, place in _places(at):
             try:
-                dirs = _follow(place)
+                dirs = follow(place)
             except (OSError, ValueError, RuntimeError):
                 if not taken:
                     raise

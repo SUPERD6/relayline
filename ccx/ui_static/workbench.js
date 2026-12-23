@@ -163,7 +163,7 @@
                      "Cannot confirm whether this was written. Check the records first (refresh, or ccx show / ccx board): do not just press it again."]
   };
   const noteWhy = {
-    unverified:["没有 ccx 自己跑过并通过的检查。验收前请写下你核对了什么。","No check of ccx's own passed. Write what you checked before accepting."],
+    unverified:["没有能作数的检查。验收前请写下你核对了什么。","No check that counts passed. Write what you checked before accepting."],
     version_changed:["现在的文件和检查时那一版不一样。验收前请写下你看过哪些改动。","The files now differ from the checked version. Write which changes you looked at."],
     version_unknown:["没法核对现在的文件是不是检查过的那一版。验收前请写下你核对了什么。","Cannot tell whether the files now are the checked version. Write what you checked."]
   };
@@ -650,6 +650,7 @@
     if (r.check) {
       if (r.check.cmd) b.append(line(t("检查命令","Command"),r.check.cmd,true));
       if (r.check.exit!=null) b.append(line(t("退出码","Exit code"),r.check.exit));
+      if (r.check.weak) b.append(line(t("检查提醒","Check note"),r.check.weak));
       if (r.check.tail) b.append(dom("pre","",r.check.tail));
     }
     if (r.reviewer) b.append(line(t("复核人","Reviewer"),r.reviewer));

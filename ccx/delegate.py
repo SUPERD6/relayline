@@ -1175,7 +1175,7 @@ def run(req: Request, p: Paths, beat: threading.Event) -> dict:
             stale_base = f"base: {base_info.get('base_ref', 'upstream')}, uncommitted changes not included"
 
     from . import git_pending
-    # #766: in a read run ccx's own status checks get the read-mode git guard too (same switch as the sub-agent's)
+    # #766: in a read run ccx's own conflict check gets the read-mode git guard too (same switch as the sub-agent's)
     git_scratch = run_dir if req.mode == "read" and (cfg.get("claude_subagent") or {}).get("read_guard", True) else None
     git_before = git_pending.inspect(cwd, scratch=git_scratch)
     branch = _branch(cwd)                 # #1217: a resume says when the project is on another branch than before
