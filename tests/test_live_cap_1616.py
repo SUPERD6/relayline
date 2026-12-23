@@ -24,7 +24,7 @@ CLI = {"claude": ("--to", "claude", "--model", "sonnet", "--effort", "low"),
 OTHERS = {f"CCX_{n.upper()}_BIN": str(FAKES / f"fake_{n}.py") for n in ("gemini", "antigravity", "dsh")}
 
 
-class TestStopped(Env):
+class CapEnv(Env):
     def setUp(self):
         super().setUp()
         self.env.update(OTHERS, DEEPSEEK_API_KEY="test-key")
@@ -40,6 +40,8 @@ class TestStopped(Env):
     def record(self, out):
         return json.loads((self.hub / "ccx" / "runs" / out["run_id"] / "run.json").read_text(encoding="utf-8"))
 
+
+class TestStopped(CapEnv):
     def test_it_is_stopped_after_the_request_that_reaches_the_cap(self):
         for who, env in (("claude", {"FAKE_TRANSCRIPT_OUT": "900"}), ("codex", {}), ("dsh", {}),
                          ("antigravity", {"FAKE_STATUS_ANTIGRAVITY": "timeout"})):       # works on for two minutes
@@ -235,6 +237,15 @@ class TestCount(unittest.TestCase):
         self.assertEqual((said, oc.ok), ([1], True), oc)
         self.assertNotEqual(oc.kind, "max_usd")
 
+    def test_a_resumed_antigravity_conversation_counts_only_this_process(self):
+        """Its result has the whole conversation's total (#1691), and it can be slow to go after it."""
+        step = {"event": "step_update", "step_update": {"usage": {"input_tokens": 100, "cache_read_tokens": 50, "output_tokens": 7}}}
+        end = {"event": "result", "result": {"usage": {"input_tokens": 9000, "cache_read_tokens": 80000, "output_tokens": 700}}}
+        out = "".join(json.dumps(x) + "\n" for x in (step, end, {"event": "bye"}))
+        u = self.usage("antigravity", out)
+        self.assertEqual((u["input_tokens"], u["cached_input_tokens"], u["output_tokens"]), (100, 50, 7))
+        self.assertEqual(sum(self.usage("antigravity", json.dumps(end) + "\n{}\n").values()), 0)       # no step says it
+
     def test_antigravity_counts_each_finished_request(self):
         # the numbers of a real run (agy 1.6.2, 2026-12-22): cache reads are not in its own total_tokens
         step = {"event": "step_update", "step_update": {"step_type": "agent_response", "state": "DONE", "usage": {
@@ -298,7 +309,7 @@ class TestCount(unittest.TestCase):
         self.assertIsNone(cap.watch())
         cap.add("x")
         self.assertEqual(cap.watch()[0], "max_usd")
-        self.assertEqual(cap.total, 1.0)
+        self.assertEqual(cap.hit, {"cap": 1.0, "spent": 1.0})
 
     def test_the_sub_agents_own_cap_is_looked_at_as_often_as_before(self):
         cap, now, seen = livecap.Cap(1.0, 0.0, lambda u: 1 / 0, lambda text: [1]), [0.0], []       # a look that fails, too
