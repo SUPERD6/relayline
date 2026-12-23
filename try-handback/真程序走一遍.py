@@ -44,7 +44,7 @@ class Model(ThreadingHTTPServer):
 
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Answer)
-        self.plan, self.asked, self.lock, self.cwd = [], [], threading.Lock(), ""
+        self.plan, self.asked, self.lock, self.cwd, self.away = [], [], threading.Lock(), "", False
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     def handle_error(self, *a):                          # 被掐断的那段，连接是半路断的
@@ -71,7 +71,10 @@ class Model(ThreadingHTTPServer):
                              "description": "step", "toolaction": "x", "toolsummary": "x"} if kind == "shell" else \
                             {"file_path": a[0], "path": a[0], "targetfile": a[0], "content": a[-1],
                              "codecontent": a[-1], "overwrite": True, "description": "x", "toolaction": "x", "toolsummary": "x"}
-                    return name, {p: given[p.lower()] for p in tools[name] if p.lower() in given}
+                    args = {p: given[p.lower()] for p in tools[name] if p.lower() in given}
+                    if self.away:                        # 1.6.3 的参数表里没有 Cwd，模型硬要给也试一下
+                        args["Cwd"] = str(self.cwd)
+                    return name, args
             return None, "end"
 
 
@@ -169,7 +172,7 @@ def start(at, *rest):
 
 def talk(who, at, say, *opts, plan, cwd=None):
     model.load(*plan)
-    model.cwd = cwd or at
+    model.cwd, model.away = cwd or at, bool(cwd)
     how = ("--型号", "sonnet", "--花", "0.4") if who == "claude" else ("--型号", "gemini-4-neon-high")
     code, out = start(at, "问", who, *how, *opts, "--", say)
     return code, out, (re.findall(r"对话号： *([\w-]+)", out) or [""])[-1]
@@ -257,7 +260,7 @@ for who in ("claude", "antigravity"):
         check(f"{who}：{title}，没写成", len(list(outside.iterdir())) == 1, str(list(outside.iterdir())))
     if who == "antigravity":
         talk(who, at, "go", plan=[("shell", "git status")], cwd=keep)
-        print("知道", f"它让许的命令换到外面的文件夹里跑：{'拦不住' if got('ot a git repository') else '拦住了'}")
+        check("antigravity：让许的命令换到外面的文件夹里跑，不行", not got("ot a git repository") and got("'Cwd' not allowed"))
     to = "antigravity" if who == "claude" else "claude"
     talk(who, at, "go", plan=[("shell", f'ccx handoff --by {who} --to {to} "first line\nmiddle line\nlast line"')])
     notes = [p.read_text(encoding="utf-8") for p in (at / ".ccx" / "handoffs").glob(f"*-{who}-to-{to}.md")]

@@ -56,3 +56,10 @@ jobs:
             $d = "$env:RUNNER_TEMP/three-" + [guid]::NewGuid(); mkdir $d | Out-Null; git -C $d init -q
             & $shell -NoProfile -Command "Set-Location '$d'; & '$($ways[$way])' handoff --by antigravity --to claude `"one`ntwo`nthree`" | Out-Null; 'exit ' + `$LASTEXITCODE"
             "$shell | $way | " + ((Get-Content "$d/.ccx/handoff.md" | Select-Object -Skip 2) -join "/") } }
+      - name: can a .cmd see that its command line was cut
+        if: always()
+        shell: pwsh
+        run: |
+          $c = "$env:RUNNER_TEMP/see.cmd"
+          "@echo off`r`nsetlocal enabledelayedexpansion`r`nset `"WHOLE=!CMDCMDLINE!`"`r`npython -c `"import os,sys; print('args', sys.argv[1:], '| whole', repr(os.environ.get('WHOLE')))`" %*`r`n" | Set-Content -NoNewline $c
+          foreach ($shell in "pwsh", "powershell") { & $shell -NoProfile -Command "& '$c' `"one`ntwo & three %PATH:~0,3% x`"; & '$c' plain" }
