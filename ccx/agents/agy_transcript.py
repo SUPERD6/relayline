@@ -25,15 +25,16 @@ ccx's own runs, which `find` leaves out."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from .. import takeover as tk
 from . import now_sessions as ns
 
-MAX_ROWS = 20                       # conversations of this folder looked at, newest first
-HEAD = 64 * 1024                    # bytes of a log's start read to tell a conversation ccx started
+MAX_ROWS = 20                       # conversations of this folder looked at, newest first; as many opened further up
 WORK = {"edit_file", "write_file", "run_command", "invoke_subagent"}
 FILES = {"edit_file", "write_file"}
 _REQUEST = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
@@ -53,11 +54,11 @@ def _log(store: str, cid: str) -> Path:
     return ns._agy_home() / store / "brain" / cid / ".system_generated" / "logs" / "transcript.jsonl"
 
 
-def conversations(folders, since: float) -> list[tuple[float, int, Path, str]]:
-    """(mtime, size, log, conversation id) of the main conversations opened in these folders whose log changed
-    since `since`, newest first. Sub-conversations (a parent id) are left out; an index that cannot be read hides
-    only itself."""
-    here = {Path(x).resolve() for x in folders}
+def conversations(folders, since: float) -> list[tuple[float, int, Path, str, Path]]:
+    """(mtime, size, log, conversation id, which of `folders`) of the main conversations opened in these folders
+    whose log changed since `since`, newest first. Sub-conversations (a parent id) are left out; an index that cannot
+    be read hides only itself."""
+    here = {Path(x).resolve(): x for x in folders}
     out = []
     for store in ns.AGY_STORES:
         db = ns._agy_home() / store / "conversation_summaries.db"
@@ -76,58 +77,60 @@ def conversations(folders, since: float) -> list[tuple[float, int, Path, str]]:
             if parent or not isinstance(cid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", cid):
                 continue
             try:                                        # one damaged row hides only itself
-                if not any(ns._here(f, here) for f in ns._agy_folders(uris)):
+                opened = next((here[Path(f).resolve()] for f in ns._agy_folders(uris) if ns._here(f, here)), None)
+                if opened is None:
                     continue
                 f = _log(store, cid)
                 st = f.stat()
             except (OSError, ValueError, TypeError, RuntimeError):
                 continue
             if st.st_mtime >= since:
-                out.append((st.st_mtime, st.st_size, f, cid))
+                out.append((st.st_mtime, st.st_size, f, cid, opened))
     return sorted(out, key=lambda x: x[0], reverse=True)
 
 
-def _records(text: str) -> list[dict]:
-    return [e for e in (tk.parse_line(x) for x in tk.split_lines(text)) if isinstance(e, dict)]
+def _records(lines) -> Iterator[dict]:
+    return (e for e in map(tk.parse_line, lines) if isinstance(e, dict))
 
 
-def _started_by_ccx(f: Path) -> bool:
-    """Its first request is a task brief: a conversation ccx (or another agent) started, not the person's."""
-    from ..transcript import _TASK_BRIEF
+def _started_by_ccx(f: Path, deadline: float = float("inf")) -> bool:
+    """Its first request begins with ccx's own mark: a conversation ccx started, not the person's."""
     try:
         with open(f, "rb") as fh:
-            head = fh.read(HEAD).decode("utf-8", "replace")
+            for e in _records(tk.whole_lines(fh, deadline=deadline)):
+                if e.get("type") == "USER_INPUT":
+                    return tk.started_by_ccx(request(e.get("content")))
     except OSError:
         return True
-    for e in _records(head):
-        if e.get("type") == "USER_INPUT":
-            return bool(_TASK_BRIEF.search(request(e.get("content"))))
     return False
 
 
-def find(folders: list[Path], deadline: float, skip=frozenset()) -> tuple[Path, str, float, int] | None:
-    for mtime, size, f, cid in conversations(folders, time.time() - tk.MAX_AGE_S)[:MAX_ROWS]:
+def find(folders: list[Path], deadline: float, skip=frozenset(), above=(), every=False):
+    since, rows, seen = time.time() - tk.MAX_AGE_S, [], set()
+    for group in (folders, above):                      # apart: a busy folder further up does not crowd this one out
+        new = [x for x in conversations(group, since) if x[3] not in seen] if group else []
+        seen.update(x[3] for x in new)                  # opened in both: this workspace's own
+        rows += new[:None if every else MAX_ROWS]
+    for mtime, size, f, cid, opened in sorted(rows, key=lambda x: x[0], reverse=True):
         tk.check(deadline)
-        if cid not in skip and not _started_by_ccx(f):
-            return f, cid, mtime, size
-    return None
+        if cid not in skip and not _started_by_ccx(f, deadline):
+            yield f, cid, mtime, size, opened
 
 
 def _calls(e: dict) -> list[str]:
     return [str(c.get("name") or "") for c in e.get("tool_calls") or [] if isinstance(c, dict)]
 
 
-def state(lines: list[str], st: dict | None = None) -> dict:
+def state(lines: Iterable[str], st: dict | None = None) -> dict:
     st = st or tk.blank()
-    for e in _records("\n".join(lines)):
+    for e in _records(lines):
         kind, at = e.get("type"), e.get("created_at")
         if isinstance(at, str) and at:
             st["at"] = at
         if kind == "USER_INPUT":
             ask = request(e.get("content"))
             if ask:
-                st.update(turn="open", work=False, ask=ask, why="",
-                          key=f"{e.get('step_index')}|{e.get('created_at') or ''}")
+                tk.begin(st, ask=ask, key=f"{e.get('step_index')}|{e.get('created_at') or ''}")
         elif kind == "PLANNER_RESPONSE":
             st["marks"] = True
             st["why"] = ""                              # the model went on: an earlier tool error was not where it ended
@@ -135,6 +138,7 @@ def state(lines: list[str], st: dict | None = None) -> dict:
             if calls:
                 st["work"] = st["work"] or any(c in WORK for c in calls)
                 st["turn"] = "open"
+                _where(st, e)
             elif e.get("status") == "DONE" and str(e.get("content") or "").strip():
                 st["turn"] = "done"
         elif kind == "GENERIC" and st["turn"] == "open":
@@ -148,6 +152,22 @@ def state(lines: list[str], st: dict | None = None) -> dict:
     return st
 
 
+def _where(st: dict, e: dict) -> None:
+    """The files a step changed and the folder its command ran in (`Cwd`, when the log gives one)."""
+    for c in e.get("tool_calls") or []:
+        args = c.get("args") if isinstance(c, dict) else None
+        if not isinstance(args, dict):
+            continue
+        if c.get("name") in FILES:
+            tk.changed(st, (args.get("Path"),))
+        elif isinstance(args.get("Path"), str) and args["Path"]:        # it read there
+            tk.ran_in(st, os.path.dirname(args["Path"]))
+        else:                                           # a command; a sub-agent or a search is where this one is
+            to = args["Cwd"] if isinstance(args.get("Cwd"), str) else ""
+            tk.ran_in(st, to, str(args.get("CommandLine") or ""))
+            st["cwd"] = to or st["cwd"]
+
+
 def _prompt(line: bytes) -> bool:
     e = tk.parse_line(line.decode("utf-8", "replace"))
     return isinstance(e, dict) and e.get("type") == "USER_INPUT" and bool(request(e.get("content")))
@@ -159,23 +179,29 @@ def _work_line(line: bytes) -> bool:
 
 
 def read(f: Path, size: int, deadline: float) -> dict:
-    """The log's last TAIL bytes; with no request in them and the turn not settled, the last request further back
-    (at most SCAN) for the quote and the turn's key, and whether work was done in between."""
     with open(f, "rb") as fh:
-        start, lines = tk.tail(fh, size)
-        st = state(lines)
-        if start and not st["ask"] and st["turn"] in (None, "open"):
-            at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
-            if at is not None:
-                end = min(at + tk.WINDOW, start)
-                first = state(tk.lines_between(fh, at, end, True))
-                if first["ask"]:
-                    st = state(lines, first) if st["turn"] is None else st
-                    st.update(ask=first["ask"], key=first["key"], work=st["work"] or first["work"])
-                    if not st["work"] and st["turn"] == "open" and end < start:
-                        st["work"] = tk.rfind_back(fh, start, deadline, (b'"PLANNER_RESPONSE"',), _work_line,
-                                                   floor=at) is not None
-        return st
+        return tk.last_turn(fh, size, deadline, state, lambda end: _read(fh, end, deadline))
+
+
+def _read(fh, size: int, deadline: float) -> tuple[dict, int | None]:
+    """(where the last turn stands of a log `size` bytes long, where the earliest request it read begins), from the
+    last TAIL bytes; with no request in them and the turn not settled, the last request further back (at most SCAN)
+    for the quote and the turn's key, and whether work was done in between."""
+    start, lines = tk.tail(fh, size)
+    st = state(lines)
+    if st["begun"]:
+        return st, tk.find_on(fh, start, size, (b'"USER_INPUT"',), _prompt) if tk.looks_back(st) else None
+    if not start or st["turn"] == "done":
+        return st, None
+    at = tk.rfind_back(fh, start, deadline, (b'"USER_INPUT"',), _prompt)
+    if at is None:
+        return {**st, "gap": True}, None
+    st = state(tk.whole_lines(fh, at, start, deadline))
+    gap = fh.tell() < start
+    st = {**state(lines, st), "gap": gap or st["gap"]}
+    if not st["work"]:
+        st["work"] = tk.rfind_back(fh, start, deadline, (b'"PLANNER_RESPONSE"',), _work_line, floor=at) is not None
+    return st, at
 
 
 READER = tk.Reader(find=find, read=read)
@@ -183,14 +209,13 @@ READER = tk.Reader(find=find, read=read)
 
 # ------------------------------------------------------------------ `ccx handoff --from-transcript antigravity`
 def find_session(root: Path, exclude: set[str], session: str | None = None, **_) -> Path | None:
-    """The newest main conversation in this folder, or the one named `session` (any age)."""
-    for _, _, f, cid in conversations([root], 0 if session else time.time() - 30 * 86400):
-        if session and cid != session:
-            continue
-        if not session and (cid in exclude or _started_by_ccx(f)):   # a named one is read, as for the others
-            continue
-        return f
-    return None
+    """The newest main conversation in this folder, or the one named `session` (any age, whichever folder it was
+    opened in, as for the others)."""
+    if session:
+        ok = re.fullmatch(r"[A-Za-z0-9_-]+", session)
+        return next((f for f in (_log(s, session) for s in ns.AGY_STORES) if f.is_file()), None) if ok else None
+    return next((f for _, _, f, cid, _ in conversations([root], time.time() - 30 * 86400)
+                 if cid not in exclude and not _started_by_ccx(f)), None)
 
 
 def read_handoff(path: Path) -> dict:
@@ -200,7 +225,7 @@ def read_handoff(path: Path) -> dict:
     d = {"agent": "antigravity", "users": [], "final": "", "plan": [], "files": [], "failed": [], "texts": [],
          "session": path.parent.parent.parent.name, "preference_users": []}
     last = ""                                           # the command of the latest tool call, if it ran one
-    for e in _records(path.read_text(encoding="utf-8", errors="replace")):
+    for e in _records(tk.split_lines(path.read_text(encoding="utf-8", errors="replace"))):
         kind = e.get("type")
         if kind == "USER_INPUT":
             t = request(e.get("content"))

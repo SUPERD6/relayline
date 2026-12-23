@@ -350,7 +350,14 @@ def claude_session_file(session: str, home: Path | None = None) -> Path | None:
     hits = list(base.glob(f"*/{session}.jsonl"))
     if not hits and long_path(base, 260) != base:      # a session in a long-named folder: only seen with the prefix
         hits = list(long_path(base, 260).glob(f"*/{session}.jsonl"))
-    return hits[0] if hits else None
+    return max(hits, key=_written) if hits else None          # one id in two folders: the one still written to
+
+
+def _written(f: Path) -> float:
+    try:
+        return f.stat().st_mtime
+    except OSError:
+        return 0.0
 
 
 def _resolved(cwd) -> str:
@@ -473,7 +480,8 @@ def find_claude_session(root: Path, exclude: set[str], session: str | None = Non
     for f in cands:
         if (session and f.stem == session) or (not session and f.stem not in exclude):
             return f
-    return None
+    # a session named by its id may have been opened in another folder (one further up, a project below)
+    return claude_session_file(session, home) if session and re.fullmatch(r"[A-Za-z0-9_-]+", session) else None
 
 
 def _git(root: Path, *args: str) -> str:
@@ -545,6 +553,8 @@ def build(d: dict, root: Path, path: Path, unfinished: str = "", max_chars: int 
     """`continued_from` = (tool, session id, its goal or '', read): where a session whose first message only asked to
     continue took its work from (#1694); `read` False = that session's file could not be read here."""
     users = [redact(u) for u in d["users"]]       # redact before any cut: a tail cut drops a token's prefix
+    while len(users) > 2 and only_continue(users[-1]) and only_continue(users[-2]):
+        users.pop()                               # tried again and again at a full limit: once says it (#1790)
     at = goal_of(users)
     if continued_from and continued_from[2]:
         tool, sid, was, _ = continued_from
