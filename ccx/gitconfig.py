@@ -26,7 +26,7 @@ import struct
 import subprocess
 import sys
 import time
-from collections.abc import Iterable, Set
+from collections.abc import Callable, Iterable, Set
 from contextlib import suppress
 from pathlib import Path
 
@@ -66,6 +66,11 @@ NOT_READ = "(ccx cannot read what it stopped earlier)"
 KEPT = 50
 WAITS = (0.1, 0.3, 0.6)         # Windows: while another process writes a file, nobody can open it for a moment (#1840)
 HOOK_BYTES = 4 * 1024 * 1024    # a hook larger than this is known by its size and date
+
+
+class Cut(KeyboardInterrupt):
+    """Ctrl+C while a file was waited for: settle writes down that nobody has looked before it goes on."""
+
 
 Hooks = dict[str, str]          # file name -> what identifies its content
 Dirs = tuple[Path, Path]        # (the git folder the worktrees share, this working tree's own one)
@@ -282,7 +287,25 @@ def _bytes(path: Path) -> bytes | None:
         return None
 
 
-def _ask(cwd: Path) -> tuple[Dirs | None, Path | None]:
+def _again(found: dict, read: Callable, was: dict | None = None) -> None:
+    """Look once more at those that could not be read (None), without those that could not be before the run (`was`)."""
+    try:
+        for wait in WAITS:
+            closed = [k for k, v in found.items() if v is None and (was or {}).get(k, k) is not None]
+            if not closed:
+                return
+            time.sleep(wait)
+            for k in closed:
+                found[k] = read(k)
+    except KeyboardInterrupt:
+        raise Cut from None
+    except holds.Held:
+        raise
+    except (OSError, subprocess.SubprocessError):
+        pass                                             # git did not start or did not end: that stays unread
+
+
+def _ask(cwd: Path) -> tuple[Dirs, Path] | None:
     """(`taken`, the hooks folder) in git's own words, None when it takes none or refuses. ccx reads the folders by
     itself as well, for it has to know them where it must not start git; this is for what git reads in another way.
     These questions start no program, whatever the config says: no index, no working tree, no alias, no pager."""
@@ -295,7 +318,7 @@ def _ask(cwd: Path) -> tuple[Dirs | None, Path | None]:
             return ((cwd / said[0]).resolve(), Path(said[1]).resolve()), (cwd / said[2]).resolve()
     except (OSError, ValueError, RuntimeError):
         pass
-    return None, None
+    return None
 
 
 def _ask_all(cwd: Path) -> str:
@@ -338,19 +361,11 @@ def _read(path: Path, text: bytes | None = None) -> dict[str, list[str]] | None:
 def state(cwd: Path) -> State | None:
     """The repository's own config files as they are now; empty outside a repository, None when git cannot be run. It
     holds the values: keep it in memory, never write it to a record."""
-    for wait in WAITS:
-        now = _state(cwd)
-        if now is None or None not in (*now.values(), *now.hooks.values()):
-            return now
-        time.sleep(wait)
-    return _state(cwd)
-
-
-def _state(cwd: Path) -> State | None:
     taken, all_of_them = _folders(cwd)
     try:
         out = State({f: _read(f) for dirs in ([taken] if taken else []) + all_of_them for f in _files(*dirs)})
         out |= {f: _read(f) for f in _worktrees(taken) if f not in out}
+        _again(out, _read)
     except (OSError, subprocess.SubprocessError):
         return None
     out.taken, out.ids = taken, holds.ids_of(taken or ())
@@ -359,13 +374,18 @@ def _state(cwd: Path) -> State | None:
     out.leads = holds.leads(taken[0], [*places, *_own_places(out.modules)]) if taken else {}
     try:
         # one that includes another file: a change there counts, too. And one that says where its hooks are
-        out |= {f: _read(f) for f, text in out.modules.items()
+        more = {f: _read(f) for f, text in out.modules.items()
                 if text is None or any(x in text.lower() for x in (b"include", b"hookspath"))}
+        _again(more, _read)
+        out |= more
     except (OSError, subprocess.SubprocessError):
         return None
     out.hooks_at = None
     try:
-        out.asked, out.hooks_at = _ask(cwd)
+        said = {cwd: _ask(cwd)}
+        if taken:
+            _again(said, _ask)
+        out.asked, out.hooks_at = said[cwd] or (None, None)
         out.hooks_all = _ask_all(cwd)
     except holds.Held:
         pass                                             # nothing goes on here either way
@@ -378,6 +398,7 @@ def _state(cwd: Path) -> State | None:
     # for a repository made during the run
     mine = Path(os.path.realpath(cwd), out.hooks_all) if out.hooks_all and not taken else None
     out.hooks = _hooks(all_of_them, subs, [*filter(None, (out.hooks_at, mine)), *out.hooks_of])
+    _again(out.hooks, _hook_files)
     return out
 
 
@@ -455,13 +476,15 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
             except (OSError, subprocess.SubprocessError):
                 look[path] = None
     mine = _files(*before.taken) if before.taken else ()     # elsewhere only what git acts on is worth a word
-    after: State = State()
+    after, hung = State(), []
     for path in look:
         if path in mine or os.path.lexists(path.parent):     # else that repository or worktree is gone
             try:
                 after[path] = _read(path)
             except (OSError, subprocess.SubprocessError):
-                after[path] = None
+                hung.append(path)                        # each time would take as long
+    _again(after, _read, look)
+    after |= dict.fromkeys(hung)
 
     def moved(k: str, both: tuple[Path, ...]) -> bool:   # `git sparse-checkout` takes it out of the one into the other
         one, other = ([v for f in both for v in (x.get(f) or {}).get(k, [])] for x in (look, after))
@@ -499,14 +522,15 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
     # there as well, and the next run takes it for known
     after.hooks_all = before.hooks_all
     hooks_of = _named_hooks(after, trees) | before.hooks_of
-    there = _hooks(all_of_them, subs, [*filter(None, [before.hooks_at]), *hooks_of])
+    there = _hooks(all_of_them, subs, [*filter(None, [before.hooks_at]), *hooks_of, *before.hooks])
+    _again(there, _hook_files, before.hooks)
     gone = [tree for tree, had in before.trees.items() if had and not os.path.lexists(tree / ".git")]
     for folder in {**before.hooks, **there}:
         if not os.path.lexists(folder.parent):               # that repository is gone
             continue
         # that working tree is (an empty folder stays of a submodule): so are its hooks, but a new one there counts
         left = folder != before.hooks_at and any(folder.is_relative_to(tree) for tree in gone)
-        old, new = before.hooks.get(folder) or {}, there[folder] if folder in there else _hook_files(folder)
+        old, new = before.hooks.get(folder) or {}, there[folder]
         common = hooks_of.get(folder)
         place = folder.parent if folder.name == "hooks" and os.path.isdir(folder.parent / "objects") else common
         if new is None:
@@ -523,7 +547,9 @@ def _changes(before: State | None, cwd: Path | None) -> tuple[set[str], set[str]
                 look_at.append((folder / name, place))
     if cwd and not risky:                                # git is asked only where nothing speaks against starting it
         try:
-            asked, _ = _ask(cwd)
+            said = {cwd: _ask(cwd)}
+            _again(said, _ask, {cwd: before.asked})
+            asked = said[cwd] and said[cwd][0]
         except holds.Held:
             return names, risky, look_at                 # somebody else's run: settle says so
         except (OSError, subprocess.SubprocessError):
@@ -540,26 +566,17 @@ def changed(before: State | None, cwd: Path | None = None) -> list[str]:
     return sorted(_changes(before, cwd)[0])[:KEPT]
 
 
-def _settled(before: State | None, cwd: Path) -> tuple[set[str], set[str], list[tuple[Path, Path | None]]]:
-    """`_changes`, and again when all that stops the run may be a file nobody can read just now. Git, too, says then that
-    it takes no repository there."""
-    for wait in (*WAITS, None):
-        try:
-            found = _changes(before, cwd)
-        except Exception:  # noqa: BLE001 — whatever a run left there that ends the comparison: nobody has looked at it
-            config = _files(*(before.taken or before.asked or (cwd / ".git",) * 2))[0]
-            found = {UNREADABLE}, {UNREADABLE}, [(config, config.parent)]
-        if wait is None or not found[1] or found[1] - {UNREADABLE, MOVED}:
-            break
-        time.sleep(wait)
-    return found
-
-
 def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by: str = "") -> bool:
     """Write what changed since `before` into the run's record (`by`: what did it, when it is no run). True when git
     would act on some of it by itself: the repository is then held (holds.py) until a person has looked. True as well
     when somebody else's run got it held in the meantime: what comes next would start git there all the same."""
-    names, risky, look_at = _settled(before, cwd)
+    cut = None
+    try:
+        names, risky, look_at = _changes(before, cwd)
+    except (Exception, Cut) as e:  # noqa: BLE001 — whatever a run left that ends the comparison: nobody has looked
+        cut = e if isinstance(e, Cut) else None
+        config = _files(*(before.taken or before.asked or (cwd / ".git",) * 2))[0]
+        names, risky, look_at = {UNREADABLE}, {UNREADABLE}, [(config, config.parent)]
     if names:
         # the ones that stop the run first: they are not what the limit leaves out
         record["git_config_changed"] = [*sorted(risky), *sorted(names - risky)][:KEPT]
@@ -579,6 +596,8 @@ def settle(before: State | None, cwd: Path, run_id: str | None, record: dict, by
         record["git_held"] = [NOT_READ] if other["kind"] is None else (other["names"] or [UNREADABLE])[:KEPT]
         if other.get("unwritten"):
             record["git_held"] = [NOT_KEPT, *record["git_held"]][:KEPT]
+    if cut:
+        raise cut
     return bool(record.get("git_held"))
 
 

@@ -903,41 +903,67 @@ class TestWhatCounts(Held):
         held, rec = self.after(lambda: self.config.write_text(self.plain + "[broken\n", encoding="utf-8"))
         self.assertEqual((held, rec["git_held"]), (True, [gitconfig.UNREADABLE]))
 
+    @contextlib.contextmanager
+    def busy(self, name, times, what=None):
+        """gitconfig's own `name` cannot read the config, the hooks or the repository the first few times."""
+        real, self.left = getattr(gitconfig, name), times
+
+        def read(at, *more):
+            if self.left and (name == "_ask" or at.name in ("config", ".husky")):
+                self.left -= 1
+                if what:
+                    raise what
+                return None
+            return real(at, *more)
+        with mock.patch.dict(os.environ, self.env), mock.patch.object(gitconfig, name, read), \
+                mock.patch.object(gitconfig.time, "sleep") as self.waited:
+            yield
+
     def test_a_file_that_cannot_be_read_for_a_moment_is_read_again(self):
         """#1840: on Windows nobody can open one that another process is writing. `git push -u` over there is enough."""
         git(self.work, "config", "core.hooksPath", ".husky")            # the person's own: known before, so no finding after
         (self.work / ".husky").mkdir()
-        for at, name in (("state", "_read"), ("settle", "_read"), ("settle", "_hook_files"), ("settle", "_submodules"),
-                         ("settle", "_ask")):
-            real, left = getattr(gitconfig, name), 2
-
-            def busy(*args, name=name, real=real):
-                nonlocal left
-                if left and (name in ("_submodules", "_ask") or args[0].name in ("config", ".husky")):
-                    left -= 1
-                    if name == "_submodules":
-                        raise PermissionError(13, "busy")
-                    return (None, None) if name == "_ask" else None
-                return real(*args)
-            patch = mock.patch.object(gitconfig, name, busy)
-            with self.subTest(at, name=name), mock.patch.dict(os.environ, self.env), mock.patch.object(gitconfig, "WAITS", (0, 0, 0)):
-                with patch if at == "state" else contextlib.nullcontext():
-                    before, rec = gitconfig.state(self.work), {}
-                with patch if at == "settle" else contextlib.nullcontext():
-                    self.assertFalse(gitconfig.settle(before, self.work, "r1", rec), rec)
-                self.assertEqual((left, rec), (0, {}))
+        for name in ("_read", "_hook_files", "_ask"):
+            with self.subTest(name), self.busy(name, 2):
+                before, rec = gitconfig.state(self.work), {}
+                self.assertEqual((self.left, None in (*before.values(), *before.hooks.values(), before.asked)), (0, False))
+                self.left = 2
+                self.assertFalse(gitconfig.settle(before, self.work, "r1", rec), rec)
+                self.assertEqual((self.left, rec), (0, {}))
 
     def test_what_changed_is_found_when_it_can_be_read_again(self):
-        before, rec, real, left = gitconfig.state(self.work), {}, gitconfig._read, 1
+        before, rec = gitconfig.state(self.work), {}
         git(self.work, "config", "alias.st", "!./run-me")
-
-        def busy(*args):
-            nonlocal left
-            left -= 1
-            return None if left >= 0 else real(*args)
-        with mock.patch.dict(os.environ, self.env), mock.patch.object(gitconfig, "_read", busy):
+        with self.busy("_read", 2):
             self.assertTrue(gitconfig.settle(before, self.work, "r1", rec))
         self.assertEqual(rec["git_held"], ["alias.st"])
+
+    def test_one_that_stays_unreadable_holds_and_only_that_is_waited_for(self):
+        for name, what, waits in (("_read", None, 3), ("_ask", None, 3), ("_read", subprocess.TimeoutExpired("git", 20), 0)):
+            before, rec = gitconfig.state(self.work), {}
+            with self.subTest(name, what=what), self.busy(name, 99, what):
+                self.assertTrue(gitconfig.settle(before, self.work, "r1", rec))
+                self.assertEqual((self.waited.call_count, rec["git_held"]),
+                                 (waits, [gitconfig.MOVED if name == "_ask" else gitconfig.UNREADABLE]))
+            for h in self.hub.rglob("held/*.json"):
+                h.unlink()
+        wt, evil = self.top / "wt", repo(self.top / "evil")
+        git(self.work, "worktree", "add", "-q", str(wt))
+        before, rec = gitconfig.state(wt), {}
+        (wt / ".git").unlink()
+        (wt / ".git").write_text(f"gitdir: {evil / '.git'}\n", encoding="utf-8")
+        with self.busy("_read", 0):
+            self.assertTrue(gitconfig.settle(before, wt, "r1", rec))    # it was read, and leads elsewhere: no second look
+            self.assertEqual((self.waited.call_count, rec["git_held"]), (0, [gitconfig.MOVED]))
+
+    def test_ctrl_c_while_it_waits_holds_first(self):
+        before, rec = gitconfig.state(self.work), {}
+        with self.busy("_read", 99):
+            self.waited.side_effect = KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                gitconfig.settle(before, self.work, "r1", rec)
+            self.assertEqual(rec["git_held"], [gitconfig.UNREADABLE])
+            self.assertIsNotNone(holds.held(self.work))
 
     def test_a_worktree_whose_git_file_leads_elsewhere_counts(self):
         wt, evil = self.top / "wt", repo(self.top / "evil")

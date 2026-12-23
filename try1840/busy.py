@@ -16,6 +16,6 @@ for name in ("once", "again"):
         while time.time() < stop:
             before = gitconfig.state(repo); n["comparisons"] += 1
             n["unreadable before"] += None in (*before.values(), *before.hooks.values())
-            names, risky, _ = gitconfig._settled(before, repo); n["stops"] += bool(risky); n[str(sorted(risky | names))] += 1
+            names, risky, _ = gitconfig._changes(before, repo); n["stops"] += bool(risky); n[str(sorted(risky | names))] += 1
     ts = [threading.Thread(target=f) for f in (write, write, look, look)]; [t.start() for t in ts]; [t.join() for t in ts]
     print(name, dict(n), flush=True); gitconfig.WAITS = waits
