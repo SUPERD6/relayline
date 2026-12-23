@@ -5,6 +5,7 @@ Where a CLI's usage can be read before its end is said by its adapter (`usage_li
 the cap is looked at between the steps, as before, and the run says so before it starts."""
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from . import learn, sessions
@@ -18,9 +19,19 @@ LATE_NOTE = ("--max-usd cannot stop {who} while it works: its usage is known onl
              "{who} 只在结束时报用量，--max-usd 不能中途停它，只在每一步之后检查；单次尝试最长由时间上限（{minutes:g} 分钟）结束")
 
 
+BLIND_NOTE = ("ccx: its session file records usage in a form this ccx does not know: --max-usd cannot stop it as long "
+              "as that is all there is")
+
+
 def readable(cli: str) -> bool:
     from .agents import NAMES, get
     return cli in NAMES and bool(get(cli).usage_live)
+
+
+def over(cli: str, stdout: str) -> bool:
+    """Has it done its work and is only slow to go?"""
+    from .agents import get
+    return bool(get(cli).ended and get(cli).ended(stdout))
 
 
 def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, before: dict | None = None,
@@ -31,7 +42,7 @@ def so_far(cli: str, session: str | None, stdout: str, cwd: Path, since: float, 
     from .agents import get
     from .recover import partial_usage, stream_floor
     # nothing left to stop. Not taken from the parsed result: what a CLI at work says can hold JSON that looks like one
-    if get(cli).ended and get(cli).ended(stdout):
+    if over(cli, stdout):
         return []
     if get(cli).usage_live == "stream":
         usage = get(cli).parse(stdout, "", 0, None).usage
@@ -57,19 +68,21 @@ def at_least(usage: dict | None, floor: dict) -> dict:
 
 
 def children(cli: str, session: str, cwd: Path, since: float, home: Path | None = None, kids: dict | None = None,
-             counted: bool = False) -> list[tuple]:
+             counted: bool = False, unread: list | None = None) -> list[tuple]:
     """The same for the attempt's own sub-agents, whose requests are in files of their own. `counted`: they go on the
-    receipt now, so a tool that keeps what it counted in `kids` notes them there."""
+    receipt now, so a tool that keeps what it counted in `kids` notes them there. `unread` gets the ids of those whose
+    usage cannot be read."""
     read = getattr(sessions.of(cli), "children", None)
-    return read(session, cwd, since, home, kids if counted else dict(kids or {})) if read else []
+    return read(session, cwd, since, home, kids if counted else dict(kids or {}), unread) if read else []
 
 
 def with_children(cli: str, usage: dict, session: str | None, cwd: Path, since: float, home: Path | None, kids: dict,
-                  price) -> tuple[dict, float]:
+                  price, unread: list | None = None) -> tuple[dict, float]:
     """(the usage read back for an attempt the cap stopped with its own sub-agents' added, their USD): the cap counted
     them, so the receipt and the ledger do, at the same price: Claude's each at its own model's, Codex's (their files
-    are summed without a model) at the attempt's. Marks Codex's as counted in `kids`."""
-    parts = children(cli, session, cwd, since, home, kids, counted=True) if session else []
+    are summed without a model) at the attempt's. Marks Codex's as counted in `kids`. With ids in `unread` the sum is a
+    lower bound."""
+    parts = children(cli, session, cwd, since, home, kids, counted=True, unread=unread) if session else []
     out = dict(usage)
     for _model, u, _requests in parts:
         for k, v in u.items():
@@ -85,10 +98,11 @@ def session_now(record: dict, resumed: str | None, forking: bool) -> str | None:
 
 class Cap:
     """The cap of one attempt. `spent`: what the delegation had cost before it; `usage(text)`: so_far; `price(part)`:
-    its USD. watch() is `runners.execute`'s, called in another thread than add()."""
+    its USD. `unread(text)`: whether it has used something that cannot be read. watch() is `runners.execute`'s, called in another
+    thread than add()."""
 
-    def __init__(self, cap: float, spent: float, price, usage):
-        self.cap, self.spent, self.price, self.usage = cap, spent, price, usage
+    def __init__(self, cap: float, spent: float, price, usage, unread=None):
+        self.cap, self.spent, self.price, self.usage, self.unread = cap, spent, price, usage, unread
         self.lines: list[str] = []
         self.total = None            # what the delegation had cost when the cap was reached
 
@@ -96,7 +110,11 @@ class Cap:
         self.lines.append(line)
 
     def watch(self):
-        usd = [x for x in map(self.price, self.usage("".join(self.lines))) if x is not None]
+        text = "".join(self.lines)
+        usd = [x for x in map(self.price, self.usage(text)) if x is not None]
+        if not usd and self.unread and self.unread(text):
+            self.unread = None         # said once; what can be read later still counts
+            print(BLIND_NOTE, file=sys.stderr, flush=True)
         if not usd or self.spent + sum(usd) < self.cap:
             return None
         self.total = round(self.spent + sum(usd), 4)
@@ -104,7 +122,8 @@ class Cap:
                            "what it changed is kept")
 
 
-def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model: str, usage, since: float | None = None) -> Cap | None:
+def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model: str, usage, since: float | None = None,
+                unread=None) -> Cap | None:
     """None: no cap, a CLI that reports only at its end, or a model without a price (the receipt says both)."""
     if cap is None or not readable(cli) or learn.price_usd(p, agent, model, {"output_tokens": 1}) is None:
         return None
@@ -114,7 +133,7 @@ def for_attempt(p, cap: float | None, spent: float, agent: str, cli: str, model:
         usd = learn.price_usd(p, agent, its_model, used, ts=since, requests=requests) if its_model else None
         # a sub-agent's model without a price counts at the attempt's own, never as nothing
         return learn.price_usd(p, agent, model, used, ts=since, requests=requests) if usd is None else usd
-    return Cap(cap, spent, price, usage)
+    return Cap(cap, spent, price, usage, unread)
 
 
 def together(cap: Cap | None, other, every: float):
