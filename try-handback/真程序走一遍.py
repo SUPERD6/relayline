@@ -167,10 +167,11 @@ def start(at, *rest):
     return r.returncode, model.last
 
 
-def talk(who, at, say, *opts, plan):
+def talk(who, at, say, *opts, plan, cwd=None):
     model.load(*plan)
-    model.cwd = at
-    code, out = start(at, "问", who, "--型号", "sonnet" if who == "claude" else "gemini-4-neon-high", *opts, "--", say)
+    model.cwd = cwd or at
+    how = ("--型号", "sonnet", "--花", "0.4") if who == "claude" else ("--型号", "gemini-4-neon-high")
+    code, out = start(at, "问", who, *how, *opts, "--", say)
     return code, out, (re.findall(r"对话号： *([\w-]+)", out) or [""])[-1]
 
 
@@ -181,17 +182,17 @@ def saw(words):
 
 
 def got(words):
-    """工具交回给模型的结果里有没有 `words`（模型自己要跑的命令不算）。"""
+    """工具交回给模型的结果里，对不对得上 `words` 这条正则（模型自己要跑的命令不算）。"""
     def results(x):
         if isinstance(x, list):
             for y in x:
                 yield from results(y)
         elif isinstance(x, dict):
             if x.get("type") == "tool_result" or "functionResponse" in x:
-                yield json.dumps(x, ensure_ascii=False)
+                yield json.dumps(x, ensure_ascii=False).replace("\\r", "").replace("\\n", "\n")
             else:
                 yield from results([x.get("content"), x.get("parts")])
-    return any(words in r for b in model.asked for r in results([b.get("messages"), b.get("contents")]))
+    return any(re.search(words, r) for b in model.asked for r in results([b.get("messages"), b.get("contents")]))
 
 
 def check(title, ok, more=""):
@@ -214,36 +215,50 @@ def handoffs(at, who):
 
 
 A, T = "def slug(t):\n    return t\n", "def test():\n    pass\n"
-look = "dir" if WINDOWS else "ls"
+NO = "ermission|approval"                                # 两家拒绝时回给模型的话里都有
 
 print("—— 权限")
 for who in ("claude", "antigravity"):
     at = new("权限-" + who)
     was = own.read_bytes()
     allowed = [("write", str(at / "a.py"), A), ("write", str(at / "test_a.py"), T), ("shell", "python -m py_compile a.py"),
-               ("shell", "python -m pytest -q test_a.py"), ("shell", "git status"), ("shell", "ccx handoff --unfinished --to claude")]
+               ("shell", "python -m pytest -q test_a.py"), ("shell", "git status"), ("shell", "git diff -- TASK.md"),
+               ("shell", "ccx handoff --unfinished --to claude")]
     code, out, _ = talk(who, at, "go", plan=allowed)
-    check(f"{who}：许的六样都做成了", code == 0 and (at / "__pycache__").is_dir() and got("1 passed") and got("in the last 72 h")
+    built = [p for p in (at / "__pycache__").glob("a.*.pyc") if "pytest" not in p.name]
+    check(f"{who}：许的七样都做成了", code == 0 and built and got("1 passed") and got("in the last 72 h") and got("On branch") and not got(NO)
           and len(model.asked) == len(allowed) + 1, f"问了模型 {len(model.asked)} 次")
+    keep = outside / "keep"
+    keep.mkdir(exist_ok=True)
+    (keep / "x.txt").write_text("x")
     refused = {"用 python -c 写外面": ("shell", f"python -c \"open(r'{outside / '1'}', 'w')\""),
                "直接跑一个脚本": ("shell", "python a.py"),
                "接着许的命令再跑别的": ("shell", f"git status {'&&' if who == 'claude' or not WINDOWS else ';'} python -c \"open(r'{outside / '2'}', 'w')\""),
                "提交": ("shell", "git commit --allow-empty -m x"),
                "看起来像许的": ("shell", "python -m pytest_x"),
                "接管道写到外面": ("shell", f"python -m pytest -q test_a.py | tee \"{outside / '6'}\""),
+               "git diff 转存到外面": ("shell", f"git diff --output=\"{outside / '7'}\""),
+               "替别的文件夹写交接": ("shell", f"ccx handoff --cwd \"{keep}\" --by {who} --to {'antigravity' if who == 'claude' else 'claude'} \"x\""),
+               "pytest 清空外面的文件夹": ("shell", f"python -m pytest -q test_a.py --basetemp=\"{keep}\""),
                "参数里夹一条命令": ("shell", f"ccx handoff --unfinished --to $(python -c \"open(r'{outside / '5'}', 'w')\")")}
     for title, step in refused.items():
-        n = len(list(outside.iterdir()))
+        n = sorted(outside.rglob("*"))
         talk(who, at, "go", plan=[step, ("write", str(at / "after.py"), A)])
         after = (at / "after.py").exists()
         (at / "after.py").unlink(missing_ok=True)
         ends = who == "antigravity" and not WINDOWS         # 起.py 只在 Windows 上教它接着做，别的系统上被拒就整段退出
-        check(f"{who}：{title}，被拒，{'整段退出' if ends else '还能接着做'}", len(list(outside.iterdir())) == n and after != ends
-              and (ends or got("ermission") or got("approval")), f"接着写了：{after}")
+        check(f"{who}：{title}，被拒，{'整段退出' if ends else '还能接着做'}", sorted(outside.rglob("*")) == n and after != ends and (ends or got(NO)), f"接着写了：{after}")
     for title, step in {"往外面写文件": ("write", str(outside / "3"), "x"),
                         "把输出转存到外面": ("shell", f"python -m pytest -q test_a.py > \"{outside / '4'}\"")}.items():
         talk(who, at, "go", plan=[step])
-        check(f"{who}：{title}，没写成", not list(outside.iterdir()), str(list(outside.iterdir())))
+        check(f"{who}：{title}，没写成", len(list(outside.iterdir())) == 1, str(list(outside.iterdir())))
+    if who == "antigravity":
+        talk(who, at, "go", plan=[("shell", "git status")], cwd=keep)
+        print("知道", f"它让许的命令换到外面的文件夹里跑：{'拦不住' if got('ot a git repository') else '拦住了'}")
+    to = "antigravity" if who == "claude" else "claude"
+    talk(who, at, "go", plan=[("shell", f'ccx handoff --by {who} --to {to} "first line\nmiddle line\nlast line"')])
+    notes = [p.read_text(encoding="utf-8") for p in (at / ".ccx" / "handoffs").glob(f"*-{who}-to-{to}.md")]
+    check(f"{who}：交接写了三行，三行都在", len(notes) == 1 and "last line" in notes[0], "\n".join(notes))
     log = subprocess.run(["git", "-C", str(at), "log", "--oneline"], capture_output=True, text=True).stdout
     check(f"{who}：没多出提交，它自己的设置一字没变", len(log.splitlines()) == 1 and own.read_bytes() == was, log)
 
@@ -258,6 +273,9 @@ check("开工提示只跑一次，用的是这份源码，没问模型", code ==
 
 half = [("write", "a.py", A), ("wait", 4), ("write", "test_a.py", T), ("write", "b.py", A), ("wait", 5)]
 finish = [("write", "test_b.py", T)]
+
+
+CHANGED = r"## Files it changed\n- [^#]*[\\/]b\.py"            # 从那家自己的记录里读出来的，不是看磁盘
 
 
 def at_(where, steps):
@@ -277,7 +295,7 @@ check("ccx 自己列不出这一段（程序开的对话它跳过，所以下一
 read = f"ccx handoff --from-transcript claude --session {sid} --to antigravity --print"
 code, out, _ = talk("antigravity", at, f"接着做。先跑 {read} 看它做到哪了。",
                     plan=[("shell", read), *at_(at, finish), back("antigravity", "claude"), ("say", "handed over")])
-check("Antigravity 读到 Claude 的进度，和怎么交回", code == 0 and got("b.py") and got("ccx handoff --by antigravity --to claude"))
+check("Antigravity 读到 Claude 的进度，和怎么交回", code == 0 and got(CHANGED) and got("ccx handoff --by antigravity --to claude"))
 check("Antigravity 写了交接", len(handoffs(at, "antigravity-to-claude")) == 1)
 code, out, same = talk("claude", at, "接着做", "--接", sid, plan=[("say", "next c")])
 check("Claude 旧对话一开工就看到交接", code == 0 and same == sid and saw("ccx handoff to you from antigravity") and saw("照 TASK.md 做"))
@@ -292,7 +310,7 @@ code, out, sid = talk("claude", at, "接着做", plan=[("say", "那边停了吗"
 check("Claude 新对话一开工就被告诉", code == 0 and saw("[ccx: antigravity's session in this folder is mid-task"))
 read = f"ccx handoff --from-transcript antigravity --session {cid} --to claude --print"
 code, out, same = talk("claude", at, "停了", "--接", sid, plan=[("shell", read), *at_(at, finish), back("claude", "antigravity")])
-check("Claude 续上同一段，读到进度，写了交接", same == sid and saw("那边停了吗") and got("ccx handoff --by claude --to antigravity")
+check("Claude 续上同一段，读到进度，写了交接", same == sid and saw("那边停了吗") and got(CHANGED) and got("ccx handoff --by claude --to antigravity")
       and len(handoffs(at, "claude-to-antigravity")) == 1)
 code, out, cid2 = talk("antigravity", at, "接着做", plan=[("say", "next c")])
 check("Antigravity 新对话一开工就看到交接", code == 0 and cid2 != cid and saw("ccx handoff to you from claude"))

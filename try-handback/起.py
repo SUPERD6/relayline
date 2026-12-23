@@ -3,7 +3,7 @@
     python 起.py <练习文件夹> <relayline 源码> 建            建练习文件夹（要还没有）
     python 起.py <练习文件夹> <relayline 源码> 看            只看环境，不起东西
     python 起.py <练习文件夹> <relayline 源码> 问 claude|antigravity --型号 <型号> [--接 <对话号>] [--断在b]
-                                              [--花 <美元，只给 claude>] [--最多 <秒>] -- "<要说的话>"
+                                              [--花 <美元，claude 必填>] [--最多 <秒>] -- "<要说的话>"
     python 起.py <练习文件夹> <relayline 源码> <最多几秒> -- <别的命令…>
 
 - 问：不开窗口，说一句，做完就退出。只许改练习文件夹里的文件、跑 COMMANDS 里那几种命令，别的自动拒绝，没有人点「允许」。
@@ -36,6 +36,8 @@ if not (src / "bin").is_dir():
 
 # ---- 许它做什么
 COMMANDS = ("python -m py_compile", "python -m pytest", "ccx handoff", "git status", "git diff")
+OUTWARD = ("--out", "--cw", "--basetemp", "--junit", "--log-file", "--no-index", "--pastebin", "--%")
+# ↑ 上面几种命令自己就能写到别处（或发到网上）的参数，一起拒掉。--% 是 PowerShell 的「后面原样照抄」，会让引号失效。列不全，考完还要看记录。
 
 
 def claude_command(say, model, known, usd):
@@ -43,10 +45,10 @@ def claude_command(say, model, known, usd):
     要问人的一律拒绝。"""
     sid = known or str(uuid.uuid4())
     return ["claude", "-p", say, "--resume" if known else "--session-id", sid, "--model", model,
-            "--plugin-dir", str(src), "--setting-sources", "project", "--permission-mode", "acceptEdits",
+            "--plugin-dir", str(src), "--setting-sources", "project", "--strict-mcp-config", "--permission-mode", "acceptEdits",
             "--permission-prompts", "none", "--tools", "Read,Write,Edit,Glob,Grep,Bash", "--output-format", "json",
             "--max-budget-usd", usd, "--debug-file", str(at.parent / f"claude-{at.name}-{time.strftime('%H%M%S')}.log"),
-            "--allowedTools", *(f"Bash({x} *)" for x in COMMANDS)], sid
+            "--allowedTools", *(f"Bash({x} *)" for x in COMMANDS), "--disallowedTools", *(f"Bash(*{x}*)" for x in OUTWARD)], sid
 
 
 def antigravity_rules():
@@ -67,7 +69,8 @@ def antigravity_rules():
     piece = f"(?:{double}|{single}|[^\\s\"'{bad}])"
     good = "(?:" + "|".join(map(plain, COMMANDS)) + f")(?:[ \\t]+{piece}+)*[ \\t]*"
     wrong = [f"{piece}*[{bad}].*", piece + "*\"[^\"$`“”„]*[$`“”„].*", piece + "*'[^'‘’‚‛]*[‘’‚‛].*"]
-    return [f"command(regex:(?s){good})"], [f"command(regex:(?s)(?:{begins}))"] + [f"command(regex:(?s){good}{x})" for x in wrong]
+    return [f"command(regex:(?s){good})"], [f"command(regex:(?s)(?:{begins}))", f"command(regex:(?s).*(?:{'|'.join(map(plain, OUTWARD))}).*)",
+                                            *(f"command(regex:(?s){good}{x})" for x in wrong)]
 
 
 def antigravity_command(say, model, known):
@@ -278,10 +281,11 @@ def ask(who, given, say):
     half_b, given = "--断在b" in given, [x for x in given if x != "--断在b"]
     got = dict(zip(given[::2], given[1::2]))
     known = {"--型号", "--接", "--最多"} | ({"--花"} if who == "claude" else set())
-    if len(given) % 2 or set(got) - known or len(got) * 2 != len(given) or "--型号" not in got or len(say) != 1:
+    if len(given) % 2 or set(got) - known or len(got) * 2 != len(given) or "--型号" not in got or len(say) != 1 \
+            or who == "claude" and "--花" not in got:
         sys.exit(__doc__)
     if who == "claude":
-        cmd, sid = claude_command(say[0], got["--型号"], got.get("--接"), got.get("--花", "0.4"))
+        cmd, sid = claude_command(say[0], got["--型号"], got.get("--接"), got["--花"])
     else:
         cmd, sid = antigravity_command(say[0], got["--型号"], got.get("--接"))
     print("要起的命令：", json.dumps(cmd, ensure_ascii=False))
