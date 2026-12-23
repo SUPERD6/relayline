@@ -19,7 +19,7 @@ is what `ccx lead`, `ccx sum` and `ccx fresh` are for. `ccx report` shows the di
 `ccx trial` runs a week-long comparison.
 
 **I'm on a subscription, not the API.** Costs are shown at API prices so runs can be compared; the dashboard also
-shows how much of each tool's quota went where. When one tool runs out, the work moves to the other (experimental: tested with stand-ins only, no real quota stop yet).
+shows how much of each tool's quota went where. When one tool runs out, the work moves to the other (experimental: switched once for real, Antigravity to Claude; the rest is tested with stand-ins only).
 
 **Is it safe to let a sub-agent edit files?** With Codex, edits stay inside the workspace sandbox. Claude's allow-list is not a sandbox: its `git`, `python`,
 `npm` and `node` commands can write outside the folder. For a repo you do not trust, use `--worktree` (edits land in a separate checkout) or a Codex sub-agent. Every write run is snapshotted for `ccx undo` (the snapshot covers only the task folder). Codex's `--mode read` is a sandbox; for Claude it is an allow-list plus a pre-run check of each shell command (#706) and the older partial deny rules (#672), and it is still not a write barrier (the check follows bash only, is measured only on Windows with Claude Code 2.1.316, and does not cover repo config that runs programs, #682; see [threat-model.md](threat-model.md)). `--worktree` keeps Codex's edits (and Claude's Edit/Write) off your branch, but Claude's shell commands can still reach other folders, so read the diff. Details in [SECURITY.md](../SECURITY.md).
@@ -38,7 +38,7 @@ work to Claude); ccx tells it from the environment and records the lead's vendor
 model is recognised from its config or `CCX_LEAD=deepseek-codex`, not tested as a lead. Gemini CLI and the configured providers cannot lead. **Sub-agents:** Claude Code and Codex in both directions; DeepSeek through Claude Code
 (calibrated on real tasks), through Codex (one small read-only task) and as `dsh` (read, write and resume run for real;
 ccx also finds the `dsh` that ships in the DeepSeek Harness desktop app on Windows). Gemini CLI is adapted
-(community) but **experimental, untested**; Antigravity CLI (`agy`, [features](features.md)) is experimental, with an account only read-only runs so far; Kimi, GLM, Qwen and OpenRouter are configured, untested. One adapter per CLI (`ccx/agents/`);
+(community) but **experimental, untested**; Antigravity CLI (`agy`, [features](features.md)) is experimental, with an account a few read-only runs and small write tasks so far; Kimi, GLM, Qwen and OpenRouter are configured, untested. One adapter per CLI (`ccx/agents/`);
 `ccx agents` lists what each can do (`unavailable`: what a tool cannot do in ccx, such as leading or having its quota
 read). With only a tool that cannot lead installed (Gemini CLI or Antigravity CLI alone), `ccx setup` still finishes,
 says what does not work with it, and you delegate from a terminal with `--to`. Adding one is described in

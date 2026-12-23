@@ -168,8 +168,12 @@ class TestQuotaRouting(Env):
         self.assertIn("claude -> codex", out["quota_fallback"]["message"])
         self.assertEqual(len(self.model_calls()), 2)
 
-    def test_tight_alternative_is_not_retried(self):
+    def test_tight_alternative_goes_on_only_when_named(self):
         self.claude(0.95)
+        out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "off", "x",
+                     env={"FAKE_STATUS_CODEX": "quota"})                  # as shipped Claude is named: asked last, but asked
+        self.assertEqual(out["agent"], "claude")
+        self.assertEqual(self.ccx("config", "set", "defaults.crash_fallback", "false").returncode, 0)
         out = self.j("run", "--from", "user", "--to", "codex", "--tier", "T2", "--review", "off", "x",
                      env={"FAKE_STATUS_CODEX": "quota"}, code=2)
         self.assertEqual(len(self.record(out)["attempts"]), 1)

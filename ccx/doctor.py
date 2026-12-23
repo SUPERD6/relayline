@@ -475,8 +475,11 @@ def doctor(p: Paths, codex_lead: bool = False, verbose: bool = False) -> bool:
 
     add("python", "ok" if sys.version_info >= (3, 11) else "FAIL", sys.version.split()[0])
     try:
-        load_config(p)
+        cfg = load_config(p)
         add("tiers.toml", "ok")
+        from . import takeover_run
+        if bad := takeover_run.wrong(cfg):
+            add("defaults.crash_fallback", "WARN", bad)
     except Exception as e:  # noqa: BLE001
         add("tiers.toml", "FAIL", str(e))
     add("ccx config", *config_row(p))

@@ -558,7 +558,7 @@ In Claude Code you say: "make `loader.py` accept a custom delimiter and add test
      Exception (#827): if the check's first word is a program that is not on PATH, the check could not run, which says
      nothing about the work: the result is `check_broken` ("check program not found: <name>"), with no climb; see
      [check-shell.md](check-shell.md#check-program-not-found).
-   - Codex is out of quota: Claude takes over (experimental: tested with stand-ins only, no real quota stop seen yet).
+   - Codex is out of quota: Claude takes over (experimental: this way round tested with stand-ins only; the one real switch was Antigravity to Claude).
    - The account can't use a model: if the price table rates it, ccx remembers that and moves to the cheapest usable
      model of the same agent at least as able (the best one left when none is). If the price table does not rate it
      (a new or mistyped name, from `--model` or your own tiers.toml), ccx cannot tell what is as able, so it swaps
@@ -1474,13 +1474,13 @@ a quota fallback or as a reviewer on their own; only DeepSeek through Claude Cod
 calibration and prices), the others need `--provider` / `--to` until they are calibrated.
 
 **Antigravity CLI (`agy`, experimental).** Sub-agent only. Tested with stand-ins, and run on Linux with the real `agy`
-1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613); write
-tasks, and anything over ACP, have not been run with an account. It can also be driven over ACP, off
+1.6.2 against a stand-in for the model. With an account, on Windows, it did read-only reviews on its own flags (#613) and
+a few small write tasks, given to it or taken over; nothing over ACP has been run with an account. It can also be driven over ACP, off
 as shipped ([what that is, how it differs, how to switch it on](acp.md)). Install and sign in to `agy` yourself, then
 `ccx run "task" --to antigravity`: it runs on the account's own model; `--model <slug>` (from `agy models`) picks one, and
 `antigravity = { model = "<slug>", effort = "default" }` rows under `[tiers.T1]` .. `[tiers.T4]` in your
 own tiers.toml set one for good. Without such rows ccx does not pick it on its own (`ccx way`, `ccx discuss`, the `other` role, `ccx
-selftest`); with a T1 row alone it may be asked to review and `ccx selftest` runs it, nothing more. Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
+selftest`); with a T1 row alone it may be asked to review, `ccx selftest` runs it, and it takes over T1 jobs (below). A row at a tier also lets it take over a job of that tier or below, write jobs included, when the agent that had it stops without a result or runs out of quota ([between whom](#quota-awareness)); to keep it to reviews, leave it out of `defaults.crash_fallback` and `quota.routing` on (`ccx config set defaults.crash_fallback false` stops every takeover after a sudden stop). Naming an agent task-routing has no price rows for (this one, and `dsh`, whose models are rated under another name) together with a difficulty (`--b`, the rubric flags or `--minutes`) runs it on the tier that difficulty maps to in the `[cold_start]` bands (read whether or not `routing.cold_start` is on; provisional bounds, see below), with the model `[tiers]` gives it there; `route.unrated` says so. When it has none for that tier, the nearest tier that has a model is used; `security.allowed_models` still limits the model (a tier whose model it leaves out is skipped; none left: refused, exit code 3). ccx looks for the program `agy` only, never an `antigravity` command (which may be the
 IDE's launcher). A read run passes `--mode plan --sandbox` (plan is not a
 read-only guarantee; ccx says so when files were written while a read run worked, see [below](#a-read-only-run-after-which-files-are-different)). In that mode `agy` refuses every
 command, `git status` included, and on its own flags stops with an empty answer (seen on 1.6.1), so ccx tells it to read with its file
@@ -1774,14 +1774,23 @@ other agent with its own reason. The rules:
   `ccx task resume` after a quota stop is a command to hand the step over: the other tool does it at T2, and `weaker` in
   the answer says when that is less able than who had it. Being your command, it does so for a step started with
   `--no-fallback` too; `--same` keeps the agent.
-- With `defaults.crash_fallback` on, a resume goes on elsewhere after a sudden stop as well, and a quota stop asks every
-  agent that can take work now, as a sudden stop does; off,
-  only Claude and Codex.
+- `defaults.crash_fallback` says between whom a job may move after a sudden stop, a resume included: as shipped Claude
+  and Antigravity (`["claude", "antigravity"]`), `true` for every agent, `false` for none. A quota stop then asks those
+  as well as Claude and Codex, whoever can take work now; with `false` only Claude and Codex
+  (with `quota.routing` off it asks every agent, whatever is named here). A review's fix round moves only when the
+  agent that writes it is named: after a sudden stop to another one named, after a quota stop to any of those a quota
+  stop asks.
+  Antigravity goes on only when `tiers.toml` has a model for it at the job's tier or above; as shipped it has none, so
+  until you add one a job can move from Antigravity to Claude and not back. After one took over from the
+  other, both have usually written part of the change, and a review by either is then marked not independent. To change who is named:
+  `ccx config set defaults.crash_fallback "claude;antigravity;codex"`. `dsh` never takes over (it is paid per token). A
+  name written by hand that ccx does not know counts for nothing, and `ccx doctor` says so.
 - **An automatic review** whose reviewer is out of quota is not tried again on another model of the same quota: the next
   vendor's reviewer is asked, and without one the review is `not-run` and says so. (Antigravity's two quotas count as two.)
   Not yet with `[review] mode = "tests"`: there only the first reviewer is asked.
 
-Auth errors, timeouts and other errors do not trigger this fallback. Every run stores a `quota_at_start`
+Auth errors, timeouts and other errors do not count as a quota stop; a sudden stop goes by
+`defaults.crash_fallback` above. Every run stores a `quota_at_start`
 snapshot only in `run.json`. Taking the snapshot adds no ledger row, edits no existing run and never writes the
 Codex reading cache. Route/run share readings for one call, dropping them at its end; a probe replaces the
 refreshed vendor's readings. Probes are
@@ -1828,7 +1837,7 @@ when, and at the end who can take work, with a reason. A share is always what is
 - The last line says when the one it names is only worth a try (`pick.usable: unknown`). An unknown one comes before
   a tight one, as in routing.
 - `ccx route` and `ccx run` still choose as before: they share the "tight" line and the login answers, not `usable`.
-  Only a takeover (`defaults.crash_fallback`) asks here, at the moment it happens: one with `usable: no` is not started,
+  Only a takeover (`defaults.crash_fallback`, with it a quota stop too) asks here, at the moment it happens: one with `usable: no` is not started,
   and one that is unknown or tight only when none with quota left can go on (a reviewer you named with `--reviewer`
   is asked last, whatever its quota). With `quota.routing` or `routing.require_ready` off it chooses as before. The
   result says what was known about the one chosen (`takeover.chosen`), or about each when nobody could.

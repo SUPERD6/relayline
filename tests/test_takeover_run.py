@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import relaypack, takeover_run
+from ccx import doctor, relaypack, takeover_run
 from ccx.config import Paths, load_config
 from ccx.cliparts import Outcome
 from test_adapters import AdapterEnv
@@ -140,12 +140,60 @@ class TestRun(AdapterEnv):
         self.assertEqual(self.calls_of("claude"), 0)
         self.assertRegex(json.loads(r.stdout)["takeover"]["not_switched"], "claude: .*used up")
 
-    def test_off_by_default_and_never_with_no_fallback(self):
+    def test_as_shipped_only_claude_and_antigravity_go_on_for_each_other(self):
+        self.assertEqual(takeover_run.who(load_config(Paths(self.tmp2 / "other"))), {"claude", "antigravity"})
+        self.switch("claude;antigravity")
+        always = tuple(range(1, 9))
+        for name, fake in (("codex", "fake_codex.py"), ("claude", "fake_claude.py"), ("antigravity", "fake_antigravity.py")):
+            self.crashing(name, fake, () if name == "antigravity" else always)
+        said = json.loads(self.write("--review", "off").stdout)
+        self.assertNotIn("takeover", said)                     # Codex was not tried for real yet: it stops, as before
+        self.assertEqual((self.calls_of("claude"), self.calls_of("antigravity")), (0, 0))
+        said = json.loads(self.write("--review", "off", "--to", "claude").stdout)
+        self.assertEqual(said["takeover"]["to"], None)
+        self.assertRegex(said["takeover"]["not_switched"], r"antigravity: no model is set up for it at T2 or above: add .*codex: not named in")
+        self.antigravity_model()
+        said = json.loads(self.write("--review", "off", "--to", "claude").stdout)
+        self.assertEqual((said["ok"], said["takeover"]["to"]), (True, "antigravity"), said)
+
+    def test_a_quota_stop_asks_those_named_as_well_as_claude_and_codex(self):
+        self.switch("claude;antigravity")
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        for out, to in ((("CLAUDE",), "codex"), (("CLAUDE", "CODEX"), "antigravity")):
+            env = {**self.env, **{f"FAKE_STATUS_{a}": "quota" for a in out}}
+            if len(out) == 2:                                  # Codex is known to have none left
+                self.write("--review", "off", "--no-fallback", env=env)
+            said = json.loads(self.write("--review", "off", "--to", "claude", env=env).stdout)
+            self.assertEqual(said["quota_fallback"]["to"], to, said)
+
+    def test_a_quota_stop_in_the_fix_round_moves_only_when_its_writer_is_named(self):
+        self.switch("claude;antigravity")
+        rec = self.quota_in_the_fix_round()                    # Codex writes and is not named
+        self.assertNotIn("quota_fallback", rec)
+        self.assertIn("defaults.crash_fallback on for codex", rec["quota_no_switch"]["why"])
+        self.assertEqual(self.calls_of("antigravity"), 0)
+
+    def test_a_value_written_by_hand_that_ccx_does_not_know(self):
+        def cfg(value):
+            return {"defaults": {"crash_fallback": value}}
+        for value, on, says in ((["claude", "antigravity"], True, None), (True, True, None), (False, False, None),
+                                (["codx"], False, "codx"), (["Claude", "codex"], True, "Claude"), ("claude", False, "false"),
+                                ([3, {}], False, "3, {}")):
+            with self.subTest(value=value):
+                self.assertEqual(takeover_run.enabled(cfg(value)), on)
+                said = takeover_run.wrong(cfg(value))
+                self.assertIn(says, said) if says else self.assertIsNone(said)
+        self.assertNotIn("defaults.crash_fallback", self.ccx("doctor").stdout)
+        with mock.patch("ccx.doctor.load_config", return_value=cfg(["codx"])), mock.patch("builtins.print") as out:
+            doctor.doctor(Paths(self.tmp2 / "other"))
+        self.assertIn("no agent of this name: codx", str(out.call_args_list))
+
+    def test_switched_off_and_never_with_no_fallback(self):
         self.crashing("codex", "fake_codex.py", tuple(range(1, 9)))
         self.crashing("claude", "fake_claude.py", ())
         self.assertNotEqual(self.write("--review", "off", "--no-fallback").returncode, 0)
         self.assertEqual(self.calls_of("claude"), 0)
-        self.assertFalse(takeover_run.enabled(load_config(Paths(self.tmp2 / "other"))))
         self.switch("false")
         self.assertNotEqual(self.write("--review", "off").returncode, 0)
         self.assertEqual(self.calls_of("claude"), 0)
@@ -263,6 +311,19 @@ class TestRun(AdapterEnv):
         self.crashing("claude", "fake_claude.py", ())
         env = {**self.env, "FAKE_REVIEW": "issues,pass"}
         return self.write("--review", "on", *args, env=env)
+
+    def test_a_fix_round_cut_off_moves_only_when_its_writer_is_named(self):
+        self.crashing("antigravity", "fake_antigravity.py", ())
+        self.antigravity_model()
+        for names, to in (("claude;antigravity", None), ("codex;antigravity", "antigravity")):
+            with self.subTest(names):
+                self.switch(names)
+                for f in ("codex", "claude", "antigravity"):
+                    (self.tmp2 / f).unlink(missing_ok=True)
+                for f in (self.log.parent / "fake-review-count", self.repo / "half.py"):
+                    f.unlink(missing_ok=True)
+                rec = self.rec(json.loads(self.fix_round().stdout)["run_id"])
+                self.assertEqual((rec.get("takeover") or {}).get("to"), to, rec["attempts"])
 
     def quota_in_the_fix_round(self, third=True):
         if third:
@@ -427,7 +488,7 @@ def test_a_review_that_does_not_say_who_did_it_leaves_nobody_to_take_over(prev, 
     who = takeover_run.reviewers(prev)
     assert "unknown" in who
     with mock.patch("ccx.agents.others", return_value=["claude", "gemini", "antigravity"]):
-        assert plan._switch_candidates(Paths(tmp_path), {}, "codex", who, True)[1] == []
+        assert plan._switch_candidates(Paths(tmp_path), {"defaults": {"crash_fallback": True}}, "codex", who, True)[1] == []
         why = takeover_run.why_not(Paths(tmp_path), {}, "codex", reviewed=who)
     assert why.startswith("it is not known who reviewed this job")
 
@@ -450,7 +511,7 @@ def test_the_model_list_is_named_when_it_is_the_reason():
 def test_a_tool_of_the_reviewers_vendor_is_left_out(tmp_path):
     from ccx import plan
     with mock.patch("ccx.agents.others", return_value=["claude", "gemini", "antigravity"]):
-        _, got, _ = plan._switch_candidates(Paths(tmp_path), {}, "codex", ("gemini",), True)
+        _, got, _ = plan._switch_candidates(Paths(tmp_path), {"defaults": {"crash_fallback": True}}, "codex", ("gemini",), True)
     assert got == ["claude"]
 
 
@@ -473,6 +534,7 @@ def test_who_takes_over_is_who_can_work_now(tmp_path, rows, b, cheapest, expecte
     from ccx import plan
     p, names = Paths(tmp_path), [r["agent"] for r in rows]
     cfg = load_config(p)
+    cfg["defaults"]["crash_fallback"] = True
     cfg["tiers"]["T2"].setdefault("gemini", cfg["tiers"]["T2"]["claude"])
     cfg["tiers"]["T2"].pop("antigravity", None)
     req = SimpleNamespace(route={"b": b}, tier="T2", mode="write", allowlist_note=None, given=None, model_named=False, resume_run=None)
@@ -500,6 +562,7 @@ def target(tmp_path, monkeypatch, *, tool="codex", allowed=(), stopped=("sonnet"
     monkeypatch.setattr("ccx.agents.find_bin", lambda name: "x" if name in ("claude", tool) else None)
     p = Paths(tmp_path)
     cfg = load_config(p)
+    cfg["defaults"]["crash_fallback"] = True
     cfg["security"]["allowed_models"] = list(allowed)
     for tier, row in (tiers or {}).items():
         cfg["tiers"][tier][tool] = row
