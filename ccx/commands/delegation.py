@@ -1269,9 +1269,11 @@ def _cmd_verify(a) -> int:
             import sys
             print(f"ccx: pending learning not done ({type(e).__name__}: {e})", file=sys.stderr)
             learned = []
-        done = soft_verdicts(paths(), a.after_h)
+        waiting: list[str] = []
+        done = soft_verdicts(paths(), a.after_h, waiting=waiting)
         _out({**({"recorded": done, "note": "probable verdicts from the evidence (soft); `ccx verify RUN --ok 0|1` "
                   "overrides any of them"} if done else {"recorded": [], "note": "nothing old enough with clear evidence"}),
+              **({"note": waiting[0]} if waiting and not done else {"waiting": waiting[0]} if waiting else {}),
               **({"learned_pending": learned} if learned else {})})
         return 0
     if a.sample:

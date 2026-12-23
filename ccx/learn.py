@@ -683,11 +683,12 @@ def unrated_refusal(p: Paths, agent: str, model: str, cli_error: str | None = No
 
 
 def _is_price(row) -> bool:
-    """Has it the numbers `price_usd` counts with? The multipliers may be left out."""
+    """Has it the numbers `price_usd` counts with? The multipliers may be left out. Not nan or inf: they would go into
+    the run's record (#1777)."""
     need, may = ("input", "cached", "output"), ("cache_write_5m_mult", "cache_write_1h_mult", "long_prompt_tokens",
                                                 "long_prompt_mult")
     return (isinstance(row, dict) and all(k in row for k in need)
-            and all(isinstance(row.get(k, 1), (int, float)) for k in need + may))
+            and all(isinstance(row.get(k, 1), (int, float)) and math.isfinite(row.get(k, 1)) for k in need + may))
 
 
 def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = None,
@@ -739,7 +740,8 @@ def price_usd(p: Paths, agent: str, model: str, usage: dict, ts: float | None = 
                       + (u.get("cached_input_tokens", 0) or 0))
             if prompt > limit:
                 total += flat(u) * (float(factor) - 1.0)
-    return mult * total / 1e6
+    usd = mult * total / 1e6
+    return usd if math.isfinite(usd) else None       # an off-peak `mult` of nan, say (#1777)
 
 
 def note_kind(state: dict, rung: str, kind: str | None) -> None:
@@ -930,18 +932,20 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool, wait: float = 10.0) 
         return out
     if all(a.get("kind") in NOT_ABILITY for a in record.get("attempts", [])):
         return out                        # nothing to learn: nothing is asked
-    tr = module(p, "routing")
-    pri = _priors(p, tr)
-    sp = None
+    with _asking(p):                      # a damaged price table or script (#1777): said as one, not as a KeyError
+        tr = module(p, "routing")
+        pri = _priors(p, tr)
+        where = tr.state_path()
+    sp, sp_state, skill = None, None, None
     if route.get("minutes"):
         try:
             skill = _skill_file(p, "split")
         except FileNotFoundError:
-            skill = None
+            pass
         try:
             sp = module(p, "split") if skill else None
-            split_state = sp.state_path() if sp is not None else None
-        except (Exception, SystemExit) as e:  # noqa: BLE001 - optional here: what routing learns does not need it
+            sp_state = sp and Path(sp.state_path())
+        except (Exception, SystemExit) as e:  # noqa: BLE001 — optional here: what routing learns does not need it (#1614)
             _split_unusable(skill, e)
             sp = None
     atts = record.get("attempts", [])
@@ -949,13 +953,16 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool, wait: float = 10.0) 
     # --tier / --model / --provider has none, so its kind comes from the run's mode the same way; --kind is not
     # kept on those records. Without this the run would count as "unknown kind", i.e. history for every kind
     kind = route.get("kind") or task_kind(record.get("mode"))
-    first_p = None
     # #1526: both state locks first (routing, then split: no other code takes them the other way round), so a busy
     # lock (Busy) stops this before anything is learned and the caller can try the whole run again, never half of it
     with contextlib.ExitStack() as held:
-        held.enter_context(state_lock(tr.state_path(), wait))
+        held.enter_context(state_lock(where, wait))
         if sp is not None:
-            held.enter_context(state_lock(split_state, wait))     # batch runs record from several threads
+            held.enter_context(state_lock(sp_state, wait))     # batch runs record from several threads
+        # #1565: one state for the whole run, saved once: a skill that fails on a later attempt (SkillError) has taught
+        # nothing yet, so learning the run again later counts no attempt twice
+        with _asking(p):
+            st, rows = tr.load_state(), []
         for i, a in enumerate(atts):
             if a.get("kind") in NOT_ABILITY:
                 continue                      # not the model's fault: says nothing about ability
@@ -963,34 +970,44 @@ def record_outcomes(p: Paths, record: dict, final_ok: bool, wait: float = 10.0) 
             ok = final_ok if i == len(atts) - 1 else False
             # not a floor either (#1564): a model whose usage was only partly read would look cheaper than it is
             cost = a["cost_usd"] if a.get("cost_usd") is not None else None if cost_unknown(a) else a.get("ae_usd")
-            st = tr.load_state()
-            try:
-                r = tr.record(rung, float(b), ok, pri, st, cost_usd=cost, seconds=a.get("seconds"))
-            except TypeError:                            # skill copy without time learning
-                r = tr.record(rung, float(b), ok, pri, st, cost_usd=cost)
-            note_kind(st, rung, kind)                    # #437: kind of work, for the per-kind cold-start check
-            if kind:
-                record["kind_noted"] = True              # #440: the backfill must not count this run again
+            with _asking(p):
+                r, left_out = _call(tr.record, rung, float(b), ok, pri, st, cost_usd=cost, seconds=a.get("seconds"))
+                note_kind(st, rung, kind)                # #437: kind of work, for the per-kind cold-start check
+                rows.append((rung, ok, {**r, **_not_considered(tr.record, left_out)}))
+        with _asking(p):
+            first_p = next((r["predicted_p"] for _, _, r in rows if r.get("predicted_p") is not None), None)
+            if first_p is not None and record.get("caller") and hasattr(tr, "record_bias"):
+                # the lead's estimate vs what happened: learns whether this lead tends to under- or over-estimate
+                secs = sum(a.get("seconds") or 0 for a in atts)
+                tr.record_bias(st, record["caller"], final_ok, float(first_p), route.get("rubric"),
+                               route.get("minutes"), secs)
             tr.save_state(st)
-            if first_p is None:
-                first_p = r.get("predicted_p")
+        if kind:
+            record["kind_noted"] = True                  # #440: the backfill must not count this run again
+        for rung, ok, r in rows:
             out.append(r)
-            if sp is not None:
-                try:
+            try:
+                if sp is not None:
                     out.append({"split": sp.record(rung, float(route["minutes"]), ok)})
-                except SystemExit:
-                    pass                      # rung without a horizon prior: skip
-                except Exception as e:  # noqa: BLE001 - e.g. an older copy in the hub without `record`
-                    _split_unusable(skill, e)
-                    sp = None
-        if first_p is not None and record.get("caller") and hasattr(tr, "record_bias"):
-            # the lead's estimate vs what happened: learns whether this lead tends to under- or over-estimate
-            secs = sum(a.get("seconds") or 0 for a in atts)
-            st = tr.load_state()
-            tr.record_bias(st, record["caller"], final_ok, float(first_p), route.get("rubric"),
-                           route.get("minutes"), secs)
-            tr.save_state(st)
+            except SystemExit:
+                pass                          # rung without a horizon prior: skip
+            except Exception as e:  # noqa: BLE001 — e.g. an older copy in the hub without `record` (#1614)
+                _split_unusable(skill, e)
+                sp = None
     return out
+
+
+def record_builtin(p: Paths, rung: str, b: float, ok: bool, cost: float | None) -> dict:
+    """Feed the verdict on the lead's own built-in sub-agent back into routing (verdicts.verify_builtin)."""
+    with _asking(p):
+        tr = module(p, "routing")
+        with state_lock(tr.state_path()):                # #1526: Busy after 10 s, before anything is written
+            pri, st = _table(tr), tr.load_state()
+            if hasattr(tr, "builtin_rungs"):             # built-in rungs are not in the priors file itself
+                pri = {**pri, "rungs": pri["rungs"] + tr.builtin_rungs(pri, rung.replace("-builtin", "", 1))}
+            learned, left_out = _call(tr.record, rung, float(b), ok, pri, st, cost_usd=cost)
+            tr.save_state(st)
+    return {**learned, **_not_considered(tr.record, left_out)}
 
 
 # ------------------------------------------------------------------ checkpoint
