@@ -128,11 +128,11 @@ def test_named_for_one_run(cfg, monkeypatch):
         review.named_reviewer(cfg, "deepseek", here)
 
 
-def test_auto_paid_off_leaves_it_out_of_the_automatic_pick(cfg, monkeypatch):
+def test_only_auto_paid_puts_it_in_the_automatic_pick(cfg, monkeypatch):
     monkeypatch.setenv("CCX_CLAUDE_BIN", str(FAKES / "fake_claude.py"))
-    assert "deepseek" in cash_ready(paths(), cfg, {})
-    cfg["routing"] = {**cfg["routing"], "auto_paid": False}
     assert cash_ready(paths(), cfg, {}) == []
+    cfg["routing"] = {**cfg["routing"], "auto_paid": True}
+    assert "deepseek" in cash_ready(paths(), cfg, {})
 
 
 def test_no_shell_in_every_way_the_tools_can_be_written(tmp_path):
@@ -288,6 +288,9 @@ class TestAReadRun(DeepSeekEnv):
         cfg = {"providers": {"own": {"agent": "claude", "env": {}}}}
         self.assertIn("no daily_usd is set", paidreview.not_payable(cfg, "own", "m", None))
         self.assertIn("no daily_usd is set", paidreview.limits(None, cfg, "own", "m", None, {}, 0)[1])
+        for odd in ("1 USD", [1]):                    # says so and the next one reviews; it does not end the review
+            cfg["providers"]["own"]["daily_usd"] = odd
+            self.assertIn("own: ", paidreview.limits(None, cfg, "own", "m", None, {}, 0)[1])
         self.assertEqual(paidreview.limits(None, cfg, "claude", "haiku", None, {}, 0), ({}, ""))
 
     def test_the_login_file_guard_holds_its_search_too(self):
@@ -306,12 +309,13 @@ class TestAReadRun(DeepSeekEnv):
         self.assertIn("Bash", c["argv"][c["argv"].index("--tools") + 1])
         self.assertNotIn(prompts.READ_NO_SHELL, c["prompt"])
 
-    def test_switched_off_it_is_no_candidate_and_works_by_name(self):
+    def test_as_shipped_it_is_no_candidate_and_works_by_name(self):
         def candidates():
             return self.j("route", "--minutes", "10", "look", env=KEY)["quota_routing"]["eligible"]
+        self.assertNotIn("deepseek", candidates())
+        self.ccx("config", "set", "routing.auto_paid", "true")
         self.assertIn("deepseek", candidates())
         self.ccx("config", "set", "routing.auto_paid", "false")
-        self.assertNotIn("deepseek", candidates())
         out = self.j("run", "--from", "user", "--to", "deepseek", "--model", "deepseek-flash", "look", env=KEY)
         self.assertEqual(out["agent"], "deepseek")
 
