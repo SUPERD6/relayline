@@ -125,7 +125,7 @@ def test_git_settings_count_but_not_what_git_notes_about_branches(repo, watch):
         assert ".git/config" in watch.stop()["files"]
 
 
-def test_a_name_that_only_comes_into_the_list_or_leaves_it(repo, watch):
+def test_a_name_that_only_comes_into_the_list_or_leaves_it(repo, watch, monkeypatch):
     """An ignore rule changed: the files themselves were not touched."""
     write(repo / "big" / "one.log", "1\n")
     old = time.time() - 60
@@ -135,8 +135,7 @@ def test_a_name_that_only_comes_into_the_list_or_leaves_it(repo, watch):
     watch.start()
     write(exclude, "*.log\n")
     assert watch.stop()["files"] == [".git/info/exclude"]
-    if os.name != "nt":                                        # its other time cannot be set back there
-        return
+    monkeypatch.setattr(readwatch, "CLOCK", 0)      # its other time says when this test made it, and cannot be set back
     w = readwatch.Watch(repo, watch.scratch)
     w.start()
     write(exclude, "")
