@@ -12,6 +12,7 @@
 - Errors of `ccx_run` say in `started` whether a job of the request may be running (`no` or `unknown`), so that work is
   not sent twice. Fixes #1786.
 - `ccx-handoff practice`: a pretend AI also starts where ccx is reached through a linked folder.
-- A review that passed but was done by the company that did the work (after a quota hand-over, often the only one left)
-  no longer reads `review=pass`: the last line of `ccx run` and `review` in `ccx_show` say `pass (not independent: counts
-  as not reviewed)`. Only the words change; `ok`, exit codes, the record and what is merged stay. Refs #1796.
+- A review that passed but is not independent (done by the company that did the work, after a quota hand-over often the
+  only one left; or it is not known who else wrote the files) no longer reads just `review=pass`: the last line of `ccx
+  run` and `review` in `ccx_show` say `pass (not independent: counts as not reviewed)`. Only the
+  words change; `ok`, exit codes, the record and what is merged stay. Refs #1796.

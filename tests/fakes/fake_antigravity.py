@@ -125,8 +125,8 @@ if mode == "bad_model" or opt("--model") == "does-not-exist-model":
 ev("init", conversation_id=cid, init={"cwd": os.getcwd(), "tools": ["run_command"], "permission_mode": "request-review"})
 ev("step_update", step_update={"conversation_id": cid, "step_index": 0, "state": "DONE", "step_type": "user_input"})
 if mode == "quota":
-    said = ("Individual quota reached. Please upgrade your subscription to increase your limits. "      # a real stop's words
-            "Resets in 2h10m19s.")
+    said = ("Individual quota reached. Please upgrade your subscription to increase your limits. "
+            "Resets in 2h10m19s.")             # a real stop's words; the form of the line on stderr is only as told to us
     failed(said, noted=f"AGY_ERROR: RESOURCE_EXHAUSTED (code 429): {said}")
 if mode == "silent_total":                 # made up (#1691): the conversation's total, and no step gave counts
     ev("result", result={"conversation_id": cid, "status": "ERROR", "response": "", "duration_seconds": 1,

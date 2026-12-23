@@ -1302,9 +1302,10 @@ class Jobs:
         return (rec.get("max_usd_chain") or [0, 0])[1] + _unknown(rec) or None
 
     def _part(self, rid: str, rec: dict, part: str):
+        from .receipt import review_word
         from .transcript import redact
         if part == "review":
-            text = "\n".join(f"{r['run_id']}: {v.get('verdict')} by {v.get('by')}\n" + "\n".join(
+            text = "\n".join(f"{r['run_id']}: {review_word(v)} by {v.get('by')}\n" + "\n".join(
                 f"- {x}" for x in v.get("issues_full") or v.get("issues") or [v.get("summary") or v.get("error") or ""])
                 for r in self._rounds(rec) if (v := r.get("review") or {}))
         elif part == "diff":

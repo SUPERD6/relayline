@@ -1283,6 +1283,7 @@ class TestJobs(AdapterEnv):
         for more, said in (({}, "pass"), ({"independent": False, "same_vendor": True, "note": "n"}, "pass (not independent: counts as not reviewed)")):
             rec["review"] = {"verdict": "pass", "by": "claude:opus:high", **more}
             self.assertEqual(jobs._short(rid, rec, False)["review"], said)
+            self.assertIn(f"{rid}: {said} by claude:opus:high", jobs._part(rid, rec, "review"))
             self.assertIn(f"review={said} cost", recap(rec, compact(rec)))
         rec["review"]["verdict"] = "issues"
         self.assertEqual(jobs._short(rid, rec, False)["review"], "issues")
