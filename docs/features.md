@@ -1044,7 +1044,7 @@ when:
 - ccx cannot tell in which one folder it was at work. It looks at the files changed and the commands run since the last
   turn that was finished, leaving out those that only look (`cat`, `rg`, `git status` and the like). They must all have
   been in one folder, name nothing in another repository (one a tool lives in, such as `~/.nvm`, aside), and go nowhere that is gone or that only the shell knows
-  (`cd $DIR`, unless the same command gave `DIR` a fixed value, once and on no condition); when it did nothing at all since then, there is nothing to tell by. The answer gives the
+  (`cd $DIR`, unless the same command gave `DIR` a fixed value, once and for certain); when it did nothing at all since then, there is nothing to tell by. The answer gives the
   one or two folders most of the work seems to have been in, this one first when it is among them, each with the whole command to go on there (naming the conversation and `--cwd` says that you know it). Not seen: a program that
   changes files elsewhere without its command saying so, a folder outside any repository that is only named by its path,
   what a sub-agent did beyond its brief, other tools that write (an MCP server's), and a place written without a slash

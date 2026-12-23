@@ -282,6 +282,7 @@ class TestWhatIsCarriedOn(Case):
                 (self.ran(f"$mut = '{drafts}'; New-Item -ItemType Directory -Force -Path $mut | Out-Null; Copy-Item a.py $mut; "
                           "(Get-Content a.py) -replace '\\.lower\\(\\)', '' | Set-Content \"$mut/a.py\"; "
                           'python -m pytest -q "$mut/test_a.py"; Write-Output "MUT=$LASTEXITCODE"'), here),
+                (self.ran('"${VIRTUAL_ENV:-.venv}/bin/python" x.py'), here),
                 (self.ran(f'D="{self.work}/src"\nsed -i s/a/b/ "$D/a.py"'), here),
                 (self.ran('D=$(git rev-parse --show-toplevel); sed -i s/a/b/ "$D/src/a.py"'), here),
                 (self.ran(f'D="{beside}"; cd "$D" && make', f'cd "{beside}" && make'), None),       # it began here
@@ -290,6 +291,8 @@ class TestWhatIsCarriedOn(Case):
                 (self.ran('D=src; D=$1; sed -i s/a/b/ "$D/a.py"'), None),
                 (self.ran('test -d src || D=src; sed -i s/a/b/ "$D/a.py"'), None),
                 (self.ran('for D in src ..; do sed -i s/a/b/ "$D/a.py"; done; D=src', "make"), None),
+                (self.ran("make", 'cp a.py "${PWD/work/beside}"'), None),
+                (self.ran('[ -z "$D" ] && D=src; sed -i s/a/b/ "$D/a.py"'), None),
                 (self.ran('D=src/x; sed -i s/a/b/ "${D%/*}/a.py"'), None),
                 (self.ran("cd $WT && make"), None), (self.ran("cd ~/not-there && make"), None),
                 (self.ran("cd - && make"), None), (self.ran("cd gone && make", "make"), None),
@@ -426,8 +429,16 @@ class TestWhatIsCarriedOn(Case):
                 rec = ledger.read_record(self.hub / "ccx" / "runs" / out["run_id"] / "run.json")
                 self.assertEqual((out["ok"], Path(rec["cwd"]).resolve()), (True, places[0].resolve()))
                 self.assertIn(words, self.calls()[-1]["prompt"])
-        said, given = lines("--carry-on", f"claude:{sid}", "it's\n$x")         # cannot be written for both shells
-        self.assertIn("    (add the rest of what you gave)", said)
+        for more in (["it's"], ['a "b"'], ["\u201cb\u201d"], ["a\nb"], ["--check", "x --token abc123def"], ["b" * 700]):
+            with self.subTest(more):                    # not for both shells, not to be shown, or too long to be read
+                said, given = lines("--carry-on", f"claude:{sid}", *more)
+                self.assertIn(f'--cwd "{self.work.resolve()}" --to codex    (add the rest of what you gave)', said)
+                self.assertNotIn("abc123def", said)
+        self.claude([*claude_lines(*self.ran(f'cd "{beside}" && make')), QUOTA_CLAUDE], sid=(sid := "9" + OTHER[1:]))
+        said, given = lines("--carry", f"claude:{sid}", "--cw=.", "--mode", "read", "--label=x", "--", "do", "--cwd")
+        self.assertEqual(given[0][given[0].index("--carry-on"):], [
+            "--carry-on", f"claude:{sid}", "--cwd", str(beside.resolve()).replace("\\", "/"), "--mode", "read", "--label=x",
+            "--", "do", "--cwd"])
 
     def mode(self, *args, **env):
         """(mode of the run, what was said before it)"""
