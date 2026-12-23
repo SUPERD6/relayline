@@ -1,6 +1,6 @@
 ---
 name: task-routing
-description: Choose a model/effort or compare self versus delegation when the user requests that choice, or before an already-authorized delegation. A general request to save tokens does not trigger cost estimation or delegation.
+description: Pick model/effort or self vs. delegation when asked or before an approved delegation; token saving alone triggers no cost estimate or delegation.
 ---
 
 # Task routing
