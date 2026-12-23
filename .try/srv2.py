@@ -39,7 +39,7 @@ class H(BaseHTTPRequestHandler):
         if "StructuredOutput" in tools:
             write="Edit" in tools
             raw=" ".join(x for x in texts(ms)+texts(b.get("system")))
-            m=re.search(r'([A-Za-z]:[^"\n<>|*?]*?ccx-deepseek-trial-[^\\/"\s]+[\\/]job\d|/[^"\n ]*?ccx-deepseek-trial-[^/"\s]+/job\d)',raw); cwd=m.group(1) if m else "NONE"
+            m=re.search(r'([A-Za-z]:[\\/][^"\n<>|*?]*?ccx-deepseek-trial-[^\\/"\s]+[\\/]job\d|/[^"\n ]*?ccx-deepseek-trial-[^/"\s]+/job\d)',raw); cwd=m.group(1) if m else "NONE"
             if write and n==0: call=("Read",{"file_path":os.path.join(cwd,"money.py")})
             elif write and n==1: call=("Edit",{"file_path":os.path.join(cwd,"money.py"),"old_string":T.MONEY.splitlines()[-1]+"\n","new_string":T.MONEY.splitlines()[-1]+"\n"+(SPLIT if "deepseek" in b["model"] else T.DRAFT)})
             elif n<=2: call=("StructuredOutput",fill(tools["StructuredOutput"]["input_schema"]))
