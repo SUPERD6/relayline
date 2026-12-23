@@ -848,7 +848,7 @@ class TestWhatCounts(Held):
                 self.assertEqual(gitconfig.settle(before, new, "r1", rec), risky)
                 self.assertEqual(bool(holds.held(new)), risky)
             self.assertEqual(rec, {"git_config_changed": [key], "git_held": [key]} if risky else {})
-            shutil.rmtree(new / ".git")
+            shutil.rmtree(new / ".git", onerror=lambda f, path, e: (os.chmod(path, 0o700), f(path)))    # read-only on Windows
 
     def test_a_git_folder_git_falls_back_to_is_held_too(self):
         self.after(lambda: git(self.work, "config", "alias.x", "!./run-me"))
