@@ -87,7 +87,10 @@ def pid_alive(pid: int | None) -> bool:
     if os.name == "nt":
         import ctypes
         k = ctypes.windll.kernel32
-        h = k.OpenProcess(0x1000, False, int(pid))          # PROCESS_QUERY_LIMITED_INFORMATION
+        try:
+            h = k.OpenProcess(0x1000, False, int(pid))      # PROCESS_QUERY_LIMITED_INFORMATION
+        except ctypes.ArgumentError:        # a damaged record: which process it meant is not known, so not "gone"
+            raise OverflowError(f"{pid} is no process number") from None    # what os.kill says elsewhere
         if not h:
             return False
         try:

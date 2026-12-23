@@ -642,6 +642,9 @@ def test_the_ai_of_a_relay_counts_while_its_claim_is_there(p, tree, claim):
 
 
 def test_odd_values_in_a_record_do_not_end_it(p, tree):
+    from ccx.osproc import pid_alive
+    with pytest.raises(OverflowError):          # the same on every system: not "gone", which would let a second one in
+        pid_alive(2 ** 80)
     record(p, tree, ccx_pid=2 ** 80)
     assert folderhold.at_work(p, tree)
 

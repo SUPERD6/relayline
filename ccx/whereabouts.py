@@ -161,8 +161,7 @@ def _tools_own(top: Path, here: Path) -> bool:
     """A repository some tool is installed in (`~/.nvm`, Homebrew), not a worktree of this project."""
     home = Path.home().resolve()
     first = top.relative_to(home).parts[:1] if tk._within(top, home) else ()
-    own = bool(first) and first[0] in _TOOLS or \
-        str(top) in ("/opt/homebrew", "/usr/local", "/home/linuxbrew/.linuxbrew")
+    own = bool(first) and first[0] in _TOOLS or top.name == ".linuxbrew" or str(top) in ("/opt/homebrew", "/usr/local")
     return own and not tk._same(tk._main_tree(top), tk._main_tree(here))
 
 
