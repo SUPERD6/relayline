@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "bench" / "runs"                              # git-ignored
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts" / "eval"), str(ROOT / "bench")]
 import run as bench  # noqa: E402  (bench/run.py)
-from ccx import allowlist, learn, ledger, modeltable  # noqa: E402
+from ccx import allowlist, learn, ledger, modeltable, newmodels  # noqa: E402
 from ccx.config import load_config, paths  # noqa: E402
 
 # median $ the published rows spent on gpt-6-luna low (bench/results: `direct`, and `ccx_usd` of hc1's ccx2; some of
@@ -76,10 +76,15 @@ def names(p, cfg: dict, a) -> tuple[str | None, list[str]]:
     """(the name `ccx models use` takes for the old model, or None; what to know about the two names)."""
     tr, out = learn.module(p, "routing"), []
     has = modeltable._named(p, cfg).get(a.to, ())
-    use = next((m for m in (a.old, tr.family(tr.load_priors(), a.to, a.old)) if m in has), None)
-    if use == a.model:                                # `--model opus --for claude-opus-5-5`: ccx runs the new one as is
-        return None, [f"ccx's tables already name {use} for this work"]
-    if not use:
+    also = (a.old, tr.family(tr.load_priors(), a.to, a.old))
+    use = next((m for m in also if m in has), None)
+    runs = modeltable.in_use(p).get(a.to, {})
+    if on := next((m for m in also if m and runs.get(m) == a.model), None):
+        return a.model, [f"ccx already runs {a.model} in place of {on}; to undo that: "
+                         f"{newmodels.undo(modeltable.read(p), a.to, on)}"]
+    if use == a.model:                                # `--model opus --for claude-opus-5-5`
+        out.append(f"ccx's tables already name {use} for this work")
+    elif not use:
         out.append(f"no table of ccx names {a.old} for {a.to}: check the name; `ccx models use` would not replace it")
     for m in (a.model, a.old):
         if newest(m):
@@ -165,15 +170,17 @@ def advice(rows: list[dict], a, use: str | None) -> str:
     if sum(r["ok"] is not None for r in rows) < 2 * len(TASKS):
         return "Not every task was done by both, so this says nothing about which is better."
     stay = (f" ccx runs {use}, which the tool may already point at the new one; to stay: ccx models use {a.old} --for "
-            f"{use} --agent {a.to}" if use and use != a.old and newest(use) and not newest(a.old) else "")
+            f"{use} --agent {a.to}" if use and use != a.old and newest(use) and not newest(a.old) else
+            f" ccx already runs {use}; `ccx models` says how to undo that." if use == a.model else "")
     if right[a.model] <= len(TASKS) / 2:
         return f"{a.model} got {right[a.model]} of {len(TASKS)} right: nothing speaks for using it.{stay}"
     if right[a.model] < right[a.old]:
         return (f"{a.model} got fewer right: stay with {a.old}" +
                 (", or run this again: one task can be chance." if right[a.model] + 1 == right[a.old] else ".") + stay)
+    put = "" if use in (None, a.model) else (f" Put it in use: ccx models use {a.model} --for {use} --agent {a.to}; undo: "
+                                             f"ccx models back --agent {a.to}")
     return (f"{a.model} did no worse on these five (they are few and small: this finds a model that does not work, not "
-            "which of two good ones is better)." + (f" Put it in use: ccx models use {a.model} --for {use} --agent "
-                                                    f"{a.to}; undo: ccx models back --agent {a.to}" if use else ""))
+            f"which of two good ones is better).{put}")
 
 
 def main(argv=None) -> int:

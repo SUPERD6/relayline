@@ -266,6 +266,8 @@ shells = [
     "notify_desktop",
     "now_hook",
     "plugintag",
+    "practice",
+    "practice_ai",
     "setup",
     "start_notice",
     "sync",
