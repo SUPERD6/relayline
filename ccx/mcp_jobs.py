@@ -119,7 +119,7 @@ def _not_started(why) -> dict:
 
 def _held(why: str) -> dict:
     return {"state": "needs the person", "why": _cut(why, 2000), "decide": "may ccx start git and AIs in this repository again?",
-            "only_the_person": "look at the file named in `why`, then type the line at its end in a terminal", "next": AGAIN}
+            "only_the_person": "look at the file it names, then type the line at the end of the reason in a terminal", "next": AGAIN}
 
 
 def _to_look_at(rec: dict, first: dict | None = None) -> dict:
@@ -1096,6 +1096,8 @@ class Jobs:
             return state
         if rec.get("max_usd"):
             return "stopped"
+        if rec.get("git_held") and rec.get("kind") == "env":       # #1656: whatever its AI said, it was not checked
+            return "failed"
         res = compact(rec)                                 # its `status` may be lowered for a review that did not run
         said = res.get("reported_status") or res["status"]
         return said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else "failed"

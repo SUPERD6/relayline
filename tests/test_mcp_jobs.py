@@ -1272,6 +1272,13 @@ class TestJobs(AdapterEnv):
             out = jobs._short("r1", rec, False)
         self.assertEqual((out["state"], out["problem"], out["git_settings"]), ("failed", "usage limit reached", words))
 
+    def test_a_job_that_got_git_held_ends_as_failed_whatever_its_ai_said(self):
+        rec = {"run_id": "r1", "to": "codex", "agent": "codex", "model": "m", "tier": "T1", "mode": "write", "cwd": str(self.repo),
+               "ok": False, "state": "finished", "kind": "env", "git_held": ["core.pager"], "attempts": [], "error": "held"}
+        for said in ("done", "partial", "blocked"):
+            state = mcp_jobs.Jobs._state({**rec, "status": said, "result": {"status": said, "summary": "s"}}, False)
+            self.assertEqual(state, "failed", said)
+
     def test_going_on_waits_for_the_person_as_a_new_job_does(self):
         (self.repo / "AGENTS.md").write_text("# Rules\n- Keep it small.\n", encoding="utf-8")
         self.assertEqual(self.ccx("projects", "scan", "--root", str(self.top)).returncode, 0)
