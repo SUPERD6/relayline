@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -1435,7 +1436,6 @@ def review_run(req: Request, p: Paths, cfg: dict, record: dict, cwd: Path, run_d
     from .delegate import Request, run
     from .metering import attempts_of
     from .runners import find_bin
-    import sys
     rv = sys.modules[__name__]
     rc = cfg.get("review") or {}
     from . import review_tests
