@@ -134,7 +134,7 @@ class TestRefill(unittest.TestCase):
         wq.update(root, it["id"], status="doing")
         time.sleep(float(it["brief"]))
         if it["id"] in self.hold:                    # an order, not a timing guess (slow CI runners start late)
-            self._ended(self.hold[it["id"]]).wait(10)
+            self._ended(self.hold[it["id"]]).wait(60)
         rec = {"run_id": "r-" + it["id"], "attempts": [{"kind": k} for k in self.kinds.get(it["id"], [])]}
         if got is not None:
             got["rec"] = rec
@@ -175,7 +175,8 @@ class TestRefill(unittest.TestCase):
     def test_a_dependent_starts_when_its_dependency_is_done(self):
         a = self.add(0.1)
         b = self.add(0.1, deps=[a])
-        slow = self.add(1.0)
+        slow = self.add(0.1)
+        self.hold[slow] = b                          # slow ends only after the dependent one ended (#1764)
         workqueue._refill(_args(), self.root, "claude", None, {}, 2, [])
         t = {(e, i): ts for e, i, ts in self.events}
         self.assertLess(t[("start", b)], t[("end", slow)])
