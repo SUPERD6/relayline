@@ -25,6 +25,7 @@ def upkeep(monkeypatch, tmp_path):
                          (learn, "refresh_benchmarks_later")):
         monkeypatch.setattr(module, name, lambda *args, name=name: calls.append(name))
     monkeypatch.delenv("CCX_NO_BENCH_REFRESH", raising=False)
+    monkeypatch.setenv("CCX_NO_START_SUMMARY", "1")     # #1689: the upkeep in the hook, as without the process
     return calls
 
 
@@ -36,6 +37,18 @@ def test_quiet_upkeep_runs_in_both_startup_modes(minimal, upkeep, capsys):
     assert upkeep == ["soft_verdicts", "after_verdict", "schedule", "refresh_later", "refresh_benchmarks_later"]
     if minimal:
         assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("minimal", [False, True])
+def test_with_the_start_summary_process_the_hook_only_schedules(minimal, upkeep, monkeypatch):
+    from ccx import start_summary
+    monkeypatch.delenv("CCX_NO_START_SUMMARY")
+    scheduled = []
+    monkeypatch.setattr(start_summary, "schedule", lambda p, counts_only=False, s=None: scheduled.append((p, counts_only)) or True)
+    p = Paths(Path(os.environ["CCX_HUB"]))
+    set_setting(p, "lead.slim_context", str(minimal).lower())
+    assert cmd_mem(SimpleNamespace(mem_cmd="delta", as_="claude", peek=False, full=False)) == 0
+    assert len(scheduled) == 1 and not scheduled[0][1] and upkeep == ["schedule"]        # the archive worker; the rest is the process's
 
 
 def test_minimal_peek_and_subagent_keep_maintenance_guards(upkeep, monkeypatch, capsys):

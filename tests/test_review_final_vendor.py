@@ -5,7 +5,7 @@ from test_autonomy import GIT_ENV, L2, work_repo
 from test_projects import run_ccx, run_env
 from test_third_vendor import _path_with_only_python_and_git
 
-from ccx import autonomy, ledger
+from ccx import automerge, ledger
 from ccx.config import paths
 
 
@@ -36,7 +36,7 @@ def _run(tmp_path, monkeypatch, start, mode, *, fallback=None, config=""):
         assert rec["quota_fallback"]["from"] == start and rec["quota_fallback"]["to"] == fallback
     else:
         assert "quota_fallback" not in rec
-    preview = autonomy.merge(p, out["run_id"], L2)
+    preview = automerge.merge(p, out["run_id"], L2)
     assert not preview["merged"]
     assert (out["review"].get("independent") is False) == (rec["review"].get("independent") is False)
     return rec["review"], preview

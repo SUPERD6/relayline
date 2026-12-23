@@ -184,7 +184,8 @@ def claude_ended(stdout: str) -> bool:
             n = ev.get("subagent_stats") if isinstance(ev.get("subagent_stats"), dict) else {}
             killed = n.get("killed") if isinstance(n.get("killed"), dict) else {}
             over = [n.get("completed"), n.get("failed"), *killed.values()]
-            return (n.get("spawned") or 0) <= sum(x for x in over if isinstance(x, int))
+            spawned = n.get("spawned")
+            return not isinstance(spawned, int) or spawned <= sum(x for x in over if isinstance(x, int))
     return False
 
 

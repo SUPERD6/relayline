@@ -251,8 +251,8 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
     """The recap of what became of background run `run_id`: the last record of its review fix round chain, a
     refusal / not-delegated record, or the crash that left none."""
     from . import ledger
-    from .commands.records import follow_chain
-    from .delegate import compact, recap
+    from .fixrounds import follow_chain
+    from .receipt import compact, recap
     try:
         rec, _ = follow_chain(p, ledger.load_run(p, run_id))
     except Exception:  # noqa: BLE001 — no readable record: said below
@@ -266,7 +266,10 @@ def final_line(p, run_id: str, error: BaseException | None = None) -> str:
             return recap(rec, compact(rec))
         except Exception:  # noqa: BLE001 — a refusal / not-delegated record is not a run's: say what it says
             said = rec.get("error") or rec.get("summary") or rec.get("advice") or ""
-    return (f"ccx run {run_id}: ok={str(bool(rec.get('ok'))).lower()} {' '.join(str(said).split())[:400]}; "
+    said = " ".join(str(said).split())
+    if not said.startswith("held: "):          # a hold (ccx/holds.py) ends with what the person has to type
+        said = said[:400]
+    return (f"ccx run {run_id}: ok={str(bool(rec.get('ok'))).lower()} {said}; "
             f"next: ccx show {run_id}")
 
 

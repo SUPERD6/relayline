@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from .runners import exe_path
+from .runners import git_exe
 
 RULE_FILES = ("AGENTS.md", "CLAUDE.md")
 BUILD_FILES = ("pyproject.toml", "package.json", "Cargo.toml", "go.mod", "setup.py", "pom.xml", "build.gradle",
@@ -180,7 +180,7 @@ def title_and_summary(text: str) -> tuple[str, str]:
 
 def _git(d: Path, *args: str) -> str:
     try:
-        r = subprocess.run([exe_path("git"), "-C", str(d), *args], capture_output=True, text=True, encoding="utf-8",
+        r = subprocess.run([git_exe(d), "-C", str(d), *args], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=10, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return ""
@@ -249,7 +249,7 @@ def _commands(d: Path, files: set[str]) -> list[str]:
 
 
 def _journal_tail(d: Path, n: int = 3, limit: int = 400000) -> list[str]:
-    from .memory import log_lines          # cut at the newline only: a record with U+2028 in it is one line (#1002)
+    from .logfile import log_lines          # cut at the newline only: a record with U+2028 in it is one line (#1002)
     out = []
     for line in log_lines(_read_tail(d / ".ccx" / "journal.jsonl", limit))[-n:]:
         try:
@@ -531,9 +531,9 @@ def _is_dir(path: str) -> bool:
 
 def _worktree_home(path: str) -> str | None:
     """The repository whose linked worktree (`git worktree add`) this folder is, or None. It is the judgement the
-    live workbench uses to show a worktree under its repository (`workbench._group`): a file read, no git process;
+    live workbench uses to show a worktree under its repository (`gitpaths._group`): a file read, no git process;
     a submodule, a bare repository's worktree and a broken `.git` file are not worktrees here."""
-    from .workbench import _group
+    from .gitpaths import _group
     home = Path(path)
     repo = _group(home)
     return str(repo) if repo != home else None

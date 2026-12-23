@@ -2,37 +2,29 @@
 from __future__ import annotations
 
 import argparse
-import functools
 import json
 import os
-import subprocess
 import sys
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
-from .. import decisions, grants, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
+from .. import decisions, gitconfig, grants, holds, lanes, ledger, plan_check, printed, queue as wq, resources, verdicts
 from ..assessment import assess
 from ..budget_hold import Holds
 from ..config import load_config, paths
-from ..delegate import Request, compact, run
+from ..delegate import Request, run
 from ..gitstate import SHARED_WHY, clean as _clean, in_git as _in_git
 from ..learn import SkillError, _no_price, cost_unknown
-from ..modes import resolve_mode
+from ..queuerules import _check_retry, _check_retry_options, _mode, _root, _run_record, done_notes, settlement
+from ..queueruns import LOCK_WAIT_S, RUNNER, _current_receipt, item_runs, runner
+from ..receipt import compact
 from ..stop import DispatchStopped, queue_runner
 from ..verdicts import receipt_matches, unverified_write
 from ..workspace import canonical, worktree_repo
 from .common import _caller, _out, resolve, user_file
-from ..runners import exe_path
-
-
-def _root(a) -> Path:
-    from .. import project
-    root = project.find_root(Path(a.cwd) if getattr(a, "cwd", None) else None)
-    if root:
-        return root
-    return Path(getattr(a, "cwd", None) or os.getcwd())
+from ..gitconfig import said_held
 
 
 def cmd_q(a) -> int:
@@ -187,23 +179,6 @@ def _record_done(p, root, it, decision, note, fields):
         wq._append_many(root, [{"ev": "update", "id": i, **fields}], check)
 
 
-def settlement(root: Path, it: dict, ok: bool, loose: list[str]) -> dict:
-    i = it["id"]
-    settled = wq.verdict_fields(it, ok)
-    if ok and it.get("worktree") and not it.get("merged"):
-        from ..accept import _top, branch_landed, landed_head
-        from ..autonomy import landing_busy
-        if it["status"] == "unverified" or wq.awaiting_merge(it):
-            head = landed_head(root, it)
-            if head:
-                settled["merged"] = head
-            else:
-                loose.append(i)
-        elif landing_busy(paths(), _top(root)) or not branch_landed(root, it):
-            loose.append(i)             # in the branch now, but a running accept may still take it back
-    return settled
-
-
 def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
     out = {"id": ids[0]} if len(ids) == 1 else {"ids": ids}
     if loose:   # recorded as asked; but their work is still only on their branches
@@ -213,41 +188,6 @@ def finish_done(root: Path, ids: list[str], loose: list[str]) -> dict:
     out.update(wq.settle(root))
     from ..ability import after_verdict
     after_verdict(paths())
-    return out
-
-
-def _note_for(note: str, i: str, items: dict) -> bool:
-    """Does `q1: tests pass` (or `1: ...`) speak of piece i?"""
-    head, sep, _ = note.partition(":")
-    return bool(sep) and wq.norm_id(head, items) == i
-
-
-def done_notes(p, q: dict, ids: list[str], ok: bool, notes: list[str]) -> dict[str, str]:
-    """{id: the note kept with its verdict}. One id: every --note, joined (as before). Several ids accepted at
-    once: each needs evidence of its own, its run's passed check or review, or a `--note "<id>: why"` naming it;
-    otherwise nothing is recorded and the ones without are named."""
-    from ..accept import evidence
-    items = q["items"]
-    unknown = [i for i in ids if i not in items]
-    if unknown:
-        raise ValueError(f"no piece {', '.join(unknown)} in this queue (`ccx q ls` lists them)")
-    for i in ids:  # Check the whole batch before recording any verdict.
-        decisions.require_answered(items[i])
-    if len(ids) == 1:
-        return {ids[0]: " ".join(notes)}
-    out, lacking = {}, []
-    for i in ids:
-        own = [n.partition(":")[2].strip() for n in notes if _note_for(n, i, items)]
-        run_id = items[i].get("latest_run") or items[i].get("run")
-        rec = _run_record(p, run_id) if run_id else None
-        ev = evidence(rec) if rec else None
-        if ok and not own and not ev:
-            lacking.append(i)
-        out[i] = "; ".join(own) or (ev or "")
-    if lacking:
-        raise ValueError(f"accepting several pieces at once needs evidence for each: {', '.join(lacking)} had no "
-                         "passed check or review; add --note \"<id>: what you checked\" for each (nothing was "
-                         "recorded)")
     return out
 
 
@@ -484,21 +424,6 @@ def _runs_cost(runs: list[dict]) -> float:
     return sum(_item_cost(rec) for rec in runs if rec.get("run_id") not in inside)
 
 
-def _current_receipt(p, it: dict, rec: dict) -> bool:
-    """Bind the worker's result to its attempt and the run (including fix rounds) to this queue dispatch."""
-    if rec.get("kind") == "stale_receipt":
-        return False  # already logged by delegate
-    if "dispatch_id" not in rec:
-        return True  # pre-#1338
-    rid = rec["run_id"]
-    if it.get("live"):
-        expected = {"task_id": it["id"], "dispatch_id": it["live"]}
-        received = {"task_id": rec.get("task_id"), "dispatch_id": rec.get("queue_dispatch_id", rid)}
-        if not receipt_matches(p, expected, received, rid):
-            return False
-    return rec.get("result") is None or receipt_matches(p, rec, rec["result"], rid)
-
-
 def _still_live(p, item: dict, live: str) -> bool:
     """Check before worktree side effects, and again under the queue lock at write-back."""
     expected = {"task_id": item["id"], "dispatch_id": item.get("live") if item["status"] == "doing" else None}
@@ -538,84 +463,6 @@ def _until_in_reach(step):
         time.sleep(2)
 
 
-def item_runs(p, root: Path, it: dict, unread: list[str] | None = None) -> list[dict]:
-    """The ccx runs this item started since it last went 'doing' (label q:<id>, this project), oldest first: the
-    first run and a review's fix round. Found from the runs folder because the item hears of them only when
-    run() returns, which a killed `q run` never reaches. `unread` takes the ids of the runs whose record is there and
-    could not be opened: whose they are is not known (#1632)."""
-    from .. import ledger
-    import time as _t
-    if not p.runs.exists():
-        return []
-    since = _t.strftime("%Y%m%d-%H%M%S", _t.localtime(float(it.get("updated") or it.get("added") or 0) - 5))
-    if it.get("live"):       # named before the row was written, which may have waited long for the queue (#1632)
-        since = min(since, str(it["live"]))
-    out = []
-    for d in sorted(p.runs.iterdir()):
-        if d.name < since or not (d / "run.json").exists():
-            continue
-        try:
-            rec = ledger.read_record(d / "run.json")
-            if rec.get("label") == f"q:{it['id']}" and _here(Path(rec.get("cwd") or ""), root):
-                if _current_receipt(p, it, rec):
-                    out.append(rec)
-        except PermissionError:
-            if unread is not None:
-                unread.append(d.name)
-        except (OSError, ValueError):
-            continue
-    return _by_start(out)
-
-
-def _by_start(recs: list[dict]) -> list[dict]:
-    """Oldest first by the record's own start time (`ts`, with fractions). The run folder's name only has whole
-    seconds plus 4 random digits, so a first run and its fix round begun in the same second came out in either order.
-    Same or missing time: the run another one points to (review_of, resumed_from) goes first, then the folder name."""
-    by_id = {r.get("run_id"): r for r in recs}
-
-    def depth(r: dict) -> int:
-        n, seen = 0, set()
-        while True:
-            up = by_id.get(r.get("review_of") or r.get("resumed_from"))
-            if up is None or id(up) in seen:
-                return n
-            seen.add(id(r))
-            n, r = n + 1, up
-
-    def key(r: dict):
-        ts = r.get("ts")
-        return (float(ts) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else 0.0, depth(r),
-                str(r.get("run_id") or ""))
-    return sorted(recs, key=key)
-
-
-@functools.lru_cache(maxsize=64)
-def _top(root: str) -> str | None:
-    r = subprocess.run([exe_path("git"), "rev-parse", "--show-toplevel"], cwd=root, capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL)
-    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
-
-
-def _here(cwd: Path, root: Path) -> bool:
-    """A run in this project: in its folder, or in a ccx worktree of it (workspace.make_worktree's layout, named
-    after the repository's top folder, which is not the project folder when the queue lives in a subfolder)."""
-    cwd, root = canonical(cwd), canonical(root)
-    if cwd == root:
-        return True
-    tops = {root}
-    top = _top(str(root))
-    if top:
-        tops.add(canonical(top))
-    return worktree_repo(cwd) in tops
-
-
-def _mode(it: dict) -> dict:
-    """An item's read/write mode, decided the same way when `q run` counts its writers and when it runs: from its
-    own words (task-split's title for a piece without a brief), never from SPLIT_HINT, whose "JSON list" read as
-    analysis and made a plain "Disk backend" piece read-only."""
-    return resolve_mode(it.get("mode"), it.get("mode_from") or it.get("brief", ""))
-
-
 def _tree_fields(rec: dict) -> tuple[dict, str | None]:
     """Fields for a finished run's item: where its work sits. In a ccx worktree its work is not in the project
     folder: one commit there, and whatever waits on it waits for the lead to merge that branch and accept the item
@@ -627,6 +474,8 @@ def _tree_fields(rec: dict) -> tuple[dict, str | None]:
     cwd = str(canonical(cwd))
     from ..lanes import commit_block
     from ..workspace import _git
+    if holds.held(cwd, "git"):                            # #1656: no git there now; the work is not accepted either
+        return {"worktree": cwd, "branch": None, "verdict": None}, None
     sha = commit_block(rec)
     _, branch = _git(Path(cwd), "rev-parse", "--abbrev-ref", "HEAD")
     return {"worktree": cwd, "branch": branch or None, "verdict": None}, sha
@@ -688,6 +537,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
         if resume and (agent := ledger.load_run(p, resume).get("to")):
             kw = {"to": agent, "tier": "auto"}    # #1621: that agent holds its session, so the model is that run's too
             #                                       (as `ccx resume`), not one routing now picked, maybe for another vendor
+            route.pop("not_considered", None)     # said about that pick (#1757)
         if warm and (resume or ledger.load_run(p, warm).get("to") != kw["to"]):
             warm = None                    # it goes on in its own session, or (#1612) was routed to another agent
         # named up front: `ccx q ls` shows it as `live` while it runs, so a lead can `ccx show <ids> --any --wait`
@@ -768,7 +618,9 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             if origin == plan_check.FLAG:            # the parts take the typed check, noted for each (mark_typed)
                 for kid in kids:
                     plan_check.mark_typed(p, root, kid, it["check"])
-            return {"id": it["id"], "split_into": kids}
+            out = {"id": it["id"], "split_into": kids}
+            gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
+            return out
         attempt, why = _settle(rec)
         fields.update(wq.outcome(it, attempt, cfg))
         if why:
@@ -781,6 +633,7 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             out["for_the_person"] = res["for_the_person"]
         if rec.get("check_not_run"):
             out["check_not_run"] = rec["check_not_run"]
+        gitconfig.note(out, rec.get("git_config_changed"), rec.get("git_held"))
         if route.get("not_considered"):                  # an older installed task-routing copy (#1565)
             out["not_considered"] = route["not_considered"]
         if unknown or it.get("cost_unknown"):
@@ -810,6 +663,17 @@ def _one(it: dict, root: Path, caller: str, p, cfg, warm: str | None = None, got
             got["stop"] = {"stopped": "dispatch stopped", "ask": why}
         return {"id": it["id"], "skipped": why, **left}
     except Exception as e:  # noqa: BLE001
+        if isinstance(e, holds.Held) and not isinstance(rec, dict) and (not live or _dropped_empty_run(p, live)):
+            # #1656: a person has to look at the repository first. The piece never started: no failure of it
+            why, left = str(e), {}
+            try:
+                if live:
+                    _until_in_reach(lambda: _write_back(p, root, it["id"], live, status=it["status"], live=None, summary=why))
+            except OUT_OF_REACH as e2:
+                left = {"not_recorded": f"{type(e2).__name__}: {e2}"[:300], "next": LEFT_DOING}
+            if got is not None:
+                got["stop"] = {"stopped": "held", "ask": why}
+            return {"id": it["id"], "skipped": why, **left}
         why = f"{type(e).__name__}: {e}"[:300]
         if isinstance(e, OUT_OF_REACH):
             if finished:                 # the piece stays `doing` with this run as `live`: that is where resume looks
@@ -868,17 +732,7 @@ def _dropped_empty_run(p, run_id: str) -> bool:
         return False
 
 
-def _run_record(p, run_id: str) -> dict | None:
-    """The record ccx wrote for run_id, if any (None when it was never written or cannot be read)."""
-    try:
-        from .. import ledger
-        rec = ledger.read_record(Path(p.runs) / run_id / "run.json")
-        return rec if isinstance(rec, dict) else None
-    except Exception:  # noqa: BLE001
-        return None
-
-
-# an attempt that hit these (runners.py: rate limits are `quota`; delegate.env_failure: the sub-agent could not
+# an attempt that hit these (runners.py: rate limits are `quota`; envfail.env_failure: the sub-agent could not
 # start a process on this machine, which every later item meets too): start nothing new
 PRESSURE_KINDS = ("quota", "auth", "env")
 
@@ -914,6 +768,8 @@ def _budget_stop(q, batch):
 
 def _backpressure(kind: str, rec: dict | None) -> dict:
     rid = (rec or {}).get("run_id")
+    if (rec or {}).get("git_held"):
+        return {"stopped": "backpressure", "kind": kind, "run": rid, "ask": said_held(rec["git_held"])}
     if kind == "env":
         return {"stopped": "backpressure", "kind": kind, "run": rid,
                 "ask": "a run's sub-agent could not start a process on this machine (an environment problem, see "
@@ -997,28 +853,6 @@ def _ready(a, q: dict, gate: bool) -> list[dict]:
         return []
     _check_retry(q, i, gate)
     return [{**it, "_retry_reason": a.reason.strip()}]
-
-
-def _check_retry_options(retry, force, reason) -> None:
-    if retry is not None:
-        if not force or not (reason or "").strip() or len(reason.splitlines()) != 1:
-            raise ValueError("retry needs --force and --reason with one non-empty line")
-    elif reason is not None:
-        raise ValueError("--reason requires --retry ID")
-
-
-def _check_retry(q: dict, i: str, gate: bool) -> None:
-    it = q["items"].get(i)
-    if it:
-        decisions.require_answered(it)
-    if not it or it["status"] != "failed" or it.get("verdict") is False:
-        raise ValueError(f"{i} is not a failed dispatch")
-    if wq.children(q, i):
-        raise ValueError(f"{i} is a split parent; retry its failed child instead (see ccx q tree)")
-    candidate = {**it, "status": "todo"}
-    view = {**q, "items": {**q["items"], i: candidate}}
-    if candidate not in wq.ready(view, gate):
-        raise ValueError(f"{i} is not ready to retry")
 
 
 def _queue_stop(a) -> dict | None:
@@ -1208,33 +1042,7 @@ def _refill(a, root: Path, caller: str, p, cfg, width: int, done: list,
             wq.close_parents(root)
 
 
-RUNNER = "run.lock"                     # the live `q run` / `q resume` of this queue: {"pid", "started"}
 LAST = "last-run.json"                  # how the last one ended (read by `ccx q ls`, for a --bg run's lead)
-
-
-LOCK_WAIT_S = 1.0                       # a scanner lets go, and a new owner has written who it is, well within this
-
-
-def runner(root: Path) -> dict | None:
-    """The `q run` working on this queue now, or None (no lock, or the process it names is gone). A lock that is there
-    and stays refused (Windows, another program has it open) is held by someone not known: {"pid": None, "unknown":
-    why} (#1633). One that is still empty was made this moment, or its owner was killed right then: asked again too."""
-    from ..runners import pid_alive
-    f = wq.qdir(root) / RUNNER
-    for left in reversed(range(round(LOCK_WAIT_S / 0.05))):
-        try:
-            info = json.loads(f.read_text(encoding="utf-8"))
-        except (FileNotFoundError, NotADirectoryError):
-            return None
-        except OSError as e:
-            if not left:
-                return {"pid": None, "unknown": f"{f} cannot be read ({e.strerror or e})"}
-        except ValueError:
-            if not left:
-                return None
-        else:
-            return info if isinstance(info, dict) and pid_alive(info.get("pid")) else None
-        time.sleep(0.05)
 
 
 def _claim(root: Path, run_id: str | None = None) -> dict | None:
@@ -1433,6 +1241,8 @@ def _finish(root: Path, done: list, stop: dict | None, gate: bool = False,
 
 
 def _run(a, root: Path) -> int:
+    if getattr(a, "q_cmd", None) == "resume":
+        holds.free(root, "git")             # #1656: before a piece is touched: its finished work is committed with git
     if getattr(a, "bg", False):
         if getattr(a, "retry", None) is not None:
             p = paths()

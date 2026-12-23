@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from ccx import board, cli, demo, ledger, projects, queue, ui, verdicts, workbench_actions, workspace
+from ccx import board, cli, demo, ledger, projects, queue, ui, verdicts, viewdata, workbench_actions, workspace
 from ccx.config import Paths
 from ccx.workbench import Desk
 from ccx.workbench_actions import Clerk, Invalid, Refused, Unconfirmed
@@ -265,7 +265,7 @@ def test_recent_heartbeat_keeps_an_old_run_visible_without_claiming_progress(tmp
 def test_direct_reply_receipt_survives_a_long_thread(tmp_path, desk, monkeypatch):
     root = tmp_path / "work"
     _run(desk.p, root)
-    monkeypatch.setattr(ui, "CONV_MSGS_MAX", 2)
+    monkeypatch.setattr(viewdata, "CONV_MSGS_MAX", 2)
     prompt = board.post(root, "codex:one", "all", "@person date?", "thread")
     answer = board.post(root, "user", "codex:one", "Friday", reply_to=prompt["id"])
     for i in range(4):
@@ -688,7 +688,7 @@ def test_a_message_added_inside_the_board_lock_window_is_caught(tmp_path, desk, 
 
 
 def test_a_running_queue_refuses_a_verdict(tmp_path, desk, clerk):
-    from ccx.commands.workqueue import RUNNER
+    from ccx.queueruns import RUNNER
     root = tmp_path / "work"
     _run(desk.p, root, check={"passed": True})
     queue.add(root, "piece", "brief")
@@ -1228,14 +1228,14 @@ def test_a_broken_line_in_a_thread_does_not_block_replies(tmp_path, desk, clerk)
 
 
 def test_a_folder_that_cannot_be_resolved_keeps_the_page(tmp_path, desk, monkeypatch):
-    from ccx import workbench, workbench_history
+    from ccx import gitpaths, workbench
     _linked(tmp_path / "repo", "loop")
     (tmp_path / "repo" / ".git" / "HEAD").parent.mkdir(parents=True, exist_ok=True)
     _run(desk.p, tmp_path / "repo" / ".claude" / "worktrees" / "loop", "looped", check={"passed": True})
 
     def loop(_):
         raise RuntimeError("Symlink loop")   # what Path.resolve raises on a symlink loop in 3.11 and 3.12
-    monkeypatch.setattr(workbench_history, "_owner", loop)
+    monkeypatch.setattr(gitpaths, "_owner", loop)
     srv = ui.UI(desk.p, idle_s=60, workbench=True)
     t = _serve(srv)
     try:

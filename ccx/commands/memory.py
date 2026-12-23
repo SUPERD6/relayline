@@ -4,12 +4,14 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 
 from pathlib import Path
 
-from .. import hooktimeout, leadmodel, learn, memory
+from .. import hooktimeout, leadmodel, learn, memory, runners
 from ..config import AGENTS, DELEGATE_AGENTS, data_dir, lead_name, load_config, paths
 from ..agents import leads, start_notices
+from ..handoff_files import FRESH_PROMPT, paste_line
 from .common import _caller, _out, hook_text, read_user_text, user_file
 
 import re
@@ -185,21 +187,6 @@ def _suggest_quietly(agent: str, path: Path) -> int:
         return 0
 
 
-FRESH_PROMPT = "Continue the work described in the handoff at {file} (it was shown at start-up)."
-# a tool with no session-start hook from ccx (dsh, gemini) does not see the handoff when it starts: it is told to read it
-READ_PROMPT = "Read the handoff at {file} and continue the work it describes."
-class _StartHooked(tuple):
-    """`to in SHOWN_AT_START`: a tool whose adapter has a session-start hook (ccx sync installs `ccx mem delta`
-    there), or "any"; read when asked, so a tool added later counts (#1199 step 4)."""
-
-    def __contains__(self, to) -> bool:
-        from ..agents import NAMES, get
-        return to == "any" or (to in NAMES and bool(get(to).start_hook))
-
-
-SHOWN_AT_START = _StartHooked()
-
-
 def handoff_only(agent: str):
     """The reader a tool names for `--from-transcript` alone (#1220: its usage is not read), or None."""
     from .. import sessions
@@ -239,11 +226,6 @@ def _whose_session(agent: str | None, usage: bool = False) -> str:
     if agent and agent != "user":
         return sessions.not_read(agent)
     return "ccx cannot read the sessions of any tool installed here yet"
-
-
-def paste_line(to: str, file: str) -> str:
-    """The one line to give the incoming lead `to` about the handoff `file` (relative to the project)."""
-    return (FRESH_PROMPT if to in SHOWN_AT_START else READ_PROMPT).format(file=file)
 
 
 def cmd_fresh(a) -> int:
@@ -486,6 +468,24 @@ def cmd_mem(a) -> int:
                 print(out)
             return 0
         from .. import now_hook
+        from .. import start_summary as ss    # #1689: counts and upkeep in a small process started right here
+        summary = ss.load(p)
+        busy = not a.peek and not ss.disabled() and ss.busy(p)      # the process is still counting: leave it be
+        late = ss.late(p, summary) if not a.peek and not busy else None   # an earlier one left without writing
+        stale = bool(summary) and not ss.fresh(summary)
+        counting = busy                       # #1746: a process counts again after this start
+        if a.peek:
+            here = True                       # upkeep in this hook, as before #1689 (`maintain` skips it on peek)
+        elif busy:
+            here = False
+        else:                                 # late: the upkeep here, the process only counts
+            # a summary over 6 h old is the first start after a long break, the coldest disk: the upkeep stays in
+            # the process, which counts again after it anyway (#1760 review)
+            here = late is not None
+            started = ss.schedule(p, counts_only=here, s=summary)
+            here = not started or here
+            # no process for a summary seconds old, and one an earlier start began left without writing (#1746)
+            counting = started and late is None and not ss.recent(summary)
         from ..lead_slim import minimal_context_on
         if not getattr(a, "full", False) and minimal_context_on(p):
             from ..relay_hint import pending_line
@@ -502,14 +502,15 @@ def cmd_mem(a) -> int:
             if not a.peek:
                 takeover.commit(p)
                 from ..startup_maintenance import maintain
-                maintain(p)
+                maintain(p, upkeep_here=here)
             if hook is not None:
                 now_hook.append(slim, p, a.as_, hook, start=True, slim=True, peek=a.peek)
             if any(slim):
                 print(hook_text("\n\n".join(x for x in slim if x), a.as_))
             return 0          # don't consume cursors or mark unseen context as read
         from .. import project
-        root = project.find_root()
+        git = project.git_dirs()                   # #1678: one git process for the whole start, passed down
+        root = project.find_root(git=git)
         shown: list[int] = []
         me = _lead_as(a.as_)
         by_kind = memory.by_kind_on(p)          # L2: off by default; decided by measurement (H11 voided)
@@ -538,7 +539,6 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "memory suggestions")
         hints(parts, a.as_)
-        root = project.find_root()
         from .. import takeover                    # #1201: the other tool stopped mid-task in this folder
         hook = now_hook.start_input(p)             # None: the card is off, and the input is read only when needed
         hook_in: dict = {} if hook is None else {"in": hook}      # stdin can be read only once
@@ -556,7 +556,7 @@ def cmd_mem(a) -> int:
             parts.append(project.delta_text(root, a.as_, advance=not a.peek))
             hints(parts, a.as_)
         from ..relay_hint import pending_line      # #523: an unfinished relay packet waits (relay.enabled only)
-        relay = pending_line(Path.cwd(), a.as_, p)
+        relay = pending_line(Path.cwd(), a.as_, p, git=git)
         parts.append(relay)
         hints(parts, a.as_)
         if "in" not in hook_in:
@@ -567,7 +567,7 @@ def cmd_mem(a) -> int:
         hints(parts, a.as_)
         if not a.peek:
             takeover.commit(p)                     # only once the notice is in the saved output
-        parts.append(_unfinished_tasks())
+        parts.append(_unfinished_tasks(git))
         hints(parts, a.as_)
         if root:
             try:
@@ -575,22 +575,30 @@ def cmd_mem(a) -> int:
                 parts.append(wq.unfinished_line(root))
             except Exception as e:  # noqa: BLE001 — never break session start
                 hooktimeout.note(e, "work queue")
+        counted_here: list[str] = []   # #1689: the numbers this start counted itself (said below, when it matters)
         try:                           # delegated work that waits for the person: point at `ccx ui` (G1)
             hints(parts, a.as_)
             from ..lang import say
-            from ..ui import waiting_hint
-            n = waiting_hint(p)                  # #1520: cached, not every run record at every start
+            from ..waitcount import START_SHARE_S, waiting_count
+            t0 = time.time()
+            # the cache while the ledger did not change and it is young, else now; with a process counting after
+            # this start, counting now gets its share of the 2 s, past which the last count is shown (#1746)
+            n, at = waiting_count(p, share=START_SHARE_S if counting else None)
+            if at >= t0:
+                counted_here.append("hint_summary_waiting")
             if n:
-                parts.append(say("hint_waiting", p, n=n))
+                parts.append(say("hint_waiting", p, n=n, at=ss.clock(at)))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "waiting items")
         try:                           # the project catalog: a project named without a path -> `ccx where`
             hints(parts, a.as_)
-            from .. import projects as pj
             from ..lang import say
-            n = len(pj.load(p).get("projects") or [])
+            t0 = time.time()
+            n, at = ss.projects_count(p, summary)
+            if at >= t0:
+                counted_here.append("hint_summary_projects")
             if n:
-                parts.append(say("hint_projects", p, n=n))
+                parts.append(say("hint_projects", p, n=n, at=ss.clock(at)))
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "project catalog")
         cfg = None
@@ -624,9 +632,26 @@ def cmd_mem(a) -> int:
         except Exception as e:  # noqa: BLE001 — never break session start
             hooktimeout.note(e, "new models")
         hints(parts, a.as_)
+        try:                           # #1689: one line when the summary could not be used: why, what was counted here
+            from ..lang import say
+            why = None
+            if late is not None:
+                why = say("hint_summary_late", p, at=ss.clock(late))
+            elif busy:
+                since = ss.scheduled_at(p)
+                why = say("hint_summary_busy", p, at=ss.clock(since) if since else "?")
+            elif stale:
+                why = say("hint_summary_old", p, at=ss.clock(summary["at"]))
+            if why:
+                now = (say("hint_summary_now", p, what=say("hint_summary_sep", p).join(say(k, p) for k in counted_here))
+                       if counted_here else "")
+                parts.append(say("hint_summary", p, why=why, now=now))
+        except Exception as e:  # noqa: BLE001 — never break session start
+            hooktimeout.note(e, "start summary")
+        hints(parts, a.as_)
         if not a.peek:
             from ..startup_maintenance import maintain
-            maintain(p)
+            maintain(p, upkeep_here=here)
         if hook is not None:
             now_hook.append(parts, p, a.as_, hook, start=True, peek=a.peek)
         out = "\n\n".join(x for x in parts if x)
@@ -714,8 +739,10 @@ def cmd_mem(a) -> int:
     return 0
 
 
-def _unfinished_tasks() -> str:
-    """One line per unfinished task-checkpoint task in this repo; '' when none (hook stays silent)."""
+def _unfinished_tasks(git=None) -> str:
+    """One line per unfinished task-checkpoint task in this repo; '' when none (hook stays silent). `git`: the
+    start's `project.git_dirs` answer; the script then takes its root from it instead of asking git again (#1678),
+    by the script's own rule: CHECKPOINT_ROOT first, then the main checkout of a worktree, then the top."""
     import importlib.util
     script = data_dir("skills") / "task-checkpoint" / "scripts" / "checkpoint.py"
     if not script.exists():
@@ -724,6 +751,17 @@ def _unfinished_tasks() -> str:
         spec = importlib.util.spec_from_file_location("ccx_checkpoint", script)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        mod.subprocess = runners.AsksFirst()              # #1656
+        own_root = getattr(mod, "root", None)
+        if git is not None and git.cwd == Path.cwd().resolve() and callable(own_root):
+
+            def root() -> Path:
+                if os.environ.get("CHECKPOINT_ROOT"):
+                    return own_root()
+                if git.common is not None and git.common.name == ".git":
+                    return git.common.parent
+                return git.top if git.top is not None else git.cwd
+            mod.root = root
         import io
         import contextlib
         buf = io.StringIO()

@@ -12,7 +12,7 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ccx import daily_quota, hooktimeout, ledger, leadcost, quota
+from ccx import daily_quota, hooktimeout, ledger, ledger_repair, leadcost, quota
 from ccx.config import Paths, paths
 from test_ccx import Env
 
@@ -64,7 +64,7 @@ class TestLedger(Base):
         d = self.p.runs / rid
         d.mkdir(parents=True)
         rec = {"run_id": rid, "ts": ts, "to": "codex", "label": "x", "attempts": [{
-            "agent": "codex", "session_id": sid, "model": "gpt-5", "rung": "codex:gpt-5", "seconds": 1.0,
+            "agent": "codex", "session_id": sid, "model": "gpt-6-luna", "rung": "codex:gpt-6-luna", "seconds": 1.0,
             "usage": {"input_tokens": inp, "cached_input_tokens": 0, "output_tokens": 10}, "ae_usd": 1.0}]}
         (d / "run.json").write_text(json.dumps(rec), encoding="utf-8")
         return jl_ascii({"run_id": rid, "ts": ts})
@@ -75,7 +75,7 @@ class TestLedger(Base):
         cut = b'{"run_id": "ry", "label": "' + CUT                  # no newline: the last line is cut off
         sep = jl({"type": "verify", "run_id": "r1", "note": "a" + SEPS["U+2028"] + "b" + SEPS["U+0085"] + "c"})
         put(self.p.ledger, r1 + bad + sep + r2 + cut)
-        out = ledger.repair(self.p, apply=True)
+        out = ledger_repair.repair(self.p, apply=True)
         self.assertEqual(out["runs_fixed"], 1)
         data = self.p.ledger.read_bytes().replace(b"\r\n", b"\n")
         lines = data.split(b"\n")

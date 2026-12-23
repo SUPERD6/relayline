@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ccx import dispatch, relay, relay_state, review_pipeline
+from ccx import dispatch, relay, relay_state, receipt
 from ccx.relay_lock import WorkspaceLock, known_writers
 import test_relay
 import test_dispatch
@@ -97,7 +97,7 @@ def test_cli_retry_policy_without_a_clock(kind, expected):
 
 def test_filtered_check_cannot_claim_file_verified():
     record = {"check": {"passed": True, "covers": {"files": ["test_a.py"], "filtered": ["-k one"]}}}
-    assert review_pipeline.evidence(record)["evidence_level"] == "unverified"
+    assert receipt.evidence(record)["evidence_level"] == "unverified"
 
 
 @pytest.mark.parametrize("data", [{}, {"hooks": {}}, {"hooks": {"StopFailure": []}},

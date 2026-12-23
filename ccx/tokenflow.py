@@ -198,7 +198,7 @@ class Flow:
     # ---- /api/tokens
     def tokens(self, rows: list[dict], period: str = "7d", project: str | None = None, tests: bool = False,
                now: float | None = None) -> dict:
-        from .ui import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
+        from .viewdata import _brief_of, _pid, _short, is_scratch, scratch_roots, shown_root
         now = now or time.time()
         self._patience = ledger.Patience()
         period = period if period in PERIODS else "7d"

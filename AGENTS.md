@@ -15,6 +15,7 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
   `projects`, `ui`, `ways`, `workqueue`, `ability`, `autonomy`,
   `models`; shared helpers in `common`; see `ls ccx/commands`),
   `setup.py` (the `ccx setup` wizard), `delegate.py` (run loop) with `prompts.py` (what a sub-agent is told),
+  `receipt.py` (what a run says when it is over), `envfail.py` (a broken machine or a failed task),
   `plan.py` (which rungs, fallback), `workspace.py` (worktree, check, undo), `verdicts.py` (verify, probable
   verdicts), `review.py` (independent review), `agents/<name>.py` (one adapter per CLI: argv,
   parser, files, vendor, capabilities), `runners.py` (running a CLI, shared parsing),
@@ -30,7 +31,8 @@ task: whatever you read is re-read on every later turn. Keep STATUS one page (EN
 ## Rules
 - Before changing defaults, running evaluations, publishing numbers or cleaning files, read [docs/engineering-standards.md](docs/engineering-standards.md).
 - Run `python -m pytest -q tests` before every commit; all must pass (CI: a PR runs Windows 3.11 + Ubuntu 3.13, a push to
-  main runs Linux/Windows/macOS × 3.11–3.13; check main's run after a merge, see CONTRIBUTING). Exceptions on a
+  main runs Linux/Windows/macOS × 3.11–3.13, one run at a time, only the newest merge waits; check main's run after a
+  merge, see CONTRIBUTING). Exceptions on a
   shared machine: when the maintainer or the lead session has announced that a real evaluation is running on this
   machine, no other session runs any pytest until it ends; with several agents working in parallel on it, run only the
   related test files locally and take the full result from CI.

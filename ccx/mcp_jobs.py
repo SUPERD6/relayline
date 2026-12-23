@@ -20,7 +20,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import config, ledger, nested, runners
+from . import config, gitconfig, holds, ledger, nested, runners
 from .handoff_store import BODY, KEY, Mailbox, Rejected
 from .leadview import waits_for_the_person
 
@@ -121,8 +121,21 @@ def _kept(d: dict) -> dict:
     return {k: v for k, v in d.items() if v not in (None, "", [], {})}
 
 
+def _not_started(why) -> dict:
+    """What ccx refused, in its words; those of a hold (ccx/holds.py) whole, because they end with what to type."""
+    if str(why).startswith("held: "):
+        return _held(str(why))
+    return _kept({"state": "not started", "why": _cut(why, 300)})
+
+
+def _held(why: str) -> dict:
+    return {"state": "needs the person", "why": _cut(why, 2000), "decide": "may ccx start git and AIs in this repository again?",
+            "only_the_person": "look at the file it names, then type the line at the end of the reason in a terminal", "next": AGAIN}
+
+
 def _to_look_at(rec: dict, first: dict | None = None) -> dict:
-    """What the person has to do about settings the repository brings itself (ccx/repofiles.py), for the AI to pass on.
+    """What the person has to do about settings the repository brings itself (ccx/repofiles.py), and about git's own
+    (ccx/gitconfig.py), for the AI to pass on.
     first: the record the job began with, where a correction after its review has one of its own."""
     stop = rec.get("repo_settings_stop")
     changed = list(dict.fromkeys(x for r in (first or {}, rec) for x in r.get("repo_settings_changed") or []))
@@ -136,6 +149,9 @@ def _to_look_at(rec: dict, first: dict | None = None) -> dict:
                                       "person looks at them before that tool is started here again (ccx held)" if changed else
                                       "ccx could not tell whether this job changed settings that AI tools load from this repository: the "
                                       f"person looks at them before the next job ({_cut(unknown, 200)})")
+    held = rec.get("git_held") or (first or {}).get("git_held")
+    if held or (names := list(dict.fromkeys(x for r in (first or {}, rec) for x in r.get("git_config_changed") or []))):
+        out["git_settings"] = gitconfig.said_held(held) if held else gitconfig.said(names)      # whole: it ends with what to type
     return out
 
 
@@ -338,6 +354,8 @@ class Jobs:
         except BaseException as exc:
             if not self._detached(rid):
                 self._forget(seq, rid, why={"why": str(exc)} if isinstance(exc, Rejected) and not cancel.is_set() else None)
+                if isinstance(exc, holds.Held):            # it came since that was looked at above
+                    return self._put_off(a, mode, _held(str(exc)))
                 raise
             out = {"run_id": rid}                          # it did start; only what ccx said about it was lost
             if not isinstance(exc, Rejected):
@@ -383,6 +401,8 @@ class Jobs:
             return next((e for f in (place, *place.parents)
                          if (e := autonomy._entry(self.p, str(f)) or real.get(os.path.normcase(f)))), None)
         for place in dict.fromkeys(places):
+            if hold := holds.held(place, "git"):           # #1656: ccx starts nothing there until the person has looked
+                return _held(holds.said(hold, "git"))
             entry, bound = listed(place), listed(self.project)
             rules = projects.approval_rules(entry) if entry else []
             inner = bool(entry) and entry["path"] != (bound or {}).get("path")          # --rules-ok was not about this one
@@ -804,7 +824,7 @@ class Jobs:
                         + (f' --project "{own["project"]}"' if own.get("project") else "")), "next": AGAIN}
         why = out.get("error") or out.get("advice") or out.get("why") or out.get("note") or "ccx started nothing"
         hint = re.sub(r"(^|[;,]\s*)(or )?(add )?--force\b.*", "", str(out.get("next") or out.get("hint") or ""))     # not offered here
-        return _kept({"state": "not started", "why": _cut(why, 300), "next": _cut(hint, 200)})
+        return _kept({"next": _cut(hint, 200)} | _not_started(why))
 
     def _started(self, rid: str, mode: str, why: str) -> dict:
         rec, until = {}, time.time() + 4
@@ -822,7 +842,8 @@ class Jobs:
             look = _to_look_at(rec)
             if "next" in look:
                 return look | {"id": rid, "state": "needs the person"}
-            return {"state": "not started", "why": _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300), **look}
+            said = _not_started(rec.get("error") or (rec.get("result") or {}).get("summary")) | look
+            return said | ({"id": rid} if said["state"] == "needs the person" else {})
         return _kept({"id": rid, "state": "running", "by": rec.get("first_rung"), "why": self._reason(rec.get("rung_why")),
                       "mode": mode, "mode_why": why, "reviewer": rec.get("reviewer"),
                       "own_copy": self._apart(rec), "cost_cap": _cap(rec)})
@@ -965,7 +986,7 @@ class Jobs:
 
     def _follow(self, rid: str) -> tuple[dict | None, bool]:
         """(the last record of the job, is it still going): a review's fix round is part of the job."""
-        from .commands.records import fix_round_due, fix_round_finishing, follow_chain
+        from .fixrounds import fix_round_due, fix_round_finishing, follow_chain
         if not (self.p.runs / rid / "run.json").exists():
             if not (self.p.runs / rid).exists():           # its folder is made before its row, so somebody removed it
                 return {"run_id": rid, "state": "finished", "ok": False, "kind": "gone", "error": "its record is gone"}, False
@@ -1158,10 +1179,11 @@ class Jobs:
     @staticmethod
     def _state(rec: dict, running: bool) -> str:
         """One of STATES."""
-        from .delegate import compact
+        from .receipt import compact
         if running:
             return "running"
-        if waits_for_the_person(rec):                      # settings of the repository have to be looked at first
+        if waits_for_the_person(rec) or (rec.get("kind") == "refused" and str(rec.get("error")).startswith("held: ")):
+            # settings of the repository, or git's own, have to be looked at first
             return "needs the person"
         if rec.get("kind") in NOTHING_RAN and not (rec.get("review_round") or rec.get("fixed_after_review_of")):
             return "not started"
@@ -1171,12 +1193,14 @@ class Jobs:
             return state
         if rec.get("max_usd"):
             return "stopped"
+        if rec.get("git_held") and rec.get("kind") == "env":       # #1656: whatever its AI said, it was not checked
+            return "failed"
         res = compact(rec)                                 # its `status` may be lowered for a review that did not run
         said = res.get("reported_status") or res["status"]
         return said if said in ("partial", "blocked", "stopped") else "done" if res["ok"] else "failed"
 
     def _short(self, rid: str, rec: dict, running: bool) -> dict:
-        from .delegate import compact
+        from .receipt import compact
         state = self._state(rec, running)
         if running:
             began = self._rounds(rec)[0].get("ts")
@@ -1192,7 +1216,7 @@ class Jobs:
                           "steps_without_price": unknown, "usd_cap": rec.get("max_usd_cap")})
         look = _to_look_at(rec, ledger.load_run(self.p, rid) if rec.get("run_id") != rid else None)
         if state == "needs the person":
-            return look | {"id": rid, "state": state}
+            return (look or _not_started(rec.get("error"))) | {"id": rid, "state": state}
         if state == "not started":
             return _kept({"id": rid, "state": state, "why": _cut(rec.get("error") or (rec.get("result") or {}).get("summary"), 300),
                           "same_as": rec.get("same_as"), "next": "ccx_show with that id" if rec.get("same_as") else None})
@@ -1208,7 +1232,7 @@ class Jobs:
         return _kept({
             **look, "id": rid, "state": state, "by": ":".join([res["agent"], *(x for x in str(res["model"]).rsplit("/", 1) if x != "None")]),
             "summary": _cut(res.get("summary"), 400),
-            "problem": _cut(rec.get("error"), 200) if not res["ok"] else None,
+            "problem": _cut(rec.get("error"), 200) if not res["ok"] and not (rec.get("git_held") and rec["kind"] == "env") else None,
             "files": files[:10] + ([f"and {len(files) - 10} more"] if len(files) > 10 else []), "files_from": source,
             "diff": res.get("diffstat"),
             "own_copy": self._apart(rec),
@@ -1290,6 +1314,8 @@ class Jobs:
                 return "none"
             if not Path(rec["cwd"]).is_dir():
                 return "the folder of this job is gone"
+            if hold := holds.held(Path(rec["cwd"]), "git"):
+                return "not read. " + holds.said(hold, "git")
             text = changes(Path(rec["cwd"]), run_snapshot(self.p, rec))[1]
             text = self._later_edits(rec) + text if text else ""
         elif part == "check":

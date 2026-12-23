@@ -354,12 +354,12 @@ def defined_names(src: bytes | str) -> set[str]:
 
 
 def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str | None = None) -> dict:
-    """Check the .py files a run changed since its undo snapshot. `names`/`diff`: what review.changes() returned
+    """Check the .py files a run changed since its undo snapshot. `names`/`diff`: what changed.changes() returned
     already (saves the git calls). Every changed file left unchecked is in `not_checked` with why (the first
     NOT_CHECKED_MAX; `not_checked_total` when there are more). `could_not_check` counts those that are not skips by
     design, and they come first, so the cut never drops one of them behind such a skip; `not_read` counts those left
     out of `files`."""
-    from . import review as rv
+    from . import changed
     t0 = time.perf_counter()
     out: dict = {"hits": [], "files": 0}
     if snap and snap.get("base"):
@@ -368,19 +368,19 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
         out["skipped"] = "no undo snapshot (not a git repo?)"
         return out
     if names is None or diff is None:
-        names, diff = rv.changes(cwd, snap, failed := [])
+        names, diff = changed.changes(cwd, snap, failed := [])
         if failed:
             return {**out, "skipped": f"the change could not be read: {failed[0]}"}
-    per = rv._per_file(diff)
+    per = changed._per_file(diff)
     repo = Path(snap.get("repo") or cwd)
-    base = rv.diff_base(repo, snap) if snap.get("base") else None     # the one review.changes() diffed against
-    from .workspace import _behind_link
+    base = changed.diff_base(repo, snap) if snap.get("base") else None     # the one changed.changes() diffed against
+    from .untracked import _behind_link
     outside = _behind_link(repo, names)
     notes, skips, unread = [], [], 0                      # notes: could not be checked; skips: by design
     for n in names:
         if not n.endswith(".py"):
             continue
-        f = repo / n                                       # review.changes: paths from the repo root
+        f = repo / n                                       # changed.changes: paths from the repo root
         key = n.replace("\\", "/")
         if n in outside or f.is_symlink():                 # what it leads to is not the run's code, nor the project's
             skips.append(f"{n}: a link, or in a folder that is one: not opened")
@@ -398,7 +398,7 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
                 notes.append(f"{n}: {e.strerror or type(e).__name__}")
                 unread += 1
             continue
-        old = rv._git(repo, "show", f"{base}:{key}") if base else ""
+        old = changed._git(repo, "show", f"{base}:{key}") if base else ""
         if old:
             lines = set(per.get(n) or per.get(key) or [])
             if not lines:
@@ -408,7 +408,7 @@ def scan(cwd: Path, snap: dict | None, names: list[str] | None = None, diff: str
                     unread += 1
                 continue
             removed = defined_names(old) - defined_names(data)
-        elif rv.old_text_unknown(n, diff):                 # which functions are the run's cannot be told
+        elif changed.old_text_unknown(n, diff):                 # which functions are the run's cannot be told
             skips.append(f"{n}: not tracked by git before the run, so what changed in it is not known")
             continue
         else:

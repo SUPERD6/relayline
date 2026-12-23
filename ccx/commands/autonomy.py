@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .. import autonomy, projects
+from .. import automerge, autonomy, projects
 from ..config import load_config, paths
 from ..ledger import load_run
 from .common import _out
@@ -30,7 +30,7 @@ def cmd_autonomy(a) -> int:
             cat = projects.load(p)
             e = projects.find(cat, str(repo)) if cat and repo else None
         info = autonomy.level_for(e, p, cfg)
-        out = autonomy.merge(p, a.run_id, info, cfg, rules=projects.approval_rules(e) if e else None,
+        out = automerge.merge(p, a.run_id, info, cfg, rules=projects.approval_rules(e) if e else None,
                              apply=a.apply)
         _out({"autonomy": {k: info[k] for k in ("level", "source", "project", "auto_merge")}, **out})
         return 0 if out.get("can_merge") or out.get("merged") else 2

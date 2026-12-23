@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import board, cli, ledger, notify, queue, ui, workbench
+from ccx import board, cli, ledger, notify, queue, ui, viewreader, workbench
 from ccx.config import Paths
 from ccx.workbench_actions import Refused
 from test_ui import pieces, put_run
@@ -169,7 +169,7 @@ def locked(monkeypatch):
         if f in shut:
             raise PermissionError(13, "held by another program")
         return open(f, *a, **kw)
-    monkeypatch.setattr(ui, "open", opener, raising=False)
+    monkeypatch.setattr(viewreader, "open", opener, raising=False)
     return shut
 
 
@@ -289,7 +289,7 @@ class Held:
     """Refuses to open `f` the first `times` times."""
     def __init__(self, monkeypatch, f, times):
         self.f, self.left, self.slept = f, times, 0
-        monkeypatch.setattr(ui, "open", self.open, raising=False)
+        monkeypatch.setattr(viewreader, "open", self.open, raising=False)
         monkeypatch.setattr(ui.time, "sleep", self.sleep)
 
     def open(self, f, *a, **kw):

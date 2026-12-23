@@ -189,6 +189,10 @@ if os.environ.get("FAKE_GRANDCHILD"):
         fh.write(str(gc.pid))
 if mode == "hang":
     from datetime import datetime, timezone
+    if os.environ.get("FAKE_WRITE_FIRST"):         # "path=content": what it changed before it hangs
+        first, _, text = os.environ["FAKE_WRITE_FIRST"].partition("=")
+        with open(first, "w", encoding="utf-8") as fh:
+            fh.write(text)
     # FAKE_HANG_S: how long; with CODEX_HOME its session file grows every 2 s, like a live Codex (for ccx ui)
     end = time.time() + float(os.environ.get("FAKE_HANG_S") or 30)
     live = os.path.join(os.environ["CODEX_HOME"], "sessions", time.strftime("%Y/%m/%d"),

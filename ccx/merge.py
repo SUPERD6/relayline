@@ -29,12 +29,12 @@ and its ledger row), and a `merge` ledger event lists each piece's outcome: what
 from __future__ import annotations
 
 import dataclasses
-import os
 import re
 from pathlib import Path
 
-from . import plan_check
+from . import gitconfig, plan_check
 from .check_baseline import BASELINE_FAILED, Checks, log_fields, only_baseline
+from .pieces import _norm, _under, piece_files, restrict  # noqa: F401  (moved there, #1589)
 
 DEFAULTS = {"default": False, "max_pieces": 5, "piece_minutes": 5.0, "total_minutes": 15.0}
 # a piece line as models write it: "- [p1] done: ...", "**[p1]** — DONE", "1. `[p1]`: 完成", several on one line
@@ -65,7 +65,6 @@ FIX = ("[ccx merged pieces] ccx checked each piece after your run. These are not
        "Fix only these pieces; keep the other pieces and the rest of your change as they are. Do not start sub-agents. "
        "Finish with the JSON result again, summary beginning with one `[id] done|partial|failed: ...` line per piece "
        "you worked on.")
-REVIEW_LINE = " Begin the summary with one `[id] done|partial|failed: ...` line for each piece the fix touched."
 
 
 def settings(cfg: dict) -> dict:
@@ -95,13 +94,6 @@ def choose(merge_flag, lanes_flag, cfg: dict) -> tuple[bool, str | None]:
     if lanes_flag is None and lanes_cfg and merge_flag is None:
         return False, None              # both from config: lanes, as before [merge] existed
     return True, None
-
-
-def _norm(f: str) -> str:
-    f = str(f).replace("\\", "/").strip()
-    while f.startswith("./"):
-        f = f[2:]
-    return os.path.normcase(f).replace("\\", "/")
 
 
 def _files(t: dict) -> set[str]:
@@ -230,10 +222,6 @@ def _piece_files(t: dict, changed: list[str]) -> list[str] | None:
     return [f for f in changed if _under(_norm(f), declared)]
 
 
-def _under(f: str, declared: set[str]) -> bool:
-    return f in declared or any(f.startswith(d.rstrip("/") + "/") for d in declared)
-
-
 def _summary_lines(p, rec: dict) -> dict[str, str]:
     """Piece lines of a run's summary; for a review fix round's record, the run it fixed first (its lines are the
     fuller ones: the fix round lists only what it touched)."""
@@ -265,7 +253,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     first one's too), a `merge` ledger event, and returns {"results": [per piece, plan order], "merged": {...}}."""
     import time
     from . import ledger
-    from .delegate import Request, compact, run  # noqa: F401
+    from .delegate import Request, run  # noqa: F401
+    from .receipt import compact
     from .workspace import run_check
     cwd = Path(rec["cwd"])
     first = rec.get("review_of") or rec["run_id"]       # run() hands back a review fix round's record
@@ -287,12 +276,13 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
     pieces: list[dict] = []
     for r, t, pid in zip(reqs, tasks, ids):
         x = {"id": pid, "paths": sorted(_files(t)) or None, "check_cmd": r.check}
-        if r.check:
+        if r.check and not rec.get("git_held"):
             x["check"] = checks(r.check)
         _judge(x, said)
         pieces.append(x)
     # how the group ends when no piece can be judged done on its own: the run's own verdict holds for every piece
-    held = kind if kind in HELD else None                # the review or ccx said no to the whole diff
+    git_held = bool(rec.get("git_held"))                 # #1656: no git and no run there now, and no piece is done
+    held = "env" if git_held else kind if kind in HELD else None      # the review or ccx said no to the whole diff
     stop_kind = kind if kind in STOPPED else None        # stopped: another run would meet the same wall
     stop_run = rec["run_id"]
     if rec.get("result") is None and not stop_kind and not held:
@@ -316,17 +306,24 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                           review=_review_of(reqs), risk=_risk_of(reqs), fallback=False, label=rec.get("label") or "",
                           progress=reqs[0].progress, merge_of=first, finish_note=FINISH), p)
         fix_id = fix["run_id"]
+        if names := fix.get("git_config_changed"):       # #1656: `base` was made before the follow-up ran
+            gitconfig.note(base, sorted({*names, *(base.get("git_config_changed") or [])}), fix.get("git_held"))
+        git_held = bool(fix.get("git_held"))
+        if git_held:                          # the group's receipt and record say it too, whoever caused it
+            rec["git_held"] = fix["git_held"]
         fix_runs = list(dict.fromkeys([fix.get("review_of") or fix_id, fix_id]))
         fkind = fix.get("kind")
         if fkind in STOPPED or fix.get("result") is None:
             stop_kind, stop_run = fkind or "error", fix_id
         elif fkind in HELD:
             held = fkind
+        held = "env" if git_held else held
         fsaid = _summary_lines(p, fix)
         for x in todo:
             x["fixed_in"] = fix_id
             if x.get("check_cmd"):
-                x["check"] = checks(x["check_cmd"])
+                if not (git_held or rec.get("git_held")):
+                    x["check"] = checks(x["check_cmd"])
                 _judge(x, {})
             else:
                 # its line in the follow-up, else what it said before (a failed / partial stays that)
@@ -334,7 +331,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                     x["id"])) else {})
     spun: dict[int, dict] = {}
     for n, (x, r) in enumerate(zip(pieces, reqs)):
-        if x["ok"] or stop_kind or held or x["state"] in ("unconfirmed", BASELINE_FAILED):
+        if (x["ok"] or stop_kind or held or git_held or rec.get("git_held")
+                or x["state"] in ("unconfirmed", BASELINE_FAILED)):
             continue                       # unconfirmed: no sign it failed; redoing it could undo good work
         # a run of its own, in the folder the merged run worked in (a worktree stays that worktree), with the
         # piece's own settings and ladder; the follow-up above was its one shared chance
@@ -342,12 +340,19 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
                                       reviewer_kept=True), p)     # named for this work: gone by now, its review says so
         x["spun_off"] = own["run_id"]
         spun[n] = own
+        git_held = bool(own.get("git_held"))
+        if git_held:
+            rec["git_held"] = own["git_held"]
     if fix_id or spun:
         # later runs changed the same folder: a check that passed before is run again, the last result counts
         for n, x in enumerate(pieces):
-            if n not in spun and x.get("check_cmd") and x["ok"]:
+            if n not in spun and x.get("check_cmd") and x["ok"] and not (git_held or rec.get("git_held")):
                 x["check"] = checks(x["check_cmd"])
                 _judge(x, {})
+    if rec.get("git_held") and not base.get("git_held"):                # a check or a later run
+        gitconfig.note(base, rec.get("git_config_changed"), rec["git_held"])
+    if git_held or rec.get("git_held"):
+        held = "env"
     for x in pieces:
         if held:
             x["ok"], x["state"] = False, held
@@ -376,8 +381,8 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
             d.update(pieces=rows, merged=merged)
             if baseline_held:
                 d["kind"] = BASELINE_FAILED
-            d.update({k: rec[k] for k in ("checks", "check_baseline", "check_baselines", "check_baseline_seconds")
-                      if k in rec})
+            d.update({k: rec[k] for k in ("checks", "check_baseline", "check_baselines", "check_baseline_seconds",
+                                        "git_config_changed", "git_held") if k in rec})
             ledger.write_record(p.runs / rid, d)
         except Exception:  # noqa: BLE001 — bookkeeping; the results below still say everything
             pass
@@ -452,24 +457,3 @@ def finish(rec: dict, reqs: list, tasks: list[dict], p, cfg: dict) -> dict:
         results.append(out)
     return {"results": results, "merged": {"run_id": rec["run_id"], **merged}}
 
-
-def piece_files(rec: dict, piece: str) -> list[str]:
-    """`ccx undo <run> --piece <id>`: the paths that piece declared; a ValueError says why there are none."""
-    rows = rec.get("pieces") or []
-    if not rows:
-        raise ValueError(f"run {rec.get('run_id')} is not a merged run (no pieces): undo the whole run")
-    row = next((x for x in rows if x.get("id") == piece), None)
-    if row is None:
-        raise ValueError(f"no piece {piece!r} in run {rec.get('run_id')}: pieces are "
-                         + ", ".join(str(x.get("id")) for x in rows))
-    if not row.get("paths"):
-        raise ValueError(f"piece {piece!r} declared no paths, so its changes cannot be told apart: undo the whole run")
-    return list(row["paths"])
-
-
-def restrict(paths: list[str], declared: list[str]) -> list[str]:
-    """The paths that fall under the declared ones (same file or inside a folder). `paths` are real names, as
-    `git ... -z` gives them: nothing is unquoted here, so a name that really starts and ends with a double quote is
-    matched as it is (#1039)."""
-    d = {_norm(x) for x in declared}
-    return [f for f in paths if _under(_norm(f), d)]

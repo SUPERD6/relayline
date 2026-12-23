@@ -28,6 +28,7 @@ def tree(monkeypatch):
             return None if at is None else f"nt:{int(at * SEC)}"
         monkeypatch.setattr(nested, "_parents", lambda: dict(parents))
         monkeypatch.setattr(nested, "_start", start)
+        monkeypatch.setattr(nested, "_session", lambda pid: None)       # as on Windows; a real process may have 404 (#1776)
         monkeypatch.setattr(runners, "proc_start", start)
     return set_
 

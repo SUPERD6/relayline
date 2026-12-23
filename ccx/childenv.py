@@ -1,6 +1,6 @@
 """Which environment variables are whose login, and what a sub-agent's process does not get.
 
-One table for delegate._child_env (provider runs, #907; native sub-agents, #909) and for quota.subscription_env, so
+One table for delegate._child_env (provider runs, #907; native sub-agents, #909) and for subscription_env, so
 they cannot drift apart. It works on names, compared ignoring case (Windows does). The only values it reads are
 CODEX_HOME / USERPROFILE / HOME, to find Codex's config.toml; what it passes on (security.env_pass) keeps its value
 unread. From that file only variable names and which provider is selected are taken.
@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import tomllib
 from pathlib import Path
+
+from .config import check_names, load_config, provider_has_url
 
 CLAUDE_LOGIN = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_AWS_API_KEY",
                 "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN",
@@ -46,7 +47,7 @@ HOST_AUTH = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", 
 # Codex's two Bedrock provider ids; the page gives one API-key variable (learn.chatgpt.com/docs/amazon-bedrock,
 # read 2026-12-08)
 CODEX_BEDROCK = ("amazon-bedrock", "amazon-bedrock-runtime")
-_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+
 
 # hint(): a Claude or OpenAI login or address of the caller's is never named. security.env_pass cannot give these
 # back to a provider run, or to Claude under a provider lead, either: that would send them to a third party (#845)
@@ -55,19 +56,10 @@ NEVER_SUGGESTED = frozenset(CLAUDE_LOGIN + SHARED_LOGIN + CLAUDE_ROUTE + OPENAI_
 UNRELATED_KINDS = frozenset(("quota", "capacity", "timeout", "env", "user_stopped", "interrupted", "killed",
                              "over_budget", "max_usd", "model", "split", "needs_write", "error"))
 
-# quota.subscription_env: besides these suffixes and every name above
+# subscription_env: besides these suffixes and every name above
 SUBSCRIPTION_SUFFIXES = ("_API_KEY", "_AUTH_TOKEN", "_BASE_URL")
 SUBSCRIPTION_OLD = (*HOST_AUTH, "CLAUDECODE", "CLAUDE_CODE_SIMPLE", "CLAUDE_CODE_USE_BEDROCK",
                     "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
-
-
-def check_names(names) -> None:
-    """security.env_pass: a list of variable names, no wildcards."""
-    if not isinstance(names, list):
-        raise ValueError("security.env_pass must be a list of variable names")
-    for name in names:
-        if not isinstance(name, str) or not _NAME.match(name):
-            raise ValueError(f"security.env_pass: {name!r} is not a variable name (no wildcards)")
 
 
 def check(cfg: dict) -> None:
@@ -163,7 +155,7 @@ def for_provider(env: dict, cfg: dict, agent: str | None) -> dict:
 
 
 def passed_back(before: dict, cfg: dict) -> dict:
-    """What security.env_pass gives a Claude sub-agent of a provider lead back, after quota.subscription_env: the
+    """What security.env_pass gives a Claude sub-agent of a provider lead back, after subscription_env: the
     same limit as for a provider run."""
     if not scrub_on(cfg):
         return {}
@@ -250,6 +242,36 @@ def for_subscription(env: dict, cfg: dict) -> dict:
     drop = login_names(cfg) | set(SUBSCRIPTION_OLD) | set(INBOX)
     return {k: v for k, v in env.items()
             if k.upper() not in drop and not k.upper().endswith(SUBSCRIPTION_SUFFIXES)}
+
+
+def subscription_env(env: dict, scrub: bool = True, cfg: dict | None = None) -> dict:
+    """Use the CLI's own login, without inherited API endpoints or credentials from the lead: the suffixes and
+    every name on the list (the table above, #907). scrub=False ([security] env_scrub): the set before #907."""
+    if not scrub:
+        return {k: v for k, v in env.items()
+                if k not in SUBSCRIPTION_OLD and not k.endswith(SUBSCRIPTION_SUFFIXES)}
+    if cfg is None:
+        cfg = load_config()
+    return for_subscription(env, cfg)
+
+
+def _provider_url(url: str | None, env: dict | None = None) -> bool:
+    """Is this ANTHROPIC_BASE_URL one of the configured providers' endpoints? `env` expands "$NAME" addresses."""
+    if not url:
+        return False
+    provs = (load_config().get("providers") or {}).values()
+    return any(provider_has_url(pv, url, env) for pv in provs)
+
+
+def off_provider_lead(env: dict, cfg: dict) -> dict | None:
+    """The lead is Claude Code on a provider's model (DeepSeek): a Claude process it starts (a sub-agent, or the new
+    lead of `ccx relay continue`) must reach Anthropic, not inherit the lead's endpoint and key. None when the
+    caller's address is no provider's."""
+    if not _provider_url(env.get("ANTHROPIC_BASE_URL"), env):
+        return None
+    out = subscription_env(env, scrub=scrub_on(cfg), cfg=cfg)
+    out.update(passed_back(env, cfg))
+    return out
 
 
 def withheld(before: dict, after: dict, child: dict) -> list[str]:

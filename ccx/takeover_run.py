@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import time
 
+from .plan import NOT_KNOWN
+
 PROMPT = "prompt-takeover.md"
 MOVED = "it has already moved to another vendor once"
 WAIT_S = 5.0            # what a dead agent started gets this long to end by itself
-NOT_KNOWN = "unknown"   # the agent in a review receipt that does not say who reviewed (review.reviewer_receipt)
 
 
 def enabled(cfg: dict) -> bool:
@@ -71,6 +72,14 @@ def reviewers(prev: dict | None) -> tuple[str, ...]:
     return tuple(found)
 
 
+def may_climb(agent: str, writer: str, reviewed: tuple[str, ...], cfg: dict) -> bool:
+    """May the ladder of `writer`'s fix round go on on `agent` (DeepSeek's goes on on Claude, #1687)? Always on a tool
+    of the writer's own vendor; else not when that vendor reviewed the job, or when it is not known who did."""
+    from .agents import same_vendor
+    return same_vendor(agent, writer, cfg) or not (
+        NOT_KNOWN in reviewed or any(same_vendor(agent, x, cfg) for x in reviewed))
+
+
 def stays(req, prev: dict | None, cfg: dict) -> str | None:
     """Why this job may not go to another vendor at all, whoever is free; None when it may."""
     if req.side_message:
@@ -89,7 +98,7 @@ def provider(prev: dict, p=None, cfg: dict | None = None, model: str | None = No
     """The provider to go on with after an earlier run: none any more when that went on with another vendor's agent,
     unless a model is named now that is the provider's, or in no list and not a subscription's by its name
     (deepseek-v4-pro), and is not the one at work since. Without `p` and `cfg` there is no such model."""
-    from .modeltable import whose
+    from .tiermodels import whose
     name, used = prev.get("provider"), prev.get("attempts") or [{}]
     if name == prev.get("to"):
         return name

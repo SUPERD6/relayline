@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from ccx import board, ledger, reqstats, ui
+from ccx import board, ledger, reqstats, ui, viewdata
 from ccx.config import Paths
 from ccx.workspace import canonical
 from test_ui import put_run
@@ -529,7 +529,7 @@ def test_running_uses_live_tool_session_before_buffered_exec_is_saved(fixture_ru
     f = tmp_path / "rollout-session-one.jsonl"
     f.write_text(json.dumps({"type": "response_item", "payload": {"type": "function_call", "call_id": "a",
         "name": "exec_command", "arguments": '{"cmd":"rg test"}'}}) + "\n", encoding="utf-8")
-    monkeypatch.setattr(ui, "_session_file", lambda *a: f)
+    monkeypatch.setattr(viewdata, "_session_file", lambda *a: f)
     activity = ui.full_run(ui.Reader(p), "run-one")["activity"]
     assert activity["events"][0]["text"] == "rg test"
 
@@ -543,7 +543,7 @@ def test_resumed_live_activity_contains_only_this_runs_session_events(fixture_ru
         return json.dumps({"timestamp": ts, "type": "item.completed", "item": {"type": "agent_message", "text": text}}) + "\n"
     session = tmp_path / "shared-session.jsonl"
     session.write_text(event("old history", since - 10) + event("undated history") + event("this run", since + 1), encoding="utf-8")
-    monkeypatch.setattr(ui, "_session_file", lambda *a: session)
+    monkeypatch.setattr(viewdata, "_session_file", lambda *a: session)
     rd = ui.Reader(p)
     first = ui.full_run(rd, "run-one")["activity"]
     assert [e["text"] for e in first["events"]] == ["this run"]

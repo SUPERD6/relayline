@@ -10,7 +10,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from . import agents, desk_seen, ledger, notify_desktop, oslock, quota, runners, ui, workbench, workspace
+from . import agents, desk_seen, ledger, notify_desktop, oslock, quota, runners, viewreader, workbench, workspace
 from .config import Paths, load_config, notify_settings
 from .relay_state import atomic_json
 
@@ -117,7 +117,7 @@ def _folder(p):
 class Watcher:
     def __init__(self, p: Paths, settings: dict, send):
         self.p, self.settings, self.send = p, settings, send
-        self.reader = ui.Reader(p, keep_last=False, wait=3)     # what the first scan misses would be sent as new later
+        self.reader = viewreader.Reader(p, keep_last=False, wait=3)     # what the first scan misses would be sent as new later
         hook = settings["hook_file"]
         self.hooks = workspace.canonical(Path(hook).expanduser() if hook else p.state / "notify-hooks.jsonl")
         self.state_file = _folder(p) / "state.json"

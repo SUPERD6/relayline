@@ -6,7 +6,7 @@ from unittest import mock
 
 import pytest
 
-from ccx import archive, ledger
+from ccx import archive, ledger, ledger_repair
 from ccx.config import Paths
 from ccx.usage import usage_dict
 from test_run_record_readers_1566 import FOREVER, age, closed_folder, record_of, refused, write
@@ -65,9 +65,9 @@ def test_a_record_refused_for_a_moment_is_waited_for(hub, archived):
 
 def test_a_record_read_on_the_second_look_counts_with_its_session(hub, archived, monkeypatch):
     """No sign of life when it was looked at first (so not "may be at work"), and running all the same."""
-    from ccx import workspace
-    real = workspace._look_for_undo
-    monkeypatch.setattr(workspace, "_look_for_undo",
+    from ccx import recover
+    real = recover._look_for_undo
+    monkeypatch.setattr(recover, "_look_for_undo",
                         lambda d, patience: (None, False) if d.name == "new" else real(d, patience))
     out = archive.archive(hub, None, apply=True)
     assert archived == [("archive", "s2")] and "unreadable_runs" not in out
@@ -142,7 +142,7 @@ def codex_runs(tmp_path):
     p = Paths(tmp_path / "hub")
     for n, total in enumerate((100, 250, 400), 1):
         rec = {"run_id": f"r{n}", "ts": n, "to": "codex", "attempts": [
-            {"agent": "codex", "model": "gpt-6.1", "session_id": "s", "seconds": 1, "ae_usd": 0.1,
+            {"agent": "codex", "model": "gpt-6.1-sol", "session_id": "s", "seconds": 1, "ae_usd": 0.1,
              "usage": usage_dict(fresh=total)}]}
         write(p, f"r{n}", rec)
         ledger.append(p, rec)
@@ -156,9 +156,9 @@ def files(p):
 def test_repair_sees_a_run_folder_closed_to_this_user(codex_runs):
     p, before = codex_runs, files(codex_runs)
     with closed_folder(p.runs / "r2"):
-        dry = ledger.repair(p)
+        dry = ledger_repair.repair(p)
         assert dry["unreadable_runs"] == ["r2"] and "too high" in dry["note"]       # r3 is not charged less for r2
-        out = ledger.repair(p, apply=True)
+        out = ledger_repair.repair(p, apply=True)
     assert out["applied"] is False and out["unreadable_runs"] == ["r2"] and files(p) == before
 
 
@@ -167,14 +167,14 @@ def test_repair_does_not_say_nothing_to_fix_when_it_cannot_tell(tmp_path):
     write(p, "r1", {"ts": 1, "attempts": []})
     write(p, "r2", {"ts": 2, "attempts": []})
     with refused(record_of(p, "r1"), FOREVER):
-        out = ledger.repair(p, apply=True)
+        out = ledger_repair.repair(p, apply=True)
     assert out["applied"] is False and out["locked"] and "nothing to fix" not in out["note"]
     for damaged in ("{", "[]"):
         record_of(p, "r1").write_text(damaged, encoding="utf-8")
-        out = ledger.repair(p, apply=True)              # damaged for good: said, and no reason to try again
+        out = ledger_repair.repair(p, apply=True)              # damaged for good: said, and no reason to try again
         assert "locked" not in out and "nothing to fix in the records that can be read" in out["note"]
     record_of(p, "r1").unlink()
-    assert ledger.repair(p, apply=True)["note"] == "nothing to fix"
+    assert ledger_repair.repair(p, apply=True)["note"] == "nothing to fix"
 
 
 def test_repair_counts_the_bad_ledger_lines_also_when_a_record_stops_it(codex_runs):
@@ -182,5 +182,5 @@ def test_repair_counts_the_bad_ledger_lines_also_when_a_record_stops_it(codex_ru
     with open(p.ledger, "a", encoding="utf-8") as f:
         f.write("{broken\n")
     with refused(record_of(p, "r2"), FOREVER):
-        out = ledger.repair(p, apply=True)
+        out = ledger_repair.repair(p, apply=True)
     assert out["locked"] and out["unreadable_lines"] == 1

@@ -10,10 +10,10 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import allowlist, childenv, learn, modeltable, quota, runners, tiermodels
+from . import allowlist, childenv, learn, quota, runners, tiermodels
 from .agents.claude import parse_claude
 from .agents.codex import parse_codex
-from .config import load_config, loads_deep_safe
+from .config import load_config, loads_deep_safe, models_in_use
 
 
 def probe(p) -> int:
@@ -47,7 +47,7 @@ def _probe_agent(p, agent: str) -> dict:
     row = {"ts": time.time(), "agent": agent, "source": "probe", "readings": 0,
            "cost_usd": None, "ae_usd": None, "target_usd": 0.005}
     model = tiermodels.model(cfg, "T1", agent)
-    olds = [o for o, new in modeltable.in_use(p).get(agent, {}).items() if new == model]
+    olds = [o for o, new in models_in_use(p).get(agent, {}).items() if new == model]
     if olds:                               # `ccx models use` may have named one this account does not have
         tr = learn.module(p, "routing")
         has = tr.listed_models(agent) if hasattr(tr, "listed_models") else None
@@ -71,7 +71,7 @@ def _probe_agent(p, agent: str) -> dict:
                      "--ignore-user-config", "-c", 'model_reasoning_effort="low"',
                      "-c", 'web_search="disabled"', "-c", "features.multi_agent=false",
                      "-c", "features.plugins=false", "-c", "features.apps=false", "-"]
-        env = quota.subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
+        env = childenv.subscription_env(os.environ, scrub=childenv.scrub_on(cfg), cfg=cfg)
         for name in childenv.INBOX:          # a probe never posts into the lead's conversation, switch or not
             env.pop(name, None)
         with tempfile.TemporaryDirectory(prefix="ccx-quota-") as tmp:
